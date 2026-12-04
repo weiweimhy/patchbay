@@ -71,11 +71,11 @@
 
 ### P2：跨 Agent 编排、全局插件与可观测报表
 
-- [ ] **P2.0** [PLAN] [CHECKPOINT] 冻结 P2 公开契约、授权 `sessions` 溯源列迁移、拍板模板格式（JSON/YAML 依赖）与插件视图方案（`<webview>` vs `WebContentsView`） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck`
+- [ ] **P2.0** [PLAN] [CHECKPOINT] 基于已拍板决策（零依赖 JSON 模板 / `sessions` 增量迁移 / 受控 `<webview>` 沙箱）冻结 P2 `IPatchbayTransport` 增量契约 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck`
 - [ ] **P2.1a** 实现 `CodexExecAdapter`、编排模板加载器、`WorkflowOrchestrator` 状态机与 2 套内置模板（纯 `src/core/` + 单测） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P2.1b** 打通编排 Transport/IPC 桥接、中栏 `WorkflowCanvas` 与交接文档抽屉 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.2** 会话引擎锁定、`sessions` 溯源迁移、`HandoffPackService` 与 `SwitchEngineModal` 双向切引擎续接 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
-- [ ] **P2.3a** 实现 `PluginService`（`global_plugins` 仓储/校验）与 Electron 插件沙箱隔离及闲置休眠治理 *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [ ] **P2.3a** 实现 `PluginService`（`global_plugins` 仓储/校验）与 Electron `will-attach-webview` 硬沙箱拦截及休眠状态契约 *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P2.3b** 实现最右侧常驻 `GlobalPluginDock`（四区布局、跨项目不卸载重排与管理弹窗） *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.4** 多维 Token 账本聚合、`rateLimits`/Tier 缓存、CSV/JSON 导出与 `UsageReportModal` *(痛点 #9)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.5** [CHECKPOINT] `ExternalIdeService` 预设/安全转义、全工作台右键接入与设置页集成 *(痛点 #14；完成后停机人工验收 P2)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
