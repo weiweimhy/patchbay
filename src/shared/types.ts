@@ -1,0 +1,376 @@
+import type { EngineId, ModelOption, RateLimitInfo, UnifiedMode, UnifiedUsage } from './events'
+
+export type VcsKind = 'git' | 'svn' | 'none'
+
+export type SessionStatus =
+  | 'idle'
+  | 'running'
+  | 'waiting-approval'
+  | 'completed-unread'
+  | 'error'
+
+export interface ProjectGroup {
+  id: string
+  name: string
+  color: string
+  sortOrder: number
+  collapsed: boolean
+  createdAt: number
+}
+
+export interface Project {
+  id: string
+  groupId: string | null
+  name: string
+  rootPath: string
+  vcsType: VcsKind
+  sortOrder: number
+  defaultEngine: EngineId
+  createdAt: number
+}
+
+export interface SessionGroup {
+  id: string
+  projectId: string
+  name: string
+  sortOrder: number
+  collapsed: boolean
+  createdAt: number
+}
+
+export interface Session {
+  id: string
+  projectId: string
+  groupId: string | null
+  title: string
+  engine: EngineId
+  externalSessionId: string | null
+  model: string | null
+  mode: UnifiedMode
+  status: SessionStatus
+  unread: boolean
+  pinned: boolean
+  neverExpire: boolean
+  sortOrder: number
+  tags: string[]
+  lastActiveAt: number
+  archivedAt: number | null
+  createdAt: number
+}
+
+export interface UsageRecord {
+  id: string
+  sessionId: string
+  projectId: string
+  engine: EngineId
+  model: string | null
+  turnId: string | null
+  inputTokens: number
+  outputTokens: number
+  cachedReadTokens: number
+  cachedWriteTokens: number
+  reasoningTokens: number
+  totalTokens: number
+  contextUsed: number | null
+  contextWindow: number | null
+  durationMs: number | null
+  createdAt: number
+}
+
+export interface SessionUsageSummary {
+  sessionId: string
+  turnCount: number
+  inputTokens: number
+  outputTokens: number
+  cachedReadTokens: number
+  cachedWriteTokens: number
+  reasoningTokens: number
+  totalTokens: number
+  latestContextUsed: number | null
+  latestContextWindow: number | null
+  cacheHitRate: number
+}
+
+export interface DiffBaselineRecord {
+  sessionId: string
+  relPath: string
+  baselineBlobPath: string | null
+  status: 'modified' | 'added' | 'deleted' | 'accepted' | 'reverted'
+  updatedAt: number
+}
+
+export interface GlobalPlugin {
+  id: string
+  name: string
+  icon: string
+  entryUrlOrPath: string
+  sortOrder: number
+  enabled: boolean
+  pinned: boolean
+}
+
+export interface ChatToolCallItem {
+  callId: string
+  name: string
+  argsPreview: string
+  status: 'running' | 'done' | 'error'
+  outputPreview?: string
+}
+
+export interface ChatCheckpointItem {
+  checkpointId: string
+  filePath: string
+  summaryMarkdown: string
+  triggerReason: string
+  createdAt: number
+}
+
+export interface ChatMessage {
+  id: string
+  sessionId: string
+  role: 'user' | 'assistant' | 'system' | 'checkpoint'
+  content: string
+  thinking?: string
+  toolCalls?: ChatToolCallItem[]
+  warnings?: string[]
+  attachments?: StagedAttachment[]
+  usage?: UnifiedUsage
+  checkpoint?: ChatCheckpointItem
+  createdAt: number
+}
+
+export interface PendingApproval {
+  sessionId: string
+  requestId: string
+  kind: 'file' | 'command' | 'other'
+  summary: string
+  rawPayload: unknown
+  createdAt: number
+}
+
+export interface CliProbeItem {
+  name: 'agy' | 'codex' | 'git' | 'svn'
+  available: boolean
+  version: string | null
+  executablePath: string | null
+  message: string
+  details?: Record<string, unknown>
+}
+
+export interface EnvironmentProbeResult {
+  checkedAt: number
+  agy: CliProbeItem
+  codex: CliProbeItem
+  git: CliProbeItem
+  svn: CliProbeItem
+}
+
+export interface AutoCompactOverride {
+  enabled?: boolean
+  maxTokens?: number | null
+  contextRatio?: number | null
+}
+
+export interface AutoCompactConfig {
+  enabled: boolean
+  maxTokens: number | null
+  contextRatio: number | null
+  overrides: Record<string, AutoCompactOverride>
+}
+
+export interface TtlPolicyConfig {
+  tmpAndTrashDays: number
+  acceptedBaselinesDays: number
+  pendingBaselinesDays: number
+  checkpointsAndHandoffDays: number
+  maxDiskBytes: number
+}
+
+export interface PatchbaySettings {
+  svnPath: string | null
+  defaultEngine: EngineId
+  defaultMode: UnifiedMode
+  autoCompact: AutoCompactConfig
+  ttl: TtlPolicyConfig
+}
+
+export interface FileTreeEntry {
+  name: string
+  relPath: string
+  isDirectory: boolean
+  size: number
+  mtimeMs: number
+}
+
+export interface FileContentResult {
+  relPath: string
+  absPath: string
+  content: string
+  encoding: string
+  lineEnding: 'CRLF' | 'LF'
+  isBinary: boolean
+  truncated: boolean
+  lineCount: number
+  mtimeMs: number
+}
+
+export interface FileSearchMatch {
+  relPath: string
+  name: string
+}
+
+export interface StagedAttachment {
+  id: string
+  fileName: string
+  absPath: string
+  mimeType: string
+  size: number
+}
+
+export type DiffBaselineSource = 'session' | 'vcs'
+
+export interface DiffHunk {
+  id: string
+  index: number
+  oldStart: number
+  oldLines: number
+  newStart: number
+  newLines: number
+  removedLines: string[]
+  addedLines: string[]
+}
+
+export interface FileDiffSummary {
+  relPath: string
+  status: 'modified' | 'added' | 'deleted' | 'accepted' | 'reverted'
+  hasBaseline: boolean
+  externalConflict: boolean
+  hunkCount: number
+  addedLineCount: number
+  removedLineCount: number
+  updatedAt: number
+}
+
+export type DiffBaselineState = 'snapshot' | 'confirmed-new' | 'unavailable'
+
+export interface FileDiffView {
+  relPath: string
+  baselineSource: DiffBaselineSource
+  baselineState: DiffBaselineState
+  baselineContent: string
+  diskContent: string
+  baselineExists: boolean
+  diskExists: boolean
+  isBinary: boolean
+  canMutate: boolean
+  diskSha256: string
+  lineEnding: 'CRLF' | 'LF'
+  hunks: DiffHunk[]
+  externalConflict: boolean
+  canUndo: boolean
+  diskMtimeMs: number | null
+}
+
+export interface DiffMutationResult {
+  view: FileDiffView
+  undoId?: string
+  trashPath?: string
+}
+
+export interface VcsFileStatus {
+  relPath: string
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted'
+  staged?: boolean
+  origPath?: string
+}
+
+export interface VcsCommit {
+  rev: string
+  shortRev: string
+  author: string
+  date: string
+  message: string
+  files?: string[]
+}
+
+export interface VcsFileDiff {
+  relPath: string
+  status: 'modified' | 'added' | 'deleted' | 'renamed'
+  oldContent: string
+  newContent: string
+  patchText?: string
+}
+
+export interface VcsBlameLine {
+  lineNumber: number
+  rev: string
+  author: string
+  date: string
+  content: string
+}
+
+export interface VcsDiscardResult {
+  backupId?: string
+  relPath: string
+  trashPath: string | null
+  restored: boolean
+}
+
+export interface TerminalTabInfo {
+  terminalId: string
+  projectId: string
+  title: string
+  cwd: string
+  shell: string
+  alive: boolean
+  createdAt: number
+}
+
+export interface CacheCategoryUsage {
+  category: 'tmp' | 'trash' | 'baselines' | 'checkpoints' | 'handoff' | 'other'
+  bytes: number
+  fileCount: number
+}
+
+export interface CacheStats {
+  dataRoot: string
+  totalBytes: number
+  maxDiskBytes: number
+  sessionCount: number
+  pinnedOrExemptCount: number
+  categories: CacheCategoryUsage[]
+}
+
+export interface TtlCleanupResult {
+  removedFiles: number
+  freedBytes: number
+  skippedSessions: number
+  pendingBaselineWarnings: Array<{ sessionId: string; title: string; ageDays: number }>
+  lruEvictedBytes: number
+}
+
+export interface MarkdownExportOptions {
+  includeThinking: boolean
+  includeToolCalls: boolean
+  includeUsageHeader: boolean
+}
+
+export interface MarkdownExportResult {
+  fileName: string
+  markdown: string
+  savedPath?: string
+}
+
+export interface SessionBatchAction {
+  sessionIds: string[]
+  action: 'archive' | 'unarchive' | 'pin' | 'unpin' | 'add-tag' | 'remove-tag' | 'move-group' | 'delete'
+  tag?: string
+  groupId?: string | null
+}
+
+export interface SessionRuntimeState {
+  sessionId: string
+  models: ModelOption[]
+  rateLimit?: RateLimitInfo
+  pendingApprovals: PendingApproval[]
+}

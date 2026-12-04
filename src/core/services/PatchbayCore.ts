@@ -1,0 +1,998 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type {
+  EngineId,
+  EventEnvelope,
+  ModelOption,
+  RateLimitInfo,
+  TerminalEvent,
+  UnifiedEvent,
+  UnifiedMode,
+  UnifiedUsage
+} from '@shared/events'
+import type { WorkspaceSnapshot } from '@shared/transport'
+import type {
+  CacheStats,
+  ChatMessage,
+  DiffBaselineSource,
+  DiffMutationResult,
+  EnvironmentProbeResult,
+  FileContentResult,
+  FileDiffSummary,
+  FileDiffView,
+  FileSearchMatch,
+  FileTreeEntry,
+  MarkdownExportOptions,
+  MarkdownExportResult,
+  PatchbaySettings,
+  PendingApproval,
+  Project,
+  ProjectGroup,
+  Session,
+  SessionBatchAction,
+  SessionGroup,
+  SessionRuntimeState,
+  SessionUsageSummary,
+  StagedAttachment,
+  TerminalTabInfo,
+  TtlCleanupResult,
+  UsageRecord,
+  VcsBlameLine,
+  VcsCommit,
+  VcsDiscardResult,
+  VcsFileDiff,
+  VcsFileStatus,
+  VcsKind
+} from '@shared/types'
+import { EventRingBuffer } from '../adapters/EventRingBuffer'
+import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
+import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
+import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
+import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
+import { SettingsStore } from '../config/SettingsStore'
+import { PatchbayDatabase } from '../db/Database'
+import { PatchbayRepository } from '../db/repositories'
+import { BaselineManager } from '../diff/BaselineManager'
+import { DiffService } from '../diff/DiffService'
+import { formatSessionMarkdown } from '../export/MarkdownExportService'
+import { FileTreeService } from '../files/FileTreeService'
+import { createPatchbayPaths, type PatchbayPaths } from '../paths'
+import { TerminalManager } from '../terminal/TerminalManager'
+import { TtlCleanupService } from '../ttl/TtlCleanupService'
+import { VcsService } from '../vcs/VcsService'
+import { ProbeService } from './ProbeService'
+import { SessionMessageStore } from './SessionMessageStore'
+
+export interface PatchbayCoreOptions {
+  dataRoot?: string
+  inMemoryDb?: boolean
+  adapters?: Partial<Record<EngineId, IAgentAdapter>>
+  probeService?: ProbeService
+}
+
+interface ActiveTurnBuffer {
+  assistantMessageId: string
+  startedAt: number
+  text: string
+  thinking: string
+  toolCalls: NonNullable<ChatMessage['toolCalls']>
+  warnings: string[]
+  latestUsage?: UnifiedUsage
+}
+
+/**
+ * Pure Node.js local core (Invariant #10: ZERO Electron imports!).
+ * Served locally by Electron IPC in P0-P3 and ready for P4 HTTP/WS gateway reuse.
+ */
+export class PatchbayCore {
+  public readonly paths: PatchbayPaths
+  public readonly settings: SettingsStore
+  public readonly database: PatchbayDatabase
+  public readonly repo: PatchbayRepository
+  public readonly probe: ProbeService
+  public readonly files: FileTreeService
+  public readonly vcs: VcsService
+  public readonly baselines: BaselineManager
+  public readonly diff: DiffService
+  public readonly terminals: TerminalManager
+  public readonly autoCompact: AutoCompactService
+  public readonly ttl: TtlCleanupService
+  public readonly messageStore: SessionMessageStore
+  public readonly events: EventRingBuffer
+
+  private readonly adapters: Record<EngineId, IAgentAdapter>
+  private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
+  private readonly modelsBySession = new Map<string, ModelOption[]>()
+  private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
+  private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
+  private readonly activeTurns = new Map<string, ActiveTurnBuffer>()
+  private readonly compactingSessions = new Set<string>()
+
+  constructor(options?: PatchbayCoreOptions) {
+    this.paths = createPatchbayPaths(options?.dataRoot)
+    this.paths.ensureBaseDirs()
+    this.settings = new SettingsStore(this.paths)
+    this.settings.init()
+
+    this.database = new PatchbayDatabase(this.paths, options?.inMemoryDb ?? false)
+    this.repo = new PatchbayRepository(this.database.db)
+    this.probe = options?.probeService ?? new ProbeService()
+    this.files = new FileTreeService(this.paths)
+    this.vcs = new VcsService(this.paths, this.settings)
+    this.baselines = new BaselineManager(this.paths, this.repo)
+    this.diff = new DiffService(this.baselines, this.vcs)
+    this.terminals = new TerminalManager()
+    this.autoCompact = new AutoCompactService(this.paths)
+    this.ttl = new TtlCleanupService(this.paths, this.repo)
+    this.messageStore = new SessionMessageStore(this.paths)
+    this.events = new EventRingBuffer(500)
+
+    this.adapters = {
+      agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
+      codex: options?.adapters?.codex ?? new CodexAppServerAdapter()
+    }
+  }
+
+  // ---------------- Event Subscriptions ----------------
+
+  subscribeSessionEvents(listener: (envelope: EventEnvelope) => void): () => void {
+    this.sessionListeners.add(listener)
+    return () => {
+      this.sessionListeners.delete(listener)
+    }
+  }
+
+  replaySessionEvents(sessionId: string, afterSeq: number): EventEnvelope[] {
+    return this.events.replayAfter(sessionId, afterSeq)
+  }
+
+  subscribeTerminalEvents(listener: (event: TerminalEvent) => void): () => void {
+    return this.terminals.subscribe(listener)
+  }
+
+  private emitSessionEvent(sessionId: string, event: UnifiedEvent): EventEnvelope {
+    const envelope = this.events.push(sessionId, event)
+    for (const listener of this.sessionListeners) {
+      listener(envelope)
+    }
+    return envelope
+  }
+
+  // ---------------- Environment & Settings ----------------
+
+  async probeEnvironment(): Promise<EnvironmentProbeResult> {
+    const cfg = this.settings.get()
+    return this.probe.probeAll({ svnPath: cfg.svnPath })
+  }
+
+  getSettings(): PatchbaySettings {
+    return this.settings.get()
+  }
+
+  updateSettings(patch: Partial<PatchbaySettings>): PatchbaySettings {
+    return this.settings.update(patch)
+  }
+
+  // ---------------- Projects & Single-Layer Groups ----------------
+
+  getWorkspace(): WorkspaceSnapshot {
+    return {
+      projectGroups: this.repo.listProjectGroups(),
+      projects: this.repo.listProjects(),
+      sessionGroups: this.repo.listSessionGroups(),
+      sessions: this.repo.listSessions()
+    }
+  }
+
+  createProjectGroup(input: { name: string; color?: string }): ProjectGroup {
+    return this.repo.createProjectGroup(input)
+  }
+
+  updateProjectGroup(
+    id: string,
+    patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>>
+  ): ProjectGroup {
+    return this.repo.updateProjectGroup(id, patch)
+  }
+
+  deleteProjectGroup(id: string): void {
+    this.repo.deleteProjectGroup(id)
+  }
+
+  reorderProjectGroups(orderedIds: string[]): void {
+    this.repo.reorderProjectGroups(orderedIds)
+  }
+
+  createProject(input: {
+    name?: string
+    rootPath: string
+    groupId?: string | null
+    defaultEngine?: EngineId
+  }): Project {
+    const resolved = path.resolve(input.rootPath)
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`Project directory does not exist: ${resolved}`)
+    }
+    const existing = this.repo.getProjectByRootPath(resolved)
+    if (existing) return existing
+    const vcsType = this.vcs.detectKind(resolved)
+    const name = input.name?.trim() || path.basename(resolved) || resolved
+    return this.repo.createProject({
+      name,
+      rootPath: resolved,
+      vcsType,
+      groupId: input.groupId ?? null,
+      defaultEngine: input.defaultEngine ?? this.settings.get().defaultEngine
+    })
+  }
+
+  updateProject(
+    id: string,
+    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
+  ): Project {
+    return this.repo.updateProject(id, patch)
+  }
+
+  deleteProject(id: string): void {
+    // Close any live terminals for this project
+    for (const term of this.terminals.listByProject(id)) {
+      this.terminals.close(term.terminalId)
+    }
+    this.repo.deleteProject(id)
+  }
+
+  reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
+    this.repo.reorderProjects(items)
+  }
+
+  // ---------------- Sessions & Single-Layer Session Groups ----------------
+
+  createSessionGroup(input: { projectId: string; name: string }): SessionGroup {
+    return this.repo.createSessionGroup(input)
+  }
+
+  updateSessionGroup(
+    id: string,
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+  ): SessionGroup {
+    return this.repo.updateSessionGroup(id, patch)
+  }
+
+  deleteSessionGroup(id: string): void {
+    this.repo.deleteSessionGroup(id)
+  }
+
+  reorderSessionGroups(projectId: string, orderedIds: string[]): void {
+    this.repo.reorderSessionGroups(projectId, orderedIds)
+  }
+
+  createSession(input: {
+    projectId: string
+    groupId?: string | null
+    title?: string
+    engine: EngineId
+    model?: string | null
+    mode?: UnifiedMode
+  }): Session {
+    const project = this.repo.getProject(input.projectId)
+    if (!project) throw new Error(`Project not found: ${input.projectId}`)
+    const session = this.repo.createSession({
+      ...input,
+      mode: input.mode ?? this.settings.get().defaultMode
+    })
+    this.messageStore.writeMeta(session)
+    return session
+  }
+
+  updateSession(
+    id: string,
+    patch: Partial<
+      Pick<
+        Session,
+        | 'title'
+        | 'groupId'
+        | 'model'
+        | 'mode'
+        | 'pinned'
+        | 'neverExpire'
+        | 'unread'
+        | 'tags'
+        | 'sortOrder'
+        | 'archivedAt'
+      >
+    >
+  ): Session {
+    const existing = this.repo.getSession(id)
+    if (patch.mode !== undefined && existing && patch.mode !== existing.mode) {
+      throw new Error('请通过 setSessionMode 切换会话权限模式以确保底层引擎确认生效。')
+    }
+    const statusReset =
+      patch.unread === false && existing?.status === 'completed-unread'
+        ? { status: 'idle' as const }
+        : {}
+    const updated = this.repo.updateSession(id, { ...patch, ...statusReset })
+    this.messageStore.writeMeta(updated)
+    return updated
+  }
+
+  reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
+    this.repo.reorderSessions(items)
+  }
+
+  async batchSessions(action: SessionBatchAction): Promise<void> {
+    if (action.action === 'delete') {
+      for (const sessionId of action.sessionIds) {
+        await this.deleteSession(sessionId)
+      }
+      return
+    }
+    this.repo.batchSessions(action)
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    const session = this.repo.getSession(id)
+    if (session) {
+      await this.adapters[session.engine].closeSession(id)
+    }
+    this.events.clearSession(id)
+    this.approvalsBySession.delete(id)
+    this.activeTurns.delete(id)
+    this.repo.deleteSession(id)
+  }
+
+  // ---------------- Agent Conversation, Approvals, Usage, Auto-Compact ----------------
+
+  getSessionMessages(sessionId: string): ChatMessage[] {
+    return this.messageStore.readMessages(sessionId)
+  }
+
+  getSessionRuntime(sessionId: string): SessionRuntimeState {
+    const approvals = this.approvalsBySession.get(sessionId)
+    return {
+      sessionId,
+      models: this.modelsBySession.get(sessionId) ?? [],
+      rateLimit: this.rateLimitBySession.get(sessionId),
+      pendingApprovals: approvals ? [...approvals.values()] : []
+    }
+  }
+
+  getSessionUsageSummary(sessionId: string): SessionUsageSummary {
+    return this.repo.getSessionUsageSummary(sessionId)
+  }
+
+  listUsageRecords(sessionId?: string): UsageRecord[] {
+    return this.repo.listUsageRecords(sessionId)
+  }
+
+  async setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
+    const session = this.repo.getSession(sessionId)
+    if (!session) throw new Error(`Session not found: ${sessionId}`)
+    // Confirm underlying engine accepted the mode BEFORE persisting to DB
+    await this.adapters[session.engine].setMode(sessionId, mode)
+    return this.repo.updateSession(sessionId, { mode })
+  }
+
+  async sendPrompt(input: {
+    sessionId: string
+    text: string
+    mode?: UnifiedMode
+    model?: string | null
+    thoughtLevel?: string | null
+    attachments?: StagedAttachment[]
+  }): Promise<void> {
+    if (this.compactingSessions.has(input.sessionId)) {
+      throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
+    }
+    if (this.activeTurns.has(input.sessionId)) {
+      throw new Error('当前会话已有进行中的回合，请先等待完成或点击停止。')
+    }
+    const session = this.repo.getSession(input.sessionId)
+    if (!session) throw new Error(`Session not found: ${input.sessionId}`)
+    const project = this.repo.getProject(session.projectId)
+    if (!project) throw new Error(`Project not found: ${session.projectId}`)
+
+    // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
+    const turnBuffer: ActiveTurnBuffer = {
+      assistantMessageId: crypto.randomUUID(),
+      startedAt: Date.now(),
+      text: '',
+      thinking: '',
+      toolCalls: [],
+      warnings: []
+    }
+    this.activeTurns.set(session.id, turnBuffer)
+
+    try {
+      const effectiveMode = input.mode ?? session.mode
+      const effectiveModel = input.model !== undefined ? input.model : session.model
+      if (effectiveMode !== session.mode) {
+        await this.adapters[session.engine].setMode(session.id, effectiveMode)
+      }
+
+      // Persist user message immediately
+      this.messageStore.appendMessage(session.id, {
+        id: crypto.randomUUID(),
+        sessionId: session.id,
+        role: 'user',
+        content: input.text,
+        attachments: input.attachments,
+        createdAt: Date.now()
+      })
+
+      // Snapshot currently modified VCS files before turn starts so session baseline stays accurate
+      try {
+        const vcsChanges = await this.vcs.getStatus(project.rootPath, project.vcsType)
+        for (const ch of vcsChanges.slice(0, 60)) {
+          this.baselines.captureIfMissing(session.id, project.rootPath, ch.relPath)
+        }
+      } catch {
+        // Non-VCS project or status error does not block prompt
+      }
+
+      const updatedSession = this.repo.updateSession(session.id, {
+        mode: effectiveMode,
+        model: effectiveModel,
+        status: 'running',
+        unread: false,
+        lastActiveAt: Date.now()
+      })
+      this.messageStore.writeMeta(updatedSession)
+
+      const adapter = this.adapters[session.engine]
+      const callbacks = this.createAdapterCallbacks(project, session.id)
+
+      await adapter.sendPrompt(
+        {
+          sessionId: session.id,
+          cwd: project.rootPath,
+          text: input.text,
+          mode: effectiveMode,
+          model: effectiveModel,
+          thoughtLevel: input.thoughtLevel ?? null,
+          attachments: input.attachments,
+          externalSessionId: updatedSession.externalSessionId
+        },
+        callbacks
+      )
+    } catch (err) {
+      this.activeTurns.delete(session.id)
+      this.repo.updateSession(session.id, {
+        status: 'error',
+        lastActiveAt: Date.now()
+      })
+      throw err
+    }
+  }
+
+  async respondApproval(input: {
+    sessionId: string
+    requestId: string
+    decision: 'allow' | 'deny'
+  }): Promise<void> {
+    const session = this.repo.getSession(input.sessionId)
+    if (!session) return
+    const map = this.approvalsBySession.get(input.sessionId)
+    map?.delete(input.requestId)
+    if (!map || map.size === 0) {
+      this.repo.updateSession(input.sessionId, { status: 'running' })
+    }
+    await this.adapters[session.engine].respondApproval(
+      input.sessionId,
+      input.requestId,
+      input.decision
+    )
+  }
+
+  async abortTurn(sessionId: string): Promise<void> {
+    const session = this.repo.getSession(sessionId)
+    if (!session) return
+    await this.adapters[session.engine].abortTurn(sessionId)
+    this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+  }
+
+  async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
+    if (this.activeTurns.has(sessionId)) {
+      throw new Error('当前会话有进行中的回合，请等待回合结束后再执行压缩。')
+    }
+    if (this.compactingSessions.has(sessionId)) return
+    this.compactingSessions.add(sessionId)
+    try {
+      const session = this.repo.getSession(sessionId)
+      if (!session) throw new Error(`Session not found: ${sessionId}`)
+      const project = this.repo.getProject(session.projectId)
+      if (!project) throw new Error(`Project not found: ${session.projectId}`)
+
+      const messages = this.messageStore.readMessages(sessionId)
+      const changedFiles = this.baselines.listBaselines(sessionId).map((b) => b.relPath)
+      const checkpoint = this.autoCompact.writeCheckpoint({
+        session,
+        messages,
+        triggerReason: reason,
+        changedFiles
+      })
+
+      // Persist Checkpoint card into conversation history
+      this.messageStore.appendMessage(sessionId, {
+        id: crypto.randomUUID(),
+        sessionId,
+        role: 'checkpoint',
+        content: checkpoint.summaryMarkdown,
+        checkpoint,
+        createdAt: checkpoint.createdAt
+      })
+
+      this.emitSessionEvent(sessionId, {
+        type: 'checkpoint.created',
+        checkpointId: checkpoint.checkpointId,
+        filePath: checkpoint.filePath,
+        summaryMarkdown: checkpoint.summaryMarkdown,
+        triggerReason: checkpoint.triggerReason,
+        createdAt: checkpoint.createdAt
+      })
+
+      const callbacks = this.createAdapterCallbacks(project, sessionId)
+      try {
+        const compactRes = await this.adapters[session.engine].compactSession(
+          sessionId,
+          checkpoint.summaryMarkdown,
+          callbacks
+        )
+        if (compactRes.newExternalSessionId) {
+          this.repo.updateSession(sessionId, {
+            externalSessionId: compactRes.newExternalSessionId
+          })
+        }
+      } catch (err) {
+        this.emitSessionEvent(sessionId, {
+          type: 'warning',
+          message: `底层压缩调用失败（Checkpoint 已安全落盘）：${
+            err instanceof Error ? err.message : String(err)
+          }`
+        })
+      }
+    } finally {
+      this.compactingSessions.delete(sessionId)
+    }
+  }
+
+  stageImageAttachment(input: {
+    sessionId: string
+    fileName: string
+    mimeType: string
+    base64Data: string
+  }): StagedAttachment {
+    return this.files.stageImageAttachment(input)
+  }
+
+  exportSessionMarkdown(
+    sessionId: string,
+    options: MarkdownExportOptions
+  ): MarkdownExportResult {
+    const session = this.repo.getSession(sessionId)
+    if (!session) throw new Error(`Session not found: ${sessionId}`)
+    const project = this.repo.getProject(session.projectId)
+    if (!project) throw new Error(`Project not found: ${session.projectId}`)
+    const messages = this.messageStore.readMessages(sessionId)
+    const usageSummary = this.repo.getSessionUsageSummary(sessionId)
+    return formatSessionMarkdown({ project, session, messages, usageSummary, options })
+  }
+
+  // ---------------- Files & Link Interception ----------------
+
+  private requireProject(projectId: string): Project {
+    const p = this.repo.getProject(projectId)
+    if (!p) throw new Error(`Project not found: ${projectId}`)
+    return p
+  }
+
+  listDirectory(projectId: string, relDir = ''): FileTreeEntry[] {
+    return this.files.listDirectory(this.requireProject(projectId).rootPath, relDir)
+  }
+
+  readProjectFile(projectId: string, relPath: string): FileContentResult {
+    return this.files.readFile(this.requireProject(projectId).rootPath, relPath)
+  }
+
+  searchProjectFiles(projectId: string, query: string, limit = 40): FileSearchMatch[] {
+    return this.files.searchFiles(this.requireProject(projectId).rootPath, query, limit)
+  }
+
+  resolveWorkspaceLink(projectId: string, rawHref: string) {
+    return this.files.resolveLink(this.requireProject(projectId).rootPath, rawHref)
+  }
+
+  // ---------------- Full-File Inline Diff & Baseline ----------------
+
+  listSessionDiffs(sessionId: string): FileDiffSummary[] {
+    const session = this.repo.getSession(sessionId)
+    if (!session) return []
+    const project = this.repo.getProject(session.projectId)
+    if (!project) return []
+    return this.diff.listSessionDiffs(sessionId, project.rootPath)
+  }
+
+  async getFileDiff(
+    projectId: string,
+    relPath: string,
+    opts: { sessionId?: string | null; source: DiffBaselineSource }
+  ): Promise<FileDiffView> {
+    const project = this.requireProject(projectId)
+    if (opts.sessionId) {
+      const session = this.repo.getSession(opts.sessionId)
+      if (!session || session.projectId !== projectId) {
+        throw new Error(
+          `跨项目读取 Diff 已拦截：会话 ${opts.sessionId} 不属于项目 ${projectId}`
+        )
+      }
+    }
+    return this.diff.getFileDiff(project.rootPath, relPath, {
+      sessionId: opts.sessionId,
+      source: opts.source,
+      vcsKind: project.vcsType
+    })
+  }
+
+  captureBaseline(sessionId: string, relPath: string): void {
+    const session = this.repo.getSession(sessionId)
+    if (!session) throw new Error(`Session not found: ${sessionId}`)
+    const project = this.requireProject(session.projectId)
+    this.diff.captureBaseline(sessionId, project.rootPath, relPath)
+  }
+
+  private requireSessionAndOwnedProject(
+    sessionId: string,
+    expectedProjectId?: string
+  ): { session: Session; project: Project } {
+    const session = this.repo.getSession(sessionId)
+    if (!session) throw new Error(`Session not found: ${sessionId}`)
+    if (expectedProjectId && session.projectId !== expectedProjectId) {
+      throw new Error(
+        `跨项目操作已拦截：会话 ${sessionId} 归属项目 ${session.projectId}，与当前工作台项目 ${expectedProjectId} 不一致`
+      )
+    }
+    const project = this.requireProject(session.projectId)
+    return { session, project }
+  }
+
+  async acceptDiffHunk(
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult> {
+    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    return this.diff.acceptHunk(
+      sessionId,
+      project.rootPath,
+      relPath,
+      hunkIndex,
+      project.vcsType,
+      opts?.expectedDiskSha256
+    )
+  }
+
+  async revertDiffHunk(
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult> {
+    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    return this.diff.revertHunk(
+      sessionId,
+      project.rootPath,
+      relPath,
+      hunkIndex,
+      project.vcsType,
+      opts?.expectedDiskSha256
+    )
+  }
+
+  async acceptAllDiff(
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult> {
+    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    return this.diff.acceptAll(
+      sessionId,
+      project.rootPath,
+      relPath,
+      project.vcsType,
+      opts?.expectedDiskSha256
+    )
+  }
+
+  async revertAllDiff(
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult> {
+    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    return this.diff.revertAll(
+      sessionId,
+      project.rootPath,
+      relPath,
+      project.vcsType,
+      opts?.expectedDiskSha256
+    )
+  }
+
+  async undoDiffAction(
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult> {
+    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    return this.diff.undoAction(
+      sessionId,
+      project.rootPath,
+      relPath,
+      project.vcsType,
+      opts?.expectedDiskSha256
+    )
+  }
+
+  // ---------------- Unified VCS (Git & SVN) ----------------
+
+  getVcsKind(projectId: string): VcsKind {
+    const project = this.requireProject(projectId)
+    const detected = this.vcs.detectKind(project.rootPath)
+    if (detected !== project.vcsType) {
+      this.repo.updateProject(projectId, { vcsType: detected })
+    }
+    return detected
+  }
+
+  async getVcsStatus(projectId: string): Promise<VcsFileStatus[]> {
+    const project = this.requireProject(projectId)
+    return this.vcs.getStatus(project.rootPath, project.vcsType)
+  }
+
+  async getVcsLog(
+    projectId: string,
+    opts: { limit: number; filePath?: string; offset?: number }
+  ): Promise<VcsCommit[]> {
+    const project = this.requireProject(projectId)
+    return this.vcs.getLog(project.rootPath, opts, project.vcsType)
+  }
+
+  async getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]> {
+    const project = this.requireProject(projectId)
+    return this.vcs.getCommitDiff(project.rootPath, rev, project.vcsType)
+  }
+
+  async getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]> {
+    const project = this.requireProject(projectId)
+    return this.vcs.getBlame(project.rootPath, relPath, project.vcsType)
+  }
+
+  async vcsRevertFiles(
+    projectId: string,
+    relPaths: string[],
+    sessionId?: string | null
+  ): Promise<VcsDiscardResult[]> {
+    const project = this.requireProject(projectId)
+    return this.vcs.safeRevertFiles(project.rootPath, relPaths, sessionId, project.vcsType)
+  }
+
+  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): void {
+    const project = this.requireProject(projectId)
+    this.vcs.restoreFromTrash(project.rootPath, relPath, trashPath)
+  }
+
+  async vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string> {
+    const project = this.requireProject(projectId)
+    return this.vcs.commit(project.rootPath, relPaths, message, project.vcsType)
+  }
+
+  // ---------------- Persistent Terminals (Project-Scoped) ----------------
+
+  listTerminals(projectId: string): TerminalTabInfo[] {
+    return this.terminals.listByProject(projectId)
+  }
+
+  createTerminal(projectId: string, title?: string): TerminalTabInfo {
+    const project = this.requireProject(projectId)
+    return this.terminals.create(projectId, project.rootPath, title)
+  }
+
+  writeTerminal(terminalId: string, data: string): void {
+    this.terminals.write(terminalId, data)
+  }
+
+  resizeTerminal(terminalId: string, cols: number, rows: number): void {
+    this.terminals.resize(terminalId, cols, rows)
+  }
+
+  closeTerminal(terminalId: string): void {
+    this.terminals.close(terminalId)
+  }
+
+  // ---------------- TTL & Cache ----------------
+
+  getCacheStats(): CacheStats {
+    return this.ttl.getCacheStats(this.settings.get().ttl)
+  }
+
+  runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): TtlCleanupResult {
+    return this.ttl.runCleanup(this.settings.get().ttl, options)
+  }
+
+  // ---------------- Shutdown ----------------
+
+  async dispose(): Promise<void> {
+    this.terminals.disposeAll()
+    await Promise.all([this.adapters.agy.disposeAll(), this.adapters.codex.disposeAll()])
+    this.database.close()
+  }
+
+  // ---------------- Internal Adapter Event Handling ----------------
+
+  private createAdapterCallbacks(project: Project, sessionId: string): AgentAdapterCallbacks {
+    return {
+      onExternalSessionId: (sid, extId) => {
+        if (this.repo.getSession(sid)) {
+          this.repo.updateSession(sid, { externalSessionId: extId })
+        }
+      },
+      onEvent: (sid, event) => {
+        this.handleAdapterEvent(project, sid, event)
+      }
+    }
+  }
+
+  private handleAdapterEvent(project: Project, sessionId: string, event: UnifiedEvent): void {
+    const turn = this.activeTurns.get(sessionId)
+
+    switch (event.type) {
+      case 'session.meta': {
+        if (event.models && event.models.length > 0) {
+          this.modelsBySession.set(sessionId, event.models)
+        }
+        if (event.rateLimit) {
+          this.rateLimitBySession.set(sessionId, event.rateLimit)
+        }
+        if (event.title && this.repo.getSession(sessionId)) {
+          const cur = this.repo.getSession(sessionId)!
+          if (cur.title === '新会话' || cur.title.startsWith('新会话')) {
+            this.repo.updateSession(sessionId, { title: event.title })
+          }
+        }
+        break
+      }
+      case 'text.delta': {
+        if (turn) turn.text += event.text
+        break
+      }
+      case 'thinking.delta': {
+        if (turn) turn.thinking += event.text
+        break
+      }
+      case 'tool.call': {
+        if (turn) {
+          const idx = turn.toolCalls.findIndex((t) => t.callId === event.callId)
+          const item = {
+            callId: event.callId,
+            name: event.name,
+            argsPreview: event.argsPreview,
+            status: event.status,
+            outputPreview: event.outputPreview
+          }
+          if (idx >= 0) turn.toolCalls[idx] = item
+          else turn.toolCalls.push(item)
+        }
+        break
+      }
+      case 'warning': {
+        if (turn) turn.warnings.push(event.message)
+        break
+      }
+      case 'approval.request': {
+        let map = this.approvalsBySession.get(sessionId)
+        if (!map) {
+          map = new Map()
+          this.approvalsBySession.set(sessionId, map)
+        }
+        map.set(event.requestId, {
+          sessionId,
+          requestId: event.requestId,
+          kind: event.kind,
+          summary: event.summary,
+          rawPayload: event.rawPayload,
+          createdAt: Date.now()
+        })
+        if (this.repo.getSession(sessionId)) {
+          this.repo.updateSession(sessionId, { status: 'waiting-approval' })
+        }
+        break
+      }
+      case 'usage.updated': {
+        if (turn) turn.latestUsage = event.usage
+        break
+      }
+      case 'turn.completed': {
+        const session = this.repo.getSession(sessionId)
+        const durationMs = turn ? Date.now() - turn.startedAt : null
+        const usage = event.usage ?? turn?.latestUsage
+
+        if (turn) {
+          this.messageStore.appendMessage(sessionId, {
+            id: turn.assistantMessageId,
+            sessionId,
+            role: 'assistant',
+            content: turn.text,
+            thinking: turn.thinking || undefined,
+            toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
+            warnings: turn.warnings.length > 0 ? turn.warnings : undefined,
+            usage,
+            createdAt: Date.now()
+          })
+          this.activeTurns.delete(sessionId)
+        }
+
+        if (session) {
+          if (usage) {
+            this.repo.insertUsageRecord({
+              sessionId: session.id,
+              projectId: project.id,
+              engine: session.engine,
+              model: session.model,
+              turnId: event.turnId,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cachedReadTokens: usage.cachedReadTokens,
+              cachedWriteTokens: usage.cachedWriteTokens,
+              reasoningTokens: usage.reasoningTokens,
+              totalTokens: usage.totalTokens,
+              contextUsed: usage.contextUsed ?? null,
+              contextWindow: usage.contextWindow ?? null,
+              durationMs
+            })
+          }
+
+          const stopLower = event.stopReason.toLowerCase()
+          const isFailedOrCancelled =
+            stopLower === 'failed' ||
+            stopLower === 'error' ||
+            stopLower === 'cancelled' ||
+            stopLower === 'canceled' ||
+            stopLower === 'interrupted'
+
+          const updated = this.repo.updateSession(session.id, {
+            status: isFailedOrCancelled ? 'error' : 'completed-unread',
+            unread: !isFailedOrCancelled,
+            lastActiveAt: Date.now()
+          })
+          this.messageStore.writeMeta(updated)
+
+          // Emit turn.completed first, then evaluate dual-threshold Auto-Compact only on normal completion
+          this.emitSessionEvent(sessionId, event)
+
+          if (!isFailedOrCancelled && usage) {
+            const evalRes = evaluateAutoCompact(this.settings.get().autoCompact, updated, usage)
+            if (evalRes.shouldCompact && evalRes.reason) {
+              void this.triggerCompact(sessionId, evalRes.reason)
+            }
+          }
+          return
+        }
+        break
+      }
+      case 'error': {
+        if (this.repo.getSession(sessionId)) {
+          this.repo.updateSession(sessionId, {
+            status: 'error',
+            lastActiveAt: Date.now()
+          })
+        }
+        break
+      }
+      default:
+        break
+    }
+
+    this.emitSessionEvent(sessionId, event)
+  }
+}

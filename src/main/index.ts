@@ -1,0 +1,109 @@
+import path from 'node:path'
+import { app, BrowserWindow, shell } from 'electron'
+import { PatchbayCore } from '@core/services/PatchbayCore'
+import { registerIpcBridge } from './ipc/registerIpc'
+
+let mainWindow: BrowserWindow | null = null
+let core: PatchbayCore | null = null
+let unregisterIpc: (() => void) | null = null
+let idleTtlTimer: NodeJS.Timeout | null = null
+let isQuitting = false
+
+function createMainWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1480,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 680,
+    title: 'Patchbay',
+    backgroundColor: '#0f1117',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  // Prevent accidental external navigation on Markdown / file links
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    if (devUrl) {
+      try {
+        if (new URL(url).origin === new URL(devUrl).origin) return
+      } catch {
+        // fall through to preventDefault
+      }
+    }
+    event.preventDefault()
+  })
+
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+}
+
+async function shutdownCleanly(): Promise<void> {
+  if (idleTtlTimer) {
+    clearTimeout(idleTtlTimer)
+    idleTtlTimer = null
+  }
+  if (unregisterIpc) {
+    unregisterIpc()
+    unregisterIpc = null
+  }
+  if (core) {
+    const instance = core
+    core = null
+    await instance.dispose()
+  }
+}
+
+app.whenReady().then(() => {
+  core = new PatchbayCore()
+  unregisterIpc = registerIpcBridge(core, () => mainWindow)
+  createMainWindow()
+
+  // Startup idle-time tiered TTL cleanup (never touches pinned/neverExpire or usage_records)
+  idleTtlTimer = setTimeout(() => {
+    try {
+      core?.runTtlCleanup()
+    } catch {
+      // ignore non-critical background GC error
+    }
+  }, 8000)
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow()
+    }
+  })
+})
+
+app.on('before-quit', (event) => {
+  if (isQuitting) return
+  event.preventDefault()
+  isQuitting = true
+  void shutdownCleanly().finally(() => {
+    app.quit()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})

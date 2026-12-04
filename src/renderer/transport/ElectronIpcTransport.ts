@@ -1,0 +1,215 @@
+import type { IPatchbayTransport } from '@shared/transport'
+
+type UnwrapPromise<T> = T extends Promise<infer U> ? U : T
+
+function invoke<T>(method: string, ...args: unknown[]): Promise<UnwrapPromise<T>> {
+  return window.patchbayApi.invoke<UnwrapPromise<T>>(method, ...args)
+}
+
+/**
+ * Default P0-P3 Renderer transport backed by Electron Preload IPC.
+ * All UI stores and components depend only on IPatchbayTransport so P4 can swap in WebSocketTransport.
+ */
+export class ElectronIpcTransport implements IPatchbayTransport {
+  probeEnvironment = () => invoke<ReturnType<IPatchbayTransport['probeEnvironment']>>('probeEnvironment')
+  getSettings = () => invoke<ReturnType<IPatchbayTransport['getSettings']>>('getSettings')
+  updateSettings = (patch: Parameters<IPatchbayTransport['updateSettings']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['updateSettings']>>('updateSettings', patch)
+  pickDirectory = () => invoke<ReturnType<IPatchbayTransport['pickDirectory']>>('pickDirectory')
+  pickExecutable = (title?: string) =>
+    invoke<ReturnType<IPatchbayTransport['pickExecutable']>>('pickExecutable', title)
+
+  getWorkspace = () => invoke<ReturnType<IPatchbayTransport['getWorkspace']>>('getWorkspace')
+  createProjectGroup = (input: Parameters<IPatchbayTransport['createProjectGroup']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['createProjectGroup']>>('createProjectGroup', input)
+  updateProjectGroup = (
+    id: string,
+    patch: Parameters<IPatchbayTransport['updateProjectGroup']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['updateProjectGroup']>>('updateProjectGroup', id, patch)
+  deleteProjectGroup = (id: string) => invoke<void>('deleteProjectGroup', id)
+  reorderProjectGroups = (orderedIds: string[]) => invoke<void>('reorderProjectGroups', orderedIds)
+
+  createProject = (input: Parameters<IPatchbayTransport['createProject']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['createProject']>>('createProject', input)
+  updateProject = (id: string, patch: Parameters<IPatchbayTransport['updateProject']>[1]) =>
+    invoke<ReturnType<IPatchbayTransport['updateProject']>>('updateProject', id, patch)
+  deleteProject = (id: string) => invoke<void>('deleteProject', id)
+  reorderProjects = (items: Parameters<IPatchbayTransport['reorderProjects']>[0]) =>
+    invoke<void>('reorderProjects', items)
+
+  createSessionGroup = (input: Parameters<IPatchbayTransport['createSessionGroup']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['createSessionGroup']>>('createSessionGroup', input)
+  updateSessionGroup = (
+    id: string,
+    patch: Parameters<IPatchbayTransport['updateSessionGroup']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['updateSessionGroup']>>('updateSessionGroup', id, patch)
+  deleteSessionGroup = (id: string) => invoke<void>('deleteSessionGroup', id)
+  reorderSessionGroups = (projectId: string, orderedIds: string[]) =>
+    invoke<void>('reorderSessionGroups', projectId, orderedIds)
+
+  createSession = (input: Parameters<IPatchbayTransport['createSession']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['createSession']>>('createSession', input)
+  updateSession = (id: string, patch: Parameters<IPatchbayTransport['updateSession']>[1]) =>
+    invoke<ReturnType<IPatchbayTransport['updateSession']>>('updateSession', id, patch)
+  reorderSessions = (items: Parameters<IPatchbayTransport['reorderSessions']>[0]) =>
+    invoke<void>('reorderSessions', items)
+  batchSessions = (action: Parameters<IPatchbayTransport['batchSessions']>[0]) =>
+    invoke<void>('batchSessions', action)
+  deleteSession = (id: string) => invoke<void>('deleteSession', id)
+
+  getSessionMessages = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getSessionMessages']>>('getSessionMessages', sessionId)
+  getSessionRuntime = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getSessionRuntime']>>('getSessionRuntime', sessionId)
+  getSessionUsageSummary = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getSessionUsageSummary']>>(
+      'getSessionUsageSummary',
+      sessionId
+    )
+  listUsageRecords = (sessionId?: string) =>
+    invoke<ReturnType<IPatchbayTransport['listUsageRecords']>>('listUsageRecords', sessionId)
+  sendPrompt = (input: Parameters<IPatchbayTransport['sendPrompt']>[0]) =>
+    invoke<void>('sendPrompt', input)
+  setSessionMode = (sessionId: string, mode: Parameters<IPatchbayTransport['setSessionMode']>[1]) =>
+    invoke<ReturnType<IPatchbayTransport['setSessionMode']>>('setSessionMode', sessionId, mode)
+  respondApproval = (input: Parameters<IPatchbayTransport['respondApproval']>[0]) =>
+    invoke<void>('respondApproval', input)
+  abortTurn = (sessionId: string) => invoke<void>('abortTurn', sessionId)
+  triggerCompact = (sessionId: string, reason?: string) =>
+    invoke<void>('triggerCompact', sessionId, reason)
+  stageImageAttachment = (input: Parameters<IPatchbayTransport['stageImageAttachment']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['stageImageAttachment']>>('stageImageAttachment', input)
+  exportSessionMarkdown = (
+    sessionId: string,
+    options: Parameters<IPatchbayTransport['exportSessionMarkdown']>[1],
+    saveToDisk?: boolean
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['exportSessionMarkdown']>>(
+      'exportSessionMarkdown',
+      sessionId,
+      options,
+      saveToDisk
+    )
+  replaySessionEvents = (sessionId: string, afterSeq: number) =>
+    invoke<ReturnType<IPatchbayTransport['replaySessionEvents']>>(
+      'replaySessionEvents',
+      sessionId,
+      afterSeq
+    )
+  subscribeSessionEvents = (
+    listener: Parameters<IPatchbayTransport['subscribeSessionEvents']>[0]
+  ) => window.patchbayApi.onSessionEvent(listener)
+
+  listDirectory = (projectId: string, relDir?: string) =>
+    invoke<ReturnType<IPatchbayTransport['listDirectory']>>('listDirectory', projectId, relDir)
+  readProjectFile = (projectId: string, relPath: string) =>
+    invoke<ReturnType<IPatchbayTransport['readProjectFile']>>('readProjectFile', projectId, relPath)
+  searchProjectFiles = (projectId: string, query: string, limit?: number) =>
+    invoke<ReturnType<IPatchbayTransport['searchProjectFiles']>>(
+      'searchProjectFiles',
+      projectId,
+      query,
+      limit
+    )
+  resolveWorkspaceLink = (projectId: string, rawHref: string) =>
+    invoke<ReturnType<IPatchbayTransport['resolveWorkspaceLink']>>(
+      'resolveWorkspaceLink',
+      projectId,
+      rawHref
+    )
+
+  listSessionDiffs = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['listSessionDiffs']>>('listSessionDiffs', sessionId)
+  getFileDiff = (
+    projectId: string,
+    relPath: string,
+    opts: Parameters<IPatchbayTransport['getFileDiff']>[2]
+  ) => invoke<ReturnType<IPatchbayTransport['getFileDiff']>>('getFileDiff', projectId, relPath, opts)
+  captureBaseline = (sessionId: string, relPath: string) =>
+    invoke<void>('captureBaseline', sessionId, relPath)
+  acceptDiffHunk = (
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['acceptDiffHunk']>>(
+      'acceptDiffHunk',
+      sessionId,
+      relPath,
+      hunkIndex,
+      opts
+    )
+  revertDiffHunk = (
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['revertDiffHunk']>>(
+      'revertDiffHunk',
+      sessionId,
+      relPath,
+      hunkIndex,
+      opts
+    )
+  acceptAllDiff = (
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['acceptAllDiff']>>('acceptAllDiff', sessionId, relPath, opts)
+  revertAllDiff = (
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['revertAllDiff']>>('revertAllDiff', sessionId, relPath, opts)
+  undoDiffAction = (
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['undoDiffAction']>>('undoDiffAction', sessionId, relPath, opts)
+
+  getVcsKind = (projectId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsKind']>>('getVcsKind', projectId)
+  getVcsStatus = (projectId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsStatus']>>('getVcsStatus', projectId)
+  getVcsLog = (projectId: string, opts: Parameters<IPatchbayTransport['getVcsLog']>[1]) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsLog']>>('getVcsLog', projectId, opts)
+  getVcsCommitDiff = (projectId: string, rev: string) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsCommitDiff']>>('getVcsCommitDiff', projectId, rev)
+  getVcsBlame = (projectId: string, relPath: string) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsBlame']>>('getVcsBlame', projectId, relPath)
+  vcsRevertFiles = (projectId: string, relPaths: string[], sessionId?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['vcsRevertFiles']>>(
+      'vcsRevertFiles',
+      projectId,
+      relPaths,
+      sessionId
+    )
+  vcsRestoreTrash = (projectId: string, relPath: string, trashPath: string) =>
+    invoke<void>('vcsRestoreTrash', projectId, relPath, trashPath)
+  vcsCommit = (projectId: string, relPaths: string[], message: string) =>
+    invoke<ReturnType<IPatchbayTransport['vcsCommit']>>('vcsCommit', projectId, relPaths, message)
+
+  listTerminals = (projectId: string) =>
+    invoke<ReturnType<IPatchbayTransport['listTerminals']>>('listTerminals', projectId)
+  createTerminal = (projectId: string, title?: string) =>
+    invoke<ReturnType<IPatchbayTransport['createTerminal']>>('createTerminal', projectId, title)
+  writeTerminal = (terminalId: string, data: string) =>
+    invoke<void>('writeTerminal', terminalId, data)
+  resizeTerminal = (terminalId: string, cols: number, rows: number) =>
+    invoke<void>('resizeTerminal', terminalId, cols, rows)
+  closeTerminal = (terminalId: string) => invoke<void>('closeTerminal', terminalId)
+  subscribeTerminalEvents = (
+    listener: Parameters<IPatchbayTransport['subscribeTerminalEvents']>[0]
+  ) => window.patchbayApi.onTerminalEvent(listener)
+
+  getCacheStats = () => invoke<ReturnType<IPatchbayTransport['getCacheStats']>>('getCacheStats')
+  runTtlCleanup = (options?: Parameters<IPatchbayTransport['runTtlCleanup']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['runTtlCleanup']>>('runTtlCleanup', options)
+}
+
+export const transport: IPatchbayTransport = new ElectronIpcTransport()

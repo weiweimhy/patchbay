@@ -1,0 +1,84 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export interface PatchbayPaths {
+  dataRoot: string
+  dbPath: string
+  settingsPath: string
+  workflowsDir: string
+  sessionsDir: string
+  sessionDir(sessionId: string): string
+  sessionMetaPath(sessionId: string): string
+  sessionMessagesPath(sessionId: string): string
+  sessionBaselinesDir(sessionId: string): string
+  sessionCheckpointsDir(sessionId: string): string
+  sessionHandoffDir(sessionId: string): string
+  sessionTrashDir(sessionId: string): string
+  sessionTmpDir(sessionId: string): string
+  ensureBaseDirs(): void
+  ensureSessionDirs(sessionId: string): void
+}
+
+export function resolveDefaultDataRoot(): string {
+  if (process.env.PATCHBAY_DATA_DIR && process.env.PATCHBAY_DATA_DIR.trim().length > 0) {
+    return path.resolve(process.env.PATCHBAY_DATA_DIR.trim())
+  }
+  const appData =
+    process.env.APPDATA ||
+    (process.platform === 'win32'
+      ? path.join(os.homedir(), 'AppData', 'Roaming')
+      : path.join(os.homedir(), '.config'))
+  return path.join(appData, 'patchbay')
+}
+
+function assertSafeSegment(id: string): string {
+  const cleaned = id.trim()
+  if (!cleaned || /[\\/:*?"<>|]/.test(cleaned) || cleaned.includes('..')) {
+    throw new Error(`Invalid session identifier: ${id}`)
+  }
+  return cleaned
+}
+
+export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
+  const dataRoot = path.resolve(customRoot ?? resolveDefaultDataRoot())
+  const dbPath = path.join(dataRoot, 'patchbay.db')
+  const settingsPath = path.join(dataRoot, 'settings.json')
+  const workflowsDir = path.join(dataRoot, 'workflows')
+  const sessionsDir = path.join(dataRoot, 'sessions')
+
+  const sessionDir = (sessionId: string): string =>
+    path.join(sessionsDir, assertSafeSegment(sessionId))
+
+  const paths: PatchbayPaths = {
+    dataRoot,
+    dbPath,
+    settingsPath,
+    workflowsDir,
+    sessionsDir,
+    sessionDir,
+    sessionMetaPath: (sessionId) => path.join(sessionDir(sessionId), 'meta.json'),
+    sessionMessagesPath: (sessionId) => path.join(sessionDir(sessionId), 'messages.json'),
+    sessionBaselinesDir: (sessionId) => path.join(sessionDir(sessionId), 'baselines'),
+    sessionCheckpointsDir: (sessionId) => path.join(sessionDir(sessionId), 'checkpoints'),
+    sessionHandoffDir: (sessionId) => path.join(sessionDir(sessionId), 'handoff'),
+    sessionTrashDir: (sessionId) => path.join(sessionDir(sessionId), 'trash'),
+    sessionTmpDir: (sessionId) => path.join(sessionDir(sessionId), 'tmp'),
+    ensureBaseDirs(): void {
+      fs.mkdirSync(dataRoot, { recursive: true })
+      fs.mkdirSync(workflowsDir, { recursive: true })
+      fs.mkdirSync(sessionsDir, { recursive: true })
+    },
+    ensureSessionDirs(sessionId: string): void {
+      const root = sessionDir(sessionId)
+      fs.mkdirSync(root, { recursive: true })
+      fs.mkdirSync(path.join(root, 'baselines'), { recursive: true })
+      fs.mkdirSync(path.join(root, 'checkpoints'), { recursive: true })
+      fs.mkdirSync(path.join(root, 'handoff'), { recursive: true })
+      fs.mkdirSync(path.join(root, 'trash'), { recursive: true })
+      fs.mkdirSync(path.join(root, 'tmp'), { recursive: true })
+    }
+  }
+
+  return paths
+}

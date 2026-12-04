@@ -1,0 +1,651 @@
+import crypto from 'node:crypto'
+import type { UnifiedMode, UnifiedUsage } from '@shared/events'
+import type { InitializeParams } from './generated/InitializeParams'
+import type { ReasoningEffort } from './generated/ReasoningEffort'
+import type { AskForApproval } from './generated/v2/AskForApproval'
+import type { CommandExecutionRequestApprovalResponse } from './generated/v2/CommandExecutionRequestApprovalResponse'
+import type { FileChangeRequestApprovalResponse } from './generated/v2/FileChangeRequestApprovalResponse'
+import type { SandboxMode } from './generated/v2/SandboxMode'
+import type { SandboxPolicy } from './generated/v2/SandboxPolicy'
+import type { ThreadCompactStartParams } from './generated/v2/ThreadCompactStartParams'
+import type { ThreadStartParams } from './generated/v2/ThreadStartParams'
+import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification'
+import type { TurnStartParams } from './generated/v2/TurnStartParams'
+import type { UserInput } from './generated/v2/UserInput'
+import { JsonRpcStdioClient } from '../JsonRpcStdioClient'
+import type {
+  AgentAdapterCallbacks,
+  AgentPromptParams,
+  AgentStartSessionParams,
+  IAgentAdapter
+} from '../types'
+
+interface PendingCodexApproval {
+  rpcId: string | number
+  method: string
+}
+
+interface CodexSessionRuntime {
+  sessionId: string
+  cwd: string
+  client: JsonRpcStdioClient
+  threadId: string
+  mode: UnifiedMode
+  activeTurnId: string | null
+  turnUsageByTurnId: Map<string, UnifiedUsage>
+  callbacks: AgentAdapterCallbacks
+  approvals: Map<string, PendingCodexApproval>
+  pendingTurnResolve?: () => void
+  pendingTurnReject?: (err: Error) => void
+}
+
+export interface CodexModePolicy {
+  sandbox: SandboxMode
+  approvalPolicy: AskForApproval
+  sandboxPolicy: SandboxPolicy
+}
+
+export function mapModeToCodexPolicy(mode: UnifiedMode, cwd: string): CodexModePolicy {
+  switch (mode) {
+    case 'read-only':
+      return {
+        sandbox: 'read-only',
+        approvalPolicy: 'on-request',
+        sandboxPolicy: { type: 'readOnly', networkAccess: false }
+      }
+    case 'auto':
+      return {
+        sandbox: 'workspace-write',
+        approvalPolicy: 'never',
+        sandboxPolicy: {
+          type: 'workspaceWrite',
+          writableRoots: [cwd],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false
+        }
+      }
+    case 'approve-edits':
+    default:
+      return {
+        sandbox: 'workspace-write',
+        approvalPolicy: 'on-request',
+        sandboxPolicy: {
+          type: 'workspaceWrite',
+          writableRoots: [cwd],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false
+        }
+      }
+  }
+}
+
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+}
+
+function toNum(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+export class CodexAppServerAdapter implements IAgentAdapter {
+  public readonly engine = 'codex' as const
+  private readonly sessions = new Map<string, CodexSessionRuntime>()
+
+  async ensureSession(
+    params: AgentStartSessionParams,
+    callbacks: AgentAdapterCallbacks
+  ): Promise<string> {
+    const existing = this.sessions.get(params.sessionId)
+    if (existing && existing.client.isRunning()) {
+      existing.callbacks = callbacks
+      return existing.threadId
+    }
+
+    const runtimeHolder: { current: CodexSessionRuntime | null } = { current: null }
+
+    const client = new JsonRpcStdioClient('codex', ['app-server'], params.cwd, {
+      onNotification: (method, rawParams) => {
+        const rt = runtimeHolder.current
+        if (!rt) return
+        this.handleNotification(rt, method, rawParams)
+      },
+      onServerRequest: (rpcId, method, rawParams) => {
+        const rt = runtimeHolder.current
+        if (!rt) return
+        this.handleServerRequest(rt, rpcId, method, rawParams)
+      },
+      onStderr: (line) => {
+        const rt = runtimeHolder.current
+        if (!rt) return
+        if (/warn|deprecated/i.test(line)) {
+          rt.callbacks.onEvent(rt.sessionId, { type: 'warning', message: line })
+        }
+      },
+      onExit: (code) => {
+        const rt = runtimeHolder.current
+        if (!rt) return
+        this.sessions.delete(rt.sessionId)
+        if (rt.pendingTurnReject) {
+          const reject = rt.pendingTurnReject
+          rt.pendingTurnResolve = undefined
+          rt.pendingTurnReject = undefined
+          reject(new Error(`codex app-server 进程退出 (code=${code ?? 'null'})`))
+        }
+        if (code && code !== 0) {
+          rt.callbacks.onEvent(rt.sessionId, {
+            type: 'error',
+            message: `codex app-server 进程异常退出 (code=${code})`,
+            fatal: true
+          })
+        }
+      }
+    })
+
+    client.start()
+
+    try {
+      // Invariant #4: Always pin capabilities.experimentalApi = false
+      const initParams: InitializeParams = {
+        clientInfo: {
+          name: 'patchbay',
+          title: 'Patchbay',
+          version: '0.1.0'
+        },
+        capabilities: {
+          experimentalApi: false,
+          requestAttestation: false
+        }
+      }
+      await client.request('initialize', initParams)
+      client.notify('initialized', {})
+
+      const policy = mapModeToCodexPolicy(params.mode, params.cwd)
+      let threadId: string | null = null
+
+      if (params.externalSessionId) {
+        try {
+          const resumed = asRecord(
+            await client.request('thread/resume', {
+              threadId: params.externalSessionId,
+              cwd: params.cwd,
+              sandbox: policy.sandbox,
+              approvalPolicy: policy.approvalPolicy
+            })
+          )
+          const threadObj = asRecord(resumed.thread)
+          threadId =
+            typeof threadObj.id === 'string'
+              ? threadObj.id
+              : typeof resumed.threadId === 'string'
+                ? resumed.threadId
+                : params.externalSessionId
+        } catch {
+          threadId = null
+        }
+      }
+
+      if (!threadId) {
+        const startParams: ThreadStartParams = {
+          cwd: params.cwd,
+          sandbox: policy.sandbox,
+          approvalPolicy: policy.approvalPolicy,
+          model: params.model ?? null
+        }
+        const started = asRecord(await client.request('thread/start', startParams))
+        const threadObj = asRecord(started.thread)
+        threadId =
+          typeof threadObj.id === 'string'
+            ? threadObj.id
+            : typeof started.threadId === 'string'
+              ? started.threadId
+              : crypto.randomUUID()
+      }
+
+      const runtime: CodexSessionRuntime = {
+        sessionId: params.sessionId,
+        cwd: params.cwd,
+        client,
+        threadId,
+        mode: params.mode,
+        activeTurnId: null,
+        turnUsageByTurnId: new Map(),
+        callbacks,
+        approvals: new Map()
+      }
+      runtimeHolder.current = runtime
+      this.sessions.set(params.sessionId, runtime)
+      callbacks.onExternalSessionId?.(params.sessionId, threadId)
+      return threadId
+    } catch (err) {
+      await client.kill()
+      throw err
+    }
+  }
+
+  async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
+    await this.ensureSession(
+      {
+        sessionId: params.sessionId,
+        cwd: params.cwd,
+        mode: params.mode,
+        model: params.model,
+        externalSessionId: params.externalSessionId
+      },
+      callbacks
+    )
+    const runtime = this.sessions.get(params.sessionId)
+    if (!runtime) throw new Error('codex session runtime missing after initialization')
+    runtime.callbacks = callbacks
+    runtime.mode = params.mode
+
+    const policy = mapModeToCodexPolicy(params.mode, params.cwd)
+    const inputs: UserInput[] = [{ type: 'text', text: params.text, text_elements: [] }]
+    if (params.attachments && params.attachments.length > 0) {
+      for (const att of params.attachments) {
+        if (att.mimeType.startsWith('image/')) {
+          inputs.push({ type: 'localImage', path: att.absPath })
+        } else {
+          inputs.push({
+            type: 'text',
+            text: `[Attached file: ${att.fileName} at ${att.absPath}]`,
+            text_elements: []
+          })
+        }
+      }
+    }
+
+    const turnPromise = new Promise<void>((resolve, reject) => {
+      runtime.pendingTurnResolve = resolve
+      runtime.pendingTurnReject = reject
+    })
+
+    const turnParams: TurnStartParams = {
+      threadId: runtime.threadId,
+      input: inputs,
+      cwd: params.cwd,
+      approvalPolicy: policy.approvalPolicy,
+      sandboxPolicy: policy.sandboxPolicy,
+      model: params.model ?? null,
+      effort: (params.thoughtLevel as ReasoningEffort | null | undefined) ?? null
+    }
+
+    try {
+      const started = asRecord(await runtime.client.request('turn/start', turnParams))
+      const turnObj = asRecord(started.turn)
+      const turnId =
+        typeof turnObj.id === 'string'
+          ? turnObj.id
+          : typeof started.turnId === 'string'
+            ? started.turnId
+            : crypto.randomUUID()
+      if (!runtime.activeTurnId) {
+        runtime.activeTurnId = turnId
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
+      }
+      await turnPromise
+    } catch (err) {
+      runtime.pendingTurnResolve = undefined
+      runtime.pendingTurnReject = undefined
+      callbacks.onEvent(params.sessionId, {
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+        fatal: false
+      })
+      throw err
+    }
+  }
+
+  async setMode(sessionId: string, mode: UnifiedMode): Promise<void> {
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime) return
+    const prevMode = runtime.mode
+    const isDowngrade =
+      (prevMode === 'auto' && mode !== 'auto') ||
+      (prevMode === 'approve-edits' && mode === 'read-only')
+    if (isDowngrade && runtime.activeTurnId) {
+      // Must confirm interrupt succeeded BEFORE persisting downgraded mode
+      await runtime.client.request('turn/interrupt', {
+        threadId: runtime.threadId,
+        turnId: runtime.activeTurnId
+      })
+      runtime.mode = mode
+      runtime.callbacks.onEvent(sessionId, {
+        type: 'warning',
+        message: `权限已降级为 ${mode}，已确认中止当前进行中的回合。`
+      })
+      return
+    }
+    runtime.mode = mode
+  }
+
+  async respondApproval(
+    sessionId: string,
+    requestId: string,
+    decision: 'allow' | 'deny'
+  ): Promise<void> {
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime) return
+    const pending = runtime.approvals.get(requestId)
+    if (!pending) return
+    runtime.approvals.delete(requestId)
+
+    // Re-check mode lock on pending approval response: read-only NEVER allows writes
+    const effectiveDecision = runtime.mode === 'read-only' ? 'deny' : decision
+    if (decision === 'allow' && effectiveDecision === 'deny') {
+      runtime.callbacks.onEvent(sessionId, {
+        type: 'warning',
+        message: '当前处于只读模式锁，已拒绝放行挂起的 Codex 审批请求。'
+      })
+    }
+
+    if (
+      pending.method === 'item/commandExecution/requestApproval' ||
+      pending.method === 'execCommandApproval'
+    ) {
+      const resp: CommandExecutionRequestApprovalResponse = {
+        decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
+      }
+      runtime.client.respond(pending.rpcId, resp)
+      return
+    }
+
+    if (
+      pending.method === 'item/fileChange/requestApproval' ||
+      pending.method === 'applyPatchApproval'
+    ) {
+      const resp: FileChangeRequestApprovalResponse = {
+        decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
+      }
+      runtime.client.respond(pending.rpcId, resp)
+      return
+    }
+
+    runtime.client.respond(pending.rpcId, {
+      decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
+    })
+  }
+
+  async abortTurn(sessionId: string): Promise<void> {
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime || !runtime.client.isRunning() || !runtime.activeTurnId) return
+    try {
+      await runtime.client.request('turn/interrupt', {
+        threadId: runtime.threadId,
+        turnId: runtime.activeTurnId
+      })
+    } catch {
+      // ignore
+    }
+  }
+
+  async compactSession(
+    sessionId: string,
+    _checkpointMarkdown: string,
+    _callbacks: AgentAdapterCallbacks
+  ): Promise<{ method: string; newExternalSessionId?: string }> {
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime || !runtime.client.isRunning()) {
+      return { method: 'checkpoint-only' }
+    }
+    const params: ThreadCompactStartParams = { threadId: runtime.threadId }
+    await runtime.client.request('thread/compact/start', params)
+    return { method: 'codex:thread/compact/start' }
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime) return
+    this.sessions.delete(sessionId)
+    await runtime.client.kill()
+  }
+
+  async disposeAll(): Promise<void> {
+    const all = [...this.sessions.keys()]
+    await Promise.all(all.map((id) => this.closeSession(id)))
+  }
+
+  private handleNotification(
+    runtime: CodexSessionRuntime,
+    method: string,
+    rawParams: unknown
+  ): void {
+    const params = asRecord(rawParams)
+
+    switch (method) {
+      case 'turn/started': {
+        const turn = asRecord(params.turn)
+        const turnId = typeof turn.id === 'string' ? turn.id : crypto.randomUUID()
+        if (runtime.activeTurnId !== turnId) {
+          runtime.activeTurnId = turnId
+          runtime.callbacks.onEvent(runtime.sessionId, { type: 'turn.started', turnId })
+        }
+        break
+      }
+      case 'item/agentMessage/delta': {
+        if (typeof params.delta === 'string' && params.delta.length > 0) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'text.delta',
+            text: params.delta
+          })
+        }
+        break
+      }
+      case 'item/reasoning/textDelta':
+      case 'item/reasoning/summaryTextDelta': {
+        if (typeof params.delta === 'string' && params.delta.length > 0) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'thinking.delta',
+            text: params.delta
+          })
+        }
+        break
+      }
+      case 'item/started':
+      case 'item/completed': {
+        const item = asRecord(params.item)
+        const itemType = String(item.type ?? '')
+        if (itemType === 'error') {
+          // Invariant #6: non-fatal error items become warnings
+          const message = String(item.message ?? item.text ?? 'Codex non-fatal item error')
+          runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message })
+          break
+        }
+        if (
+          itemType === 'commandExecution' ||
+          itemType === 'fileChange' ||
+          itemType === 'mcpToolCall' ||
+          itemType === 'webSearch'
+        ) {
+          const callId = typeof item.id === 'string' ? item.id : crypto.randomUUID()
+          const argsPreview =
+            typeof item.command === 'string'
+              ? item.command.slice(0, 240)
+              : item.changes
+                ? JSON.stringify(item.changes).slice(0, 240)
+                : itemType
+          const status: 'running' | 'done' | 'error' =
+            method === 'item/started'
+              ? 'running'
+              : String(item.status ?? '') === 'failed'
+                ? 'error'
+                : 'done'
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'tool.call',
+            callId,
+            name: itemType,
+            argsPreview,
+            status
+          })
+        }
+        break
+      }
+      case 'thread/tokenUsage/updated': {
+        const notif = rawParams as ThreadTokenUsageUpdatedNotification
+        const last = notif?.tokenUsage?.last
+        const total = notif?.tokenUsage?.total
+        const src = last ?? total
+        if (src) {
+          const usage: UnifiedUsage = {
+            engine: 'codex',
+            inputTokens: toNum(src.inputTokens),
+            outputTokens: toNum(src.outputTokens),
+            cachedReadTokens: toNum(src.cachedInputTokens),
+            cachedWriteTokens: toNum((src as Record<string, unknown>).cacheWriteInputTokens),
+            reasoningTokens: toNum(src.reasoningOutputTokens),
+            totalTokens: toNum(src.totalTokens),
+            contextUsed: toNum(last?.totalTokens ?? src.totalTokens) || undefined,
+            contextWindow: notif.tokenUsage.modelContextWindow ?? undefined
+          }
+          const usageTurnId = notif.turnId || runtime.activeTurnId || ''
+          if (usageTurnId) {
+            runtime.turnUsageByTurnId.set(usageTurnId, usage)
+          }
+          runtime.callbacks.onEvent(runtime.sessionId, { type: 'usage.updated', usage })
+        }
+        break
+      }
+      case 'account/rateLimits/updated': {
+        const rl = asRecord(params.rateLimits)
+        const primary = asRecord(rl.primary)
+        const secondary = asRecord(rl.secondary)
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'session.meta',
+          rateLimit: {
+            limitId: typeof rl.limitId === 'string' ? rl.limitId : undefined,
+            planType: typeof rl.planType === 'string' ? rl.planType : undefined,
+            primary:
+              typeof primary.usedPercent === 'number'
+                ? {
+                    usedPercent: primary.usedPercent,
+                    windowDurationMins: toNum(primary.windowDurationMins),
+                    resetsAt: toNum(primary.resetsAt)
+                  }
+                : undefined,
+            secondary:
+              typeof secondary.usedPercent === 'number'
+                ? {
+                    usedPercent: secondary.usedPercent,
+                    windowDurationMins: toNum(secondary.windowDurationMins),
+                    resetsAt: toNum(secondary.resetsAt)
+                  }
+                : undefined
+          }
+        })
+        break
+      }
+      case 'thread/name/updated': {
+        const title = typeof params.threadName === 'string' ? params.threadName : params.name
+        if (typeof title === 'string' && title.trim()) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'session.meta',
+            title: title.trim()
+          })
+        }
+        break
+      }
+      case 'configWarning':
+      case 'warning':
+      case 'deprecationNotice':
+      case 'guardianWarning': {
+        // Invariant #6: configWarning must NEVER fail a task
+        const message =
+          typeof params.summary === 'string'
+            ? params.summary
+            : typeof params.message === 'string'
+              ? params.message
+              : JSON.stringify(params)
+        runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message })
+        break
+      }
+      case 'error': {
+        const errObj = asRecord(params.error)
+        const message =
+          typeof errObj.message === 'string'
+            ? errObj.message
+            : typeof params.message === 'string'
+              ? params.message
+              : 'Codex error'
+        const willRetry = Boolean(params.willRetry)
+        if (willRetry) {
+          runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message })
+        } else {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'error',
+            message,
+            fatal: false
+          })
+        }
+        break
+      }
+      case 'turn/completed': {
+        const turn = asRecord(params.turn)
+        const turnId =
+          typeof turn.id === 'string' ? turn.id : runtime.activeTurnId ?? crypto.randomUUID()
+        const stopReason = typeof turn.status === 'string' ? turn.status : 'completed'
+        const completedUsage = runtime.turnUsageByTurnId.get(turnId)
+        runtime.turnUsageByTurnId.delete(turnId)
+        runtime.activeTurnId = null
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'turn.completed',
+          turnId,
+          usage: completedUsage,
+          stopReason
+        })
+        const resolve = runtime.pendingTurnResolve
+        runtime.pendingTurnResolve = undefined
+        runtime.pendingTurnReject = undefined
+        resolve?.()
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  private handleServerRequest(
+    runtime: CodexSessionRuntime,
+    rpcId: string | number,
+    method: string,
+    rawParams: unknown
+  ): void {
+    const params = asRecord(rawParams)
+
+    if (
+      method === 'item/commandExecution/requestApproval' ||
+      method === 'execCommandApproval' ||
+      method === 'item/fileChange/requestApproval' ||
+      method === 'applyPatchApproval'
+    ) {
+      const isFile = method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval'
+      const summary = isFile
+        ? String(params.reason ?? params.grantRoot ?? '允许 Codex 修改文件')
+        : String(params.command ?? params.reason ?? '允许 Codex 执行命令')
+
+      // Hard read-only mode lock: auto-decline write/command requests immediately
+      if (runtime.mode === 'read-only') {
+        runtime.client.respond(rpcId, { decision: 'decline' })
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'warning',
+          message: `只读模式锁已自动拦截 Codex 权限请求：${summary}`
+        })
+        return
+      }
+
+      const requestId = crypto.randomUUID()
+      runtime.approvals.set(requestId, { rpcId, method })
+      // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'approval.request',
+        requestId,
+        kind: isFile ? 'file' : 'command',
+        summary,
+        rawPayload: { kind: isFile ? 'file' : 'command', summary }
+      })
+      return
+    }
+
+    runtime.client.respondError(rpcId, -32601, `Unsupported server request: ${method}`)
+  }
+}

@@ -1,0 +1,327 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
+import { normalizeRelPath, resolveSafeProjectPath } from '../files/FileTreeService'
+import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import type { IVcsProvider } from './types'
+
+const execFileAsync = promisify(execFile)
+
+// Invariant #7: Always disable octal path quoting & force UTF-8 log output on Windows
+const GIT_UTF8_PREFIX = ['-c', 'core.quotepath=false', '-c', 'i18n.logOutputEncoding=utf-8']
+
+export interface GitCommandResult {
+  stdout: Buffer
+  stderr: string
+  exitCode: number
+}
+
+export type GitRunner = (repoPath: string, args: string[]) => Promise<GitCommandResult>
+
+async function defaultGitRunner(repoPath: string, args: string[]): Promise<GitCommandResult> {
+  try {
+    const spec = resolveTrustedExecutable('git')
+    const { stdout, stderr } = await execFileAsync(
+      spec.command,
+      [...spec.argsPrefix, ...GIT_UTF8_PREFIX, ...args],
+      {
+        cwd: repoPath,
+        windowsHide: true,
+        shell: false,
+        encoding: 'buffer',
+        maxBuffer: 20 * 1024 * 1024
+      }
+    )
+    return {
+      stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''),
+      stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? ''),
+      exitCode: 0
+    }
+  } catch (err: unknown) {
+    const e = err as {
+      stdout?: Buffer | string
+      stderr?: Buffer | string
+      code?: number | string
+      message?: string
+    }
+    return {
+      stdout: Buffer.isBuffer(e.stdout) ? e.stdout : Buffer.from(e.stdout ?? ''),
+      stderr: Buffer.isBuffer(e.stderr)
+        ? e.stderr.toString('utf8')
+        : String(e.stderr ?? e.message ?? 'git failed'),
+      exitCode: typeof e.code === 'number' ? e.code : 1
+    }
+  }
+}
+
+export class GitProvider implements IVcsProvider {
+  public readonly kind = 'git' as const
+
+  constructor(private readonly runner: GitRunner = defaultGitRunner) {}
+
+  private async getSubdirPrefix(repoPath: string): Promise<string> {
+    const res = await this.runner(repoPath, ['rev-parse', '--show-prefix'])
+    if (res.exitCode !== 0) return ''
+    return normalizeRelPath(res.stdout.toString('utf8').trim())
+  }
+
+  async getStatus(repoPath: string): Promise<VcsFileStatus[]> {
+    const [res, subdirPrefix] = await Promise.all([
+      this.runner(repoPath, ['status', '--porcelain=v1', '-uall', '-z', '--', '.']),
+      this.getSubdirPrefix(repoPath)
+    ])
+    if (res.exitCode !== 0) {
+      throw new Error(`git status failed: ${res.stderr.trim()}`)
+    }
+    const raw = res.stdout.toString('utf8')
+    if (!raw) return []
+
+    const stripPrefix = (p: string): string | null => {
+      const norm = normalizeRelPath(p)
+      if (!subdirPrefix) return norm
+      if (norm.startsWith(`${subdirPrefix}/`)) return norm.slice(subdirPrefix.length + 1)
+      return null
+    }
+
+    const tokens = raw.split('\0')
+    const items: VcsFileStatus[] = []
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (!token || token.length < 4) continue
+      const x = token[0]
+      const y = token[1]
+      const rawPath = token.slice(3)
+      let origPath: string | undefined
+      if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+        const origRaw = tokens[++i] ?? ''
+        origPath = stripPrefix(origRaw) ?? normalizeRelPath(origRaw)
+      }
+
+      const filePath = stripPrefix(rawPath)
+      if (!filePath) continue
+
+      let status: VcsFileStatus['status'] = 'modified'
+      if (x === '?' && y === '?') status = 'untracked'
+      else if (x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D'))
+        status = 'conflicted'
+      else if (x === 'R' || y === 'R') status = 'renamed'
+      else if (x === 'A') status = 'added'
+      else if (x === 'D' || y === 'D') status = 'deleted'
+      else status = 'modified'
+
+      items.push({
+        relPath: filePath,
+        status,
+        staged: x !== ' ' && x !== '?',
+        origPath
+      })
+    }
+    return items
+  }
+
+  async getFileBaseContent(
+    repoPath: string,
+    relPath: string,
+    rev = 'HEAD'
+  ): Promise<Buffer | null> {
+    const normalized = normalizeRelPath(relPath)
+    const res = await this.runner(repoPath, ['show', `${rev}:${normalized}`])
+    if (res.exitCode !== 0) return null
+    return res.stdout
+  }
+
+  async getLog(
+    repoPath: string,
+    opts: { limit: number; filePath?: string; offset?: number }
+  ): Promise<VcsCommit[]> {
+    const sep = '\x1f'
+    const recSep = '\x1e'
+    const args = [
+      'log',
+      `--max-count=${Math.max(1, opts.limit)}`,
+      ...(opts.offset ? [`--skip=${opts.offset}`] : []),
+      `--pretty=format:%H${sep}%h${sep}%an${sep}%aI${sep}%s${recSep}`
+    ]
+    if (opts.filePath) {
+      args.push('--follow', '--', normalizeRelPath(opts.filePath))
+    }
+    const res = await this.runner(repoPath, args)
+    if (res.exitCode !== 0) return []
+    const text = res.stdout.toString('utf8')
+    const commits: VcsCommit[] = []
+    for (const chunk of text.split(recSep)) {
+      const trimmed = chunk.trim()
+      if (!trimmed) continue
+      const [rev, shortRev, author, date, message] = trimmed.split(sep)
+      if (!rev) continue
+      commits.push({
+        rev,
+        shortRev: shortRev || rev.slice(0, 7),
+        author: author || '',
+        date: date || '',
+        message: message || ''
+      })
+    }
+    return commits
+  }
+
+  async getCommitDiff(repoPath: string, rev: string): Promise<VcsFileDiff[]> {
+    const res = await this.runner(repoPath, [
+      'diff-tree',
+      '--no-commit-id',
+      '--name-status',
+      '-r',
+      '--root',
+      rev
+    ])
+    if (res.exitCode !== 0) return []
+    const lines = res.stdout
+      .toString('utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+
+    const diffs: VcsFileDiff[] = []
+    for (const line of lines) {
+      const parts = line.split('\t')
+      const code = parts[0] ?? 'M'
+      const relPath = normalizeRelPath(parts[parts.length - 1] ?? '')
+      if (!relPath) continue
+
+      let status: VcsFileDiff['status'] = 'modified'
+      if (code.startsWith('A')) status = 'added'
+      else if (code.startsWith('D')) status = 'deleted'
+      else if (code.startsWith('R')) status = 'renamed'
+
+      const oldPath = code.startsWith('R') && parts[1] ? normalizeRelPath(parts[1]) : relPath
+      const [oldBuf, newBuf] = await Promise.all([
+        status === 'added' ? Promise.resolve(null) : this.getFileBaseContent(repoPath, oldPath, `${rev}~1`),
+        status === 'deleted' ? Promise.resolve(null) : this.getFileBaseContent(repoPath, relPath, rev)
+      ])
+
+      diffs.push({
+        relPath,
+        status,
+        oldContent: oldBuf ? oldBuf.toString('utf8') : '',
+        newContent: newBuf ? newBuf.toString('utf8') : ''
+      })
+    }
+    return diffs
+  }
+
+  async getBlame(repoPath: string, relPath: string): Promise<VcsBlameLine[]> {
+    const normalized = normalizeRelPath(relPath)
+    const res = await this.runner(repoPath, ['blame', '--line-porcelain', '--', normalized])
+    if (res.exitCode !== 0) return []
+
+    const lines = res.stdout.toString('utf8').split(/\r?\n/)
+    const result: VcsBlameLine[] = []
+    let currentRev = ''
+    let currentAuthor = ''
+    let currentDate = ''
+    let currentLineNo = 0
+
+    for (const line of lines) {
+      const header = line.match(/^([0-9a-f]{40})\s+\d+\s+(\d+)/)
+      if (header) {
+        currentRev = header[1].slice(0, 8)
+        currentLineNo = Number.parseInt(header[2], 10)
+        continue
+      }
+      if (line.startsWith('author ')) {
+        currentAuthor = line.slice(7).trim()
+        continue
+      }
+      if (line.startsWith('author-time ')) {
+        const ts = Number.parseInt(line.slice(12).trim(), 10)
+        currentDate = Number.isFinite(ts) ? new Date(ts * 1000).toISOString().slice(0, 10) : ''
+        continue
+      }
+      if (line.startsWith('\t')) {
+        result.push({
+          lineNumber: currentLineNo || result.length + 1,
+          rev: currentRev,
+          author: currentAuthor,
+          date: currentDate,
+          content: line.slice(1)
+        })
+      }
+    }
+    return result
+  }
+
+  async revertFile(repoPath: string, relPath: string): Promise<void> {
+    const normalized = normalizeRelPath(relPath)
+    const statuses = await this.getStatus(repoPath)
+    const entry = statuses.find((s) => s.relPath === normalized)
+    if (!entry) {
+      throw new Error(`无法确认文件 Git 状态，已停止 Discard：${normalized}`)
+    }
+
+    const abs = resolveSafeProjectPath(repoPath, normalized)
+    if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
+      throw new Error(`为防止误删目录，暂不支持对目录执行安全 Discard：${normalized}`)
+    }
+
+    if (entry.status === 'untracked') {
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        fs.unlinkSync(abs)
+      }
+      return
+    }
+
+    if (entry.status === 'added' && entry.staged) {
+      const resetRes = await this.runner(repoPath, ['rm', '-f', '--cached', '--', normalized])
+      if (resetRes.exitCode !== 0) {
+        throw new Error(`git rm --cached 失败，已停止 Discard：${resetRes.stderr.trim()}`)
+      }
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        fs.unlinkSync(abs)
+      }
+      return
+    }
+
+    // Tracked modified/deleted/renamed file: restore strictly via git; NEVER delete on git failure
+    const restore = await this.runner(repoPath, ['checkout', 'HEAD', '--', normalized])
+    if (restore.exitCode !== 0) {
+      throw new Error(`git checkout HEAD 失败，已停止 Discard（未删任何文件）：${restore.stderr.trim()}`)
+    }
+  }
+
+  async commit(repoPath: string, files: string[], message: string): Promise<string> {
+    if (!message.trim()) throw new Error('Commit message cannot be empty')
+    if (files.length === 0) throw new Error('No files selected for commit')
+    const normalized = files.map(normalizeRelPath)
+    const addRes = await this.runner(repoPath, ['add', '--', ...normalized])
+    if (addRes.exitCode !== 0) {
+      throw new Error(`git add failed: ${addRes.stderr.trim()}`)
+    }
+    const commitRes = await this.runner(repoPath, [
+      'commit',
+      '-m',
+      message.trim(),
+      '--',
+      ...normalized
+    ])
+    if (commitRes.exitCode !== 0) {
+      throw new Error(`git commit failed: ${commitRes.stderr.trim()}`)
+    }
+    const revRes = await this.runner(repoPath, ['rev-parse', '--short', 'HEAD'])
+    return revRes.exitCode === 0
+      ? revRes.stdout.toString('utf8').trim()
+      : commitRes.stdout.toString('utf8').trim()
+  }
+}
+
+export function isGitRepo(rootPath: string): boolean {
+  let cur = path.resolve(rootPath)
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(cur, '.git'))) return true
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return false
+}

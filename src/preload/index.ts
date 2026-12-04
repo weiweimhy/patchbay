@@ -1,0 +1,43 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { EventEnvelope, TerminalEvent } from '@shared/events'
+import {
+  IPC_INVOKE_CHANNEL,
+  IPC_SESSION_EVENT_CHANNEL,
+  IPC_TERMINAL_EVENT_CHANNEL,
+  type IpcInvokeResponse
+} from '@shared/ipc'
+
+const api = {
+  async invoke<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+    const resp = (await ipcRenderer.invoke(IPC_INVOKE_CHANNEL, {
+      method,
+      args
+    })) as IpcInvokeResponse<T>
+    if (!resp.ok) {
+      throw new Error(resp.error || `IPC invoke failed: ${method}`)
+    }
+    return resp.data as T
+  },
+
+  onSessionEvent(listener: (envelope: EventEnvelope) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, envelope: EventEnvelope): void => {
+      listener(envelope)
+    }
+    ipcRenderer.on(IPC_SESSION_EVENT_CHANNEL, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_SESSION_EVENT_CHANNEL, handler)
+    }
+  },
+
+  onTerminalEvent(listener: (event: TerminalEvent) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, termEvent: TerminalEvent): void => {
+      listener(termEvent)
+    }
+    ipcRenderer.on(IPC_TERMINAL_EVENT_CHANNEL, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_TERMINAL_EVENT_CHANNEL, handler)
+    }
+  }
+}
+
+contextBridge.exposeInMainWorld('patchbayApi', api)

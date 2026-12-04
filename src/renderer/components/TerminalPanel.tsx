@@ -1,0 +1,167 @@
+import React, { useEffect, useRef } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import type { TerminalEvent } from '@shared/events'
+import { useWorkbenchStore } from '../stores/workbenchStore'
+import { transport } from '../transport/ElectronIpcTransport'
+
+interface TerminalPanelProps {
+  projectId: string
+}
+
+// Persistent global terminal output buffer & subscribers so output is NEVER lost when switching tabs/projects
+const terminalOutputBuffer = new Map<string, string>()
+const liveTerminalListeners = new Map<string, Set<(evt: TerminalEvent) => void>>()
+
+export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
+  if (evt.type === 'data' && evt.data) {
+    const prev = terminalOutputBuffer.get(evt.terminalId) ?? ''
+    terminalOutputBuffer.set(evt.terminalId, (prev + evt.data).slice(-120_000))
+  } else if (evt.type === 'exit') {
+    const prev = terminalOutputBuffer.get(evt.terminalId) ?? ''
+    terminalOutputBuffer.set(
+      evt.terminalId,
+      `${prev}\r\n[终端已退出, code=${evt.exitCode ?? 0}]\r\n`.slice(-120_000)
+    )
+  }
+  const subs = liveTerminalListeners.get(evt.terminalId)
+  if (subs) {
+    for (const fn of subs) fn(evt)
+  }
+}
+
+export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
+  const { byProject, refreshTerminals, createTerminal, setActiveTerminal, closeTerminal } =
+    useWorkbenchStore()
+  const state = byProject[projectId]
+  const terminals = state?.terminals ?? []
+  const activeTerminalId = state?.activeTerminalId ?? null
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const xtermRef = useRef<Terminal | null>(null)
+
+  useEffect(() => {
+    void refreshTerminals(projectId)
+  }, [projectId, refreshTerminals])
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !activeTerminalId) return
+
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
+      fontSize: 12.5,
+      theme: {
+        background: '#0d1016',
+        foreground: '#e2e8f0',
+        cursor: '#60a5fa'
+      }
+    })
+    const fitAddon = new FitAddon()
+    term.loadAddon(fitAddon)
+    term.open(container)
+    fitAddon.fit()
+    xtermRef.current = term
+
+    const buffered = terminalOutputBuffer.get(activeTerminalId)
+    if (buffered) {
+      term.write(buffered)
+    }
+
+    const inputDisp = term.onData((data) => {
+      void transport.writeTerminal(activeTerminalId, data)
+    })
+
+    const listener = (evt: TerminalEvent): void => {
+      if (evt.type === 'data' && evt.data) {
+        term.write(evt.data)
+      } else if (evt.type === 'exit') {
+        term.writeln(`\r\n[终端已退出, code=${evt.exitCode ?? 0}]`)
+      }
+    }
+    let setForId = liveTerminalListeners.get(activeTerminalId)
+    if (!setForId) {
+      setForId = new Set()
+      liveTerminalListeners.set(activeTerminalId, setForId)
+    }
+    setForId.add(listener)
+
+    const ro = new ResizeObserver(() => {
+      fitAddon.fit()
+      void transport.resizeTerminal(activeTerminalId, term.cols, term.rows)
+    })
+    ro.observe(container)
+    void transport.resizeTerminal(activeTerminalId, term.cols, term.rows)
+
+    return () => {
+      ro.disconnect()
+      inputDisp.dispose()
+      liveTerminalListeners.get(activeTerminalId)?.delete(listener)
+      term.dispose()
+      xtermRef.current = null
+    }
+  }, [activeTerminalId])
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <div
+        style={{
+          padding: '5px 8px',
+          borderBottom: '1px solid var(--border)',
+          background: 'var(--bg-0)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          overflowX: 'auto'
+        }}
+      >
+        {terminals.map((t) => (
+          <div
+            key={t.terminalId}
+            className={`tab-btn ${t.terminalId === activeTerminalId ? 'active' : ''}`}
+            style={{ borderRadius: 5, border: '1px solid var(--border)', padding: '3px 8px' }}
+            onClick={() => setActiveTerminal(projectId, t.terminalId)}
+          >
+            <span>{t.title}</span>
+            <button
+              className="ghost"
+              style={{ padding: '0 2px', fontSize: 11 }}
+              onClick={(e) => {
+                e.stopPropagation()
+                terminalOutputBuffer.delete(t.terminalId)
+                liveTerminalListeners.delete(t.terminalId)
+                void closeTerminal(projectId, t.terminalId)
+              }}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        <button className="primary" onClick={() => void createTerminal(projectId)}>
+          + 新建终端
+        </button>
+      </div>
+
+      {!activeTerminalId ? (
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            color: 'var(--text-2)'
+          }}
+        >
+          <span>项目级持久化终端（切会话、切项目不中断运行）</span>
+          <button className="primary" onClick={() => void createTerminal(projectId)}>
+            打开终端
+          </button>
+        </div>
+      ) : (
+        <div ref={containerRef} style={{ flex: 1, minHeight: 0, padding: 4, background: '#0d1016' }} />
+      )}
+    </div>
+  )
+}

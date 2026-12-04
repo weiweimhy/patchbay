@@ -1,0 +1,226 @@
+import type { EngineId, EventEnvelope, TerminalEvent, UnifiedMode } from './events'
+import type {
+  CacheStats,
+  ChatMessage,
+  DiffBaselineSource,
+  DiffMutationResult,
+  EnvironmentProbeResult,
+  FileContentResult,
+  FileDiffSummary,
+  FileDiffView,
+  FileSearchMatch,
+  FileTreeEntry,
+  MarkdownExportOptions,
+  MarkdownExportResult,
+  PatchbaySettings,
+  Project,
+  ProjectGroup,
+  Session,
+  SessionBatchAction,
+  SessionGroup,
+  SessionRuntimeState,
+  SessionUsageSummary,
+  StagedAttachment,
+  TerminalTabInfo,
+  TtlCleanupResult,
+  UsageRecord,
+  VcsBlameLine,
+  VcsCommit,
+  VcsDiscardResult,
+  VcsFileDiff,
+  VcsFileStatus,
+  VcsKind
+} from './types'
+
+export interface WorkspaceSnapshot {
+  projectGroups: ProjectGroup[]
+  projects: Project[]
+  sessionGroups: SessionGroup[]
+  sessions: Session[]
+}
+
+export interface IPatchbayTransport {
+  // Environment & Settings
+  probeEnvironment(): Promise<EnvironmentProbeResult>
+  getSettings(): Promise<PatchbaySettings>
+  updateSettings(patch: Partial<PatchbaySettings>): Promise<PatchbaySettings>
+  pickDirectory(): Promise<string | null>
+  pickExecutable(title?: string): Promise<string | null>
+
+  // Projects & Single-layer Project Groups
+  getWorkspace(): Promise<WorkspaceSnapshot>
+  createProjectGroup(input: { name: string; color?: string }): Promise<ProjectGroup>
+  updateProjectGroup(
+    id: string,
+    patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>>
+  ): Promise<ProjectGroup>
+  deleteProjectGroup(id: string): Promise<void>
+  reorderProjectGroups(orderedIds: string[]): Promise<void>
+
+  createProject(input: {
+    name?: string
+    rootPath: string
+    groupId?: string | null
+    defaultEngine?: EngineId
+  }): Promise<Project>
+  updateProject(
+    id: string,
+    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
+  ): Promise<Project>
+  deleteProject(id: string): Promise<void>
+  reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
+
+  // Sessions & Single-layer Session Groups
+  createSessionGroup(input: { projectId: string; name: string }): Promise<SessionGroup>
+  updateSessionGroup(
+    id: string,
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+  ): Promise<SessionGroup>
+  deleteSessionGroup(id: string): Promise<void>
+  reorderSessionGroups(projectId: string, orderedIds: string[]): Promise<void>
+
+  createSession(input: {
+    projectId: string
+    groupId?: string | null
+    title?: string
+    engine: EngineId
+    model?: string | null
+    mode?: UnifiedMode
+  }): Promise<Session>
+  updateSession(
+    id: string,
+    patch: Partial<
+      Pick<
+        Session,
+        | 'title'
+        | 'groupId'
+        | 'model'
+        | 'mode'
+        | 'pinned'
+        | 'neverExpire'
+        | 'unread'
+        | 'tags'
+        | 'sortOrder'
+        | 'archivedAt'
+      >
+    >
+  ): Promise<Session>
+  reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
+  batchSessions(action: SessionBatchAction): Promise<void>
+  deleteSession(id: string): Promise<void>
+
+  // Agent Conversation, Messages, Approvals, Usage, Export, Auto-Compact
+  getSessionMessages(sessionId: string): Promise<ChatMessage[]>
+  getSessionRuntime(sessionId: string): Promise<SessionRuntimeState>
+  getSessionUsageSummary(sessionId: string): Promise<SessionUsageSummary>
+  listUsageRecords(sessionId?: string): Promise<UsageRecord[]>
+  sendPrompt(input: {
+    sessionId: string
+    text: string
+    mode?: UnifiedMode
+    model?: string | null
+    thoughtLevel?: string | null
+    attachments?: StagedAttachment[]
+  }): Promise<void>
+  setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session>
+  respondApproval(input: {
+    sessionId: string
+    requestId: string
+    decision: 'allow' | 'deny'
+  }): Promise<void>
+  abortTurn(sessionId: string): Promise<void>
+  triggerCompact(sessionId: string, reason?: string): Promise<void>
+  stageImageAttachment(input: {
+    sessionId: string
+    fileName: string
+    mimeType: string
+    base64Data: string
+  }): Promise<StagedAttachment>
+  exportSessionMarkdown(
+    sessionId: string,
+    options: MarkdownExportOptions,
+    saveToDisk?: boolean
+  ): Promise<MarkdownExportResult>
+  replaySessionEvents(sessionId: string, afterSeq: number): Promise<EventEnvelope[]>
+  subscribeSessionEvents(listener: (envelope: EventEnvelope) => void): () => void
+
+  // Independent Right Workbench: File Tree & Read-Only Preview
+  listDirectory(projectId: string, relDir?: string): Promise<FileTreeEntry[]>
+  readProjectFile(projectId: string, relPath: string): Promise<FileContentResult>
+  searchProjectFiles(projectId: string, query: string, limit?: number): Promise<FileSearchMatch[]>
+  resolveWorkspaceLink(
+    projectId: string,
+    rawHref: string
+  ): Promise<{
+    isWorkspaceFile: boolean
+    relPath?: string
+    startLine?: number
+    endLine?: number
+    externalUrl?: string
+  }>
+
+  // Full-File Inline Diff & Baseline Engine
+  listSessionDiffs(sessionId: string): Promise<FileDiffSummary[]>
+  getFileDiff(
+    projectId: string,
+    relPath: string,
+    opts: { sessionId?: string | null; source: DiffBaselineSource }
+  ): Promise<FileDiffView>
+  captureBaseline(sessionId: string, relPath: string): Promise<void>
+  acceptDiffHunk(
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult>
+  revertDiffHunk(
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult>
+  acceptAllDiff(
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult>
+  revertAllDiff(
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult>
+  undoDiffAction(
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ): Promise<DiffMutationResult>
+
+  // Unified VCS (Git & SVN)
+  getVcsKind(projectId: string): Promise<VcsKind>
+  getVcsStatus(projectId: string): Promise<VcsFileStatus[]>
+  getVcsLog(
+    projectId: string,
+    opts: { limit: number; filePath?: string; offset?: number }
+  ): Promise<VcsCommit[]>
+  getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]>
+  getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]>
+  vcsRevertFiles(
+    projectId: string,
+    relPaths: string[],
+    sessionId?: string | null
+  ): Promise<VcsDiscardResult[]>
+  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): Promise<void>
+  vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string>
+
+  // Persistent Project-Scoped Terminal
+  listTerminals(projectId: string): Promise<TerminalTabInfo[]>
+  createTerminal(projectId: string, title?: string): Promise<TerminalTabInfo>
+  writeTerminal(terminalId: string, data: string): Promise<void>
+  resizeTerminal(terminalId: string, cols: number, rows: number): Promise<void>
+  closeTerminal(terminalId: string): Promise<void>
+  subscribeTerminalEvents(listener: (event: TerminalEvent) => void): () => void
+
+  // TTL & Cache Management
+  getCacheStats(): Promise<CacheStats>
+  runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): Promise<TtlCleanupResult>
+}

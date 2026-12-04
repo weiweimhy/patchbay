@@ -1,0 +1,834 @@
+import crypto from 'node:crypto'
+import type Database from 'better-sqlite3'
+import type { EngineId, UnifiedMode } from '@shared/events'
+import type {
+  DiffBaselineRecord,
+  GlobalPlugin,
+  Project,
+  ProjectGroup,
+  Session,
+  SessionBatchAction,
+  SessionGroup,
+  SessionStatus,
+  SessionUsageSummary,
+  UsageRecord,
+  VcsKind
+} from '@shared/types'
+
+interface ProjectGroupRow {
+  id: string
+  name: string
+  color: string
+  sort_order: number
+  collapsed: number
+  created_at: number
+}
+
+interface ProjectRow {
+  id: string
+  group_id: string | null
+  name: string
+  root_path: string
+  vcs_type: VcsKind
+  sort_order: number
+  default_engine: EngineId
+  created_at: number
+}
+
+interface SessionGroupRow {
+  id: string
+  project_id: string
+  name: string
+  sort_order: number
+  collapsed: number
+  created_at: number
+}
+
+interface SessionRow {
+  id: string
+  project_id: string
+  group_id: string | null
+  title: string
+  engine: EngineId
+  external_session_id: string | null
+  model: string | null
+  mode: UnifiedMode
+  status: SessionStatus
+  unread: number
+  pinned: number
+  never_expire: number
+  sort_order: number
+  tags_json: string
+  last_active_at: number
+  archived_at: number | null
+  created_at: number
+}
+
+interface UsageRecordRow {
+  id: string
+  session_id: string
+  project_id: string
+  engine: EngineId
+  model: string | null
+  turn_id: string | null
+  input_tokens: number
+  output_tokens: number
+  cached_read_tokens: number
+  cached_write_tokens: number
+  reasoning_tokens: number
+  total_tokens: number
+  context_used: number | null
+  context_window: number | null
+  duration_ms: number | null
+  created_at: number
+}
+
+interface DiffBaselineRow {
+  session_id: string
+  rel_path: string
+  baseline_blob_path: string | null
+  status: DiffBaselineRecord['status']
+  updated_at: number
+}
+
+interface GlobalPluginRow {
+  id: string
+  name: string
+  icon: string
+  entry_url_or_path: string
+  sort_order: number
+  enabled: number
+  pinned: number
+}
+
+function parseTags(raw: string): string[] {
+  try {
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function mapProjectGroup(row: ProjectGroupRow): ProjectGroup {
+  return {
+    id: row.id,
+    name: row.name,
+    color: row.color,
+    sortOrder: row.sort_order,
+    collapsed: Boolean(row.collapsed),
+    createdAt: row.created_at
+  }
+}
+
+function mapProject(row: ProjectRow): Project {
+  return {
+    id: row.id,
+    groupId: row.group_id,
+    name: row.name,
+    rootPath: row.root_path,
+    vcsType: row.vcs_type,
+    sortOrder: row.sort_order,
+    defaultEngine: row.default_engine,
+    createdAt: row.created_at
+  }
+}
+
+function mapSessionGroup(row: SessionGroupRow): SessionGroup {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    name: row.name,
+    sortOrder: row.sort_order,
+    collapsed: Boolean(row.collapsed),
+    createdAt: row.created_at
+  }
+}
+
+function mapSession(row: SessionRow): Session {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    groupId: row.group_id,
+    title: row.title,
+    engine: row.engine,
+    externalSessionId: row.external_session_id,
+    model: row.model,
+    mode: row.mode,
+    status: row.status,
+    unread: Boolean(row.unread),
+    pinned: Boolean(row.pinned),
+    neverExpire: Boolean(row.never_expire),
+    sortOrder: row.sort_order,
+    tags: parseTags(row.tags_json),
+    lastActiveAt: row.last_active_at,
+    archivedAt: row.archived_at,
+    createdAt: row.created_at
+  }
+}
+
+function mapUsageRecord(row: UsageRecordRow): UsageRecord {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    projectId: row.project_id,
+    engine: row.engine,
+    model: row.model,
+    turnId: row.turn_id,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    cachedReadTokens: row.cached_read_tokens,
+    cachedWriteTokens: row.cached_write_tokens,
+    reasoningTokens: row.reasoning_tokens,
+    totalTokens: row.total_tokens,
+    contextUsed: row.context_used,
+    contextWindow: row.context_window,
+    durationMs: row.duration_ms,
+    createdAt: row.created_at
+  }
+}
+
+function mapDiffBaseline(row: DiffBaselineRow): DiffBaselineRecord {
+  return {
+    sessionId: row.session_id,
+    relPath: row.rel_path,
+    baselineBlobPath: row.baseline_blob_path,
+    status: row.status,
+    updatedAt: row.updated_at
+  }
+}
+
+function mapGlobalPlugin(row: GlobalPluginRow): GlobalPlugin {
+  return {
+    id: row.id,
+    name: row.name,
+    icon: row.icon,
+    entryUrlOrPath: row.entry_url_or_path,
+    sortOrder: row.sort_order,
+    enabled: Boolean(row.enabled),
+    pinned: Boolean(row.pinned)
+  }
+}
+
+export class PatchbayRepository {
+  constructor(private readonly db: Database.Database) {}
+
+  // ---------------- Project Groups (single-layer) ----------------
+
+  listProjectGroups(): ProjectGroup[] {
+    const rows = this.db
+      .prepare('SELECT * FROM project_groups ORDER BY sort_order ASC, created_at ASC')
+      .all() as ProjectGroupRow[]
+    return rows.map(mapProjectGroup)
+  }
+
+  getProjectGroup(id: string): ProjectGroup | null {
+    const row = this.db.prepare('SELECT * FROM project_groups WHERE id = ?').get(id) as
+      | ProjectGroupRow
+      | undefined
+    return row ? mapProjectGroup(row) : null
+  }
+
+  createProjectGroup(input: { name: string; color?: string }): ProjectGroup {
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    const maxOrder =
+      (this.db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM project_groups').get() as {
+        m: number
+      }).m ?? -1
+    this.db
+      .prepare(
+        `INSERT INTO project_groups (id, name, color, sort_order, collapsed, created_at)
+         VALUES (?, ?, ?, ?, 0, ?)`
+      )
+      .run(id, input.name.trim(), input.color ?? '#3b82f6', maxOrder + 1, now)
+    return this.getProjectGroup(id)!
+  }
+
+  updateProjectGroup(
+    id: string,
+    patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>>
+  ): ProjectGroup {
+    const existing = this.getProjectGroup(id)
+    if (!existing) throw new Error(`ProjectGroup not found: ${id}`)
+    this.db
+      .prepare(
+        `UPDATE project_groups
+         SET name = ?, color = ?, sort_order = ?, collapsed = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim() : existing.name,
+        patch.color ?? existing.color,
+        patch.sortOrder ?? existing.sortOrder,
+        patch.collapsed !== undefined ? (patch.collapsed ? 1 : 0) : existing.collapsed ? 1 : 0,
+        id
+      )
+    return this.getProjectGroup(id)!
+  }
+
+  deleteProjectGroup(id: string): void {
+    // ON DELETE SET NULL automatically moves member projects back to ungrouped
+    this.db.prepare('DELETE FROM project_groups WHERE id = ?').run(id)
+  }
+
+  reorderProjectGroups(orderedIds: string[]): void {
+    const stmt = this.db.prepare('UPDATE project_groups SET sort_order = ? WHERE id = ?')
+    const tx = this.db.transaction((ids: string[]) => {
+      ids.forEach((id, idx) => stmt.run(idx, id))
+    })
+    tx(orderedIds)
+  }
+
+  // ---------------- Projects ----------------
+
+  listProjects(): Project[] {
+    const rows = this.db
+      .prepare('SELECT * FROM projects ORDER BY sort_order ASC, created_at ASC')
+      .all() as ProjectRow[]
+    return rows.map(mapProject)
+  }
+
+  getProject(id: string): Project | null {
+    const row = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as
+      | ProjectRow
+      | undefined
+    return row ? mapProject(row) : null
+  }
+
+  getProjectByRootPath(rootPath: string): Project | null {
+    const row = this.db.prepare('SELECT * FROM projects WHERE root_path = ?').get(rootPath) as
+      | ProjectRow
+      | undefined
+    return row ? mapProject(row) : null
+  }
+
+  createProject(input: {
+    name: string
+    rootPath: string
+    vcsType: VcsKind
+    groupId?: string | null
+    defaultEngine?: EngineId
+  }): Project {
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    const maxOrder =
+      (this.db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM projects').get() as {
+        m: number
+      }).m ?? -1
+    this.db
+      .prepare(
+        `INSERT INTO projects (id, group_id, name, root_path, vcs_type, sort_order, default_engine, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.groupId ?? null,
+        input.name.trim(),
+        input.rootPath,
+        input.vcsType,
+        maxOrder + 1,
+        input.defaultEngine ?? 'agy',
+        now
+      )
+    return this.getProject(id)!
+  }
+
+  updateProject(
+    id: string,
+    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'vcsType'>>
+  ): Project {
+    const existing = this.getProject(id)
+    if (!existing) throw new Error(`Project not found: ${id}`)
+    this.db
+      .prepare(
+        `UPDATE projects
+         SET name = ?, group_id = ?, sort_order = ?, default_engine = ?, vcs_type = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim() : existing.name,
+        patch.groupId !== undefined ? patch.groupId : existing.groupId,
+        patch.sortOrder ?? existing.sortOrder,
+        patch.defaultEngine ?? existing.defaultEngine,
+        patch.vcsType ?? existing.vcsType,
+        id
+      )
+    return this.getProject(id)!
+  }
+
+  deleteProject(id: string): void {
+    this.db.prepare('DELETE FROM projects WHERE id = ?').run(id)
+  }
+
+  reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
+    const stmt = this.db.prepare('UPDATE projects SET group_id = ?, sort_order = ? WHERE id = ?')
+    const tx = this.db.transaction(
+      (list: Array<{ id: string; groupId: string | null; sortOrder: number }>) => {
+        for (const item of list) {
+          stmt.run(item.groupId, item.sortOrder, item.id)
+        }
+      }
+    )
+    tx(items)
+  }
+
+  // ---------------- Session Groups (single-layer per project) ----------------
+
+  listSessionGroups(projectId?: string): SessionGroup[] {
+    const rows = projectId
+      ? (this.db
+          .prepare(
+            'SELECT * FROM session_groups WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC'
+          )
+          .all(projectId) as SessionGroupRow[])
+      : (this.db
+          .prepare('SELECT * FROM session_groups ORDER BY sort_order ASC, created_at ASC')
+          .all() as SessionGroupRow[])
+    return rows.map(mapSessionGroup)
+  }
+
+  getSessionGroup(id: string): SessionGroup | null {
+    const row = this.db.prepare('SELECT * FROM session_groups WHERE id = ?').get(id) as
+      | SessionGroupRow
+      | undefined
+    return row ? mapSessionGroup(row) : null
+  }
+
+  createSessionGroup(input: { projectId: string; name: string }): SessionGroup {
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    const maxOrder =
+      (this.db
+        .prepare(
+          'SELECT COALESCE(MAX(sort_order), -1) as m FROM session_groups WHERE project_id = ?'
+        )
+        .get(input.projectId) as { m: number }).m ?? -1
+    this.db
+      .prepare(
+        `INSERT INTO session_groups (id, project_id, name, sort_order, collapsed, created_at)
+         VALUES (?, ?, ?, ?, 0, ?)`
+      )
+      .run(id, input.projectId, input.name.trim(), maxOrder + 1, now)
+    return this.getSessionGroup(id)!
+  }
+
+  updateSessionGroup(
+    id: string,
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+  ): SessionGroup {
+    const existing = this.getSessionGroup(id)
+    if (!existing) throw new Error(`SessionGroup not found: ${id}`)
+    this.db
+      .prepare(
+        `UPDATE session_groups
+         SET name = ?, sort_order = ?, collapsed = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim() : existing.name,
+        patch.sortOrder ?? existing.sortOrder,
+        patch.collapsed !== undefined ? (patch.collapsed ? 1 : 0) : existing.collapsed ? 1 : 0,
+        id
+      )
+    return this.getSessionGroup(id)!
+  }
+
+  deleteSessionGroup(id: string): void {
+    // ON DELETE SET NULL returns member sessions to ungrouped
+    this.db.prepare('DELETE FROM session_groups WHERE id = ?').run(id)
+  }
+
+  reorderSessionGroups(projectId: string, orderedIds: string[]): void {
+    const stmt = this.db.prepare(
+      'UPDATE session_groups SET sort_order = ? WHERE id = ? AND project_id = ?'
+    )
+    const tx = this.db.transaction((ids: string[]) => {
+      ids.forEach((id, idx) => stmt.run(idx, id, projectId))
+    })
+    tx(orderedIds)
+  }
+
+  // ---------------- Sessions ----------------
+
+  listSessions(projectId?: string): Session[] {
+    const rows = projectId
+      ? (this.db
+          .prepare(
+            'SELECT * FROM sessions WHERE project_id = ? ORDER BY sort_order ASC, created_at DESC'
+          )
+          .all(projectId) as SessionRow[])
+      : (this.db
+          .prepare('SELECT * FROM sessions ORDER BY sort_order ASC, created_at DESC')
+          .all() as SessionRow[])
+    return rows.map(mapSession)
+  }
+
+  getSession(id: string): Session | null {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as
+      | SessionRow
+      | undefined
+    return row ? mapSession(row) : null
+  }
+
+  createSession(input: {
+    projectId: string
+    groupId?: string | null
+    title?: string
+    engine: EngineId
+    model?: string | null
+    mode?: UnifiedMode
+  }): Session {
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    const maxOrder =
+      (this.db
+        .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM sessions WHERE project_id = ?')
+        .get(input.projectId) as { m: number }).m ?? -1
+    if (input.groupId) {
+      const grp = this.getSessionGroup(input.groupId)
+      if (!grp || grp.projectId !== input.projectId) {
+        throw new Error('Session group does not belong to the target project')
+      }
+    }
+    this.db
+      .prepare(
+        `INSERT INTO sessions (
+          id, project_id, group_id, title, engine, external_session_id,
+          model, mode, status, unread, pinned, never_expire, sort_order,
+          tags_json, last_active_at, archived_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, ?, '[]', ?, NULL, ?)`
+      )
+      .run(
+        id,
+        input.projectId,
+        input.groupId ?? null,
+        input.title?.trim() || '新会话',
+        input.engine,
+        input.model ?? null,
+        input.mode ?? 'approve-edits',
+        maxOrder + 1,
+        now,
+        now
+      )
+    return this.getSession(id)!
+  }
+
+  updateSession(
+    id: string,
+    patch: Partial<
+      Pick<
+        Session,
+        | 'title'
+        | 'groupId'
+        | 'externalSessionId'
+        | 'model'
+        | 'mode'
+        | 'status'
+        | 'unread'
+        | 'pinned'
+        | 'neverExpire'
+        | 'sortOrder'
+        | 'tags'
+        | 'lastActiveAt'
+        | 'archivedAt'
+      >
+    >
+  ): Session {
+    const existing = this.getSession(id)
+    if (!existing) throw new Error(`Session not found: ${id}`)
+    const nextGroupId = patch.groupId !== undefined ? patch.groupId : existing.groupId
+    if (nextGroupId) {
+      const grp = this.getSessionGroup(nextGroupId)
+      if (!grp || grp.projectId !== existing.projectId) {
+        throw new Error('Session group does not belong to the session project')
+      }
+    }
+    const nextTags = patch.tags !== undefined ? [...new Set(patch.tags.map((t) => t.trim()).filter(Boolean))] : existing.tags
+    this.db
+      .prepare(
+        `UPDATE sessions
+         SET title = ?, group_id = ?, external_session_id = ?, model = ?, mode = ?,
+             status = ?, unread = ?, pinned = ?, never_expire = ?, sort_order = ?,
+             tags_json = ?, last_active_at = ?, archived_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.title !== undefined ? patch.title.trim() || existing.title : existing.title,
+        nextGroupId,
+        patch.externalSessionId !== undefined
+          ? patch.externalSessionId
+          : existing.externalSessionId,
+        patch.model !== undefined ? patch.model : existing.model,
+        patch.mode ?? existing.mode,
+        patch.status ?? existing.status,
+        patch.unread !== undefined ? (patch.unread ? 1 : 0) : existing.unread ? 1 : 0,
+        patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned ? 1 : 0,
+        patch.neverExpire !== undefined
+          ? patch.neverExpire
+            ? 1
+            : 0
+          : existing.neverExpire
+            ? 1
+            : 0,
+        patch.sortOrder ?? existing.sortOrder,
+        JSON.stringify(nextTags),
+        patch.lastActiveAt ?? existing.lastActiveAt,
+        patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt,
+        id
+      )
+    return this.getSession(id)!
+  }
+
+  reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
+    const stmt = this.db.prepare('UPDATE sessions SET group_id = ?, sort_order = ? WHERE id = ?')
+    const tx = this.db.transaction(
+      (list: Array<{ id: string; groupId: string | null; sortOrder: number }>) => {
+        for (const item of list) {
+          if (item.groupId) {
+            const session = this.getSession(item.id)
+            const grp = this.getSessionGroup(item.groupId)
+            if (!session || !grp || grp.projectId !== session.projectId) {
+              continue
+            }
+          }
+          stmt.run(item.groupId, item.sortOrder, item.id)
+        }
+      }
+    )
+    tx(items)
+  }
+
+  batchSessions(action: SessionBatchAction): void {
+    const now = Date.now()
+    const tx = this.db.transaction((batch: SessionBatchAction) => {
+      for (const sessionId of batch.sessionIds) {
+        const s = this.getSession(sessionId)
+        if (!s) continue
+        switch (batch.action) {
+          case 'archive':
+            this.updateSession(sessionId, { archivedAt: now, pinned: false })
+            break
+          case 'unarchive':
+            this.updateSession(sessionId, { archivedAt: null })
+            break
+          case 'pin':
+            this.updateSession(sessionId, { pinned: true })
+            break
+          case 'unpin':
+            this.updateSession(sessionId, { pinned: false })
+            break
+          case 'add-tag':
+            if (batch.tag?.trim()) {
+              this.updateSession(sessionId, { tags: [...s.tags, batch.tag.trim()] })
+            }
+            break
+          case 'remove-tag':
+            if (batch.tag?.trim()) {
+              this.updateSession(sessionId, {
+                tags: s.tags.filter((t) => t !== batch.tag!.trim())
+              })
+            }
+            break
+          case 'move-group':
+            if (batch.groupId === null || batch.groupId === undefined) {
+              this.updateSession(sessionId, { groupId: null })
+            } else {
+              const grp = this.getSessionGroup(batch.groupId)
+              if (grp && grp.projectId === s.projectId) {
+                this.updateSession(sessionId, { groupId: batch.groupId })
+              }
+            }
+            break
+          case 'delete':
+            this.deleteSession(sessionId)
+            break
+        }
+      }
+    })
+    tx(action)
+  }
+
+  deleteSession(id: string): void {
+    // Note: usage_records intentionally has NO FK cascade so Token ledger is preserved permanently
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+  }
+
+  // ---------------- Usage Records (Permanent Token Ledger) ----------------
+
+  insertUsageRecord(input: Omit<UsageRecord, 'id' | 'createdAt'> & { createdAt?: number }): UsageRecord {
+    const id = crypto.randomUUID()
+    const createdAt = input.createdAt ?? Date.now()
+    this.db
+      .prepare(
+        `INSERT INTO usage_records (
+          id, session_id, project_id, engine, model, turn_id,
+          input_tokens, output_tokens, cached_read_tokens, cached_write_tokens,
+          reasoning_tokens, total_tokens, context_used, context_window,
+          duration_ms, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.sessionId,
+        input.projectId,
+        input.engine,
+        input.model ?? null,
+        input.turnId ?? null,
+        input.inputTokens,
+        input.outputTokens,
+        input.cachedReadTokens,
+        input.cachedWriteTokens,
+        input.reasoningTokens,
+        input.totalTokens,
+        input.contextUsed ?? null,
+        input.contextWindow ?? null,
+        input.durationMs ?? null,
+        createdAt
+      )
+    const row = this.db.prepare('SELECT * FROM usage_records WHERE id = ?').get(id) as UsageRecordRow
+    return mapUsageRecord(row)
+  }
+
+  listUsageRecords(sessionId?: string): UsageRecord[] {
+    const rows = sessionId
+      ? (this.db
+          .prepare('SELECT * FROM usage_records WHERE session_id = ? ORDER BY created_at ASC')
+          .all(sessionId) as UsageRecordRow[])
+      : (this.db
+          .prepare('SELECT * FROM usage_records ORDER BY created_at DESC LIMIT 500')
+          .all() as UsageRecordRow[])
+    return rows.map(mapUsageRecord)
+  }
+
+  getSessionUsageSummary(sessionId: string): SessionUsageSummary {
+    const agg = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) as turn_count,
+           COALESCE(SUM(input_tokens), 0) as input_tokens,
+           COALESCE(SUM(output_tokens), 0) as output_tokens,
+           COALESCE(SUM(cached_read_tokens), 0) as cached_read_tokens,
+           COALESCE(SUM(cached_write_tokens), 0) as cached_write_tokens,
+           COALESCE(SUM(reasoning_tokens), 0) as reasoning_tokens,
+           COALESCE(SUM(total_tokens), 0) as total_tokens
+         FROM usage_records
+         WHERE session_id = ?`
+      )
+      .get(sessionId) as {
+      turn_count: number
+      input_tokens: number
+      output_tokens: number
+      cached_read_tokens: number
+      cached_write_tokens: number
+      reasoning_tokens: number
+      total_tokens: number
+    }
+
+    const latest = this.db
+      .prepare(
+        `SELECT context_used, context_window
+         FROM usage_records
+         WHERE session_id = ? AND (context_used IS NOT NULL OR context_window IS NOT NULL)
+         ORDER BY created_at DESC
+         LIMIT 1`
+      )
+      .get(sessionId) as { context_used: number | null; context_window: number | null } | undefined
+
+    const cacheHitRate =
+      agg.input_tokens > 0 ? Math.min(1, agg.cached_read_tokens / agg.input_tokens) : 0
+
+    return {
+      sessionId,
+      turnCount: agg.turn_count,
+      inputTokens: agg.input_tokens,
+      outputTokens: agg.output_tokens,
+      cachedReadTokens: agg.cached_read_tokens,
+      cachedWriteTokens: agg.cached_write_tokens,
+      reasoningTokens: agg.reasoning_tokens,
+      totalTokens: agg.total_tokens,
+      latestContextUsed: latest?.context_used ?? null,
+      latestContextWindow: latest?.context_window ?? null,
+      cacheHitRate
+    }
+  }
+
+  // ---------------- Diff Baselines ----------------
+
+  listDiffBaselines(sessionId: string): DiffBaselineRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM diff_baselines WHERE session_id = ? ORDER BY updated_at DESC')
+      .all(sessionId) as DiffBaselineRow[]
+    return rows.map(mapDiffBaseline)
+  }
+
+  getDiffBaseline(sessionId: string, relPath: string): DiffBaselineRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM diff_baselines WHERE session_id = ? AND rel_path = ?')
+      .get(sessionId, relPath) as DiffBaselineRow | undefined
+    return row ? mapDiffBaseline(row) : null
+  }
+
+  upsertDiffBaseline(record: DiffBaselineRecord): DiffBaselineRecord {
+    this.db
+      .prepare(
+        `INSERT INTO diff_baselines (session_id, rel_path, baseline_blob_path, status, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, rel_path) DO UPDATE SET
+           baseline_blob_path = excluded.baseline_blob_path,
+           status = excluded.status,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        record.sessionId,
+        record.relPath,
+        record.baselineBlobPath,
+        record.status,
+        record.updatedAt
+      )
+    return this.getDiffBaseline(record.sessionId, record.relPath)!
+  }
+
+  deleteDiffBaseline(sessionId: string, relPath: string): void {
+    this.db
+      .prepare('DELETE FROM diff_baselines WHERE session_id = ? AND rel_path = ?')
+      .run(sessionId, relPath)
+  }
+
+  // ---------------- Global Plugins ----------------
+
+  listGlobalPlugins(): GlobalPlugin[] {
+    const rows = this.db
+      .prepare('SELECT * FROM global_plugins ORDER BY sort_order ASC')
+      .all() as GlobalPluginRow[]
+    return rows.map(mapGlobalPlugin)
+  }
+
+  upsertGlobalPlugin(plugin: GlobalPlugin): GlobalPlugin {
+    this.db
+      .prepare(
+        `INSERT INTO global_plugins (id, name, icon, entry_url_or_path, sort_order, enabled, pinned)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           icon = excluded.icon,
+           entry_url_or_path = excluded.entry_url_or_path,
+           sort_order = excluded.sort_order,
+           enabled = excluded.enabled,
+           pinned = excluded.pinned`
+      )
+      .run(
+        plugin.id,
+        plugin.name,
+        plugin.icon,
+        plugin.entryUrlOrPath,
+        plugin.sortOrder,
+        plugin.enabled ? 1 : 0,
+        plugin.pinned ? 1 : 0
+      )
+    const row = this.db
+      .prepare('SELECT * FROM global_plugins WHERE id = ?')
+      .get(plugin.id) as GlobalPluginRow
+    return mapGlobalPlugin(row)
+  }
+}

@@ -1,0 +1,652 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import type { UnifiedMode } from '@shared/events'
+import type { FileSearchMatch, StagedAttachment } from '@shared/types'
+import { useChatStore } from '../stores/chatStore'
+import { useWorkbenchStore } from '../stores/workbenchStore'
+import { useWorkspaceStore } from '../stores/workspaceStore'
+import { transport } from '../transport/ElectronIpcTransport'
+import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+
+function formatTokenCount(n: number | null | undefined): string {
+  if (!n || n <= 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(n)
+}
+
+function renderMarkdownHtml(md: string): string {
+  return renderSafeMarkdownHtml(md)
+}
+
+export const ChatPane: React.FC = () => {
+  const { projects, sessions, activeSessionId, selectedProjectId, updateSession } =
+    useWorkspaceStore()
+  const {
+    messagesBySession,
+    streamingBySession,
+    usageSummaryBySession,
+    liveUsageBySession,
+    approvalsBySession,
+    sendingBySession,
+    errorBySession,
+    loadSession,
+    sendPrompt,
+    setMode,
+    respondApproval,
+    abortTurn,
+    triggerCompact
+  } = useChatStore()
+  const { openFilePreview } = useWorkbenchStore()
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId]
+  )
+  const activeProject = useMemo(
+    () =>
+      projects.find((p) => p.id === (activeSession?.projectId ?? selectedProjectId)) ?? null,
+    [projects, activeSession, selectedProjectId]
+  )
+
+  const [promptText, setPromptText] = useState('')
+  const [attachments, setAttachments] = useState<StagedAttachment[]>([])
+  const [atQuery, setAtQuery] = useState<string | null>(null)
+  const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
+  const [tagDraft, setTagDraft] = useState('')
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportOpts, setExportOpts] = useState({
+    includeThinking: false,
+    includeToolCalls: true,
+    includeUsageHeader: true
+  })
+  const [exportNotice, setExportNotice] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (activeSessionId) {
+      void loadSession(activeSessionId)
+      setAttachments([])
+    }
+  }, [activeSessionId, loadSession])
+
+  const messages = activeSessionId ? messagesBySession[activeSessionId] ?? [] : []
+  const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
+  const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
+  const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
+  const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
+  const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
+  const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
+  }, [messages.length, streaming?.text.length])
+
+  // @file fuzzy path autocomplete
+  useEffect(() => {
+    if (!activeProject || atQuery === null) {
+      setAtMatches([])
+      return
+    }
+    let cancelled = false
+    void transport.searchProjectFiles(activeProject.id, atQuery, 10).then((res) => {
+      if (!cancelled) setAtMatches(res)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeProject, atQuery])
+
+  const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
+  const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
+  const contextRatio =
+    contextUsed && contextWindow && contextWindow > 0 ? Math.min(1, contextUsed / contextWindow) : 0
+  const contextBarClass =
+    contextRatio >= 0.85 ? 'danger' : contextRatio >= 0.65 ? 'warn' : ''
+
+  // Unified Markdown Link Interceptor (Invariant #7: UTF-8 decode + open in Right Workbench, NEVER external browser for workspace files)
+  const handleMarkdownClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = (e.target as HTMLElement).closest('a')
+    if (!target) return
+    const href = target.getAttribute('href')
+    if (!href) return
+    e.preventDefault()
+
+    if (!activeProject) return
+    const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
+    if (resolved.isWorkspaceFile && resolved.relPath) {
+      await openFilePreview(activeProject.id, resolved.relPath, {
+        startLine: resolved.startLine,
+        endLine: resolved.endLine
+      })
+      return
+    }
+    if (resolved.externalUrl && /^https?:\/\//i.test(resolved.externalUrl)) {
+      window.open(resolved.externalUrl, '_blank', 'noopener,noreferrer')
+    }
+  }
+
+  const handleInputChange = (value: string) => {
+    setPromptText(value)
+    const match = value.match(/(?:^|\s)@([^\s@]*)$/)
+    setAtQuery(match ? match[1] : null)
+  }
+
+  const handleInsertAtFile = (relPath: string) => {
+    setPromptText((prev) => prev.replace(/@([^\s@]*)$/, `@${relPath} `))
+    setAtQuery(null)
+    setAtMatches([])
+  }
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!activeSession) return
+    const items = [...e.clipboardData.items]
+    const imageItem = items.find((item) => item.type.startsWith('image/'))
+    if (!imageItem) return
+    const file = imageItem.getAsFile()
+    if (!file) return
+    e.preventDefault()
+
+    const reader = new FileReader()
+    reader.onload = async () => {
+      const dataUrl = String(reader.result ?? '')
+      if (!dataUrl) return
+      const staged = await transport.stageImageAttachment({
+        sessionId: activeSession.id,
+        fileName: file.name || `paste-${Date.now()}.png`,
+        mimeType: file.type || 'image/png',
+        base64Data: dataUrl
+      })
+      setAttachments((prev) => [...prev, staged])
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const handleSend = async () => {
+    if (!activeSession || !promptText.trim() || isSending) return
+    const text = promptText.trim()
+    const currentAttachments = [...attachments]
+    setPromptText('')
+    setAttachments([])
+    setAtQuery(null)
+    await sendPrompt({
+      sessionId: activeSession.id,
+      text,
+      mode: activeSession.mode,
+      model: activeSession.model,
+      attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+    })
+  }
+
+  const handleModeChange = async (mode: UnifiedMode) => {
+    if (!activeSession) return
+    await setMode(activeSession.id, mode)
+  }
+
+  const handleExport = async (saveToDisk: boolean) => {
+    if (!activeSession) return
+    const res = await transport.exportSessionMarkdown(activeSession.id, exportOpts, saveToDisk)
+    if (!saveToDisk) {
+      await navigator.clipboard.writeText(res.markdown)
+      setExportNotice(`已复制干净 GFM Markdown 到剪贴板 (${res.fileName})`)
+    } else if (res.savedPath) {
+      setExportNotice(`已导出至 ${res.savedPath}`)
+    }
+    setTimeout(() => setExportNotice(null), 4000)
+  }
+
+  if (!activeSession) {
+    return (
+      <section className="panel" style={{ alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <div style={{ textAlign: 'center', maxWidth: 420, color: 'var(--text-1)' }}>
+          <h3 style={{ margin: '0 0 8px', color: 'var(--text-0)' }}>未选择活跃会话</h3>
+          <p style={{ margin: 0, lineHeight: 1.6 }}>
+            你可以在左侧任意项目下点击 <strong>+</strong> 创建 <code>agy</code> 或{' '}
+            <code>codex</code> 会话；即使不开启任何会话，右侧工作台（文件树、VCS、终端）也已独立可用。
+          </p>
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <section className="panel">
+      {/* Top Bar: Engine/Model + Live Context Bar + Cumulative Token & Export */}
+      <div className="panel-header" style={{ flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <span className={`badge ${activeSession.engine}`}>
+            {activeSession.engine === 'agy' ? 'AGY ACP' : 'Codex App-Server'}
+          </span>
+          <strong className="ellipsis" style={{ maxWidth: 180 }} title={activeSession.title}>
+            {activeSession.title}
+          </strong>
+          {activeSession.model && <span className="badge">{activeSession.model}</span>}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div className="context-bar" title="实时上下文窗口占用">
+            <span>
+              Context {formatTokenCount(contextUsed)}/{formatTokenCount(contextWindow)}
+            </span>
+            <div className="context-track">
+              <div
+                className={`context-fill ${contextBarClass}`}
+                style={{ width: `${Math.round(contextRatio * 100)}%` }}
+              />
+            </div>
+            <span>{Math.round(contextRatio * 100)}%</span>
+          </div>
+
+          <span
+            className="badge"
+            title={`Input: ${usageSummary?.inputTokens ?? 0} | Output: ${usageSummary?.outputTokens ?? 0} | CacheRead: ${usageSummary?.cachedReadTokens ?? 0} | CacheWrite: ${usageSummary?.cachedWriteTokens ?? 0} | Reasoning: ${usageSummary?.reasoningTokens ?? 0}`}
+          >
+            ↑{formatTokenCount(usageSummary?.inputTokens)} ↓
+            {formatTokenCount(usageSummary?.outputTokens)} · 缓存{' '}
+            {((usageSummary?.cacheHitRate ?? 0) * 100).toFixed(0)}%
+          </span>
+
+          <button
+            title="手动生成 Checkpoint 并压缩上下文"
+            onClick={() => void triggerCompact(activeSession.id)}
+          >
+            压缩
+          </button>
+          <button onClick={() => setExportOpen(!exportOpen)}>导出 MD</button>
+        </div>
+      </div>
+
+      {/* Session Tags Bar + Export Popover */}
+      <div
+        style={{
+          padding: '5px 12px',
+          borderBottom: '1px solid var(--border)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          background: 'var(--bg-1)',
+          flexWrap: 'wrap'
+        }}
+      >
+        <span style={{ fontSize: 11, color: 'var(--text-2)' }}>标签：</span>
+        {activeSession.tags.map((tag) => (
+          <span key={tag} className="badge">
+            #{tag}
+            <button
+              className="ghost"
+              style={{ padding: '0 2px', fontSize: 10 }}
+              onClick={() =>
+                void updateSession(activeSession.id, {
+                  tags: activeSession.tags.filter((t) => t !== tag)
+                })
+              }
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          placeholder="+ 标签回车"
+          value={tagDraft}
+          onChange={(e) => setTagDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && tagDraft.trim()) {
+              void updateSession(activeSession.id, {
+                tags: [...activeSession.tags, tagDraft.trim()]
+              })
+              setTagDraft('')
+            }
+          }}
+          style={{ width: 96, padding: '2px 6px', fontSize: 11 }}
+        />
+
+        {exportOpen && (
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+            <label>
+              <input
+                type="checkbox"
+                checked={exportOpts.includeUsageHeader}
+                onChange={(e) =>
+                  setExportOpts((o) => ({ ...o, includeUsageHeader: e.target.checked }))
+                }
+              />
+              Token头
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={exportOpts.includeToolCalls}
+                onChange={(e) =>
+                  setExportOpts((o) => ({ ...o, includeToolCalls: e.target.checked }))
+                }
+              />
+              工具块
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={exportOpts.includeThinking}
+                onChange={(e) =>
+                  setExportOpts((o) => ({ ...o, includeThinking: e.target.checked }))
+                }
+              />
+              思考
+            </label>
+            <button onClick={() => void handleExport(false)}>复制</button>
+            <button className="primary" onClick={() => void handleExport(true)}>
+              保存 .md
+            </button>
+          </div>
+        )}
+      </div>
+
+      {exportNotice && (
+        <div
+          style={{
+            padding: '6px 12px',
+            background: 'rgba(34, 197, 94, 0.14)',
+            color: '#86efac',
+            fontSize: 12
+          }}
+        >
+          {exportNotice}
+        </div>
+      )}
+
+      {/* Pending Approvals Banner */}
+      {approvals.length > 0 && (
+        <div
+          style={{
+            padding: 10,
+            background: 'rgba(245, 158, 11, 0.14)',
+            borderBottom: '1px solid rgba(245, 158, 11, 0.45)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8
+          }}
+        >
+          {approvals.map((req) => (
+            <div
+              key={req.requestId}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+            >
+              <div>
+                <strong style={{ color: '#fcd34d' }}>
+                  [待审批 · {req.kind === 'file' ? '文件修改' : req.kind === 'command' ? '命令执行' : '操作'}]
+                </strong>{' '}
+                <span>{req.summary}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <button
+                  className="danger"
+                  onClick={() => void respondApproval(activeSession.id, req.requestId, 'deny')}
+                >
+                  拒绝
+                </button>
+                <button
+                  className="primary"
+                  onClick={() => void respondApproval(activeSession.id, req.requestId, 'allow')}
+                >
+                  允许
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Messages Stream */}
+      <div className="scroll-area chat-messages" ref={scrollRef} onClick={handleMarkdownClick}>
+        {messages.map((msg) => {
+          if (msg.role === 'checkpoint' && msg.checkpoint) {
+            return (
+              <div key={msg.id} className="msg-card checkpoint">
+                <div className="msg-meta">
+                  <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
+                  <span>{msg.checkpoint.triggerReason}</span>
+                </div>
+                <details className="fold-box">
+                  <summary>查看已落盘 Checkpoint 摘要 ({msg.checkpoint.filePath})</summary>
+                  <div
+                    className="md-body"
+                    dangerouslySetInnerHTML={{
+                      __html: renderMarkdownHtml(msg.checkpoint.summaryMarkdown)
+                    }}
+                  />
+                </details>
+              </div>
+            )
+          }
+
+          return (
+            <div key={msg.id} className={`msg-card ${msg.role}`}>
+              <div className="msg-meta">
+                <strong>{msg.role === 'user' ? '你' : activeSession.engine.toUpperCase()}</strong>
+                <span>{new Date(msg.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+              </div>
+
+              {msg.warnings && msg.warnings.length > 0 && (
+                <div
+                  style={{
+                    marginBottom: 8,
+                    padding: '6px 8px',
+                    borderRadius: 5,
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    color: '#fcd34d',
+                    fontSize: 12
+                  }}
+                >
+                  {msg.warnings.map((w, idx) => (
+                    <div key={idx}>⚠ {w}</div>
+                  ))}
+                </div>
+              )}
+
+              {msg.thinking && (
+                <details className="fold-box">
+                  <summary>思考过程</summary>
+                  <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0' }}>{msg.thinking}</pre>
+                </details>
+              )}
+
+              {msg.toolCalls && msg.toolCalls.length > 0 && (
+                <details className="fold-box">
+                  <summary>工具调用 ({msg.toolCalls.length})</summary>
+                  <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {msg.toolCalls.map((tc) => (
+                      <div key={tc.callId} style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
+                        <span className="badge">{tc.status}</span> <strong>{tc.name}</strong>{' '}
+                        <span style={{ color: 'var(--text-2)' }}>{tc.argsPreview}</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+
+              {msg.attachments && msg.attachments.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
+                  {msg.attachments.map((att) => (
+                    <span key={att.id} className="badge">
+                      📎 {att.fileName}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div
+                className="md-body"
+                dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(msg.content) }}
+              />
+            </div>
+          )
+        })}
+
+        {/* Live Streaming Turn Card */}
+        {streaming && (
+          <div className="msg-card assistant" style={{ borderColor: 'var(--accent)' }}>
+            <div className="msg-meta">
+              <strong>{activeSession.engine.toUpperCase()} · 输出中...</strong>
+            </div>
+            {streaming.warnings.length > 0 && (
+              <div style={{ color: '#fcd34d', fontSize: 12, marginBottom: 6 }}>
+                {streaming.warnings.map((w, i) => (
+                  <div key={i}>⚠ {w}</div>
+                ))}
+              </div>
+            )}
+            {streaming.thinking && (
+              <details className="fold-box" open>
+                <summary>思考中...</summary>
+                <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0' }}>{streaming.thinking}</pre>
+              </details>
+            )}
+            {streaming.toolCalls.length > 0 && (
+              <details className="fold-box" open>
+                <summary>工具执行 ({streaming.toolCalls.length})</summary>
+                {streaming.toolCalls.map((tc) => (
+                  <div key={tc.callId} style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
+                    <span className="badge">{tc.status}</span> {tc.name} {tc.argsPreview}
+                  </div>
+                ))}
+              </details>
+            )}
+            <div
+              className="md-body"
+              dangerouslySetInnerHTML={{
+                __html: renderMarkdownHtml(streaming.text || '_正在等待模型响应..._')
+              }}
+            />
+          </div>
+        )}
+
+        {sessionError && (
+          <div
+            style={{
+              padding: 10,
+              borderRadius: 6,
+              background: 'rgba(239, 68, 68, 0.14)',
+              border: '1px solid rgba(239, 68, 68, 0.45)',
+              color: '#fca5a5'
+            }}
+          >
+            错误：{sessionError}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Composer with Persistent 3-Mode Lock, @file Autocomplete & Paste Image */}
+      <div
+        style={{
+          padding: 10,
+          borderTop: '1px solid var(--border)',
+          background: 'var(--bg-0)',
+          position: 'relative',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8
+        }}
+      >
+        {atQuery !== null && atMatches.length > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              bottom: '100%',
+              left: 10,
+              right: 10,
+              maxHeight: 180,
+              overflowY: 'auto',
+              background: 'var(--bg-2)',
+              border: '1px solid var(--border)',
+              borderRadius: 6,
+              boxShadow: '0 -8px 24px rgba(0,0,0,0.4)',
+              zIndex: 50
+            }}
+          >
+            {atMatches.map((m) => (
+              <div
+                key={m.relPath}
+                className="tree-row"
+                onClick={() => handleInsertAtFile(m.relPath)}
+              >
+                <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{m.relPath}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {attachments.length > 0 && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {attachments.map((a) => (
+              <span key={a.id} className="badge">
+                🖼 {a.fileName}
+                <button
+                  className="ghost"
+                  style={{ padding: '0 2px' }}
+                  onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <textarea
+          rows={3}
+          placeholder="输入指令... 支持 @文件 补全、粘贴图片（自动暂存私有 tmp/）、Ctrl+Enter 发送"
+          value={promptText}
+          onChange={(e) => handleInputChange(e.target.value)}
+          onPaste={(e) => void handlePaste(e)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault()
+              void handleSend()
+            }
+          }}
+          style={{ width: '100%', resize: 'vertical' }}
+        />
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          {/* Persistent 3-Mode Lock (Pain point #11) */}
+          <div className="mode-lock" title="三档权限模式锁（实时同步到底层 CLI）">
+            <button
+              className={activeSession.mode === 'read-only' ? 'active readonly' : ''}
+              onClick={() => void handleModeChange('read-only')}
+            >
+              🔒 只读
+            </button>
+            <button
+              className={activeSession.mode === 'approve-edits' ? 'active' : ''}
+              onClick={() => void handleModeChange('approve-edits')}
+            >
+              ✋ 审批
+            </button>
+            <button
+              className={activeSession.mode === 'auto' ? 'active auto' : ''}
+              onClick={() => void handleModeChange('auto')}
+            >
+              ⚡ 自动
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6 }}>
+            {isSending ? (
+              <button className="danger" onClick={() => void abortTurn(activeSession.id)}>
+                停止
+              </button>
+            ) : (
+              <button
+                className="primary"
+                disabled={!promptText.trim()}
+                onClick={() => void handleSend()}
+              >
+                发送 (Ctrl+Enter)
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}

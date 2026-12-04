@@ -1,0 +1,225 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { DiffBaselineRecord, DiffBaselineState } from '@shared/types'
+import type { PatchbayRepository } from '../db/repositories'
+import { normalizeRelPath, resolveSafeProjectPath } from '../files/FileTreeService'
+import type { PatchbayPaths } from '../paths'
+
+export interface BaselineSnapshot {
+  record: DiffBaselineRecord
+  state: DiffBaselineState
+  exists: boolean
+  content: string
+  rawBytes: Buffer | null
+}
+
+export class BaselineManager {
+  // Tracks last observed disk SHA-256 per (sessionId::relPath) to flag external disk edits
+  private readonly lastSeenDiskHash = new Map<string, string>()
+
+  constructor(
+    private readonly paths: PatchbayPaths,
+    private readonly repo: PatchbayRepository
+  ) {}
+
+  private key(sessionId: string, relPath: string): string {
+    return `${sessionId}::${normalizeRelPath(relPath)}`
+  }
+
+  private blobPathFor(sessionId: string, relPath: string): string {
+    const hash = crypto.createHash('sha1').update(normalizeRelPath(relPath)).digest('hex')
+    return path.join(this.paths.sessionBaselinesDir(sessionId), `${hash}.blob`)
+  }
+
+  /**
+   * Capture original file snapshot into %APPDATA%\patchbay\sessions\<id>\baselines\
+   * if not already captured for this session. NEVER writes into user project workspace.
+   */
+  captureIfMissing(sessionId: string, projectRoot: string, relPath: string): DiffBaselineRecord {
+    const normalized = normalizeRelPath(relPath)
+    const existing = this.repo.getDiffBaseline(sessionId, normalized)
+    if (existing) return existing
+
+    this.paths.ensureSessionDirs(sessionId)
+    const absPath = resolveSafeProjectPath(projectRoot, normalized)
+    const now = Date.now()
+
+    if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
+      const buf = fs.readFileSync(absPath)
+      const blobPath = this.blobPathFor(sessionId, normalized)
+      fs.writeFileSync(blobPath, buf)
+      this.recordObservedDiskContent(sessionId, normalized, buf.toString('utf8'))
+      return this.repo.upsertDiffBaseline({
+        sessionId,
+        relPath: normalized,
+        baselineBlobPath: blobPath,
+        status: 'modified',
+        updatedAt: now
+      })
+    }
+
+    // File did not exist prior to turn (agent will create a new file)
+    return this.repo.upsertDiffBaseline({
+      sessionId,
+      relPath: normalized,
+      baselineBlobPath: null,
+      status: 'added',
+      updatedAt: now
+    })
+  }
+
+  /**
+   * Snapshot a baseline with explicit content (e.g. when syncing VCS base or after Accept Hunk).
+   */
+  writeBaselineContent(
+    sessionId: string,
+    relPath: string,
+    content: string | null,
+    status: DiffBaselineRecord['status']
+  ): DiffBaselineRecord {
+    const normalized = normalizeRelPath(relPath)
+    this.paths.ensureSessionDirs(sessionId)
+    const blobPath = this.blobPathFor(sessionId, normalized)
+
+    if (content === null) {
+      if (fs.existsSync(blobPath)) fs.unlinkSync(blobPath)
+      return this.repo.upsertDiffBaseline({
+        sessionId,
+        relPath: normalized,
+        baselineBlobPath: null,
+        status,
+        updatedAt: Date.now()
+      })
+    }
+
+    fs.writeFileSync(blobPath, content, 'utf8')
+    return this.repo.upsertDiffBaseline({
+      sessionId,
+      relPath: normalized,
+      baselineBlobPath: blobPath,
+      status,
+      updatedAt: Date.now()
+    })
+  }
+
+  readBaseline(sessionId: string, relPath: string): BaselineSnapshot | null {
+    const normalized = normalizeRelPath(relPath)
+    const record = this.repo.getDiffBaseline(sessionId, normalized)
+    if (!record) return null
+
+    if (record.baselineBlobPath) {
+      if (fs.existsSync(record.baselineBlobPath)) {
+        const rawBytes = fs.readFileSync(record.baselineBlobPath)
+        return {
+          record,
+          state: 'snapshot',
+          exists: true,
+          content: rawBytes.toString('utf8'),
+          rawBytes
+        }
+      }
+      // Blob was evicted or lost -> NEVER misclassify as a newly added file!
+      return {
+        record,
+        state: 'unavailable',
+        exists: false,
+        content: '',
+        rawBytes: null
+      }
+    }
+
+    if (record.status === 'added' || record.status === 'reverted') {
+      return {
+        record,
+        state: 'confirmed-new',
+        exists: false,
+        content: '',
+        rawBytes: null
+      }
+    }
+
+    return {
+      record,
+      state: 'unavailable',
+      exists: false,
+      content: '',
+      rawBytes: null
+    }
+  }
+
+  listBaselines(sessionId: string): DiffBaselineRecord[] {
+    return this.repo.listDiffBaselines(sessionId)
+  }
+
+  softDeleteToTrash(sessionId: string, projectRoot: string, relPath: string): string | null {
+    const normalized = normalizeRelPath(relPath)
+    const absPath = resolveSafeProjectPath(projectRoot, normalized)
+    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) return null
+    this.paths.ensureSessionDirs(sessionId)
+    const trashDir = this.paths.sessionTrashDir(sessionId)
+    const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 10)
+    const baseName = path.basename(normalized).replace(/[\\/:*?"<>|]/g, '_')
+    const trashPath = path.join(trashDir, `${Date.now()}-${hash}-${baseName}`)
+    fs.copyFileSync(absPath, trashPath)
+    fs.unlinkSync(absPath)
+    return trashPath
+  }
+
+  writeBaselineBytes(
+    sessionId: string,
+    relPath: string,
+    bytes: Buffer | null,
+    status: DiffBaselineRecord['status']
+  ): DiffBaselineRecord {
+    const normalized = normalizeRelPath(relPath)
+    this.paths.ensureSessionDirs(sessionId)
+    const blobPath = this.blobPathFor(sessionId, normalized)
+
+    if (bytes === null) {
+      if (fs.existsSync(blobPath)) fs.unlinkSync(blobPath)
+      return this.repo.upsertDiffBaseline({
+        sessionId,
+        relPath: normalized,
+        baselineBlobPath: null,
+        status,
+        updatedAt: Date.now()
+      })
+    }
+
+    fs.writeFileSync(blobPath, bytes)
+    return this.repo.upsertDiffBaseline({
+      sessionId,
+      relPath: normalized,
+      baselineBlobPath: blobPath,
+      status,
+      updatedAt: Date.now()
+    })
+  }
+
+  recordObservedDiskContent(sessionId: string, relPath: string, content: string | Buffer | null): void {
+    const hash =
+      content === null
+        ? 'MISSING'
+        : Buffer.isBuffer(content)
+          ? crypto.createHash('sha256').update(content).digest('hex')
+          : crypto.createHash('sha256').update(content, 'utf8').digest('hex')
+    this.lastSeenDiskHash.set(this.key(sessionId, relPath), hash)
+  }
+
+  hasExternalConflict(
+    sessionId: string,
+    relPath: string,
+    currentDiskContent: string | Buffer | null
+  ): boolean {
+    const prev = this.lastSeenDiskHash.get(this.key(sessionId, relPath))
+    if (!prev) return false
+    const cur =
+      currentDiskContent === null
+        ? 'MISSING'
+        : Buffer.isBuffer(currentDiskContent)
+          ? crypto.createHash('sha256').update(currentDiskContent).digest('hex')
+          : crypto.createHash('sha256').update(currentDiskContent, 'utf8').digest('hex')
+    return prev !== cur
+  }
+}
