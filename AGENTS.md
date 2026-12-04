@@ -6,16 +6,18 @@
 - **已定稿技术栈（待 P0 初始化）**：Electron + TypeScript + React 19 + Vite + Zustand + CodeMirror 6（`@codemirror/merge` `unifiedMergeView`）+ `better-sqlite3` + `node-pty`。
 - **底层 CLI 实测基线**：Windows 环境，本机已验证 `agy 1.5.21`（`agy acp`）与 `codex-cli 0.172.0`（`codex app-server` / `codex exec --json`）。
 
-## 2. 命令与契约脚本（待 P0 落地后更新为实测命令）
+## 2. 命令与契约脚本（已实测）
 
-| 用途 | 命令（计划） | 说明 |
+| 用途 | 命令（已实测） | 说明 |
 |---|---|---|
-| 同步 Codex 协议类型 | `.\scripts\sync-codex-types.ps1` | 运行 `codex app-server generate-ts --out src/core/adapters/codex/generated` 并跑 `tsc --noEmit`（待 P0 创建） |
-| 类型检查 | `pnpm typecheck` | 静态契约门禁（待 P0 创建） |
-| 单元测试（非 watch） | `pnpm test -- --run` | 禁止裸跑 watch 模式挂起终端（待 P0 创建） |
+| 同步 Codex 协议类型 | `.\scripts\sync-codex-types.ps1`（或 `npm run sync:codex-types`） | 运行 `codex app-server generate-ts --out src/core/adapters/codex/generated` 并跑类型检查（自动探测 `pnpm` / 降级 `npm`） |
+| 类型检查 | `npm run typecheck`（安装 `pnpm` 后亦可 `pnpm typecheck`） | 同时校验 `tsconfig.node.json` 与 `tsconfig.web.json` |
+| 单元测试（非 watch） | `npm run test:run`（或 `npm test -- --run`） | Vitest 非 watch 模式；设置 `$env:PATCHBAY_LIVE_CLI_SMOKE='1'` 可加跑真实 `agy` / `codex` 只读冒烟 |
+| Electron 生产构建 | `npm run build` | `electron-vite build`，输出 `out/main`、`out/preload`、`out/renderer` |
+| Electron 开发启动 | `npm run dev` | `electron-vite dev`（Electron 45 + Node 24 ABI，已实测 `better-sqlite3` 与 `@lydell/node-pty` 预编译加载） |
 | Codex 健康探针（已实测） | `codex app-server --print-startup-config` | 秒级返回版本号与配置要求 JSON，可用于启动期兼容校验 |
 
-> **生成产物只读边界**：`src/core/adapters/codex/generated/`（待 P0 创建）由 `codex app-server generate-ts` 生成，**严禁手改**；升级 Codex CLI 后通过同步脚本重新生成。
+> **生成产物只读边界**：`src/core/adapters/codex/generated/` 由 `codex app-server generate-ts` 生成，**严禁手改**；升级 Codex CLI 后通过同步脚本重新生成。
 
 ## 3. 隐形地雷与系统不变量（Gotchas & Invariants）
 
@@ -40,7 +42,20 @@
 - **Ask First（先确认再做）**：修改 `IAgentAdapter` / `IVcsProvider` 公开契约、变更 SQLite 持久化 Schema、新增第三方重型依赖、调整四大区域核心布局或引入外部写操作（推远程 Git 等）。
 - **Never（硬红线）**：手改 `src/core/adapters/codex/generated/`、在 `src/core/` 中引入 `electron` 模块、往用户业务仓落盘临时缓存、读取/打印任何凭证密钥或环境变量、将未运行的测试/检查报为已通过。
 
-## 5. 按需单跳路由表
+## 5. 多模型协作分工（项目级定向覆写）
+
+> 本节依据「项目 `AGENTS.md` > 全局常规路由」定向扩展 Codex 的编码承接范围，**不覆写任何全局安全红线**（只读复核默认手动触发且上限 2 轮、同工作区单写入者、防递归护栏、主脑核验 `git diff` 与测试验收）。
+
+| 角色 | 引擎与实测模型/档位 | 权限模式 | 适用范围 |
+|---|---|---|---|
+| **主脑（默认）** | `agy` · Gemini 4 Neon (`high`) | 读写 | 架构与 `docs/specs/` 施工图、`src/shared/` 契约、`src/renderer/` UI 与 CM6 视图、`src/main/` Electron 壳层、零碎小改、派单与最终验收 |
+| **核心编码 / 副脑** | `codex` · `gpt-6.2-astra` (`-Effort high`) | `workspace-write` / `read-only` | **写模式**：契约已签死的 `src/core/` 核心垂直切片（Adapter、SQLite 迁移/DAO、Baseline/Undo、VCS 解析、压缩/TTL、编排器）；**只读模式**：用户显式触发的高危 Review、重大契约第二意见、两轮止损盲测二诊 |
+| **机械执行者** | `codex` · `gpt-6.2-astra` (`-Effort low`) | `workspace-write` | 契约明确且可测试自证的批量单测、标准样板代码、机械重构与静态报错清零 |
+
+- **调用约定**：统一经 `cross-agent-invoke`（`Invoke-CrossAgent.ps1`）显式传入 `-Model gpt-6.2-astra -Effort high|low`；长任务单经 `-PromptFile "$env:TEMP/..."` 传递，严禁在项目仓库落盘临时派单文件。
+- **派单与收口纪律**：仅成块、边界清晰且有自动验证门禁的任务派给 Codex（几行小改由主脑直做，避免跨进程冷启动与 KV Cache 失效开销）；派单前必须先锁死接口类型与允许修改的文件范围，要求 Codex 自跑 `pnpm typecheck` 与定向 `pnpm test -- --run`；并发写重叠区须用独立 `git worktree`；收回后由主脑亲自核验 `git diff`、补跑验收并更新 `docs/Roadmap.md`。
+
+## 6. 按需单跳路由表
 
 | 任务场景 | 先读 |
 |---|---|
