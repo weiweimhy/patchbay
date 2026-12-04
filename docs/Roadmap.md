@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P2 全部自动阶段（P2.0–P2.5）已完成，进入 [CHECKPOINT] 人工验收（M-P2.5）` → **下一步待人工验收后推进 `P3.0`（性能治理与开源首版 `[PLAN]`）**
-- **最新交接**：[handoff/P2.5-external-ide-deep-link.md](handoff/P2.5-external-ide-deep-link.md)
-- **下一步直接执行**：完成 `M-P2.5` 人工 GUI 验收后，按 [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) 推进 `P3.0`（P0/P1 人工实机抽检另可择机核销）。
+- **当前阶段**：`P3.0 [PLAN] [CHECKPOINT] 已完成（仅文档提案），暂停待人工审批` → **下一步拍板后推进 `P3.1a`（渲染性能治理）**
+- **最新交接**：[handoff/P3.0-p3-plan-and-proposals.md](handoff/P3.0-p3-plan-and-proposals.md)
+- **下一步直接执行**：审阅 [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) 第七节 4 项 `[CHECKPOINT]` 提案（内存压测口径、`electron-builder` 依赖授权、最小契约增量、开源许可证），拍板后推进 `P3.1a`（P0–P2 人工实机抽检另可择机核销）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -35,7 +35,7 @@
 | **P0** | 底座与双引擎协议闭环 | 第 1 周 | 5 / 5 *(待 M-P0.5.3)* | Electron + React 19 + TS（`src/core/` 零 Electron + `IPatchbayTransport`）、SQLite 7 表、`agy`/`codex` 双引擎对话与入库 | `typecheck` + `test` + `build` 全绿；双引擎只读冒烟通过；完成人工 GUI 核验 | [03-P0底座施工图](specs/03-P0底座施工图.md) |
 | **P1** | 核心工作台、内联 Diff 与双 VCS | 第 2–4 周 | 6 / 6 *(待 3 项手测)* | 固定单层分组左栏 + 看板、模式锁 + 中文链接拦截、独立右栏 + 终端、CM6 全文内联 Diff、Git/SVN 视图、双阈值压缩 + TTL | 自动化单测全绿；无会话独立操作右栏；Git/SVN 与 Diff/Undo 实测无异常 | [04-P1工作台与Diff施工图](specs/04-P1工作台与Diff施工图.md) |
 | **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 8 / 8 *(待 M-P2.5)* | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
-| **P3** | 性能治理、加固与开源首版 | 第 7 周 | 0 / 5 | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
+| **P3** | 性能治理、加固与开源首版 | 第 7 周 | 1 / 5 | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 0 / 5 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 
 ### 推进原则
@@ -85,7 +85,7 @@
 
 ### P3：性能治理、工程加固与开源首版
 
-- [ ] **P3.0** [PLAN] [CHECKPOINT] 复核 P2 基线，在 Spec 中起草 P3 内存压测口径、`electron-builder` 依赖清单与开源许可证待拍板方案（仅文档提案，暂停待人工审批） | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck`
+- [x] **P3.0** [PLAN] [CHECKPOINT] 复核 P2 基线，在 Spec 中起草 P3 内存压测口径、`electron-builder` 依赖清单与开源许可证待拍板方案（仅文档提案，暂停待人工审批） | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck` | 交接: [P3.0-p3-plan-and-proposals.md](handoff/P3.0-p3-plan-and-proposals.md)
 - [ ] **P3.1a** 对话流/文件树/Commit Log 零依赖虚拟滚动、CM6 Diff Tab 懒挂载回收与输出流裁剪 *(痛点 #13)* | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P3.1b** Agent CLI 崩溃检测与一键 `resume` 恢复、Windows 进程树退出防孤儿清理及故障单测 *(痛点 #13)* | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P3.2** Windows 边界硬化专项（中文空格/长路径/跨盘符/CRLF/BOM/`svn.exe` 缺失）、核心高覆盖单测与安全架构门禁回归 | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
