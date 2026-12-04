@@ -21,6 +21,9 @@
 | `M-P1.1.5` | P1.1 | 多项目并发下验证左栏拖拽固定排序不跳动、跨组移动与状态灯/徽标辨识度 | 待手测 |
 | `M-P1.4.6` | P1.4 | 多文件 CM6 内联 Diff Tab 切换、逐块接受/回撤、Undo 与强确认弹窗手感核验 | 待手测 |
 | `M-P1.5.6` | P1.5 | 本机安装/配置 `svn.exe` 后针对真实 SVN 工作副本验证 Status / Log / Blame / 安全 Discard | 待实机 |
+| `M-P2.5` | P2.5 | P2 收口 `[CHECKPOINT]` 人工 GUI 验收：真实双引擎编排、全局插件跨项目常驻内存与本机外部 IDE 跳转 | 待 P2 完成 |
+| `M-P3.3` | P3.3 | P3 收口 `[CHECKPOINT]` 人工实机验收：3+ 项目常态内存实测（`250–350MB`）、干净 Windows 安装运行 NSIS/便携版与 `v0.1.0` 发版推送 | 待 P3 完成 |
+| `M-P4.3b` | P4.3b | P4 收口 `[CHECKPOINT]` 人工真机验收：手机 PWA 与副机 Remote Host 经私网隧道端到端实测与吊销演练 | 待 P4 完成 |
 
 ---
 
@@ -33,7 +36,7 @@
 | **P1** | 核心工作台、内联 Diff 与双 VCS | 第 2–4 周 | 6 / 6 *(待 3 项手测)* | 固定单层分组左栏 + 看板、模式锁 + 中文链接拦截、独立右栏 + 终端、CM6 全文内联 Diff、Git/SVN 视图、双阈值压缩 + TTL | 自动化单测全绿；无会话独立操作右栏；Git/SVN 与 Diff/Undo 实测无异常 | [04-P1工作台与Diff施工图](specs/04-P1工作台与Diff施工图.md) |
 | **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 0 / 8 | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 0 / 5 | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
-| **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 0 / 4 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
+| **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 0 / 5 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 
 ### 推进原则
 
@@ -71,29 +74,30 @@
 
 ### P2：跨 Agent 编排、全局插件与可观测报表
 
-- [ ] **P2.0** [PLAN] [CHECKPOINT] 基于已拍板决策（零依赖 JSON 模板 / `sessions` 增量迁移 / 受控 `<webview>` 沙箱）冻结 P2 `IPatchbayTransport` 增量契约 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck`
+- [ ] **P2.0** [PLAN] [CHECKPOINT] 基于已拍板决策（零依赖 JSON 模板 / `sessions` 增量迁移 / 受控 `<webview>` 沙箱），在 Spec 中定稿 P2 `IPatchbayTransport` 增量方法签名与事件契约（仅文档冻结，暂停待人工审阅） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck`
 - [ ] **P2.1a** 实现 `CodexExecAdapter`、编排模板加载器、`WorkflowOrchestrator` 状态机与 2 套内置模板（纯 `src/core/` + 单测） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P2.1b** 打通编排 Transport/IPC 桥接、中栏 `WorkflowCanvas` 与交接文档抽屉 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.2** 会话引擎锁定、`sessions` 溯源迁移、`HandoffPackService` 与 `SwitchEngineModal` 双向切引擎续接 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.3a** 实现 `PluginService`（`global_plugins` 仓储/校验）与 Electron `will-attach-webview` 硬沙箱拦截及休眠状态契约 *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P2.3b** 实现最右侧常驻 `GlobalPluginDock`（四区布局、跨项目不卸载重排与管理弹窗） *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.4** 多维 Token 账本聚合、`rateLimits`/Tier 缓存、CSV/JSON 导出与 `UsageReportModal` *(痛点 #9)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
-- [ ] **P2.5** [CHECKPOINT] `ExternalIdeService` 预设/安全转义、全工作台右键接入与设置页集成 *(痛点 #14；完成后停机人工验收 P2)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P2.5** [CHECKPOINT] `ExternalIdeService` 预设/安全转义、全工作台右键接入与设置页集成 *(痛点 #14；收口暂停见 `M-P2.5`)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 
 ### P3：性能治理、工程加固与开源首版
 
-- [ ] **P3.0** [PLAN] [CHECKPOINT] 复核 P2 基线，冻结 P3 内存压测口径、授权 `electron-builder` 依赖并确认开源许可证选型 | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck`
+- [ ] **P3.0** [PLAN] [CHECKPOINT] 复核 P2 基线，在 Spec 中起草 P3 内存压测口径、`electron-builder` 依赖清单与开源许可证待拍板方案（仅文档提案，暂停待人工审批） | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck`
 - [ ] **P3.1a** 对话流/文件树/Commit Log 零依赖虚拟滚动、CM6 Diff Tab 懒挂载回收与输出流裁剪 *(痛点 #13)* | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P3.1b** Agent CLI 崩溃检测与一键 `resume` 恢复、Windows 进程树退出防孤儿清理及故障单测 *(痛点 #13)* | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P3.2** Windows 边界硬化专项（中文空格/长路径/跨盘符/CRLF/BOM/`svn.exe` 缺失）、核心高覆盖单测与安全架构门禁回归 | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
-- [ ] **P3.3** [CHECKPOINT] `electron-builder` Windows NSIS/便携版配置、首启向导、GitHub Actions CI 与开源文档治理 *(停机交人工做干净环境安装与发版)* | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P3.3** [CHECKPOINT] `electron-builder` Windows NSIS/便携版配置、首启向导、GitHub Actions CI 与开源文档治理 *(收口暂停见 `M-P3.3`)* | Spec: [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 
 ### P4：远程访问与多端协同 *(远期扩展)*
 
-- [ ] **P4.0** [PLAN] [CHECKPOINT] 复核 P3 稳定版状态，冻结 P4 安全威胁模型、WS 依赖授权与网关/PWA 契约 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck`
+- [ ] **P4.0** [PLAN] [CHECKPOINT] 复核 P3 稳定版状态，在 Spec 中起草 P4 安全威胁模型、WS 依赖与表迁移清单及网关/PWA 契约草案（仅文档提案，暂停待人工审批） | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck`
 - [ ] **P4.1** `127.0.0.1` 本地 HTTP/WS 安全网关、一次性配对码与设备 Token 吊销、远端策略与审计日志及安全单测 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P4.2** `WebSocketTransport` 实现、`EventEnvelope.seq` 断线追帧与审批幂等锁、零信任隧道探测向导及断网追帧单测 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
-- [ ] **P4.3** [CHECKPOINT] 手机轻量响应式 PWA 视图、副机 Remote Host 模式与弱网分页降级 *(停机交人工做真机私网隧道闭环验收)* | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P4.3a** 手机轻量响应式 PWA 视图（Manifest、看板、审批、对话与改动概览）与弱网分页降级 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P4.3b** [CHECKPOINT] 副机 Remote Host 连接模式（`RemoteHostConnectView` 复用四区工作台）与主机离线重连态 *(收口暂停见 `M-P4.3b`)* | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 
 ---
 
