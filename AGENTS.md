@@ -38,22 +38,20 @@
 
 ## 4. 自主与确认边界
 
-- **Always（放手直接做）**：按既定契约与单阶段施工图实现功能、补定向单测、跑类型检查与构建、完成阶段收口后勾选 `docs/Roadmap.md` 并更新交接指针。
+- **Always（放手直接做）**：按既定契约与单阶段施工图实现功能、补定向单测、跑类型检查与构建、完成阶段收口后勾选 `docs/Roadmap.md` 并更新交接指针（Roadmap 勾选与交接落盘仅由主脑执行）。
 - **Ask First（先确认再做）**：修改 `IAgentAdapter` / `IVcsProvider` 公开契约、变更 SQLite 持久化 Schema、新增第三方重型依赖、调整四大区域核心布局或引入外部写操作（推远程 Git 等）。
 - **Never（硬红线）**：手改 `src/core/adapters/codex/generated/`、在 `src/core/` 中引入 `electron` 模块、往用户业务仓落盘临时缓存、读取/打印任何凭证密钥或环境变量、将未运行的测试/检查报为已通过。
 
-## 5. 多模型协作分工（项目级定向覆写）
-
-> 本节依据「项目 `AGENTS.md` > 全局常规路由」定向扩展 Codex 的编码承接范围，**不覆写任何全局安全红线**（只读复核默认手动触发且上限 2 轮、同工作区单写入者、防递归护栏、主脑核验 `git diff` 与测试验收）。
+## 5. 多模型协作分工
 
 | 角色 | 引擎与实测模型/档位 | 权限模式 | 适用范围 |
 |---|---|---|---|
 | **主脑（默认）** | `agy` · Gemini 4 Neon (`high`) | 读写 | 架构与 `docs/specs/` 施工图、`src/shared/` 契约、`src/renderer/` UI 与 CM6 视图、`src/main/` Electron 壳层、零碎小改、派单与最终验收 |
-| **核心编码 / 副脑** | `codex` · `gpt-6.2-astra` (`-Effort high`) | `workspace-write` / `read-only` | **写模式**：契约已签死的 `src/core/` 核心垂直切片（Adapter、SQLite 迁移/DAO、Baseline/Undo、VCS 解析、压缩/TTL、编排器）；**只读模式**：用户显式触发的高危 Review、重大契约第二意见、两轮止损盲测二诊 |
+| **核心编码 / 副脑** | `codex` · `gpt-6.2-astra` (`-Effort high`) | `workspace-write` / `read-only` | **写模式**：契约与当前阶段 Spec 已签死的 `src/core/` 核心垂直切片（Adapter、已授权 SQLite 迁移/DAO、Baseline/Undo、VCS 解析、压缩/TTL、编排器）；**只读模式**：交互主会话显式触发的高危 Review、重大契约第二意见与两轮止损盲测二诊（自动推进态遇未授权契约/Schema 变更或两轮止损直报 `blocked`） |
 | **机械执行者** | `codex` · `gpt-6.2-astra` (`-Effort low`) | `workspace-write` | 契约明确且可测试自证的批量单测、标准样板代码、机械重构与静态报错清零 |
 
-- **调用约定**：统一经 `cross-agent-invoke`（`Invoke-CrossAgent.ps1`）显式传入 `-Model gpt-6.2-astra -Effort high|low`；长任务单经 `-PromptFile "$env:TEMP/..."` 传递，严禁在项目仓库落盘临时派单文件。
-- **派单与收口纪律**：仅成块、边界清晰且有自动验证门禁的任务派给 Codex（几行小改由主脑直做，避免跨进程冷启动与 KV Cache 失效开销）；派单前必须先锁死接口类型与允许修改的文件范围，要求 Codex 自跑 `pnpm typecheck` 与定向 `pnpm test -- --run`；并发写重叠区须用独立 `git worktree`；收回后由主脑亲自核验 `git diff`、补跑验收并更新 `docs/Roadmap.md`。
+- **调用约定**：统一经 `cross-agent-invoke`（`Invoke-CrossAgent.ps1`）显式传入 `-Target codex -Caller antigravity -Mode workspace-write|read-only -Model gpt-6.2-astra -Effort high|low -TimeoutSeconds 300`（`low` 档建议 `<= 180`）；长任务单经阶段唯一临时文件（`$env:TEMP/patchbay-<stage>-codex.md`，UTF-8 无 BOM）传给 `-PromptFile`，收回后删除，严禁落盘至项目仓库。
+- **派单与收口纪律**：仅成块、边界清晰且有自动验证门禁的任务派给 Codex（`[PLAN]` 文档阶段、UI/壳层改动与几行小改由主脑直做）；派单前锁死接口类型与可写文件范围，限定 Codex 仅改目标源码与对应测试并自跑 `npm run typecheck` 与定向 `npm run test:run -- <test-file>`（禁执行任何 `git commit`/`reset`/`checkout`、禁改 `docs/Roadmap.md`、`docs/handoff/` 与禁改目录）；交互会话并发写重叠区可用独立 `git worktree`，**`ROADMAP_RUNNER_ACTIVE=1` 自动推进态禁 `-Worktree`，强制串行单写**；收回后由主脑亲自核验 `git diff`、补跑验收并完成文档收口。Codex 为可选加速器，遇 CLI 缺失、权限/沙箱受阻、限流或超时时原地降级由主脑完成，**禁重试 Codex 或因此标 `blocked`**。
 
 ## 6. 按需单跳路由表
 
