@@ -1,0 +1,100 @@
+# 02 - CLI 协议 PoC 实测基线（`agy` & `codex`）
+
+> 实测日期：2026-12-04 | 环境：Windows (`agy 1.5.21`、`codex-cli 0.172.0`、`git 2.54.0.windows.1`)
+> 返回索引：[../Roadmap.md](../Roadmap.md) · 全局架构：[../architecture.md](../architecture.md)
+
+---
+
+## 一、核心能力实测对照表
+
+| 能力维度 | `agy acp`（实测 `1.5.21`） | `codex app-server`（实测 `0.172.0`） |
+|---|---|---|
+| **通信协议** | 标准 ACP（JSON-RPC 2.0 over stdio） | JSON-RPC 2.0 over stdio（`experimentalApi: false` 稳定子集） |
+| **实时上下文窗口** | ✅ `usage_update`：`{ used, size }`（实测 `15841 / 1048576`） | ✅ `thread/tokenUsage/updated`：含 `modelContextWindow`（实测 `258400`） |
+| **6 项 Token 明细** | ✅ `inputTokens` / `outputTokens` / `cachedReadTokens` / `cachedWriteTokens` / `thoughtTokens` / `totalTokens` | ✅ `inputTokens` / `cachedInputTokens` / `cacheWriteInputTokens` / `outputTokens` / `reasoningOutputTokens` / `totalTokens`（分 `total` 和 `last`） |
+| **账号配额 / 档位** | ✅ 透出账号 Tier（如 `Google AI Ultra`） | ✅ 原生推送 `account/rateLimits/updated`（已用百分比、窗口时长、重置时间）+ `GetAccountTokenUsage` 日消耗查询 |
+| **模型与思考档位** | ✅ `session/new` 返回 `availableModels` + `thought_level` (`low/medium/high/xhigh`) | ✅ `thread/start` / `turn/start` 支持 `model` + `reasoningEffort` |
+| **只读 / 权限控制** | ✅ 4 模式：`default` / `accept-edits` / `auto` / `plan` + `--sandbox` | ✅ `sandbox: "read-only" \| "workspace-write" \| "danger-full-access"` + `approvalPolicy` |
+| **会话管理与压缩** | ✅ `load` / `resume` / `list` / `close` / `additionalDirectories` + `/compact` + 自动标题 | ✅ `thread/resume` / `fork` / `revert` / `archive` / `thread/compact/start` / `ephemeral` + `turn/diff/updated` |
+| **契约防漂移** | ACP 公开标准 | ✅ `codex app-server generate-ts`（实测 4 秒生成 800 个 TS 类型文件）+ `--print-startup-config` 健康探针 |
+
+---
+
+## 二、实测原始事件样本（脱敏）
+
+### 2.1 `agy acp --sandbox`
+
+链路：`initialize` → `session/new` → `session/prompt`
+
+- **实时流事件（`session/update`）**：
+  ```json
+  {"sessionUpdate": "usage_update", "used": 15841, "size": 1048576}
+  {"sessionUpdate": "session_info_update", "title": "Replying With OK Word"}
+  {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OK"}}
+  ```
+- **回合结果（`session/prompt` result）**：
+  ```json
+  {
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 15794,
+      "outputTokens": 47,
+      "cachedReadTokens": 0,
+      "cachedWriteTokens": 0,
+      "thoughtTokens": 45,
+      "totalTokens": 15841
+    }
+  }
+  ```
+- **单步备用通道（`agy --output-format stream-json -p="..."`）**：
+  同样在 `step_update` 与 `result` 吐出 `input_tokens`、`output_tokens`、`thinking_tokens`、`cache_read_tokens`、`total_tokens`、`duration_seconds`。
+
+### 2.2 `codex app-server`
+
+链路（`capabilities: { experimentalApi: false }`）：`initialize` → `initialized` → `thread/start`（`sandbox: "read-only"`, `ephemeral: true`）→ `turn/start`
+
+- **实时 Token 与上下文推送（`thread/tokenUsage/updated`）**：
+  ```json
+  {
+    "tokenUsage": {
+      "total": {
+        "totalTokens": 26107,
+        "inputTokens": 26102,
+        "cachedInputTokens": 9984,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 5,
+        "reasoningOutputTokens": 0
+      },
+      "last": {
+        "totalTokens": 26107,
+        "inputTokens": 26102,
+        "cachedInputTokens": 9984,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 5,
+        "reasoningOutputTokens": 0
+      },
+      "modelContextWindow": 258400
+    }
+  }
+  ```
+- **实时账号限额推送（`account/rateLimits/updated`）**：
+  ```json
+  {
+    "rateLimits": {
+      "limitId": "codex",
+      "primary": { "usedPercent": 12, "windowDurationMins": 10080, "resetsAt": 1796889440 },
+      "planType": "prolite"
+    }
+  }
+  ```
+- **单步备用通道（`codex exec --json --sandbox read-only --skip-git-repo-check -`）**：
+  `turn.completed` 吐出 `{ input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens }`。
+
+---
+
+## 三、Windows 实测排出的 4 个硬坑点
+
+1. **`svn.exe` 默认不在本机 `PATH`**：本机 `git` 可用但无 `svn`，SVN 适配需提示安装 TortoiseSVN CLI / SlikSVN 并允许在 `settings.json` 配置 `svn.exe` 绝对路径。
+2. **`agy -p` 参数陷阱**：`-p` 必须带值（`-p="prompt"`），且与 `--disable-slash-commands` 同用时 `--mode plan` 静默失效；主通道一律走 `agy acp --sandbox --process-per-session`。
+3. **`codex exec` stdin 挂起陷阱**：非 TTY 子进程不关闭 stdin 会卡在 `Reading additional input from stdin...`；调用时必须用 `-` 参数经 stdin 写入 prompt 后立即关闭 EOF。
+4. **Codex 非致命配置告警**：用户 `~/.codex/config.toml` 若含废弃键（如 `preferred_auth_method`），会发 `configWarning` / `item.type="error"`，Adapter 必须归类为非阻塞 `warning` 而非中断任务。

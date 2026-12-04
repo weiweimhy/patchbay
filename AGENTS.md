@@ -1,0 +1,52 @@
+# AGENTS.md — Patchbay 项目基座
+
+## 1. 项目定位与技术栈锚点
+
+- **定位**：跨 Agent 编排与审阅桌面工作台（**只做编排、全文内联 Diff 审阅、Git/SVN 视图与 Token/Context 观测；绝不做全能代码编辑器 / LSP / 调试器 / 内置重型浏览器**）。
+- **已定稿技术栈（待 P0 初始化）**：Electron + TypeScript + React 19 + Vite + Zustand + CodeMirror 6（`@codemirror/merge` `unifiedMergeView`）+ `better-sqlite3` + `node-pty`。
+- **底层 CLI 实测基线**：Windows 环境，本机已验证 `agy 1.5.21`（`agy acp`）与 `codex-cli 0.172.0`（`codex app-server` / `codex exec --json`）。
+
+## 2. 命令与契约脚本（待 P0 落地后更新为实测命令）
+
+| 用途 | 命令（计划） | 说明 |
+|---|---|---|
+| 同步 Codex 协议类型 | `.\scripts\sync-codex-types.ps1` | 运行 `codex app-server generate-ts --out src/core/adapters/codex/generated` 并跑 `tsc --noEmit`（待 P0 创建） |
+| 类型检查 | `pnpm typecheck` | 静态契约门禁（待 P0 创建） |
+| 单元测试（非 watch） | `pnpm test -- --run` | 禁止裸跑 watch 模式挂起终端（待 P0 创建） |
+| Codex 健康探针（已实测） | `codex app-server --print-startup-config` | 秒级返回版本号与配置要求 JSON，可用于启动期兼容校验 |
+
+> **生成产物只读边界**：`src/core/adapters/codex/generated/`（待 P0 创建）由 `codex app-server generate-ts` 生成，**严禁手改**；升级 Codex CLI 后通过同步脚本重新生成。
+
+## 3. 隐形地雷与系统不变量（Gotchas & Invariants）
+
+1. **禁止往用户业务仓库写入任何临时文件**：会话 Diff 基线、自动压缩 Checkpoint、跨 Agent 交接文档、软删回收区必须全部隔离在 `%APPDATA%\patchbay\sessions\<session-id>\`，否则会污染用户的 Git/SVN 工作区。
+2. **右侧工作台必须与会话彻底解耦**：右侧栏（文件树、Diff Tabs、VCS/Log、持久化终端）绑定「当前选中项目」而非「活跃会话」；无会话时也必须可独立打开使用。
+3. **`agy` 主通道固定走 `agy acp --sandbox --process-per-session`**：不要用 `agy -p` 拼主会话——实测 `-p` 必须带值 `-p="..."` 且搭配 `--disable-slash-commands` 会导致 `--mode plan` 静默失效。
+4. **`codex app-server` 握手固定 `capabilities: { experimentalApi: false }`**：只消费稳定协议子集，且必须在单文件 Adapter 内翻译为内部 `UnifiedEvent`，禁止把 Codex 原始 JSON 透传给 UI 或业务层。
+5. **`codex exec --json` 必须经 stdin 传 Prompt 并关闭 EOF**：在 Windows 非 TTY 子进程中把 Prompt 当位置参数且不关闭 stdin 会挂死在 `Reading additional input from stdin...`；需传 `-` 从 stdin 写入后立即结束流。
+6. **Codex `configWarning` / 非致命 `error` item 不可判为任务失败**：用户本机 `~/.codex/config.toml` 可能存在废弃键告警，Adapter 需将其归类为 `warning` 事件继续执行。
+7. **Windows 中文路径与 VCS 编码铁律**：
+   - Git 命令强制带 `-c core.quotepath=false -c i18n.logOutputEncoding=utf-8`（防止中文路径八进制转义）；
+   - SVN 状态/日志/Blame 一律用 `--xml` 输出并按 UTF-8 解析（彻底绕开 Windows GBK 乱码），且支持在设置页手动配置 `svn.exe` 路径（本机默认不在 `PATH`）；
+   - Markdown 链接拦截器必须做 UTF-8 解码与反斜杠规范化，禁止直接丢给系统默认浏览器。
+8. **破坏性操作硬护栏**：所有 Discard / Revert All 必须经 UI 二次确认，并先将文件备份至 `sessions/<id>/trash/` 支撑 Undo。
+9. **Token 账本永久保留**：TTL 清理仅清理临时缓存与过期基线；`Pinned` 会话免清理，SQLite 中的 `usage_records` 永不随缓存 GC 删除。
+10. **Core 零 Electron 依赖与传输解耦（P4 远程预留）**：核心业务逻辑（DAO、配置、Adapter、VCS、Diff、编排）统一放在 `src/core/` 且严禁 `import` 任何 `electron` 模块；`src/main/ipc/` 只做薄转发；Renderer 统一经 `IPatchbayTransport` 通信，事件流统一包裹带单调递增 `seq` 的 `EventEnvelope`。
+11. **左栏单层分组边界**：项目分组与项目内对话分组均限定为单层（不支持多层嵌套），删除分组必须走 `ON DELETE SET NULL` 退回未分组，严禁连带删项目或对话。
+
+## 4. 自主与确认边界
+
+- **Always（放手直接做）**：按既定契约与单阶段施工图实现功能、补定向单测、跑类型检查与构建、完成阶段收口后勾选 `docs/Roadmap.md` 并更新交接指针。
+- **Ask First（先确认再做）**：修改 `IAgentAdapter` / `IVcsProvider` 公开契约、变更 SQLite 持久化 Schema、新增第三方重型依赖、调整四大区域核心布局或引入外部写操作（推远程 Git 等）。
+- **Never（硬红线）**：手改 `src/core/adapters/codex/generated/`、在 `src/core/` 中引入 `electron` 模块、往用户业务仓落盘临时缓存、读取/打印任何凭证密钥或环境变量、将未运行的测试/检查报为已通过。
+
+## 5. 按需单跳路由表
+
+| 任务场景 | 先读 |
+|---|---|
+| 查看当前阶段进度与下一步任务 | [docs/Roadmap.md](docs/Roadmap.md) |
+| 了解全局架构、Diff 状态机、Adapter/VCS/DB 契约 | [docs/architecture.md](docs/architecture.md) |
+| 核对需求背景、痛点清单与 Non-Goals | [docs/specs/01-背景与需求边界.md](docs/specs/01-背景与需求边界.md) |
+| 编写或调试 `agy` / `codex` 协议适配层 | [docs/specs/02-CLI协议PoC实测基线.md](docs/specs/02-CLI协议PoC实测基线.md) |
+| 执行 P0 阶段底座开发与验收 | [docs/specs/03-P0底座施工图.md](docs/specs/03-P0底座施工图.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/2026-12-04-立项定稿交接.md](docs/handoff/2026-12-04-立项定稿交接.md) |
