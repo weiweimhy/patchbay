@@ -46,7 +46,8 @@ export const LeftSidebar: React.FC = () => {
     reorderSessions,
     runBatchAction,
     deleteSession,
-    setSettingsOpen
+    setSettingsOpen,
+    setUsageReportOpen
   } = useWorkspaceStore()
 
   const [newProjectGroupName, setNewProjectGroupName] = useState('')
@@ -454,6 +455,13 @@ export const LeftSidebar: React.FC = () => {
       <div className="panel-header">
         <strong style={{ letterSpacing: '0.03em' }}>PATCHBAY</strong>
         <div style={{ display: 'flex', gap: 4 }}>
+          <button
+            className="ghost"
+            title="多维 Token 账本与配额观测报表"
+            onClick={() => setUsageReportOpen(true)}
+          >
+            账本
+          </button>
           <button
             className="ghost"
             title="批量整理会话"

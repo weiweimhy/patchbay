@@ -35,7 +35,8 @@ export const ChatPane: React.FC = () => {
     selectedProjectId,
     selectSession,
     refreshWorkspace,
-    updateSession
+    updateSession,
+    setUsageReportOpen
   } = useWorkspaceStore()
   const {
     messagesBySession,
@@ -333,14 +334,16 @@ export const ChatPane: React.FC = () => {
             <span>{Math.round(contextRatio * 100)}%</span>
           </div>
 
-          <span
+          <button
             className="badge"
-            title={`Input: ${usageSummary?.inputTokens ?? 0} | Output: ${usageSummary?.outputTokens ?? 0} | CacheRead: ${usageSummary?.cachedReadTokens ?? 0} | CacheWrite: ${usageSummary?.cachedWriteTokens ?? 0} | Reasoning: ${usageSummary?.reasoningTokens ?? 0}`}
+            style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
+            title={`点击查看多维 Token 账本报表 | Input: ${usageSummary?.inputTokens ?? 0} | Output: ${usageSummary?.outputTokens ?? 0} | CacheRead: ${usageSummary?.cachedReadTokens ?? 0} | CacheWrite: ${usageSummary?.cachedWriteTokens ?? 0} | Reasoning: ${usageSummary?.reasoningTokens ?? 0}`}
+            onClick={() => setUsageReportOpen(true)}
           >
             ↑{formatTokenCount(usageSummary?.inputTokens)} ↓
             {formatTokenCount(usageSummary?.outputTokens)} · 缓存{' '}
             {((usageSummary?.cacheHitRate ?? 0) * 100).toFixed(0)}%
-          </span>
+          </button>
 
           <button
             title="在目标引擎下创建关联续接会话并生成交接包（原会话保持独立）"

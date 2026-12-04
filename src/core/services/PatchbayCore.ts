@@ -19,6 +19,7 @@ import type {
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
+  EngineQuotaSnapshot,
   EngineSwitchPreview,
   EnvironmentProbeResult,
   FileContentResult,
@@ -48,7 +49,11 @@ import type {
   TerminalTabInfo,
   TtlCleanupResult,
   UpdateGlobalPluginPatch,
+  UsageAnalyticsQuery,
+  UsageExportFormat,
+  UsageExportResult,
   UsageRecord,
+  UsageReportResult,
   VcsBlameLine,
   VcsCommit,
   VcsDiscardResult,
@@ -62,6 +67,7 @@ import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
 import { CodexExecAdapter } from '../adapters/codex/CodexExecAdapter'
 import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
+import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
 import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
 import { SettingsStore } from '../config/SettingsStore'
 import { PatchbayDatabase } from '../db/Database'
@@ -128,11 +134,16 @@ export class PatchbayCore {
   public readonly codexExec: CodexExecAdapter
   public readonly workflows: WorkflowOrchestrator
   public readonly plugins: PluginService
+  public readonly analytics: UsageAnalyticsService
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly modelsBySession = new Map<string, ModelOption[]>()
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
+  private readonly engineQuotas = new Map<EngineId, EngineQuotaSnapshot>([
+    ['agy', { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null }],
+    ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }]
+  ])
   private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
   private readonly pendingWorkflowApprovals = new Map<
     string,
@@ -174,6 +185,7 @@ export class PatchbayCore {
     this.workflowTemplates = new WorkflowTemplateLoader(this.paths)
     this.codexExec = options?.codexExec ?? new CodexExecAdapter()
     this.plugins = new PluginService(this.repo)
+    this.analytics = new UsageAnalyticsService(this.database.db)
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
@@ -203,7 +215,10 @@ export class PatchbayCore {
         const updated = this.repo.updateSession(sessionId, patch)
         this.messageStore.writeMeta(updated)
       },
-      onApprovalRequest: (ctx) => this.handleWorkflowApprovalRequest(ctx)
+      onApprovalRequest: (ctx) => this.handleWorkflowApprovalRequest(ctx),
+      onRateLimit: (engine, sessionId, rateLimit) => {
+        this.recordEngineQuota(engine, rateLimit, sessionId)
+      }
     })
   }
 
@@ -1042,6 +1057,72 @@ export class PatchbayCore {
     return this.plugins.setPluginRuntimeStatus(id, status)
   }
 
+  // ---------------- Multi-Dimensional Usage Analytics & Engine Quotas (P2.4) ----------------
+
+  getUsageReport(query?: UsageAnalyticsQuery): UsageReportResult {
+    return this.analytics.getReport(query)
+  }
+
+  getEngineQuotas(): EngineQuotaSnapshot[] {
+    const engines: EngineId[] = ['agy', 'codex']
+    return engines.map((engine) => {
+      const snap = this.engineQuotas.get(engine)
+      if (!snap) {
+        return { engine, rateLimit: null, updatedAt: null, sourceSessionId: null }
+      }
+      return {
+        engine: snap.engine,
+        updatedAt: snap.updatedAt,
+        sourceSessionId: snap.sourceSessionId,
+        rateLimit: snap.rateLimit
+          ? {
+              ...snap.rateLimit,
+              primary: snap.rateLimit.primary ? { ...snap.rateLimit.primary } : undefined,
+              secondary: snap.rateLimit.secondary ? { ...snap.rateLimit.secondary } : undefined
+            }
+          : null
+      }
+    })
+  }
+
+  exportUsageReport(query: UsageAnalyticsQuery, format: UsageExportFormat): UsageExportResult {
+    return this.analytics.exportReport(query, format)
+  }
+
+  private recordEngineQuota(
+    engine: EngineId,
+    rateLimit: RateLimitInfo,
+    sourceSessionId: string | null
+  ): void {
+    const prev = this.engineQuotas.get(engine)?.rateLimit ?? null
+    const hasWindowSnapshot = Boolean(rateLimit.primary || rateLimit.secondary)
+    const merged: RateLimitInfo = {
+      limitId: rateLimit.limitId ?? prev?.limitId,
+      planType: rateLimit.planType ?? prev?.planType,
+      tier: rateLimit.tier ?? prev?.tier,
+      primary: hasWindowSnapshot
+        ? rateLimit.primary
+          ? { ...rateLimit.primary }
+          : undefined
+        : prev?.primary
+          ? { ...prev.primary }
+          : undefined,
+      secondary: hasWindowSnapshot
+        ? rateLimit.secondary
+          ? { ...rateLimit.secondary }
+          : undefined
+        : prev?.secondary
+          ? { ...prev.secondary }
+          : undefined
+    }
+    this.engineQuotas.set(engine, {
+      engine,
+      rateLimit: merged,
+      updatedAt: Date.now(),
+      sourceSessionId
+    })
+  }
+
   // ---------------- Shutdown ----------------
 
   async dispose(): Promise<void> {
@@ -1133,6 +1214,10 @@ export class PatchbayCore {
         }
         if (event.rateLimit) {
           this.rateLimitBySession.set(sessionId, event.rateLimit)
+          const session = this.repo.getSession(sessionId)
+          if (session) {
+            this.recordEngineQuota(session.engine, event.rateLimit, sessionId)
+          }
         }
         if (event.title && this.repo.getSession(sessionId)) {
           const cur = this.repo.getSession(sessionId)!

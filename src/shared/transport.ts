@@ -11,6 +11,7 @@ import type {
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
+  EngineQuotaSnapshot,
   EngineSwitchPreview,
   EnvironmentProbeResult,
   FileContentResult,
@@ -39,7 +40,11 @@ import type {
   TerminalTabInfo,
   TtlCleanupResult,
   UpdateGlobalPluginPatch,
+  UsageAnalyticsQuery,
+  UsageExportFormat,
+  UsageExportResult,
   UsageRecord,
+  UsageReportResult,
   VcsBlameLine,
   VcsCommit,
   VcsDiscardResult,
@@ -276,4 +281,13 @@ export interface IPatchbayTransport {
     status: 'active' | 'hibernated'
   ): Promise<GlobalPluginState>
   pickPluginHtmlFile(): Promise<string | null>
+
+  // Multi-Dimensional Usage Analytics & Quota (P2.4)
+  getUsageReport(query?: UsageAnalyticsQuery): Promise<UsageReportResult>
+  getEngineQuotas(): Promise<EngineQuotaSnapshot[]>
+  exportUsageReport(
+    query: UsageAnalyticsQuery,
+    format: UsageExportFormat,
+    saveToDisk?: boolean
+  ): Promise<UsageExportResult>
 }

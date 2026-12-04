@@ -271,6 +271,22 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     )
   pickPluginHtmlFile = () =>
     invoke<ReturnType<IPatchbayTransport['pickPluginHtmlFile']>>('pickPluginHtmlFile')
+
+  getUsageReport = (query?: Parameters<IPatchbayTransport['getUsageReport']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['getUsageReport']>>('getUsageReport', query)
+  getEngineQuotas = () =>
+    invoke<ReturnType<IPatchbayTransport['getEngineQuotas']>>('getEngineQuotas')
+  exportUsageReport = (
+    query: Parameters<IPatchbayTransport['exportUsageReport']>[0],
+    format: Parameters<IPatchbayTransport['exportUsageReport']>[1],
+    saveToDisk?: boolean
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['exportUsageReport']>>(
+      'exportUsageReport',
+      query,
+      format,
+      saveToDisk
+    )
 }
 
 export const transport: IPatchbayTransport = new ElectronIpcTransport()

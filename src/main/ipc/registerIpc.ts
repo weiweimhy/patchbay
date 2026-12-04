@@ -8,7 +8,11 @@ import {
   type IpcInvokeResponse
 } from '@shared/ipc'
 import type { PatchbayCore } from '@core/services/PatchbayCore'
-import type { MarkdownExportOptions } from '@shared/types'
+import type {
+  MarkdownExportOptions,
+  UsageAnalyticsQuery,
+  UsageExportFormat
+} from '@shared/types'
 
 const ALLOWED_CORE_METHODS = new Set<string>([
   'probeEnvironment',
@@ -88,7 +92,9 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'deleteGlobalPlugin',
   'reorderGlobalPlugins',
   'getPluginRuntimeStates',
-  'setPluginRuntimeStatus'
+  'setPluginRuntimeStatus',
+  'getUsageReport',
+  'getEngineQuotas'
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {
@@ -177,6 +183,34 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
               : await dialog.showSaveDialog(saveOpts)
             if (!res.canceled && res.filePath) {
               fs.writeFileSync(res.filePath, exported.markdown, 'utf8')
+              return { ok: true, data: { ...exported, savedPath: res.filePath } }
+            }
+          }
+          return { ok: true, data: exported }
+        }
+
+        if (method === 'exportUsageReport') {
+          const [query, format, saveToDisk] = args as [
+            UsageAnalyticsQuery | undefined,
+            UsageExportFormat | undefined,
+            boolean | undefined
+          ]
+          const safeFormat: UsageExportFormat = format === 'json' ? 'json' : 'csv'
+          const exported = core.exportUsageReport(query ?? {}, safeFormat)
+          if (saveToDisk) {
+            const win = getWindow()
+            const saveOpts = {
+              defaultPath: exported.fileName,
+              filters:
+                safeFormat === 'json'
+                  ? [{ name: 'JSON', extensions: ['json'] }]
+                  : [{ name: 'CSV', extensions: ['csv'] }]
+            }
+            const res = win
+              ? await dialog.showSaveDialog(win, saveOpts)
+              : await dialog.showSaveDialog(saveOpts)
+            if (!res.canceled && res.filePath) {
+              fs.writeFileSync(res.filePath, exported.content, 'utf8')
               return { ok: true, data: { ...exported, savedPath: res.filePath } }
             }
           }

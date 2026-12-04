@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type {
   EngineId,
+  RateLimitInfo,
   UnifiedEvent,
   UnifiedUsage,
   WorkflowRunState,
@@ -52,6 +53,7 @@ export interface WorkflowOrchestratorDeps {
   onApprovalRequest?: (
     ctx: WorkflowApprovalContext
   ) => Promise<'allow' | 'deny'> | 'allow' | 'deny'
+  onRateLimit?: (engine: EngineId, sessionId: string, rateLimit: RateLimitInfo) => void
 }
 
 export interface StartWorkflowInput {
@@ -623,6 +625,11 @@ export class WorkflowOrchestrator {
         const callbacks: AgentAdapterCallbacks = {
           onEvent: (_sid, event) => {
             switch (event.type) {
+              case 'session.meta':
+                if (event.rateLimit) {
+                  this.deps.onRateLimit?.(step.engine, run.sessionId, event.rateLimit)
+                }
+                break
               case 'text.delta':
                 chunks.push(event.text)
                 break

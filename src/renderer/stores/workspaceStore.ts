@@ -26,6 +26,7 @@ interface WorkspaceState {
   settings: PatchbaySettings | null
   probe: EnvironmentProbeResult | null
   settingsOpen: boolean
+  usageReportOpen: boolean
   loading: boolean
   error: string | null
 
@@ -34,6 +35,7 @@ interface WorkspaceState {
   refreshProbe(): Promise<void>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
   setSettingsOpen(open: boolean): void
+  setUsageReportOpen(open: boolean): void
 
   selectProject(projectId: string | null): void
   selectSession(sessionId: string | null): Promise<void>
@@ -113,6 +115,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   settings: null,
   probe: null,
   settingsOpen: false,
+  usageReportOpen: false,
   loading: false,
   error: null,
 
@@ -171,6 +174,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setSettingsOpen(open) {
     set({ settingsOpen: open })
+  },
+
+  setUsageReportOpen(open) {
+    set({ usageReportOpen: open })
   },
 
   selectProject(projectId) {

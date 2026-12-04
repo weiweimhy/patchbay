@@ -5,6 +5,7 @@ import { LeftSidebar } from './components/LeftSidebar'
 import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
 import { dispatchGlobalTerminalEvent } from './components/TerminalPanel'
+import { UsageReportModal } from './components/UsageReportModal'
 import { useChatStore } from './stores/chatStore'
 import { useWorkflowStore } from './stores/workflowStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
@@ -39,6 +40,7 @@ export const App: React.FC = () => {
         <GlobalPluginDock />
       </main>
       <SettingsModal />
+      <UsageReportModal />
     </>
   )
 }

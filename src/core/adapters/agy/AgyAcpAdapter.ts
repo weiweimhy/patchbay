@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import type { ModelOption, UnifiedMode, UnifiedUsage } from '@shared/events'
+import type { ModelOption, RateLimitInfo, RateLimitWindow, UnifiedMode, UnifiedUsage } from '@shared/events'
 import { JsonRpcStdioClient } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
@@ -44,6 +44,59 @@ function asRecord(v: unknown): Record<string, unknown> {
 
 function toNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+function toNonEmptyString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.trim() : undefined
+}
+
+function parseRateLimitWindow(raw: unknown): RateLimitWindow | undefined {
+  const rec = asRecord(raw)
+  if (typeof rec.usedPercent !== 'number' || !Number.isFinite(rec.usedPercent)) return undefined
+  return {
+    usedPercent: rec.usedPercent,
+    windowDurationMins: toNum(rec.windowDurationMins),
+    resetsAt: toNum(rec.resetsAt)
+  }
+}
+
+export function extractAgyRateLimitInfo(raw: unknown): RateLimitInfo | undefined {
+  const obj = asRecord(raw)
+  const meta = asRecord(obj._meta)
+  const account = asRecord(obj.account)
+  const user = asRecord(obj.user)
+  const rl = asRecord(obj.rateLimits ?? obj.rateLimit ?? meta.rateLimits ?? meta.rateLimit)
+
+  const tier =
+    toNonEmptyString(obj.tier) ??
+    toNonEmptyString(obj.userTier) ??
+    toNonEmptyString(obj.accountTier) ??
+    toNonEmptyString(account.tier) ??
+    toNonEmptyString(user.tier) ??
+    toNonEmptyString(meta.tier) ??
+    toNonEmptyString(meta.userTier) ??
+    toNonEmptyString(rl.tier)
+
+  const planType =
+    toNonEmptyString(obj.planType) ??
+    toNonEmptyString(account.planType) ??
+    toNonEmptyString(meta.planType) ??
+    toNonEmptyString(rl.planType)
+
+  const limitId = toNonEmptyString(rl.limitId) ?? toNonEmptyString(obj.limitId)
+  const primary = parseRateLimitWindow(rl.primary)
+  const secondary = parseRateLimitWindow(rl.secondary)
+
+  if (!tier && !planType && !limitId && !primary && !secondary) {
+    return undefined
+  }
+  return {
+    limitId,
+    planType,
+    tier,
+    primary,
+    secondary
+  }
 }
 
 export class AgyAcpAdapter implements IAgentAdapter {
@@ -108,14 +161,16 @@ export class AgyAcpAdapter implements IAgentAdapter {
     client.start()
 
     try {
-      await client.request('initialize', {
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false
-        },
-        clientInfo: { name: 'patchbay', version: '0.1.0' }
-      })
+      const initResult = asRecord(
+        await client.request('initialize', {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false
+          },
+          clientInfo: { name: 'patchbay', version: '0.1.0' }
+        })
+      )
 
       let sessionResult: Record<string, unknown> | null = null
       if (params.externalSessionId) {
@@ -158,8 +213,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
       callbacks.onExternalSessionId?.(params.sessionId, externalSessionId)
 
       const models = this.extractAvailableModels(sessionResult)
-      if (models.length > 0) {
-        callbacks.onEvent(params.sessionId, { type: 'session.meta', models })
+      const initRateLimit = extractAgyRateLimitInfo(initResult)
+      const sessionRateLimit = extractAgyRateLimitInfo(sessionResult)
+      const mergedRateLimit: RateLimitInfo | undefined =
+        initRateLimit || sessionRateLimit
+          ? {
+              limitId: sessionRateLimit?.limitId ?? initRateLimit?.limitId,
+              planType: sessionRateLimit?.planType ?? initRateLimit?.planType,
+              tier: sessionRateLimit?.tier ?? initRateLimit?.tier,
+              primary: sessionRateLimit?.primary ?? initRateLimit?.primary,
+              secondary: sessionRateLimit?.secondary ?? initRateLimit?.secondary
+            }
+          : undefined
+      if (models.length > 0 || mergedRateLimit) {
+        callbacks.onEvent(params.sessionId, {
+          type: 'session.meta',
+          models: models.length > 0 ? models : undefined,
+          rateLimit: mergedRateLimit
+        })
       }
 
       // Sync mode lock immediately
@@ -433,11 +504,16 @@ export class AgyAcpAdapter implements IAgentAdapter {
         })
         break
       }
-      case 'session_info_update': {
-        if (typeof update.title === 'string' && update.title.trim()) {
+      case 'session_info_update':
+      case 'account_update':
+      case 'rate_limit_update': {
+        const title = typeof update.title === 'string' && update.title.trim() ? update.title.trim() : undefined
+        const rateLimit = extractAgyRateLimitInfo(update)
+        if (title || rateLimit) {
           runtime.callbacks.onEvent(runtime.sessionId, {
             type: 'session.meta',
-            title: update.title.trim()
+            title,
+            rateLimit
           })
         }
         break

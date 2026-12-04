@@ -490,3 +490,80 @@ export interface SessionLineage {
   children: Session[]
   handoffFileName: string | null
 }
+
+export type UsageTimeGranularity = 'day' | 'week'
+export type UsageExportFormat = 'csv' | 'json'
+
+export interface UsageAnalyticsQuery {
+  fromTs?: number | null
+  toTs?: number | null
+  projectId?: string | null
+  sessionId?: string | null
+  engine?: EngineId | null
+  model?: string | null
+  granularity?: UsageTimeGranularity
+  page?: number
+  pageSize?: number
+}
+
+export interface UsageTotals {
+  turnCount: number
+  inputTokens: number
+  outputTokens: number
+  cachedReadTokens: number
+  cachedWriteTokens: number
+  reasoningTokens: number
+  totalTokens: number
+  cacheHitRate: number
+  avgDurationMs: number | null
+}
+
+export interface UsageProjectBreakdown extends UsageTotals {
+  projectId: string
+  projectName: string
+}
+
+export interface UsageSessionBreakdown extends UsageTotals {
+  sessionId: string
+  sessionTitle: string
+  projectId: string
+  engine: EngineId
+  model: string | null
+  lastUsedAt: number
+}
+
+export interface UsageEngineModelBreakdown extends UsageTotals {
+  engine: EngineId
+  model: string
+}
+
+export interface UsageTrendBucket extends UsageTotals {
+  bucketKey: string
+  bucketStartTs: number
+}
+
+export interface UsageReportResult {
+  query: UsageAnalyticsQuery
+  totals: UsageTotals
+  byProject: UsageProjectBreakdown[]
+  bySession: UsageSessionBreakdown[]
+  byEngineModel: UsageEngineModelBreakdown[]
+  trend: UsageTrendBucket[]
+  records: UsageRecord[]
+  totalRecordCount: number
+}
+
+export interface EngineQuotaSnapshot {
+  engine: EngineId
+  rateLimit: RateLimitInfo | null
+  updatedAt: number | null
+  sourceSessionId: string | null
+}
+
+export interface UsageExportResult {
+  format: UsageExportFormat
+  fileName: string
+  content: string
+  rowCount: number
+  savedPath?: string
+}
