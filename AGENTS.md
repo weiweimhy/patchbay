@@ -64,4 +64,8 @@
 | 核对需求背景、痛点清单与 Non-Goals | [docs/specs/01-背景与需求边界.md](docs/specs/01-背景与需求边界.md) |
 | 编写或调试 `agy` / `codex` 协议适配层 | [docs/specs/02-CLI协议PoC实测基线.md](docs/specs/02-CLI协议PoC实测基线.md) |
 | 执行 P0 阶段底座开发与验收 | [docs/specs/03-P0底座施工图.md](docs/specs/03-P0底座施工图.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/2026-12-04-立项定稿交接.md](docs/handoff/2026-12-04-立项定稿交接.md) |
+| 执行 P1 工作台、Diff 与双 VCS 开发与验收 | [docs/specs/04-P1工作台与Diff施工图.md](docs/specs/04-P1工作台与Diff施工图.md) |
+| 规划或执行 P2 跨 Agent 编排、插件与报表 | [docs/specs/05-P2编排与插件施工图.md](docs/specs/05-P2编排与插件施工图.md) |
+| 规划或执行 P3 性能治理、加固与开源发布 | [docs/specs/06-P3打磨与开源发布施工图.md](docs/specs/06-P3打磨与开源发布施工图.md) |
+| 规划或执行 P4 远程访问与多端协同 | [docs/specs/07-P4远程访问与多端施工图.md](docs/specs/07-P4远程访问与多端施工图.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/2026-12-04-P0-P1实现完成交接.md](docs/handoff/2026-12-04-P0-P1实现完成交接.md) |
