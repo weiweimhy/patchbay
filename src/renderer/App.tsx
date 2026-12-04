@@ -3,6 +3,7 @@ import { ChatPane } from './components/ChatPane'
 import { ContextMenuHost } from './components/ContextMenuHost'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { LeftSidebar } from './components/LeftSidebar'
+import { OnboardingWizardModal } from './components/OnboardingWizardModal'
 import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
 import { dispatchGlobalTerminalEvent } from './components/TerminalPanel'
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
         <RightWorkbench />
         <GlobalPluginDock />
       </main>
+      <OnboardingWizardModal />
       <SettingsModal />
       <UsageReportModal />
       <ContextMenuHost />

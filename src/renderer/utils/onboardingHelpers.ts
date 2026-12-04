@@ -1,0 +1,119 @@
+import type { EngineId } from '@shared/events'
+import type {
+  CliProbeItem,
+  EnvironmentProbeResult,
+  ExternalIdePresetId,
+  ExternalIdePresetInfo,
+  PatchbaySettings
+} from '@shared/types'
+
+export interface ProbeReadinessSummary {
+  readyCount: number
+  totalCount: number
+  hasAnyAgent: boolean
+  hasVcs: boolean
+  recommendedEngine: EngineId
+  missingAgents: Array<'agy' | 'codex'>
+  missingOptional: Array<'git' | 'svn'>
+}
+
+export interface CliInstallHint {
+  title: string
+  required: boolean
+  hint: string
+}
+
+/**
+ * Determines whether the first-launch onboarding wizard should open automatically.
+ * Existing users who already have configured projects are treated as onboarded
+ * so upgrades never interrupt established workspaces.
+ */
+export function shouldShowOnboarding(
+  settings: Pick<PatchbaySettings, 'onboardingCompleted'> | null | undefined,
+  projectCount: number
+): boolean {
+  if (!settings) return false
+  if (settings.onboardingCompleted === true) return false
+  if (projectCount > 0) return false
+  return true
+}
+
+export function summarizeProbeReadiness(probe: EnvironmentProbeResult | null): ProbeReadinessSummary {
+  if (!probe) {
+    return {
+      readyCount: 0,
+      totalCount: 4,
+      hasAnyAgent: false,
+      hasVcs: false,
+      recommendedEngine: 'agy',
+      missingAgents: ['agy', 'codex'],
+      missingOptional: ['git', 'svn']
+    }
+  }
+
+  const items = [probe.agy, probe.codex, probe.git, probe.svn]
+  const readyCount = items.filter((item) => item.available).length
+  const missingAgents: Array<'agy' | 'codex'> = []
+  if (!probe.agy.available) missingAgents.push('agy')
+  if (!probe.codex.available) missingAgents.push('codex')
+
+  const missingOptional: Array<'git' | 'svn'> = []
+  if (!probe.git.available) missingOptional.push('git')
+  if (!probe.svn.available) missingOptional.push('svn')
+
+  const recommendedEngine: EngineId = probe.agy.available
+    ? 'agy'
+    : probe.codex.available
+      ? 'codex'
+      : 'agy'
+
+  return {
+    readyCount,
+    totalCount: items.length,
+    hasAnyAgent: probe.agy.available || probe.codex.available,
+    hasVcs: probe.git.available || probe.svn.available,
+    recommendedEngine,
+    missingAgents,
+    missingOptional
+  }
+}
+
+export function getCliInstallHint(name: CliProbeItem['name']): CliInstallHint {
+  switch (name) {
+    case 'agy':
+      return {
+        title: 'Antigravity CLI (agy)',
+        required: false,
+        hint: '建议至少安装 agy 或 codex 之一。安装 Antigravity CLI 并完成登录后，确认 agy 已加入系统 PATH。'
+      }
+    case 'codex':
+      return {
+        title: 'OpenAI Codex CLI (codex)',
+        required: false,
+        hint: '安装 @openai/codex 并完成认证后，确认 codex 已加入 PATH，即可启用 Codex 会话与跨 Agent 编排复核。'
+      }
+    case 'git':
+      return {
+        title: 'Git CLI (git)',
+        required: false,
+        hint: '用于 Git 仓库状态、Commit Log、单文件历史与 Blame；未安装不影响无 VCS 目录浏览。'
+      }
+    case 'svn':
+      return {
+        title: 'Subversion CLI (svn.exe · 可选)',
+        required: false,
+        hint: 'Windows 默认不在 PATH 中；如需 SVN 视图，可安装 TortoiseSVN（勾选 Command Line Client Tools）并在下方指定 svn.exe 路径。'
+      }
+  }
+}
+
+export function pickRecommendedIdePreset(
+  presets: ReadonlyArray<ExternalIdePresetInfo>,
+  current: ExternalIdePresetId
+): ExternalIdePresetId {
+  if (current === 'custom') return 'custom'
+  const currentInfo = presets.find((p) => p.id === current)
+  if (currentInfo?.available) return current
+  const firstAvailable = presets.find((p) => p.id !== 'custom' && p.available)
+  return firstAvailable ? firstAvailable.id : current
+}

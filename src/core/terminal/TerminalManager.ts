@@ -1,8 +1,40 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import type { TerminalEvent } from '@shared/events'
 import type { TerminalTabInfo } from '@shared/types'
 import { terminateProcessTree, terminateProcessTreeSync } from '../utils/processTree'
 import * as pty from '@lydell/node-pty'
+
+/**
+ * Maps an ASAR-embedded module path (`.../app.asar/...`) to its `app.asar.unpacked`
+ * counterpart so native addons and ConPTY worker scripts resolve cleanly in packaged builds.
+ */
+export function resolveUnpackedAsarPath(modulePath: string): string {
+  return modulePath.replace(/([\\/])app\.asar([\\/])/i, '$1app.asar.unpacked$2')
+}
+
+let cachedDefaultPtySpawn: typeof pty.spawn | null = null
+
+function getDefaultPtySpawn(): typeof pty.spawn {
+  if (cachedDefaultPtySpawn) return cachedDefaultPtySpawn
+  try {
+    const req = createRequire(typeof __filename === 'string' ? __filename : import.meta.url)
+    const resolved = req.resolve('@lydell/node-pty')
+    const unpacked = resolveUnpackedAsarPath(resolved)
+    if (unpacked !== resolved && fs.existsSync(unpacked)) {
+      const unpackedPty = req(unpacked) as typeof pty
+      if (typeof unpackedPty.spawn === 'function') {
+        cachedDefaultPtySpawn = unpackedPty.spawn
+        return cachedDefaultPtySpawn
+      }
+    }
+  } catch {
+    // Fall back to static import in development and unit-test environments
+  }
+  cachedDefaultPtySpawn = pty.spawn
+  return cachedDefaultPtySpawn
+}
 
 export interface TerminalManagerOptions {
   spawnPty?: typeof pty.spawn
@@ -66,7 +98,7 @@ export class TerminalManager {
     const existingCount = this.listByProject(projectId).length
     const tabTitle = title?.trim() || `终端 ${existingCount + 1}`
 
-    const proc = (this.options.spawnPty ?? pty.spawn)(shell, args, {
+    const proc = (this.options.spawnPty ?? getDefaultPtySpawn())(shell, args, {
       name: 'xterm-256color',
       cols: 100,
       rows: 26,

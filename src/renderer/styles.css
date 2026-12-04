@@ -1919,3 +1919,68 @@ textarea:focus {
   color: #93c5fd;
   padding: 1px 6px;
 }
+
+/* First-Launch Onboarding Wizard (P3.3.2) */
+.onboarding-modal {
+  width: min(760px, 94vw);
+  max-height: 90vh;
+}
+
+.onboarding-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.onboarding-summary-banner {
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.onboarding-summary-banner.ready {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #bbf7d0;
+}
+
+.onboarding-summary-banner.warn {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+
+.onboarding-probe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.onboarding-probe-card {
+  padding: 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onboarding-probe-card.ok {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.onboarding-probe-card.missing {
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.onboarding-probe-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

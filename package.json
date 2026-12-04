@@ -1,7 +1,9 @@
 {
   "name": "patchbay",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0",
   "private": true,
+  "author": "Patchbay Contributors",
+  "license": "MIT",
   "description": "Cross-agent orchestration and full-file inline Diff review desktop workbench",
   "main": "./out/main/index.js",
   "scripts": {
@@ -11,7 +13,12 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest",
     "test:run": "vitest run",
-    "sync:codex-types": "pwsh -NoProfile -File scripts/sync-codex-types.ps1"
+    "sync:codex-types": "pwsh -NoProfile -File scripts/sync-codex-types.ps1",
+    "pack:dir": "npm run build && electron-builder --win --dir --config electron-builder.yml",
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64 --config electron-builder.yml",
+    "dist:win:nsis": "npm run build && electron-builder --win nsis --x64 --config electron-builder.yml",
+    "dist:win:portable": "npm run build && electron-builder --win portable --x64 --config electron-builder.yml",
+    "checksums:win": "pwsh -NoProfile -File scripts/generate-sha256sums.ps1"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",
@@ -43,6 +50,7 @@
     "@types/react-dom": "^19.1.4",
     "@vitejs/plugin-react": "^4.5.0",
     "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",

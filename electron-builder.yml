@@ -1,0 +1,52 @@
+appId: dev.patchbay.desktop
+productName: Patchbay
+copyright: Copyright © 2026 Patchbay Contributors
+directories:
+  buildResources: resources
+  output: release
+asar: true
+npmRebuild: false
+buildDependenciesFromSource: false
+files:
+  - out/**
+  - package.json
+  - resources/icon.png
+  - resources/icon.ico
+  - "!node_modules/better-sqlite3/prebuilds/darwin*"
+  - "!node_modules/better-sqlite3/prebuilds/linux*"
+  - "!node_modules/better-sqlite3/prebuilds/win32-arm64.node"
+  - "!node_modules/better-sqlite3/deps/**"
+  - "!node_modules/better-sqlite3/src/**"
+  - "!node_modules/@lydell/node-pty-win32-x64/prebuilds/**/*.pdb"
+  - "!**/*.map"
+  - "!**/*.tsbuildinfo"
+  - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
+  - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
+  - "!**/node_modules/.bin"
+asarUnpack:
+  - "**/node_modules/better-sqlite3/prebuilds/win32-x64.node"
+  - "**/node_modules/@lydell/**"
+win:
+  icon: resources/icon.ico
+  forceCodeSigning: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Patchbay
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  artifactName: "${productName}-${version}-win-${arch}-setup.${ext}"
+portable:
+  artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"

@@ -10,6 +10,7 @@ import type {
   SessionGroup
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import { shouldShowOnboarding } from '../utils/onboardingHelpers'
 
 interface WorkspaceState {
   projectGroups: ProjectGroup[]
@@ -26,6 +27,7 @@ interface WorkspaceState {
   settings: PatchbaySettings | null
   probe: EnvironmentProbeResult | null
   settingsOpen: boolean
+  onboardingOpen: boolean
   usageReportOpen: boolean
   loading: boolean
   error: string | null
@@ -35,6 +37,7 @@ interface WorkspaceState {
   refreshProbe(): Promise<void>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
   setSettingsOpen(open: boolean): void
+  setOnboardingOpen(open: boolean): void
   setUsageReportOpen(open: boolean): void
 
   selectProject(projectId: string | null): void
@@ -115,6 +118,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   settings: null,
   probe: null,
   settingsOpen: false,
+  onboardingOpen: false,
   usageReportOpen: false,
   loading: false,
   error: null,
@@ -128,14 +132,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         transport.probeEnvironment()
       ])
       const firstProjectId = ws.projects[0]?.id ?? null
+      const openOnboarding = shouldShowOnboarding(settings, ws.projects.length)
+      let effectiveSettings = settings
+      if (ws.projects.length > 0 && !settings.onboardingCompleted) {
+        try {
+          effectiveSettings = await transport.updateSettings({ onboardingCompleted: true })
+        } catch {
+          effectiveSettings = { ...settings, onboardingCompleted: true }
+        }
+      }
       set({
         projectGroups: ws.projectGroups,
         projects: ws.projects,
         sessionGroups: ws.sessionGroups,
         sessions: ws.sessions,
         selectedProjectId: get().selectedProjectId ?? firstProjectId,
-        settings,
+        settings: effectiveSettings,
         probe,
+        onboardingOpen: openOnboarding,
         loading: false
       })
     } catch (err) {
@@ -174,6 +188,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setSettingsOpen(open) {
     set({ settingsOpen: open })
+  },
+
+  setOnboardingOpen(open) {
+    set({ onboardingOpen: open })
   },
 
   setUsageReportOpen(open) {

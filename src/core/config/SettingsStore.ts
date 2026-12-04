@@ -55,7 +55,8 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   autoCompact: DEFAULT_AUTO_COMPACT,
   ttl: DEFAULT_TTL_POLICY,
   pluginDock: DEFAULT_PLUGIN_DOCK,
-  externalIde: DEFAULT_EXTERNAL_IDE
+  externalIde: DEFAULT_EXTERNAL_IDE,
+  onboardingCompleted: false
 }
 
 function isExternalIdePresetId(value: unknown): value is ExternalIdePresetId {
@@ -172,7 +173,9 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
         executablePath,
         argsTemplate: sanitizeArgsTemplate(input.externalIde?.argsTemplate, preset)
       }
-    })()
+    })(),
+    onboardingCompleted:
+      typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false
   }
 }
 

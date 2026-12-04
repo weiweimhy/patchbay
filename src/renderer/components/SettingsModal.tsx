@@ -22,8 +22,15 @@ function formatBytes(bytes: number): string {
 }
 
 export const SettingsModal: React.FC = () => {
-  const { settings, probe, settingsOpen, setSettingsOpen, updateSettings, refreshProbe } =
-    useWorkspaceStore()
+  const {
+    settings,
+    probe,
+    settingsOpen,
+    setSettingsOpen,
+    setOnboardingOpen,
+    updateSettings,
+    refreshProbe
+  } = useWorkspaceStore()
 
   const [svnPath, setSvnPath] = useState('')
   const [idePresets, setIdePresets] = useState<ExternalIdePresetInfo[]>([])
@@ -187,7 +194,17 @@ export const SettingsModal: React.FC = () => {
           <div>
             <div className="section-title">
               <span>本地 CLI 健康探针</span>
-              <button onClick={() => void refreshProbe()}>重新探测</button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  onClick={() => {
+                    setSettingsOpen(false)
+                    setOnboardingOpen(true)
+                  }}
+                >
+                  首启引导向导
+                </button>
+                <button onClick={() => void refreshProbe()}>重新探测</button>
+              </div>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               {probe &&

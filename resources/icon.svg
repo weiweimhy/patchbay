@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#172033"/>
+      <stop offset="100%" stop-color="#0b101b"/>
+    </linearGradient>
+    <linearGradient id="cableA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="cableB" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="48" fill="url(#bg)" stroke="#334155" stroke-width="6"/>
+  <path d="M 76 82 C 128 82, 128 174, 180 174" fill="none" stroke="url(#cableA)" stroke-width="18" stroke-linecap="round"/>
+  <path d="M 76 174 C 128 174, 128 82, 180 82" fill="none" stroke="url(#cableB)" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="76" cy="82" r="22" fill="#0f172a" stroke="#38bdf8" stroke-width="9"/>
+  <circle cx="180" cy="174" r="22" fill="#0f172a" stroke="#3b82f6" stroke-width="9"/>
+  <circle cx="76" cy="174" r="22" fill="#0f172a" stroke="#22c55e" stroke-width="9"/>
+  <circle cx="180" cy="82" r="22" fill="#0f172a" stroke="#10b981" stroke-width="9"/>
+  <circle cx="76" cy="82" r="7" fill="#38bdf8"/>
+  <circle cx="180" cy="174" r="7" fill="#60a5fa"/>
+  <circle cx="76" cy="174" r="7" fill="#4ade80"/>
+  <circle cx="180" cy="82" r="7" fill="#34d399"/>
+</svg>

@@ -239,6 +239,7 @@ export interface PatchbaySettings {
   ttl: TtlPolicyConfig
   pluginDock: PluginDockSettings
   externalIde: ExternalIdeConfig
+  onboardingCompleted?: boolean
 }
 
 export interface FileTreeEntry {

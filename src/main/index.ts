@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, shell } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
@@ -11,13 +12,26 @@ let unregisterIpc: (() => void) | null = null
 let disposePluginGuard: (() => void) | null = null
 let idleTtlTimer: NodeJS.Timeout | null = null
 
+function resolveWindowIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '../../resources/icon.png'),
+    path.join(app.getAppPath(), 'resources/icon.png')
+  ]
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
 function createMainWindow(): void {
+  const iconPath = resolveWindowIconPath()
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
     minWidth: 1080,
     minHeight: 680,
     title: 'Patchbay',
+    ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor: '#0f1117',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
