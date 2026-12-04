@@ -296,6 +296,18 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['openInExternalIde']>>('openInExternalIde', input)
   testExternalIde = (config?: Parameters<IPatchbayTransport['testExternalIde']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['testExternalIde']>>('testExternalIde', config)
+
+  getGatewayStatus = () =>
+    invoke<ReturnType<IPatchbayTransport['getGatewayStatus']>>('getGatewayStatus')
+  startGateway = () => invoke<ReturnType<IPatchbayTransport['startGateway']>>('startGateway')
+  stopGateway = () => invoke<ReturnType<IPatchbayTransport['stopGateway']>>('stopGateway')
+  createPairingCode = () =>
+    invoke<ReturnType<IPatchbayTransport['createPairingCode']>>('createPairingCode')
+  listPairedDevices = () =>
+    invoke<ReturnType<IPatchbayTransport['listPairedDevices']>>('listPairedDevices')
+  revokePairedDevice = (deviceId: string) => invoke<void>('revokePairedDevice', deviceId)
+  listRemoteAuditLogs = (limit?: number) =>
+    invoke<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>('listRemoteAuditLogs', limit)
 }
 
 export const transport: IPatchbayTransport = new ElectronIpcTransport()

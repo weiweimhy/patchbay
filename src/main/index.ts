@@ -149,9 +149,19 @@ const shutdownCoordinator = new ShutdownCoordinator({
 })
 
 app.whenReady().then(() => {
-  core = new PatchbayCore()
+  core = new PatchbayCore({
+    gatewayStaticDir: path.join(__dirname, '../renderer'),
+    appVersion: app.getVersion()
+  })
   unregisterIpc = registerIpcBridge(core, () => mainWindow)
   createMainWindow()
+
+  // Auto-start loopback-only gateway if explicitly enabled in settings (never blocks startup)
+  if (core.getSettings().remoteGateway?.enabled) {
+    void core.startGateway().catch(() => {
+      // Failure is recorded in gateway.getStatus().lastError
+    })
+  }
 
   // Startup idle-time tiered TTL cleanup (never touches pinned/neverExpire or usage_records)
   idleTtlTimer = setTimeout(() => {

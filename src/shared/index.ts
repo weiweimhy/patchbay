@@ -1,4 +1,5 @@
 export * from './events'
+export * from './gateway'
 export * from './types'
 export * from './transport'
 export * from './ipc'

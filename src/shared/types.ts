@@ -7,6 +7,7 @@ import type {
   UnifiedUsage,
   WorkflowStepExecutor
 } from './events'
+import type { RemoteGatewayConfig } from './gateway'
 
 export type VcsKind = 'git' | 'svn' | 'none'
 
@@ -240,6 +241,7 @@ export interface PatchbaySettings {
   pluginDock: PluginDockSettings
   externalIde: ExternalIdeConfig
   onboardingCompleted?: boolean
+  remoteGateway?: RemoteGatewayConfig
 }
 
 export interface FileTreeEntry {

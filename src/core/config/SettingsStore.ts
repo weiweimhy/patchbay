@@ -9,6 +9,42 @@ import type {
   TtlPolicyConfig
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
+import type { RemoteGatewayConfig } from '@shared/gateway'
+
+export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
+  enabled: false,
+  host: '127.0.0.1',
+  port: 39281,
+  publicBaseUrl: null,
+  allowRemoteDiscard: false,
+  forceApprovalForRemote: true,
+  allowRemoteTerminal: false,
+  allowRemoteExternalIde: false,
+  maxActiveConnections: 8
+}
+
+function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayConfig {
+  let publicBaseUrl: string | null = null
+  if (typeof raw.publicBaseUrl === 'string' && URL.canParse(raw.publicBaseUrl)) {
+    const url = new URL(raw.publicBaseUrl)
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+      publicBaseUrl = url.href.replace(/\/+$/, '')
+    }
+  }
+  const { port, maxActiveConnections } = raw
+  return {
+    host: '127.0.0.1', publicBaseUrl,
+    enabled: raw.enabled === true,
+    allowRemoteDiscard: raw.allowRemoteDiscard === true,
+    forceApprovalForRemote: raw.forceApprovalForRemote !== false,
+    allowRemoteTerminal: raw.allowRemoteTerminal === true,
+    allowRemoteExternalIde: raw.allowRemoteExternalIde === true,
+    port: typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535
+      ? port : DEFAULT_REMOTE_GATEWAY.port,
+    maxActiveConnections: typeof maxActiveConnections === 'number' && Number.isFinite(maxActiveConnections)
+      ? Math.max(1, Math.min(32, Math.floor(maxActiveConnections))) : DEFAULT_REMOTE_GATEWAY.maxActiveConnections
+  }
+}
 
 export const DEFAULT_AUTO_COMPACT: AutoCompactConfig = {
   enabled: true,
@@ -49,6 +85,7 @@ export const DEFAULT_EXTERNAL_IDE: ExternalIdeConfig = {
 }
 
 export const DEFAULT_SETTINGS: PatchbaySettings = {
+  remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
   defaultEngine: 'agy',
   defaultMode: 'approve-edits',
@@ -79,6 +116,7 @@ function sanitizeArgsTemplate(raw: unknown, fallbackPreset: ExternalIdePresetId)
 function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): PatchbaySettings {
   const input = raw ?? {}
   return {
+    remoteGateway: gatewayConfig(input.remoteGateway ?? {}),
     svnPath: typeof input.svnPath === 'string' && input.svnPath.trim() ? input.svnPath.trim() : null,
     defaultEngine: input.defaultEngine === 'codex' ? 'codex' : 'agy',
     defaultMode:
@@ -190,7 +228,7 @@ export class SettingsStore {
       const defaults = mergeSettings(DEFAULT_SETTINGS)
       this.writeAtomic(defaults)
       this.cached = defaults
-      return defaults
+      return structuredClone(defaults)
     }
     return this.get()
   }
@@ -222,6 +260,7 @@ export class SettingsStore {
     const next = mergeSettings({
       ...current,
       ...patch,
+      remoteGateway: { ...current.remoteGateway!, ...patch.remoteGateway },
       autoCompact: patch.autoCompact
         ? {
             ...current.autoCompact,

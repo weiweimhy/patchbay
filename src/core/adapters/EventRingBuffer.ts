@@ -1,4 +1,4 @@
-import type { EventEnvelope, UnifiedEvent } from '@shared/events'
+import type { EventEnvelope, EventReplayResult, UnifiedEvent } from '@shared/events'
 
 export class EventRingBuffer {
   private readonly maxPerSession: number
@@ -37,6 +37,16 @@ export class EventRingBuffer {
 
   getLastSeq(sessionId: string): number {
     return this.seqBySession.get(sessionId) ?? 0
+  }
+
+  replayWithMeta(sessionId: string, afterSeq: number): EventReplayResult {
+    const oldestSeq = this.bufferBySession.get(sessionId)?.[0]?.seq ?? null
+    const latestSeq = this.getLastSeq(sessionId)
+    return {
+      events: this.replayAfter(sessionId, afterSeq),
+      oldestSeq, latestSeq,
+      truncated: oldestSeq === null ? latestSeq > 0 : afterSeq < oldestSeq - 1
+    }
   }
 
   clearSession(sessionId: string): void {

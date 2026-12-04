@@ -10,6 +10,7 @@ import {
 import type {
   EngineId,
   EventEnvelope,
+  EventReplayResult,
   ModelOption,
   RateLimitInfo,
   TerminalEvent,
@@ -19,6 +20,10 @@ import type {
   WorkflowRunState
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
+import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteGatewayStatus } from '@shared/gateway'
+import { DevicePairingService } from '../gateway/DevicePairingService'
+import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
+import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import type {
   CacheStats,
   ChatMessage,
@@ -105,6 +110,9 @@ import { ProbeService } from './ProbeService'
 import { SessionMessageStore } from './SessionMessageStore'
 
 export interface PatchbayCoreOptions {
+  gatewayStaticDir?: string | null
+  gatewayAuthTimeoutMs?: number
+  appVersion?: string
   dataRoot?: string
   inMemoryDb?: boolean
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
@@ -130,6 +138,18 @@ interface ActiveTurnBuffer {
  * Served locally by Electron IPC in P0-P3 and ready for P4 HTTP/WS gateway reuse.
  */
 export class PatchbayCore {
+  public readonly hostEpochId = crypto.randomUUID()
+  public readonly pairing: DevicePairingService
+  public readonly remotePolicy: RemotePolicyGuard
+  public readonly gateway: LocalGatewayServer
+  private readonly resolvedApprovals = new Map<string, {
+    sessionId: string
+    decision: 'allow' | 'deny'
+    resolvedBy: 'local' | 'remote'
+    deviceId?: string
+    resolvedAt: number
+    completion: Promise<void>
+  }>()
   public readonly paths: PatchbayPaths
   public readonly settings: SettingsStore
   public readonly database: PatchbayDatabase
@@ -184,6 +204,13 @@ export class PatchbayCore {
     this.settings.init()
 
     this.database = new PatchbayDatabase(this.paths, options?.inMemoryDb ?? false)
+    this.pairing = new DevicePairingService(this.database.db)
+    this.remotePolicy = new RemotePolicyGuard(this.paths)
+    this.gateway = new LocalGatewayServer({
+      core: this, pairing: this.pairing, policyGuard: this.remotePolicy, settings: this.settings,
+      hostEpochId: this.hostEpochId, version: options?.appVersion, staticDir: options?.gatewayStaticDir,
+      authTimeoutMs: options?.gatewayAuthTimeoutMs
+    })
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
     this.files = new FileTreeService(this.paths)
@@ -258,6 +285,41 @@ export class PatchbayCore {
   replaySessionEvents(sessionId: string, afterSeq: number): EventEnvelope[] {
     return this.events.replayAfter(sessionId, afterSeq)
   }
+
+  replaySessionEventsWithMeta(sessionId: string, afterSeq: number): EventReplayResult {
+    return this.events.replayWithMeta(sessionId, afterSeq)
+  }
+
+  getGatewayStatus(): RemoteGatewayStatus { return this.gateway.getStatus() }
+
+  startGateway(): Promise<RemoteGatewayStatus> {
+    this.assertNotClosing()
+    return this.gateway.start()
+  }
+
+  async stopGateway(): Promise<RemoteGatewayStatus> {
+    await this.gateway.stop()
+    return this.gateway.getStatus()
+  }
+
+  createPairingCode(): PairingTicketView {
+    const status = this.gateway.getStatus()
+    const baseUrl = status.publicBaseUrl ?? status.baseUrl ?? 'http://127.0.0.1:' + this.settings.get().remoteGateway!.port
+    const ticket = this.pairing.createPairingCode(baseUrl)
+    this.remotePolicy.writeAudit({ event: 'pair.created', allowed: true })
+    return ticket
+  }
+
+  listPairedDevices(): PairedDeviceInfo[] {
+    return this.pairing.listDevices(this.gateway.activeConnectionCounts())
+  }
+
+  revokePairedDevice(deviceId: string): void {
+    const device = this.pairing.revokeDevice(deviceId)
+    if (device) this.remotePolicy.writeAudit({ event: 'device.revoked', deviceId, deviceKind: device.deviceKind, allowed: true })
+  }
+
+  listRemoteAuditLogs(limit?: number): RemoteAuditEntry[] { return this.remotePolicy.listAuditLogs(limit) }
 
   subscribeTerminalEvents(listener: (event: TerminalEvent) => void): () => void {
     return this.terminals.subscribe(listener)
@@ -693,23 +755,56 @@ export class PatchbayCore {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void> {
+    return this.resolveApproval(input)
+  }
+
+  respondApprovalFromRemote(input: Parameters<PatchbayCore['respondApproval']>[0], deviceId: string): Promise<void> {
+    return this.resolveApproval(input, deviceId)
+  }
+
+  private async resolveApproval(input: Parameters<PatchbayCore['respondApproval']>[0], deviceId?: string): Promise<void> {
     const session = this.repo.getSession(input.sessionId)
     if (!session) return
     const blocked = session.mode === 'read-only' && input.decision === 'allow'
+    const readOnlyError = '只读模式锁已启用，禁止批准写入或命令执行请求。'
+    const key = JSON.stringify([input.sessionId, input.requestId])
+    const previous = this.resolvedApprovals.get(key)
+    if (previous) {
+      if (blocked) throw new Error(readOnlyError)
+      if (previous.decision !== input.decision) {
+        throw new Error('该审批已由' + (previous.resolvedBy === 'local' ? '桌面端' : '其他设备') +
+          '以「' + (previous.decision === 'allow' ? '放行' : '拒绝') + '」处理。')
+      }
+      return previous.completion
+    }
     const decision = blocked ? 'deny' : input.decision
     const wfPending = this.pendingWorkflowApprovals.get(input.requestId)
     const map = this.approvalsBySession.get(input.sessionId)
     const wasPending = map?.delete(input.requestId)
+    if (!wasPending && wfPending?.sessionId !== input.sessionId) {
+      if (blocked) throw new Error(readOnlyError)
+      return
+    }
     if (wasPending && map?.size === 0) {
       this.repo.updateSession(input.sessionId, { status: 'running' })
     }
-    if (wfPending && wfPending.sessionId === input.sessionId) {
-      this.pendingWorkflowApprovals.delete(input.requestId)
-      wfPending.resolve(decision)
-    } else if (wasPending || blocked) {
-      await this.adapters[session.engine].respondApproval(input.sessionId, input.requestId, decision)
-    }
-    if (blocked) throw new Error('只读模式锁已启用，禁止批准写入或命令执行请求。')
+    if (wfPending?.sessionId === input.sessionId) this.pendingWorkflowApprovals.delete(input.requestId)
+    const resolvedBy = deviceId === undefined ? 'local' : 'remote'
+    const resolvedAt = Date.now()
+    const event = { type: 'approval.resolved', requestId: input.requestId, decision, resolvedBy,
+      ...(deviceId === undefined ? {} : { deviceId }), resolvedAt } as const
+    const completion = Promise.resolve().then(async () => {
+      if (wfPending?.sessionId === input.sessionId) {
+        wfPending.resolve(decision)
+      } else {
+        await this.adapters[session.engine].respondApproval(input.sessionId, input.requestId, decision)
+      }
+      this.emitSessionEvent(input.sessionId, event)
+    })
+    this.resolvedApprovals.set(key, { sessionId: input.sessionId, decision, resolvedBy, deviceId, resolvedAt, completion })
+    if (this.resolvedApprovals.size > 500) this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
+    await completion
+    if (blocked) throw new Error(readOnlyError)
   }
 
   async abortTurn(sessionId: string): Promise<void> {
@@ -1258,6 +1353,7 @@ export class PatchbayCore {
   dispose(): Promise<void> {
     if (!this.disposePromise) {
       this.disposePromise = Promise.resolve().then(async () => {
+        await this.gateway.stop()
         this.clearPendingWorkflowApprovals({})
         await Promise.allSettled([
           () => this.workflows.dispose(),
@@ -1272,6 +1368,7 @@ export class PatchbayCore {
   }
 
   forceCleanupSync(): void {
+    this.gateway.forceStopSync()
     this.clearPendingWorkflowApprovals({})
     const cleanups = [
       () => this.terminals.disposeAllSync(),

@@ -1,0 +1,424 @@
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import WebSocket, { WebSocketServer } from 'ws'
+import type {
+  GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
+  RemoteAuditEntry, RemoteGatewayStatus
+} from '@shared/gateway'
+import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
+import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
+import type { PatchbayCore } from '../services/PatchbayCore'
+import type { DevicePairingService } from './DevicePairingService'
+import type { RemotePolicyGuard } from './RemotePolicyGuard'
+
+interface GatewayOptions {
+  core: PatchbayCore
+  pairing: DevicePairingService
+  policyGuard: RemotePolicyGuard
+  settings: SettingsStore
+  hostEpochId: string
+  version?: string
+  staticDir?: string | null
+  authTimeoutMs?: number
+}
+interface Connection {
+  ws: WebSocket
+  remoteAddr: string | null
+  device?: PairedDeviceInfo
+  timer?: NodeJS.Timeout
+  unsubSessions?: () => void
+  unsubTerminal?: () => void
+}
+const LOOPBACK = '127.0.0.1'
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json',
+  '.ico': 'image/x-icon', '.woff2': 'font/woff2'
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+function send(ws: WebSocket, frame: GatewayServerFrame): void {
+  if (ws.readyState !== WebSocket.OPEN) return
+  if (ws.bufferedAmount > 16 * 1024 * 1024) { ws.terminate(); return }
+  ws.send(JSON.stringify(frame))
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export class LocalGatewayServer {
+  private server: http.Server | null = null
+  private wsServer: WebSocketServer | null = null
+  private starting: Promise<RemoteGatewayStatus> | null = null
+  private stopping: Promise<void> | null = null
+  private removeRevocationListener?: () => void
+  private readonly connections = new Map<WebSocket, Connection>()
+  private readonly devices = new Map<string, Set<Connection>>()
+  private startedAt: number | null = null
+  private lastError: string | null = null
+
+  constructor(private readonly options: GatewayOptions) {}
+
+  private get config() { return this.options.settings.get().remoteGateway ?? DEFAULT_REMOTE_GATEWAY }
+
+  private get port(): number | null {
+    const address = this.server?.address()
+    return address && typeof address === 'object' ? address.port : null
+  }
+
+  getStatus(): RemoteGatewayStatus {
+    const { publicBaseUrl, maxActiveConnections } = this.config
+    const port = this.port
+    return { running: port !== null, host: LOOPBACK, port, baseUrl: port ? 'http://127.0.0.1:' + port : null,
+      publicBaseUrl, maxActiveConnections, activeConnections: this.connections.size, hostEpochId: this.options.hostEpochId,
+      protocolVersion: 1, pairedDeviceCount: this.options.pairing.countActiveDevices(), startedAt: this.startedAt, lastError: this.lastError }
+  }
+
+  activeConnectionCounts(): Map<string, number> {
+    return new Map(Array.from(this.devices, ([id, conns]) => [id, conns.size]))
+  }
+
+  async start(override: { host?: string; port?: number } = {}): Promise<RemoteGatewayStatus> {
+    const cfg = this.config
+    if (cfg.host !== LOOPBACK || (override.host !== undefined && override.host !== LOOPBACK)) {
+      throw new Error('Gateway must bind strictly to 127.0.0.1, refused: ' + (override.host ?? cfg.host))
+    }
+    if (this.stopping) await this.stopping
+    if (this.starting) return this.starting
+    if (this.server?.listening) return this.getStatus()
+    const server = http.createServer((req, res) => {
+      void this.handleHttp(req, res).catch(() => {
+        if (!res.headersSent) json(res, 500, { error: 'Gateway request failed' })
+        else res.destroy()
+      })
+    })
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 })
+    this.server = server
+    this.wsServer = wss
+    this.removeRevocationListener = this.options.pairing.onDeviceRevoked((id, reason) => this.disconnectDevice(id, reason))
+    server.on('upgrade', (req, socket, head) => {
+      const status = this.requestError(req) || (req.url?.split('?')[0] !== '/ws' ? 404 : 0)
+      if (status || this.server !== server) {
+        const code = status || 503
+        socket.end('HTTP/1.1 ' + code + ' ' + http.STATUS_CODES[code] + '\r\nConnection: close\r\n\r\n')
+        return
+      }
+      wss.handleUpgrade(req, socket, head, ws => this.connected(ws, req.socket.remoteAddress ?? null))
+    })
+    this.starting = new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(override.port ?? cfg.port, LOOPBACK, () => {
+        server.removeListener('error', reject)
+        if (this.server !== server) { server.close(); reject(new Error('网关启动已取消')); return }
+        this.startedAt = Date.now()
+        this.lastError = null
+        resolve()
+      })
+    }).then(() => this.getStatus())
+    try {
+      return await this.starting
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : '网关启动失败'
+      if (this.server === server) this.forceStopSync()
+      throw err
+    } finally {
+      this.starting = null
+    }
+  }
+
+  private requestError(req: http.IncomingMessage): number {
+    const raw = req.url ?? ''
+    if (!raw.startsWith('/') || raw.startsWith('//')) return 400
+    const origin = req.headers.origin
+    if (origin !== undefined) {
+      const { publicBaseUrl } = this.config
+      if (origin !== 'http://127.0.0.1:' + this.port && (!publicBaseUrl || origin !== new URL(publicBaseUrl).origin)) return 403
+    }
+    const separator = raw.indexOf('?')
+    if (separator === -1) return 0
+    const route = raw.slice(0, separator)
+    if (route === '/ws' || route.startsWith('/api/')) {
+      const query = new URLSearchParams(raw.slice(separator + 1))
+      for (const key of query.keys()) if (['token', 'access_token', 'auth'].includes(key.toLowerCase())) return 400
+    }
+    return 0
+  }
+
+  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const status = this.requestError(req)
+    if (status) return json(res, status, { error: http.STATUS_CODES[status] })
+    if (req.headers.origin) {
+      res.setHeader('Vary', 'Origin')
+      res.setHeader('Access-Control-Allow-Origin', req.headers.origin)
+    }
+    const route = req.url!.split('?')[0]
+    if (route === '/api/health' && req.method === 'GET') {
+      return json(res, 200, { ok: true, service: 'patchbay-gateway', version: this.options.version ?? '0.1.0',
+        protocolVersion: 1, hostEpochId: this.options.hostEpochId })
+    }
+    if (route === '/api/pair/exchange' && req.method === 'POST') {
+      const remoteAddr = req.socket.remoteAddress ?? null
+      const fail = (code: number) => {
+        this.options.policyGuard.writeAudit({ event: code === 429 ? 'pair.rate_limited' : 'pair.failed', remoteAddr, allowed: false })
+        json(res, code, { error: http.STATUS_CODES[code] })
+      }
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        size += chunk.length
+        if (size > 64 * 1024) { res.setHeader('Connection', 'close'); return fail(413) }
+        chunks.push(chunk)
+      }
+      let input: unknown
+      try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return fail(400) }
+      if (!object(input)) return fail(400)
+      const result = this.options.pairing.exchangePairingCode({
+        code: input.code as string, deviceName: input.deviceName as string,
+        deviceKind: input.deviceKind as PairedDeviceInfo['deviceKind'] | undefined, remoteAddr
+      })
+      if (!result.ok) return fail(result.rateLimited ? 429 : 401)
+      const { deviceId, deviceKind, token } = result
+      this.options.policyGuard.writeAudit({ event: 'pair.success', deviceId, deviceKind, remoteAddr, allowed: true })
+      return json(res, 200, { deviceId, token, hostEpochId: this.options.hostEpochId,
+        policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
+    }
+    const root = this.options.staticDir
+    if (!root || !fs.existsSync(root) || route.startsWith('/api/') || route === '/ws' || !['HEAD', 'GET'].includes(req.method!)) {
+      return json(res, 404, { error: 'Not Found' })
+    }
+    let file: string
+    try {
+      const decoded = decodeURIComponent(route)
+      if (/[\0\\:]/.test(decoded) || decoded.split('/').includes('..') || decoded.startsWith('//')) throw new Error()
+      const target = resolveSafeProjectPath(fs.realpathSync(root), decoded.slice(1) || 'index.html')
+      if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return json(res, 404, { error: 'Not Found' })
+      file = fs.realpathSync(target)
+    } catch { return json(res, 403, { error: 'Forbidden' }) }
+    res.writeHead(200, { 'Content-Type': mime[path.extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' })
+    if (req.method === 'HEAD') res.end()
+    else await pipeline(fs.createReadStream(file), res)
+  }
+
+  private connected(ws: WebSocket, remoteAddr: string | null): void {
+    const conn: Connection = { ws, remoteAddr }
+    ws.on('error', () => ws.terminate())
+    ws.once('close', () => this.release(conn))
+    if (this.connections.size >= this.config.maxActiveConnections) return this.authError(conn, 'CONNECTION_LIMIT', 4008)
+    this.connections.set(ws, conn)
+    conn.timer = setTimeout(() => this.authError(conn, 'AUTH_TIMEOUT', 4001), this.options.authTimeoutMs ?? 3000)
+    ws.on('message', (raw, binary) => {
+      if (ws.readyState !== WebSocket.OPEN || !this.connections.has(ws)) return
+      void (async () => {
+        let frame: unknown
+        try { if (!binary) frame = JSON.parse(raw.toString()) } catch { /* handled below */ }
+        if (!conn.device) {
+          if (!object(frame) || frame.type !== 'auth.hello' || typeof frame.token !== 'string') return this.authError(conn, 'INVALID_TOKEN', 4001)
+          const auth = this.options.pairing.verifyDeviceToken(frame.token, remoteAddr)
+          if (!auth.ok) return this.authError(conn, auth.code, auth.code === 'REVOKED' ? 4003 : 4001, auth.deviceId)
+          conn.device = auth.device
+          clearTimeout(conn.timer)
+          const { id, name, deviceKind } = auth.device
+          let group = this.devices.get(id)
+          if (!group) this.devices.set(id, group = new Set())
+          group.add(conn)
+          this.audit(conn, { event: 'auth.ok', allowed: true })
+          send(ws, { type: 'auth.ok', deviceId: id, deviceName: name, hostEpochId: this.options.hostEpochId,
+            protocolVersion: 1, policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
+          return
+        }
+        if (!object(frame)) { ws.close(1007); return }
+        await this.handleFrame(conn, frame as GatewayClientFrame)
+      })().catch(() => { ws.close(1011, 'Gateway request failed') })
+    })
+  }
+
+  private authError(conn: Connection, code: GatewayAuthErrorCode, closeCode: number, deviceId?: string): void {
+    clearTimeout(conn.timer)
+    try {
+      this.audit(conn, { event: 'auth.err', allowed: false, reason: code, deviceId })
+      send(conn.ws, { type: 'auth.err', code, message: code })
+    } catch {
+      // Even an unwritable audit volume must not leave the connection open.
+      conn.ws.terminate()
+    } finally { conn.ws.close(closeCode, code) }
+  }
+
+  private audit(conn: Connection, entry: Omit<RemoteAuditEntry, 'ts'>): void {
+    this.options.policyGuard.writeAudit({ deviceId: conn.device?.id, deviceKind: conn.device?.deviceKind,
+      remoteAddr: conn.remoteAddr, ...entry })
+  }
+
+  private async handleFrame(conn: Connection, frame: GatewayClientFrame): Promise<void> {
+    const { ws, device } = conn
+    const { core, policyGuard, hostEpochId } = this.options
+    switch (frame.type) {
+      case 'rpc.req':
+        if (typeof frame.method !== 'string' || !Array.isArray(frame.args) || typeof frame.id !== 'string') break
+        await this.rpc(conn, frame)
+        return
+      case 'sub.sessions':
+        if (typeof frame.subscribe !== 'boolean') break
+        conn.unsubSessions?.()
+        conn.unsubSessions = frame.subscribe ? core.subscribeSessionEvents(envelope => send(ws, { type: 'event.session', envelope })) : undefined
+        return
+      case 'sub.terminal': {
+        if (typeof frame.subscribe !== 'boolean') break
+        conn.unsubTerminal?.()
+        conn.unsubTerminal = undefined
+        const allowed = policyGuard.canSubscribeTerminal(this.config, device!.deviceKind)
+        this.audit(conn, { event: 'sub', level: 'L2', method: 'sub.terminal', allowed })
+        if (!allowed) send(ws, { type: 'rpc.res', id: 'sub.terminal', ok: false, code: 'REMOTE_POLICY_DENIED', error: '终端订阅未授权' })
+        else if (frame.subscribe) conn.unsubTerminal = core.subscribeTerminalEvents(event => {
+          if (policyGuard.canSubscribeTerminal(this.config, device!.deviceKind)) send(ws, { type: 'event.terminal', event })
+          else { conn.unsubTerminal?.(); conn.unsubTerminal = undefined }
+        })
+        return
+      }
+      case 'replay.req': {
+        if (typeof frame.id !== 'string' || typeof frame.sessionId !== 'string' || !Number.isSafeInteger(frame.afterSeq) || frame.afterSeq < 0) break
+        const { sessionId, afterSeq, id } = frame
+        const { oldestSeq, latestSeq, events, truncated } = core.replaySessionEventsWithMeta(sessionId, afterSeq)
+        const reason = frame.hostEpochId !== hostEpochId ? 'epoch-mismatch'
+          : afterSeq > latestSeq ? 'seq-ahead' : truncated ? 'window-evicted' : undefined
+        send(ws, { type: 'replay.res', id, sessionId, hostEpochId, oldestSeq, latestSeq,
+          snapshotRequired: !!reason, reason, events: reason ? [] : events })
+        return
+      }
+      case 'ping':
+        if (!Number.isFinite(frame.ts)) break
+        send(ws, { type: 'pong', ts: frame.ts, serverTs: Date.now() })
+        return
+    }
+    ws.close(1008, 'Invalid frame')
+  }
+
+  private async rpc(conn: Connection, frame: Extract<GatewayClientFrame, {type: 'rpc.req'}>): Promise<void> {
+    const { core, policyGuard } = this.options
+    const { method, id } = frame
+    const start = Date.now()
+    const rawInput = object(frame.args[0]) ? frame.args[0] : {}
+    let inheritedMode
+    if (rawInput.mode == null) {
+      if (method === 'createSession') inheritedMode = core.getSettings().defaultMode
+      if (method === 'switchSessionEngine' && typeof rawInput.sourceSessionId === 'string') {
+        inheritedMode = core.repo.getSession(rawInput.sourceSessionId)?.mode
+      }
+    }
+    const verdict = policyGuard.evaluateRpc(method, frame.args, this.config, conn.device!.deviceKind, inheritedMode)
+    const { args, level } = verdict
+    const input = object(args[0]) ? args[0] : {}
+    const entry: Omit<RemoteAuditEntry, 'ts'> = { event: 'rpc', level, method, allowed: verdict.allowed }
+    const sessionId = rawInput.sessionId ?? rawInput.sourceSessionId ?? frame.args[0]
+    if (typeof sessionId === 'string') entry.sessionId = sessionId
+    if (method === 'respondApproval' && (rawInput.decision === 'allow' || rawInput.decision === 'deny')) entry.decision = rawInput.decision
+    if (!verdict.allowed) {
+      this.audit(conn, { ...entry, reason: verdict.code, durationMs: Date.now() - start })
+      send(conn.ws, { type: 'rpc.res', id, ok: false, code: 'REMOTE_POLICY_DENIED', error: '主机策略不允许此远端操作' })
+      return
+    }
+    let result: GatewayServerFrame
+    try {
+      let data: unknown
+      if (method === 'respondApproval') {
+        data = await core.respondApprovalFromRemote(input as Parameters<PatchbayCore['respondApproval']>[0], conn.device!.id)
+      } else if (method === 'getSettings') {
+        data = policyGuard.redactSettings(core.getSettings())
+      } else {
+        this.validateVcsOperands(method, args)
+        if (method === 'sendPrompt' && input.attachments != null) {
+          const tmp = core.paths.sessionTmpDir(input.sessionId as string)
+          if (!Array.isArray(input.attachments)) throw new Error()
+          for (const attachment of input.attachments) {
+            if (!object(attachment) || typeof attachment.absPath !== 'string' ||
+                !fs.statSync(resolveSafeProjectPath(tmp, attachment.absPath)).isFile() || !path.isAbsolute(attachment.absPath)) throw new Error()
+          }
+        }
+        // Only methods explicitly admitted by the closed policy table reach dispatch.
+        const invoke = core[method as keyof PatchbayCore] as (...params: unknown[]) => unknown
+        data = await invoke.apply(core, args)
+      }
+      result = { type: 'rpc.res', id, ok: true, data: data ?? null }
+    } catch (err) {
+      entry.reason = 'RPC_FAILED'
+      const message = method === 'respondApproval' && err instanceof Error && /^(该审批已由|只读模式锁)/.test(err.message)
+        ? err.message : '主机执行此操作失败'
+      result = { type: 'rpc.res', id, ok: false, code: 'RPC_FAILED', error: message }
+    }
+    if (level !== 'L0') this.audit(conn, { ...entry, durationMs: Date.now() - start })
+    send(conn.ws, result)
+  }
+
+  // Local UI callers pick paths from the project tree. Remote JSON has no such guarantee;
+  // check containment and ensure a path cannot be interpreted as a provider CLI option/URL.
+  private validateVcsOperands(method: string, args: unknown[]): void {
+    let files: unknown[]
+    if (method === 'getVcsBlame' || method === 'getFileDiff') files = [args[1]]
+    else if (method === 'getVcsLog' && object(args[1]) && args[1].filePath) files = [args[1].filePath]
+    else if (method === 'vcsCommit' || method === 'vcsRevertFiles') {
+      if (!Array.isArray(args[1])) throw new Error('Invalid file list')
+      files = args[1]
+    } else return
+    const project = this.options.core.repo.getProject(args[0] as string)
+    if (!project) throw new Error('Unknown project')
+    for (const file of files) {
+      if (typeof file !== 'string' || /^[-/\\^]|[:\0]/.test(file)) throw new Error('Invalid project-relative operand')
+      const { relPath } = resolveProjectFile(project.rootPath, file)
+      if (relPath.startsWith('-')) throw new Error('Invalid CLI operand')
+    }
+  }
+
+  private release(conn: Connection): void {
+    clearTimeout(conn.timer)
+    conn.unsubSessions?.()
+    conn.unsubTerminal?.()
+    conn.unsubSessions = conn.unsubTerminal = undefined
+    this.connections.delete(conn.ws)
+    if (conn.device) {
+      const group = this.devices.get(conn.device.id)
+      group?.delete(conn)
+      if (!group?.size) this.devices.delete(conn.device.id)
+    }
+  }
+
+  disconnectDevice(deviceId: string, reason: string): void {
+    for (const conn of this.devices.get(deviceId) ?? []) {
+      this.release(conn)
+      send(conn.ws, { type: 'session.revoked', reason })
+      conn.ws.close(4003, Buffer.byteLength(reason) <= 123 ? reason : 'REVOKED')
+      const fallback = setTimeout(() => conn.ws.terminate(), 25)
+      conn.ws.once('close', () => clearTimeout(fallback))
+    }
+  }
+
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping
+    const server = this.server
+    if (!server) return Promise.resolve()
+    const pending = this.starting
+    const closed = server.listening ? new Promise<void>(done => server.once('close', done)) : undefined
+    this.forceStopSync()
+    this.stopping = Promise.allSettled([closed, pending]).then(() => { this.stopping = null })
+    return this.stopping
+  }
+
+  forceStopSync(): void {
+    this.removeRevocationListener?.()
+    this.removeRevocationListener = undefined
+    for (const conn of this.connections.values()) { this.release(conn); conn.ws.terminate() }
+    for (const ws of this.wsServer?.clients ?? []) ws.terminate()
+    this.wsServer?.close()
+    this.wsServer = null
+    const server = this.server
+    this.server = null
+    this.startedAt = null
+    if (server?.listening) server.close()
+    server?.closeAllConnections()
+  }
+}

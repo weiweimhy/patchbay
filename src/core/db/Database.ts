@@ -94,6 +94,21 @@ CREATE TABLE IF NOT EXISTS global_plugins (
   pinned INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS paired_devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  device_kind TEXT NOT NULL DEFAULT 'mobile-pwa',
+  token_prefix TEXT NOT NULL,
+  token_salt TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  scopes_json TEXT NOT NULL DEFAULT '["read","chat","approve"]',
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NULL,
+  last_remote_addr TEXT NULL,
+  revoked_at INTEGER NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_paired_devices_active ON paired_devices(revoked_at, last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_group_sort ON projects(group_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_sessions_project_sort ON sessions(project_id, group_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_usage_records_session ON usage_records(session_id, created_at);

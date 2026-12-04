@@ -1,0 +1,171 @@
+import fs from 'node:fs'
+import type { PatchbayPaths } from '../paths'
+import type { PatchbaySettings } from '@shared/types'
+import type { UnifiedMode } from '@shared/events'
+import type {
+  RemoteAuditEntry, RemoteDeviceKind, RemoteEffectivePolicy, RemoteGatewayConfig, RemotePermissionLevel
+} from '@shared/gateway'
+
+const readOnly = new Set([
+  'probeEnvironment', 'getSettings', 'getWorkspace', 'getSessionMessages', 'getSessionRuntime',
+  'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
+  'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
+  'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats', 'listWorkflowTemplates',
+  'getWorkflowRun', 'listWorkflowRuns', 'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage',
+  'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
+  'exportSessionMarkdown', 'exportUsageReport'
+])
+const controlled = new Set([
+  'createSession', 'updateSession', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
+  'resumeSession', 'triggerCompact', 'stageImageAttachment', 'startWorkflow', 'retryWorkflowStep',
+  'abortWorkflow', 'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
+  'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
+  'createSessionGroup', 'updateSessionGroup', 'reorderSessionGroups', 'reorderProjects', 'reorderSessions',
+  'batchSessions'
+])
+const discard = new Set(['revertDiffHunk', 'revertAllDiff', 'vcsRevertFiles', 'vcsRestoreTrash', 'vcsCommit'])
+const terminals = new Set(['listTerminals', 'createTerminal', 'writeTerminal', 'resizeTerminal', 'closeTerminal'])
+const ide = new Set(['testExternalIde', 'openInExternalIde'])
+const hostWrites = new Set([
+  'deleteProjectGroup', 'deleteProject', 'deleteSessionGroup', 'deleteSession', 'runTtlCleanup',
+  'updateSettings', 'createProject', 'updateProject', 'reloadWorkflowTemplates', 'createGlobalPlugin',
+  'updateGlobalPlugin', 'deleteGlobalPlugin', 'reorderGlobalPlugins', 'setPluginRuntimeStatus'
+])
+const hostOnly = new Set([
+  'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'openExternalUrl', 'getGatewayStatus',
+  'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices', 'revokePairedDevice',
+  'probeTunnels', 'listRemoteAuditLogs'
+])
+const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
+const sessionPatch = new Set(['title', 'groupId', 'model', 'pinned', 'unread', 'tags', 'sortOrder', 'archivedAt'])
+const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
+const modes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+interface Verdict {
+  level: RemotePermissionLevel
+  allowed: boolean
+  args: unknown[]
+  code?: 'REMOTE_POLICY_DENIED'
+}
+export class RemotePolicyGuard {
+  constructor(private readonly paths: PatchbayPaths, private readonly options: { maxAuditFileBytes?: number } = {}) {}
+
+  canSubscribeTerminal(config: RemoteGatewayConfig, deviceKind: RemoteDeviceKind): boolean {
+    return config.allowRemoteTerminal === true && deviceKind === 'remote-desktop'
+  }
+
+  effectivePolicy(config: RemoteGatewayConfig, deviceKind: RemoteDeviceKind): RemoteEffectivePolicy {
+    const { allowRemoteDiscard, forceApprovalForRemote, allowRemoteExternalIde } = config
+    return { allowRemoteDiscard, forceApprovalForRemote, allowRemoteExternalIde, deviceKind,
+      allowRemoteTerminal: this.canSubscribeTerminal(config, deviceKind) }
+  }
+
+  evaluateRpc(method: string, args: unknown[], config: RemoteGatewayConfig, kind: RemoteDeviceKind, inheritedMode?: UnifiedMode): Verdict {
+    const deny = (level: RemotePermissionLevel): Verdict => ({ allowed: false, level, args: [], code: 'REMOTE_POLICY_DENIED' })
+    const allow = (level: RemotePermissionLevel, safeArgs = args): Verdict => ({ allowed: true, level, args: safeArgs })
+    const input = args[0]
+    if (method === 'exportSessionMarkdown' || method === 'exportUsageReport') {
+      return args[2] != null && args[2] !== false ? deny('L3') : allow('L0', args.slice(0, 2))
+    }
+    if (readOnly.has(method)) {
+      // VCS revisions are positional CLI operands, not options.
+      if (method === 'getVcsCommitDiff' && (typeof args[1] !== 'string' || !/^[a-zA-Z0-9][\w./~^-]*$/.test(args[1]))) return deny('L0')
+      return allow('L0')
+    }
+    if (discard.has(method)) return config.allowRemoteDiscard ? allow('L2') : deny('L2')
+    if (terminals.has(method)) return this.canSubscribeTerminal(config, kind) ? allow('L2') : deny('L2')
+    // Only the host's configured executable/arguments may be tested.
+    if (ide.has(method)) return config.allowRemoteExternalIde ? allow('L2', method === 'testExternalIde' ? [] : args) : deny('L2')
+    if (hostWrites.has(method)) return deny('L2')
+    if (!controlled.has(method)) return deny('L3')
+
+    switch (method) {
+      case 'createSession':
+      case 'sendPrompt':
+      case 'switchSessionEngine': {
+        if (!record(input) || (input.mode != null && !modes.has(input.mode))) return deny('L1')
+        if (method === 'createSession' && (Object.keys(input).some(key => !sessionCreate.has(key)) ||
+            (input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
+        // Omitting mode must not inherit an automatic host/session default.
+        if (config.forceApprovalForRemote) {
+          const mode = input.mode ?? (method === 'sendPrompt' ? undefined : inheritedMode)
+          return allow('L1', [{ ...input, mode: mode === 'read-only' ? 'read-only' : 'approve-edits' }])
+        }
+        break
+      }
+      case 'setSessionMode':
+        if (!modes.has(args[1]) || (config.forceApprovalForRemote && args[1] === 'auto')) return deny('L1')
+        break
+      case 'updateSession':
+        if (!record(args[1]) || Object.keys(args[1]).some(key => !sessionPatch.has(key))) return deny('L1')
+        break
+      case 'respondApproval':
+        if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||
+            (input.decision !== 'allow' && input.decision !== 'deny')) return deny('L1')
+        break
+      case 'stageImageAttachment': {
+        if (!record(input) || typeof input.base64Data !== 'string') return deny('L1')
+        const data = input.base64Data.replace(/^data:[^;]+;base64,/, '')
+        if (Buffer.from(data, 'base64').length > 10 * 1024 * 1024) return deny('L1')
+        break
+      }
+      case 'batchSessions':
+        if (!record(input) || input.action === 'delete') return deny('L2')
+        break
+    }
+    return allow('L1')
+  }
+
+  redactSettings(settings: PatchbaySettings): PatchbaySettings {
+    const copy = structuredClone(settings)
+    copy.svnPath = copy.svnPath ? '[configured]' : null
+    copy.externalIde.executablePath = copy.externalIde.executablePath ? '[configured]' : null
+    return copy
+  }
+
+  private auditFile(index: number): string {
+    return index === 0 ? this.paths.remoteAuditLogPath : this.paths.remoteAuditLogPath.replace(/\.jsonl$/, '.' + index + '.jsonl')
+  }
+
+  writeAudit(entry: Omit<RemoteAuditEntry, 'ts'>): void {
+    // Never serialize an RPC argument, client-supplied device label or exception message.
+    const safe: RemoteAuditEntry = { ts: Date.now(), event: entry.event, allowed: entry.allowed }
+    if (entry.deviceId) safe.deviceId = entry.deviceId
+    if (entry.deviceKind) safe.deviceKind = entry.deviceKind
+    if (entry.remoteAddr) safe.remoteAddr = entry.remoteAddr
+    if (entry.method) safe.method = knownMethods.has(entry.method) ? entry.method : '[unknown]'
+    if (entry.level) safe.level = entry.level
+    if (entry.reason) safe.reason = entry.reason.replace(/pb_dev_[\w-]+/gi, '[redacted]').slice(0, 120)
+    if (entry.decision === 'allow' || entry.decision === 'deny') safe.decision = entry.decision
+    // Session identifiers are host-generated UUIDs; never record arbitrary RPC input as metadata.
+    if (entry.sessionId && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(entry.sessionId)) safe.sessionId = entry.sessionId
+    if (entry.durationMs !== undefined) safe.durationMs = entry.durationMs
+
+    const current = this.auditFile(0)
+    if ((fs.statSync(current, { throwIfNoEntry: false })?.size ?? 0) >= (this.options.maxAuditFileBytes ?? 5 * 1024 * 1024)) {
+      if (fs.existsSync(this.auditFile(1))) fs.renameSync(this.auditFile(1), this.auditFile(2))
+      fs.renameSync(current, this.auditFile(1))
+    }
+    fs.appendFileSync(current, JSON.stringify(safe) + '\n', { encoding: 'utf8', mode: 0o600 })
+  }
+
+  listAuditLogs(limit = 200): RemoteAuditEntry[] {
+    const entries: RemoteAuditEntry[] = []
+    for (let index = 0; index <= 2 && entries.length < limit; index++) {
+      const file = this.auditFile(index)
+      if (!fs.existsSync(file)) continue
+      for (const line of fs.readFileSync(file, 'utf8').trimEnd().split('\n').reverse()) {
+        try {
+          const item = JSON.parse(line)
+          if (record(item) && typeof item.ts === 'number' && typeof item.allowed === 'boolean') entries.push(item as unknown as RemoteAuditEntry)
+        } catch { /* Ignore an incomplete line after an unclean shutdown. */ }
+        if (entries.length >= limit) break
+      }
+    }
+    return entries
+  }
+}

@@ -98,7 +98,14 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'getEngineQuotas',
   'listExternalIdePresets',
   'openInExternalIde',
-  'testExternalIde'
+  'testExternalIde',
+  'getGatewayStatus',
+  'startGateway',
+  'stopGateway',
+  'createPairingCode',
+  'listPairedDevices',
+  'revokePairedDevice',
+  'listRemoteAuditLogs'
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {

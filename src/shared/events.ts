@@ -109,6 +109,14 @@ export type UnifiedEvent =
       summary: string
       rawPayload: unknown
     }
+  | {
+      type: 'approval.resolved'
+      requestId: string
+      decision: 'allow' | 'deny'
+      resolvedBy: 'local' | 'remote'
+      deviceId?: string
+      resolvedAt: number
+    }
   | { type: 'usage.updated'; usage: UnifiedUsage }
   | { type: 'warning'; message: string }
   | {
@@ -134,6 +142,13 @@ export interface EventEnvelope {
   seq: number
   timestamp: number
   event: UnifiedEvent
+}
+
+export interface EventReplayResult {
+  events: EventEnvelope[]
+  oldestSeq: number | null
+  latestSeq: number
+  truncated: boolean
 }
 
 export interface TerminalEvent {

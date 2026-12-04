@@ -6,6 +6,12 @@ import type {
   WorkflowRunState
 } from './events'
 import type {
+  PairedDeviceInfo,
+  PairingTicketView,
+  RemoteAuditEntry,
+  RemoteGatewayStatus
+} from './gateway'
+import type {
   CacheStats,
   ChatMessage,
   CreateGlobalPluginInput,
@@ -301,4 +307,13 @@ export interface IPatchbayTransport {
   listExternalIdePresets(): Promise<ExternalIdePresetInfo[]>
   openInExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult>
   testExternalIde(config?: Partial<ExternalIdeConfig>): Promise<OpenInExternalIdeResult>
+
+  // Local Remote Gateway Governance (P4.1 - Host Local IPC Only, L3 denied remotely)
+  getGatewayStatus(): Promise<RemoteGatewayStatus>
+  startGateway(): Promise<RemoteGatewayStatus>
+  stopGateway(): Promise<RemoteGatewayStatus>
+  createPairingCode(): Promise<PairingTicketView>
+  listPairedDevices(): Promise<PairedDeviceInfo[]>
+  revokePairedDevice(deviceId: string): Promise<void>
+  listRemoteAuditLogs(limit?: number): Promise<RemoteAuditEntry[]>
 }
