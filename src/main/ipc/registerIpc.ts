@@ -44,6 +44,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'setSessionMode',
   'respondApproval',
   'abortTurn',
+  'resumeSession',
   'triggerCompact',
   'stageImageAttachment',
   'replaySessionEvents',

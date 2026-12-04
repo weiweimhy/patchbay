@@ -1,4 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
+import { terminateProcessTree, terminateProcessTreeSync } from '../utils/processTree'
 import readline from 'node:readline'
 import {
   OutputRingBuffer,
@@ -16,11 +18,34 @@ export interface JsonRpcMessage {
   error?: { code?: number; message?: string; data?: unknown }
 }
 
+export interface JsonRpcStdioChildProcess {
+  readonly pid?: number
+  readonly exitCode: number | null
+  readonly stdin: Writable
+  readonly stdout: Readable
+  readonly stderr: Readable
+  kill(signal?: NodeJS.Signals): boolean
+  on(event: 'error', listener: (error: Error) => void): this
+  on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this
+}
+
+export interface JsonRpcStdioClientOptions {
+  spawnFn?: (command: string, args: string[], options: SpawnOptionsWithoutStdio) => JsonRpcStdioChildProcess
+  killProcessTree?: typeof terminateProcessTree
+  killProcessTreeSync?: typeof terminateProcessTreeSync
+}
+
+export interface StdioAdapterOptions {
+  heartbeatTimeoutMs?: number
+  heartbeatCheckIntervalMs?: number
+  clientOptions?: JsonRpcStdioClientOptions
+}
+
 export interface JsonRpcStdioHandlers {
   onNotification(method: string, params: unknown): void
   onServerRequest(id: string | number, method: string, params: unknown): void
   onStderr?(line: string): void
-  onExit?(code: number | null, signal: NodeJS.Signals | null): void
+  onExit?(code: number | null, signal: NodeJS.Signals | null, info?: { intentional: boolean }): void
 }
 
 interface PendingRpcCall {
@@ -30,36 +55,51 @@ interface PendingRpcCall {
 }
 
 export class JsonRpcStdioClient {
-  private child: ChildProcessWithoutNullStreams | null = null
+  private child: JsonRpcStdioChildProcess | null = null
   private nextId = 1
   private readonly pending = new Map<string | number, PendingRpcCall>()
   private readonly stderrRing: OutputRingBuffer
   private closed = false
+  private intentionalClose = false
+  private lastActivityAt = Date.now()
+  private heartbeat?: NodeJS.Timeout
+  private killing: Promise<void> | null = null
 
   constructor(
     private readonly command: string,
     private readonly args: string[],
     private readonly cwd: string,
     private readonly handlers: JsonRpcStdioHandlers,
-    stderrOptions?: OutputRingBufferOptions
+    stderrOptions?: OutputRingBufferOptions,
+    private readonly options: JsonRpcStdioClientOptions = {}
   ) {
     this.stderrRing = new OutputRingBuffer(stderrOptions)
   }
 
   start(): void {
     if (this.child) return
-    const spec = resolveTrustedExecutable(this.command)
-    const child = spawn(spec.command, [...spec.argsPrefix, ...this.args], {
+    const spawnOptions = {
       cwd: this.cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: 'pipe' as const,
+      detached: process.platform !== 'win32',
       windowsHide: true,
       shell: false
-    })
+    }
+    const spec = this.options.spawnFn
+      ? { command: this.command, argsPrefix: [] }
+      : resolveTrustedExecutable(this.command)
+    const child = (this.options.spawnFn ?? spawn)(spec.command, [...spec.argsPrefix, ...this.args], spawnOptions)
     this.child = child
     this.closed = false
+    this.intentionalClose = false
+    this.killing = null
+    this.lastActivityAt = Date.now()
+    child.stdin.on('error', () => { /* EPIPE on process exit */ })
 
     const stdoutRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
     stdoutRl.on('line', (line) => {
+      if (this.closed) return
+      this.lastActivityAt = Date.now()
       const trimmed = line.trim()
       if (!trimmed) return
       let msg: JsonRpcMessage
@@ -93,15 +133,26 @@ export class JsonRpcStdioClient {
 
     const stderrRl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity })
     stderrRl.on('line', (line) => {
+      if (this.closed) return
+      this.lastActivityAt = Date.now()
       if (!line.trim()) return
       this.pushStderr(line)
     })
 
     child.on('error', (err) => {
+      if (!child.pid) {
+        stdoutRl.close()
+        stderrRl.close()
+        this.child = null
+        this.closed = true
+      }
       this.rejectAllPending(new Error(`Failed to spawn ${this.command}: ${err.message}`))
     })
 
     child.on('exit', (code, signal) => {
+      this.stopHeartbeat()
+      stdoutRl.close()
+      stderrRl.close()
       this.closed = true
       this.child = null
       const tail = this.stderrRing.tail(3)
@@ -112,8 +163,41 @@ export class JsonRpcStdioClient {
           }`
         )
       )
-      this.handlers.onExit?.(code, signal)
+      this.handlers.onExit?.(code, signal, { intentional: this.intentionalClose })
     })
+  }
+
+  getLastActivityAt(): number {
+    return this.lastActivityAt
+  }
+
+  getPid(): number | undefined {
+    return this.child?.pid
+  }
+
+  describeExit(code: number | null, signal: NodeJS.Signals | null): string {
+    const tail = this.getRecentStderr().slice(-2).map((line) => line.slice(0, 200))
+    return `${this.command} 进程退出 (code=${code}, signal=${signal})${tail.length ? '：' + tail.join(' | ') : ''}`
+  }
+
+  // Only armed during a turn. Sending the approval reply starts a fresh activity window.
+  watchTurn(options: StdioAdapterOptions, awaitingApproval: () => boolean, onTimeout: (message: string) => void): void {
+    this.stopHeartbeat()
+    const timeout = options.heartbeatTimeoutMs ?? 120_000
+    if (timeout <= 0) return
+    const interval = options.heartbeatCheckIntervalMs ?? Math.min(5000, Math.max(20, Math.floor(timeout / 4)))
+    this.heartbeat = setInterval(() => {
+      if (!awaitingApproval() && Date.now() - this.getLastActivityAt() >= timeout) {
+        this.stopHeartbeat()
+        onTimeout(`${this.command} 心跳超时（${timeout}ms），可点击「恢复会话」重启并续接`)
+      }
+    }, interval)
+    this.heartbeat.unref()
+  }
+
+  stopHeartbeat(): void {
+    clearInterval(this.heartbeat)
+    this.heartbeat = undefined
   }
 
   isRunning(): boolean {
@@ -124,6 +208,7 @@ export class JsonRpcStdioClient {
     if (!this.child || this.closed) {
       return Promise.reject(new Error(`${this.command} process is not running`))
     }
+    this.lastActivityAt = Date.now()
     const id = this.nextId++
     const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params })
     return new Promise<T>((resolve, reject) => {
@@ -145,18 +230,21 @@ export class JsonRpcStdioClient {
 
   notify(method: string, params?: unknown): void {
     if (!this.child || this.closed) return
+    this.lastActivityAt = Date.now()
     const payload = JSON.stringify({ jsonrpc: '2.0', method, params })
     this.child.stdin.write(`${payload}\n`, 'utf8')
   }
 
   respond(id: string | number, result: unknown): void {
     if (!this.child || this.closed) return
+    this.lastActivityAt = Date.now()
     const payload = JSON.stringify({ jsonrpc: '2.0', id, result })
     this.child.stdin.write(`${payload}\n`, 'utf8')
   }
 
   respondError(id: string | number, code: number, message: string): void {
     if (!this.child || this.closed) return
+    this.lastActivityAt = Date.now()
     const payload = JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })
     this.child.stdin.write(`${payload}\n`, 'utf8')
   }
@@ -169,52 +257,25 @@ export class JsonRpcStdioClient {
     return this.stderrRing.getStats()
   }
 
-  async kill(): Promise<void> {
-    const child = this.child
+  private beginClose(reason = new Error(`${this.command} closed`)): JsonRpcStdioChildProcess | null {
+    this.intentionalClose = true
     this.closed = true
-    this.child = null
-    this.rejectAllPending(new Error(`${this.command} closed`))
-    if (!child || child.exitCode !== null) return
+    this.stopHeartbeat()
+    this.rejectAllPending(reason)
+    return this.child?.exitCode === null ? this.child : null
+  }
 
-    const pid = child.pid
-    try {
-      child.stdin.end()
-    } catch {
-      // ignore
+  kill(reason?: Error): Promise<void> {
+    const child = this.beginClose(reason)
+    if (!this.killing && child) {
+      this.killing = (this.options.killProcessTree ?? terminateProcessTree)(child.pid, () => child.kill('SIGKILL'))
     }
+    return this.killing ?? Promise.resolve()
+  }
 
-    if (process.platform === 'win32' && pid) {
-      await new Promise<void>((resolve) => {
-        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore'
-        })
-        killer.on('exit', (code) => {
-          if (code !== 0 && child.exitCode === null) {
-            try {
-              child.kill('SIGKILL')
-            } catch {
-              // ignore
-            }
-          }
-          resolve()
-        })
-        killer.on('error', () => {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // ignore
-          }
-          resolve()
-        })
-      })
-    } else {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // ignore
-      }
-    }
+  killSync(): void {
+    const child = this.beginClose()
+    if (child) (this.options.killProcessTreeSync ?? terminateProcessTreeSync)(child.pid, () => child.kill('SIGKILL'))
   }
 
   private pushStderr(line: string): void {

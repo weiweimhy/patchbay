@@ -36,6 +36,7 @@ import type {
   SessionBatchAction,
   SessionGroup,
   SessionLineage,
+  SessionRuntimeInfo,
   SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment,
@@ -155,6 +156,7 @@ export interface IPatchbayTransport {
     decision: 'allow' | 'deny'
   }): Promise<void>
   abortTurn(sessionId: string): Promise<void>
+  resumeSession(sessionId: string): Promise<SessionRuntimeInfo>
   triggerCompact(sessionId: string, reason?: string): Promise<void>
   stageImageAttachment(input: {
     sessionId: string

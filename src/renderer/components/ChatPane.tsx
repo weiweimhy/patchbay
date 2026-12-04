@@ -233,12 +233,15 @@ export const ChatPane: React.FC = () => {
     liveUsageBySession,
     approvalsBySession,
     sendingBySession,
+    resumingBySession,
     errorBySession,
+    recoverableErrorBySession,
     loadSession,
     sendPrompt,
     setMode,
     respondApproval,
     abortTurn,
+    resumeSession,
     triggerCompact
   } = useChatStore()
   const { openFilePreview, openDiffTab } = useWorkbenchStore()
@@ -277,6 +280,7 @@ export const ChatPane: React.FC = () => {
     includeUsageHeader: true
   })
   const [exportNotice, setExportNotice] = useState<string | null>(null)
+  const [resumeNotice, setResumeNotice] = useState<string | null>(null)
   const [workflowOpen, setWorkflowOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
@@ -332,7 +336,24 @@ export const ChatPane: React.FC = () => {
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
   const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
+  const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
+  const recoverableError = activeSessionId ? recoverableErrorBySession[activeSessionId] ?? null : null
+  const canResumeSession = Boolean(
+    activeSession && (recoverableError?.recoverable || activeSession.status === 'error')
+  )
+  const displayErrorText =
+    sessionError ??
+    recoverableError?.message ??
+    (activeSession?.status === 'error'
+      ? '底层 CLI 会话已处于错误/中断状态，可点击「恢复会话」重启进程并续接上下文。'
+      : null)
+  const errorKindLabel =
+    recoverableError?.code === 'process-exited'
+      ? 'CLI 进程异常退出'
+      : recoverableError?.code === 'heartbeat-timeout'
+        ? 'CLI 响应心跳超时'
+        : '会话错误'
   const sessionRuns = activeSessionId ? runsBySession[activeSessionId] ?? [] : []
   const sessionHandoffs = activeSessionId ? handoffsBySession[activeSessionId] ?? [] : []
   const runningWorkflow = useMemo(
@@ -577,6 +598,15 @@ export const ChatPane: React.FC = () => {
   const handleModeChange = async (mode: UnifiedMode) => {
     if (!activeSession) return
     await setMode(activeSession.id, mode)
+  }
+
+  const handleResumeSession = async () => {
+    if (!activeSession || isResuming || isSending || runningWorkflow) return
+    const ok = await resumeSession(activeSession.id)
+    if (ok) {
+      setResumeNotice('已重启底层 CLI 并恢复会话连接，可继续发送指令。')
+      setTimeout(() => setResumeNotice(null), 4000)
+    }
   }
 
   const handleExport = async (saveToDisk: boolean) => {
@@ -826,7 +856,7 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
-      {exportNotice && (
+      {(exportNotice || resumeNotice) && (
         <div
           style={{
             padding: '6px 12px',
@@ -835,7 +865,7 @@ export const ChatPane: React.FC = () => {
             fontSize: 12
           }}
         >
-          {exportNotice}
+          {resumeNotice ?? exportNotice}
         </div>
       )}
 
@@ -981,17 +1011,50 @@ export const ChatPane: React.FC = () => {
           </div>
         )}
 
-        {sessionError && (
+        {displayErrorText && (
           <div
             style={{
               padding: 10,
               borderRadius: 6,
               background: 'rgba(239, 68, 68, 0.14)',
               border: '1px solid rgba(239, 68, 68, 0.45)',
-              color: '#fca5a5'
+              color: '#fca5a5',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap'
             }}
           >
-            错误：{sessionError}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span
+                  className="badge"
+                  style={{ background: 'rgba(239, 68, 68, 0.25)', color: '#fecaca' }}
+                >
+                  {errorKindLabel}
+                </span>
+                {canResumeSession && (
+                  <span style={{ fontSize: 11, color: '#fecaca', opacity: 0.85 }}>
+                    可保留历史上下文一键续接
+                  </span>
+                )}
+              </div>
+              <div style={{ wordBreak: 'break-word' }}>{displayErrorText}</div>
+            </div>
+
+            {canResumeSession && (
+              <button
+                type="button"
+                className="primary"
+                disabled={isResuming || isSending || Boolean(runningWorkflow)}
+                title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
+                onClick={() => void handleResumeSession()}
+                style={{ flexShrink: 0 }}
+              >
+                {isResuming ? '恢复中...' : '恢复会话 (Resume)'}
+              </button>
+            )}
           </div>
         )}
       </div>

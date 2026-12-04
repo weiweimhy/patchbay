@@ -2,6 +2,7 @@ import path from 'node:path'
 import { app, BrowserWindow, shell } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { registerIpcBridge } from './ipc/registerIpc'
+import { ShutdownCoordinator } from './lifecycle/ShutdownCoordinator'
 import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
 
 let mainWindow: BrowserWindow | null = null
@@ -9,7 +10,6 @@ let core: PatchbayCore | null = null
 let unregisterIpc: (() => void) | null = null
 let disposePluginGuard: (() => void) | null = null
 let idleTtlTimer: NodeJS.Timeout | null = null
-let isQuitting = false
 
 function createMainWindow(): void {
   mainWindow = new BrowserWindow({
@@ -87,12 +87,52 @@ async function shutdownCleanly(): Promise<void> {
     unregisterIpc()
     unregisterIpc = null
   }
+  if (disposePluginGuard) {
+    disposePluginGuard()
+    disposePluginGuard = null
+  }
+  if (core) {
+    const instance = core
+    await instance.dispose()
+    core = null
+  }
+}
+
+function forceCleanupSync(): void {
+  if (idleTtlTimer) {
+    clearTimeout(idleTtlTimer)
+    idleTtlTimer = null
+  }
+  if (unregisterIpc) {
+    try {
+      unregisterIpc()
+    } catch {
+      // ignore during forced exit
+    }
+    unregisterIpc = null
+  }
+  if (disposePluginGuard) {
+    try {
+      disposePluginGuard()
+    } catch {
+      // ignore during forced exit
+    }
+    disposePluginGuard = null
+  }
   if (core) {
     const instance = core
     core = null
-    await instance.dispose()
+    instance.forceCleanupSync()
   }
 }
+
+const shutdownCoordinator = new ShutdownCoordinator({
+  shutdownAsync: shutdownCleanly,
+  forceCleanupSync,
+  quitApp: () => app.quit(),
+  exitProcess: (code) => app.exit(code),
+  timeoutMs: 5000
+})
 
 app.whenReady().then(() => {
   core = new PatchbayCore()
@@ -116,12 +156,23 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', (event) => {
-  if (isQuitting) return
-  event.preventDefault()
-  isQuitting = true
-  void shutdownCleanly().finally(() => {
-    app.quit()
-  })
+  shutdownCoordinator.handleBeforeQuit(event)
+})
+
+app.on('will-quit', (event) => {
+  shutdownCoordinator.handleWillQuit(event)
+})
+
+process.on('SIGINT', () => {
+  shutdownCoordinator.handleSignal()
+})
+
+process.on('SIGTERM', () => {
+  shutdownCoordinator.handleSignal()
+})
+
+process.on('exit', () => {
+  shutdownCoordinator.handleProcessExit()
 })
 
 app.on('window-all-closed', () => {

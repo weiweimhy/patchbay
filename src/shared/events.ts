@@ -2,6 +2,8 @@ export type EngineId = 'agy' | 'codex'
 
 export type UnifiedMode = 'read-only' | 'approve-edits' | 'auto'
 
+export type UnifiedErrorCode = 'process-exited' | 'heartbeat-timeout' | 'unknown'
+
 export interface ModelOption {
   id: string
   label: string
@@ -119,7 +121,13 @@ export type UnifiedEvent =
     }
   | WorkflowUpdatedEvent
   | { type: 'turn.completed'; turnId: string; usage?: UnifiedUsage; stopReason: string }
-  | { type: 'error'; message: string; fatal: boolean }
+  | {
+      type: 'error'
+      message: string
+      fatal: boolean
+      recoverable?: boolean
+      code?: UnifiedErrorCode
+    }
 
 export interface EventEnvelope {
   sessionId: string

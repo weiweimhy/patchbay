@@ -17,7 +17,7 @@ import type { ThreadStartParams } from './generated/v2/ThreadStartParams'
 import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification'
 import type { TurnStartParams } from './generated/v2/TurnStartParams'
 import type { UserInput } from './generated/v2/UserInput'
-import { JsonRpcStdioClient } from '../JsonRpcStdioClient'
+import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
   AgentPromptParams,
@@ -30,7 +30,10 @@ interface PendingCodexApproval {
   method: string
 }
 
+export type CodexAppServerAdapterOptions = StdioAdapterOptions
+
 interface CodexSessionRuntime {
+  terminalErrorEmitted: boolean
   sessionId: string
   cwd: string
   client: JsonRpcStdioClient
@@ -98,8 +101,13 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   public readonly engine = 'codex' as const
   private readonly sessions = new Map<string, CodexSessionRuntime>()
 
+  // Includes clients that are still handshaking or waiting for their tree to exit.
+  private readonly clients = new Set<JsonRpcStdioClient>()
+
+  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
+
   async ensureSession(
-    params: AgentStartSessionParams,
+    params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks
   ): Promise<string> {
     const existing = this.sessions.get(params.sessionId)
@@ -128,27 +136,25 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           rt.callbacks.onEvent(rt.sessionId, { type: 'warning', message: line })
         }
       },
-      onExit: (code) => {
+      onExit: (code, signal, info) => {
+        this.clients.delete(client)
         const rt = runtimeHolder.current
-        if (!rt) return
-        this.sessions.delete(rt.sessionId)
-        if (rt.pendingTurnReject) {
-          const reject = rt.pendingTurnReject
-          rt.pendingTurnResolve = undefined
-          rt.pendingTurnReject = undefined
-          reject(new Error(`codex app-server 进程退出 (code=${code ?? 'null'})`))
-        }
-        if (code && code !== 0) {
-          rt.callbacks.onEvent(rt.sessionId, {
-            type: 'error',
-            message: `codex app-server 进程异常退出 (code=${code})`,
-            fatal: true
+        const active = rt && (rt.activeTurnId !== null || !!rt.pendingTurnReject)
+        const message = client.describeExit(code, signal)
+        if (rt) this.retireRuntime(rt, message)
+        if (info?.intentional || rt?.terminalErrorEmitted) return
+        if (code !== 0 || signal !== null || active) {
+          if (rt) rt.terminalErrorEmitted = true
+          const recipient = rt?.callbacks ?? callbacks
+          recipient.onEvent(params.sessionId, {
+            type: 'error', code: 'process-exited', fatal: true, recoverable: true, message
           })
         }
       }
-    })
+    }, undefined, this.options.clientOptions)
 
     client.start()
+    this.clients.add(client)
 
     try {
       // Invariant #4: Always pin capabilities.experimentalApi = false
@@ -186,7 +192,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
               : typeof resumed.threadId === 'string'
                 ? resumed.threadId
                 : params.externalSessionId
-        } catch {
+        } catch (err) {
+          // Explicit recovery must not replace a failed resume with an empty conversation.
+          if (params.requireResume) throw err
           threadId = null
         }
       }
@@ -217,6 +225,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         activeTurnId: null,
         turnUsageByTurnId: new Map(),
         callbacks,
+        terminalErrorEmitted: false,
         approvals: new Map()
       }
       runtimeHolder.current = runtime
@@ -225,6 +234,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       return threadId
     } catch (err) {
       await client.kill()
+      this.clients.delete(client)
       throw err
     }
   }
@@ -266,6 +276,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       runtime.pendingTurnReject = reject
     })
 
+    runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
+      runtime.terminalErrorEmitted = true
+      this.retireRuntime(runtime, message)
+      void runtime.client.kill(new Error(message))
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'error', code: 'heartbeat-timeout', fatal: true, recoverable: true, message
+      })
+    })
+
     const turnParams: TurnStartParams = {
       threadId: runtime.threadId,
       input: inputs,
@@ -277,28 +296,32 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     }
 
     try {
-      const started = asRecord(await runtime.client.request('turn/start', turnParams))
-      const turnObj = asRecord(started.turn)
-      const turnId =
-        typeof turnObj.id === 'string'
-          ? turnObj.id
-          : typeof started.turnId === 'string'
-            ? started.turnId
-            : crypto.randomUUID()
-      if (!runtime.activeTurnId) {
+      // Register both rejection handlers before the start reply: the server can exit
+      // (or complete a whole turn) before acknowledging turn/start.
+      const start = runtime.client.request('turn/start', turnParams, 0).then((result) => {
+        if (!runtime.pendingTurnResolve || runtime.activeTurnId) return
+        const started = asRecord(result)
+        const turnObj = asRecord(started.turn)
+        const turnId = typeof turnObj.id === 'string' ? turnObj.id
+          : typeof started.turnId === 'string' ? started.turnId : crypto.randomUUID()
         runtime.activeTurnId = turnId
         callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
-      }
-      await turnPromise
+      })
+      await Promise.all([start, turnPromise])
     } catch (err) {
       runtime.pendingTurnResolve = undefined
       runtime.pendingTurnReject = undefined
-      callbacks.onEvent(params.sessionId, {
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-        fatal: false
-      })
+      if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
+        callbacks.onEvent(params.sessionId, {
+          type: 'error',
+          message: err instanceof Error ? err.message : String(err),
+          fatal: false
+        })
+      }
       throw err
+    } finally {
+      runtime.activeTurnId = null
+      runtime.client.stopHeartbeat()
     }
   }
 
@@ -399,16 +422,36 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     return { method: 'codex:thread/compact/start' }
   }
 
+  private retireRuntime(runtime: CodexSessionRuntime, message: string): void {
+    runtime.client.stopHeartbeat()
+    runtime.approvals.clear()
+    if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
+    runtime.pendingTurnReject?.(new Error(message))
+    runtime.pendingTurnResolve = undefined
+    runtime.pendingTurnReject = undefined
+    runtime.activeTurnId = null
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
-    this.sessions.delete(sessionId)
+    this.retireRuntime(runtime, '会话已关闭')
     await runtime.client.kill()
+    this.clients.delete(runtime.client)
   }
 
   async disposeAll(): Promise<void> {
-    const all = [...this.sessions.keys()]
-    await Promise.all(all.map((id) => this.closeSession(id)))
+    for (const rt of this.sessions.values()) this.retireRuntime(rt, '会话已关闭')
+    await Promise.all([...this.clients].map(async (client) => {
+      await client.kill()
+      this.clients.delete(client)
+    }))
+  }
+
+  disposeAllSync(): void {
+    for (const rt of this.sessions.values()) this.retireRuntime(rt, '会话已关闭')
+    for (const client of this.clients) client.killSync()
+    this.clients.clear()
   }
 
   private handleNotification(
@@ -593,6 +636,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const completedUsage = runtime.turnUsageByTurnId.get(turnId)
         runtime.turnUsageByTurnId.delete(turnId)
         runtime.activeTurnId = null
+        runtime.client.stopHeartbeat()
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'turn.completed',
           turnId,

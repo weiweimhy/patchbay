@@ -5,7 +5,7 @@ import {
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
 import type { ModelOption, RateLimitInfo, RateLimitWindow, UnifiedMode, UnifiedUsage } from '@shared/events'
-import { JsonRpcStdioClient } from '../JsonRpcStdioClient'
+import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
   AgentPromptParams,
@@ -19,7 +19,11 @@ interface PendingAgyApproval {
   denyOptionId: string | null
 }
 
+export type AgyAcpAdapterOptions = StdioAdapterOptions
+
 interface AgySessionRuntime {
+  terminalErrorEmitted: boolean
+  hasActiveTurn: boolean
   sessionId: string
   cwd: string
   client: JsonRpcStdioClient
@@ -108,8 +112,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
   public readonly engine = 'agy' as const
   private readonly sessions = new Map<string, AgySessionRuntime>()
 
+  // Includes clients that are still handshaking or waiting for their tree to exit.
+  private readonly clients = new Set<JsonRpcStdioClient>()
+
+  constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
+
   async ensureSession(
-    params: AgentStartSessionParams,
+    params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks
   ): Promise<string> {
     const existing = this.sessions.get(params.sessionId)
@@ -148,22 +157,28 @@ export class AgyAcpAdapter implements IAgentAdapter {
             rt.callbacks.onEvent(rt.sessionId, { type: 'warning', message: line })
           }
         },
-        onExit: (code) => {
+        onExit: (code, signal, info) => {
+          this.clients.delete(client)
           const rt = runtimeHolder.current
-          if (!rt) return
-          this.sessions.delete(rt.sessionId)
-          if (code && code !== 0) {
-            rt.callbacks.onEvent(rt.sessionId, {
-              type: 'error',
-              message: `agy acp 进程异常退出 (code=${code})`,
-              fatal: true
+          const active = rt?.hasActiveTurn
+          const message = client.describeExit(code, signal)
+          if (rt) this.retireRuntime(rt)
+          if (info?.intentional || rt?.terminalErrorEmitted) return
+          if (code !== 0 || signal !== null || active) {
+            if (rt) rt.terminalErrorEmitted = true
+            const recipient = rt?.callbacks ?? callbacks
+            recipient.onEvent(params.sessionId, {
+              type: 'error', code: 'process-exited', fatal: true, recoverable: true, message
             })
           }
         }
-      }
+      },
+      undefined,
+      this.options.clientOptions
     )
 
     client.start()
+    this.clients.add(client)
 
     try {
       const initResult = asRecord(
@@ -186,7 +201,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
             mcpServers: []
           })
           sessionResult = { sessionId: params.externalSessionId, ...asRecord(loaded) }
-        } catch {
+        } catch (err) {
+          // Explicit recovery must not replace a failed resume with an empty conversation.
+          if (params.requireResume) throw err
           sessionResult = null
         }
       }
@@ -211,6 +228,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
         externalSessionId,
         mode: params.mode,
         callbacks,
+        terminalErrorEmitted: false,
+        hasActiveTurn: false,
         approvals: new Map()
       }
       runtimeHolder.current = runtime
@@ -255,6 +274,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       return externalSessionId
     } catch (err) {
       await client.kill()
+      this.clients.delete(client)
       throw err
     }
   }
@@ -278,6 +298,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
       await this.applyMode(runtime, params.mode)
     }
 
+    runtime.hasActiveTurn = true
+    runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
+      runtime.terminalErrorEmitted = true
+      this.retireRuntime(runtime)
+      void runtime.client.kill(new Error(message))
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'error', code: 'heartbeat-timeout', fatal: true, recoverable: true, message
+      })
+    })
     const turnId = crypto.randomUUID()
     callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
 
@@ -297,7 +326,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
             sessionId: runtime.externalSessionId,
             prompt: promptBlocks
           },
-          300_000
+          0 // A long approval or a chatty turn must not hit an absolute RPC deadline.
         )
       )
 
@@ -331,12 +360,17 @@ export class AgyAcpAdapter implements IAgentAdapter {
         stopReason: typeof res.stopReason === 'string' ? res.stopReason : 'end_turn'
       })
     } catch (err) {
-      callbacks.onEvent(params.sessionId, {
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-        fatal: false
-      })
+      if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
+        callbacks.onEvent(params.sessionId, {
+          type: 'error',
+          message: err instanceof Error ? err.message : String(err),
+          fatal: false
+        })
+      }
       throw err
+    } finally {
+      runtime.hasActiveTurn = false
+      runtime.client.stopHeartbeat()
     }
   }
 
@@ -433,16 +467,33 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
   }
 
+  private retireRuntime(runtime: AgySessionRuntime): void {
+    runtime.client.stopHeartbeat()
+    runtime.approvals.clear()
+    if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
+    runtime.hasActiveTurn = false
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
-    this.sessions.delete(sessionId)
+    this.retireRuntime(runtime)
     await runtime.client.kill()
+    this.clients.delete(runtime.client)
   }
 
   async disposeAll(): Promise<void> {
-    const all = [...this.sessions.keys()]
-    await Promise.all(all.map((id) => this.closeSession(id)))
+    for (const rt of this.sessions.values()) this.retireRuntime(rt)
+    await Promise.all([...this.clients].map(async (client) => {
+      await client.kill()
+      this.clients.delete(client)
+    }))
+  }
+
+  disposeAllSync(): void {
+    for (const rt of this.sessions.values()) this.retireRuntime(rt)
+    for (const client of this.clients) client.killSync()
+    this.clients.clear()
   }
 
   private async applyMode(runtime: AgySessionRuntime, mode: UnifiedMode): Promise<void> {

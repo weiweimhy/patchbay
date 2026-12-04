@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { UnifiedEvent, UnifiedMode, UnifiedUsage } from '@shared/events'
+import { terminateProcessTree, terminateProcessTreeSync } from '../../utils/processTree'
 import { resolveTrustedExecutable } from '../../utils/resolveExecutable'
 import {
   clampBoundedText,
@@ -218,56 +219,15 @@ function defaultSpawnCodex(
   return spawn(spec.command, [...spec.argsPrefix, ...args], {
     cwd: options.cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
     windowsHide: true,
     shell: false
   })
 }
 
-async function terminateProcessTree(child: CodexExecChildProcess): Promise<void> {
-  if (child.exitCode !== null) return
-  try {
-    child.stdin.end()
-  } catch {
-    // ignore
-  }
-  const pid = child.pid
-  if (process.platform === 'win32' && pid) {
-    await new Promise<void>((resolve) => {
-      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore'
-      })
-      killer.on('exit', (code) => {
-        if (code !== 0 && child.exitCode === null) {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // ignore
-          }
-        }
-        resolve()
-      })
-      killer.on('error', () => {
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
-        resolve()
-      })
-    })
-    return
-  }
-  try {
-    child.kill('SIGTERM')
-  } catch {
-    // ignore
-  }
-}
-
 interface ActiveExecEntry {
-  child: CodexExecChildProcess
   abort: () => Promise<void>
+  abortSync: () => void
 }
 
 /**
@@ -566,10 +526,13 @@ export class CodexExecAdapter {
       }
     }
 
+    let abortPromise: Promise<void> | undefined
     const doAbort = async (): Promise<void> => {
-      if (aborted) return
-      aborted = true
-      await terminateProcessTree(child)
+      if (!abortPromise && child.exitCode === null) {
+        aborted = true
+        abortPromise = terminateProcessTree(child.pid, () => child.kill('SIGKILL'))
+      }
+      await abortPromise
     }
 
     const onAbortSignal = (): void => {
@@ -577,7 +540,13 @@ export class CodexExecAdapter {
     }
     params.signal?.addEventListener('abort', onAbortSignal, { once: true })
 
-    this.active.set(runKey, { child, abort: doAbort })
+    this.active.set(runKey, {
+      abort: doAbort,
+      abortSync: () => {
+        aborted = true
+        if (child.exitCode === null) terminateProcessTreeSync(child.pid, () => child.kill('SIGKILL'))
+      }
+    })
 
     return new Promise<CodexExecRunResult>((resolve, reject) => {
       let settled = false
@@ -721,6 +690,11 @@ export class CodexExecAdapter {
     const entry = this.active.get(runKey)
     if (!entry) return
     await entry.abort()
+  }
+
+  disposeAllSync(): void {
+    for (const entry of this.active.values()) entry.abortSync()
+    this.active.clear()
   }
 
   async disposeAll(): Promise<void> {

@@ -1,9 +1,17 @@
 import crypto from 'node:crypto'
 import type { TerminalEvent } from '@shared/events'
 import type { TerminalTabInfo } from '@shared/types'
+import { terminateProcessTree, terminateProcessTreeSync } from '../utils/processTree'
 import * as pty from '@lydell/node-pty'
 
+export interface TerminalManagerOptions {
+  spawnPty?: typeof pty.spawn
+  killProcessTree?: typeof terminateProcessTree
+  killProcessTreeSync?: typeof terminateProcessTreeSync
+}
+
 interface TerminalInstance {
+  pid: number
   info: TerminalTabInfo
   proc: pty.IPty
 }
@@ -18,6 +26,11 @@ function resolveDefaultShell(): { shell: string; args: string[] } {
 export class TerminalManager {
   private readonly instances = new Map<string, TerminalInstance>()
   private readonly listeners = new Set<(event: TerminalEvent) => void>()
+
+  private readonly pendingKills = new Set<Promise<void>>()
+  private readonly closing = new Set<TerminalInstance>()
+
+  constructor(private readonly options: TerminalManagerOptions = {}) {}
 
   subscribe(listener: (event: TerminalEvent) => void): () => void {
     this.listeners.add(listener)
@@ -39,7 +52,7 @@ export class TerminalManager {
     const existingCount = this.listByProject(projectId).length
     const tabTitle = title?.trim() || `终端 ${existingCount + 1}`
 
-    const proc = pty.spawn(shell, args, {
+    const proc = (this.options.spawnPty ?? pty.spawn)(shell, args, {
       name: 'xterm-256color',
       cols: 100,
       rows: 26,
@@ -57,7 +70,7 @@ export class TerminalManager {
       createdAt: Date.now()
     }
 
-    const inst: TerminalInstance = { info, proc }
+    const inst: TerminalInstance = { info, proc, pid: proc.pid }
     this.instances.set(terminalId, inst)
 
     proc.onData((data) => {
@@ -65,6 +78,7 @@ export class TerminalManager {
     })
 
     proc.onExit(({ exitCode }) => {
+      this.closing.delete(inst)
       inst.info.alive = false
       this.emit({ terminalId, projectId, type: 'exit', exitCode })
       this.instances.delete(terminalId)
@@ -96,17 +110,36 @@ export class TerminalManager {
     if (!inst) return
     inst.info.alive = false
     this.instances.delete(terminalId)
-    try {
-      inst.proc.kill()
-    } catch {
-      // ignore
+    this.closing.add(inst)
+    const kill = (this.options.killProcessTree ?? terminateProcessTree)(inst.pid, () => inst.proc.kill())
+    this.pendingKills.add(kill)
+    const done = (): void => {
+      this.pendingKills.delete(kill)
+      this.closing.delete(inst)
     }
+    void kill.then(done, done)
   }
 
   disposeAll(): void {
     const ids = [...this.instances.keys()]
     for (const id of ids) {
       this.close(id)
+    }
+  }
+
+  async disposeAllAsync(): Promise<void> {
+    this.disposeAll()
+    await Promise.allSettled([...this.pendingKills])
+  }
+
+  disposeAllSync(): void {
+    const remaining = [...this.instances.values(), ...this.closing]
+    this.instances.clear()
+    this.closing.clear()
+    const kill = this.options.killProcessTreeSync ?? terminateProcessTreeSync
+    for (const inst of remaining) {
+      inst.info.alive = false
+      kill(inst.pid, () => inst.proc.kill())
     }
   }
 

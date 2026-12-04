@@ -2,6 +2,7 @@ import type {
   EngineId,
   ModelOption,
   RateLimitInfo,
+  UnifiedErrorCode,
   UnifiedMode,
   UnifiedUsage,
   WorkflowStepExecutor
@@ -414,12 +415,22 @@ export interface SessionBatchAction {
   groupId?: string | null
 }
 
+export interface SessionRecoverableError {
+  message: string
+  code: UnifiedErrorCode
+  recoverable: boolean
+  occurredAt: number
+}
+
 export interface SessionRuntimeState {
   sessionId: string
   models: ModelOption[]
   rateLimit?: RateLimitInfo
   pendingApprovals: PendingApproval[]
+  recoverableError?: SessionRecoverableError | null
 }
+
+export type SessionRuntimeInfo = SessionRuntimeState
 
 export interface HandoffFileMeta {
   sessionId: string

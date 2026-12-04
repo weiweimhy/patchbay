@@ -51,6 +51,8 @@ import type {
   SessionBatchAction,
   SessionGroup,
   SessionLineage,
+  SessionRecoverableError,
+  SessionRuntimeInfo,
   SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment,
@@ -106,6 +108,7 @@ export interface PatchbayCoreOptions {
   dataRoot?: string
   inMemoryDb?: boolean
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
+  terminals?: TerminalManager
   codexExec?: CodexExecAdapter
   probeService?: ProbeService
   externalIdeService?: ExternalIdeService
@@ -168,6 +171,10 @@ export class PatchbayCore {
     }
   >()
   private readonly activeTurns = new Map<string, ActiveTurnBuffer>()
+  private readonly recoverableErrorsBySession = new Map<string, SessionRecoverableError>()
+  private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
+  private disposePromise: Promise<void> | null = null
+  private dbClosed = false
   private readonly compactingSessions = new Set<string>()
 
   constructor(options?: PatchbayCoreOptions) {
@@ -183,7 +190,7 @@ export class PatchbayCore {
     this.vcs = new VcsService(this.paths, this.settings)
     this.baselines = new BaselineManager(this.paths, this.repo)
     this.diff = new DiffService(this.baselines, this.vcs)
-    this.terminals = new TerminalManager()
+    this.terminals = options?.terminals ?? new TerminalManager()
     this.autoCompact = new AutoCompactService(this.paths)
     this.ttl = new TtlCleanupService(this.paths, this.repo)
     this.messageStore = new SessionMessageStore(this.paths)
@@ -219,7 +226,7 @@ export class PatchbayCore {
         this.emitSessionEvent(sessionId, event)
       },
       isSessionBusy: (sessionId) =>
-        this.activeTurns.has(sessionId) || this.compactingSessions.has(sessionId),
+        this.activeTurns.has(sessionId) || this.compactingSessions.has(sessionId) || this.resumingSessions.has(sessionId),
       onSessionStatusChange: (sessionId, status, unread) => {
         if (!this.repo.getSession(sessionId)) return
         const patch: Parameters<PatchbayRepository['updateSession']>[1] = {
@@ -442,6 +449,8 @@ export class PatchbayCore {
   }
 
   async deleteSession(id: string): Promise<void> {
+    const recovery = this.resumingSessions.get(id)
+    if (recovery) await Promise.allSettled([recovery])
     this.clearPendingWorkflowApprovals({ sessionId: id })
     const activeRuns = this.workflows.listRuns(id).filter((r) => r.status === 'running')
     await Promise.allSettled(activeRuns.map((r) => this.workflows.abortWorkflow(r.runId)))
@@ -453,6 +462,7 @@ export class PatchbayCore {
     this.events.clearSession(id)
     this.approvalsBySession.delete(id)
     this.activeTurns.delete(id)
+    this.recoverableErrorsBySession.delete(id)
     this.repo.deleteSession(id)
   }
 
@@ -468,7 +478,83 @@ export class PatchbayCore {
       sessionId,
       models: this.modelsBySession.get(sessionId) ?? [],
       rateLimit: this.rateLimitBySession.get(sessionId),
+      recoverableError: this.recoverableErrorsBySession.get(sessionId) ?? null,
       pendingApprovals: approvals ? [...approvals.values()] : []
+    }
+  }
+
+  async resumeSession(sessionId: string): Promise<SessionRuntimeInfo> {
+    this.assertNotClosing()
+    const pending = this.resumingSessions.get(sessionId)
+    if (pending) return pending
+    const session = this.repo.getSession(sessionId)
+    if (!session) throw new Error(`会话不存在：${sessionId}`)
+    const project = this.repo.getProject(session.projectId)
+    if (!project) throw new Error(`项目不存在：${session.projectId}`)
+    if (this.workflows.hasActiveRun(sessionId)) throw new Error('当前会话正在执行工作流，暂不能恢复。')
+    if (this.compactingSessions.has(sessionId)) throw new Error('当前会话正在压缩上下文，暂不能恢复。')
+    if (this.activeTurns.has(sessionId)) throw new Error('当前会话有进行中的回合，暂不能恢复。')
+
+    const recovery = this.restartAdapter(session, project)
+    this.resumingSessions.set(sessionId, recovery)
+    try {
+      return await recovery
+    } finally {
+      this.resumingSessions.delete(sessionId)
+    }
+  }
+
+  // The normal meta writer stores retention/handoff fields only. Preserve that
+  // metadata and checkpoint the recovery outcome alongside the SQLite update.
+  private writeRecoveryMeta(session: Session): void {
+    let meta = this.messageStore.readMeta(session.id)
+    if (!meta) {
+      this.messageStore.writeMeta(session)
+      meta = this.messageStore.readMeta(session.id)
+    }
+    const contents = {
+      ...meta, status: session.status, externalSessionId: session.externalSessionId, lastActiveAt: session.lastActiveAt
+    }
+    fs.writeFileSync(this.paths.sessionMetaPath(session.id), JSON.stringify(contents, null, 2) + '\n', 'utf8')
+  }
+
+  private async restartAdapter(session: Session, project: Project): Promise<SessionRuntimeInfo> {
+    const sessionId = session.id
+    const adapter = this.adapters[session.engine]
+    try {
+      await adapter.closeSession(sessionId)
+      this.approvalsBySession.delete(sessionId)
+      this.assertNotClosing()
+      const previousError = this.recoverableErrorsBySession.get(sessionId)
+      const start = {
+        requireResume: true,
+        sessionId,
+        cwd: project.rootPath,
+        mode: session.mode,
+        model: session.model,
+        externalSessionId: session.externalSessionId
+      }
+      const externalSessionId = await adapter.ensureSession(start, this.createAdapterCallbacks(project, sessionId))
+      this.assertNotClosing()
+      const latestError = this.recoverableErrorsBySession.get(sessionId)
+      if (latestError && latestError !== previousError) throw new Error(latestError.message)
+      this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
+        externalSessionId, status: 'idle', lastActiveAt: Date.now()
+      }))
+      this.recoverableErrorsBySession.delete(sessionId)
+      return this.getSessionRuntime(sessionId)
+    } catch (err) {
+      if (this.dbClosed) throw err
+      this.recoverableErrorsBySession.set(sessionId, {
+        message: err instanceof Error ? err.message : String(err),
+        code: this.recoverableErrorsBySession.get(sessionId)?.code ?? 'unknown',
+        recoverable: true,
+        occurredAt: Date.now()
+      })
+      this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
+        externalSessionId: session.externalSessionId, status: 'error', lastActiveAt: Date.now()
+      }))
+      throw err
     }
   }
 
@@ -496,6 +582,8 @@ export class PatchbayCore {
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
   }): Promise<void> {
+    this.assertNotClosing()
+    if (this.resumingSessions.has(input.sessionId)) throw new Error('当前会话正在恢复，请等待恢复完成。')
     if (this.compactingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
     }
@@ -551,6 +639,8 @@ export class PatchbayCore {
         // Non-VCS project or status error does not block prompt
       }
 
+      this.assertNotClosing()
+      if (this.activeTurns.get(session.id) !== turnBuffer) throw new Error('当前回合已终止。')
       const updatedSession = this.repo.updateSession(session.id, {
         mode: effectiveMode,
         model: effectiveModel,
@@ -563,6 +653,7 @@ export class PatchbayCore {
       const adapter = this.adapters[session.engine]
       const callbacks = this.createAdapterCallbacks(project, session.id)
 
+      const previousError = this.recoverableErrorsBySession.get(session.id)
       await adapter.sendPrompt(
         {
           sessionId: session.id,
@@ -577,15 +668,22 @@ export class PatchbayCore {
         callbacks
       )
 
+      if (this.recoverableErrorsBySession.get(session.id) === previousError) {
+        this.recoverableErrorsBySession.delete(session.id)
+      }
       if (resolvedPrompt.injected) {
         this.handoffPack.markHandoffInjected(session.id)
       }
     } catch (err) {
-      this.activeTurns.delete(session.id)
-      this.repo.updateSession(session.id, {
-        status: 'error',
-        lastActiveAt: Date.now()
-      })
+      // A crash event may already have retired this turn and started a recovery.
+      if (this.activeTurns.get(session.id) === turnBuffer) {
+        this.activeTurns.delete(session.id)
+        if (!this.dbClosed && this.repo.getSession(session.id)) {
+          this.messageStore.writeMeta(this.repo.updateSession(session.id, {
+            status: 'error', lastActiveAt: Date.now()
+          }))
+        }
+      }
       throw err
     }
   }
@@ -610,8 +708,8 @@ export class PatchbayCore {
     const session = this.repo.getSession(input.sessionId)
     if (!session) return
     const map = this.approvalsBySession.get(input.sessionId)
-    map?.delete(input.requestId)
-    if (!map || map.size === 0) {
+    if (!map?.delete(input.requestId)) return
+    if (map.size === 0) {
       this.repo.updateSession(input.sessionId, { status: 'running' })
     }
     await this.adapters[session.engine].respondApproval(
@@ -625,10 +723,13 @@ export class PatchbayCore {
     const session = this.repo.getSession(sessionId)
     if (!session) return
     await this.adapters[session.engine].abortTurn(sessionId)
-    this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+    if (!this.recoverableErrorsBySession.has(sessionId)) {
+      this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+    }
   }
 
   async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
+    if (this.resumingSessions.has(sessionId)) throw new Error('当前会话正在恢复，请等待恢复后再执行压缩。')
     if (this.workflows.hasActiveRun(sessionId)) {
       throw new Error('当前会话正在执行跨 Agent 编排任务，请等待编排结束后再执行压缩。')
     }
@@ -1157,12 +1258,48 @@ export class PatchbayCore {
 
   // ---------------- Shutdown ----------------
 
-  async dispose(): Promise<void> {
+  private assertNotClosing(): void {
+    if (this.disposePromise || this.dbClosed) throw new Error('工作台正在关闭。')
+  }
+
+  dispose(): Promise<void> {
+    if (!this.disposePromise) {
+      this.disposePromise = Promise.resolve().then(async () => {
+        this.clearPendingWorkflowApprovals({})
+        await Promise.allSettled([
+          () => this.workflows.dispose(),
+          () => this.terminals.disposeAllAsync(),
+          () => this.adapters.agy.disposeAll(),
+          () => this.adapters.codex.disposeAll()
+        ].map(async (cleanup) => cleanup()))
+        this.closeDatabase()
+      })
+    }
+    return this.disposePromise
+  }
+
+  forceCleanupSync(): void {
     this.clearPendingWorkflowApprovals({})
-    await this.workflows.dispose()
-    this.terminals.disposeAll()
-    await Promise.all([this.adapters.agy.disposeAll(), this.adapters.codex.disposeAll()])
-    this.database.close()
+    const cleanups = [
+      () => this.terminals.disposeAllSync(),
+      () => this.codexExec.disposeAllSync(),
+      ...Object.values(this.adapters).map((adapter) => () => {
+        const syncAdapter = adapter as IAgentAdapter & { disposeAllSync?: () => void }
+        if (typeof syncAdapter.disposeAllSync === 'function') syncAdapter.disposeAllSync()
+      })
+    ]
+    for (const cleanup of cleanups) {
+      try { cleanup() } catch { /* Continue emergency cleanup of the remaining resources. */ }
+    }
+    this.closeDatabase()
+  }
+
+  private closeDatabase(): void {
+    if (this.dbClosed) return
+    try {
+      this.database.close()
+      this.dbClosed = true
+    } catch { /* Allow emergency cleanup to retry if closing failed. */ }
   }
 
   // ---------------- Internal Workflow Approval Bridging ----------------
@@ -1226,12 +1363,12 @@ export class PatchbayCore {
   private createAdapterCallbacks(project: Project, sessionId: string): AgentAdapterCallbacks {
     return {
       onExternalSessionId: (sid, extId) => {
-        if (this.repo.getSession(sid)) {
+        if (!this.dbClosed && this.repo.getSession(sid)) {
           this.repo.updateSession(sid, { externalSessionId: extId })
         }
       },
       onEvent: (sid, event) => {
-        this.handleAdapterEvent(project, sid, event)
+        if (!this.dbClosed) this.handleAdapterEvent(project, sid, event)
       }
     }
   }
@@ -1240,6 +1377,10 @@ export class PatchbayCore {
     const turn = this.activeTurns.get(sessionId)
 
     switch (event.type) {
+      case 'turn.started': {
+        this.recoverableErrorsBySession.delete(sessionId)
+        break
+      }
       case 'session.meta': {
         if (event.models && event.models.length > 0) {
           this.modelsBySession.set(sessionId, event.models)
@@ -1386,11 +1527,20 @@ export class PatchbayCore {
         break
       }
       case 'error': {
-        if (this.repo.getSession(sessionId)) {
-          this.repo.updateSession(sessionId, {
-            status: 'error',
-            lastActiveAt: Date.now()
+        if (event.fatal || event.recoverable || event.code === 'process-exited' || event.code === 'heartbeat-timeout') {
+          this.activeTurns.delete(sessionId)
+          this.approvalsBySession.delete(sessionId)
+          this.recoverableErrorsBySession.set(sessionId, {
+            message: event.message,
+            code: event.code ?? 'unknown',
+            recoverable: event.recoverable ?? true,
+            occurredAt: Date.now()
           })
+        }
+        if (this.repo.getSession(sessionId)) {
+          this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
+            status: 'error', lastActiveAt: Date.now()
+          }))
         }
         break
       }
