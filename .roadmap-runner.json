@@ -1,0 +1,11 @@
+{
+  "roadmap": "docs/Roadmap.md",
+  "default_verify_cmd": "npm run typecheck && npm run test:run",
+  "forbid_paths": [
+    "src/core/adapters/codex/generated"
+  ],
+  "max_stages": 3,
+  "timeout": 1200,
+  "mode": "accept-edits",
+  "effort": "high"
+}
