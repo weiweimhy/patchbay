@@ -16,6 +16,9 @@ interface CodeMirrorDiffViewProps {
   view: FileDiffView
   readOnlyCommitDiff?: boolean
   sessionId?: string | null
+  initialScrollTop?: number
+  initialScrollLeft?: number
+  onScrollChange?: (scrollTop: number, scrollLeft: number) => void
   onChangeBaselineSource?: (source: DiffBaselineSource) => void
   onAcceptHunk?: (hunkIndex: number) => Promise<void>
   onRevertHunk?: (hunkIndex: number) => Promise<void>
@@ -45,6 +48,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   view,
   readOnlyCommitDiff = false,
   sessionId,
+  initialScrollTop = 0,
+  initialScrollLeft = 0,
+  onScrollChange,
   onChangeBaselineSource,
   onAcceptHunk,
   onRevertHunk,
@@ -56,6 +62,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   onHeaderContextMenu
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const onScrollChangeRef = useRef(onScrollChange)
+  onScrollChangeRef.current = onScrollChange
+  const latestScrollRef = useRef({ scrollTop: initialScrollTop, scrollLeft: initialScrollLeft })
   const [confirmRevertAll, setConfirmRevertAll] = useState(false)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -82,7 +91,46 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     })
 
     const editorView = new EditorView({ state, parent: container })
+    const scrollDom = editorView.scrollDOM
+
+    const restoreScroll = () => {
+      const targetTop = latestScrollRef.current.scrollTop
+      const targetLeft = latestScrollRef.current.scrollLeft
+      if (targetTop > 0) scrollDom.scrollTop = targetTop
+      if (targetLeft > 0) scrollDom.scrollLeft = targetLeft
+    }
+    restoreScroll()
+    const restoreRaf = window.requestAnimationFrame(restoreScroll)
+
+    let scrollRaf: number | null = null
+    const handleScroll = () => {
+      latestScrollRef.current = {
+        scrollTop: scrollDom.scrollTop,
+        scrollLeft: scrollDom.scrollLeft
+      }
+      if (scrollRaf !== null) return
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null
+        onScrollChangeRef.current?.(
+          latestScrollRef.current.scrollTop,
+          latestScrollRef.current.scrollLeft
+        )
+      })
+    }
+    scrollDom.addEventListener('scroll', handleScroll, { passive: true })
+
     return () => {
+      window.cancelAnimationFrame(restoreRaf)
+      if (scrollRaf !== null) {
+        window.cancelAnimationFrame(scrollRaf)
+        scrollRaf = null
+      }
+      latestScrollRef.current = {
+        scrollTop: scrollDom.scrollTop,
+        scrollLeft: scrollDom.scrollLeft
+      }
+      onScrollChangeRef.current?.(scrollDom.scrollTop, scrollDom.scrollLeft)
+      scrollDom.removeEventListener('scroll', handleScroll)
       editorView.destroy()
     }
   }, [relPath, view.baselineContent, view.diskContent])

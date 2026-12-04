@@ -4,29 +4,37 @@ import { FitAddon } from '@xterm/addon-fit'
 import type { TerminalEvent } from '@shared/events'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  TERMINAL_BUFFER_MAX_BYTES,
+  TERMINAL_MAX_EXITED_BUFFERS,
+  TERMINAL_SCROLLBACK_LIMIT,
+  TerminalBufferRegistry
+} from '../utils/outputTrim'
 
 interface TerminalPanelProps {
   projectId: string
 }
 
-// Persistent global terminal output buffer & subscribers so output is NEVER lost when switching tabs/projects
-const terminalOutputBuffer = new Map<string, string>()
+// Persistent bounded global terminal output buffer & subscribers so output survives tab/project switches without unbounded growth
+const terminalBuffers = new TerminalBufferRegistry({
+  maxBytesPerTerminal: TERMINAL_BUFFER_MAX_BYTES,
+  maxExitedTerminals: TERMINAL_MAX_EXITED_BUFFERS
+})
 const liveTerminalListeners = new Map<string, Set<(evt: TerminalEvent) => void>>()
 
 export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
   if (evt.type === 'data' && evt.data) {
-    const prev = terminalOutputBuffer.get(evt.terminalId) ?? ''
-    terminalOutputBuffer.set(evt.terminalId, (prev + evt.data).slice(-120_000))
+    terminalBuffers.append(evt.terminalId, evt.data)
   } else if (evt.type === 'exit') {
-    const prev = terminalOutputBuffer.get(evt.terminalId) ?? ''
-    terminalOutputBuffer.set(
-      evt.terminalId,
-      `${prev}\r\n[终端已退出, code=${evt.exitCode ?? 0}]\r\n`.slice(-120_000)
-    )
+    terminalBuffers.markExited(evt.terminalId, evt.exitCode)
   }
   const subs = liveTerminalListeners.get(evt.terminalId)
   if (subs) {
     for (const fn of subs) fn(evt)
+  }
+  // If no UI listener is attached when a terminal exits naturally, remove empty listener bucket
+  if (evt.type === 'exit' && (!subs || subs.size === 0)) {
+    liveTerminalListeners.delete(evt.terminalId)
   }
 }
 
@@ -43,12 +51,27 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
     void refreshTerminals(projectId)
   }, [projectId, refreshTerminals])
 
+  // Prune buffers of exited terminals that are no longer tracked across any project
+  useEffect(() => {
+    const known = new Set<string>()
+    for (const projState of Object.values(byProject)) {
+      for (const t of projState.terminals) {
+        known.add(t.terminalId)
+      }
+    }
+    const removed = terminalBuffers.pruneExitedNotIn(known)
+    for (const id of removed) {
+      liveTerminalListeners.delete(id)
+    }
+  }, [byProject])
+
   useEffect(() => {
     const container = containerRef.current
     if (!container || !activeTerminalId) return
 
     const term = new Terminal({
       cursorBlink: true,
+      scrollback: TERMINAL_SCROLLBACK_LIMIT,
       fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
       fontSize: 12.5,
       theme: {
@@ -63,7 +86,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
     fitAddon.fit()
     xtermRef.current = term
 
-    const buffered = terminalOutputBuffer.get(activeTerminalId)
+    const buffered = terminalBuffers.get(activeTerminalId)
     if (buffered) {
       term.write(buffered)
     }
@@ -96,7 +119,11 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
     return () => {
       ro.disconnect()
       inputDisp.dispose()
-      liveTerminalListeners.get(activeTerminalId)?.delete(listener)
+      const currentSet = liveTerminalListeners.get(activeTerminalId)
+      currentSet?.delete(listener)
+      if (currentSet && currentSet.size === 0) {
+        liveTerminalListeners.delete(activeTerminalId)
+      }
       term.dispose()
       xtermRef.current = null
     }
@@ -112,7 +139,8 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
           display: 'flex',
           alignItems: 'center',
           gap: 6,
-          overflowX: 'auto'
+          overflowX: 'auto',
+          flexShrink: 0
         }}
       >
         {terminals.map((t) => (
@@ -128,7 +156,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
               style={{ padding: '0 2px', fontSize: 11 }}
               onClick={(e) => {
                 e.stopPropagation()
-                terminalOutputBuffer.delete(t.terminalId)
+                terminalBuffers.delete(t.terminalId)
                 liveTerminalListeners.delete(t.terminalId)
                 void closeTerminal(projectId, t.terminalId)
               }}

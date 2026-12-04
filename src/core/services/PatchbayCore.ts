@@ -1,6 +1,12 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import {
+  fitToolPreview,
+  MAX_TURN_WARNINGS,
+  TOOL_ARGS_CORE_MAX_CHARS,
+  TOOL_OUTPUT_CORE_MAX_CHARS
+} from '../utils/OutputRingBuffer'
 import type {
   EngineId,
   EventEnvelope,
@@ -1262,22 +1268,27 @@ export class PatchbayCore {
         break
       }
       case 'tool.call': {
+        const boundedEvent = {
+          ...event,
+          argsPreview: fitToolPreview(event.argsPreview, TOOL_ARGS_CORE_MAX_CHARS),
+          outputPreview: event.outputPreview === undefined
+            ? undefined
+            : fitToolPreview(event.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS)
+        }
         if (turn) {
-          const idx = turn.toolCalls.findIndex((t) => t.callId === event.callId)
-          const item = {
-            callId: event.callId,
-            name: event.name,
-            argsPreview: event.argsPreview,
-            status: event.status,
-            outputPreview: event.outputPreview
-          }
+          const { type, ...item } = boundedEvent
+          const idx = turn.toolCalls.findIndex((t) => t.callId === item.callId)
           if (idx >= 0) turn.toolCalls[idx] = item
           else turn.toolCalls.push(item)
         }
-        break
+        this.emitSessionEvent(sessionId, boundedEvent)
+        return
       }
       case 'warning': {
-        if (turn) turn.warnings.push(event.message)
+        if (turn) {
+          if (turn.warnings.length === MAX_TURN_WARNINGS) turn.warnings.shift()
+          turn.warnings.push(event.message)
+        }
         break
       }
       case 'approval.request': {

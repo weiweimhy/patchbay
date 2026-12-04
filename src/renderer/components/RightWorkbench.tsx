@@ -1,13 +1,307 @@
-import React, { useEffect } from 'react'
-import type { FileDiffView, FileTreeEntry } from '@shared/types'
+import React, { useEffect, useMemo, useState } from 'react'
+import type { FileContentResult, FileTreeEntry } from '@shared/types'
+import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
-import { makeDiffViewKey, useWorkbenchStore, type WorkbenchTab } from '../stores/workbenchStore'
+import {
+  makeCommitDiffViewKey,
+  makeDiffViewKey,
+  useWorkbenchStore,
+  type WorkbenchTab
+} from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
+import { flattenFileTree } from '../utils/virtualList'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { TerminalPanel } from './TerminalPanel'
 import { VcsPanel } from './VcsPanel'
+
+const FILE_TREE_ROW_HEIGHT = 28
+const PREVIEW_LINE_HEIGHT = 18
+
+type OpenFileMenuFn = (
+  e: React.MouseEvent,
+  relPath: string,
+  opts?: {
+    line?: number
+    isDirectory?: boolean
+    extraItems?: Parameters<ReturnType<typeof useContextMenuStore.getState>['openMenu']>[0]['items']
+  }
+) => void
+
+interface VirtualizedFileTreeProps {
+  projectId: string
+  projectName: string
+  projectRootPath: string
+  projectScopedSessionId: string | null
+  treeByDir: Record<string, FileTreeEntry[]>
+  expandedDirs: Record<string, boolean>
+  onOpenRootMenu: (e: React.MouseEvent) => void
+  onOpenFileMenu: OpenFileMenuFn
+  onOpenRootInIde: () => void
+  onRefreshRoot: () => void
+  onToggleDir: (relPath: string) => void
+  onOpenPreview: (relPath: string) => void
+  onOpenDiff: (relPath: string) => void
+  onOpenBlame: (relPath: string) => void
+}
+
+const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
+  projectName,
+  projectRootPath,
+  treeByDir,
+  expandedDirs,
+  onOpenRootMenu,
+  onOpenFileMenu,
+  onOpenRootInIde,
+  onRefreshRoot,
+  onToggleDir,
+  onOpenPreview,
+  onOpenDiff,
+  onOpenBlame
+}) => {
+  const flatRows = useMemo(
+    () => flattenFileTree(treeByDir, expandedDirs, ''),
+    [treeByDir, expandedDirs]
+  )
+
+  const { scrollRef, range, onScroll } = useFixedVirtualList({
+    itemCount: flatRows.length,
+    itemHeight: FILE_TREE_ROW_HEIGHT,
+    overscan: 10
+  })
+
+  const visibleRows = flatRows.slice(range.startIndex, range.endIndex)
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div
+        className="section-title"
+        style={{
+          padding: '8px 10px 6px',
+          marginBottom: 0,
+          borderBottom: '1px solid var(--border)',
+          background: 'var(--bg-0)',
+          flexShrink: 0
+        }}
+        onContextMenu={onOpenRootMenu}
+      >
+        <span className="ellipsis" title={projectRootPath}>
+          {projectName} — 文件树 ({flatRows.length})
+        </span>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button title="在外部 IDE 打开项目根目录" onClick={onOpenRootInIde}>
+            ↗ IDE
+          </button>
+          <button onClick={onRefreshRoot}>刷新</button>
+        </div>
+      </div>
+
+      <div
+        ref={scrollRef}
+        className="scroll-area"
+        style={{ padding: '4px 6px' }}
+        onScroll={onScroll}
+      >
+        {range.paddingTop > 0 && <div style={{ height: range.paddingTop }} aria-hidden="true" />}
+        {visibleRows.map(({ entry, depth, expanded }) => (
+          <div
+            key={entry.relPath}
+            className="tree-row virtual-fixed-row"
+            style={{
+              height: FILE_TREE_ROW_HEIGHT,
+              paddingLeft: 10 + depth * 14
+            }}
+            onContextMenu={(e) => {
+              onOpenFileMenu(e, entry.relPath, {
+                line: 1,
+                isDirectory: entry.isDirectory,
+                extraItems: entry.isDirectory
+                  ? undefined
+                  : [
+                      {
+                        id: 'preview-file',
+                        label: '打开只读预览',
+                        onSelect: () => onOpenPreview(entry.relPath)
+                      },
+                      {
+                        id: 'diff-file',
+                        label: '打开内联 Diff',
+                        onSelect: () => onOpenDiff(entry.relPath)
+                      },
+                      {
+                        id: 'blame-file',
+                        label: '查看单文件历史 / Blame',
+                        onSelect: () => onOpenBlame(entry.relPath)
+                      }
+                    ]
+              })
+            }}
+            onClick={() => {
+              if (entry.isDirectory) {
+                onToggleDir(entry.relPath)
+              } else {
+                onOpenPreview(entry.relPath)
+              }
+            }}
+          >
+            <span style={{ width: 14, textAlign: 'center', color: 'var(--text-2)', flexShrink: 0 }}>
+              {entry.isDirectory ? (expanded ? '▾' : '▸') : '·'}
+            </span>
+            <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
+              {entry.name}
+            </span>
+            {!entry.isDirectory && (
+              <>
+                <button
+                  className="ghost"
+                  style={{ fontSize: 11, flexShrink: 0 }}
+                  title="打开内联 Diff"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenDiff(entry.relPath)
+                  }}
+                >
+                  Diff
+                </button>
+                <button
+                  className="ghost"
+                  style={{ fontSize: 11, flexShrink: 0 }}
+                  title="单文件历史 & Blame"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenBlame(entry.relPath)
+                  }}
+                >
+                  Blame
+                </button>
+              </>
+            )}
+          </div>
+        ))}
+        {range.paddingBottom > 0 && (
+          <div style={{ height: range.paddingBottom }} aria-hidden="true" />
+        )}
+      </div>
+    </div>
+  )
+}
+
+interface VirtualizedFilePreviewProps {
+  file: FileContentResult
+  tab: WorkbenchTab
+  initialScrollTop: number
+  onScrollChange: (scrollTop: number, scrollLeft: number) => void
+  onOpenFileMenu: OpenFileMenuFn
+  onOpenInIde: (line: number) => void
+  onOpenDiff: () => void
+  onOpenBlame: () => void
+}
+
+const VirtualizedFilePreview: React.FC<VirtualizedFilePreviewProps> = ({
+  file,
+  tab,
+  initialScrollTop,
+  onScrollChange,
+  onOpenFileMenu,
+  onOpenInIde,
+  onOpenDiff,
+  onOpenBlame
+}) => {
+  const lines = useMemo(() => file.content.split(/\r\n|\n/), [file.content])
+  const { scrollRef, range, onScroll, scrollToIndex } = useFixedVirtualList({
+    itemCount: lines.length,
+    itemHeight: PREVIEW_LINE_HEIGHT,
+    overscan: 16
+  })
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    if (tab.startLine !== undefined && tab.startLine > 0) {
+      scrollToIndex(tab.startLine - 1, 'center')
+      return
+    }
+    if (initialScrollTop > 0) {
+      el.scrollTop = initialScrollTop
+    }
+  }, [tab.id, tab.startLine, initialScrollTop, scrollRef, scrollToIndex])
+
+  const visibleLines = lines.slice(range.startIndex, range.endIndex)
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <div
+        onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: tab.startLine ?? 1 })}
+        style={{
+          padding: '6px 10px',
+          borderBottom: '1px solid var(--border)',
+          background: 'var(--bg-0)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexShrink: 0
+        }}
+      >
+        <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
+          {file.relPath} ({file.lineCount} 行 · {file.lineEnding})
+        </span>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            title={`在外部 IDE 打开 ${file.relPath}:${tab.startLine ?? 1}`}
+            onClick={() => onOpenInIde(tab.startLine ?? 1)}
+          >
+            ↗ IDE
+          </button>
+          <button onClick={onOpenDiff}>内联 Diff</button>
+          <button onClick={onOpenBlame}>历史 / Blame</button>
+        </div>
+      </div>
+      <div
+        ref={scrollRef}
+        className="scroll-area"
+        style={{ background: 'var(--bg-0)', padding: '8px 0', overflowX: 'auto' }}
+        onScroll={() => {
+          onScroll()
+          const el = scrollRef.current
+          if (el) {
+            onScrollChange(el.scrollTop, el.scrollLeft)
+          }
+        }}
+      >
+        {range.paddingTop > 0 && <div style={{ height: range.paddingTop }} aria-hidden="true" />}
+        {visibleLines.map((line, offset) => {
+          const lineNo = range.startIndex + offset + 1
+          const highlighted =
+            tab.startLine !== undefined &&
+            lineNo >= tab.startLine &&
+            lineNo <= (tab.endLine ?? tab.startLine)
+          return (
+            <div
+              key={lineNo}
+              className={`code-line ${highlighted ? 'highlight' : ''}`}
+              style={{ height: PREVIEW_LINE_HEIGHT, lineHeight: `${PREVIEW_LINE_HEIGHT}px` }}
+              onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: lineNo })}
+            >
+              <span
+                className="code-lineno"
+                title={`右键在外部 IDE 定位到第 ${lineNo} 行`}
+                onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: lineNo })}
+              >
+                {lineNo}
+              </span>
+              <span style={{ whiteSpace: 'pre' }}>{line}</span>
+            </div>
+          )
+        })}
+        {range.paddingBottom > 0 && (
+          <div style={{ height: range.paddingBottom }} aria-hidden="true" />
+        )}
+      </div>
+    </div>
+  )
+}
 
 export const RightWorkbench: React.FC = () => {
   const { projects, sessions, selectedProjectId, activeSessionId } = useWorkspaceStore()
@@ -17,25 +311,94 @@ export const RightWorkbench: React.FC = () => {
     ensureProject,
     setActiveTab,
     closeTab,
+    setTabScroll,
     loadDirectory,
     toggleDirectory,
     openFilePreview,
+    rehydratePreviewTab,
     openDiffTab,
     refreshDiffTab,
+    rehydrateDiffTab,
     updateDiffView,
     loadFileHistoryAndBlame
   } = useWorkbenchStore()
+
+  const [rehydrateError, setRehydrateError] = useState<string | null>(null)
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null
   // Only bind a session to this project's Diff when that session ACTUALLY belongs to selectedProject!
   const projectScopedSessionId =
     sessions.find((s) => s.id === activeSessionId && s.projectId === selectedProjectId)?.id ?? null
 
+  const projectState = selectedProject ? byProject[selectedProject.id] : undefined
+  const tabs = projectState?.tabs ?? []
+  const activeTabId = projectState?.activeTabId ?? 'builtin:files'
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+
   useEffect(() => {
     if (!selectedProjectId) return
     ensureProject(selectedProjectId)
     void loadDirectory(selectedProjectId, '')
   }, [selectedProjectId, ensureProject, loadDirectory])
+
+  // Lazy rehydration when switching back to an LRU-evicted Diff or Preview tab
+  useEffect(() => {
+    if (!selectedProject || !activeTab) return
+    setRehydrateError(null)
+
+    if (activeTab.kind === 'preview' && activeTab.relPath) {
+      if (!projectState?.fileContentByPath[activeTab.relPath]) {
+        let cancelled = false
+        void rehydratePreviewTab(selectedProject.id, activeTab.id).catch((err) => {
+          if (!cancelled) {
+            setRehydrateError(err instanceof Error ? err.message : String(err))
+          }
+        })
+        return () => {
+          cancelled = true
+        }
+      }
+      return
+    }
+
+    if (activeTab.kind === 'diff' && activeTab.relPath) {
+      const key = activeTab.commitRev
+        ? makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath)
+        : (() => {
+            const tabSessionId =
+              activeTab.baselineSessionId &&
+              sessions.some(
+                (s) => s.id === activeTab.baselineSessionId && s.projectId === selectedProject.id
+              )
+                ? activeTab.baselineSessionId
+                : projectScopedSessionId
+            const source = activeTab.baselineSource ?? (tabSessionId ? 'session' : 'vcs')
+            return makeDiffViewKey(activeTab.relPath, source, tabSessionId)
+          })()
+      if (!projectState?.diffViewByKey[key]) {
+        let cancelled = false
+        void rehydrateDiffTab(selectedProject.id, activeTab.id, projectScopedSessionId).catch(
+          (err) => {
+            if (!cancelled) {
+              setRehydrateError(err instanceof Error ? err.message : String(err))
+            }
+          }
+        )
+        return () => {
+          cancelled = true
+        }
+      }
+    }
+  }, [
+    selectedProject,
+    activeTab,
+    projectState?.fileContentByPath,
+    projectState?.diffViewByKey,
+    projectScopedSessionId,
+    sessions,
+    rehydratePreviewTab,
+    rehydrateDiffTab
+  ])
 
   if (!selectedProject) {
     return (
@@ -47,16 +410,7 @@ export const RightWorkbench: React.FC = () => {
     )
   }
 
-  const projectState = byProject[selectedProject.id]
-  const tabs = projectState?.tabs ?? []
-  const activeTabId = projectState?.activeTabId ?? 'builtin:files'
-  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
-
-  const openFileIdeContextMenu = (
-    e: React.MouseEvent,
-    relPath: string,
-    opts?: { line?: number; isDirectory?: boolean; extraItems?: Parameters<typeof openMenu>[0]['items'] }
-  ) => {
+  const openFileIdeContextMenu: OpenFileMenuFn = (e, relPath, opts) => {
     e.preventDefault()
     e.stopPropagation()
     const line = opts?.line ?? 1
@@ -98,7 +452,7 @@ export const RightWorkbench: React.FC = () => {
     e.stopPropagation()
     const relPath = tab.relPath
     let targetLine = tab.startLine ?? 1
-    if (tab.kind === 'diff' && !tab.commitDiff) {
+    if (tab.kind === 'diff' && !tab.commitRev) {
       const tabSessionId =
         tab.baselineSessionId &&
         sessions.some(
@@ -151,141 +505,49 @@ export const RightWorkbench: React.FC = () => {
     })
   }
 
-  const renderTreeEntries = (relDir: string, depth: number): React.ReactNode => {
-    const entries: FileTreeEntry[] = projectState?.treeByDir[relDir] ?? []
-    return entries.map((entry) => {
-      const expanded = Boolean(projectState?.expandedDirs[entry.relPath])
-      return (
-        <div key={entry.relPath}>
-          <div
-            className="tree-row"
-            style={{ paddingLeft: 10 + depth * 14 }}
-            onContextMenu={(e) => {
-              openFileIdeContextMenu(e, entry.relPath, {
-                line: 1,
-                isDirectory: entry.isDirectory,
-                extraItems: entry.isDirectory
-                  ? undefined
-                  : [
-                      {
-                        id: 'preview-file',
-                        label: '打开只读预览',
-                        onSelect: () => {
-                          void openFilePreview(selectedProject.id, entry.relPath)
-                        }
-                      },
-                      {
-                        id: 'diff-file',
-                        label: '打开内联 Diff',
-                        onSelect: () => {
-                          void openDiffTab(selectedProject.id, entry.relPath, {
-                            sessionId: projectScopedSessionId,
-                            source: projectScopedSessionId ? 'session' : 'vcs'
-                          })
-                        }
-                      },
-                      {
-                        id: 'blame-file',
-                        label: '查看单文件历史 / Blame',
-                        onSelect: () => {
-                          void loadFileHistoryAndBlame(selectedProject.id, entry.relPath)
-                        }
-                      }
-                    ]
-              })
-            }}
-            onClick={() => {
-              if (entry.isDirectory) {
-                void toggleDirectory(selectedProject.id, entry.relPath)
-              } else {
-                void openFilePreview(selectedProject.id, entry.relPath)
-              }
-            }}
-          >
-            <span style={{ width: 14, textAlign: 'center', color: 'var(--text-2)' }}>
-              {entry.isDirectory ? (expanded ? '▾' : '▸') : '·'}
-            </span>
-            <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
-              {entry.name}
-            </span>
-            {!entry.isDirectory && (
-              <>
-                <button
-                  className="ghost"
-                  style={{ fontSize: 11 }}
-                  title="打开内联 Diff"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void openDiffTab(selectedProject.id, entry.relPath, {
-                      sessionId: projectScopedSessionId,
-                      source: projectScopedSessionId ? 'session' : 'vcs'
-                    })
-                  }}
-                >
-                  Diff
-                </button>
-                <button
-                  className="ghost"
-                  style={{ fontSize: 11 }}
-                  title="单文件历史 & Blame"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void loadFileHistoryAndBlame(selectedProject.id, entry.relPath)
-                  }}
-                >
-                  Blame
-                </button>
-              </>
-            )}
-          </div>
-          {entry.isDirectory && expanded && renderTreeEntries(entry.relPath, depth + 1)}
-        </div>
-      )
-    })
-  }
-
   const renderActiveContent = () => {
     if (!activeTab) return null
 
     if (activeTab.kind === 'files') {
       return (
-        <div className="scroll-area" style={{ padding: 6 }}>
-          <div
-            className="section-title"
-            style={{ padding: '4px 6px' }}
-            onContextMenu={(e) => {
-              e.preventDefault()
-              openMenu({
-                x: e.clientX,
-                y: e.clientY,
-                title: selectedProject.rootPath,
-                items: [
-                  {
-                    id: 'open-root-ide',
-                    label: formatExternalIdeMenuLabel(null),
-                    onSelect: () => {
-                      void launchExternalIde({ projectId: selectedProject.id })
-                    }
+        <VirtualizedFileTree
+          key={selectedProject.id}
+          projectId={selectedProject.id}
+          projectName={selectedProject.name}
+          projectRootPath={selectedProject.rootPath}
+          projectScopedSessionId={projectScopedSessionId}
+          treeByDir={projectState?.treeByDir ?? {}}
+          expandedDirs={projectState?.expandedDirs ?? {}}
+          onOpenRootMenu={(e) => {
+            e.preventDefault()
+            openMenu({
+              x: e.clientX,
+              y: e.clientY,
+              title: selectedProject.rootPath,
+              items: [
+                {
+                  id: 'open-root-ide',
+                  label: formatExternalIdeMenuLabel(null),
+                  onSelect: () => {
+                    void launchExternalIde({ projectId: selectedProject.id })
                   }
-                ]
-              })
-            }}
-          >
-            <span className="ellipsis" title={selectedProject.rootPath}>
-              {selectedProject.name} — 文件树
-            </span>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <button
-                title="在外部 IDE 打开项目根目录"
-                onClick={() => void launchExternalIde({ projectId: selectedProject.id })}
-              >
-                ↗ IDE
-              </button>
-              <button onClick={() => void loadDirectory(selectedProject.id, '')}>刷新</button>
-            </div>
-          </div>
-          {renderTreeEntries('', 0)}
-        </div>
+                }
+              ]
+            })
+          }}
+          onOpenFileMenu={openFileIdeContextMenu}
+          onOpenRootInIde={() => void launchExternalIde({ projectId: selectedProject.id })}
+          onRefreshRoot={() => void loadDirectory(selectedProject.id, '')}
+          onToggleDir={(relPath) => void toggleDirectory(selectedProject.id, relPath)}
+          onOpenPreview={(relPath) => void openFilePreview(selectedProject.id, relPath)}
+          onOpenDiff={(relPath) =>
+            void openDiffTab(selectedProject.id, relPath, {
+              sessionId: projectScopedSessionId,
+              source: projectScopedSessionId ? 'session' : 'vcs'
+            })
+          }
+          onOpenBlame={(relPath) => void loadFileHistoryAndBlame(selectedProject.id, relPath)}
+        />
       )
     }
 
@@ -299,117 +561,71 @@ export const RightWorkbench: React.FC = () => {
 
     if (activeTab.kind === 'preview' && activeTab.relPath) {
       const file = projectState?.fileContentByPath[activeTab.relPath]
-      if (!file) return <div style={{ padding: 12 }}>加载中...</div>
+      if (!file) {
+        return (
+          <div style={{ padding: 12, color: rehydrateError ? '#fca5a5' : 'var(--text-2)' }}>
+            {rehydrateError ? `恢复预览失败：${rehydrateError}` : '正在加载文件内容...'}
+          </div>
+        )
+      }
       if (file.isBinary) {
         return <div style={{ padding: 16, color: 'var(--text-2)' }}>二进制文件，不支持文本预览。</div>
       }
-      const lines = file.content.split(/\r\n|\n/)
+      const scrollSnap = projectState?.tabScrollById[activeTab.id]
       return (
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-          <div
-            onContextMenu={(e) =>
-              openFileIdeContextMenu(e, file.relPath, { line: activeTab.startLine ?? 1 })
-            }
-            style={{
-              padding: '6px 10px',
-              borderBottom: '1px solid var(--border)',
-              background: 'var(--bg-0)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8
-            }}
-          >
-            <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
-              {file.relPath} ({file.lineCount} 行 · {file.lineEnding})
-            </span>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                title={`在外部 IDE 打开 ${file.relPath}:${activeTab.startLine ?? 1}`}
-                onClick={() =>
-                  void launchExternalIde({
-                    projectId: selectedProject.id,
-                    relPath: file.relPath,
-                    line: activeTab.startLine ?? 1,
-                    column: 1
-                  })
-                }
-              >
-                ↗ IDE
-              </button>
-              <button
-                onClick={() =>
-                  void openDiffTab(selectedProject.id, file.relPath, {
-                    sessionId: projectScopedSessionId,
-                    source: projectScopedSessionId ? 'session' : 'vcs'
-                  })
-                }
-              >
-                内联 Diff
-              </button>
-              <button onClick={() => void loadFileHistoryAndBlame(selectedProject.id, file.relPath)}>
-                历史 / Blame
-              </button>
-            </div>
-          </div>
-          <div className="scroll-area" style={{ background: 'var(--bg-0)', padding: '8px 0' }}>
-            {lines.map((line, i) => {
-              const lineNo = i + 1
-              const highlighted =
-                activeTab.startLine !== undefined &&
-                lineNo >= activeTab.startLine &&
-                lineNo <= (activeTab.endLine ?? activeTab.startLine)
-              return (
-                <div
-                  key={lineNo}
-                  className={`code-line ${highlighted ? 'highlight' : ''}`}
-                  onContextMenu={(e) =>
-                    openFileIdeContextMenu(e, file.relPath, { line: lineNo })
-                  }
-                >
-                  <span
-                    className="code-lineno"
-                    title={`右键在外部 IDE 定位到第 ${lineNo} 行`}
-                    onContextMenu={(e) =>
-                      openFileIdeContextMenu(e, file.relPath, { line: lineNo })
-                    }
-                  >
-                    {lineNo}
-                  </span>
-                  <span style={{ whiteSpace: 'pre' }}>{line}</span>
-                </div>
-              )
-            })}
-          </div>
-        </div>
+        <VirtualizedFilePreview
+          key={activeTab.id}
+          file={file}
+          tab={activeTab}
+          initialScrollTop={scrollSnap?.scrollTop ?? 0}
+          onScrollChange={(top, left) => setTabScroll(selectedProject.id, activeTab.id, top, left)}
+          onOpenFileMenu={openFileIdeContextMenu}
+          onOpenInIde={(line) =>
+            void launchExternalIde({
+              projectId: selectedProject.id,
+              relPath: file.relPath,
+              line,
+              column: 1
+            })
+          }
+          onOpenDiff={() =>
+            void openDiffTab(selectedProject.id, file.relPath, {
+              sessionId: projectScopedSessionId,
+              source: projectScopedSessionId ? 'session' : 'vcs'
+            })
+          }
+          onOpenBlame={() => void loadFileHistoryAndBlame(selectedProject.id, file.relPath)}
+        />
       )
     }
 
     if (activeTab.kind === 'diff' && activeTab.relPath) {
-      // Case A: Commit historical file diff (read-only)
-      if (activeTab.commitDiff) {
-        const syntheticView: FileDiffView = {
-          relPath: activeTab.relPath,
-          baselineSource: 'vcs',
-          baselineState: 'snapshot',
-          baselineContent: activeTab.commitDiff.oldContent,
-          diskContent: activeTab.commitDiff.newContent,
-          baselineExists: activeTab.commitDiff.status !== 'added',
-          diskExists: activeTab.commitDiff.status !== 'deleted',
-          isBinary: false,
-          canMutate: false,
-          diskSha256: '',
-          lineEnding: 'LF',
-          hunks: [],
-          externalConflict: false,
-          canUndo: false,
-          diskMtimeMs: null
+      const scrollSnap = projectState?.tabScrollById[activeTab.id]
+
+      // Case A: Commit historical file diff (read-only, governed by unified 5-slot Diff LRU)
+      if (activeTab.commitRev) {
+        const key = makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath)
+        const view = projectState?.diffViewByKey[key]
+        if (!view) {
+          return (
+            <div style={{ padding: 14, color: rehydrateError ? '#fca5a5' : 'var(--text-2)' }}>
+              {rehydrateError
+                ? `恢复提交 Diff 失败：${rehydrateError}`
+                : '正在按需恢复历史提交 Diff...'}
+            </div>
+          )
         }
         return (
           <CodeMirrorDiffView
+            key={activeTab.id}
             relPath={activeTab.relPath}
-            view={syntheticView}
+            view={view}
             readOnlyCommitDiff
+            initialScrollTop={scrollSnap?.scrollTop ?? 0}
+            initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
+            onScrollChange={(top, left) =>
+              setTabScroll(selectedProject.id, activeTab.id, top, left)
+            }
             onOpenInExternalIde={(line) =>
               void launchExternalIde({
                 projectId: selectedProject.id,
@@ -437,7 +653,13 @@ export const RightWorkbench: React.FC = () => {
       const key = makeDiffViewKey(activeTab.relPath, source, tabSessionId)
       const view = projectState?.diffViewByKey[key]
       if (!view) {
-        return <div style={{ padding: 14, color: 'var(--text-2)' }}>正在加载 Diff...</div>
+        return (
+          <div style={{ padding: 14, color: rehydrateError ? '#fca5a5' : 'var(--text-2)' }}>
+            {rehydrateError
+              ? `恢复 Diff 视图失败：${rehydrateError}`
+              : '正在从基线按需恢复 Diff 视图（滚动位与 Undo 状态已保留）...'}
+          </div>
+        )
       }
 
       const relPath = activeTab.relPath
@@ -447,9 +669,15 @@ export const RightWorkbench: React.FC = () => {
       }
       return (
         <CodeMirrorDiffView
+          key={activeTab.id}
           relPath={relPath}
           view={view}
           sessionId={tabSessionId}
+          initialScrollTop={scrollSnap?.scrollTop ?? 0}
+          initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
+          onScrollChange={(top, left) =>
+            setTabScroll(selectedProject.id, activeTab.id, top, left)
+          }
           onChangeBaselineSource={(nextSource) => {
             void refreshDiffTab(selectedProject.id, relPath, {
               sessionId: tabSessionId,
@@ -462,7 +690,8 @@ export const RightWorkbench: React.FC = () => {
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
-              res.view
+              res.view,
+              activeTab.id
             )
           }}
           onRevertHunk={async (hunkIndex) => {
@@ -471,7 +700,8 @@ export const RightWorkbench: React.FC = () => {
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
-              res.view
+              res.view,
+              activeTab.id
             )
           }}
           onAcceptAll={async () => {
@@ -480,7 +710,8 @@ export const RightWorkbench: React.FC = () => {
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
-              res.view
+              res.view,
+              activeTab.id
             )
           }}
           onRevertAll={async () => {
@@ -489,7 +720,8 @@ export const RightWorkbench: React.FC = () => {
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
-              res.view
+              res.view,
+              activeTab.id
             )
           }}
           onUndo={async () => {
@@ -498,7 +730,8 @@ export const RightWorkbench: React.FC = () => {
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
-              res.view
+              res.view,
+              activeTab.id
             )
           }}
           onRefresh={() =>

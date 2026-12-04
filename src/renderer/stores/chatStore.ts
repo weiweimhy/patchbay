@@ -8,7 +8,11 @@ import type {
   StagedAttachment
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import { clampRendererToolText, TOOL_OUTPUT_HARD_CAP_CHARS } from '../utils/outputTrim'
 import { useWorkspaceStore } from './workspaceStore'
+
+const MAX_STREAMING_WARNINGS = 100
+const MAX_TOOL_ARGS_CHARS = 4096
 
 export interface StreamingTurnState {
   turnId: string
@@ -143,9 +147,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           const item: ChatToolCallItem = {
             callId: event.callId,
             name: event.name,
-            argsPreview: event.argsPreview,
+            argsPreview: clampRendererToolText(event.argsPreview, MAX_TOOL_ARGS_CHARS) ?? '',
             status: event.status,
-            outputPreview: event.outputPreview
+            outputPreview: clampRendererToolText(event.outputPreview, TOOL_OUTPUT_HARD_CAP_CHARS)
           }
           if (idx >= 0) nextTools[idx] = item
           else nextTools.push(item)
@@ -157,17 +161,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
             }
           }
         }
-        case 'warning':
+        case 'warning': {
+          const nextWarnings = [...currentStream.warnings, event.message]
+          if (nextWarnings.length > MAX_STREAMING_WARNINGS) {
+            nextWarnings.splice(0, nextWarnings.length - MAX_STREAMING_WARNINGS)
+          }
           return {
             lastSeqBySession: nextLastSeq,
             streamingBySession: {
               ...state.streamingBySession,
               [sessionId]: {
                 ...currentStream,
-                warnings: [...currentStream.warnings, event.message]
+                warnings: nextWarnings
               }
             }
           }
+        }
         case 'approval.request': {
           const existing = state.approvalsBySession[sessionId] ?? []
           const nextApproval: PendingApproval = {

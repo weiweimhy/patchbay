@@ -1,4 +1,9 @@
 import crypto from 'node:crypto'
+import {
+  clampBoundedText,
+  TOOL_ARGS_CORE_MAX_CHARS,
+  TOOL_OUTPUT_CORE_MAX_CHARS
+} from '../../utils/OutputRingBuffer'
 import type { UnifiedMode, UnifiedUsage } from '@shared/events'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
@@ -459,12 +464,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           itemType === 'webSearch'
         ) {
           const callId = typeof item.id === 'string' ? item.id : crypto.randomUUID()
-          const argsPreview =
-            typeof item.command === 'string'
-              ? item.command.slice(0, 240)
-              : item.changes
-                ? JSON.stringify(item.changes).slice(0, 240)
-                : itemType
+          const args = item.command ?? item.changes ?? item.arguments ?? item.query ?? itemType
+          const output = [item.aggregatedOutput, item.aggregated_output, item.output]
+            .find((value): value is string => typeof value === 'string')
           const status: 'running' | 'done' | 'error' =
             method === 'item/started'
               ? 'running'
@@ -475,7 +477,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
             type: 'tool.call',
             callId,
             name: itemType,
-            argsPreview,
+            argsPreview: clampBoundedText(
+              typeof args === 'string' ? args : JSON.stringify(args),
+              TOOL_ARGS_CORE_MAX_CHARS
+            ),
+            outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS),
             status
           })
         }

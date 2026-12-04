@@ -1,4 +1,9 @@
 import crypto from 'node:crypto'
+import {
+  clampBoundedText,
+  TOOL_ARGS_CORE_MAX_CHARS,
+  TOOL_OUTPUT_CORE_MAX_CHARS
+} from '../../utils/OutputRingBuffer'
 import type { ModelOption, RateLimitInfo, RateLimitWindow, UnifiedMode, UnifiedUsage } from '@shared/events'
 import { JsonRpcStdioClient } from '../JsonRpcStdioClient'
 import type {
@@ -539,17 +544,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
             : statusRaw === 'failed' || statusRaw === 'error'
               ? 'error'
               : 'running'
-        const argsPreview =
-          typeof update.rawInput === 'string'
-            ? update.rawInput.slice(0, 240)
-            : update.rawInput
-              ? JSON.stringify(update.rawInput).slice(0, 240)
-              : ''
+        const args =
+          update.rawInput == null
+            ? ''
+            : typeof update.rawInput === 'string'
+              ? update.rawInput
+              : JSON.stringify(update.rawInput) ?? ''
+        const output =
+          update.rawOutput == null
+            ? undefined
+            : typeof update.rawOutput === 'string'
+              ? update.rawOutput
+              : JSON.stringify(update.rawOutput)
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'tool.call',
           callId,
           name,
-          argsPreview,
+          argsPreview: clampBoundedText(args, TOOL_ARGS_CORE_MAX_CHARS),
+          outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS),
           status
         })
         break

@@ -4,6 +4,14 @@ import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { UnifiedEvent, UnifiedMode, UnifiedUsage } from '@shared/events'
 import { resolveTrustedExecutable } from '../../utils/resolveExecutable'
+import {
+  clampBoundedText,
+  DEFAULT_STDIO_MAX_LINE_CHARS,
+  MAX_TURN_WARNINGS,
+  OutputRingBuffer,
+  TOOL_ARGS_CORE_MAX_CHARS,
+  TOOL_OUTPUT_CORE_MAX_CHARS
+} from '../../utils/OutputRingBuffer'
 import type { AgentAdapterCallbacks } from '../types'
 
 export interface CodexExecChildProcess {
@@ -305,17 +313,16 @@ export class CodexExecAdapter {
     let latestUsage: UnifiedUsage | undefined
     let fatalErrorMessage: string | null = null
     const warnings: string[] = []
-    const stderrRing: string[] = []
+    const stderrRing = new OutputRingBuffer({ maxLines: 50, maxTotalBytes: 32 * 1024 })
     const textChunks: string[] = []
     const thinkingChunks: string[] = []
     const emittedTextByItemId = new Map<string, string>()
     const emittedThinkingByItemId = new Map<string, string>()
 
-    const pushStderr = (line: string): void => {
-      stderrRing.push(line)
-      if (stderrRing.length > 50) {
-        stderrRing.splice(0, stderrRing.length - 50)
-      }
+    const emitWarning = (message: string): void => {
+      if (warnings.length === MAX_TURN_WARNINGS) warnings.shift()
+      warnings.push(message)
+      emit({ type: 'warning', message })
     }
 
     const emitTextDelta = (itemId: string | null, delta: string): void => {
@@ -344,10 +351,9 @@ export class CodexExecAdapter {
       try {
         parsed = asRecord(JSON.parse(trimmed))
       } catch {
-        pushStderr(`[non-json stdout] ${trimmed}`)
+        stderrRing.push(`[non-json stdout] ${trimmed}`)
         if (/warn|deprecated/i.test(trimmed)) {
-          warnings.push(trimmed)
-          emit({ type: 'warning', message: trimmed })
+          emitWarning(clampBoundedText(trimmed, DEFAULT_STDIO_MAX_LINE_CHARS))
         }
         return
       }
@@ -416,8 +422,7 @@ export class CodexExecAdapter {
           // Invariant #6: non-fatal error items MUST become warnings, never fail the run
           if (itemType === 'error') {
             const msg = String(item.message ?? item.text ?? 'Codex non-fatal item error')
-            warnings.push(msg)
-            emit({ type: 'warning', message: msg })
+            emitWarning(clampBoundedText(msg, DEFAULT_STDIO_MAX_LINE_CHARS))
             break
           }
 
@@ -462,14 +467,7 @@ export class CodexExecAdapter {
             itemType === 'web_search' ||
             itemType === 'webSearch'
           ) {
-            const argsPreview =
-              typeof item.command === 'string'
-                ? item.command.slice(0, 240)
-                : item.changes
-                  ? JSON.stringify(item.changes).slice(0, 240)
-                  : typeof item.query === 'string'
-                    ? item.query.slice(0, 240)
-                    : itemType
+            const args = item.command ?? item.changes ?? item.query ?? item.arguments ?? itemType
             const statusRaw = String(item.status ?? '').toLowerCase()
             const status: 'running' | 'done' | 'error' =
               eventType === 'item.started' || eventType === 'item.updated'
@@ -477,19 +475,18 @@ export class CodexExecAdapter {
                 : statusRaw === 'failed' || statusRaw === 'error'
                   ? 'error'
                   : 'done'
-            const outputPreview =
-              typeof item.aggregated_output === 'string'
-                ? item.aggregated_output.slice(0, 400)
-                : typeof item.output === 'string'
-                  ? item.output.slice(0, 400)
-                  : undefined
+            const output = [item.aggregated_output, item.aggregatedOutput, item.output]
+              .find((value): value is string => typeof value === 'string')
             emit({
               type: 'tool.call',
               callId: itemId,
               name: itemType,
-              argsPreview,
+              argsPreview: clampBoundedText(
+                typeof args === 'string' ? args : JSON.stringify(args),
+                TOOL_ARGS_CORE_MAX_CHARS
+              ),
               status,
-              outputPreview
+              outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS)
             })
           }
           break
@@ -508,8 +505,7 @@ export class CodexExecAdapter {
               : typeof parsed.message === 'string'
                 ? parsed.message
                 : JSON.stringify(parsed)
-          warnings.push(msg)
-          emit({ type: 'warning', message: msg })
+          emitWarning(clampBoundedText(msg, DEFAULT_STDIO_MAX_LINE_CHARS))
           break
         }
         case 'turn.completed': {
@@ -549,8 +545,7 @@ export class CodexExecAdapter {
                 : 'Codex exec error'
           const willRetry = Boolean(parsed.will_retry ?? parsed.willRetry)
           if (willRetry) {
-            warnings.push(msg)
-            emit({ type: 'warning', message: msg })
+            emitWarning(clampBoundedText(msg, DEFAULT_STDIO_MAX_LINE_CHARS))
           } else {
             fatalErrorMessage = msg
             emit({ type: 'error', message: msg, fatal: false })
@@ -603,10 +598,9 @@ export class CodexExecAdapter {
       stderrRl.on('line', (line) => {
         const trimmed = line.trim()
         if (!trimmed) return
-        pushStderr(trimmed)
+        const entry = stderrRing.push(trimmed)
         if (/warn|deprecated|configwarning/i.test(trimmed)) {
-          warnings.push(trimmed)
-          emit({ type: 'warning', message: trimmed })
+          emitWarning(entry)
         }
       })
 
@@ -620,7 +614,7 @@ export class CodexExecAdapter {
             new CodexExecError(message, {
               exitCode: null,
               aborted,
-              stderrTail: [...stderrRing],
+              stderrTail: stderrRing.toArray(),
               warnings: [...warnings],
               partialText: textChunks.join(''),
               usage: latestUsage
@@ -641,7 +635,7 @@ export class CodexExecAdapter {
               new CodexExecError('codex exec 执行已被中止', {
                 exitCode: code,
                 aborted: true,
-                stderrTail: [...stderrRing],
+                stderrTail: stderrRing.toArray(),
                 warnings: [...warnings],
                 partialText: fullText,
                 usage: latestUsage
@@ -652,7 +646,7 @@ export class CodexExecAdapter {
         }
 
         if (code !== 0) {
-          const tail = stderrRing.slice(-5)
+          const tail = stderrRing.tail(5)
           const detailParts = [
             `codex exec 非零退出 (code=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})`
           ]
@@ -683,7 +677,7 @@ export class CodexExecAdapter {
               new CodexExecError(`codex exec 执行失败：${fatalErrorMessage}`, {
                 exitCode: code,
                 aborted: false,
-                stderrTail: stderrRing.slice(-5),
+                stderrTail: stderrRing.tail(5),
                 warnings: [...warnings],
                 partialText: fullText,
                 usage: latestUsage

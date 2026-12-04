@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react'
-import type { VcsFileDiff } from '@shared/types'
+import React, { useCallback, useEffect, useState } from 'react'
+import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
+import { useFixedVirtualList, useVariableVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -10,9 +11,328 @@ interface VcsPanelProps {
   projectId: string
 }
 
+const VCS_STATUS_ROW_HEIGHT = 30
+const VCS_BLAME_ROW_HEIGHT = 20
+const VCS_LOG_ROW_GAP = 6
+
+interface VirtualizedStatusListProps {
+  projectId: string
+  projectScopedSessionId: string | null
+  statusItems: VcsFileStatus[]
+  selectedFiles: string[]
+  onToggleSelect: (relPath: string) => void
+  onOpenDiff: (relPath: string) => void
+  onOpenBlame: (relPath: string) => void
+  onDiscard: (relPath: string) => void
+}
+
+const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
+  projectId,
+  statusItems,
+  selectedFiles,
+  onToggleSelect,
+  onOpenDiff,
+  onOpenBlame,
+  onDiscard
+}) => {
+  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const { scrollRef, range, onScroll } = useFixedVirtualList({
+    itemCount: statusItems.length,
+    itemHeight: VCS_STATUS_ROW_HEIGHT,
+    overscan: 10
+  })
+
+  const visibleItems = statusItems.slice(range.startIndex, range.endIndex)
+
+  return (
+    <div ref={scrollRef} className="scroll-area" style={{ padding: 8 }} onScroll={onScroll}>
+      {range.paddingTop > 0 && <div style={{ height: range.paddingTop }} aria-hidden="true" />}
+      {visibleItems.map((item) => {
+        const checked = selectedFiles.includes(item.relPath)
+        return (
+          <div
+            key={item.relPath}
+            className="tree-row virtual-fixed-row"
+            style={{ gap: 8, height: VCS_STATUS_ROW_HEIGHT }}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              openMenu({
+                x: e.clientX,
+                y: e.clientY,
+                title: item.relPath,
+                items: [
+                  {
+                    id: 'vcs-open-ide',
+                    label: formatExternalIdeMenuLabel(item.relPath, 1),
+                    hint: 'L1',
+                    onSelect: () => {
+                      void launchExternalIde({
+                        projectId,
+                        relPath: item.relPath,
+                        line: 1,
+                        column: 1
+                      })
+                    }
+                  },
+                  {
+                    id: 'vcs-open-diff',
+                    label: '打开内联 Diff',
+                    onSelect: () => onOpenDiff(item.relPath)
+                  },
+                  {
+                    id: 'vcs-blame',
+                    label: '查看单文件历史 / Blame',
+                    onSelect: () => onOpenBlame(item.relPath)
+                  }
+                ]
+              })
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => onToggleSelect(item.relPath)}
+            />
+            <span className="badge" style={{ width: 72, justifyContent: 'center', flexShrink: 0 }}>
+              {item.status}
+            </span>
+            <span
+              className="ellipsis"
+              style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+              title={item.relPath}
+              onClick={() => onOpenDiff(item.relPath)}
+            >
+              {item.relPath}
+            </span>
+            <button
+              className="ghost"
+              style={{ flexShrink: 0 }}
+              title="打开内联 Diff"
+              onClick={() => onOpenDiff(item.relPath)}
+            >
+              Diff
+            </button>
+            <button
+              className="ghost"
+              style={{ flexShrink: 0 }}
+              title="查看单文件历史与 Blame"
+              onClick={() => onOpenBlame(item.relPath)}
+            >
+              历史
+            </button>
+            <button
+              className="danger"
+              style={{ padding: '2px 6px', fontSize: 11, flexShrink: 0 }}
+              onClick={() => onDiscard(item.relPath)}
+            >
+              Discard
+            </button>
+          </div>
+        )
+      })}
+      {range.paddingBottom > 0 && (
+        <div style={{ height: range.paddingBottom }} aria-hidden="true" />
+      )}
+    </div>
+  )
+}
+
+interface VirtualizedCommitLogProps {
+  projectId: string
+  logItems: VcsCommit[]
+  selectedCommitRev: string | null
+  commitDiffs: VcsFileDiff[]
+  onInspectCommit: (rev: string) => void
+  onOpenCommitFileDiff: (rev: string, diff: VcsFileDiff) => void
+}
+
+const VirtualizedCommitLog: React.FC<VirtualizedCommitLogProps> = ({
+  logItems,
+  selectedCommitRev,
+  commitDiffs,
+  onInspectCommit,
+  onOpenCommitFileDiff
+}) => {
+  const getItemKey = useCallback((index: number) => logItems[index]?.rev ?? String(index), [logItems])
+  const estimateSize = useCallback(
+    (index: number) => {
+      const item = logItems[index]
+      if (!item) return 44
+      if (item.rev === selectedCommitRev) {
+        return 56 + Math.max(1, commitDiffs.length) * 28
+      }
+      return 44
+    },
+    [logItems, selectedCommitRev, commitDiffs.length]
+  )
+
+  const { scrollRef, range, onScroll, measureElement } = useVariableVirtualList({
+    itemCount: logItems.length,
+    getItemKey,
+    estimateSize,
+    overscan: 8,
+    gap: VCS_LOG_ROW_GAP
+  })
+
+  const visibleLogs = logItems.slice(range.startIndex, range.endIndex)
+
+  if (logItems.length === 0) {
+    return <div style={{ padding: 12, color: 'var(--text-2)' }}>暂无提交记录。</div>
+  }
+
+  return (
+    <div
+      ref={scrollRef}
+      className="scroll-area"
+      style={{ padding: 8 }}
+      onScroll={onScroll}
+    >
+      {range.paddingTop > 0 && <div style={{ height: range.paddingTop }} aria-hidden="true" />}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: VCS_LOG_ROW_GAP }}>
+        {visibleLogs.map((c) => (
+          <div
+            key={c.rev}
+            ref={measureElement(c.rev)}
+            style={{
+              padding: 8,
+              borderRadius: 6,
+              border: '1px solid var(--border)',
+              background: selectedCommitRev === c.rev ? 'var(--accent-soft)' : 'var(--bg-2)'
+            }}
+          >
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+              onClick={() => onInspectCommit(c.rev)}
+            >
+              <span className="badge" style={{ fontFamily: 'var(--mono)', flexShrink: 0 }}>
+                {c.shortRev}
+              </span>
+              <strong className="ellipsis">{c.message}</strong>
+              <span style={{ fontSize: 11, color: 'var(--text-2)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                {c.author} · {c.date.slice(0, 10)}
+              </span>
+            </div>
+            {selectedCommitRev === c.rev && (
+              <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                {commitDiffs.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text-2)' }}>无文件改动记录</div>
+                ) : (
+                  commitDiffs.map((d) => (
+                    <div
+                      key={d.relPath}
+                      className="tree-row"
+                      onClick={() => onOpenCommitFileDiff(c.rev, d)}
+                    >
+                      <span className="badge">{d.status}</span>
+                      <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }} className="ellipsis">
+                        {d.relPath}
+                      </span>
+                      <span style={{ fontSize: 11, color: 'var(--accent)' }}>打开内联 Diff →</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {range.paddingBottom > 0 && (
+        <div style={{ height: range.paddingBottom }} aria-hidden="true" />
+      )}
+    </div>
+  )
+}
+
+interface VirtualizedBlameViewProps {
+  projectId: string
+  relPath: string
+  blame: VcsBlameLine[]
+}
+
+const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
+  projectId,
+  relPath,
+  blame
+}) => {
+  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const { scrollRef, range, onScroll } = useFixedVirtualList({
+    itemCount: blame.length,
+    itemHeight: VCS_BLAME_ROW_HEIGHT,
+    overscan: 16
+  })
+
+  const visibleBlame = blame.slice(range.startIndex, range.endIndex)
+
+  return (
+    <div
+      ref={scrollRef}
+      className="scroll-area"
+      onScroll={onScroll}
+      style={{
+        border: '1px solid var(--border)',
+        borderRadius: 6,
+        background: 'var(--bg-0)',
+        overflowX: 'auto'
+      }}
+    >
+      {range.paddingTop > 0 && <div style={{ height: range.paddingTop }} aria-hidden="true" />}
+      {visibleBlame.map((b) => (
+        <div
+          key={b.lineNumber}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            openMenu({
+              x: e.clientX,
+              y: e.clientY,
+              title: `${relPath}:${b.lineNumber}`,
+              items: [
+                {
+                  id: 'blame-open-ide',
+                  label: formatExternalIdeMenuLabel(relPath, b.lineNumber),
+                  hint: `L${b.lineNumber}`,
+                  onSelect: () => {
+                    void launchExternalIde({
+                      projectId,
+                      relPath,
+                      line: b.lineNumber,
+                      column: 1
+                    })
+                  }
+                }
+              ]
+            })
+          }}
+          title={`右键在外部 IDE 定位到 ${relPath}:${b.lineNumber}`}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '44px 72px 100px 84px 1fr',
+            gap: 8,
+            height: VCS_BLAME_ROW_HEIGHT,
+            lineHeight: `${VCS_BLAME_ROW_HEIGHT}px`,
+            padding: '0 8px',
+            fontFamily: 'var(--mono)',
+            fontSize: 11.5,
+            borderBottom: '1px solid rgba(255,255,255,0.03)'
+          }}
+        >
+          <span style={{ color: 'var(--text-2)', textAlign: 'right' }}>{b.lineNumber}</span>
+          <span style={{ color: '#93c5fd' }}>{b.rev}</span>
+          <span className="ellipsis" style={{ color: 'var(--text-1)' }}>
+            {b.author}
+          </span>
+          <span style={{ color: 'var(--text-2)' }}>{b.date}</span>
+          <span style={{ whiteSpace: 'pre' }}>{b.content}</span>
+        </div>
+      ))}
+      {range.paddingBottom > 0 && (
+        <div style={{ height: range.paddingBottom }} aria-hidden="true" />
+      )}
+    </div>
+  )
+}
+
 export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const { activeSessionId, sessions } = useWorkspaceStore()
-  const { openMenu, launchExternalIde } = useContextMenuStore()
   const projectScopedSessionId =
     sessions.find((s) => s.id === activeSessionId && s.projectId === projectId)?.id ?? null
   const {
@@ -115,6 +435,11 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   }
 
   const handleInspectCommit = async (rev: string) => {
+    if (selectedCommitRev === rev) {
+      setSelectedCommitRev(null)
+      setCommitDiffs([])
+      return
+    }
     setSelectedCommitRev(rev)
     const diffs = await transport.getVcsCommitDiff(projectId, rev)
     setCommitDiffs(diffs)
@@ -142,7 +467,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
-          background: 'var(--bg-0)'
+          background: 'var(--bg-0)',
+          flexShrink: 0
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -155,7 +481,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               改动 ({statusItems.length})
             </button>
             <button className={subTab === 'log' ? 'active' : ''} onClick={() => setSubTab('log')}>
-              Commit Log
+              Commit Log ({logItems.length})
             </button>
             <button
               className={subTab === 'history' ? 'active' : ''}
@@ -178,7 +504,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 8
+            gap: 8,
+            flexShrink: 0
           }}
         >
           <span>{feedback}</span>
@@ -194,7 +521,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             padding: '6px 10px',
             background: 'rgba(239, 68, 68, 0.15)',
             color: '#fca5a5',
-            fontSize: 12
+            fontSize: 12,
+            flexShrink: 0
           }}
         >
           {error || `VCS 查询失败：${vcsError}`}
@@ -204,114 +532,31 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {/* Subtab 1: Status & Commit & Safe Discard */}
       {subTab === 'status' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <div className="scroll-area" style={{ padding: 8 }}>
-            {vcsError ? (
-              <div style={{ padding: 12, color: '#fca5a5' }}>
-                无法获取仓库状态，请检查 Git / SVN 配置或路径（{vcsError}）。
-              </div>
-            ) : statusItems.length === 0 ? (
-              <div style={{ padding: 12, color: 'var(--text-2)' }}>工作区干净，暂无未提交改动。</div>
-            ) : (
-              statusItems.map((item) => {
-                const checked = selectedFiles.includes(item.relPath)
-                return (
-                  <div
-                    key={item.relPath}
-                    className="tree-row"
-                    style={{ gap: 8 }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      openMenu({
-                        x: e.clientX,
-                        y: e.clientY,
-                        title: item.relPath,
-                        items: [
-                          {
-                            id: 'vcs-open-ide',
-                            label: formatExternalIdeMenuLabel(item.relPath, 1),
-                            hint: 'L1',
-                            onSelect: () => {
-                              void launchExternalIde({
-                                projectId,
-                                relPath: item.relPath,
-                                line: 1,
-                                column: 1
-                              })
-                            }
-                          },
-                          {
-                            id: 'vcs-open-diff',
-                            label: '打开内联 Diff',
-                            onSelect: () => {
-                              void openDiffTab(projectId, item.relPath, {
-                                sessionId: projectScopedSessionId,
-                                source: 'vcs'
-                              })
-                            }
-                          },
-                          {
-                            id: 'vcs-blame',
-                            label: '查看单文件历史 / Blame',
-                            onSelect: () => {
-                              void loadFileHistoryAndBlame(projectId, item.relPath)
-                            }
-                          }
-                        ]
-                      })
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleSelect(item.relPath)}
-                    />
-                    <span className="badge" style={{ width: 72, justifyContent: 'center' }}>
-                      {item.status}
-                    </span>
-                    <span
-                      className="ellipsis"
-                      style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
-                      title={item.relPath}
-                      onClick={() =>
-                        void openDiffTab(projectId, item.relPath, {
-                          sessionId: projectScopedSessionId,
-                          source: 'vcs'
-                        })
-                      }
-                    >
-                      {item.relPath}
-                    </span>
-                    <button
-                      className="ghost"
-                      title="打开内联 Diff"
-                      onClick={() =>
-                        void openDiffTab(projectId, item.relPath, {
-                          sessionId: projectScopedSessionId,
-                          source: 'vcs'
-                        })
-                      }
-                    >
-                      Diff
-                    </button>
-                    <button
-                      className="ghost"
-                      title="查看单文件历史与 Blame"
-                      onClick={() => void loadFileHistoryAndBlame(projectId, item.relPath)}
-                    >
-                      历史
-                    </button>
-                    <button
-                      className="danger"
-                      style={{ padding: '2px 6px', fontSize: 11 }}
-                      onClick={() => setDiscardTargets([item.relPath])}
-                    >
-                      Discard
-                    </button>
-                  </div>
-                )
-              })
-            )}
-          </div>
+          {vcsError ? (
+            <div style={{ padding: 12, color: '#fca5a5', flex: 1 }}>
+              无法获取仓库状态，请检查 Git / SVN 配置或路径（{vcsError}）。
+            </div>
+          ) : statusItems.length === 0 ? (
+            <div style={{ padding: 12, color: 'var(--text-2)', flex: 1 }}>
+              工作区干净，暂无未提交改动。
+            </div>
+          ) : (
+            <VirtualizedStatusList
+              projectId={projectId}
+              projectScopedSessionId={projectScopedSessionId}
+              statusItems={statusItems}
+              selectedFiles={selectedFiles}
+              onToggleSelect={toggleSelect}
+              onOpenDiff={(relPath) =>
+                void openDiffTab(projectId, relPath, {
+                  sessionId: projectScopedSessionId,
+                  source: 'vcs'
+                })
+              }
+              onOpenBlame={(relPath) => void loadFileHistoryAndBlame(projectId, relPath)}
+              onDiscard={(relPath) => setDiscardTargets([relPath])}
+            />
+          )}
 
           <div
             style={{
@@ -320,7 +565,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               background: 'var(--bg-0)',
               display: 'flex',
               flexDirection: 'column',
-              gap: 8
+              gap: 8,
+              flexShrink: 0
             }}
           >
             <textarea
@@ -362,146 +608,69 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
         </div>
       )}
 
-      {/* Subtab 2: Commit Log & Single Commit File Diffs */}
+      {/* Subtab 2: Virtualized Commit Log & Single Commit File Diffs */}
       {subTab === 'log' && (
-        <div className="scroll-area" style={{ padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {logItems.map((c) => (
-            <div
-              key={c.rev}
-              style={{
-                padding: 8,
-                borderRadius: 6,
-                border: '1px solid var(--border)',
-                background: selectedCommitRev === c.rev ? 'var(--accent-soft)' : 'var(--bg-2)'
-              }}
-            >
-              <div
-                style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
-                onClick={() => void handleInspectCommit(c.rev)}
-              >
-                <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
-                  {c.shortRev}
-                </span>
-                <strong className="ellipsis">{c.message}</strong>
-                <span style={{ fontSize: 11, color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
-                  {c.author} · {c.date.slice(0, 10)}
-                </span>
-              </div>
-              {selectedCommitRev === c.rev && (
-                <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-                  {commitDiffs.length === 0 ? (
-                    <div style={{ fontSize: 12, color: 'var(--text-2)' }}>无文件改动记录</div>
-                  ) : (
-                    commitDiffs.map((d) => (
-                      <div
-                        key={d.relPath}
-                        className="tree-row"
-                        onClick={() => openCommitFileDiffTab(projectId, c.rev, d)}
-                      >
-                        <span className="badge">{d.status}</span>
-                        <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }} className="ellipsis">
-                          {d.relPath}
-                        </span>
-                        <span style={{ fontSize: 11, color: 'var(--accent)' }}>打开内联 Diff →</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+        <VirtualizedCommitLog
+          projectId={projectId}
+          logItems={logItems}
+          selectedCommitRev={selectedCommitRev}
+          commitDiffs={commitDiffs}
+          onInspectCommit={(rev) => void handleInspectCommit(rev)}
+          onOpenCommitFileDiff={(rev, diff) => openCommitFileDiffTab(projectId, rev, diff)}
+        />
       )}
 
-      {/* Subtab 3: Single File History & Blame */}
+      {/* Subtab 3: Single File History & Virtualized Blame */}
       {subTab === 'history' && (
-        <div className="scroll-area" style={{ padding: 10 }}>
+        <div
+          style={{
+            padding: 10,
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10
+          }}
+        >
           {!fileHistory ? (
             <div style={{ color: 'var(--text-2)' }}>
               在文件树或改动列表中点击任意文件的「历史 / Blame」即可查看该文件的提交时间线与逐行追溯。
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div>
+            <>
+              <div style={{ flexShrink: 0, maxHeight: '34%', display: 'flex', flexDirection: 'column' }}>
                 <div className="section-title">
                   <span>文件历史：{fileHistory.relPath}</span>
                   <span>{fileHistory.commits.length} 条</span>
                 </div>
-                {fileHistory.commits.map((c) => (
-                  <div key={c.rev} className="tree-row">
-                    <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
-                      {c.shortRev}
-                    </span>
-                    <span className="ellipsis">{c.message}</span>
-                    <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
-                      {c.author} · {c.date.slice(0, 10)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div>
-                <div className="section-title">
-                  <span>Blame 逐行追溯</span>
-                  <span>{fileHistory.blame.length} 行</span>
-                </div>
-                <div
-                  style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: 6,
-                    background: 'var(--bg-0)',
-                    overflowX: 'auto'
-                  }}
-                >
-                  {fileHistory.blame.map((b) => (
-                    <div
-                      key={b.lineNumber}
-                      onContextMenu={(e) => {
-                        e.preventDefault()
-                        openMenu({
-                          x: e.clientX,
-                          y: e.clientY,
-                          title: `${fileHistory.relPath}:${b.lineNumber}`,
-                          items: [
-                            {
-                              id: 'blame-open-ide',
-                              label: formatExternalIdeMenuLabel(fileHistory.relPath, b.lineNumber),
-                              hint: `L${b.lineNumber}`,
-                              onSelect: () => {
-                                void launchExternalIde({
-                                  projectId,
-                                  relPath: fileHistory.relPath,
-                                  line: b.lineNumber,
-                                  column: 1
-                                })
-                              }
-                            }
-                          ]
-                        })
-                      }}
-                      title={`右键在外部 IDE 定位到 ${fileHistory.relPath}:${b.lineNumber}`}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '44px 72px 100px 84px 1fr',
-                        gap: 8,
-                        padding: '1px 8px',
-                        fontFamily: 'var(--mono)',
-                        fontSize: 11.5,
-                        borderBottom: '1px solid rgba(255,255,255,0.03)'
-                      }}
-                    >
-                      <span style={{ color: 'var(--text-2)', textAlign: 'right' }}>{b.lineNumber}</span>
-                      <span style={{ color: '#93c5fd' }}>{b.rev}</span>
-                      <span className="ellipsis" style={{ color: 'var(--text-1)' }}>
-                        {b.author}
+                <div style={{ overflowY: 'auto' }}>
+                  {fileHistory.commits.map((c) => (
+                    <div key={c.rev} className="tree-row">
+                      <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
+                        {c.shortRev}
                       </span>
-                      <span style={{ color: 'var(--text-2)' }}>{b.date}</span>
-                      <span style={{ whiteSpace: 'pre' }}>{b.content}</span>
+                      <span className="ellipsis">{c.message}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                        {c.author} · {c.date.slice(0, 10)}
+                      </span>
                     </div>
                   ))}
                 </div>
               </div>
-            </div>
+
+              <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                <div className="section-title" style={{ flexShrink: 0 }}>
+                  <span>Blame 逐行追溯</span>
+                  <span>{fileHistory.blame.length} 行</span>
+                </div>
+                <VirtualizedBlameView
+                  key={fileHistory.relPath}
+                  projectId={projectId}
+                  relPath={fileHistory.relPath}
+                  blame={fileHistory.blame}
+                />
+              </div>
+            </>
           )}
         </div>
       )}

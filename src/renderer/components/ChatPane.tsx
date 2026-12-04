@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import type { UnifiedMode } from '@shared/events'
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
+  ChatMessage,
+  ChatToolCallItem,
   FileSearchMatch,
   SessionLineage,
   StagedAttachment,
   SwitchSessionEngineResult
 } from '@shared/types'
+import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -13,10 +16,19 @@ import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
+import {
+  formatCollapsibleOutput,
+  TOOL_ARGS_COLLAPSE_CHARS,
+  TOOL_ARGS_COLLAPSE_LINES,
+  TOOL_OUTPUT_COLLAPSE_CHARS,
+  TOOL_OUTPUT_COLLAPSE_LINES
+} from '../utils/outputTrim'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { WorkflowCanvas } from './WorkflowCanvas'
+
+const CHAT_MESSAGE_GAP = 12
 
 function formatTokenCount(n: number | null | undefined): string {
   if (!n || n <= 0) return '0'
@@ -28,6 +40,180 @@ function formatTokenCount(n: number | null | undefined): string {
 function renderMarkdownHtml(md: string): string {
   return renderSafeMarkdownHtml(md)
 }
+
+function estimateMessageCardHeight(msg: ChatMessage): number {
+  if (msg.role === 'checkpoint') return 92
+  const contentLines = Math.max(1, Math.ceil(msg.content.length / 72))
+  const explicitLines = msg.content.split('\n').length
+  const effectiveLines = Math.min(40, Math.max(contentLines, explicitLines))
+  const toolExtra = msg.toolCalls && msg.toolCalls.length > 0 ? 40 : 0
+  const thinkingExtra = msg.thinking ? 36 : 0
+  const warnExtra = msg.warnings && msg.warnings.length > 0 ? 34 : 0
+  return Math.max(76, 56 + effectiveLines * 20 + toolExtra + thinkingExtra + warnExtra)
+}
+
+const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
+  const [argsExpanded, setArgsExpanded] = useState(false)
+  const [outputExpanded, setOutputExpanded] = useState(false)
+
+  const argsView = useMemo(
+    () =>
+      tc.argsPreview
+        ? formatCollapsibleOutput(tc.argsPreview, {
+            maxChars: TOOL_ARGS_COLLAPSE_CHARS,
+            maxLines: TOOL_ARGS_COLLAPSE_LINES
+          })
+        : null,
+    [tc.argsPreview]
+  )
+
+  const outputView = useMemo(
+    () =>
+      tc.outputPreview
+        ? formatCollapsibleOutput(tc.outputPreview, {
+            maxChars: TOOL_OUTPUT_COLLAPSE_CHARS,
+            maxLines: TOOL_OUTPUT_COLLAPSE_LINES
+          })
+        : null,
+    [tc.outputPreview]
+  )
+
+  return (
+    <div className="tool-call-row">
+      <div className="tool-call-header">
+        <span className="badge">{tc.status}</span>
+        <strong>{tc.name}</strong>
+        {argsView && (
+          <span className="tool-call-args">
+            {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
+          </span>
+        )}
+        {argsView?.isTruncated && (
+          <button
+            type="button"
+            className="ghost tool-call-toggle"
+            onClick={() => setArgsExpanded((v) => !v)}
+          >
+            {argsExpanded ? '收起参数' : `展开参数 (+${argsView.omittedChars} 字符)`}
+          </button>
+        )}
+      </div>
+
+      {outputView && (
+        <div className="tool-call-output-wrap">
+          <pre className="tool-call-output">
+            {outputExpanded || !outputView.isTruncated
+              ? outputView.fullText
+              : `${outputView.preview}\n...`}
+          </pre>
+          {outputView.isTruncated && (
+            <button
+              type="button"
+              className="ghost tool-call-toggle"
+              onClick={() => setOutputExpanded((v) => !v)}
+            >
+              {outputExpanded
+                ? '收起输出'
+                : `展开完整输出 (共 ${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+})
+
+interface ChatMessageCardProps {
+  msg: ChatMessage
+  engine: EngineId
+}
+
+const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine }) => {
+  const renderedHtml = useMemo(
+    () =>
+      renderMarkdownHtml(
+        msg.role === 'checkpoint' && msg.checkpoint ? msg.checkpoint.summaryMarkdown : msg.content
+      ),
+    [msg.role, msg.checkpoint, msg.content]
+  )
+
+  if (msg.role === 'checkpoint' && msg.checkpoint) {
+    return (
+      <div className="msg-card checkpoint">
+        <div className="msg-meta">
+          <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
+          <span>{msg.checkpoint.triggerReason}</span>
+        </div>
+        <details className="fold-box">
+          <summary>查看已落盘 Checkpoint 摘要 ({msg.checkpoint.filePath})</summary>
+          <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+        </details>
+      </div>
+    )
+  }
+
+  return (
+    <div className={`msg-card ${msg.role}`}>
+      <div className="msg-meta">
+        <strong>
+          {msg.role === 'user'
+            ? '你'
+            : msg.role === 'system'
+              ? '系统 · 跨引擎交接'
+              : engine.toUpperCase()}
+        </strong>
+        <span>{new Date(msg.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+      </div>
+
+      {msg.warnings && msg.warnings.length > 0 && (
+        <div
+          style={{
+            marginBottom: 8,
+            padding: '6px 8px',
+            borderRadius: 5,
+            background: 'rgba(245, 158, 11, 0.12)',
+            color: '#fcd34d',
+            fontSize: 12
+          }}
+        >
+          {msg.warnings.map((w, idx) => (
+            <div key={idx}>⚠ {w}</div>
+          ))}
+        </div>
+      )}
+
+      {msg.thinking && (
+        <details className="fold-box">
+          <summary>思考过程</summary>
+          <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0' }}>{msg.thinking}</pre>
+        </details>
+      )}
+
+      {msg.toolCalls && msg.toolCalls.length > 0 && (
+        <details className="fold-box">
+          <summary>工具调用 ({msg.toolCalls.length})</summary>
+          <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {msg.toolCalls.map((tc) => (
+              <ToolCallItemView key={tc.callId} tc={tc} />
+            ))}
+          </div>
+        </details>
+      )}
+
+      {msg.attachments && msg.attachments.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
+          {msg.attachments.map((att) => (
+            <span key={att.id} className="badge">
+              📎 {att.fileName}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+    </div>
+  )
+})
 
 export const ChatPane: React.FC = () => {
   const {
@@ -95,6 +281,7 @@ export const ChatPane: React.FC = () => {
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const isNearBottomRef = useRef(true)
 
   useEffect(() => {
     if (activeSessionId) {
@@ -136,7 +323,10 @@ export const ChatPane: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [workflowOpen, drawerHandoff, drawerLoading, drawerError, closeHandoffDrawer])
 
-  const messages = activeSessionId ? messagesBySession[activeSessionId] ?? [] : []
+  const messages = useMemo(
+    () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, messagesBySession]
+  )
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
@@ -154,11 +344,45 @@ export const ChatPane: React.FC = () => {
     [runningWorkflow]
   )
 
+  const getMessageKey = useCallback((index: number) => messages[index]?.id ?? String(index), [messages])
+  const estimateMessageHeight = useCallback(
+    (index: number) => {
+      const m = messages[index]
+      return m ? estimateMessageCardHeight(m) : 96
+    },
+    [messages]
+  )
+
+  const {
+    range: messageRange,
+    onScroll: onVirtualScroll,
+    measureElement: measureMessageEl,
+    resetMeasurements: resetMessageMeasurements
+  } = useVariableVirtualList({
+    itemCount: messages.length,
+    getItemKey: getMessageKey,
+    estimateSize: estimateMessageHeight,
+    overscan: 6,
+    gap: CHAT_MESSAGE_GAP,
+    scrollContainerRef: scrollRef
+  })
+
+  const visibleMessages = useMemo(
+    () => messages.slice(messageRange.startIndex, messageRange.endIndex),
+    [messages, messageRange.startIndex, messageRange.endIndex]
+  )
+
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-    }
-  }, [messages.length, streaming?.text.length])
+    resetMessageMeasurements()
+    isNearBottomRef.current = true
+  }, [activeSessionId, resetMessageMeasurements])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || !isNearBottomRef.current) return
+    el.scrollTop = el.scrollHeight
+    onVirtualScroll()
+  }, [activeSessionId, messages.length, streaming?.text.length, onVirtualScroll])
 
   // @file fuzzy path autocomplete
   useEffect(() => {
@@ -691,102 +915,33 @@ export const ChatPane: React.FC = () => {
         />
       )}
 
-      {/* Messages Stream */}
+      {/* Virtualized Messages Stream */}
       <div
         className="scroll-area chat-messages"
         ref={scrollRef}
+        onScroll={() => {
+          const el = scrollRef.current
+          if (el) {
+            isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
+          }
+          onVirtualScroll()
+        }}
         onClick={handleMarkdownClick}
         onContextMenu={(e) => void handleMarkdownContextMenu(e)}
       >
-        {messages.map((msg) => {
-          if (msg.role === 'checkpoint' && msg.checkpoint) {
-            return (
-              <div key={msg.id} className="msg-card checkpoint">
-                <div className="msg-meta">
-                  <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
-                  <span>{msg.checkpoint.triggerReason}</span>
-                </div>
-                <details className="fold-box">
-                  <summary>查看已落盘 Checkpoint 摘要 ({msg.checkpoint.filePath})</summary>
-                  <div
-                    className="md-body"
-                    dangerouslySetInnerHTML={{
-                      __html: renderMarkdownHtml(msg.checkpoint.summaryMarkdown)
-                    }}
-                  />
-                </details>
-              </div>
-            )
-          }
-
-          return (
-            <div key={msg.id} className={`msg-card ${msg.role}`}>
-              <div className="msg-meta">
-                <strong>
-                  {msg.role === 'user'
-                    ? '你'
-                    : msg.role === 'system'
-                      ? '系统 · 跨引擎交接'
-                      : activeSession.engine.toUpperCase()}
-                </strong>
-                <span>{new Date(msg.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
-              </div>
-
-              {msg.warnings && msg.warnings.length > 0 && (
-                <div
-                  style={{
-                    marginBottom: 8,
-                    padding: '6px 8px',
-                    borderRadius: 5,
-                    background: 'rgba(245, 158, 11, 0.12)',
-                    color: '#fcd34d',
-                    fontSize: 12
-                  }}
-                >
-                  {msg.warnings.map((w, idx) => (
-                    <div key={idx}>⚠ {w}</div>
-                  ))}
-                </div>
-              )}
-
-              {msg.thinking && (
-                <details className="fold-box">
-                  <summary>思考过程</summary>
-                  <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0' }}>{msg.thinking}</pre>
-                </details>
-              )}
-
-              {msg.toolCalls && msg.toolCalls.length > 0 && (
-                <details className="fold-box">
-                  <summary>工具调用 ({msg.toolCalls.length})</summary>
-                  <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    {msg.toolCalls.map((tc) => (
-                      <div key={tc.callId} style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-                        <span className="badge">{tc.status}</span> <strong>{tc.name}</strong>{' '}
-                        <span style={{ color: 'var(--text-2)' }}>{tc.argsPreview}</span>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              )}
-
-              {msg.attachments && msg.attachments.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
-                  {msg.attachments.map((att) => (
-                    <span key={att.id} className="badge">
-                      📎 {att.fileName}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div
-                className="md-body"
-                dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(msg.content) }}
-              />
+        {messageRange.paddingTop > 0 && (
+          <div style={{ height: messageRange.paddingTop, flexShrink: 0 }} aria-hidden="true" />
+        )}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: CHAT_MESSAGE_GAP }}>
+          {visibleMessages.map((msg) => (
+            <div key={msg.id} ref={measureMessageEl(msg.id)}>
+              <ChatMessageCard msg={msg} engine={activeSession.engine} />
             </div>
-          )
-        })}
+          ))}
+        </div>
+        {messageRange.paddingBottom > 0 && (
+          <div style={{ height: messageRange.paddingBottom, flexShrink: 0 }} aria-hidden="true" />
+        )}
 
         {/* Live Streaming Turn Card */}
         {streaming && (
@@ -810,11 +965,11 @@ export const ChatPane: React.FC = () => {
             {streaming.toolCalls.length > 0 && (
               <details className="fold-box" open>
                 <summary>工具执行 ({streaming.toolCalls.length})</summary>
-                {streaming.toolCalls.map((tc) => (
-                  <div key={tc.callId} style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-                    <span className="badge">{tc.status}</span> {tc.name} {tc.argsPreview}
-                  </div>
-                ))}
+                <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {streaming.toolCalls.map((tc) => (
+                    <ToolCallItemView key={tc.callId} tc={tc} />
+                  ))}
+                </div>
               </details>
             )}
             <div

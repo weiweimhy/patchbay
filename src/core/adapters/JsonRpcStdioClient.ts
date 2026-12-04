@@ -1,5 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import readline from 'node:readline'
+import {
+  OutputRingBuffer,
+  type OutputRingBufferOptions,
+  type OutputRingBufferStats
+} from '../utils/OutputRingBuffer'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
 
 export interface JsonRpcMessage {
@@ -28,16 +33,18 @@ export class JsonRpcStdioClient {
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 1
   private readonly pending = new Map<string | number, PendingRpcCall>()
-  private readonly stderrRing: string[] = []
-  private readonly maxStderrLines = 100
+  private readonly stderrRing: OutputRingBuffer
   private closed = false
 
   constructor(
     private readonly command: string,
     private readonly args: string[],
     private readonly cwd: string,
-    private readonly handlers: JsonRpcStdioHandlers
-  ) {}
+    private readonly handlers: JsonRpcStdioHandlers,
+    stderrOptions?: OutputRingBufferOptions
+  ) {
+    this.stderrRing = new OutputRingBuffer(stderrOptions)
+  }
 
   start(): void {
     if (this.child) return
@@ -88,7 +95,6 @@ export class JsonRpcStdioClient {
     stderrRl.on('line', (line) => {
       if (!line.trim()) return
       this.pushStderr(line)
-      this.handlers.onStderr?.(line)
     })
 
     child.on('error', (err) => {
@@ -98,10 +104,11 @@ export class JsonRpcStdioClient {
     child.on('exit', (code, signal) => {
       this.closed = true
       this.child = null
+      const tail = this.stderrRing.tail(3)
       this.rejectAllPending(
         new Error(
           `${this.command} exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})${
-            this.stderrRing.length ? `: ${this.stderrRing.slice(-3).join(' | ')}` : ''
+            tail.length ? `: ${tail.join(' | ')}` : ''
           }`
         )
       )
@@ -155,7 +162,11 @@ export class JsonRpcStdioClient {
   }
 
   getRecentStderr(): string[] {
-    return [...this.stderrRing]
+    return this.stderrRing.toArray()
+  }
+
+  getStderrStats(): OutputRingBufferStats {
+    return this.stderrRing.getStats()
   }
 
   async kill(): Promise<void> {
@@ -207,10 +218,8 @@ export class JsonRpcStdioClient {
   }
 
   private pushStderr(line: string): void {
-    this.stderrRing.push(line)
-    if (this.stderrRing.length > this.maxStderrLines) {
-      this.stderrRing.splice(0, this.stderrRing.length - this.maxStderrLines)
-    }
+    const entry = this.stderrRing.push(line)
+    this.handlers.onStderr?.(entry)
   }
 
   private rejectAllPending(error: Error): void {
