@@ -47,11 +47,17 @@
 | 角色 | 引擎与实测模型/档位 | 权限模式 | 适用范围 |
 |---|---|---|---|
 | **主脑（默认）** | `agy` · Gemini 4 Neon (`high`) | 读写 | 架构与 `docs/specs/` 施工图、`src/shared/` 契约、`src/renderer/` UI 与 CM6 视图、`src/main/` Electron 壳层、零碎小改、派单与最终验收 |
-| **核心编码 / 副脑** | `codex` · `gpt-6.2-astra` (`-Effort high`) | `workspace-write` / `read-only` | **写模式**：契约与当前阶段 Spec 已签死的 `src/core/` 核心垂直切片（Adapter、已授权 SQLite 迁移/DAO、Baseline/Undo、VCS 解析、压缩/TTL、编排器）；**只读模式**：交互主会话显式触发的高危 Review、重大契约第二意见与两轮止损盲测二诊（自动推进态遇未授权契约/Schema 变更或两轮止损直报 `blocked`） |
+| **核心编码 / 副脑** | `codex` · `gpt-6.2-astra` (`-Effort high`) | `workspace-write` / `read-only` | **写模式（默认优先委派）**：契约与当前阶段 Spec 已签死的 `src/core/` 核心垂直切片（Adapter、已授权 SQLite 迁移/DAO、Baseline/Undo、VCS 解析、压缩/TTL、编排器）；**只读模式**：交互主会话显式触发的高危 Review、重大契约第二意见与两轮止损盲测二诊（自动推进态遇未授权契约/Schema 变更或两轮止损直报 `blocked`） |
 | **机械执行者** | `codex` · `gpt-6.2-astra` (`-Effort low`) | `workspace-write` | 契约明确且可测试自证的批量单测、标准样板代码、机械重构与静态报错清零 |
 
-- **调用约定**：统一经 `cross-agent-invoke`（`Invoke-CrossAgent.ps1`）显式传入 `-Target codex -Caller antigravity -Mode workspace-write|read-only -Model gpt-6.2-astra -Effort high|low -TimeoutSeconds 300`（`low` 档建议 `<= 180`）；长任务单经阶段唯一临时文件（`$env:TEMP/patchbay-<stage>-codex.md`，UTF-8 无 BOM）传给 `-PromptFile`，收回后删除，严禁落盘至项目仓库。
-- **派单与收口纪律**：仅成块、边界清晰且有自动验证门禁的任务派给 Codex（`[PLAN]` 文档阶段、UI/壳层改动与几行小改由主脑直做）；派单前锁死接口类型与可写文件范围，限定 Codex 仅改目标源码与对应测试并自跑 `npm run typecheck` 与定向 `npm run test:run -- <test-file>`（禁执行任何 `git commit`/`reset`/`checkout`、禁改 `docs/Roadmap.md`、`docs/handoff/` 与禁改目录）；交互会话并发写重叠区可用独立 `git worktree`，**`ROADMAP_RUNNER_ACTIVE=1` 自动推进态禁 `-Worktree`，强制串行单写**；收回后由主脑亲自核验 `git diff`、补跑验收并完成文档收口。Codex 为可选加速器，遇 CLI 缺失、权限/沙箱受阻、限流或超时时原地降级由主脑完成，**禁重试 Codex 或因此标 `blocked`**。
+- **默认优先委派原则（项目硬约束，优先级高于全局默认直做习惯）**：
+  - 凡进入上述 Codex 写模式适用范围的 `src/core/` 核心垂直切片或批量单测/静态报错清零任务，无论交互会话还是 `ROADMAP_RUNNER_ACTIVE=1` 自动推进态，主脑在读完当前阶段 Spec 并锁死接口类型与可写文件边界后，**必须优先**委派 Codex 完成主体实现或批量单测，严禁未经尝试直接跳过。
+  - 非清单任务（`[PLAN]` 文档阶段、`src/shared/` 契约、`src/renderer/` UI 与 CM6 视图、`src/main/` Electron 壳层及几行小改）仍由主脑直做。
+- **调用约定**：统一经 `cross-agent-invoke`（`pwsh -NoProfile -File "$env:USERPROFILE\.agents\skills\cross-agent-invoke\scripts\Invoke-CrossAgent.ps1"`）显式传入 `-Target codex -Caller antigravity -WorkingDir . -Mode workspace-write|read-only -Model gpt-6.2-astra -Effort high|low -TimeoutSeconds 300 -PromptFile "$env:TEMP\patchbay-<stage>-codex.md" -AsJson`（`low` 档建议 `<= 180`）；长任务单经 UTF-8 无 BOM 临时文件传入，收回后删除，严禁落盘至项目仓库。
+- **派单与收口纪律**：派单前锁死接口类型与可写文件范围，限定 Codex 仅改目标源码与对应测试并自跑 `npm run typecheck` 与定向 `npm run test:run -- <test-file>`（禁执行任何 `git commit`/`reset`/`checkout`、禁改 `docs/Roadmap.md`、`docs/handoff/`、`src/core/adapters/codex/generated/` 及其他禁改目录）；交互会话并发写重叠区可用独立 `git worktree`，**`ROADMAP_RUNNER_ACTIVE=1` 自动推进态禁 `-Worktree`，强制串行单写**；收回后由主脑亲自核验 `git diff`、补跑验收并完成文档收口。
+- **失败降级与交接留痕（硬要求）**：
+  - 仅当 `Invoke-CrossAgent.ps1` 实测调用失败（CLI 缺失、权限/沙箱受阻、认证/限流或超时）时，方允许原地降级由主脑接管完成，**禁重试 Codex 或因此标 `blocked`**。
+  - 凡命中 Codex 写模式范围的阶段，必须在 `docs/handoff/<stage>.md` 的「实证验证记录」中固定追加一行 **`- 协同执行记录：`**，写明实际调用结果（模型/档位/模式、退出码、耗时与委派范围）或如实记录降级原因（附真实报错/超时摘要），不得省略。
 
 ## 6. 按需单跳路由表
 
