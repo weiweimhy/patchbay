@@ -210,6 +210,29 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   getCacheStats = () => invoke<ReturnType<IPatchbayTransport['getCacheStats']>>('getCacheStats')
   runTtlCleanup = (options?: Parameters<IPatchbayTransport['runTtlCleanup']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['runTtlCleanup']>>('runTtlCleanup', options)
+
+  listWorkflowTemplates = () =>
+    invoke<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>('listWorkflowTemplates')
+  reloadWorkflowTemplates = () =>
+    invoke<ReturnType<IPatchbayTransport['reloadWorkflowTemplates']>>('reloadWorkflowTemplates')
+  startWorkflow = (input: Parameters<IPatchbayTransport['startWorkflow']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['startWorkflow']>>('startWorkflow', input)
+  getWorkflowRun = (runId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getWorkflowRun']>>('getWorkflowRun', runId)
+  listWorkflowRuns = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['listWorkflowRuns']>>('listWorkflowRuns', sessionId)
+  retryWorkflowStep = (runId: string, stepId: string) =>
+    invoke<ReturnType<IPatchbayTransport['retryWorkflowStep']>>('retryWorkflowStep', runId, stepId)
+  abortWorkflow = (runId: string) =>
+    invoke<ReturnType<IPatchbayTransport['abortWorkflow']>>('abortWorkflow', runId)
+  listSessionHandoffs = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['listSessionHandoffs']>>('listSessionHandoffs', sessionId)
+  readSessionHandoff = (sessionId: string, fileName: string) =>
+    invoke<ReturnType<IPatchbayTransport['readSessionHandoff']>>(
+      'readSessionHandoff',
+      sessionId,
+      fileName
+    )
 }
 
 export const transport: IPatchbayTransport = new ElectronIpcTransport()

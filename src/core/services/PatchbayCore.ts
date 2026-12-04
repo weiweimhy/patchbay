@@ -9,7 +9,8 @@ import type {
   TerminalEvent,
   UnifiedEvent,
   UnifiedMode,
-  UnifiedUsage
+  UnifiedUsage,
+  WorkflowRunState
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import type {
@@ -23,6 +24,8 @@ import type {
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  HandoffFileContent,
+  HandoffFileMeta,
   MarkdownExportOptions,
   MarkdownExportResult,
   PatchbaySettings,
@@ -43,11 +46,13 @@ import type {
   VcsDiscardResult,
   VcsFileDiff,
   VcsFileStatus,
-  VcsKind
+  VcsKind,
+  WorkflowTemplate
 } from '@shared/types'
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
+import { CodexExecAdapter } from '../adapters/codex/CodexExecAdapter'
 import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
 import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
 import { SettingsStore } from '../config/SettingsStore'
@@ -57,10 +62,16 @@ import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
 import { FileTreeService } from '../files/FileTreeService'
+import { HandoffStore } from '../handoff/HandoffStore'
 import { createPatchbayPaths, type PatchbayPaths } from '../paths'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { VcsService } from '../vcs/VcsService'
+import {
+  WorkflowOrchestrator,
+  type WorkflowApprovalContext
+} from '../workflows/WorkflowOrchestrator'
+import { WorkflowTemplateLoader } from '../workflows/WorkflowTemplateLoader'
 import { ProbeService } from './ProbeService'
 import { SessionMessageStore } from './SessionMessageStore'
 
@@ -68,6 +79,7 @@ export interface PatchbayCoreOptions {
   dataRoot?: string
   inMemoryDb?: boolean
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
+  codexExec?: CodexExecAdapter
   probeService?: ProbeService
 }
 
@@ -100,12 +112,24 @@ export class PatchbayCore {
   public readonly ttl: TtlCleanupService
   public readonly messageStore: SessionMessageStore
   public readonly events: EventRingBuffer
+  public readonly handoffs: HandoffStore
+  public readonly workflowTemplates: WorkflowTemplateLoader
+  public readonly codexExec: CodexExecAdapter
+  public readonly workflows: WorkflowOrchestrator
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly modelsBySession = new Map<string, ModelOption[]>()
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
   private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
+  private readonly pendingWorkflowApprovals = new Map<
+    string,
+    {
+      sessionId: string
+      runId: string
+      resolve: (decision: 'allow' | 'deny') => void
+    }
+  >()
   private readonly activeTurns = new Map<string, ActiveTurnBuffer>()
   private readonly compactingSessions = new Set<string>()
 
@@ -127,11 +151,40 @@ export class PatchbayCore {
     this.ttl = new TtlCleanupService(this.paths, this.repo)
     this.messageStore = new SessionMessageStore(this.paths)
     this.events = new EventRingBuffer(500)
+    this.handoffs = new HandoffStore(this.paths)
+    this.workflowTemplates = new WorkflowTemplateLoader(this.paths)
+    this.codexExec = options?.codexExec ?? new CodexExecAdapter()
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
       codex: options?.adapters?.codex ?? new CodexAppServerAdapter()
     }
+
+    this.workflows = new WorkflowOrchestrator({
+      repo: this.repo,
+      handoffs: this.handoffs,
+      templateLoader: this.workflowTemplates,
+      adapters: this.adapters,
+      codexExec: this.codexExec,
+      emitEvent: (sessionId, event) => {
+        this.emitSessionEvent(sessionId, event)
+      },
+      isSessionBusy: (sessionId) =>
+        this.activeTurns.has(sessionId) || this.compactingSessions.has(sessionId),
+      onSessionStatusChange: (sessionId, status, unread) => {
+        if (!this.repo.getSession(sessionId)) return
+        const patch: Parameters<PatchbayRepository['updateSession']>[1] = {
+          status,
+          lastActiveAt: Date.now()
+        }
+        if (unread !== undefined) {
+          patch.unread = unread
+        }
+        const updated = this.repo.updateSession(sessionId, patch)
+        this.messageStore.writeMeta(updated)
+      },
+      onApprovalRequest: (ctx) => this.handleWorkflowApprovalRequest(ctx)
+    })
   }
 
   // ---------------- Event Subscriptions ----------------
@@ -331,6 +384,10 @@ export class PatchbayCore {
   }
 
   async deleteSession(id: string): Promise<void> {
+    this.clearPendingWorkflowApprovals({ sessionId: id })
+    const activeRuns = this.workflows.listRuns(id).filter((r) => r.status === 'running')
+    await Promise.allSettled(activeRuns.map((r) => this.workflows.abortWorkflow(r.runId)))
+
     const session = this.repo.getSession(id)
     if (session) {
       await this.adapters[session.engine].closeSession(id)
@@ -383,6 +440,9 @@ export class PatchbayCore {
   }): Promise<void> {
     if (this.compactingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
+    }
+    if (this.workflows.hasActiveRun(input.sessionId)) {
+      throw new Error('当前会话正在执行跨 Agent 编排任务，请等待编排结束或先中止后再发送对话指令。')
     }
     if (this.activeTurns.has(input.sessionId)) {
       throw new Error('当前会话已有进行中的回合，请先等待完成或点击停止。')
@@ -470,6 +530,18 @@ export class PatchbayCore {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void> {
+    const wfPending = this.pendingWorkflowApprovals.get(input.requestId)
+    if (wfPending && wfPending.sessionId === input.sessionId) {
+      this.pendingWorkflowApprovals.delete(input.requestId)
+      const map = this.approvalsBySession.get(input.sessionId)
+      map?.delete(input.requestId)
+      if ((!map || map.size === 0) && this.repo.getSession(input.sessionId)) {
+        this.repo.updateSession(input.sessionId, { status: 'running' })
+      }
+      wfPending.resolve(input.decision)
+      return
+    }
+
     const session = this.repo.getSession(input.sessionId)
     if (!session) return
     const map = this.approvalsBySession.get(input.sessionId)
@@ -492,6 +564,9 @@ export class PatchbayCore {
   }
 
   async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
+    if (this.workflows.hasActiveRun(sessionId)) {
+      throw new Error('当前会话正在执行跨 Agent 编排任务，请等待编排结束后再执行压缩。')
+    }
     if (this.activeTurns.has(sessionId)) {
       throw new Error('当前会话有进行中的回合，请等待回合结束后再执行压缩。')
     }
@@ -820,12 +895,119 @@ export class PatchbayCore {
     return this.ttl.runCleanup(this.settings.get().ttl, options)
   }
 
+  // ---------------- Cross-Agent Workflow Orchestration & Shared Handoffs ----------------
+
+  listWorkflowTemplates(): WorkflowTemplate[] {
+    return this.workflows.listTemplates()
+  }
+
+  reloadWorkflowTemplates(): WorkflowTemplate[] {
+    return this.workflows.reloadTemplates()
+  }
+
+  async startWorkflow(input: {
+    sessionId: string
+    templateId: string
+    taskPrompt: string
+  }): Promise<WorkflowRunState> {
+    return this.workflows.startWorkflow(input)
+  }
+
+  getWorkflowRun(runId: string): WorkflowRunState | null {
+    return this.workflows.getRun(runId)
+  }
+
+  listWorkflowRuns(sessionId: string): WorkflowRunState[] {
+    return this.workflows.listRuns(sessionId)
+  }
+
+  async retryWorkflowStep(runId: string, stepId: string): Promise<WorkflowRunState> {
+    return this.workflows.retryStep(runId, stepId)
+  }
+
+  async abortWorkflow(runId: string): Promise<WorkflowRunState> {
+    this.clearPendingWorkflowApprovals({ runId })
+    return this.workflows.abortWorkflow(runId)
+  }
+
+  listSessionHandoffs(sessionId: string): HandoffFileMeta[] {
+    if (!this.repo.getSession(sessionId)) {
+      return []
+    }
+    return this.handoffs.list(sessionId)
+  }
+
+  readSessionHandoff(sessionId: string, fileName: string): HandoffFileContent {
+    if (!this.repo.getSession(sessionId)) {
+      throw new Error(`Session not found: ${sessionId}`)
+    }
+    return this.handoffs.read(sessionId, fileName)
+  }
+
   // ---------------- Shutdown ----------------
 
   async dispose(): Promise<void> {
+    this.clearPendingWorkflowApprovals({})
+    await this.workflows.dispose()
     this.terminals.disposeAll()
     await Promise.all([this.adapters.agy.disposeAll(), this.adapters.codex.disposeAll()])
     this.database.close()
+  }
+
+  // ---------------- Internal Workflow Approval Bridging ----------------
+
+  private handleWorkflowApprovalRequest(ctx: WorkflowApprovalContext): Promise<'allow' | 'deny'> {
+    const bridgedRequestId = `wf-apr:${ctx.runId}:${ctx.stepId}:${ctx.requestId}`
+    return new Promise<'allow' | 'deny'>((resolve) => {
+      this.pendingWorkflowApprovals.set(bridgedRequestId, {
+        sessionId: ctx.sessionId,
+        runId: ctx.runId,
+        resolve
+      })
+
+      let map = this.approvalsBySession.get(ctx.sessionId)
+      if (!map) {
+        map = new Map()
+        this.approvalsBySession.set(ctx.sessionId, map)
+      }
+      const summary = `[编排:${ctx.stepId}/${ctx.engine.toUpperCase()}] ${ctx.summary}`
+      const rawPayload = {
+        workflowRunId: ctx.runId,
+        stepId: ctx.stepId,
+        engine: ctx.engine,
+        rawRequestId: ctx.requestId
+      }
+      map.set(bridgedRequestId, {
+        sessionId: ctx.sessionId,
+        requestId: bridgedRequestId,
+        kind: ctx.kind,
+        summary,
+        rawPayload,
+        createdAt: Date.now()
+      })
+
+      if (this.repo.getSession(ctx.sessionId)) {
+        this.repo.updateSession(ctx.sessionId, { status: 'waiting-approval' })
+      }
+
+      this.emitSessionEvent(ctx.sessionId, {
+        type: 'approval.request',
+        requestId: bridgedRequestId,
+        kind: ctx.kind,
+        summary,
+        rawPayload
+      })
+    })
+  }
+
+  private clearPendingWorkflowApprovals(filter: { sessionId?: string; runId?: string }): void {
+    for (const [reqId, pending] of [...this.pendingWorkflowApprovals.entries()]) {
+      if (filter.sessionId && pending.sessionId !== filter.sessionId) continue
+      if (filter.runId && pending.runId !== filter.runId) continue
+      this.pendingWorkflowApprovals.delete(reqId)
+      this.approvalsBySession.get(pending.sessionId)?.delete(reqId)
+      pending.resolve('deny')
+    }
   }
 
   // ---------------- Internal Adapter Event Handling ----------------

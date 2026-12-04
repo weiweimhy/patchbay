@@ -1,4 +1,10 @@
-import type { EngineId, EventEnvelope, TerminalEvent, UnifiedMode } from './events'
+import type {
+  EngineId,
+  EventEnvelope,
+  TerminalEvent,
+  UnifiedMode,
+  WorkflowRunState
+} from './events'
 import type {
   CacheStats,
   ChatMessage,
@@ -10,6 +16,8 @@ import type {
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  HandoffFileContent,
+  HandoffFileMeta,
   MarkdownExportOptions,
   MarkdownExportResult,
   PatchbaySettings,
@@ -29,7 +37,8 @@ import type {
   VcsDiscardResult,
   VcsFileDiff,
   VcsFileStatus,
-  VcsKind
+  VcsKind,
+  WorkflowTemplate
 } from './types'
 
 export interface WorkspaceSnapshot {
@@ -223,4 +232,19 @@ export interface IPatchbayTransport {
   // TTL & Cache Management
   getCacheStats(): Promise<CacheStats>
   runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): Promise<TtlCleanupResult>
+
+  // Cross-Agent Workflow Orchestration & Shared Handoffs (P2.1b)
+  listWorkflowTemplates(): Promise<WorkflowTemplate[]>
+  reloadWorkflowTemplates(): Promise<WorkflowTemplate[]>
+  startWorkflow(input: {
+    sessionId: string
+    templateId: string
+    taskPrompt: string
+  }): Promise<WorkflowRunState>
+  getWorkflowRun(runId: string): Promise<WorkflowRunState | null>
+  listWorkflowRuns(sessionId: string): Promise<WorkflowRunState[]>
+  retryWorkflowStep(runId: string, stepId: string): Promise<WorkflowRunState>
+  abortWorkflow(runId: string): Promise<WorkflowRunState>
+  listSessionHandoffs(sessionId: string): Promise<HandoffFileMeta[]>
+  readSessionHandoff(sessionId: string, fileName: string): Promise<HandoffFileContent>
 }

@@ -5,17 +5,20 @@ import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
 import { dispatchGlobalTerminalEvent } from './components/TerminalPanel'
 import { useChatStore } from './stores/chatStore'
+import { useWorkflowStore } from './stores/workflowStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
 import { transport } from './transport/ElectronIpcTransport'
 
 export const App: React.FC = () => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
+  const handleWorkflowEnvelope = useWorkflowStore((s) => s.handleEnvelope)
 
   useEffect(() => {
     void bootstrap()
     const unsubSession = transport.subscribeSessionEvents((env) => {
       handleEnvelope(env)
+      handleWorkflowEnvelope(env)
     })
     const unsubTerminal = transport.subscribeTerminalEvents((evt) => {
       dispatchGlobalTerminalEvent(evt)
@@ -24,7 +27,7 @@ export const App: React.FC = () => {
       unsubSession()
       unsubTerminal()
     }
-  }, [bootstrap, handleEnvelope])
+  }, [bootstrap, handleEnvelope, handleWorkflowEnvelope])
 
   return (
     <main className="app-shell">

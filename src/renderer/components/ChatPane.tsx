@@ -3,9 +3,12 @@ import type { UnifiedMode } from '@shared/events'
 import type { FileSearchMatch, StagedAttachment } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
+import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
+import { WorkflowCanvas } from './WorkflowCanvas'
 
 function formatTokenCount(n: number | null | undefined): string {
   if (!n || n <= 0) return '0'
@@ -37,6 +40,13 @@ export const ChatPane: React.FC = () => {
     triggerCompact
   } = useChatStore()
   const { openFilePreview } = useWorkbenchStore()
+  const {
+    runsBySession,
+    handoffsBySession,
+    loadSessionWorkflows,
+    abortWorkflow,
+    closeHandoffDrawer
+  } = useWorkflowStore()
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -60,14 +70,17 @@ export const ChatPane: React.FC = () => {
     includeUsageHeader: true
   })
   const [exportNotice, setExportNotice] = useState<string | null>(null)
+  const [workflowOpen, setWorkflowOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (activeSessionId) {
       void loadSession(activeSessionId)
+      void loadSessionWorkflows(activeSessionId)
+      closeHandoffDrawer()
       setAttachments([])
     }
-  }, [activeSessionId, loadSession])
+  }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer])
 
   const messages = activeSessionId ? messagesBySession[activeSessionId] ?? [] : []
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
@@ -76,6 +89,16 @@ export const ChatPane: React.FC = () => {
   const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
+  const sessionRuns = activeSessionId ? runsBySession[activeSessionId] ?? [] : []
+  const sessionHandoffs = activeSessionId ? handoffsBySession[activeSessionId] ?? [] : []
+  const runningWorkflow = useMemo(
+    () => sessionRuns.find((r) => r.status === 'running') ?? null,
+    [sessionRuns]
+  )
+  const runningWorkflowSummary = useMemo(
+    () => (runningWorkflow ? summarizeWorkflowRun(runningWorkflow) : null),
+    [runningWorkflow]
+  )
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -164,7 +187,7 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleSend = async () => {
-    if (!activeSession || !promptText.trim() || isSending) return
+    if (!activeSession || !promptText.trim() || isSending || runningWorkflow) return
     const text = promptText.trim()
     const currentAttachments = [...attachments]
     setPromptText('')
@@ -249,6 +272,7 @@ export const ChatPane: React.FC = () => {
 
           <button
             title="手动生成 Checkpoint 并压缩上下文"
+            disabled={Boolean(runningWorkflow) || isSending}
             onClick={() => void triggerCompact(activeSession.id)}
           >
             压缩
@@ -394,6 +418,39 @@ export const ChatPane: React.FC = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {/* Compact Running Workflow Banner when Canvas is collapsed */}
+      {!workflowOpen && runningWorkflow && runningWorkflowSummary && (
+        <div className="wf-mini-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span className="status-dot running" />
+            <strong className="ellipsis">编排运行中：{runningWorkflow.templateName}</strong>
+            <span className="badge">
+              {runningWorkflowSummary.completedSteps}/{runningWorkflowSummary.totalSteps} 步
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button onClick={() => setWorkflowOpen(true)}>展开画布</button>
+            <button
+              className="danger"
+              onClick={() => void abortWorkflow(activeSession.id, runningWorkflow.runId)}
+            >
+              中止
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Cross-Agent Workflow Orchestration Canvas & Handoff Drawer */}
+      {workflowOpen && (
+        <WorkflowCanvas
+          sessionId={activeSession.id}
+          isChatSending={isSending}
+          draftPrompt={promptText}
+          onMarkdownLinkClick={handleMarkdownClick}
+          onClose={() => setWorkflowOpen(false)}
+        />
       )}
 
       {/* Messages Stream */}
@@ -607,26 +664,44 @@ export const ChatPane: React.FC = () => {
           style={{ width: '100%', resize: 'vertical' }}
         />
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          {/* Persistent 3-Mode Lock (Pain point #11) */}
-          <div className="mode-lock" title="三档权限模式锁（实时同步到底层 CLI）">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {/* Persistent 3-Mode Lock (Pain point #11) */}
+            <div className="mode-lock" title="三档权限模式锁（实时同步到底层 CLI）">
+              <button
+                className={activeSession.mode === 'read-only' ? 'active readonly' : ''}
+                onClick={() => void handleModeChange('read-only')}
+              >
+                🔒 只读
+              </button>
+              <button
+                className={activeSession.mode === 'approve-edits' ? 'active' : ''}
+                onClick={() => void handleModeChange('approve-edits')}
+              >
+                ✋ 审批
+              </button>
+              <button
+                className={activeSession.mode === 'auto' ? 'active auto' : ''}
+                onClick={() => void handleModeChange('auto')}
+              >
+                ⚡ 自动
+              </button>
+            </div>
+
+            {/* Workflow Template Picker & Canvas Toggle */}
             <button
-              className={activeSession.mode === 'read-only' ? 'active readonly' : ''}
-              onClick={() => void handleModeChange('read-only')}
+              className={workflowOpen ? 'primary' : ''}
+              title="展开/收起跨 Agent 编排模板画布与交接文档"
+              onClick={() => setWorkflowOpen((open) => !open)}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
-              🔒 只读
-            </button>
-            <button
-              className={activeSession.mode === 'approve-edits' ? 'active' : ''}
-              onClick={() => void handleModeChange('approve-edits')}
-            >
-              ✋ 审批
-            </button>
-            <button
-              className={activeSession.mode === 'auto' ? 'active auto' : ''}
-              onClick={() => void handleModeChange('auto')}
-            >
-              ⚡ 自动
+              {runningWorkflow && <span className="status-dot running" />}
+              <span>编排模板 {workflowOpen ? '▴' : '▾'}</span>
+              {(sessionRuns.length > 0 || sessionHandoffs.length > 0) && (
+                <span className="badge">
+                  {sessionRuns.length > 0 ? `${sessionRuns.length}次` : `${sessionHandoffs.length}文档`}
+                </span>
+              )}
             </button>
           </div>
 
@@ -638,10 +713,11 @@ export const ChatPane: React.FC = () => {
             ) : (
               <button
                 className="primary"
-                disabled={!promptText.trim()}
+                disabled={!promptText.trim() || Boolean(runningWorkflow)}
+                title={runningWorkflow ? '当前会话正在执行跨 Agent 编排，完成后方可发送对话指令' : undefined}
                 onClick={() => void handleSend()}
               >
-                发送 (Ctrl+Enter)
+                {runningWorkflow ? '编排运行中...' : '发送 (Ctrl+Enter)'}
               </button>
             )}
           </div>

@@ -1,0 +1,232 @@
+import { create } from 'zustand'
+import type { EventEnvelope, WorkflowRunState } from '@shared/events'
+import type { HandoffFileContent, HandoffFileMeta, WorkflowTemplate } from '@shared/types'
+import { transport } from '../transport/ElectronIpcTransport'
+import { applyWorkflowEnvelope, upsertWorkflowRun } from '../utils/workflowEventReducer'
+import { useChatStore } from './chatStore'
+import { useWorkspaceStore } from './workspaceStore'
+
+interface WorkflowState {
+  templates: WorkflowTemplate[]
+  templatesLoaded: boolean
+  templatesLoading: boolean
+  runsBySession: Record<string, WorkflowRunState[]>
+  activeRunIdBySession: Record<string, string | null>
+  handoffsBySession: Record<string, HandoffFileMeta[]>
+  lastSeqBySession: Record<string, number>
+  startingBySession: Record<string, boolean>
+  actionErrorBySession: Record<string, string | null>
+  drawerHandoff: HandoffFileContent | null
+  drawerLoading: boolean
+  drawerError: string | null
+
+  loadTemplates(reload?: boolean): Promise<void>
+  loadSessionWorkflows(sessionId: string): Promise<void>
+  refreshSessionHandoffs(sessionId: string): Promise<void>
+  handleEnvelope(envelope: EventEnvelope): void
+  startWorkflow(input: {
+    sessionId: string
+    templateId: string
+    taskPrompt: string
+  }): Promise<WorkflowRunState | null>
+  retryWorkflowStep(sessionId: string, runId: string, stepId: string): Promise<void>
+  abortWorkflow(sessionId: string, runId: string): Promise<void>
+  selectRun(sessionId: string, runId: string): void
+  openHandoffDrawer(sessionId: string, fileName: string): Promise<void>
+  closeHandoffDrawer(): void
+  clearSessionError(sessionId: string): void
+}
+
+export const useWorkflowStore = create<WorkflowState>((set, get) => ({
+  templates: [],
+  templatesLoaded: false,
+  templatesLoading: false,
+  runsBySession: {},
+  activeRunIdBySession: {},
+  handoffsBySession: {},
+  lastSeqBySession: {},
+  startingBySession: {},
+  actionErrorBySession: {},
+  drawerHandoff: null,
+  drawerLoading: false,
+  drawerError: null,
+
+  async loadTemplates(reload = false) {
+    set({ templatesLoading: true })
+    try {
+      const templates = reload
+        ? await transport.reloadWorkflowTemplates()
+        : await transport.listWorkflowTemplates()
+      set({ templates, templatesLoaded: true, templatesLoading: false })
+    } catch {
+      set({ templatesLoading: false })
+    }
+  },
+
+  async loadSessionWorkflows(sessionId) {
+    const [runs, handoffs] = await Promise.all([
+      transport.listWorkflowRuns(sessionId),
+      transport.listSessionHandoffs(sessionId)
+    ])
+    set((state) => {
+      const currentSelected = state.activeRunIdBySession[sessionId] ?? null
+      const stillExists = currentSelected && runs.some((r) => r.runId === currentSelected)
+      return {
+        runsBySession: { ...state.runsBySession, [sessionId]: runs },
+        handoffsBySession: { ...state.handoffsBySession, [sessionId]: handoffs },
+        activeRunIdBySession: {
+          ...state.activeRunIdBySession,
+          [sessionId]: stillExists ? currentSelected : runs[0]?.runId ?? null
+        }
+      }
+    })
+  },
+
+  async refreshSessionHandoffs(sessionId) {
+    try {
+      const handoffs = await transport.listSessionHandoffs(sessionId)
+      set((state) => ({
+        handoffsBySession: { ...state.handoffsBySession, [sessionId]: handoffs }
+      }))
+    } catch {
+      // Ignore transient read errors
+    }
+  },
+
+  handleEnvelope(envelope) {
+    const res = applyWorkflowEnvelope(
+      {
+        runsBySession: get().runsBySession,
+        activeRunIdBySession: get().activeRunIdBySession,
+        lastSeqBySession: get().lastSeqBySession
+      },
+      envelope
+    )
+    if (!res.applied) return
+
+    set({
+      runsBySession: res.nextState.runsBySession,
+      activeRunIdBySession: res.nextState.activeRunIdBySession,
+      lastSeqBySession: res.nextState.lastSeqBySession
+    })
+
+    if (res.shouldRefreshHandoffs) {
+      void get().refreshSessionHandoffs(envelope.sessionId)
+      void useChatStore.getState().loadSession(envelope.sessionId)
+    }
+    if (res.shouldRefreshWorkspace) {
+      void useWorkspaceStore.getState().refreshWorkspace()
+    }
+  },
+
+  async startWorkflow(input) {
+    set((state) => ({
+      startingBySession: { ...state.startingBySession, [input.sessionId]: true },
+      actionErrorBySession: { ...state.actionErrorBySession, [input.sessionId]: null }
+    }))
+    try {
+      const run = await transport.startWorkflow(input)
+      set((state) => ({
+        startingBySession: { ...state.startingBySession, [input.sessionId]: false },
+        runsBySession: {
+          ...state.runsBySession,
+          [input.sessionId]: upsertWorkflowRun(state.runsBySession[input.sessionId], run)
+        },
+        activeRunIdBySession: {
+          ...state.activeRunIdBySession,
+          [input.sessionId]: run.runId
+        }
+      }))
+      void useWorkspaceStore.getState().refreshWorkspace()
+      return run
+    } catch (err) {
+      set((state) => ({
+        startingBySession: { ...state.startingBySession, [input.sessionId]: false },
+        actionErrorBySession: {
+          ...state.actionErrorBySession,
+          [input.sessionId]: err instanceof Error ? err.message : String(err)
+        }
+      }))
+      return null
+    }
+  },
+
+  async retryWorkflowStep(sessionId, runId, stepId) {
+    set((state) => ({
+      actionErrorBySession: { ...state.actionErrorBySession, [sessionId]: null }
+    }))
+    try {
+      const run = await transport.retryWorkflowStep(runId, stepId)
+      set((state) => ({
+        runsBySession: {
+          ...state.runsBySession,
+          [sessionId]: upsertWorkflowRun(state.runsBySession[sessionId], run)
+        },
+        activeRunIdBySession: {
+          ...state.activeRunIdBySession,
+          [sessionId]: run.runId
+        }
+      }))
+      void useWorkspaceStore.getState().refreshWorkspace()
+    } catch (err) {
+      set((state) => ({
+        actionErrorBySession: {
+          ...state.actionErrorBySession,
+          [sessionId]: err instanceof Error ? err.message : String(err)
+        }
+      }))
+    }
+  },
+
+  async abortWorkflow(sessionId, runId) {
+    set((state) => ({
+      actionErrorBySession: { ...state.actionErrorBySession, [sessionId]: null }
+    }))
+    try {
+      const run = await transport.abortWorkflow(runId)
+      set((state) => ({
+        runsBySession: {
+          ...state.runsBySession,
+          [sessionId]: upsertWorkflowRun(state.runsBySession[sessionId], run)
+        }
+      }))
+      void useWorkspaceStore.getState().refreshWorkspace()
+    } catch (err) {
+      set((state) => ({
+        actionErrorBySession: {
+          ...state.actionErrorBySession,
+          [sessionId]: err instanceof Error ? err.message : String(err)
+        }
+      }))
+    }
+  },
+
+  selectRun(sessionId, runId) {
+    set((state) => ({
+      activeRunIdBySession: { ...state.activeRunIdBySession, [sessionId]: runId }
+    }))
+  },
+
+  async openHandoffDrawer(sessionId, fileName) {
+    set({ drawerLoading: true, drawerError: null })
+    try {
+      const file = await transport.readSessionHandoff(sessionId, fileName)
+      set({ drawerHandoff: file, drawerLoading: false, drawerError: null })
+    } catch (err) {
+      set({
+        drawerLoading: false,
+        drawerError: err instanceof Error ? err.message : String(err)
+      })
+    }
+  },
+
+  closeHandoffDrawer() {
+    set({ drawerHandoff: null, drawerLoading: false, drawerError: null })
+  },
+
+  clearSessionError(sessionId) {
+    set((state) => ({
+      actionErrorBySession: { ...state.actionErrorBySession, [sessionId]: null }
+    }))
+  }
+}))

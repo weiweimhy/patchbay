@@ -69,7 +69,16 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'resizeTerminal',
   'closeTerminal',
   'getCacheStats',
-  'runTtlCleanup'
+  'runTtlCleanup',
+  'listWorkflowTemplates',
+  'reloadWorkflowTemplates',
+  'startWorkflow',
+  'getWorkflowRun',
+  'listWorkflowRuns',
+  'retryWorkflowStep',
+  'abortWorkflow',
+  'listSessionHandoffs',
+  'readSessionHandoff'
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {
