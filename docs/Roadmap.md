@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P0 与 P1 代码与自动化验证完成` → **可推进 `P2.0`（P2 契约冻结 `[PLAN]`）**
-- **最新交接**：[handoff/2026-12-04-P0-P1实现完成交接.md](handoff/2026-12-04-P0-P1实现完成交接.md)
-- **下一步直接执行**：先在非 `main` 分支（如 `feat/p2-orchestration`）完成 P0/P1 人工实机抽检或直接进入 `P2.0` 冻结 P2 接口、Schema 与依赖授权决策，再依次推进 `P2.1a`–`P2.5`。
+- **当前阶段**：`P2.0 契约冻结已完成 [CHECKPOINT]` → **待人工审阅后推进 `P2.1a`（跨 Agent 编排 Core 引擎）**
+- **最新交接**：[handoff/P2.0-p2-contracts-freeze.md](handoff/P2.0-p2-contracts-freeze.md)
+- **下一步直接执行**：人工审阅 [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) 第五节冻结契约无异议后，依次推进 `P2.1a`–`P2.5`（P0/P1 人工实机抽检另可择机核销）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -34,7 +34,7 @@
 | **立项** | 背景定稿与协议 PoC | 已完成 | 4 / 4 | 15 项痛点、产品边界、双 CLI 协议实测与三层文档基座 | 架构与协议基线文档定稿 | [01-背景与需求边界](specs/01-背景与需求边界.md) · [02-CLI协议PoC实测基线](specs/02-CLI协议PoC实测基线.md) |
 | **P0** | 底座与双引擎协议闭环 | 第 1 周 | 5 / 5 *(待 M-P0.5.3)* | Electron + React 19 + TS（`src/core/` 零 Electron + `IPatchbayTransport`）、SQLite 7 表、`agy`/`codex` 双引擎对话与入库 | `typecheck` + `test` + `build` 全绿；双引擎只读冒烟通过；完成人工 GUI 核验 | [03-P0底座施工图](specs/03-P0底座施工图.md) |
 | **P1** | 核心工作台、内联 Diff 与双 VCS | 第 2–4 周 | 6 / 6 *(待 3 项手测)* | 固定单层分组左栏 + 看板、模式锁 + 中文链接拦截、独立右栏 + 终端、CM6 全文内联 Diff、Git/SVN 视图、双阈值压缩 + TTL | 自动化单测全绿；无会话独立操作右栏；Git/SVN 与 Diff/Undo 实测无异常 | [04-P1工作台与Diff施工图](specs/04-P1工作台与Diff施工图.md) |
-| **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 0 / 8 | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
+| **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 1 / 8 | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 0 / 5 | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 0 / 5 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 
@@ -74,7 +74,7 @@
 
 ### P2：跨 Agent 编排、全局插件与可观测报表
 
-- [ ] **P2.0** [PLAN] [CHECKPOINT] 基于已拍板决策（零依赖 JSON 模板 / `sessions` 增量迁移 / 受控 `<webview>` 沙箱），在 Spec 中定稿 P2 `IPatchbayTransport` 增量方法签名与事件契约（仅文档冻结，暂停待人工审阅） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck`
+- [x] **P2.0** [PLAN] [CHECKPOINT] 基于已拍板决策（零依赖 JSON 模板 / `sessions` 增量迁移 / 受控 `<webview>` 沙箱），在 Spec 中定稿 P2 `IPatchbayTransport` 增量方法签名与事件契约（仅文档冻结，暂停待人工审阅） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck` | 交接: [P2.0-p2-contracts-freeze.md](handoff/P2.0-p2-contracts-freeze.md)
 - [ ] **P2.1a** 实现 `CodexExecAdapter`、编排模板加载器、`WorkflowOrchestrator` 状态机与 2 套内置模板（纯 `src/core/` + 单测） | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P2.1b** 打通编排 Transport/IPC 桥接、中栏 `WorkflowCanvas` 与交接文档抽屉 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P2.2** 会话引擎锁定、`sessions` 溯源迁移、`HandoffPackService` 与 `SwitchEngineModal` 双向切引擎续接 | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
