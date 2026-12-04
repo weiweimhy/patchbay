@@ -233,6 +233,20 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       sessionId,
       fileName
     )
+
+  prepareEngineSwitchHandoff = (
+    sessionId: string,
+    targetEngine: Parameters<IPatchbayTransport['prepareEngineSwitchHandoff']>[1]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['prepareEngineSwitchHandoff']>>(
+      'prepareEngineSwitchHandoff',
+      sessionId,
+      targetEngine
+    )
+  switchSessionEngine = (input: Parameters<IPatchbayTransport['switchSessionEngine']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['switchSessionEngine']>>('switchSessionEngine', input)
+  getSessionLineage = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getSessionLineage']>>('getSessionLineage', sessionId)
 }
 
 export const transport: IPatchbayTransport = new ElectronIpcTransport()

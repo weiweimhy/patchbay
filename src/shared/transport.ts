@@ -10,6 +10,7 @@ import type {
   ChatMessage,
   DiffBaselineSource,
   DiffMutationResult,
+  EngineSwitchPreview,
   EnvironmentProbeResult,
   FileContentResult,
   FileDiffSummary,
@@ -26,9 +27,12 @@ import type {
   Session,
   SessionBatchAction,
   SessionGroup,
+  SessionLineage,
   SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment,
+  SwitchSessionEngineInput,
+  SwitchSessionEngineResult,
   TerminalTabInfo,
   TtlCleanupResult,
   UsageRecord,
@@ -247,4 +251,12 @@ export interface IPatchbayTransport {
   abortWorkflow(runId: string): Promise<WorkflowRunState>
   listSessionHandoffs(sessionId: string): Promise<HandoffFileMeta[]>
   readSessionHandoff(sessionId: string, fileName: string): Promise<HandoffFileContent>
+
+  // Session Engine Switch & Lineage (P2.2)
+  prepareEngineSwitchHandoff(
+    sessionId: string,
+    targetEngine: EngineId
+  ): Promise<EngineSwitchPreview>
+  switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult>
+  getSessionLineage(sessionId: string): Promise<SessionLineage>
 }

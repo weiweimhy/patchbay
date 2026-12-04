@@ -117,6 +117,20 @@ export class PatchbayDatabase {
 
   private migrate(): void {
     this.db.exec(SCHEMA_SQL)
+    this.migrateSessionsLineageColumns()
+  }
+
+  private migrateSessionsLineageColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+    const columnNames = new Set(columns.map((col) => col.name))
+
+    if (!columnNames.has('parent_session_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN parent_session_id TEXT NULL')
+    }
+    if (!columnNames.has('handoff_path')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN handoff_path TEXT NULL')
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)')
   }
 
   close(): void {

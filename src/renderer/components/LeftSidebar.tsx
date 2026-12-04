@@ -215,6 +215,15 @@ export const LeftSidebar: React.FC = () => {
         )}
         <span className={`status-dot ${s.status}`} title={STATUS_LABEL[s.status]} />
         <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+        {s.parentSessionId && (
+          <span
+            className="badge"
+            style={{ fontSize: 10, padding: '1px 4px', opacity: 0.85 }}
+            title="由其他引擎会话切引擎续接而来"
+          >
+            ↳
+          </span>
+        )}
         <span className="ellipsis" title={s.title}>
           {s.title}
         </span>

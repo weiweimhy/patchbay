@@ -63,6 +63,8 @@ export interface Session {
   lastActiveAt: number
   archivedAt: number | null
   createdAt: number
+  readonly parentSessionId: string | null
+  readonly handoffPath: string | null
 }
 
 export interface UsageRecord {
@@ -416,4 +418,39 @@ export interface WorkflowTemplate {
   builtin: boolean
   filePath?: string | null
   steps: WorkflowStepDefinition[]
+}
+
+export interface EngineSwitchPreview {
+  sourceSessionId: string
+  sourceEngine: EngineId
+  targetEngine: EngineId
+  suggestedTitle: string
+  defaultFileName: string
+  handoffMarkdown: string
+  pendingDiffFiles: string[]
+  vcsSummary: string
+}
+
+export interface SwitchSessionEngineInput {
+  sourceSessionId: string
+  targetEngine: EngineId
+  title?: string
+  model?: string | null
+  mode?: UnifiedMode
+  handoffMarkdown: string
+  initialPrompt?: string
+  autoSend?: boolean
+}
+
+export interface SwitchSessionEngineResult {
+  newSession: Session
+  handoff: HandoffFileMeta
+  sourceSessionId: string
+}
+
+export interface SessionLineage {
+  sessionId: string
+  parent: Session | null
+  children: Session[]
+  handoffFileName: string | null
 }

@@ -78,7 +78,10 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'retryWorkflowStep',
   'abortWorkflow',
   'listSessionHandoffs',
-  'readSessionHandoff'
+  'readSessionHandoff',
+  'prepareEngineSwitchHandoff',
+  'switchSessionEngine',
+  'getSessionLineage'
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {

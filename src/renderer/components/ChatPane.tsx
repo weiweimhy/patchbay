@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { UnifiedMode } from '@shared/events'
-import type { FileSearchMatch, StagedAttachment } from '@shared/types'
+import type {
+  FileSearchMatch,
+  SessionLineage,
+  StagedAttachment,
+  SwitchSessionEngineResult
+} from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
@@ -8,6 +13,7 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
+import { SwitchEngineModal } from './SwitchEngineModal'
 import { WorkflowCanvas } from './WorkflowCanvas'
 
 function formatTokenCount(n: number | null | undefined): string {
@@ -22,8 +28,15 @@ function renderMarkdownHtml(md: string): string {
 }
 
 export const ChatPane: React.FC = () => {
-  const { projects, sessions, activeSessionId, selectedProjectId, updateSession } =
-    useWorkspaceStore()
+  const {
+    projects,
+    sessions,
+    activeSessionId,
+    selectedProjectId,
+    selectSession,
+    refreshWorkspace,
+    updateSession
+  } = useWorkspaceStore()
   const {
     messagesBySession,
     streamingBySession,
@@ -43,8 +56,12 @@ export const ChatPane: React.FC = () => {
   const {
     runsBySession,
     handoffsBySession,
+    drawerHandoff,
+    drawerLoading,
+    drawerError,
     loadSessionWorkflows,
     abortWorkflow,
+    openHandoffDrawer,
     closeHandoffDrawer
   } = useWorkflowStore()
 
@@ -71,6 +88,8 @@ export const ChatPane: React.FC = () => {
   })
   const [exportNotice, setExportNotice] = useState<string | null>(null)
   const [workflowOpen, setWorkflowOpen] = useState(false)
+  const [switchModalOpen, setSwitchModalOpen] = useState(false)
+  const [lineage, setLineage] = useState<SessionLineage | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -78,9 +97,40 @@ export const ChatPane: React.FC = () => {
       void loadSession(activeSessionId)
       void loadSessionWorkflows(activeSessionId)
       closeHandoffDrawer()
+      setSwitchModalOpen(false)
       setAttachments([])
     }
   }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer])
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setLineage(null)
+      return
+    }
+    let cancelled = false
+    void transport
+      .getSessionLineage(activeSessionId)
+      .then((res) => {
+        if (!cancelled) setLineage(res)
+      })
+      .catch(() => {
+        if (!cancelled) setLineage(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSessionId, sessions])
+
+  useEffect(() => {
+    if (workflowOpen || (!drawerHandoff && !drawerLoading && !drawerError)) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeHandoffDrawer()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [workflowOpen, drawerHandoff, drawerLoading, drawerError, closeHandoffDrawer])
 
   const messages = activeSessionId ? messagesBySession[activeSessionId] ?? [] : []
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
@@ -219,6 +269,28 @@ export const ChatPane: React.FC = () => {
     setTimeout(() => setExportNotice(null), 4000)
   }
 
+  const handleEngineSwitched = async (
+    result: SwitchSessionEngineResult,
+    opts: { initialPrompt: string; autoSend: boolean }
+  ) => {
+    setSwitchModalOpen(false)
+    await refreshWorkspace()
+    await selectSession(result.newSession.id)
+    if (opts.autoSend) {
+      const promptToRun =
+        opts.initialPrompt ||
+        '请先阅读上述跨引擎交接上下文并核对当前工作区状态，然后继续推进原会话未完成的任务。'
+      void sendPrompt({
+        sessionId: result.newSession.id,
+        text: promptToRun,
+        mode: result.newSession.mode,
+        model: result.newSession.model
+      })
+    } else if (opts.initialPrompt) {
+      setPromptText(opts.initialPrompt)
+    }
+  }
+
   if (!activeSession) {
     return (
       <section className="panel" style={{ alignItems: 'center', justifyContent: 'center', padding: 24 }}>
@@ -270,6 +342,13 @@ export const ChatPane: React.FC = () => {
             {((usageSummary?.cacheHitRate ?? 0) * 100).toFixed(0)}%
           </span>
 
+          <button
+            title="在目标引擎下创建关联续接会话并生成交接包（原会话保持独立）"
+            disabled={Boolean(runningWorkflow) || isSending}
+            onClick={() => setSwitchModalOpen(true)}
+          >
+            ⇄ 切换引擎继续
+          </button>
           <button
             title="手动生成 Checkpoint 并压缩上下文"
             disabled={Boolean(runningWorkflow) || isSending}
@@ -364,6 +443,64 @@ export const ChatPane: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Session Lineage Bar (Parent <-> Child Bidirectional Jump + Handoff Preview) */}
+      {lineage && (lineage.parent || lineage.children.length > 0 || lineage.handoffFileName) && (
+        <div className="lineage-bar">
+          {lineage.parent && (
+            <button
+              className="lineage-chip"
+              title={`跳回源会话：${lineage.parent.title}`}
+              onClick={() => void selectSession(lineage.parent!.id)}
+            >
+              <span>↳ 续接自</span>
+              <span className={`badge ${lineage.parent.engine}`}>
+                {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
+              </span>
+              <span className="ellipsis" style={{ maxWidth: 180 }}>
+                {lineage.parent.title}
+              </span>
+            </button>
+          )}
+
+          {lineage.handoffFileName && (
+            <button
+              className="lineage-chip"
+              title={`查看跨引擎交接包：${lineage.handoffFileName}`}
+              onClick={() => void openHandoffDrawer(activeSession.id, lineage.handoffFileName!)}
+            >
+              <span>📄 查看交接包</span>
+            </button>
+          )}
+
+          {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
+            <span className="badge" style={{ background: 'rgba(59, 130, 246, 0.2)', color: '#93c5fd' }}>
+              首轮发送自动注入交接上下文
+            </span>
+          )}
+
+          {lineage.children.length > 0 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: 'var(--text-2)' }}>↪ 已切引擎续接：</span>
+              {lineage.children.map((child) => (
+                <button
+                  key={child.id}
+                  className="lineage-chip"
+                  title={`跳转到续接会话：${child.title}`}
+                  onClick={() => void selectSession(child.id)}
+                >
+                  <span className={`badge ${child.engine}`}>
+                    {child.engine === 'agy' ? 'AGY' : 'CDX'}
+                  </span>
+                  <span className="ellipsis" style={{ maxWidth: 160 }}>
+                    {child.title}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {exportNotice && (
         <div
@@ -479,7 +616,13 @@ export const ChatPane: React.FC = () => {
           return (
             <div key={msg.id} className={`msg-card ${msg.role}`}>
               <div className="msg-meta">
-                <strong>{msg.role === 'user' ? '你' : activeSession.engine.toUpperCase()}</strong>
+                <strong>
+                  {msg.role === 'user'
+                    ? '你'
+                    : msg.role === 'system'
+                      ? '系统 · 跨引擎交接'
+                      : activeSession.engine.toUpperCase()}
+                </strong>
                 <span>{new Date(msg.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
               </div>
 
@@ -723,6 +866,67 @@ export const ChatPane: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Standalone Handoff Preview Drawer when WorkflowCanvas is collapsed */}
+      {!workflowOpen && (drawerHandoff || drawerLoading || drawerError) && (
+        <div className="wf-drawer-backdrop" onClick={() => closeHandoffDrawer()}>
+          <div className="wf-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="panel-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <strong className="ellipsis">
+                  {drawerHandoff ? drawerHandoff.fileName : '加载交接包...'}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {drawerHandoff && (
+                  <button
+                    onClick={() => {
+                      void navigator.clipboard.writeText(drawerHandoff.content)
+                    }}
+                  >
+                    复制原文
+                  </button>
+                )}
+                <button onClick={() => closeHandoffDrawer()}>关闭</button>
+              </div>
+            </div>
+            <div className="scroll-area" style={{ padding: 14 }} onClick={handleMarkdownClick}>
+              {drawerLoading && <div style={{ color: 'var(--text-2)' }}>正在读取交接包...</div>}
+              {drawerError && <div className="wf-error-banner">{drawerError}</div>}
+              {drawerHandoff && (
+                <>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--text-2)',
+                      fontFamily: 'var(--mono)',
+                      marginBottom: 10,
+                      wordBreak: 'break-all'
+                    }}
+                  >
+                    {drawerHandoff.filePath}
+                  </div>
+                  <div
+                    className="md-body"
+                    dangerouslySetInnerHTML={{
+                      __html: renderMarkdownHtml(drawerHandoff.content)
+                    }}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bidirectional Engine Switch Modal (P2.2) */}
+      <SwitchEngineModal
+        open={switchModalOpen}
+        session={activeSession}
+        onClose={() => setSwitchModalOpen(false)}
+        onSwitched={handleEngineSwitched}
+        onMarkdownLinkClick={handleMarkdownClick}
+      />
     </section>
   )
 }

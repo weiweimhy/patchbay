@@ -18,6 +18,7 @@ import type {
   ChatMessage,
   DiffBaselineSource,
   DiffMutationResult,
+  EngineSwitchPreview,
   EnvironmentProbeResult,
   FileContentResult,
   FileDiffSummary,
@@ -35,9 +36,12 @@ import type {
   Session,
   SessionBatchAction,
   SessionGroup,
+  SessionLineage,
   SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment,
+  SwitchSessionEngineInput,
+  SwitchSessionEngineResult,
   TerminalTabInfo,
   TtlCleanupResult,
   UsageRecord,
@@ -62,6 +66,7 @@ import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
 import { FileTreeService } from '../files/FileTreeService'
+import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { createPatchbayPaths, type PatchbayPaths } from '../paths'
 import { TerminalManager } from '../terminal/TerminalManager'
@@ -113,6 +118,7 @@ export class PatchbayCore {
   public readonly messageStore: SessionMessageStore
   public readonly events: EventRingBuffer
   public readonly handoffs: HandoffStore
+  public readonly handoffPack: HandoffPackService
   public readonly workflowTemplates: WorkflowTemplateLoader
   public readonly codexExec: CodexExecAdapter
   public readonly workflows: WorkflowOrchestrator
@@ -152,6 +158,13 @@ export class PatchbayCore {
     this.messageStore = new SessionMessageStore(this.paths)
     this.events = new EventRingBuffer(500)
     this.handoffs = new HandoffStore(this.paths)
+    this.handoffPack = new HandoffPackService({
+      repo: this.repo,
+      handoffs: this.handoffs,
+      messageStore: this.messageStore,
+      diff: this.diff,
+      vcs: this.vcs
+    })
     this.workflowTemplates = new WorkflowTemplateLoader(this.paths)
     this.codexExec = options?.codexExec ?? new CodexExecAdapter()
 
@@ -354,9 +367,15 @@ export class PatchbayCore {
         | 'sortOrder'
         | 'archivedAt'
       >
-    >
+    > & { engine?: never; parentSessionId?: never; handoffPath?: never }
   ): Session {
     const existing = this.repo.getSession(id)
+    const rawPatch = patch as Record<string, unknown>
+    if ('engine' in rawPatch && rawPatch.engine !== undefined) {
+      throw new Error(
+        `会话引擎已锁定${existing ? `（${existing.engine}）` : ''}，禁止直接改写 engine；请使用「切换引擎继续」创建关联续接会话。`
+      )
+    }
     if (patch.mode !== undefined && existing && patch.mode !== existing.mode) {
       throw new Error('请通过 setSessionMode 切换会话权限模式以确保底层引擎确认生效。')
     }
@@ -470,7 +489,10 @@ export class PatchbayCore {
         await this.adapters[session.engine].setMode(session.id, effectiveMode)
       }
 
-      // Persist user message immediately
+      // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
+      const resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(session, input.text)
+
+      // Persist clean user message immediately
       this.messageStore.appendMessage(session.id, {
         id: crypto.randomUUID(),
         sessionId: session.id,
@@ -506,7 +528,7 @@ export class PatchbayCore {
         {
           sessionId: session.id,
           cwd: project.rootPath,
-          text: input.text,
+          text: resolvedPrompt.promptText,
           mode: effectiveMode,
           model: effectiveModel,
           thoughtLevel: input.thoughtLevel ?? null,
@@ -515,6 +537,10 @@ export class PatchbayCore {
         },
         callbacks
       )
+
+      if (resolvedPrompt.injected) {
+        this.handoffPack.markHandoffInjected(session.id)
+      }
     } catch (err) {
       this.activeTurns.delete(session.id)
       this.repo.updateSession(session.id, {
@@ -944,6 +970,38 @@ export class PatchbayCore {
     return this.handoffs.read(sessionId, fileName)
   }
 
+  // ---------------- Session Engine Switch & Lineage (P2.2) ----------------
+
+  async prepareEngineSwitchHandoff(
+    sessionId: string,
+    targetEngine: EngineId
+  ): Promise<EngineSwitchPreview> {
+    return this.handoffPack.prepareEngineSwitchHandoff(sessionId, targetEngine)
+  }
+
+  async switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult> {
+    const created = this.handoffPack.createSwitchedSession(input)
+    if (input.autoSend) {
+      const initialText = input.initialPrompt?.trim() || DEFAULT_CONTINUATION_PROMPT
+      await this.sendPrompt({
+        sessionId: created.newSession.id,
+        text: initialText,
+        mode: created.newSession.mode,
+        model: created.newSession.model
+      })
+      const refreshed = this.repo.getSession(created.newSession.id) ?? created.newSession
+      return {
+        ...created,
+        newSession: refreshed
+      }
+    }
+    return created
+  }
+
+  getSessionLineage(sessionId: string): SessionLineage {
+    return this.handoffPack.getSessionLineage(sessionId)
+  }
+
   // ---------------- Shutdown ----------------
 
   async dispose(): Promise<void> {
@@ -1115,6 +1173,9 @@ export class PatchbayCore {
         }
 
         if (session) {
+          if (session.handoffPath) {
+            this.handoffPack.markHandoffInjected(session.id)
+          }
           if (usage) {
             this.repo.insertUsageRecord({
               sessionId: session.id,

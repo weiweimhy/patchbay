@@ -62,6 +62,8 @@ interface SessionRow {
   last_active_at: number
   archived_at: number | null
   created_at: number
+  parent_session_id: string | null
+  handoff_path: string | null
 }
 
 interface UsageRecordRow {
@@ -163,7 +165,9 @@ function mapSession(row: SessionRow): Session {
     tags: parseTags(row.tags_json),
     lastActiveAt: row.last_active_at,
     archivedAt: row.archived_at,
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    parentSessionId: row.parent_session_id ?? null,
+    handoffPath: row.handoff_path ?? null
   }
 }
 
@@ -471,15 +475,25 @@ export class PatchbayRepository {
     return row ? mapSession(row) : null
   }
 
+  listChildSessions(parentSessionId: string): Session[] {
+    const rows = this.db
+      .prepare('SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY created_at ASC')
+      .all(parentSessionId) as SessionRow[]
+    return rows.map(mapSession)
+  }
+
   createSession(input: {
+    id?: string
     projectId: string
     groupId?: string | null
     title?: string
     engine: EngineId
     model?: string | null
     mode?: UnifiedMode
+    parentSessionId?: string | null
+    handoffPath?: string | null
   }): Session {
-    const id = crypto.randomUUID()
+    const id = input.id?.trim() || crypto.randomUUID()
     const now = Date.now()
     const maxOrder =
       (this.db
@@ -496,8 +510,9 @@ export class PatchbayRepository {
         `INSERT INTO sessions (
           id, project_id, group_id, title, engine, external_session_id,
           model, mode, status, unread, pinned, never_expire, sort_order,
-          tags_json, last_active_at, archived_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, ?, '[]', ?, NULL, ?)`
+          tags_json, last_active_at, archived_at, created_at,
+          parent_session_id, handoff_path
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, ?, '[]', ?, NULL, ?, ?, ?)`
       )
       .run(
         id,
@@ -509,7 +524,9 @@ export class PatchbayRepository {
         input.mode ?? 'approve-edits',
         maxOrder + 1,
         now,
-        now
+        now,
+        input.parentSessionId ?? null,
+        input.handoffPath ?? null
       )
     return this.getSession(id)!
   }
@@ -533,10 +550,16 @@ export class PatchbayRepository {
         | 'lastActiveAt'
         | 'archivedAt'
       >
-    >
+    > & { engine?: never; parentSessionId?: never; handoffPath?: never }
   ): Session {
     const existing = this.getSession(id)
     if (!existing) throw new Error(`Session not found: ${id}`)
+    const rawPatch = patch as Record<string, unknown>
+    if ('engine' in rawPatch && rawPatch.engine !== undefined) {
+      throw new Error(
+        `会话引擎已锁定（${existing.engine}），禁止直接改写 engine 字段；请使用「切换引擎继续」创建关联续接会话。`
+      )
+    }
     const nextGroupId = patch.groupId !== undefined ? patch.groupId : existing.groupId
     if (nextGroupId) {
       const grp = this.getSessionGroup(nextGroupId)
