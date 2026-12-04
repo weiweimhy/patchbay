@@ -1,0 +1,347 @@
+import React, { useMemo, useState } from 'react'
+import type { EngineId, UnifiedMode } from '@shared/events'
+import type { RemoteEffectivePolicy } from '@shared/gateway'
+import type { Session } from '@shared/types'
+import { useChatStore } from '../stores/chatStore'
+import { useWorkspaceStore } from '../stores/workspaceStore'
+import { getAllowedMobileModes, getBoardSessions } from './weakNetworkHelpers'
+
+interface MobileBoardTabProps {
+  policy: RemoteEffectivePolicy | null
+  readOnlyDegraded: boolean
+  onOpenSession: (sessionId: string) => void
+  onOpenChanges: () => void
+}
+
+const STATUS_LABEL: Record<Session['status'], string> = {
+  idle: '空闲',
+  running: '运行中',
+  'waiting-approval': '等审批',
+  'completed-unread': '已完成未读',
+  error: '报错'
+}
+
+const MODE_LABEL: Record<UnifiedMode, string> = {
+  'read-only': '只读',
+  'approve-edits': '审批',
+  auto: '自动'
+}
+
+function formatRelativeTime(ts: number): string {
+  const diff = Math.max(0, Date.now() - ts)
+  const mins = Math.floor(diff / 60_000)
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  return `${Math.floor(hours / 24)} 天前`
+}
+
+export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
+  policy,
+  readOnlyDegraded,
+  onOpenSession,
+  onOpenChanges
+}) => {
+  const {
+    projects,
+    sessions,
+    selectedProjectId,
+    activeSessionId,
+    settings,
+    selectProject,
+    createSession,
+    refreshWorkspace
+  } = useWorkspaceStore()
+  const approvalsBySession = useChatStore((s) => s.approvalsBySession)
+
+  const [query, setQuery] = useState('')
+  const [projectFilter, setProjectFilter] = useState<string>('all')
+  const [refreshing, setRefreshing] = useState(false)
+  const [showCreateForm, setShowCreateForm] = useState(false)
+  const [newProjectId, setNewProjectId] = useState<string>('')
+  const [newEngine, setNewEngine] = useState<EngineId>(settings?.defaultEngine ?? 'agy')
+  const [newMode, setNewMode] = useState<UnifiedMode>('approve-edits')
+  const [newTitle, setNewTitle] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+
+  const allowedModes = useMemo(() => getAllowedMobileModes(policy), [policy])
+  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects])
+
+  const boardSessions = useMemo(() => getBoardSessions(sessions), [sessions])
+
+  const priorityBoard = useMemo(
+    () =>
+      boardSessions.filter(
+        (s) =>
+          s.status === 'waiting-approval' ||
+          s.status === 'running' ||
+          s.status === 'error' ||
+          s.unread ||
+          s.pinned ||
+          (approvalsBySession[s.id]?.length ?? 0) > 0
+      ),
+    [boardSessions, approvalsBySession]
+  )
+
+  const filteredSessions = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return boardSessions.filter((s) => {
+      if (projectFilter !== 'all' && s.projectId !== projectFilter) return false
+      if (!q) return true
+      const proj = projectById.get(s.projectId)
+      const hay = `${s.title} ${proj?.name ?? ''} ${s.tags.join(' ')}`.toLowerCase()
+      return hay.includes(q)
+    })
+  }, [boardSessions, projectFilter, query, projectById])
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    try {
+      await refreshWorkspace()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const targetProjectId = newProjectId || selectedProjectId || projects[0]?.id
+    if (!targetProjectId) {
+      setCreateError('当前主机暂无可用项目，请先在桌面主机端添加项目。')
+      return
+    }
+    setCreating(true)
+    setCreateError(null)
+    try {
+      const safeMode = allowedModes.includes(newMode) ? newMode : 'approve-edits'
+      const created = await createSession({
+        projectId: targetProjectId,
+        engine: newEngine,
+        mode: safeMode,
+        title: newTitle.trim() || undefined
+      })
+      setNewTitle('')
+      setShowCreateForm(false)
+      onOpenSession(created.id)
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <div className="mobile-tab-page">
+      <div className="mobile-section-bar">
+        <input
+          type="search"
+          className="mobile-search-input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索会话标题、项目或标签…"
+        />
+        <button
+          type="button"
+          disabled={refreshing || readOnlyDegraded}
+          onClick={() => void handleRefresh()}
+        >
+          {refreshing ? '刷新中' : '刷新'}
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={readOnlyDegraded || projects.length === 0}
+          onClick={() => {
+            setNewProjectId(selectedProjectId ?? projects[0]?.id ?? '')
+            setShowCreateForm((v) => !v)
+          }}
+        >
+          + 新会话
+        </button>
+      </div>
+
+      {showCreateForm && (
+        <form className="mobile-card mobile-create-card" onSubmit={(e) => void handleCreateSession(e)}>
+          <div className="mobile-card-title">新建远程会话</div>
+          {createError && <div className="mobile-error-banner">{createError}</div>}
+          <label className="mobile-field">
+            <span>所属项目</span>
+            <select
+              value={newProjectId || selectedProjectId || projects[0]?.id || ''}
+              onChange={(e) => setNewProjectId(e.target.value)}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} [{p.vcsType.toUpperCase()}]
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="mobile-inline-grid">
+            <label className="mobile-field">
+              <span>引擎</span>
+              <select value={newEngine} onChange={(e) => setNewEngine(e.target.value as EngineId)}>
+                <option value="agy">AGY</option>
+                <option value="codex">Codex</option>
+              </select>
+            </label>
+            <label className="mobile-field">
+              <span>权限模式</span>
+              <select
+                value={allowedModes.includes(newMode) ? newMode : 'approve-edits'}
+                onChange={(e) => setNewMode(e.target.value as UnifiedMode)}
+              >
+                {allowedModes.map((m) => (
+                  <option key={m} value={m}>
+                    {MODE_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="mobile-field">
+            <span>会话标题（可选）</span>
+            <input
+              type="text"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="留空将使用默认标题"
+            />
+          </label>
+          {policy?.forceApprovalForRemote !== false && (
+            <div className="mobile-muted-hint">
+              主机策略启用了「远端强制审批」，已自动禁用 <code>auto</code> 自动执行模式。
+            </div>
+          )}
+          <div className="mobile-row-actions">
+            <button type="button" onClick={() => setShowCreateForm(false)}>
+              取消
+            </button>
+            <button type="submit" className="primary" disabled={creating}>
+              {creating ? '创建中…' : '创建并进入对话'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Cross-project active / waiting-approval / pinned board */}
+      <section className="mobile-section">
+        <div className="mobile-section-heading">
+          <span>跨项目活跃与待审批看板</span>
+          <span className="badge">{priorityBoard.length}</span>
+        </div>
+        {priorityBoard.length === 0 ? (
+          <div className="mobile-empty-card">当前暂无活跃、待审批或置顶会话。</div>
+        ) : (
+          <div className="mobile-card-list">
+            {priorityBoard.map((s) => {
+              const proj = projectById.get(s.projectId)
+              const pendingCount = approvalsBySession[s.id]?.length ?? 0
+              const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''} ${isWaiting ? 'waiting' : ''}`}
+                  onClick={() => onOpenSession(s.id)}
+                >
+                  <div className="mobile-session-top">
+                    <span className={`status-dot ${s.status}`} />
+                    <span className="project-badge">[{proj?.name ?? '未知项目'}]</span>
+                    <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+                    <span className="mobile-status-chip">{STATUS_LABEL[s.status]}</span>
+                    {pendingCount > 0 && (
+                      <span className="mobile-approval-pill">待审批 {pendingCount}</span>
+                    )}
+                    {s.pinned && <span className="badge">Pin</span>}
+                  </div>
+                  <div className="mobile-session-title">{s.title}</div>
+                  <div className="mobile-session-meta">
+                    <span>模式：{MODE_LABEL[s.mode]}</span>
+                    <span>{formatRelativeTime(s.lastActiveAt)}</span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Project pills & project-scoped sessions */}
+      <section className="mobile-section">
+        <div className="mobile-section-heading">
+          <span>项目与全部会话</span>
+          <span className="badge">{filteredSessions.length}</span>
+        </div>
+
+        <div className="mobile-chip-row">
+          <button
+            type="button"
+            className={`mobile-chip ${projectFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setProjectFilter('all')}
+          >
+            全部项目 ({projects.length})
+          </button>
+          {projects.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`mobile-chip ${projectFilter === p.id ? 'active' : ''}`}
+              onClick={() => {
+                setProjectFilter(p.id)
+                selectProject(p.id)
+              }}
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+
+        {projectFilter !== 'all' && (
+          <div className="mobile-project-quickbar">
+            <span className="ellipsis">
+              当前项目：{projectById.get(projectFilter)?.name ?? ''}（
+              {projectById.get(projectFilter)?.vcsType.toUpperCase() ?? 'NONE'}）
+            </span>
+            <button type="button" className="ghost" onClick={onOpenChanges}>
+              查看项目改动与历史 →
+            </button>
+          </div>
+        )}
+
+        {filteredSessions.length === 0 ? (
+          <div className="mobile-empty-card">没有匹配的会话记录。</div>
+        ) : (
+          <div className="mobile-card-list">
+            {filteredSessions.map((s) => {
+              const proj = projectById.get(s.projectId)
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''}`}
+                  onClick={() => onOpenSession(s.id)}
+                >
+                  <div className="mobile-session-top">
+                    <span className={`status-dot ${s.status}`} />
+                    <span className="project-badge">[{proj?.name ?? '未知项目'}]</span>
+                    <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+                    <span className="mobile-status-chip">{STATUS_LABEL[s.status]}</span>
+                    {s.unread && <span className="mobile-unread-dot" title="未读" />}
+                  </div>
+                  <div className="mobile-session-title">{s.title}</div>
+                  <div className="mobile-session-meta">
+                    <span>{s.model ?? '默认模型'}</span>
+                    <span>{formatRelativeTime(s.lastActiveAt)}</span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}

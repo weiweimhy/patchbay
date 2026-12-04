@@ -1,0 +1,25 @@
+{
+  "name": "Patchbay Remote",
+  "short_name": "Patchbay",
+  "description": "跨 Agent 编排与审阅工作台轻量移动视图（零业务缓存）",
+  "start_url": "./?view=mobile",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f1117",
+  "theme_color": "#0f1117",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

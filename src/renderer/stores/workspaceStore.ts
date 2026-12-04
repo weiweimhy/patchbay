@@ -9,7 +9,7 @@ import type {
   SessionBatchAction,
   SessionGroup
 } from '@shared/types'
-import { transport } from '../transport/ElectronIpcTransport'
+import { getTransportMode, transport } from '../transport/ElectronIpcTransport'
 import { shouldShowOnboarding } from '../utils/onboardingHelpers'
 
 interface WorkspaceState {
@@ -132,9 +132,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         transport.probeEnvironment()
       ])
       const firstProjectId = ws.projects[0]?.id ?? null
-      const openOnboarding = shouldShowOnboarding(settings, ws.projects.length)
+      const isLocalMode = getTransportMode() === 'local-ipc'
+      const openOnboarding = isLocalMode && shouldShowOnboarding(settings, ws.projects.length)
       let effectiveSettings = settings
-      if (ws.projects.length > 0 && !settings.onboardingCompleted) {
+      if (isLocalMode && ws.projects.length > 0 && !settings.onboardingCompleted) {
         try {
           effectiveSettings = await transport.updateSettings({ onboardingCompleted: true })
         } catch {

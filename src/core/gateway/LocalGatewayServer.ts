@@ -201,7 +201,18 @@ export class LocalGatewayServer {
       if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return json(res, 404, { error: 'Not Found' })
       file = fs.realpathSync(target)
     } catch { return json(res, 403, { error: 'Forbidden' }) }
-    res.writeHead(200, { 'Content-Type': mime[path.extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' })
+    const ext = path.extname(file)
+    const cacheControl =
+      ext === '.html' || ext === '.webmanifest'
+        ? 'no-cache, no-store, must-revalidate'
+        : route.startsWith('/assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'no-cache'
+    res.writeHead(200, {
+      'Content-Type': mime[ext] ?? 'application/octet-stream',
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff'
+    })
     if (req.method === 'HEAD') res.end()
     else await pipeline(fs.createReadStream(file), res)
   }

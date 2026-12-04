@@ -208,14 +208,16 @@ export class SvnProvider implements IVcsProvider {
     repoPath: string,
     opts: { limit: number; filePath?: string; offset?: number }
   ): Promise<VcsCommit[]> {
-    const args = ['log', '--xml', '-v', '-l', String(Math.max(1, opts.limit))]
+    const offset = Math.max(0, opts.offset ?? 0)
+    const limit = Math.max(1, opts.limit)
+    const args = ['log', '--xml', '-v', '-l', String(offset + limit)]
     if (opts.filePath) {
       args.push(normalizeRelPath(opts.filePath))
     }
     const res = await this.runner(this.getSvnExecutable(), repoPath, args)
     if (res.exitCode !== 0) return []
     const all = parseSvnLogXml(res.stdout.toString('utf8'))
-    return opts.offset ? all.slice(opts.offset) : all
+    return all.slice(offset, offset + limit)
   }
 
   private async getRepoRelativePrefix(repoPath: string): Promise<string | null> {
