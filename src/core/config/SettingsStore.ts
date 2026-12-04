@@ -1,5 +1,10 @@
 import fs from 'node:fs'
-import type { AutoCompactConfig, PatchbaySettings, TtlPolicyConfig } from '@shared/types'
+import type {
+  AutoCompactConfig,
+  PatchbaySettings,
+  PluginDockSettings,
+  TtlPolicyConfig
+} from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 
 export const DEFAULT_AUTO_COMPACT: AutoCompactConfig = {
@@ -17,12 +22,23 @@ export const DEFAULT_TTL_POLICY: TtlPolicyConfig = {
   maxDiskBytes: 2 * 1024 * 1024 * 1024 // 2GB
 }
 
+export const PLUGIN_DOCK_MIN_WIDTH = 240
+export const PLUGIN_DOCK_MAX_WIDTH = 720
+
+export const DEFAULT_PLUGIN_DOCK: PluginDockSettings = {
+  collapsed: false,
+  width: 360,
+  activePluginId: null,
+  autoHibernateMinutes: null
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   svnPath: null,
   defaultEngine: 'agy',
   defaultMode: 'approve-edits',
   autoCompact: DEFAULT_AUTO_COMPACT,
-  ttl: DEFAULT_TTL_POLICY
+  ttl: DEFAULT_TTL_POLICY,
+  pluginDock: DEFAULT_PLUGIN_DOCK
 }
 
 function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): PatchbaySettings {
@@ -81,6 +97,32 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
         typeof input.ttl?.maxDiskBytes === 'number' && input.ttl.maxDiskBytes >= 10 * 1024 * 1024
           ? input.ttl.maxDiskBytes
           : DEFAULT_TTL_POLICY.maxDiskBytes
+    },
+    pluginDock: {
+      collapsed:
+        typeof input.pluginDock?.collapsed === 'boolean'
+          ? input.pluginDock.collapsed
+          : DEFAULT_PLUGIN_DOCK.collapsed,
+      width:
+        typeof input.pluginDock?.width === 'number' && Number.isFinite(input.pluginDock.width)
+          ? Math.min(
+              PLUGIN_DOCK_MAX_WIDTH,
+              Math.max(PLUGIN_DOCK_MIN_WIDTH, Math.round(input.pluginDock.width))
+            )
+          : DEFAULT_PLUGIN_DOCK.width,
+      activePluginId:
+        typeof input.pluginDock?.activePluginId === 'string' &&
+        input.pluginDock.activePluginId.trim()
+          ? input.pluginDock.activePluginId.trim()
+          : null,
+      autoHibernateMinutes:
+        input.pluginDock?.autoHibernateMinutes === null
+          ? null
+          : typeof input.pluginDock?.autoHibernateMinutes === 'number' &&
+              Number.isFinite(input.pluginDock.autoHibernateMinutes) &&
+              input.pluginDock.autoHibernateMinutes >= 1
+            ? Math.floor(input.pluginDock.autoHibernateMinutes)
+            : DEFAULT_PLUGIN_DOCK.autoHibernateMinutes
     }
   }
 }
@@ -137,7 +179,10 @@ export class SettingsStore {
               : current.autoCompact.overrides
           }
         : current.autoCompact,
-      ttl: patch.ttl ? { ...current.ttl, ...patch.ttl } : current.ttl
+      ttl: patch.ttl ? { ...current.ttl, ...patch.ttl } : current.ttl,
+      pluginDock: patch.pluginDock
+        ? { ...current.pluginDock, ...patch.pluginDock }
+        : current.pluginDock
     })
     this.writeAtomic(next)
     this.cached = next

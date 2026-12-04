@@ -236,6 +236,7 @@ export interface PatchbaySettings {
   defaultMode: UnifiedMode
   autoCompact: AutoCompactConfig
   ttl: TtlPolicyConfig
+  pluginDock: PluginDockSettings
 }
 
 export interface FileTreeEntry {

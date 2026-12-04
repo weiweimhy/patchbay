@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react'
 import { ChatPane } from './components/ChatPane'
+import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { LeftSidebar } from './components/LeftSidebar'
 import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
@@ -30,11 +31,14 @@ export const App: React.FC = () => {
   }, [bootstrap, handleEnvelope, handleWorkflowEnvelope])
 
   return (
-    <main className="app-shell">
-      <LeftSidebar />
-      <ChatPane />
-      <RightWorkbench />
+    <>
+      <main className="app-shell">
+        <LeftSidebar />
+        <ChatPane />
+        <RightWorkbench />
+        <GlobalPluginDock />
+      </main>
       <SettingsModal />
-    </main>
+    </>
   )
 }
