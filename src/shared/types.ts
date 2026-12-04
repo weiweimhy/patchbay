@@ -1,4 +1,11 @@
-import type { EngineId, ModelOption, RateLimitInfo, UnifiedMode, UnifiedUsage } from './events'
+import type {
+  EngineId,
+  ModelOption,
+  RateLimitInfo,
+  UnifiedMode,
+  UnifiedUsage,
+  WorkflowStepExecutor
+} from './events'
 
 export type VcsKind = 'git' | 'svn' | 'none'
 
@@ -373,4 +380,40 @@ export interface SessionRuntimeState {
   models: ModelOption[]
   rateLimit?: RateLimitInfo
   pendingApprovals: PendingApproval[]
+}
+
+export interface HandoffFileMeta {
+  sessionId: string
+  fileName: string
+  filePath: string
+  size: number
+  updatedAt: number
+}
+
+export interface HandoffFileContent extends HandoffFileMeta {
+  content: string
+}
+
+export interface WorkflowStepDefinition {
+  id: string
+  name: string
+  engine: EngineId
+  executor?: WorkflowStepExecutor
+  mode: UnifiedMode
+  model?: string | null
+  thoughtLevel?: string | null
+  promptTemplate: string
+  parallelGroup?: string | null
+  outputFileName?: string
+  continueOnError?: boolean
+}
+
+export interface WorkflowTemplate {
+  id: string
+  name: string
+  description: string
+  version: number
+  builtin: boolean
+  filePath?: string | null
+  steps: WorkflowStepDefinition[]
 }
