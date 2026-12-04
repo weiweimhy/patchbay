@@ -11,16 +11,30 @@ export interface TerminalManagerOptions {
 }
 
 interface TerminalInstance {
-  pid: number
   info: TerminalTabInfo
   proc: pty.IPty
 }
 
-function resolveDefaultShell(): { shell: string; args: string[] } {
-  if (process.platform === 'win32') {
-    return { shell: 'powershell.exe', args: ['-NoLogo'] }
+export function resolveDefaultShell(platform: NodeJS.Platform = process.platform): { shell: string; args: string[] } {
+  if (platform === 'win32') {
+    return {
+      shell: 'powershell.exe',
+      args: ['-NoLogo', '-NoExit', '-Command',
+        '$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)']
+    }
   }
   return { shell: process.env.SHELL || '/bin/bash', args: [] }
+}
+
+export function buildTerminalEnv(baseEnv: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const env = { ...baseEnv }
+  if (platform === 'win32') {
+    // Windows environment keys are case-insensitive even when the copy is not.
+    const keys = new Set(Object.keys(env).map((key) => key.toUpperCase()))
+    if (!keys.has('PYTHONUTF8')) env.PYTHONUTF8 = '1'
+    if (!keys.has('LANG')) env.LANG = 'C.UTF-8'
+  }
+  return env
 }
 
 export class TerminalManager {
@@ -57,7 +71,7 @@ export class TerminalManager {
       cols: 100,
       rows: 26,
       cwd,
-      env: { ...process.env } as Record<string, string>
+      env: buildTerminalEnv()
     })
 
     const info: TerminalTabInfo = {
@@ -70,7 +84,7 @@ export class TerminalManager {
       createdAt: Date.now()
     }
 
-    const inst: TerminalInstance = { info, proc, pid: proc.pid }
+    const inst: TerminalInstance = { info, proc }
     this.instances.set(terminalId, inst)
 
     proc.onData((data) => {
@@ -111,7 +125,8 @@ export class TerminalManager {
     inst.info.alive = false
     this.instances.delete(terminalId)
     this.closing.add(inst)
-    const kill = (this.options.killProcessTree ?? terminateProcessTree)(inst.pid, () => inst.proc.kill())
+    // ConPTY publishes the real shell PID after the first data-pipe connection.
+    const kill = (this.options.killProcessTree ?? terminateProcessTree)(inst.proc.pid, () => inst.proc.kill())
     this.pendingKills.add(kill)
     const done = (): void => {
       this.pendingKills.delete(kill)
@@ -139,7 +154,7 @@ export class TerminalManager {
     const kill = this.options.killProcessTreeSync ?? terminateProcessTreeSync
     for (const inst of remaining) {
       inst.info.alive = false
-      kill(inst.pid, () => inst.proc.kill())
+      kill(inst.proc.pid, () => inst.proc.kill())
     }
   }
 

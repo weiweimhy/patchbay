@@ -9,14 +9,58 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+function decodeBasicHtmlEntities(input: string): string {
+  return input.replace(/&(?:#(\d+)|#x([0-9a-f]+)|tab|newline|colon);/gi, (full, dec, hex) => {
+    if (dec) {
+      const cp = Number.parseInt(dec, 10)
+      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    const lower = full.toLowerCase()
+    if (lower === '&tab;') return '\t'
+    if (lower === '&newline;') return '\n'
+    if (lower === '&colon;') return ':'
+    return full
+  })
+}
+
 function isSafeHref(href: string | null | undefined): boolean {
   if (!href) return false
-  const normalized = href.trim().replace(/[\u0000-\u0020]+/g, '').toLowerCase()
-  if (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:')
-  ) {
+  const trimmed = href.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false
+
+  const checkScheme = (candidate: string): boolean => {
+    const compact = candidate.replace(/[\u0000-\u0020]+/g, '').toLowerCase()
+    if (
+      compact.startsWith('javascript:') ||
+      compact.startsWith('vbscript:') ||
+      compact.startsWith('data:') ||
+      compact.startsWith('blob:') ||
+      compact.startsWith('about:') ||
+      compact.startsWith('chrome:')
+    ) {
+      return false
+    }
+    // Block UNC paths and remote file:// hosts
+    if (
+      compact.startsWith('\\\\') ||
+      compact.startsWith('//') ||
+      (compact.startsWith('file://') && !/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(compact))
+    ) {
+      return false
+    }
+    return true
+  }
+
+  const entityDecoded = decodeBasicHtmlEntities(trimmed)
+  if (!checkScheme(trimmed) || !checkScheme(entityDecoded)) return false
+  try {
+    const uriDecoded = decodeURIComponent(entityDecoded.replace(/%(?![0-9a-f]{2})/gi, '%25'))
+    if (!checkScheme(uriDecoded) || !checkScheme(decodeBasicHtmlEntities(uriDecoded))) return false
+  } catch {
     return false
   }
   return true

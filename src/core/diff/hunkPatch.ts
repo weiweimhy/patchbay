@@ -1,8 +1,9 @@
 import type { DiffHunk } from '@shared/types'
+import { stripUtf8Bom } from '../files/FileTreeService'
 
 export function splitLinesNormalized(text: string): { lines: string[]; trailingNewline: boolean } {
-  if (text.length === 0) return { lines: [], trailingNewline: false }
-  const normalized = text.replace(/\r\n/g, '\n')
+  const normalized = stripUtf8Bom(text).replace(/\r\n/g, '\n')
+  if (!normalized) return { lines: [], trailingNewline: false }
   const trailingNewline = normalized.endsWith('\n')
   const raw = trailingNewline ? normalized.slice(0, -1) : normalized
   return {
@@ -119,6 +120,11 @@ export function computeDiffHunks(baselineText: string, diskText: string): DiffHu
   const oldNorm = splitLinesNormalized(baselineText)
   const newNorm = splitLinesNormalized(diskText)
   const ops = computeLineOps(oldNorm.lines, newNorm.lines)
+  // An otherwise equal final line changes when its EOF newline changes.
+  const last = ops.at(-1)
+  if (last?.kind === 'equal' && oldNorm.trailingNewline !== newNorm.trailingNewline) {
+    ops.splice(-1, 1, { ...last, kind: 'delete' }, { ...last, kind: 'insert' })
+  }
 
   const hunks: DiffHunk[] = []
   let i = 0
@@ -180,7 +186,9 @@ export function applyHunkToBaseline(
   const startIdx = Math.max(0, target.oldStart - 1)
   lines.splice(startIdx, target.oldLines, ...target.addedLines)
 
-  const trailingNewline = base.lines.length === 0 ? disk.trailingNewline : base.trailingNewline
+  const touchesEof = startIdx + target.oldLines === base.lines.length &&
+    target.newStart - 1 + target.newLines === disk.lines.length
+  const trailingNewline = touchesEof ? disk.trailingNewline : base.trailingNewline
   return joinLinesWithEnding(lines, lineEnding, trailingNewline)
 }
 
@@ -203,6 +211,8 @@ export function revertHunkOnDisk(
   const startIdx = Math.max(0, target.newStart - 1)
   lines.splice(startIdx, target.newLines, ...target.removedLines)
 
-  const trailingNewline = disk.lines.length === 0 ? base.trailingNewline : disk.trailingNewline
+  const touchesEof = startIdx + target.newLines === disk.lines.length &&
+    target.oldStart - 1 + target.oldLines === base.lines.length
+  const trailingNewline = touchesEof ? base.trailingNewline : disk.trailingNewline
   return joinLinesWithEnding(lines, lineEnding, trailingNewline)
 }

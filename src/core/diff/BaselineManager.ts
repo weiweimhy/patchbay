@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DiffBaselineRecord, DiffBaselineState } from '@shared/types'
 import type { PatchbayRepository } from '../db/repositories'
-import { normalizeRelPath, resolveSafeProjectPath } from '../files/FileTreeService'
+import { normalizeRelPath, resolveProjectFile, trashBaseName } from '../files/FileTreeService'
 import type { PatchbayPaths } from '../paths'
 
 export interface BaselineSnapshot {
@@ -37,19 +37,18 @@ export class BaselineManager {
    * if not already captured for this session. NEVER writes into user project workspace.
    */
   captureIfMissing(sessionId: string, projectRoot: string, relPath: string): DiffBaselineRecord {
-    const normalized = normalizeRelPath(relPath)
+    const { absPath, relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const existing = this.repo.getDiffBaseline(sessionId, normalized)
     if (existing) return existing
 
     this.paths.ensureSessionDirs(sessionId)
-    const absPath = resolveSafeProjectPath(projectRoot, normalized)
     const now = Date.now()
 
     if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
       const buf = fs.readFileSync(absPath)
       const blobPath = this.blobPathFor(sessionId, normalized)
       fs.writeFileSync(blobPath, buf)
-      this.recordObservedDiskContent(sessionId, normalized, buf.toString('utf8'))
+      this.recordObservedDiskContent(sessionId, normalized, buf)
       return this.repo.upsertDiffBaseline({
         sessionId,
         relPath: normalized,
@@ -153,13 +152,12 @@ export class BaselineManager {
   }
 
   softDeleteToTrash(sessionId: string, projectRoot: string, relPath: string): string | null {
-    const normalized = normalizeRelPath(relPath)
-    const absPath = resolveSafeProjectPath(projectRoot, normalized)
+    const { absPath, relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) return null
     this.paths.ensureSessionDirs(sessionId)
     const trashDir = this.paths.sessionTrashDir(sessionId)
     const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 10)
-    const baseName = path.basename(normalized).replace(/[\\/:*?"<>|]/g, '_')
+    const baseName = trashBaseName(normalized)
     const trashPath = path.join(trashDir, `${Date.now()}-${hash}-${baseName}`)
     fs.copyFileSync(absPath, trashPath)
     fs.unlinkSync(absPath)

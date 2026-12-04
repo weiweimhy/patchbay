@@ -10,7 +10,7 @@ import type {
   VcsKind
 } from '@shared/types'
 import type { SettingsStore } from '../config/SettingsStore'
-import { normalizeRelPath, resolveSafeProjectPath } from '../files/FileTreeService'
+import { resolveProjectFile, resolveSafeProjectPath, trashBaseName } from '../files/FileTreeService'
 import type { PatchbayPaths } from '../paths'
 import { GitProvider, isGitRepo } from './GitProvider'
 import { SvnProvider, isSvnRepo } from './SvnProvider'
@@ -104,8 +104,7 @@ export class VcsService {
 
     const results: VcsDiscardResult[] = []
     for (const rawRel of relPaths) {
-      const normalized = normalizeRelPath(rawRel)
-      const absPath = resolveSafeProjectPath(repoPath, normalized)
+      const { absPath, relPath: normalized } = resolveProjectFile(repoPath, rawRel)
       if (fs.existsSync(absPath) && fs.statSync(absPath).isDirectory()) {
         throw new Error(`安全护栏拒绝直接 Discard 目录：${normalized}`)
       }
@@ -113,7 +112,7 @@ export class VcsService {
       let trashPath: string | null = null
       if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
         const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 10)
-        const baseName = path.basename(normalized).replace(/[\\/:*?"<>|]/g, '_')
+        const baseName = trashBaseName(normalized)
         trashPath = path.join(trashDir, `${Date.now()}-${hash}-${baseName}`)
         fs.copyFileSync(absPath, trashPath)
       }

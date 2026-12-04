@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
-import { normalizeRelPath, resolveSafeProjectPath } from '../files/FileTreeService'
+import { normalizeRelPath, resolveProjectFile } from '../files/FileTreeService'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
 import type { IVcsProvider } from './types'
 
@@ -61,10 +61,10 @@ export class GitProvider implements IVcsProvider {
 
   constructor(private readonly runner: GitRunner = defaultGitRunner) {}
 
-  private async getSubdirPrefix(repoPath: string): Promise<string> {
+  private async getSubdirPrefix(repoPath: string): Promise<string | null> {
     const res = await this.runner(repoPath, ['rev-parse', '--show-prefix'])
-    if (res.exitCode !== 0) return ''
-    return normalizeRelPath(res.stdout.toString('utf8').trim())
+    if (res.exitCode !== 0) return null
+    return normalizeRelPath(res.stdout.toString('utf8').replace(/\r?\n$/, ''))
   }
 
   async getStatus(repoPath: string): Promise<VcsFileStatus[]> {
@@ -127,7 +127,7 @@ export class GitProvider implements IVcsProvider {
     rev = 'HEAD'
   ): Promise<Buffer | null> {
     const normalized = normalizeRelPath(relPath)
-    const res = await this.runner(repoPath, ['show', `${rev}:${normalized}`])
+    const res = await this.runner(repoPath, ['show', `${rev}:./${normalized}`])
     if (res.exitCode !== 0) return null
     return res.stdout
   }
@@ -172,30 +172,34 @@ export class GitProvider implements IVcsProvider {
       'diff-tree',
       '--no-commit-id',
       '--name-status',
+      '-M',
       '-r',
       '--root',
       rev
     ])
-    if (res.exitCode !== 0) return []
-    const lines = res.stdout
-      .toString('utf8')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
+    if (res.exitCode !== 0 || !res.stdout.length) return []
+    const prefix = await this.getSubdirPrefix(repoPath)
+    if (prefix === null) return []
+    const projectPath = (file: string): string =>
+      !prefix ? file : file.startsWith(prefix + '/') ? file.slice(prefix.length + 1) : ''
 
     const diffs: VcsFileDiff[] = []
-    for (const line of lines) {
+    for (const line of res.stdout.toString('utf8').split(/\r?\n/)) {
       const parts = line.split('\t')
-      const code = parts[0] ?? 'M'
-      const relPath = normalizeRelPath(parts[parts.length - 1] ?? '')
+      const code = parts[0]
+      const rename = /^R\d{0,3}$/.test(code)
+      if ((!rename && !/^[ADMTU]$/.test(code)) || parts.length !== (rename ? 3 : 2) ||
+          parts.some((part) => !part)) continue
+      const oldPath = projectPath(normalizeRelPath(parts[1]))
+      const newPath = rename ? projectPath(normalizeRelPath(parts[2])) : oldPath
+      const relPath = newPath || oldPath
       if (!relPath) continue
 
       let status: VcsFileDiff['status'] = 'modified'
-      if (code.startsWith('A')) status = 'added'
-      else if (code.startsWith('D')) status = 'deleted'
-      else if (code.startsWith('R')) status = 'renamed'
+      if (code === 'A' || !oldPath) status = 'added'
+      else if (code === 'D' || !newPath) status = 'deleted'
+      else if (rename) status = 'renamed'
 
-      const oldPath = code.startsWith('R') && parts[1] ? normalizeRelPath(parts[1]) : relPath
       const [oldBuf, newBuf] = await Promise.all([
         status === 'added' ? Promise.resolve(null) : this.getFileBaseContent(repoPath, oldPath, `${rev}~1`),
         status === 'deleted' ? Promise.resolve(null) : this.getFileBaseContent(repoPath, relPath, rev)
@@ -253,14 +257,13 @@ export class GitProvider implements IVcsProvider {
   }
 
   async revertFile(repoPath: string, relPath: string): Promise<void> {
-    const normalized = normalizeRelPath(relPath)
+    const { absPath: abs, relPath: normalized } = resolveProjectFile(repoPath, relPath)
     const statuses = await this.getStatus(repoPath)
     const entry = statuses.find((s) => s.relPath === normalized)
     if (!entry) {
       throw new Error(`无法确认文件 Git 状态，已停止 Discard：${normalized}`)
     }
 
-    const abs = resolveSafeProjectPath(repoPath, normalized)
     if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
       throw new Error(`为防止误删目录，暂不支持对目录执行安全 Discard：${normalized}`)
     }
@@ -317,7 +320,7 @@ export class GitProvider implements IVcsProvider {
 
 export function isGitRepo(rootPath: string): boolean {
   let cur = path.resolve(rootPath)
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i <= 64; i++) {
     if (fs.existsSync(path.join(cur, '.git'))) return true
     const parent = path.dirname(cur)
     if (parent === cur) break

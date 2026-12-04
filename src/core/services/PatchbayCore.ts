@@ -693,30 +693,23 @@ export class PatchbayCore {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void> {
-    const wfPending = this.pendingWorkflowApprovals.get(input.requestId)
-    if (wfPending && wfPending.sessionId === input.sessionId) {
-      this.pendingWorkflowApprovals.delete(input.requestId)
-      const map = this.approvalsBySession.get(input.sessionId)
-      map?.delete(input.requestId)
-      if ((!map || map.size === 0) && this.repo.getSession(input.sessionId)) {
-        this.repo.updateSession(input.sessionId, { status: 'running' })
-      }
-      wfPending.resolve(input.decision)
-      return
-    }
-
     const session = this.repo.getSession(input.sessionId)
     if (!session) return
+    const blocked = session.mode === 'read-only' && input.decision === 'allow'
+    const decision = blocked ? 'deny' : input.decision
+    const wfPending = this.pendingWorkflowApprovals.get(input.requestId)
     const map = this.approvalsBySession.get(input.sessionId)
-    if (!map?.delete(input.requestId)) return
-    if (map.size === 0) {
+    const wasPending = map?.delete(input.requestId)
+    if (wasPending && map?.size === 0) {
       this.repo.updateSession(input.sessionId, { status: 'running' })
     }
-    await this.adapters[session.engine].respondApproval(
-      input.sessionId,
-      input.requestId,
-      input.decision
-    )
+    if (wfPending && wfPending.sessionId === input.sessionId) {
+      this.pendingWorkflowApprovals.delete(input.requestId)
+      wfPending.resolve(decision)
+    } else if (wasPending || blocked) {
+      await this.adapters[session.engine].respondApproval(input.sessionId, input.requestId, decision)
+    }
+    if (blocked) throw new Error('只读模式锁已启用，禁止批准写入或命令执行请求。')
   }
 
   async abortTurn(sessionId: string): Promise<void> {
@@ -1433,6 +1426,18 @@ export class PatchbayCore {
         break
       }
       case 'approval.request': {
+        const session = this.repo.getSession(sessionId)
+        if (session?.mode === 'read-only') {
+          void this.adapters[session.engine].respondApproval(sessionId, event.requestId, 'deny').catch(() => {
+            if (!this.dbClosed) this.emitSessionEvent(sessionId, {
+              type: 'warning', message: '只读权限请求的拒绝响应未能送达 Adapter。'
+            })
+          })
+          this.handleAdapterEvent(project, sessionId, {
+            type: 'warning', message: `只读模式锁已在核心层拦截权限请求：${event.summary}`
+          })
+          return
+        }
         let map = this.approvalsBySession.get(sessionId)
         if (!map) {
           map = new Map()

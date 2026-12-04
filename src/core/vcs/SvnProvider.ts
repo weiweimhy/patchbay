@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
-import { normalizeRelPath, resolveSafeProjectPath } from '../files/FileTreeService'
+import { normalizeRelPath, resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
 import type { IVcsProvider } from './types'
 
@@ -47,6 +47,10 @@ async function defaultSvnRunner(
       code?: number | string
       message?: string
     }
+    if (e.code === 'ENOENT' || e.message?.includes('未在系统 PATH 中找到')) {
+      return { stdout: Buffer.alloc(0), exitCode: 1,
+        stderr: '未找到 svn.exe，SVN 功能已降级。请安装 SVN 命令行工具并在设置页配置 svn.exe 路径。' }
+    }
     return {
       stdout: Buffer.isBuffer(e.stdout) ? e.stdout : Buffer.from(e.stdout ?? ''),
       stderr: Buffer.isBuffer(e.stderr)
@@ -58,19 +62,18 @@ async function defaultSvnRunner(
 }
 
 export function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&amp;/g, '&')
+  const named: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }
+  return str.replace(/&(lt|gt|quot|apos|amp|#\d+|#x[\da-fA-F]+);/g, (entity, key: string) => {
+    if (named[key]) return named[key]
+    const point = key.startsWith('#x') ? parseInt(key.slice(2), 16) : Number(key.slice(1))
+    return point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff)
+      ? String.fromCodePoint(point) : entity
+  })
 }
 
 function getAttr(tag: string, attr: string): string {
-  const m = tag.match(new RegExp(`${attr}="([^"]*)"`))
-  return m ? decodeXmlEntities(m[1]) : ''
+  const m = tag.match(new RegExp(`(?:^|\\s)${attr}=(?:"([^"]*)"|'([^']*)')`))
+  return m ? decodeXmlEntities(m[1] ?? m[2]) : ''
 }
 
 function getTagText(block: string, tagName: string): string {
@@ -89,6 +92,8 @@ export function parseSvnStatusXml(xml: string): VcsFileStatus[] {
     if (!relPath) continue
     const wcStatusMatch = body.match(/<wc-status\b([^>]*)>/)
     const itemStatus = wcStatusMatch ? getAttr(wcStatusMatch[1], 'item') : ''
+    if (!wcStatusMatch || !itemStatus || ['none', 'external', 'ignored'].includes(itemStatus) ||
+        (itemStatus === 'normal' && getAttr(wcStatusMatch[1], 'props') !== 'modified')) continue
     let status: VcsFileStatus['status'] = 'modified'
     switch (itemStatus) {
       case 'added':
@@ -286,20 +291,19 @@ export class SvnProvider implements IVcsProvider {
       normalized
     ])
     if (res.exitCode !== 0) return []
-    const abs = resolveSafeProjectPath(repoPath, normalized)
+    const abs = resolveSafeProjectPath(repoPath, relPath)
     const content = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : ''
     return parseSvnBlameXml(res.stdout.toString('utf8'), content)
   }
 
   async revertFile(repoPath: string, relPath: string): Promise<void> {
-    const normalized = normalizeRelPath(relPath)
+    const { absPath: abs, relPath: normalized } = resolveProjectFile(repoPath, relPath)
     const statuses = await this.getStatus(repoPath)
     const entry = statuses.find((s) => s.relPath === normalized)
     if (!entry) {
       throw new Error(`无法确认文件 SVN 状态，已停止 Discard：${normalized}`)
     }
 
-    const abs = resolveSafeProjectPath(repoPath, normalized)
     if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
       throw new Error(`为防止误删目录，暂不支持对目录执行安全 Discard：${normalized}`)
     }
@@ -339,7 +343,7 @@ export class SvnProvider implements IVcsProvider {
 
 export function isSvnRepo(rootPath: string): boolean {
   let cur = path.resolve(rootPath)
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i <= 64; i++) {
     if (fs.existsSync(path.join(cur, '.svn'))) return true
     const parent = path.dirname(cur)
     if (parent === cur) break

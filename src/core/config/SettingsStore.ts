@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
   AutoCompactConfig,
   ExternalIdeConfig,
@@ -202,7 +203,7 @@ export class SettingsStore {
     }
     try {
       const text = fs.readFileSync(this.paths.settingsPath, 'utf8')
-      const parsed = JSON.parse(text) as Partial<PatchbaySettings>
+      const parsed = JSON.parse(stripUtf8Bom(text)) as Partial<PatchbaySettings>
       const merged = mergeSettings(parsed)
       this.cached = merged
       return structuredClone(merged)

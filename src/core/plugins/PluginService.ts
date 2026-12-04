@@ -10,6 +10,7 @@ import type {
   UpdateGlobalPluginPatch
 } from '@shared/types'
 import type { PatchbayRepository } from '../db/repositories'
+import { escapesRoot } from '../files/FileTreeService'
 
 export const PLUGIN_PARTITION_PREFIX = 'persist:plugin-'
 const PLUGIN_ID_REGEX = /^[a-zA-Z0-9_-]{1,80}$/
@@ -53,7 +54,7 @@ function normalizeComparePath(filePath: string): string {
 
 function isWithinDirectory(dirPath: string, targetFilePath: string): boolean {
   const rel = path.relative(normalizeComparePath(dirPath), normalizeComparePath(targetFilePath))
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+  return !escapesRoot(rel)
 }
 
 export function buildPluginPartition(pluginId: string): string {

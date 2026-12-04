@@ -11,8 +11,11 @@ import type {
 } from '@shared/types'
 import {
   detectLineEnding,
+  hasUtf8Bom,
   normalizeRelPath,
-  resolveSafeProjectPath
+  resolveProjectFile,
+  resolveSafeProjectPath,
+  stripUtf8Bom
 } from '../files/FileTreeService'
 import type { VcsService } from '../vcs/VcsService'
 import type { BaselineManager } from './BaselineManager'
@@ -40,6 +43,16 @@ function isLikelyBinaryBuffer(buf: Buffer | null): boolean {
 function sha256Buffer(buf: Buffer | null): string {
   if (buf === null) return 'MISSING'
   return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+function checkHunkIndex(view: FileDiffView, index: number): void {
+  if (!Number.isInteger(index) || index < 0 || index >= view.hunks.length) {
+    throw new Error(`hunkIndex 越界：${index}（当前共 ${view.hunks.length} 块）`)
+  }
+}
+
+function withOriginalBom(text: string, original: Buffer | null): string {
+  return original && hasUtf8Bom(original) ? '\uFEFF' + text : text
 }
 
 export class DiffService {
@@ -84,7 +97,8 @@ export class DiffService {
       const diskExists = fs.existsSync(absPath) && fs.statSync(absPath).isFile()
       const diskBuf = diskExists ? fs.readFileSync(absPath) : null
       const diskContent = diskBuf && !isLikelyBinaryBuffer(diskBuf) ? diskBuf.toString('utf8') : ''
-      const hunks = computeDiffHunks(baselineContent, diskContent)
+      const binary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(snap?.rawBytes ?? null)
+      const hunks = binary ? [] : computeDiffHunks(baselineContent, diskContent)
       const addedLineCount = hunks.reduce((sum, h) => sum + h.addedLines.length, 0)
       const removedLineCount = hunks.reduce((sum, h) => sum + h.removedLines.length, 0)
       const externalConflict = this.baselines.hasExternalConflict(sessionId, rec.relPath, diskBuf)
@@ -107,8 +121,7 @@ export class DiffService {
     relPath: string,
     opts: { sessionId?: string | null; source: DiffBaselineSource; vcsKind?: VcsKind }
   ): Promise<FileDiffView> {
-    const normalized = normalizeRelPath(relPath)
-    const absPath = resolveSafeProjectPath(projectRoot, normalized)
+    const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
     const diskExists = fs.existsSync(absPath) && fs.statSync(absPath).isFile()
     const diskBuf = diskExists ? fs.readFileSync(absPath) : null
     const diskSha256 = sha256Buffer(diskBuf)
@@ -152,9 +165,9 @@ export class DiffService {
     }
 
     const isBinary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(baselineBuf)
-    const diskContent = !isBinary && diskBuf ? diskBuf.toString('utf8') : ''
-    const baselineContent = !isBinary && baselineBuf ? baselineBuf.toString('utf8') : ''
-    const lineEnding = detectLineEnding(diskExists ? diskContent : baselineContent)
+    const diskContent = !isBinary && diskBuf ? stripUtf8Bom(diskBuf.toString('utf8')) : ''
+    const baselineContent = !isBinary && baselineBuf ? stripUtf8Bom(baselineBuf.toString('utf8')) : ''
+    const lineEnding = detectLineEnding(diskContent.includes('\n') ? diskContent : baselineContent)
     const hunks = isBinary ? [] : computeDiffHunks(baselineContent, diskContent)
     const canMutate =
       opts.source === 'session' &&
@@ -189,7 +202,7 @@ export class DiffService {
     vcsKind?: VcsKind,
     expectedDiskSha256?: string
   ): Promise<DiffMutationResult> {
-    const normalized = normalizeRelPath(relPath)
+    const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
       sessionId,
       projectRoot,
@@ -198,16 +211,18 @@ export class DiffService {
       expectedDiskSha256
     )
 
+    checkHunkIndex(before.view, hunkIndex)
     const undoId = crypto.randomUUID()
     const nextBaseline = applyHunkToBaseline(
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.lineEnding
+      before.view.baselineContent.includes('\n') ? detectLineEnding(before.view.baselineContent) : before.view.lineEnding
     )
     const remaining = computeDiffHunks(nextBaseline, before.view.diskContent)
     const status = remaining.length === 0 ? 'accepted' : 'modified'
-    this.baselines.writeBaselineContent(sessionId, normalized, nextBaseline, status)
+    this.baselines.writeBaselineContent(sessionId, normalized,
+      withOriginalBom(nextBaseline, before.baselineBytes ?? before.diskBytes), status)
 
     this.pushUndo(sessionId, normalized, {
       id: undoId,
@@ -235,7 +250,7 @@ export class DiffService {
     vcsKind?: VcsKind,
     expectedDiskSha256?: string
   ): Promise<DiffMutationResult> {
-    const normalized = normalizeRelPath(relPath)
+    const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
       sessionId,
       projectRoot,
@@ -244,6 +259,7 @@ export class DiffService {
       expectedDiskSha256
     )
 
+    checkHunkIndex(before.view, hunkIndex)
     const undoId = crypto.randomUUID()
     const nextDisk = revertHunkOnDisk(
       before.view.baselineContent,
@@ -262,7 +278,7 @@ export class DiffService {
       this.baselines.recordObservedDiskContent(sessionId, normalized, null)
       afterBytes = null
     } else {
-      const nextBytes = Buffer.from(nextDisk, 'utf8')
+      const nextBytes = Buffer.from(withOriginalBom(nextDisk, before.diskBytes ?? before.baselineBytes), 'utf8')
       fs.mkdirSync(path.dirname(absPath), { recursive: true })
       fs.writeFileSync(absPath, nextBytes)
       this.baselines.recordObservedDiskContent(sessionId, normalized, nextBytes)
@@ -303,7 +319,7 @@ export class DiffService {
     vcsKind?: VcsKind,
     expectedDiskSha256?: string
   ): Promise<DiffMutationResult> {
-    const normalized = normalizeRelPath(relPath)
+    const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
       sessionId,
       projectRoot,
@@ -345,7 +361,7 @@ export class DiffService {
     vcsKind?: VcsKind,
     expectedDiskSha256?: string
   ): Promise<DiffMutationResult> {
-    const normalized = normalizeRelPath(relPath)
+    const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
       sessionId,
       projectRoot,
@@ -402,7 +418,7 @@ export class DiffService {
     vcsKind?: VcsKind,
     expectedDiskSha256?: string
   ): Promise<DiffMutationResult> {
-    const normalized = normalizeRelPath(relPath)
+    const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const key = this.stackKey(sessionId, normalized)
     const stack = this.undoStacks.get(key)
     const top = stack?.[stack.length - 1]

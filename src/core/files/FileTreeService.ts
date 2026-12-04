@@ -32,9 +32,36 @@ export function normalizeRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
 }
 
+export function hasUtf8Bom(input: Buffer | string): boolean {
+  return typeof input === 'string'
+    ? input.startsWith('\uFEFF')
+    : input[0] === 0xef && input[1] === 0xbb && input[2] === 0xbf
+}
+
+export function stripUtf8Bom(text: string): string {
+  return hasUtf8Bom(text) ? text.slice(1) : text
+}
+
+export function trashBaseName(relPath: string): string {
+  const { name, ext } = path.parse(relPath)
+  return (name.slice(0, 48) + ext.slice(0, 16)).replace(/[\\/:*?"<>|]/g, '_')
+}
+
+export function escapesRoot(rel: string): boolean {
+  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || path.isAbsolute(rel)
+}
+
+function stripLocalNamespace(input: string): string {
+  return input.replace(/^\\\\\?\\(?=[a-z]:[\\/])/i, '')
+}
+
 function findNearestExistingPath(targetPath: string): string {
   let cur = targetPath
   while (!fs.existsSync(cur)) {
+    // A dangling link is not a safe ancestor for a subsequent write.
+    if (fs.lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Unresolved project symlink/junction')
+    }
     const parent = path.dirname(cur)
     if (parent === cur) break
     cur = parent
@@ -43,10 +70,15 @@ function findNearestExistingPath(targetPath: string): string {
 }
 
 export function resolveSafeProjectPath(rootPath: string, relPath: string): string {
-  const resolvedRoot = path.resolve(rootPath)
-  const target = path.resolve(resolvedRoot, relPath)
+  const input = stripLocalNamespace(relPath).replace(/\\/g, '/')
+  if (input.includes('\0') || input.startsWith('//') || /^[a-z]:(?!\/)/i.test(input) ||
+      (process.platform !== 'win32' && /^[a-z]:/i.test(input))) {
+    throw new Error('Invalid project path')
+  }
+  const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
+  const target = path.resolve(resolvedRoot, input)
   const lexicalRel = path.relative(resolvedRoot, target)
-  if (lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) {
+  if (escapesRoot(lexicalRel)) {
     throw new Error(`Path escapes project root: ${relPath}`)
   }
 
@@ -59,13 +91,20 @@ export function resolveSafeProjectPath(rootPath: string, relPath: string): strin
       const tail = path.relative(existingAnchor, target)
       const realTarget = tail ? path.resolve(realAnchor, tail) : realAnchor
       const realRel = path.relative(realRoot, realTarget)
-      if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      if (escapesRoot(realRel)) {
         throw new Error(`Path escapes project root via symlink/junction: ${relPath}`)
       }
     }
   }
 
   return target
+}
+
+// Keep filesystem resolution and project-relative keys in agreement, including
+// for absolute input. Never strip leading slashes before the containment check.
+export function resolveProjectFile(rootPath: string, input: string): { absPath: string; relPath: string } {
+  const absPath = resolveSafeProjectPath(rootPath, input)
+  return { absPath, relPath: normalizeRelPath(path.relative(stripLocalNamespace(rootPath), absPath)) }
 }
 
 export function detectLineEnding(text: string): 'CRLF' | 'LF' {
@@ -92,7 +131,9 @@ export interface ResolvedWorkspaceLink {
 
 export function parseWorkspaceLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
   const trimmed = rawHref.trim()
-  if (!trimmed) return { isWorkspaceFile: false }
+  const denied = { isWorkspaceFile: false }
+  const controls = /[\u0000-\u001f\u007f]/
+  if (!trimmed || controls.test(rawHref) || /%(?:25)*(?:0[\da-f]|1[\da-f]|7f)/i.test(rawHref)) return denied
 
   if (/^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed)) {
     return { isWorkspaceFile: false, externalUrl: trimmed }
@@ -114,19 +155,22 @@ export function parseWorkspaceLink(projectRoot: string, rawHref: string): Resolv
     }
   }
 
-  // Decode percent-encoded UTF-8 (Chinese characters, spaces, etc.)
-  try {
-    pathPart = decodeURIComponent(pathPart)
-  } catch {
-    // Keep raw if malformed percent sequence
-  }
-
-  // Strip file:/// prefix carefully (Windows: file:///D:/foo/bar or file:///D:/foo%20bar)
-  if (/^file:\/\//i.test(pathPart)) {
-    pathPart = pathPart.replace(/^file:\/\//i, '')
-    if (/^\/[a-zA-Z]:[\\/]/.test(pathPart)) {
-      pathPart = pathPart.slice(1)
+  // Decode before classifying the path; reject excessive nesting instead of
+  // accepting a partly decoded path. Literal percent signs remain valid.
+  for (let depth = 0; /%[0-9a-f]{2}/i.test(pathPart); depth++) {
+    if (depth >= 8) return denied
+    try {
+      pathPart = decodeURIComponent(pathPart.replace(/%(?![0-9a-f]{2})/gi, '%25'))
+    } catch {
+      return denied
     }
+  }
+  if (controls.test(pathPart)) return denied
+  if (/^file:/i.test(pathPart)) {
+    if (!/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(pathPart)) return denied
+    pathPart = pathPart.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:\/)/i, '')
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(pathPart) && !/^[a-z]:[\\/]/i.test(pathPart)) {
+    return denied
   }
 
   // Handle trailing :10 or :10-20 (avoid stripping Windows drive colon C:\)
@@ -138,22 +182,11 @@ export function parseWorkspaceLink(projectRoot: string, rawHref: string): Resolv
   }
 
   // Normalize Windows backslashes & resolve against project root
-  const normalizedInput = pathPart.replace(/\\/g, '/')
-  const resolvedRoot = path.resolve(projectRoot)
-  const candidateAbs = path.isAbsolute(pathPart) || /^[a-zA-Z]:\//.test(normalizedInput)
-    ? path.resolve(pathPart)
-    : path.resolve(resolvedRoot, normalizedInput)
-
-  const rel = path.relative(resolvedRoot, candidateAbs)
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    return { isWorkspaceFile: false }
-  }
-
-  return {
-    isWorkspaceFile: true,
-    relPath: normalizeRelPath(rel),
-    startLine,
-    endLine
+  try {
+    const { relPath } = resolveProjectFile(projectRoot, pathPart)
+    return relPath ? { isWorkspaceFile: true, relPath, startLine, endLine } : denied
+  } catch {
+    return denied
   }
 }
 
@@ -225,14 +258,14 @@ export class FileTreeService {
       }
     }
 
-    const content = buf.toString('utf8')
+    const content = stripUtf8Bom(buf.toString('utf8'))
     const lineEnding = detectLineEnding(content)
     const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
     return {
       relPath: normalizeRelPath(relPath),
       absPath,
       content,
-      encoding: 'utf-8',
+      encoding: hasUtf8Bom(buf) ? 'utf-8-bom' : 'utf-8',
       lineEnding,
       isBinary: false,
       truncated,

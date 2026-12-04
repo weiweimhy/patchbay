@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { stripUtf8Bom } from '../files/FileTreeService'
 import type { ChatMessage, Session } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 
@@ -21,7 +22,7 @@ export class SessionMessageStore {
     const filePath = this.paths.sessionMetaPath(sessionId)
     if (!fs.existsSync(filePath)) return null
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+      const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(filePath, 'utf8')))
       return parsed && typeof parsed === 'object' ? (parsed as SessionMetaFile) : null
     } catch {
       return null
@@ -78,7 +79,7 @@ export class SessionMessageStore {
     const filePath = this.paths.sessionMessagesPath(sessionId)
     if (!fs.existsSync(filePath)) return []
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+      const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(filePath, 'utf8')))
       return Array.isArray(parsed) ? (parsed as ChatMessage[]) : []
     } catch {
       return []

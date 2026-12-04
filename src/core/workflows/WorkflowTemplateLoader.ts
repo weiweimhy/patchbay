@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { stripUtf8Bom } from '../files/FileTreeService'
 import path from 'node:path'
 import type { EngineId, UnifiedMode, WorkflowStepExecutor } from '@shared/events'
 import type { WorkflowStepDefinition, WorkflowTemplate } from '@shared/types'
@@ -53,7 +54,7 @@ export function parseAndValidateWorkflowTemplate(
 ): WorkflowTemplate {
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = JSON.parse(stripUtf8Bom(rawJson))
   } catch (err) {
     throw new Error(
       `模板 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`

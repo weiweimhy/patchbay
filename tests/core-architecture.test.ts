@@ -3,31 +3,103 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ProbeService } from '@core/services/ProbeService'
 
-function collectTsFiles(dir: string): string[] {
+function collectSourceFiles(dir: string): string[] {
   const result: string[] = []
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
       if (entry.name === 'generated') continue
-      result.push(...collectTsFiles(full))
-    } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+      result.push(...collectSourceFiles(full))
+    } else if (/\.(?:ts|tsx|js|mjs|cjs)$/i.test(entry.name)) {
       result.push(full)
     }
   }
   return result
 }
 
+const FORBIDDEN_ELECTRON_RE =
+  /from\s+['"]electron(?:\/[^'"]*)?['"]|require\(\s*['"]electron(?:\/[^'"]*)?['"]\s*\)|import\(\s*['"]electron(?:\/[^'"]*)?['"]\s*\)/
+
 describe('P0 Core Architecture & ProbeService', () => {
-  it('enforces Invariant #10: src/core/ has ZERO electron imports', () => {
+  it('enforces Invariant #10: src/core/ has ZERO electron imports (static, require, or dynamic)', () => {
     const coreDir = path.resolve(__dirname, '../src/core')
-    const files = collectTsFiles(coreDir)
-    expect(files.length).toBeGreaterThan(5)
+    const files = collectSourceFiles(coreDir)
+    expect(files.length).toBeGreaterThan(20)
 
     for (const file of files) {
       const text = fs.readFileSync(file, 'utf8')
-      expect(text, `Found forbidden electron import in ${file}`).not.toMatch(
-        /from\s+['"]electron['"]|require\(\s*['"]electron['"]\s*\)/
+      expect(text, `Found forbidden electron import in ${file}`).not.toMatch(FORBIDDEN_ELECTRON_RE)
+    }
+  })
+
+  it('enforces Invariant #10: src/renderer/ has zero electron imports and only ElectronIpcTransport accesses patchbayApi', () => {
+    const rendererDir = path.resolve(__dirname, '../src/renderer')
+    const allowedApiFile = path.resolve(rendererDir, 'transport/ElectronIpcTransport.ts')
+    const files = collectSourceFiles(rendererDir)
+    expect(files.length).toBeGreaterThan(10)
+
+    for (const file of files) {
+      const text = fs.readFileSync(file, 'utf8')
+      expect(text, `Found forbidden electron import in renderer file ${file}`).not.toMatch(
+        FORBIDDEN_ELECTRON_RE
       )
+      if (path.resolve(file) !== allowedApiFile) {
+        expect(
+          text,
+          `Renderer file ${file} must communicate via IPatchbayTransport, not window.patchbayApi`
+        ).not.toMatch(/\bpatchbayApi\b/)
+      }
+    }
+  })
+
+  it('keeps IPatchbayTransport methods wired across registerIpc.ts and ElectronIpcTransport.ts', () => {
+    const transportIfaceSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/shared/transport.ts'),
+      'utf8'
+    )
+    const ipcSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/main/ipc/registerIpc.ts'),
+      'utf8'
+    )
+    const implSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/transport/ElectronIpcTransport.ts'),
+      'utf8'
+    )
+
+    const ifaceBlock = transportIfaceSrc.match(
+      /export interface IPatchbayTransport\s*\{([\s\S]*?)\n\}/
+    )
+    expect(ifaceBlock).toBeTruthy()
+
+    const methodNames = [
+      ...ifaceBlock![1].matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*\(/gm)
+    ].map((m) => m[1])
+    expect(methodNames.length).toBeGreaterThan(50)
+
+    const eventOnlyMethods = new Set(['subscribeSessionEvents', 'subscribeTerminalEvents'])
+    const customIpcHandlers = new Set([
+      'pickDirectory',
+      'pickExecutable',
+      'pickPluginHtmlFile',
+      'exportSessionMarkdown',
+      'exportUsageReport',
+      'openExternalUrl'
+    ])
+
+    for (const method of methodNames) {
+      expect(implSrc, `ElectronIpcTransport missing method: ${method}`).toMatch(
+        new RegExp(`\\b${method}\\s*=`)
+      )
+      if (eventOnlyMethods.has(method)) continue
+      if (customIpcHandlers.has(method)) {
+        expect(ipcSrc, `registerIpc missing custom handler: ${method}`).toContain(
+          `method === '${method}'`
+        )
+      } else {
+        expect(ipcSrc, `registerIpc ALLOWED_CORE_METHODS missing: ${method}`).toContain(
+          `'${method}'`
+        )
+      }
     }
   })
 
