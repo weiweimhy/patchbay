@@ -20,7 +20,8 @@ import type {
   WorkflowRunState
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
-import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteGatewayStatus } from '@shared/gateway'
+import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
+import { TunnelProbeService } from '../gateway/TunnelProbeService'
 import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
@@ -119,6 +120,7 @@ export interface PatchbayCoreOptions {
   terminals?: TerminalManager
   codexExec?: CodexExecAdapter
   probeService?: ProbeService
+  tunnelProbeService?: TunnelProbeService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
 }
@@ -155,6 +157,7 @@ export class PatchbayCore {
   public readonly database: PatchbayDatabase
   public readonly repo: PatchbayRepository
   public readonly probe: ProbeService
+  public readonly tunnelProbe: TunnelProbeService
   public readonly files: FileTreeService
   public readonly vcs: VcsService
   public readonly baselines: BaselineManager
@@ -213,6 +216,7 @@ export class PatchbayCore {
     })
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
+    this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService()
     this.files = new FileTreeService(this.paths)
     this.vcs = new VcsService(this.paths, this.settings)
     this.baselines = new BaselineManager(this.paths, this.repo)
@@ -291,6 +295,10 @@ export class PatchbayCore {
   }
 
   getGatewayStatus(): RemoteGatewayStatus { return this.gateway.getStatus() }
+
+  probeTunnels(): Promise<TunnelProbeResult> {
+    return this.tunnelProbe.probeAll(this.gateway.getStatus().port ?? this.settings.get().remoteGateway?.port ?? 39281)
+  }
 
   startGateway(): Promise<RemoteGatewayStatus> {
     this.assertNotClosing()

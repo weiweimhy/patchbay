@@ -153,3 +153,61 @@ export type GatewayServerFrame =
     }
   | { type: 'pong'; ts: number; serverTs: number }
   | { type: 'session.revoked'; reason: string }
+
+export type TunnelProviderId = 'tailscale' | 'cloudflared' | 'frp'
+
+export type TunnelProviderStatus = 'connected' | 'installed' | 'not-installed' | 'error'
+
+export interface TunnelProviderInfo {
+  id: TunnelProviderId
+  label: string
+  recommended?: boolean
+  available: boolean
+  running: boolean
+  status: TunnelProviderStatus
+  version: string | null
+  executablePath: string | null
+  publicUrl: string | null
+  suggestedCommand: string
+  message: string
+}
+
+export interface TunnelProbeResult {
+  checkedAt: number
+  gatewayPort: number
+  recommendedProvider: TunnelProviderId
+  suggestedPublicUrl: string | null
+  providers: TunnelProviderInfo[]
+}
+
+export type TransportMode = 'local-ipc' | 'remote-ws'
+
+export type WsConnectionStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'authenticating'
+  | 'connected'
+  | 'reconnecting'
+  | 'revoked'
+  | 'error'
+
+export interface WsSnapshotSyncEvent {
+  sessionId: string
+  hostEpochId: string
+  latestSeq: number
+  reason: 'epoch-mismatch' | 'window-evicted' | 'seq-ahead'
+}
+
+export interface WsConnectionState {
+  status: WsConnectionStatus
+  baseUrl: string
+  deviceId: string | null
+  deviceName: string | null
+  hostEpochId: string | null
+  policy: RemoteEffectivePolicy | null
+  reconnectAttempt: number
+  nextRetryAt: number | null
+  lastError: string | null
+  lastPongAt: number | null
+  revokedReason: string | null
+}

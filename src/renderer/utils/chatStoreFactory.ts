@@ -6,6 +6,7 @@ import type {
   ChatToolCallItem,
   PendingApproval,
   SessionRecoverableError,
+  SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment
 } from '@shared/types'
@@ -37,6 +38,12 @@ export interface ChatState {
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
 
   loadSession(sessionId: string): Promise<void>
+  applySnapshotSync(payload: {
+    sessionId: string
+    latestSeq: number
+    messages: ChatMessage[] | null
+    runtime: SessionRuntimeState | null
+  }): void
   handleEnvelope(envelope: EventEnvelope): void
   sendPrompt(input: {
     sessionId: string
@@ -109,6 +116,32 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           : state.errorBySession
       }))
+    },
+
+    applySnapshotSync({ sessionId, latestSeq, messages, runtime }) {
+      set((state) => {
+        const recoverableError = runtime ? (runtime.recoverableError ?? null) : state.recoverableErrorBySession[sessionId] ?? null
+        return {
+          lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
+          messagesBySession: messages
+            ? { ...state.messagesBySession, [sessionId]: messages }
+            : state.messagesBySession,
+          modelsBySession: runtime
+            ? { ...state.modelsBySession, [sessionId]: runtime.models }
+            : state.modelsBySession,
+          rateLimitBySession: runtime
+            ? { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit }
+            : state.rateLimitBySession,
+          approvalsBySession: runtime
+            ? { ...state.approvalsBySession, [sessionId]: runtime.pendingApprovals }
+            : state.approvalsBySession,
+          recoverableErrorBySession: {
+            ...state.recoverableErrorBySession,
+            [sessionId]: recoverableError
+          },
+          streamingBySession: { ...state.streamingBySession, [sessionId]: undefined }
+        }
+      })
     },
 
     handleEnvelope(envelope) {
@@ -228,6 +261,18 @@ export function createChatStore(deps: ChatStoreDeps) {
               approvalsBySession: {
                 ...state.approvalsBySession,
                 [sessionId]: [...existing, nextApproval]
+              }
+            }
+          }
+          case 'approval.resolved': {
+            const existing = state.approvalsBySession[sessionId] ?? []
+            const filtered = existing.filter((a) => a.requestId !== event.requestId)
+            void refreshWorkspace()
+            return {
+              lastSeqBySession: nextLastSeq,
+              approvalsBySession: {
+                ...state.approvalsBySession,
+                [sessionId]: filtered
               }
             }
           }

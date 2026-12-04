@@ -1,0 +1,1365 @@
+import type { EventEnvelope, TerminalEvent } from '@shared/events'
+import type {
+  GatewayClientFrame,
+  GatewayServerFrame,
+  RemoteDeviceKind,
+  WsConnectionState,
+  WsSnapshotSyncEvent
+} from '@shared/gateway'
+import type { IPatchbayTransport, WorkspaceSnapshot } from '@shared/transport'
+import type {
+  ChatMessage,
+  FileDiffSummary,
+  SessionRuntimeState
+} from '@shared/types'
+
+export interface WebSocketMessageLike {
+  data: unknown
+}
+
+export interface WebSocketCloseLike {
+  code?: number
+  reason?: string
+}
+
+export interface WebSocketLike {
+  readonly readyState: number
+  onopen: ((ev: unknown) => void) | null
+  onmessage: ((ev: WebSocketMessageLike) => void) | null
+  onerror: ((ev: unknown) => void) | null
+  onclose: ((ev: WebSocketCloseLike) => void) | null
+  send(data: string): void
+  close(code?: number, reason?: string): void
+}
+
+export interface WsSnapshotSyncPayload extends WsSnapshotSyncEvent {
+  workspace: WorkspaceSnapshot | null
+  messages: ChatMessage[] | null
+  runtime: SessionRuntimeState | null
+  diffs: FileDiffSummary[] | null
+}
+
+export interface WebSocketTransportOptions {
+  baseUrl: string
+  token: string
+  clientKind?: RemoteDeviceKind
+  clientVersion?: string
+  heartbeatIntervalMs?: number
+  heartbeatTimeoutMs?: number
+  maxMissedPongs?: number
+  rpcTimeoutMs?: number
+  reconnectBaseDelayMs?: number
+  reconnectMaxDelayMs?: number
+  reconnectJitterRatio?: number
+  autoConnect?: boolean
+  maxTrackedSessions?: number
+  webSocketFactory?: (url: string) => WebSocketLike
+  onSnapshotRequired?: (payload: WsSnapshotSyncPayload, transport: WebSocketTransport) => void | Promise<void>
+}
+
+export class WebSocketRpcError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string
+  ) {
+    super(message)
+    this.name = 'WebSocketRpcError'
+  }
+}
+
+interface PendingRpc {
+  method: string
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface PendingReplay {
+  sessionId: string
+  resolve: () => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+const WS_OPEN = 1
+const MAX_TRACKED_SESSIONS_DEFAULT = 200
+
+export function buildGatewayWsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim()
+  if (!trimmed) {
+    throw new Error('Gateway baseUrl 不能为空')
+  }
+  const parsed = new URL(trimmed)
+  if (parsed.protocol === 'http:') {
+    parsed.protocol = 'ws:'
+  } else if (parsed.protocol === 'https:') {
+    parsed.protocol = 'wss:'
+  } else if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    throw new Error(`不支持的网关协议: ${parsed.protocol}`)
+  }
+  // Security invariant T3: never pass credentials or arbitrary query strings in WS URL
+  parsed.search = ''
+  parsed.hash = ''
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '')
+  parsed.pathname = normalizedPath.endsWith('/ws') ? normalizedPath : `${normalizedPath}/ws`
+  return parsed.toString()
+}
+
+function defaultWebSocketFactory(url: string): WebSocketLike {
+  if (typeof globalThis.WebSocket !== 'function') {
+    throw new Error('当前运行环境缺少原生 WebSocket 实现')
+  }
+  return new globalThis.WebSocket(url) as unknown as WebSocketLike
+}
+
+async function decodeMessageData(data: unknown): Promise<string | null> {
+  if (typeof data === 'string') return data
+  if (data instanceof ArrayBuffer) {
+    return new TextDecoder().decode(new Uint8Array(data))
+  }
+  if (ArrayBuffer.isView(data)) {
+    return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+  }
+  if (typeof Blob !== 'undefined' && data instanceof Blob) {
+    return data.text()
+  }
+  return null
+}
+
+/**
+ * Remote Renderer transport implementing IPatchbayTransport over Patchbay Gateway WS Protocol v1.
+ * Features:
+ * - First-frame `auth.hello` authentication (never passes token in URL query)
+ * - 15s heartbeat ping/pong with 2-miss disconnect detection & visibilitychange probe
+ * - Exponential backoff reconnect (1s -> 2s -> 4s -> 8s -> 15s + jitter)
+ * - Ordered EventEnvelope.seq catch-up on reconnect & automatic 4-way snapshot alignment on eviction/epoch change
+ */
+export class WebSocketTransport implements IPatchbayTransport {
+  private readonly wsUrl: string
+  private readonly token: string
+  private readonly clientKind: RemoteDeviceKind
+  private readonly clientVersion?: string
+  private readonly heartbeatIntervalMs: number
+  private readonly heartbeatTimeoutMs: number
+  private readonly maxMissedPongs: number
+  private readonly rpcTimeoutMs: number
+  private readonly reconnectBaseDelayMs: number
+  private readonly reconnectMaxDelayMs: number
+  private readonly reconnectJitterRatio: number
+  private readonly maxTrackedSessions: number
+  private readonly wsFactory: (url: string) => WebSocketLike
+
+  private ws: WebSocketLike | null = null
+  private disposed = false
+  private manualDisconnect = false
+  private hasAuthenticatedOnce = false
+  private previousEpochId: string | null = null
+  private requestCounter = 0
+
+  private state: WsConnectionState
+  private readyPromise: Promise<WsConnectionState> | null = null
+  private resolveReady: ((state: WsConnectionState) => void) | null = null
+  private rejectReady: ((err: Error) => void) | null = null
+
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private missedPongs = 0
+
+  private readonly pendingRpcs = new Map<string, PendingRpc>()
+  private readonly pendingReplays = new Map<string, PendingReplay>()
+  private readonly sessionListeners = new Set<(envelope: EventEnvelope) => void>()
+  private readonly terminalListeners = new Set<(event: TerminalEvent) => void>()
+  private readonly connectionListeners = new Set<(state: WsConnectionState) => void>()
+  private readonly snapshotListeners = new Set<(payload: WsSnapshotSyncPayload) => void>()
+
+  private readonly lastSeqBySession = new Map<string, number>()
+  private readonly replayingSessions = new Set<string>()
+  private readonly bufferedLiveBySession = new Map<string, EventEnvelope[]>()
+
+  private readonly visibilityHandler: (() => void) | null = null
+
+  constructor(private readonly options: WebSocketTransportOptions) {
+    this.wsUrl = buildGatewayWsUrl(options.baseUrl)
+    this.token = options.token
+    this.clientKind = options.clientKind ?? 'remote-desktop'
+    this.clientVersion = options.clientVersion
+    this.heartbeatIntervalMs = Math.max(50, options.heartbeatIntervalMs ?? 15_000)
+    this.heartbeatTimeoutMs = Math.max(
+      25,
+      Math.min(options.heartbeatTimeoutMs ?? 5_000, this.heartbeatIntervalMs)
+    )
+    this.maxMissedPongs = Math.max(1, options.maxMissedPongs ?? 2)
+    this.rpcTimeoutMs = Math.max(100, options.rpcTimeoutMs ?? 30_000)
+    this.reconnectBaseDelayMs = Math.max(20, options.reconnectBaseDelayMs ?? 1_000)
+    this.reconnectMaxDelayMs = Math.max(this.reconnectBaseDelayMs, options.reconnectMaxDelayMs ?? 15_000)
+    this.reconnectJitterRatio = Math.max(0, Math.min(1, options.reconnectJitterRatio ?? 0.2))
+    this.maxTrackedSessions = Math.max(10, options.maxTrackedSessions ?? MAX_TRACKED_SESSIONS_DEFAULT)
+    this.wsFactory = options.webSocketFactory ?? defaultWebSocketFactory
+
+    this.state = {
+      status: 'disconnected',
+      baseUrl: options.baseUrl,
+      deviceId: null,
+      deviceName: null,
+      hostEpochId: null,
+      policy: null,
+      reconnectAttempt: 0,
+      nextRetryAt: null,
+      lastError: null,
+      lastPongAt: null,
+      revokedReason: null
+    }
+
+    if (options.onSnapshotRequired) {
+      const cb = options.onSnapshotRequired
+      this.snapshotListeners.add((payload) => {
+        void cb(payload, this)
+      })
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this.visibilityHandler = () => {
+        if (document.visibilityState !== 'visible' || this.disposed || this.manualDisconnect) return
+        if (this.state.status === 'reconnecting') {
+          this.clearReconnectTimer()
+          this.openSocket()
+        } else if (this.state.status === 'connected') {
+          this.sendPingNow()
+        }
+      }
+      document.addEventListener('visibilitychange', this.visibilityHandler)
+    }
+
+    if (options.autoConnect !== false) {
+      void this.connect().catch(() => {
+        // Initial connect failure transitions to reconnecting/error state without unhandled rejection
+      })
+    }
+  }
+
+  getConnectionState(): WsConnectionState {
+    return { ...this.state }
+  }
+
+  subscribeConnectionState(listener: (state: WsConnectionState) => void): () => void {
+    this.connectionListeners.add(listener)
+    listener(this.getConnectionState())
+    return () => {
+      this.connectionListeners.delete(listener)
+    }
+  }
+
+  subscribeSnapshotSync(listener: (payload: WsSnapshotSyncPayload) => void): () => void {
+    this.snapshotListeners.add(listener)
+    return () => {
+      this.snapshotListeners.delete(listener)
+    }
+  }
+
+  trackSession(sessionId: string, initialSeq?: number): void {
+    if (!sessionId) return
+    const existing = this.lastSeqBySession.get(sessionId)
+    if (existing !== undefined) {
+      // Refresh LRU order
+      this.lastSeqBySession.delete(sessionId)
+      const nextVal = initialSeq !== undefined ? Math.max(existing, initialSeq) : existing
+      this.lastSeqBySession.set(sessionId, nextVal)
+      return
+    }
+    this.lastSeqBySession.set(sessionId, Math.max(0, initialSeq ?? 0))
+    while (this.lastSeqBySession.size > this.maxTrackedSessions) {
+      const oldestKey = this.lastSeqBySession.keys().next().value
+      if (oldestKey === undefined) break
+      this.lastSeqBySession.delete(oldestKey)
+      this.replayingSessions.delete(oldestKey)
+      this.bufferedLiveBySession.delete(oldestKey)
+    }
+  }
+
+  untrackSession(sessionId: string): void {
+    this.lastSeqBySession.delete(sessionId)
+    this.replayingSessions.delete(sessionId)
+    this.bufferedLiveBySession.delete(sessionId)
+  }
+
+  getLastSeq(sessionId: string): number {
+    return this.lastSeqBySession.get(sessionId) ?? 0
+  }
+
+  connect(): Promise<WsConnectionState> {
+    if (this.disposed) {
+      return Promise.reject(new WebSocketRpcError('WS_DISPOSED', 'WebSocketTransport 已销毁'))
+    }
+    if (this.state.status === 'connected') {
+      return Promise.resolve(this.getConnectionState())
+    }
+    if (this.state.status === 'revoked') {
+      return Promise.reject(
+        new WebSocketRpcError('REVOKED', this.state.revokedReason ?? '设备已被吊销，请重新配对')
+      )
+    }
+    this.manualDisconnect = false
+    if (!this.readyPromise) {
+      this.readyPromise = new Promise<WsConnectionState>((resolve, reject) => {
+        this.resolveReady = resolve
+        this.rejectReady = reject
+      })
+    }
+    if (!this.ws) {
+      this.clearReconnectTimer()
+      this.openSocket()
+    }
+    return this.readyPromise
+  }
+
+  disconnect(): void {
+    this.manualDisconnect = true
+    this.clearReconnectTimer()
+    this.stopHeartbeat()
+    this.rejectAllPending(new WebSocketRpcError('WS_DISCONNECTED', '已主动断开远程连接'))
+    this.settleReadyReject(new WebSocketRpcError('WS_DISCONNECTED', '已主动断开远程连接'))
+    const socket = this.ws
+    this.ws = null
+    if (socket) {
+      this.detachSocketHandlers(socket)
+      try {
+        socket.close(1000, 'Client disconnected')
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.updateState({
+      status: 'disconnected',
+      nextRetryAt: null,
+      reconnectAttempt: 0
+    })
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler)
+    }
+    this.disconnect()
+    this.sessionListeners.clear()
+    this.terminalListeners.clear()
+    this.connectionListeners.clear()
+    this.snapshotListeners.clear()
+    this.lastSeqBySession.clear()
+    this.replayingSessions.clear()
+    this.bufferedLiveBySession.clear()
+  }
+
+  sendPingNow(): void {
+    if (this.state.status !== 'connected' || !this.ws || this.ws.readyState !== WS_OPEN) return
+    if (this.pongTimeoutTimer) return
+    this.sendFrame({ type: 'ping', ts: Date.now() })
+    this.pongTimeoutTimer = setTimeout(() => {
+      this.pongTimeoutTimer = null
+      this.missedPongs += 1
+      if (this.missedPongs >= this.maxMissedPongs) {
+        const socket = this.ws
+        if (socket) {
+          this.updateState({ lastError: '心跳超时，正在尝试重连主机' })
+          try {
+            socket.close(4000, 'Heartbeat timeout')
+          } catch {
+            this.handleSocketClose(socket, 4000, 'Heartbeat timeout')
+          }
+        }
+      }
+    }, this.heartbeatTimeoutMs)
+  }
+
+  async syncTrackedSessions(): Promise<void> {
+    if (this.state.status !== 'connected' || !this.ws || this.ws.readyState !== WS_OPEN) return
+    const tracked = [...this.lastSeqBySession.entries()]
+    if (tracked.length === 0) return
+    const epochForReplay = this.previousEpochId ?? this.state.hostEpochId ?? ''
+    const waits: Promise<void>[] = []
+
+    for (const [sessionId, afterSeq] of tracked) {
+      const id = `replay-${++this.requestCounter}`
+      this.replayingSessions.add(sessionId)
+      this.bufferedLiveBySession.set(sessionId, [])
+      const wait = new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingReplays.delete(id)
+          this.finishBufferedReplay(sessionId)
+          resolve()
+        }, this.rpcTimeoutMs)
+        this.pendingReplays.set(id, { sessionId, resolve, timer })
+      })
+      waits.push(wait)
+      this.sendFrame({
+        type: 'replay.req',
+        id,
+        sessionId,
+        afterSeq,
+        hostEpochId: epochForReplay
+      })
+    }
+
+    await Promise.all(waits)
+  }
+
+  // ---------------- Socket Lifecycle ----------------
+
+  private openSocket(): void {
+    if (this.disposed || this.manualDisconnect || this.state.status === 'revoked') return
+    this.stopHeartbeat()
+
+    const prevSocket = this.ws
+    if (prevSocket) {
+      this.detachSocketHandlers(prevSocket)
+      try {
+        prevSocket.close()
+      } catch {
+        // Ignore
+      }
+      this.ws = null
+    }
+
+    this.updateState({
+      status: this.hasAuthenticatedOnce ? 'reconnecting' : 'connecting',
+      nextRetryAt: null
+    })
+
+    let socket: WebSocketLike
+    try {
+      socket = this.wsFactory(this.wsUrl)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.updateState({ lastError: message })
+      this.scheduleReconnect()
+      return
+    }
+
+    this.ws = socket
+
+    socket.onopen = () => {
+      if (this.ws !== socket || this.disposed) return
+      this.updateState({ status: 'authenticating', lastError: null })
+      this.sendFrame({
+        type: 'auth.hello',
+        token: this.token,
+        clientKind: this.clientKind,
+        ...(this.clientVersion ? { clientVersion: this.clientVersion } : {})
+      })
+    }
+
+    socket.onmessage = (ev) => {
+      if (this.ws !== socket || this.disposed) return
+      void decodeMessageData(ev.data)
+        .then((text) => {
+          if (!text || this.ws !== socket || this.disposed) return
+          let frame: GatewayServerFrame
+          try {
+            frame = JSON.parse(text) as GatewayServerFrame
+          } catch {
+            return
+          }
+          this.handleServerFrame(frame)
+        })
+        .catch(() => {
+          // Ignore malformed frame decode errors
+        })
+    }
+
+    socket.onerror = () => {
+      if (this.ws !== socket || this.disposed) return
+      this.updateState({ lastError: 'WebSocket 连接异常' })
+    }
+
+    socket.onclose = (ev) => {
+      this.handleSocketClose(socket, ev?.code ?? 1006, ev?.reason ?? '')
+    }
+  }
+
+  private detachSocketHandlers(socket: WebSocketLike): void {
+    socket.onopen = null
+    socket.onmessage = null
+    socket.onerror = null
+    socket.onclose = null
+  }
+
+  private handleSocketClose(socket: WebSocketLike, code: number, reason: string): void {
+    if (this.ws !== socket) return
+    this.detachSocketHandlers(socket)
+    this.ws = null
+    this.stopHeartbeat()
+
+    const isRevoked = this.state.status === 'revoked' || code === 4003
+    const isFatalAuth = this.state.status === 'error' && (code === 4001 || code === 4008)
+
+    if (isRevoked) {
+      const revokedReason = this.state.revokedReason ?? (reason || '设备已被主机吊销')
+      this.rejectAllPending(new WebSocketRpcError('REVOKED', revokedReason))
+      this.settleReadyReject(new WebSocketRpcError('REVOKED', revokedReason))
+      this.updateState({
+        status: 'revoked',
+        revokedReason,
+        lastError: revokedReason,
+        nextRetryAt: null
+      })
+      return
+    }
+
+    if (isFatalAuth) {
+      const msg = this.state.lastError ?? '设备鉴权失败'
+      this.rejectAllPending(new WebSocketRpcError('AUTH_FAILED', msg))
+      this.settleReadyReject(new WebSocketRpcError('AUTH_FAILED', msg))
+      return
+    }
+
+    this.rejectAllPending(new WebSocketRpcError('WS_DISCONNECTED', '与主机的连接已断开'))
+
+    if (this.disposed || this.manualDisconnect) {
+      this.settleReadyReject(new WebSocketRpcError('WS_DISCONNECTED', '连接已关闭'))
+      this.updateState({ status: 'disconnected', nextRetryAt: null })
+      return
+    }
+
+    this.updateState({
+      status: 'reconnecting',
+      lastError: reason || this.state.lastError || `连接中断 (code=${code})`
+    })
+    this.scheduleReconnect()
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed || this.manualDisconnect || this.state.status === 'revoked') return
+    this.clearReconnectTimer()
+
+    const attempt = this.state.reconnectAttempt
+    const expDelay = Math.min(this.reconnectMaxDelayMs, this.reconnectBaseDelayMs * Math.pow(2, attempt))
+    const jitter = this.reconnectJitterRatio > 0 ? Math.random() * expDelay * this.reconnectJitterRatio : 0
+    const delayMs = Math.round(expDelay + jitter)
+
+    this.updateState({
+      status: 'reconnecting',
+      reconnectAttempt: attempt + 1,
+      nextRetryAt: Date.now() + delayMs
+    })
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.openSocket()
+    }, delayMs)
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat()
+    this.missedPongs = 0
+    this.heartbeatTimer = setInterval(() => {
+      this.sendPingNow()
+    }, this.heartbeatIntervalMs)
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (this.pongTimeoutTimer) {
+      clearTimeout(this.pongTimeoutTimer)
+      this.pongTimeoutTimer = null
+    }
+    this.missedPongs = 0
+  }
+
+  private sendFrame(frame: GatewayClientFrame): void {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) {
+      throw new WebSocketRpcError('WS_DISCONNECTED', 'WebSocket 当前未连接')
+    }
+    this.ws.send(JSON.stringify(frame))
+  }
+
+  private handleServerFrame(frame: GatewayServerFrame): void {
+    switch (frame.type) {
+      case 'auth.ok': {
+        const shouldReplay = this.hasAuthenticatedOnce || this.lastSeqBySession.size > 0
+        const prevEpoch = this.previousEpochId ?? frame.hostEpochId
+        this.hasAuthenticatedOnce = true
+        this.updateState({
+          status: 'connected',
+          deviceId: frame.deviceId,
+          deviceName: frame.deviceName,
+          hostEpochId: frame.hostEpochId,
+          policy: frame.policy,
+          reconnectAttempt: 0,
+          nextRetryAt: null,
+          lastError: null,
+          revokedReason: null
+        })
+        this.startHeartbeat()
+
+        if (this.sessionListeners.size > 0) {
+          this.sendFrame({ type: 'sub.sessions', subscribe: true })
+        }
+        if (this.terminalListeners.size > 0 && frame.policy.allowRemoteTerminal) {
+          this.sendFrame({ type: 'sub.terminal', subscribe: true })
+        }
+
+        if (shouldReplay && this.lastSeqBySession.size > 0) {
+          const replaySocket = this.ws
+          this.previousEpochId = prevEpoch
+          void this.syncTrackedSessions().finally(() => {
+            if (this.ws === replaySocket) this.previousEpochId = frame.hostEpochId
+          })
+        } else {
+          this.previousEpochId = frame.hostEpochId
+        }
+
+        this.settleReadyResolve(this.getConnectionState())
+        return
+      }
+      case 'auth.err': {
+        const isRevoked = frame.code === 'REVOKED'
+        const isFatal = frame.code === 'INVALID_TOKEN' || isRevoked
+        this.updateState({
+          status: isRevoked ? 'revoked' : isFatal ? 'error' : 'reconnecting',
+          lastError: frame.message,
+          revokedReason: isRevoked ? frame.message : null
+        })
+        if (isFatal) {
+          this.settleReadyReject(new WebSocketRpcError(frame.code, frame.message))
+        }
+        return
+      }
+      case 'session.revoked': {
+        this.updateState({
+          status: 'revoked',
+          revokedReason: frame.reason,
+          lastError: frame.reason,
+          nextRetryAt: null
+        })
+        this.rejectAllPending(new WebSocketRpcError('REVOKED', frame.reason))
+        this.settleReadyReject(new WebSocketRpcError('REVOKED', frame.reason))
+        return
+      }
+      case 'pong': {
+        if (this.pongTimeoutTimer) {
+          clearTimeout(this.pongTimeoutTimer)
+          this.pongTimeoutTimer = null
+        }
+        this.missedPongs = 0
+        this.updateState({ lastPongAt: Date.now() })
+        return
+      }
+      case 'rpc.res': {
+        const pending = this.pendingRpcs.get(frame.id)
+        if (!pending) return
+        this.pendingRpcs.delete(frame.id)
+        clearTimeout(pending.timer)
+        if (frame.ok) {
+          pending.resolve(frame.data)
+        } else {
+          pending.reject(new WebSocketRpcError(frame.code, frame.error))
+        }
+        return
+      }
+      case 'event.session': {
+        this.handleIncomingSessionEnvelope(frame.envelope)
+        return
+      }
+      case 'event.terminal': {
+        for (const listener of this.terminalListeners) {
+          listener(frame.event)
+        }
+        return
+      }
+      case 'replay.res': {
+        this.handleReplayResponse(frame)
+        return
+      }
+    }
+  }
+
+  private handleIncomingSessionEnvelope(envelope: EventEnvelope): void {
+    const { sessionId, seq } = envelope
+    if (this.replayingSessions.has(sessionId)) {
+      const buf = this.bufferedLiveBySession.get(sessionId)
+      if (buf) buf.push(envelope)
+      return
+    }
+    this.trackSession(sessionId, 0)
+    const prevSeq = this.lastSeqBySession.get(sessionId) ?? 0
+    if (seq <= prevSeq) return
+    this.lastSeqBySession.set(sessionId, seq)
+    this.dispatchSessionEnvelope(envelope)
+  }
+
+  private handleReplayResponse(res: Extract<GatewayServerFrame, { type: 'replay.res' }>): void {
+    const pending = this.pendingReplays.get(res.id)
+    if (!pending || pending.sessionId !== res.sessionId) return
+    this.pendingReplays.delete(res.id)
+    clearTimeout(pending.timer)
+
+    const { sessionId } = res
+    const buffered = this.bufferedLiveBySession.get(sessionId) ?? []
+
+    if (res.snapshotRequired) {
+      // Keep buffering live frames until the store receives the snapshot.
+      // Disconnect/untrack replaces or drops this buffer, invalidating stale RPC results.
+      void this.readSnapshot(sessionId, res.hostEpochId, res.latestSeq, res.reason ?? 'window-evicted')
+        .then(payload => {
+          if (this.bufferedLiveBySession.get(sessionId) !== buffered) return
+          this.lastSeqBySession.set(sessionId, res.latestSeq)
+          for (const listener of this.snapshotListeners) listener(payload)
+          this.finishBufferedReplay(sessionId)
+        })
+        .finally(pending.resolve)
+      return
+    }
+
+    this.bufferedLiveBySession.delete(sessionId)
+    this.replayingSessions.delete(sessionId)
+    const prevSeq = this.lastSeqBySession.get(sessionId) ?? 0
+    this.drainEnvelopesInOrder(sessionId, [...res.events, ...buffered], prevSeq)
+    const currentSeq = this.lastSeqBySession.get(sessionId) ?? 0
+    if (res.latestSeq > currentSeq) {
+      this.lastSeqBySession.set(sessionId, res.latestSeq)
+    }
+    pending.resolve()
+  }
+
+  private finishBufferedReplay(sessionId: string): void {
+    const buffered = this.bufferedLiveBySession.get(sessionId) ?? []
+    this.bufferedLiveBySession.delete(sessionId)
+    this.replayingSessions.delete(sessionId)
+    const prevSeq = this.lastSeqBySession.get(sessionId) ?? 0
+    this.drainEnvelopesInOrder(sessionId, buffered, prevSeq)
+  }
+
+  private drainEnvelopesInOrder(sessionId: string, envelopes: EventEnvelope[], floorSeq: number): void {
+    if (envelopes.length === 0) return
+    const sorted = [...envelopes].sort((a, b) => a.seq - b.seq)
+    let cursor = Math.max(floorSeq, this.lastSeqBySession.get(sessionId) ?? 0)
+    for (const env of sorted) {
+      if (env.seq <= cursor) continue
+      cursor = env.seq
+      this.lastSeqBySession.set(sessionId, cursor)
+      this.dispatchSessionEnvelope(env)
+    }
+  }
+
+  private dispatchSessionEnvelope(envelope: EventEnvelope): void {
+    for (const listener of this.sessionListeners) {
+      listener(envelope)
+    }
+  }
+
+  private async readSnapshot(
+    sessionId: string,
+    hostEpochId: string,
+    latestSeq: number,
+    reason: 'epoch-mismatch' | 'window-evicted' | 'seq-ahead'
+  ): Promise<WsSnapshotSyncPayload> {
+    const [workspaceRes, messagesRes, runtimeRes, diffsRes] = await Promise.allSettled([
+      this.getWorkspace(),
+      this.getSessionMessages(sessionId),
+      this.getSessionRuntime(sessionId),
+      this.listSessionDiffs(sessionId)
+    ])
+
+    return {
+      sessionId,
+      hostEpochId,
+      latestSeq,
+      reason,
+      workspace: workspaceRes.status === 'fulfilled' ? workspaceRes.value : null,
+      messages: messagesRes.status === 'fulfilled' ? messagesRes.value : null,
+      runtime: runtimeRes.status === 'fulfilled' ? runtimeRes.value : null,
+      diffs: diffsRes.status === 'fulfilled' ? diffsRes.value : null
+    }
+  }
+
+  private async invokeRpc<T>(method: string, ...args: unknown[]): Promise<T> {
+    if (this.disposed) {
+      throw new WebSocketRpcError('WS_DISPOSED', 'WebSocketTransport 已销毁')
+    }
+    if (this.state.status === 'revoked') {
+      throw new WebSocketRpcError('REVOKED', this.state.revokedReason ?? '设备已被吊销')
+    }
+    if (this.state.status !== 'connected') {
+      await this.connect()
+    }
+    if (!this.ws || this.ws.readyState !== WS_OPEN || this.state.status !== 'connected') {
+      throw new WebSocketRpcError('WS_DISCONNECTED', 'WebSocket 当前未连接')
+    }
+
+    const id = `rpc-${++this.requestCounter}`
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(id)
+        reject(new WebSocketRpcError('RPC_TIMEOUT', `远端 RPC 超时: ${method}`))
+      }, this.rpcTimeoutMs)
+
+      this.pendingRpcs.set(id, {
+        method,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer
+      })
+
+      try {
+        this.sendFrame({ type: 'rpc.req', id, method, args })
+      } catch (err) {
+        this.pendingRpcs.delete(id)
+        clearTimeout(timer)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
+  private rejectAllPending(error: Error): void {
+    for (const [id, pending] of this.pendingRpcs.entries()) {
+      this.pendingRpcs.delete(id)
+      clearTimeout(pending.timer)
+      pending.reject(error)
+    }
+    for (const [id, replay] of this.pendingReplays.entries()) {
+      this.pendingReplays.delete(id)
+      clearTimeout(replay.timer)
+      replay.resolve()
+    }
+    // The next connection replays from the last applied cursor, not from
+    // the last live frame received ahead of an unfinished replay/snapshot.
+    this.replayingSessions.clear()
+    this.bufferedLiveBySession.clear()
+  }
+
+  private settleReadyResolve(state: WsConnectionState): void {
+    const resolve = this.resolveReady
+    this.readyPromise = null
+    this.resolveReady = null
+    this.rejectReady = null
+    resolve?.(state)
+  }
+
+  private settleReadyReject(error: Error): void {
+    const reject = this.rejectReady
+    this.readyPromise = null
+    this.resolveReady = null
+    this.rejectReady = null
+    reject?.(error)
+  }
+
+  private updateState(patch: Partial<WsConnectionState>): void {
+    this.state = { ...this.state, ...patch }
+    const snapshot = this.getConnectionState()
+    for (const listener of this.connectionListeners) {
+      listener(snapshot)
+    }
+  }
+
+  // ---------------- IPatchbayTransport Implementation ----------------
+
+  probeEnvironment = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['probeEnvironment']>>>('probeEnvironment')
+  getSettings = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSettings']>>>('getSettings')
+  updateSettings = (patch: Parameters<IPatchbayTransport['updateSettings']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateSettings']>>>('updateSettings', patch)
+  pickDirectory = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['pickDirectory']>>>('pickDirectory')
+  pickExecutable = (title?: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['pickExecutable']>>>('pickExecutable', title)
+
+  getWorkspace = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getWorkspace']>>>('getWorkspace')
+  createProjectGroup = (input: Parameters<IPatchbayTransport['createProjectGroup']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createProjectGroup']>>>(
+      'createProjectGroup',
+      input
+    )
+  updateProjectGroup = (
+    id: string,
+    patch: Parameters<IPatchbayTransport['updateProjectGroup']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateProjectGroup']>>>(
+      'updateProjectGroup',
+      id,
+      patch
+    )
+  deleteProjectGroup = (id: string) => this.invokeRpc<void>('deleteProjectGroup', id)
+  reorderProjectGroups = (orderedIds: string[]) =>
+    this.invokeRpc<void>('reorderProjectGroups', orderedIds)
+
+  createProject = (input: Parameters<IPatchbayTransport['createProject']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createProject']>>>('createProject', input)
+  updateProject = (id: string, patch: Parameters<IPatchbayTransport['updateProject']>[1]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateProject']>>>('updateProject', id, patch)
+  deleteProject = (id: string) => this.invokeRpc<void>('deleteProject', id)
+  reorderProjects = (items: Parameters<IPatchbayTransport['reorderProjects']>[0]) =>
+    this.invokeRpc<void>('reorderProjects', items)
+
+  createSessionGroup = (input: Parameters<IPatchbayTransport['createSessionGroup']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createSessionGroup']>>>(
+      'createSessionGroup',
+      input
+    )
+  updateSessionGroup = (
+    id: string,
+    patch: Parameters<IPatchbayTransport['updateSessionGroup']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateSessionGroup']>>>(
+      'updateSessionGroup',
+      id,
+      patch
+    )
+  deleteSessionGroup = (id: string) => this.invokeRpc<void>('deleteSessionGroup', id)
+  reorderSessionGroups = (projectId: string, orderedIds: string[]) =>
+    this.invokeRpc<void>('reorderSessionGroups', projectId, orderedIds)
+
+  createSession = (input: Parameters<IPatchbayTransport['createSession']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createSession']>>>('createSession', input)
+  updateSession = (id: string, patch: Parameters<IPatchbayTransport['updateSession']>[1]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateSession']>>>('updateSession', id, patch)
+  reorderSessions = (items: Parameters<IPatchbayTransport['reorderSessions']>[0]) =>
+    this.invokeRpc<void>('reorderSessions', items)
+  batchSessions = (action: Parameters<IPatchbayTransport['batchSessions']>[0]) =>
+    this.invokeRpc<void>('batchSessions', action)
+  deleteSession = (id: string) => {
+    this.untrackSession(id)
+    return this.invokeRpc<void>('deleteSession', id)
+  }
+
+  getSessionMessages = (sessionId: string) => {
+    this.trackSession(sessionId)
+    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionMessages']>>>(
+      'getSessionMessages',
+      sessionId
+    )
+  }
+  getSessionRuntime = (sessionId: string) => {
+    this.trackSession(sessionId)
+    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionRuntime']>>>(
+      'getSessionRuntime',
+      sessionId
+    )
+  }
+  getSessionUsageSummary = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionUsageSummary']>>>(
+      'getSessionUsageSummary',
+      sessionId
+    )
+  listUsageRecords = (sessionId?: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listUsageRecords']>>>(
+      'listUsageRecords',
+      sessionId
+    )
+  sendPrompt = (input: Parameters<IPatchbayTransport['sendPrompt']>[0]) => {
+    this.trackSession(input.sessionId)
+    return this.invokeRpc<void>('sendPrompt', input)
+  }
+  setSessionMode = (sessionId: string, mode: Parameters<IPatchbayTransport['setSessionMode']>[1]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['setSessionMode']>>>(
+      'setSessionMode',
+      sessionId,
+      mode
+    )
+  respondApproval = (input: Parameters<IPatchbayTransport['respondApproval']>[0]) => {
+    this.trackSession(input.sessionId)
+    return this.invokeRpc<void>('respondApproval', input)
+  }
+  abortTurn = (sessionId: string) => this.invokeRpc<void>('abortTurn', sessionId)
+  resumeSession = (sessionId: string) => {
+    this.trackSession(sessionId)
+    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['resumeSession']>>>(
+      'resumeSession',
+      sessionId
+    )
+  }
+  triggerCompact = (sessionId: string, reason?: string) =>
+    this.invokeRpc<void>('triggerCompact', sessionId, reason)
+  stageImageAttachment = (input: Parameters<IPatchbayTransport['stageImageAttachment']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['stageImageAttachment']>>>(
+      'stageImageAttachment',
+      input
+    )
+  exportSessionMarkdown = (
+    sessionId: string,
+    options: Parameters<IPatchbayTransport['exportSessionMarkdown']>[1],
+    saveToDisk?: boolean
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['exportSessionMarkdown']>>>(
+      'exportSessionMarkdown',
+      sessionId,
+      options,
+      saveToDisk
+    )
+  replaySessionEvents = (sessionId: string, afterSeq: number) => {
+    this.trackSession(sessionId, afterSeq)
+    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['replaySessionEvents']>>>(
+      'replaySessionEvents',
+      sessionId,
+      afterSeq
+    )
+  }
+  subscribeSessionEvents = (listener: (envelope: EventEnvelope) => void): (() => void) => {
+    const wasEmpty = this.sessionListeners.size === 0
+    this.sessionListeners.add(listener)
+    if (wasEmpty && this.state.status === 'connected' && this.ws?.readyState === WS_OPEN) {
+      this.sendFrame({ type: 'sub.sessions', subscribe: true })
+    }
+    return () => {
+      this.sessionListeners.delete(listener)
+      if (
+        this.sessionListeners.size === 0 &&
+        this.state.status === 'connected' &&
+        this.ws?.readyState === WS_OPEN
+      ) {
+        try {
+          this.sendFrame({ type: 'sub.sessions', subscribe: false })
+        } catch {
+          // Ignore send failure on closing socket
+        }
+      }
+    }
+  }
+
+  listDirectory = (projectId: string, relDir?: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listDirectory']>>>(
+      'listDirectory',
+      projectId,
+      relDir
+    )
+  readProjectFile = (projectId: string, relPath: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['readProjectFile']>>>(
+      'readProjectFile',
+      projectId,
+      relPath
+    )
+  searchProjectFiles = (projectId: string, query: string, limit?: number) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['searchProjectFiles']>>>(
+      'searchProjectFiles',
+      projectId,
+      query,
+      limit
+    )
+  resolveWorkspaceLink = (projectId: string, rawHref: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['resolveWorkspaceLink']>>>(
+      'resolveWorkspaceLink',
+      projectId,
+      rawHref
+    )
+
+  listSessionDiffs = (sessionId: string) => {
+    this.trackSession(sessionId)
+    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listSessionDiffs']>>>(
+      'listSessionDiffs',
+      sessionId
+    )
+  }
+  getFileDiff = (
+    projectId: string,
+    relPath: string,
+    opts: Parameters<IPatchbayTransport['getFileDiff']>[2]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getFileDiff']>>>(
+      'getFileDiff',
+      projectId,
+      relPath,
+      opts
+    )
+  captureBaseline = (sessionId: string, relPath: string) =>
+    this.invokeRpc<void>('captureBaseline', sessionId, relPath)
+  acceptDiffHunk = (
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['acceptDiffHunk']>>>(
+      'acceptDiffHunk',
+      sessionId,
+      relPath,
+      hunkIndex,
+      opts
+    )
+  revertDiffHunk = (
+    sessionId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['revertDiffHunk']>>>(
+      'revertDiffHunk',
+      sessionId,
+      relPath,
+      hunkIndex,
+      opts
+    )
+  acceptAllDiff = (
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['acceptAllDiff']>>>(
+      'acceptAllDiff',
+      sessionId,
+      relPath,
+      opts
+    )
+  revertAllDiff = (
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['revertAllDiff']>>>(
+      'revertAllDiff',
+      sessionId,
+      relPath,
+      opts
+    )
+  undoDiffAction = (
+    sessionId: string,
+    relPath: string,
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['undoDiffAction']>>>(
+      'undoDiffAction',
+      sessionId,
+      relPath,
+      opts
+    )
+
+  getVcsKind = (projectId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsKind']>>>('getVcsKind', projectId)
+  getVcsStatus = (projectId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsStatus']>>>('getVcsStatus', projectId)
+  getVcsLog = (projectId: string, opts: Parameters<IPatchbayTransport['getVcsLog']>[1]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsLog']>>>('getVcsLog', projectId, opts)
+  getVcsCommitDiff = (projectId: string, rev: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsCommitDiff']>>>(
+      'getVcsCommitDiff',
+      projectId,
+      rev
+    )
+  getVcsBlame = (projectId: string, relPath: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsBlame']>>>(
+      'getVcsBlame',
+      projectId,
+      relPath
+    )
+  vcsRevertFiles = (projectId: string, relPaths: string[], sessionId?: string | null) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['vcsRevertFiles']>>>(
+      'vcsRevertFiles',
+      projectId,
+      relPaths,
+      sessionId
+    )
+  vcsRestoreTrash = (projectId: string, relPath: string, trashPath: string) =>
+    this.invokeRpc<void>('vcsRestoreTrash', projectId, relPath, trashPath)
+  vcsCommit = (projectId: string, relPaths: string[], message: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['vcsCommit']>>>(
+      'vcsCommit',
+      projectId,
+      relPaths,
+      message
+    )
+
+  listTerminals = (projectId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listTerminals']>>>('listTerminals', projectId)
+  createTerminal = (projectId: string, title?: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createTerminal']>>>(
+      'createTerminal',
+      projectId,
+      title
+    )
+  writeTerminal = (terminalId: string, data: string) =>
+    this.invokeRpc<void>('writeTerminal', terminalId, data)
+  resizeTerminal = (terminalId: string, cols: number, rows: number) =>
+    this.invokeRpc<void>('resizeTerminal', terminalId, cols, rows)
+  closeTerminal = (terminalId: string) => this.invokeRpc<void>('closeTerminal', terminalId)
+  subscribeTerminalEvents = (listener: (event: TerminalEvent) => void): (() => void) => {
+    const wasEmpty = this.terminalListeners.size === 0
+    this.terminalListeners.add(listener)
+    if (
+      wasEmpty &&
+      this.state.status === 'connected' &&
+      this.state.policy?.allowRemoteTerminal &&
+      this.ws?.readyState === WS_OPEN
+    ) {
+      this.sendFrame({ type: 'sub.terminal', subscribe: true })
+    }
+    return () => {
+      this.terminalListeners.delete(listener)
+      if (
+        this.terminalListeners.size === 0 &&
+        this.state.status === 'connected' &&
+        this.ws?.readyState === WS_OPEN
+      ) {
+        try {
+          this.sendFrame({ type: 'sub.terminal', subscribe: false })
+        } catch {
+          // Ignore send failure on closing socket
+        }
+      }
+    }
+  }
+
+  getCacheStats = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getCacheStats']>>>('getCacheStats')
+  runTtlCleanup = (options?: Parameters<IPatchbayTransport['runTtlCleanup']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['runTtlCleanup']>>>('runTtlCleanup', options)
+
+  listWorkflowTemplates = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>>(
+      'listWorkflowTemplates'
+    )
+  reloadWorkflowTemplates = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['reloadWorkflowTemplates']>>>(
+      'reloadWorkflowTemplates'
+    )
+  startWorkflow = (input: Parameters<IPatchbayTransport['startWorkflow']>[0]) => {
+    this.trackSession(input.sessionId)
+    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startWorkflow']>>>(
+      'startWorkflow',
+      input
+    )
+  }
+  getWorkflowRun = (runId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getWorkflowRun']>>>('getWorkflowRun', runId)
+  listWorkflowRuns = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorkflowRuns']>>>(
+      'listWorkflowRuns',
+      sessionId
+    )
+  retryWorkflowStep = (runId: string, stepId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['retryWorkflowStep']>>>(
+      'retryWorkflowStep',
+      runId,
+      stepId
+    )
+  abortWorkflow = (runId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['abortWorkflow']>>>('abortWorkflow', runId)
+  listSessionHandoffs = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listSessionHandoffs']>>>(
+      'listSessionHandoffs',
+      sessionId
+    )
+  readSessionHandoff = (sessionId: string, fileName: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['readSessionHandoff']>>>(
+      'readSessionHandoff',
+      sessionId,
+      fileName
+    )
+
+  prepareEngineSwitchHandoff = (
+    sessionId: string,
+    targetEngine: Parameters<IPatchbayTransport['prepareEngineSwitchHandoff']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['prepareEngineSwitchHandoff']>>>(
+      'prepareEngineSwitchHandoff',
+      sessionId,
+      targetEngine
+    )
+  switchSessionEngine = (input: Parameters<IPatchbayTransport['switchSessionEngine']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['switchSessionEngine']>>>(
+      'switchSessionEngine',
+      input
+    )
+  getSessionLineage = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionLineage']>>>(
+      'getSessionLineage',
+      sessionId
+    )
+
+  listGlobalPlugins = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listGlobalPlugins']>>>('listGlobalPlugins')
+  createGlobalPlugin = (input: Parameters<IPatchbayTransport['createGlobalPlugin']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createGlobalPlugin']>>>(
+      'createGlobalPlugin',
+      input
+    )
+  updateGlobalPlugin = (
+    id: string,
+    patch: Parameters<IPatchbayTransport['updateGlobalPlugin']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateGlobalPlugin']>>>(
+      'updateGlobalPlugin',
+      id,
+      patch
+    )
+  deleteGlobalPlugin = (id: string) => this.invokeRpc<void>('deleteGlobalPlugin', id)
+  reorderGlobalPlugins = (orderedIds: string[]) =>
+    this.invokeRpc<void>('reorderGlobalPlugins', orderedIds)
+  getPluginRuntimeStates = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getPluginRuntimeStates']>>>(
+      'getPluginRuntimeStates'
+    )
+  setPluginRuntimeStatus = (
+    id: string,
+    status: Parameters<IPatchbayTransport['setPluginRuntimeStatus']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['setPluginRuntimeStatus']>>>(
+      'setPluginRuntimeStatus',
+      id,
+      status
+    )
+  pickPluginHtmlFile = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['pickPluginHtmlFile']>>>(
+      'pickPluginHtmlFile'
+    )
+
+  getUsageReport = (query?: Parameters<IPatchbayTransport['getUsageReport']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getUsageReport']>>>('getUsageReport', query)
+  getEngineQuotas = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getEngineQuotas']>>>('getEngineQuotas')
+  exportUsageReport = (
+    query: Parameters<IPatchbayTransport['exportUsageReport']>[0],
+    format: Parameters<IPatchbayTransport['exportUsageReport']>[1],
+    saveToDisk?: boolean
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['exportUsageReport']>>>(
+      'exportUsageReport',
+      query,
+      format,
+      saveToDisk
+    )
+
+  listExternalIdePresets = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listExternalIdePresets']>>>(
+      'listExternalIdePresets'
+    )
+  openInExternalIde = (input: Parameters<IPatchbayTransport['openInExternalIde']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['openInExternalIde']>>>(
+      'openInExternalIde',
+      input
+    )
+  testExternalIde = (config?: Parameters<IPatchbayTransport['testExternalIde']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['testExternalIde']>>>(
+      'testExternalIde',
+      config
+    )
+
+  getGatewayStatus = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getGatewayStatus']>>>('getGatewayStatus')
+  startGateway = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startGateway']>>>('startGateway')
+  stopGateway = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['stopGateway']>>>('stopGateway')
+  createPairingCode = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createPairingCode']>>>('createPairingCode')
+  listPairedDevices = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listPairedDevices']>>>('listPairedDevices')
+  revokePairedDevice = (deviceId: string) => this.invokeRpc<void>('revokePairedDevice', deviceId)
+  probeTunnels = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['probeTunnels']>>>('probeTunnels')
+  listRemoteAuditLogs = (limit?: number) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>>(
+      'listRemoteAuditLogs',
+      limit
+    )
+}

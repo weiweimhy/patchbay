@@ -8,6 +8,7 @@ import type {
 } from '@shared/types'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { RemoteGatewaySettings } from './RemoteGatewaySettings'
 import {
   PRESET_DEFAULT_ARGS,
   formatArgsTemplateLines,
@@ -480,6 +481,9 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* 5. Remote Access Gateway & Zero-Trust Tunnel Wizard (P4.2) */}
+          <RemoteGatewaySettings />
 
           {error && <div style={{ color: '#fca5a5', fontSize: 12 }}>{error}</div>}
           {saveMessage && <div style={{ color: '#86efac', fontSize: 12 }}>{saveMessage}</div>}

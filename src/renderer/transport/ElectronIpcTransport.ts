@@ -1,4 +1,17 @@
 import type { IPatchbayTransport } from '@shared/transport'
+import {
+  createTransportProxy,
+  getActiveTransport,
+  getTransportMode,
+  setActiveTransport,
+  subscribeTransportChange
+} from './transportRegistry'
+
+export { getActiveTransport, getTransportMode, setActiveTransport, subscribeTransportChange }
+
+export function hasLocalIpcBridge(): boolean {
+  return typeof window !== 'undefined' && typeof window.patchbayApi !== 'undefined'
+}
 
 type UnwrapPromise<T> = T extends Promise<infer U> ? U : T
 
@@ -306,8 +319,12 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   listPairedDevices = () =>
     invoke<ReturnType<IPatchbayTransport['listPairedDevices']>>('listPairedDevices')
   revokePairedDevice = (deviceId: string) => invoke<void>('revokePairedDevice', deviceId)
+  probeTunnels = () => invoke<ReturnType<IPatchbayTransport['probeTunnels']>>('probeTunnels')
   listRemoteAuditLogs = (limit?: number) =>
     invoke<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>('listRemoteAuditLogs', limit)
 }
 
-export const transport: IPatchbayTransport = new ElectronIpcTransport()
+export const defaultLocalTransport: IPatchbayTransport = new ElectronIpcTransport()
+setActiveTransport(defaultLocalTransport, hasLocalIpcBridge() ? 'local-ipc' : 'remote-ws')
+
+export const transport: IPatchbayTransport = createTransportProxy()

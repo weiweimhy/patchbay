@@ -105,6 +105,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'createPairingCode',
   'listPairedDevices',
   'revokePairedDevice',
+  'probeTunnels',
   'listRemoteAuditLogs'
 ])
 

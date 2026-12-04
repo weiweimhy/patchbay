@@ -9,7 +9,8 @@ import type {
   PairedDeviceInfo,
   PairingTicketView,
   RemoteAuditEntry,
-  RemoteGatewayStatus
+  RemoteGatewayStatus,
+  TunnelProbeResult
 } from './gateway'
 import type {
   CacheStats,
@@ -308,12 +309,13 @@ export interface IPatchbayTransport {
   openInExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult>
   testExternalIde(config?: Partial<ExternalIdeConfig>): Promise<OpenInExternalIdeResult>
 
-  // Local Remote Gateway Governance (P4.1 - Host Local IPC Only, L3 denied remotely)
+  // Local Remote Gateway Governance (P4.1 / P4.2 - Host Local IPC Only, L3 denied remotely)
   getGatewayStatus(): Promise<RemoteGatewayStatus>
   startGateway(): Promise<RemoteGatewayStatus>
   stopGateway(): Promise<RemoteGatewayStatus>
   createPairingCode(): Promise<PairingTicketView>
   listPairedDevices(): Promise<PairedDeviceInfo[]>
   revokePairedDevice(deviceId: string): Promise<void>
+  probeTunnels(): Promise<TunnelProbeResult>
   listRemoteAuditLogs(limit?: number): Promise<RemoteAuditEntry[]>
 }

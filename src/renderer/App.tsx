@@ -11,11 +11,18 @@ import { UsageReportModal } from './components/UsageReportModal'
 import { useChatStore } from './stores/chatStore'
 import { useWorkflowStore } from './stores/workflowStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
-import { transport } from './transport/ElectronIpcTransport'
+import {
+  getActiveTransport,
+  subscribeTransportChange,
+  transport
+} from './transport/ElectronIpcTransport'
+import { WebSocketTransport } from './transport/WebSocketTransport'
 
 export const App: React.FC = () => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
+  const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
+  const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
   const handleWorkflowEnvelope = useWorkflowStore((s) => s.handleEnvelope)
 
   useEffect(() => {
@@ -27,11 +34,35 @@ export const App: React.FC = () => {
     const unsubTerminal = transport.subscribeTerminalEvents((evt) => {
       dispatchGlobalTerminalEvent(evt)
     })
+
+    let unsubSnapshot: (() => void) | null = null
+    const bindSnapshotSync = (active: unknown) => {
+      unsubSnapshot?.()
+      unsubSnapshot = null
+      if (active instanceof WebSocketTransport) {
+        unsubSnapshot = active.subscribeSnapshotSync((payload) => {
+          applySnapshotSync({
+            sessionId: payload.sessionId,
+            latestSeq: payload.latestSeq,
+            messages: payload.messages,
+            runtime: payload.runtime
+          })
+          void refreshWorkspace()
+        })
+      }
+    }
+    bindSnapshotSync(getActiveTransport())
+    const unsubTransport = subscribeTransportChange(({ transport: next }) => {
+      bindSnapshotSync(next)
+    })
+
     return () => {
       unsubSession()
       unsubTerminal()
+      unsubSnapshot?.()
+      unsubTransport()
     }
-  }, [bootstrap, handleEnvelope, handleWorkflowEnvelope])
+  }, [applySnapshotSync, bootstrap, handleEnvelope, handleWorkflowEnvelope, refreshWorkspace])
 
   return (
     <>
