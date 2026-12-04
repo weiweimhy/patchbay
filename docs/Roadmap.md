@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P3.3 [CHECKPOINT] 已完成`（P3 全部自动阶段闭环） → **暂停待人工核验 `M-P3.3`，核销后按需推进 `P4.0`**
-- **最新交接**：[handoff/P3.3-packaging-onboarding-ci-oss.md](handoff/P3.3-packaging-onboarding-ci-oss.md)
-- **下一步直接执行**：先由人工完成 `M-P3.3` 实机验收（3+ 项目常态内存实测、干净 Windows 安装 NSIS/便携版与 `v0.1.0` 发版），随后可启动 `P4.0 [PLAN]` 规划远程访问与多端协同。
+- **当前阶段**：`P4.0 [PLAN] [CHECKPOINT] 已完成` → **暂停待人工审批 P4 安全/依赖/表迁移与协议提案（及按需核销 `M-P3.3`），批复后推进 `P4.1`**
+- **最新交接**：[handoff/P4.0-p4-plan-and-security-proposals.md](handoff/P4.0-p4-plan-and-security-proposals.md)
+- **下一步直接执行**：由人工审阅并拍板 [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) 第九节 5 项 `[CHECKPOINT]` 决策（WS/二维码依赖、`paired_devices` 表迁移、安全模型、最小契约增量与 PWA 交付形态），确认后推进 `P4.1` 本地安全网关与设备配对鉴权。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -36,7 +36,7 @@
 | **P1** | 核心工作台、内联 Diff 与双 VCS | 第 2–4 周 | 6 / 6 *(待 3 项手测)* | 固定单层分组左栏 + 看板、模式锁 + 中文链接拦截、独立右栏 + 终端、CM6 全文内联 Diff、Git/SVN 视图、双阈值压缩 + TTL | 自动化单测全绿；无会话独立操作右栏；Git/SVN 与 Diff/Undo 实测无异常 | [04-P1工作台与Diff施工图](specs/04-P1工作台与Diff施工图.md) |
 | **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 8 / 8 *(待 M-P2.5)* | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 5 / 5 *(待 M-P3.3)* | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
-| **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 0 / 5 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
+| **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 1 / 5 *(待 P4.0 审批)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 
 ### 推进原则
 
@@ -93,7 +93,7 @@
 
 ### P4：远程访问与多端协同 *(远期扩展)*
 
-- [ ] **P4.0** [PLAN] [CHECKPOINT] 复核 P3 稳定版状态，在 Spec 中起草 P4 安全威胁模型、WS 依赖与表迁移清单及网关/PWA 契约草案（仅文档提案，暂停待人工审批） | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck`
+- [x] **P4.0** [PLAN] [CHECKPOINT] 复核 P3 稳定版状态，在 Spec 中起草 P4 安全威胁模型、WS 依赖与表迁移清单及网关/PWA 契约草案（仅文档提案，暂停待人工审批） | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck` | 交接: [P4.0-p4-plan-and-security-proposals.md](handoff/P4.0-p4-plan-and-security-proposals.md)
 - [ ] **P4.1** `127.0.0.1` 本地 HTTP/WS 安全网关、一次性配对码与设备 Token 吊销、远端策略与审计日志及安全单测 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P4.2** `WebSocketTransport` 实现、`EventEnvelope.seq` 断线追帧与审批幂等锁、零信任隧道探测向导及断网追帧单测 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P4.3a** 手机轻量响应式 PWA 视图（Manifest、看板、审批、对话与改动概览）与弱网分页降级 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
