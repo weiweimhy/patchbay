@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { Project, Session } from '@shared/types'
+import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
+import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
 
 const STATUS_LABEL: Record<Session['status'], string> = {
   idle: '空闲',
@@ -49,6 +51,9 @@ export const LeftSidebar: React.FC = () => {
     setSettingsOpen,
     setUsageReportOpen
   } = useWorkspaceStore()
+  const caps = useRemoteCapabilities()
+  const openConnectView = useRemoteHostStore((s) => s.openConnectView)
+  const isLocalElectron = hasLocalIpcBridge()
 
   const [newProjectGroupName, setNewProjectGroupName] = useState('')
   const [showGroupInput, setShowGroupInput] = useState(false)
@@ -245,9 +250,11 @@ export const LeftSidebar: React.FC = () => {
         </button>
         <button
           className="ghost"
-          title="删除会话"
+          title={caps.canDeleteResources ? '删除会话' : caps.deleteResourcesReason ?? '远端策略禁止删除'}
+          disabled={!caps.canDeleteResources}
           onClick={(e) => {
             e.stopPropagation()
+            if (!caps.canDeleteResources) return
             if (window.confirm(`确认删除会话「${s.title}」？（Token 账本会永久保留）`)) {
               void deleteSession(s.id)
             }
@@ -317,6 +324,9 @@ export const LeftSidebar: React.FC = () => {
               e.stopPropagation()
               setNewSessionForProject(newSessionForProject === project.id ? null : project.id)
               setNewSessionEngine(project.defaultEngine)
+              if (!caps.canUseAutoMode && newSessionMode === 'auto') {
+                setNewSessionMode('approve-edits')
+              }
             }}
           >
             +
@@ -368,13 +378,15 @@ export const LeftSidebar: React.FC = () => {
                 <option value="codex">Codex (app-server)</option>
               </select>
               <select
-                value={newSessionMode}
+                value={!caps.canUseAutoMode && newSessionMode === 'auto' ? 'approve-edits' : newSessionMode}
                 onChange={(e) => setNewSessionMode(e.target.value as UnifiedMode)}
                 style={{ flex: 1 }}
               >
                 <option value="read-only">🔒 只读</option>
                 <option value="approve-edits">✋ 审批</option>
-                <option value="auto">⚡ 自动</option>
+                <option value="auto" disabled={!caps.canUseAutoMode}>
+                  {caps.canUseAutoMode ? '⚡ 自动' : '⚡ 自动（远端策略禁用）'}
+                </option>
               </select>
             </div>
             <input
@@ -391,7 +403,7 @@ export const LeftSidebar: React.FC = () => {
                     projectId: project.id,
                     engine: newSessionEngine,
                     model: newSessionModel.trim() || null,
-                    mode: newSessionMode
+                    mode: !caps.canUseAutoMode && newSessionMode === 'auto' ? 'approve-edits' : newSessionMode
                   })
                   setNewSessionModel('')
                   setNewSessionForProject(null)
@@ -426,9 +438,15 @@ export const LeftSidebar: React.FC = () => {
                 <span className="badge">{groupSessions.length}</span>
                 <button
                   className="ghost"
-                  title="删除分组（组内会话退回未分组，不删数据）"
+                  disabled={!caps.canDeleteResources}
+                  title={
+                    caps.canDeleteResources
+                      ? '删除分组（组内会话退回未分组，不删数据）'
+                      : caps.deleteResourcesReason ?? '远端策略禁止删除'
+                  }
                   onClick={(e) => {
                     e.stopPropagation()
+                    if (!caps.canDeleteResources) return
                     void deleteSessionGroup(sg.id)
                   }}
                 >
@@ -455,6 +473,20 @@ export const LeftSidebar: React.FC = () => {
       <div className="panel-header">
         <strong style={{ letterSpacing: '0.03em' }}>PATCHBAY</strong>
         <div style={{ display: 'flex', gap: 4 }}>
+          {isLocalElectron && (
+            <button
+              className="ghost"
+              title={
+                caps.isRemote
+                  ? '管理远程主机连接或切回本地工作台'
+                  : '作为副机连接远程主力机（Remote Host 模式）'
+              }
+              style={caps.isRemote ? { color: 'var(--accent)' } : undefined}
+              onClick={openConnectView}
+            >
+              {caps.isRemote ? '远程●' : '远程'}
+            </button>
+          )}
           <button
             className="ghost"
             title="多维 Token 账本与配额观测报表"
@@ -596,8 +628,10 @@ export const LeftSidebar: React.FC = () => {
               </button>
               <button
                 className="danger"
-                disabled={selectedSessionIds.length === 0}
+                disabled={selectedSessionIds.length === 0 || !caps.canDeleteResources}
+                title={caps.canDeleteResources ? undefined : caps.deleteResourcesReason ?? undefined}
                 onClick={() => {
+                  if (!caps.canDeleteResources) return
                   if (window.confirm(`确认批量删除已选 ${selectedSessionIds.length} 个会话？`)) {
                     void runBatchAction({ action: 'delete' })
                   }
@@ -693,9 +727,15 @@ export const LeftSidebar: React.FC = () => {
                 <span className="badge">{members.length}</span>
                 <button
                   className="ghost"
-                  title="删除项目分组（成员回退未分组，不删项目）"
+                  disabled={!caps.canDeleteResources}
+                  title={
+                    caps.canDeleteResources
+                      ? '删除项目分组（成员回退未分组，不删项目）'
+                      : caps.deleteResourcesReason ?? '远端策略禁止删除'
+                  }
                   onClick={(e) => {
                     e.stopPropagation()
+                    if (!caps.canDeleteResources) return
                     void deleteProjectGroup(pg.id)
                   }}
                 >
@@ -772,13 +812,20 @@ export const LeftSidebar: React.FC = () => {
           <button
             className="primary"
             style={{ flex: 1 }}
+            disabled={!caps.canManageHostProjects}
+            title={caps.canManageHostProjects ? undefined : caps.hostProjectsReason ?? undefined}
             onClick={() => void addProjectViaDialog()}
           >
             + 添加项目
           </button>
           <button onClick={() => setShowGroupInput(!showGroupInput)}>+ 分组</button>
           <button
-            title="手输目录路径"
+            disabled={!caps.canManageHostProjects}
+            title={
+              caps.canManageHostProjects
+                ? '手输目录路径'
+                : caps.hostProjectsReason ?? '远程模式下禁止新增主机项目'
+            }
             onClick={() => setShowManualPath(!showManualPath)}
           >
             路径

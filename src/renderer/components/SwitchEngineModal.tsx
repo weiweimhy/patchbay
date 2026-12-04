@@ -5,6 +5,7 @@ import type {
   Session,
   SwitchSessionEngineResult
 } from '@shared/types'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 
@@ -37,6 +38,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   onMarkdownContextMenu
 }) => {
   const targetEngine: EngineId = session.engine === 'agy' ? 'codex' : 'agy'
+  const caps = useRemoteCapabilities()
 
   const [preview, setPreview] = useState<EngineSwitchPreview | null>(null)
   const [loading, setLoading] = useState(false)
@@ -68,13 +70,13 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
 
   useEffect(() => {
     if (!open) return
-    setMode(session.mode)
+    setMode(!caps.canUseAutoMode && session.mode === 'auto' ? 'approve-edits' : session.mode)
     setModel('')
     setInitialPrompt('')
     setAutoSend(false)
     setActiveTab('edit')
     void loadPreview()
-  }, [open, session.mode, loadPreview])
+  }, [open, session.mode, caps.canUseAutoMode, loadPreview])
 
   useEffect(() => {
     if (!open) return
@@ -188,13 +190,15 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
             <label className="switch-field">
               <span>权限模式</span>
               <select
-                value={mode}
+                value={!caps.canUseAutoMode && mode === 'auto' ? 'approve-edits' : mode}
                 onChange={(e) => setMode(e.target.value as UnifiedMode)}
                 disabled={loading || submitting}
               >
                 <option value="read-only">🔒 只读</option>
                 <option value="approve-edits">✋ 审批</option>
-                <option value="auto">⚡ 自动</option>
+                <option value="auto" disabled={!caps.canUseAutoMode}>
+                  {caps.canUseAutoMode ? '⚡ 自动' : '⚡ 自动（远端策略禁用）'}
+                </option>
               </select>
             </label>
             <label className="switch-field">

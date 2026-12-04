@@ -38,6 +38,7 @@ export interface ChatState {
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
 
   loadSession(sessionId: string): Promise<void>
+  reset(): void
   applySnapshotSync(payload: {
     sessionId: string
     latestSeq: number
@@ -91,6 +92,23 @@ export function createChatStore(deps: ChatStoreDeps) {
     resumingBySession: {},
     errorBySession: {},
     recoverableErrorBySession: {},
+
+    reset() {
+      set({
+        messagesBySession: {},
+        streamingBySession: {},
+        usageSummaryBySession: {},
+        liveUsageBySession: {},
+        modelsBySession: {},
+        rateLimitBySession: {},
+        approvalsBySession: {},
+        lastSeqBySession: {},
+        sendingBySession: {},
+        resumingBySession: {},
+        errorBySession: {},
+        recoverableErrorBySession: {}
+      })
+    },
 
     async loadSession(sessionId) {
       const [messages, runtime, usageSummary] = await Promise.all([

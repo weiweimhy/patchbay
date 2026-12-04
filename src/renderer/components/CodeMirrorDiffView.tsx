@@ -28,6 +28,10 @@ interface CodeMirrorDiffViewProps {
   onRefresh?: () => Promise<void>
   onOpenInExternalIde?: (line?: number) => void
   onHeaderContextMenu?: (e: React.MouseEvent, line?: number) => void
+  allowRevert?: boolean
+  revertDisabledReason?: string | null
+  allowExternalIde?: boolean
+  externalIdeDisabledReason?: string | null
 }
 
 function languageExtensionFor(relPath: string) {
@@ -59,7 +63,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   onUndo,
   onRefresh,
   onOpenInExternalIde,
-  onHeaderContextMenu
+  onHeaderContextMenu,
+  allowRevert = true,
+  revertDisabledReason = null,
+  allowExternalIde = true,
+  externalIdeDisabledReason = null
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const onScrollChangeRef = useRef(onScrollChange)
@@ -214,8 +222,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               </button>
               <button
                 className="danger"
-                disabled={busy || view.hunks.length === 0}
-                onClick={() => setConfirmRevertAll(true)}
+                disabled={busy || view.hunks.length === 0 || !allowRevert}
+                title={
+                  allowRevert
+                    ? '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
+                    : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+                }
+                onClick={() => {
+                  if (!allowRevert) return
+                  setConfirmRevertAll(true)
+                }}
               >
                 ↩ 全部回撤
               </button>
@@ -229,9 +245,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           )}
           {onOpenInExternalIde && (
             <button
-              disabled={busy}
-              title={`在外部 IDE 打开 ${relPath}:${view.hunks[0]?.newStart ?? 1}`}
-              onClick={() => onOpenInExternalIde(view.hunks[0]?.newStart ?? 1)}
+              disabled={busy || !allowExternalIde}
+              title={
+                allowExternalIde
+                  ? `在外部 IDE 打开 ${relPath}:${view.hunks[0]?.newStart ?? 1}`
+                  : externalIdeDisabledReason ?? '主机远端策略已禁用外部 IDE'
+              }
+              onClick={() => {
+                if (!allowExternalIde) return
+                onOpenInExternalIde(view.hunks[0]?.newStart ?? 1)
+              }}
             >
               ↗ IDE
             </button>
@@ -352,9 +375,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               <button
                 className="ghost"
                 style={{ color: '#fca5a5', padding: '1px 4px' }}
-                disabled={busy}
-                title="回撤此 Hunk（反向写回磁盘，可 Undo）"
-                onClick={() => void runAction(() => onRevertHunk!(h.index))}
+                disabled={busy || !allowRevert}
+                title={
+                  allowRevert
+                    ? '回撤此 Hunk（反向写回磁盘，可 Undo）'
+                    : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+                }
+                onClick={() => {
+                  if (!allowRevert) return
+                  void runAction(() => onRevertHunk!(h.index))
+                }}
               >
                 ↩
               </button>

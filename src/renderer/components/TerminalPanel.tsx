@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { TerminalEvent } from '@shared/events'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
@@ -22,6 +23,11 @@ const terminalBuffers = new TerminalBufferRegistry({
 })
 const liveTerminalListeners = new Map<string, Set<(evt: TerminalEvent) => void>>()
 
+export function clearGlobalTerminalBuffers(): void {
+  terminalBuffers.clear()
+  liveTerminalListeners.clear()
+}
+
 export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
   if (evt.type === 'data' && evt.data) {
     terminalBuffers.append(evt.terminalId, evt.data)
@@ -39,6 +45,7 @@ export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
 }
 
 export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
+  const caps = useRemoteCapabilities()
   const { byProject, refreshTerminals, createTerminal, setActiveTerminal, closeTerminal } =
     useWorkbenchStore()
   const state = byProject[projectId]
@@ -48,8 +55,9 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
   const xtermRef = useRef<Terminal | null>(null)
 
   useEffect(() => {
+    if (!caps.canUseTerminal) return
     void refreshTerminals(projectId)
-  }, [projectId, refreshTerminals])
+  }, [projectId, refreshTerminals, caps.canUseTerminal])
 
   // Prune buffers of exited terminals that are no longer tracked across any project
   useEffect(() => {
@@ -67,7 +75,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
 
   useEffect(() => {
     const container = containerRef.current
-    if (!container || !activeTerminalId) return
+    if (!container || !activeTerminalId || !caps.canUseTerminal) return
 
     const term = new Terminal({
       cursorBlink: true,
@@ -127,7 +135,32 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
       term.dispose()
       xtermRef.current = null
     }
-  }, [activeTerminalId])
+  }, [activeTerminalId, caps.canUseTerminal])
+
+  if (!caps.canUseTerminal) {
+    return (
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 10,
+          padding: 24,
+          textAlign: 'center',
+          color: 'var(--text-1)'
+        }}
+      >
+        <span className="badge policy-lock">远端策略受限 · 终端已禁用</span>
+        <strong style={{ color: 'var(--text-0)' }}>当前远程主机未开放持久化终端</strong>
+        <p style={{ margin: 0, maxWidth: 420, fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
+          {caps.terminalReason ??
+            '为防止远程任意 Shell 执行，主机默认禁止远端终端写入。如需在副机桌面使用主机终端，请在主机端「设置 → 远程访问」勾选『允许远端桌面使用终端』并重新连接。'}
+        </p>
+      </div>
+    )
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>

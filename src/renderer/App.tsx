@@ -5,9 +5,10 @@ import { ContextMenuHost } from './components/ContextMenuHost'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { LeftSidebar } from './components/LeftSidebar'
 import { OnboardingWizardModal } from './components/OnboardingWizardModal'
+import { RemoteHostConnectView, RemoteHostStatusBar } from './components/RemoteHostConnectView'
 import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
-import { dispatchGlobalTerminalEvent } from './components/TerminalPanel'
+import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './components/TerminalPanel'
 import { UsageReportModal } from './components/UsageReportModal'
 import { MobilePwaShell } from './mobile/MobilePwaShell'
 import {
@@ -17,6 +18,7 @@ import {
 } from './mobile/mobileViewport'
 import { RemotePairingGate } from './mobile/RemotePairingGate'
 import { useChatStore } from './stores/chatStore'
+import { useRemoteHostStore } from './stores/remoteHostStore'
 import { useWorkflowStore } from './stores/workflowStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
 import {
@@ -39,13 +41,13 @@ function readLocationSearch(): string {
 
 interface WorkspaceRuntimeViewProps {
   isLocalElectron: boolean
-  connectionState: WsConnectionState | null
+  browserConnectionState: WsConnectionState | null
   onSignOut?: () => void
 }
 
 const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   isLocalElectron,
-  connectionState,
+  browserConnectionState,
   onSignOut
 }) => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
@@ -53,6 +55,21 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
   const handleWorkflowEnvelope = useWorkflowStore((s) => s.handleEnvelope)
+
+  const remoteMode = useRemoteHostStore((s) => s.mode)
+  const desktopConnectionState = useRemoteHostStore((s) => s.connectionState)
+  const setBrowserConnectionState = useRemoteHostStore((s) => s.setBrowserConnectionState)
+
+  useEffect(() => {
+    if (!isLocalElectron) {
+      setBrowserConnectionState(browserConnectionState)
+    }
+  }, [isLocalElectron, browserConnectionState, setBrowserConnectionState])
+
+  const effectiveMode = isLocalElectron ? remoteMode : 'remote-ws'
+  const effectiveConnectionState = isLocalElectron
+    ? desktopConnectionState
+    : browserConnectionState
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth)
   const [manualOverride, setManualOverride] = useState<ViewportViewOverride>(null)
@@ -73,17 +90,13 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
   useEffect(() => {
     void bootstrap()
+  }, [bootstrap])
+
+  useEffect(() => {
     const unsubSession = transport.subscribeSessionEvents((env) => {
       handleEnvelope(env)
       handleWorkflowEnvelope(env)
     })
-
-    // Mobile PWA hides heavy Terminal and never subscribes to PTY streams (Spec 8.6)
-    const unsubTerminal = useMobileLayout
-      ? () => undefined
-      : transport.subscribeTerminalEvents((evt) => {
-          dispatchGlobalTerminalEvent(evt)
-        })
 
     let unsubSnapshot: (() => void) | null = null
     const bindSnapshotSync = (active: unknown) => {
@@ -103,29 +116,37 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     }
     bindSnapshotSync(getActiveTransport())
     const unsubTransport = subscribeTransportChange(({ transport: next }) => {
+      clearGlobalTerminalBuffers()
       bindSnapshotSync(next)
     })
 
     return () => {
       unsubSession()
-      unsubTerminal()
       unsubSnapshot?.()
       unsubTransport()
     }
-  }, [
-    applySnapshotSync,
-    bootstrap,
-    handleEnvelope,
-    handleWorkflowEnvelope,
-    refreshWorkspace,
-    useMobileLayout
-  ])
+  }, [applySnapshotSync, handleEnvelope, handleWorkflowEnvelope, refreshWorkspace])
+
+  const shouldSubscribeTerminal =
+    !useMobileLayout &&
+    (effectiveMode === 'local-ipc' ||
+      Boolean(
+        effectiveConnectionState?.policy?.allowRemoteTerminal &&
+          effectiveConnectionState?.policy?.deviceKind === 'remote-desktop'
+      ))
+
+  useEffect(() => {
+    if (!shouldSubscribeTerminal) return
+    return transport.subscribeTerminalEvents((evt) => {
+      dispatchGlobalTerminalEvent(evt)
+    })
+  }, [shouldSubscribeTerminal])
 
   if (useMobileLayout) {
     const canSwitchToDesktop = isLocalElectron || viewportWidth >= MOBILE_BREAKPOINT_PX
     return (
       <MobilePwaShell
-        connectionState={connectionState}
+        connectionState={effectiveConnectionState}
         isRemoteMode={!isLocalElectron}
         canSwitchToDesktop={canSwitchToDesktop}
         onSwitchToDesktop={() => setManualOverride('desktop')}
@@ -146,40 +167,19 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <SettingsModal />
       <UsageReportModal />
       <ContextMenuHost />
+      {isLocalElectron && <RemoteHostConnectView />}
     </>
   )
 
-  if (!isLocalElectron) {
+  if (effectiveMode === 'remote-ws') {
     return (
       <div className="remote-desktop-wrapper">
-        <div className="remote-desktop-strip">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span
-              className="status-dot"
-              style={{
-                background:
-                  connectionState?.status === 'connected' ? 'var(--green)' : 'var(--amber)'
-              }}
-            />
-            <strong>Patchbay Remote</strong>
-            <span className="badge">{connectionState?.deviceName ?? 'Browser'}</span>
-            <span style={{ color: 'var(--text-2)' }}>
-              {connectionState?.status === 'connected'
-                ? '已连接主机'
-                : '正在同步/重连主机…'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button type="button" onClick={() => setManualOverride('mobile')}>
-              切换手机轻量视图
-            </button>
-            {onSignOut && (
-              <button type="button" className="danger" onClick={onSignOut}>
-                退出远程连接
-              </button>
-            )}
-          </div>
-        </div>
+        <RemoteHostStatusBar
+          isLocalElectron={isLocalElectron}
+          connectionState={effectiveConnectionState}
+          onSwitchToMobile={!isLocalElectron ? () => setManualOverride('mobile') : undefined}
+          onBrowserSignOut={!isLocalElectron ? onSignOut : undefined}
+        />
         {desktopShell}
       </div>
     )
@@ -197,7 +197,7 @@ export const App: React.FC = () => {
         {({ connectionState, onSignOut }) => (
           <WorkspaceRuntimeView
             isLocalElectron={false}
-            connectionState={connectionState}
+            browserConnectionState={connectionState}
             onSignOut={onSignOut}
           />
         )}
@@ -205,5 +205,5 @@ export const App: React.FC = () => {
     )
   }
 
-  return <WorkspaceRuntimeView isLocalElectron={true} connectionState={null} />
+  return <WorkspaceRuntimeView isLocalElectron={true} browserConnectionState={null} />
 }

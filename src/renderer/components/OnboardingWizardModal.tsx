@@ -5,8 +5,9 @@ import type {
   ExternalIdePresetInfo,
   OpenInExternalIdeResult
 } from '@shared/types'
+import { useRemoteHostStore } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { transport } from '../transport/ElectronIpcTransport'
+import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { PRESET_DEFAULT_ARGS } from '../utils/externalIdeHelpers'
 import {
   getCliInstallHint,
@@ -28,6 +29,8 @@ export const OnboardingWizardModal: React.FC = () => {
     refreshProbe,
     addProjectViaDialog
   } = useWorkspaceStore()
+  const openConnectView = useRemoteHostStore((s) => s.openConnectView)
+  const isLocalElectron = hasLocalIpcBridge()
 
   const [step, setStep] = useState<WizardStep>(1)
   const [probing, setProbing] = useState(false)
@@ -208,6 +211,11 @@ export const OnboardingWizardModal: React.FC = () => {
   const handleOpenFullSettings = async () => {
     await handleSkip()
     setSettingsOpen(true)
+  }
+
+  const handleSwitchToRemoteHost = async () => {
+    await handleSkip()
+    openConnectView()
   }
 
   return (
@@ -477,6 +485,16 @@ export const OnboardingWizardModal: React.FC = () => {
               >
                 打开完整设置中心
               </button>
+              {isLocalElectron && (
+                <button
+                  className="ghost"
+                  disabled={saving}
+                  title="本机作为副机免配本地 CLI，经私网隧道直连主力机完整工作台"
+                  onClick={() => void handleSwitchToRemoteHost()}
+                >
+                  连接远程主机 (Remote Host)
+                </button>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               {step === 2 && (

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
 import { useFixedVirtualList, useVariableVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
@@ -24,6 +25,9 @@ interface VirtualizedStatusListProps {
   onOpenDiff: (relPath: string) => void
   onOpenBlame: (relPath: string) => void
   onDiscard: (relPath: string) => void
+  canDiscard: boolean
+  discardReason: string | null
+  canOpenExternalIde: boolean
 }
 
 const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
@@ -33,7 +37,10 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
   onToggleSelect,
   onOpenDiff,
   onOpenBlame,
-  onDiscard
+  onDiscard,
+  canDiscard,
+  discardReason,
+  canOpenExternalIde
 }) => {
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const { scrollRef, range, onScroll } = useFixedVirtualList({
@@ -64,8 +71,10 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
                   {
                     id: 'vcs-open-ide',
                     label: formatExternalIdeMenuLabel(item.relPath, 1),
-                    hint: 'L1',
+                    hint: canOpenExternalIde ? 'L1' : '远端策略禁用',
+                    disabled: !canOpenExternalIde,
                     onSelect: () => {
+                      if (!canOpenExternalIde) return
                       void launchExternalIde({
                         projectId,
                         relPath: item.relPath,
@@ -123,7 +132,12 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
             <button
               className="danger"
               style={{ padding: '2px 6px', fontSize: 11, flexShrink: 0 }}
-              onClick={() => onDiscard(item.relPath)}
+              disabled={!canDiscard}
+              title={canDiscard ? '安全 Discard 此文件' : discardReason ?? '远端策略已禁用 Discard'}
+              onClick={() => {
+                if (!canDiscard) return
+                onDiscard(item.relPath)
+              }}
             >
               Discard
             </button>
@@ -247,12 +261,14 @@ interface VirtualizedBlameViewProps {
   projectId: string
   relPath: string
   blame: VcsBlameLine[]
+  canOpenExternalIde: boolean
 }
 
 const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
   projectId,
   relPath,
-  blame
+  blame,
+  canOpenExternalIde
 }) => {
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const { scrollRef, range, onScroll } = useFixedVirtualList({
@@ -289,8 +305,10 @@ const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
                 {
                   id: 'blame-open-ide',
                   label: formatExternalIdeMenuLabel(relPath, b.lineNumber),
-                  hint: `L${b.lineNumber}`,
+                  hint: canOpenExternalIde ? `L${b.lineNumber}` : '远端策略禁用',
+                  disabled: !canOpenExternalIde,
                   onSelect: () => {
+                    if (!canOpenExternalIde) return
                     void launchExternalIde({
                       projectId,
                       relPath,
@@ -333,6 +351,7 @@ const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
 
 export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const { activeSessionId, sessions } = useWorkspaceStore()
+  const caps = useRemoteCapabilities()
   const projectScopedSessionId =
     sessions.find((s) => s.id === activeSessionId && s.projectId === projectId)?.id ?? null
   const {
@@ -494,6 +513,14 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
         <button onClick={() => void refreshVcs(projectId)}>刷新</button>
       </div>
 
+      {caps.isRemote && !caps.canDiscardOrRevert && (
+        <div className="remote-policy-notice">
+          <span>
+            远端只读保护：主机安全策略已禁用 Discard 回撤与 VCS 提交（仍可查看完整状态、内联 Diff、Commit Log 与 Blame）。
+          </span>
+        </div>
+      )}
+
       {feedback && (
         <div
           style={{
@@ -555,6 +582,9 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               }
               onOpenBlame={(relPath) => void loadFileHistoryAndBlame(projectId, relPath)}
               onDiscard={(relPath) => setDiscardTargets([relPath])}
+              canDiscard={caps.canDiscardOrRevert}
+              discardReason={caps.discardReason}
+              canOpenExternalIde={caps.canOpenExternalIde}
             />
           )}
 
@@ -590,16 +620,26 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                 </button>
                 <button
                   className="danger"
-                  disabled={selectedFiles.length === 0 || busy}
-                  onClick={() => setDiscardTargets([...selectedFiles])}
+                  disabled={selectedFiles.length === 0 || busy || !caps.canDiscardOrRevert}
+                  title={caps.canDiscardOrRevert ? undefined : caps.discardReason ?? undefined}
+                  onClick={() => {
+                    if (!caps.canDiscardOrRevert) return
+                    setDiscardTargets([...selectedFiles])
+                  }}
                 >
                   安全 Discard 所选 ({selectedFiles.length})
                 </button>
               </div>
               <button
                 className="primary"
-                disabled={selectedFiles.length === 0 || !commitMessage.trim() || busy}
-                onClick={() => void handleCommit()}
+                disabled={
+                  selectedFiles.length === 0 || !commitMessage.trim() || busy || !caps.canCommitVcs
+                }
+                title={caps.canCommitVcs ? undefined : caps.commitVcsReason ?? undefined}
+                onClick={() => {
+                  if (!caps.canCommitVcs) return
+                  void handleCommit()
+                }}
               >
                 提交 ({selectedFiles.length})
               </button>
@@ -668,6 +708,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                   projectId={projectId}
                   relPath={fileHistory.relPath}
                   blame={fileHistory.blame}
+                  canOpenExternalIde={caps.canOpenExternalIde}
                 />
               </div>
             </>

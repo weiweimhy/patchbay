@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P4.3a 已完成` → **推进 `P4.3b`（副机 Remote Host 连接模式与主机离线重连态）**
-- **最新交接**：[handoff/P4.3a-mobile-pwa-and-weak-network.md](handoff/P4.3a-mobile-pwa-and-weak-network.md)
-- **下一步直接执行**：按 [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) 推进 `P4.3b` `[CHECKPOINT]`，在桌面端实现 `RemoteHostConnectView`（切换 `WebSocketTransport` 复用完整四区工作台、按 `auth.ok.policy` 灰显受限能力）与主机离线重连态 UI 及单测。
+- **当前阶段**：`P4.3b 已完成（P0–P4 全量自动阶段已收口）` → **暂停于 `[CHECKPOINT]` 待人工完成 `M-P4.3b` 真机验收及既有实机清单核销**
+- **最新交接**：[handoff/P4.3b-remote-host-and-reconnect.md](handoff/P4.3b-remote-host-and-reconnect.md)
+- **下一步直接执行**：当前无剩余自动开发阶段；请按 [handoff/P4.3b-remote-host-and-reconnect.md](handoff/P4.3b-remote-host-and-reconnect.md) 开展 `M-P4.3b` 真机端到端验收（手机 PWA + 副机 Remote Host 经私网隧道联调、主机离线重连与吊销演练）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -23,7 +23,7 @@
 | `M-P1.5.6` | P1.5 | 本机安装/配置 `svn.exe` 后针对真实 SVN 工作副本验证 Status / Log / Blame / 安全 Discard | 待实机 |
 | `M-P2.5` | P2.5 | P2 收口 `[CHECKPOINT]` 人工 GUI 验收：真实双引擎编排、全局插件跨项目常驻内存与本机外部 IDE 跳转 | 待手测 |
 | `M-P3.3` | P3.3 | P3 收口 `[CHECKPOINT]` 人工实机验收：3+ 项目常态内存实测（`250–350MB`）、干净 Windows 安装运行 NSIS/便携版与 `v0.1.0` 发版推送 | 待实机 |
-| `M-P4.3b` | P4.3b | P4 收口 `[CHECKPOINT]` 人工真机验收：手机 PWA 与副机 Remote Host 经私网隧道端到端实测与吊销演练 | 待 P4 完成 |
+| `M-P4.3b` | P4.3b | P4 收口 `[CHECKPOINT]` 人工真机验收：手机 PWA 与副机 Remote Host 经私网隧道端到端实测与吊销演练 | 待真机实测 |
 
 ---
 
@@ -36,7 +36,7 @@
 | **P1** | 核心工作台、内联 Diff 与双 VCS | 第 2–4 周 | 6 / 6 *(待 3 项手测)* | 固定单层分组左栏 + 看板、模式锁 + 中文链接拦截、独立右栏 + 终端、CM6 全文内联 Diff、Git/SVN 视图、双阈值压缩 + TTL | 自动化单测全绿；无会话独立操作右栏；Git/SVN 与 Diff/Undo 实测无异常 | [04-P1工作台与Diff施工图](specs/04-P1工作台与Diff施工图.md) |
 | **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 8 / 8 *(待 M-P2.5)* | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 5 / 5 *(待 M-P3.3)* | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
-| **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 4 / 5 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
+| **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 5 / 5 *(待 M-P4.3b)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 
 ### 推进原则
 
@@ -97,7 +97,7 @@
 - [x] **P4.1** `127.0.0.1` 本地 HTTP/WS 安全网关、一次性配对码与设备 Token 吊销、远端策略与审计日志及安全单测 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run` | 交接: [P4.1-local-security-gateway.md](handoff/P4.1-local-security-gateway.md)
 - [x] **P4.2** `WebSocketTransport` 实现、`EventEnvelope.seq` 断线追帧与审批幂等锁、零信任隧道探测向导及断网追帧单测 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P4.2-ws-transport-sync-and-tunnel-wizard.md](handoff/P4.2-ws-transport-sync-and-tunnel-wizard.md)
 - [x] **P4.3a** 手机轻量响应式 PWA 视图（Manifest、看板、审批、对话与改动概览）与弱网分页降级 | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P4.3a-mobile-pwa-and-weak-network.md](handoff/P4.3a-mobile-pwa-and-weak-network.md)
-- [ ] **P4.3b** [CHECKPOINT] 副机 Remote Host 连接模式（`RemoteHostConnectView` 复用四区工作台）与主机离线重连态 *(收口暂停见 `M-P4.3b`)* | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **P4.3b** [CHECKPOINT] 副机 Remote Host 连接模式（`RemoteHostConnectView` 复用四区工作台）与主机离线重连态 *(收口暂停见 `M-P4.3b`)* | Spec: [07-P4远程访问与多端施工图.md](specs/07-P4远程访问与多端施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P4.3b-remote-host-and-reconnect.md](handoff/P4.3b-remote-host-and-reconnect.md)
 
 ---
 

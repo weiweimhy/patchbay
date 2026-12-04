@@ -136,6 +136,7 @@ export interface WorkbenchStoreState {
    * completely decoupled from activeSessionId so it works with ZERO sessions open.
    */
   byProject: Record<string, ProjectWorkbenchState>
+  reset(): void
   ensureProject(projectId: string): ProjectWorkbenchState
   setActiveTab(projectId: string, tabId: string): void
   closeTab(projectId: string, tabId: string): void
@@ -227,6 +228,10 @@ export function createWorkbenchStore(
 
     return {
       byProject: {},
+
+      reset() {
+        set({ byProject: {} })
+      },
 
       ensureProject(projectId) {
         const existing = get().byProject[projectId]

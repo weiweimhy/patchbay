@@ -6,6 +6,7 @@ import type {
   OpenInExternalIdeResult,
   TtlCleanupResult
 } from '@shared/types'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { RemoteGatewaySettings } from './RemoteGatewaySettings'
@@ -32,6 +33,8 @@ export const SettingsModal: React.FC = () => {
     updateSettings,
     refreshProbe
   } = useWorkspaceStore()
+  const caps = useRemoteCapabilities()
+  const isReadOnlyRemote = !caps.canModifyHostSettings
 
   const [svnPath, setSvnPath] = useState('')
   const [idePresets, setIdePresets] = useState<ExternalIdePresetInfo[]>([])
@@ -191,12 +194,23 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         <div className="modal-body">
+          {isReadOnlyRemote && (
+            <div className="remote-host-banner info">
+              <span>
+                {caps.hostSettingsReason ??
+                  '当前处于远程连接模式：仅可只读查看主机设置，所有修改、路径浏览与缓存清理须在主机端执行。'}
+              </span>
+            </div>
+          )}
+
           {/* 1. CLI Health Probe */}
           <div>
             <div className="section-title">
               <span>本地 CLI 健康探针</span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
+                  disabled={isReadOnlyRemote}
+                  title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
                   onClick={() => {
                     setSettingsOpen(false)
                     setOnboardingOpen(true)
@@ -265,7 +279,8 @@ export const SettingsModal: React.FC = () => {
                 )}
                 <button
                   style={{ marginLeft: 'auto' }}
-                  disabled={ideTesting}
+                  disabled={ideTesting || !caps.canOpenExternalIde}
+                  title={caps.canOpenExternalIde ? undefined : caps.externalIdeReason ?? undefined}
                   onClick={() => void handleTestExternalIde()}
                 >
                   {ideTesting ? '唤起测试中...' : '▶ 测试唤起'}
@@ -314,7 +329,13 @@ export const SettingsModal: React.FC = () => {
                       setIdeTestResult(null)
                     }}
                   />
-                  <button onClick={() => void handleBrowseIdeExecutable()}>浏览...</button>
+                  <button
+                    disabled={isReadOnlyRemote}
+                    title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                    onClick={() => void handleBrowseIdeExecutable()}
+                  >
+                    浏览...
+                  </button>
                   {ideExecutablePath && (
                     <button
                       onClick={() => {
@@ -390,7 +411,13 @@ export const SettingsModal: React.FC = () => {
                 value={svnPath}
                 onChange={(e) => setSvnPath(e.target.value)}
               />
-              <button onClick={() => void handleBrowseSvn()}>浏览...</button>
+              <button
+                disabled={isReadOnlyRemote}
+                title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                onClick={() => void handleBrowseSvn()}
+              >
+                浏览...
+              </button>
             </div>
           </div>
 
@@ -466,8 +493,19 @@ export const SettingsModal: React.FC = () => {
                   ))}
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={() => void handleCleanup(false)}>按 TTL 规则清理过期缓存</button>
-                  <button className="danger" onClick={() => void handleCleanup(true)}>
+                  <button
+                    disabled={isReadOnlyRemote}
+                    title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                    onClick={() => void handleCleanup(false)}
+                  >
+                    按 TTL 规则清理过期缓存
+                  </button>
+                  <button
+                    className="danger"
+                    disabled={isReadOnlyRemote}
+                    title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                    onClick={() => void handleCleanup(true)}
+                  >
                     立即清理所有非豁免 tmp / trash
                   </button>
                 </div>
@@ -489,8 +527,13 @@ export const SettingsModal: React.FC = () => {
           {saveMessage && <div style={{ color: '#86efac', fontSize: 12 }}>{saveMessage}</div>}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button onClick={() => setSettingsOpen(false)}>取消</button>
-            <button className="primary" onClick={() => void handleSave()}>
+            <button onClick={() => setSettingsOpen(false)}>{isReadOnlyRemote ? '关闭' : '取消'}</button>
+            <button
+              className="primary"
+              disabled={isReadOnlyRemote}
+              title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+              onClick={() => void handleSave()}
+            >
               保存设置
             </button>
           </div>

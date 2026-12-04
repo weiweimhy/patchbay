@@ -2149,3 +2149,197 @@ textarea:focus {
   color: #fca5a5;
   font-size: 12px;
 }
+
+/* Remote Host Connect View & Offline Reconnect Banner (P4.3b) */
+.remote-host-modal {
+  width: min(760px, 94vw);
+  max-height: 90vh;
+}
+
+.remote-host-info-box {
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.09);
+  color: var(--text-1);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  line-height: 1.5;
+}
+
+.remote-host-empty {
+  padding: 12px;
+  border-radius: 7px;
+  border: 1px dashed var(--border);
+  background: var(--bg-0);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.remote-host-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-host-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+}
+
+.remote-host-profile-row.active {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.remote-host-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.remote-host-profile-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.remote-host-pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+}
+
+.remote-host-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.remote-host-qr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-1);
+}
+
+.remote-host-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remote-host-banner.info {
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  color: #bfdbfe;
+}
+
+.remote-host-banner.success {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+
+.remote-host-banner.danger {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.remote-host-chrome {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.remote-host-offline-banner {
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.remote-host-offline-banner.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom-color: rgba(245, 158, 11, 0.42);
+  color: #fde68a;
+}
+
+.remote-host-offline-banner.danger {
+  background: rgba(239, 68, 68, 0.15);
+  border-bottom-color: rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.remote-host-offline-banner.info {
+  background: rgba(59, 130, 246, 0.14);
+  border-bottom-color: rgba(59, 130, 246, 0.42);
+  color: #bfdbfe;
+}
+
+.remote-host-offline-banner.success {
+  background: rgba(34, 197, 94, 0.14);
+  border-bottom-color: rgba(34, 197, 94, 0.42);
+  color: #86efac;
+}
+
+.remote-host-offline-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.badge.policy-allow {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+.badge.policy-lock {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-1);
+}
+
+.remote-policy-notice {
+  padding: 6px 10px;
+  background: rgba(59, 130, 246, 0.1);
+  border-bottom: 1px solid rgba(59, 130, 246, 0.28);
+  color: #bfdbfe;
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}

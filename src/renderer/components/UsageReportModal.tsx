@@ -8,6 +8,7 @@ import type {
   UsageTimeGranularity,
   UsageTrendBucket
 } from '@shared/types'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
@@ -55,6 +56,7 @@ const renderQuotaWindowBar = (label: string, win: RateLimitWindow) => {
 
 export const UsageReportModal: React.FC = () => {
   const { projects, sessions, usageReportOpen, setUsageReportOpen } = useWorkspaceStore()
+  const caps = useRemoteCapabilities()
 
   const [datePreset, setDatePreset] = useState<UsageDatePreset>('all')
   const [customFromDate, setCustomFromDate] = useState('')
@@ -173,8 +175,12 @@ export const UsageReportModal: React.FC = () => {
     setError(null)
     setNotice(null)
     try {
-      const res = await transport.exportUsageReport(activeQuery, format, true)
-      if (res.savedPath) {
+      const saveToDisk = caps.canSaveExportToHostDisk
+      const res = await transport.exportUsageReport(activeQuery, format, saveToDisk)
+      if (!saveToDisk) {
+        await navigator.clipboard.writeText(res.content)
+        setNotice(`已复制 ${res.rowCount} 条 ${format.toUpperCase()} 账单记录到剪贴板（远端模式禁写主机磁盘）`)
+      } else if (res.savedPath) {
         setNotice(`已导出 ${res.rowCount} 条记录到 ${res.savedPath}`)
       } else {
         setNotice(`已取消保存（当前筛选共 ${res.rowCount} 条可导出记录）`)
@@ -225,17 +231,33 @@ export const UsageReportModal: React.FC = () => {
             </button>
             <button
               disabled={exporting !== null}
-              title="按当前筛选导出 UTF-8 BOM CSV（兼容 Excel 中文）"
+              title={
+                caps.canSaveExportToHostDisk
+                  ? '按当前筛选导出 UTF-8 BOM CSV（兼容 Excel 中文）'
+                  : '远端模式下复制 CSV 到剪贴板（不写主机磁盘）'
+              }
               onClick={() => void handleExport('csv')}
             >
-              {exporting === 'csv' ? '导出中...' : '导出 CSV'}
+              {exporting === 'csv'
+                ? '导出中...'
+                : caps.canSaveExportToHostDisk
+                  ? '导出 CSV'
+                  : '复制 CSV'}
             </button>
             <button
               disabled={exporting !== null}
-              title="按当前筛选导出完整 JSON 账单"
+              title={
+                caps.canSaveExportToHostDisk
+                  ? '按当前筛选导出完整 JSON 账单'
+                  : '远端模式下复制 JSON 到剪贴板（不写主机磁盘）'
+              }
               onClick={() => void handleExport('json')}
             >
-              {exporting === 'json' ? '导出中...' : '导出 JSON'}
+              {exporting === 'json'
+                ? '导出中...'
+                : caps.canSaveExportToHostDisk
+                  ? '导出 JSON'
+                  : '复制 JSON'}
             </button>
             <button onClick={() => setUsageReportOpen(false)}>关闭</button>
           </div>

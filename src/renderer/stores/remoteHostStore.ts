@@ -1,0 +1,57 @@
+import { useMemo } from 'react'
+import {
+  defaultLocalTransport,
+  hasLocalIpcBridge,
+  setActiveTransport
+} from '../transport/ElectronIpcTransport'
+import { WebSocketTransport } from '../transport/WebSocketTransport'
+import {
+  deriveRemoteCapabilities,
+  type RemoteCapabilityFlags
+} from '../utils/remoteHostHelpers'
+import {
+  createRemoteHostStore,
+  type RemoteHostStoreState
+} from '../utils/remoteHostStoreFactory'
+import { useChatStore } from './chatStore'
+import { useContextMenuStore } from './contextMenuStore'
+import { usePluginDockStore } from './pluginDockStore'
+import { useWorkbenchStore } from './workbenchStore'
+import { useWorkflowStore } from './workflowStore'
+import { useWorkspaceStore } from './workspaceStore'
+
+export type { RemoteHostStoreState }
+
+export function resetAllWorkspaceStores(): void {
+  useWorkspaceStore.getState().reset()
+  useChatStore.getState().reset()
+  useWorkbenchStore.getState().reset()
+  useWorkflowStore.getState().reset()
+  usePluginDockStore.getState().reset()
+  useContextMenuStore.getState().closeMenu()
+  useContextMenuStore.getState().dismissIdeToast()
+}
+
+export const useRemoteHostStore = createRemoteHostStore({
+  localTransport: defaultLocalTransport,
+  hasLocalIpc: hasLocalIpcBridge,
+  setActiveTransport,
+  createWsTransport: (opts) => new WebSocketTransport(opts),
+  resetWorkspaceStores: resetAllWorkspaceStores,
+  bootstrapWorkspace: async () => {
+    await useWorkspaceStore.getState().bootstrap()
+    await usePluginDockStore.getState().bootstrap()
+  },
+  refreshWorkspace: async () => {
+    await useWorkspaceStore.getState().refreshWorkspace()
+  }
+})
+
+/**
+ * Reactive UI capability flags derived from current transport mode & `auth.ok.policy`.
+ */
+export function useRemoteCapabilities(): RemoteCapabilityFlags {
+  const mode = useRemoteHostStore((s) => s.mode)
+  const policy = useRemoteHostStore((s) => s.connectionState?.policy ?? null)
+  return useMemo(() => deriveRemoteCapabilities(mode, policy), [mode, policy])
+}

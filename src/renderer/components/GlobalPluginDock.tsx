@@ -36,6 +36,7 @@ import {
 } from 'lucide-react'
 import type { GlobalPlugin, GlobalPluginState } from '@shared/types'
 import { usePluginDockStore } from '../stores/pluginDockStore'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import type { ElectronWebviewElement, WebviewDidFailLoadEvent } from '../types/webview'
 import {
   clampPluginDockWidth,
@@ -702,6 +703,8 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
  * - Hibernating or disabling a plugin immediately unmounts its <webview> DOM node to free Guest memory.
  */
 export const GlobalPluginDock: React.FC = React.memo(() => {
+  const caps = useRemoteCapabilities()
+  const isRemoteRestricted = !caps.canUseLocalPluginWebview
   const plugins = usePluginDockStore((s) => s.plugins)
   const runtimeStates = usePluginDockStore((s) => s.runtimeStates)
   const dockSettings = usePluginDockStore((s) => s.dockSettings)
@@ -731,6 +734,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     position: 'before' | 'after'
   } | null>(null)
   const [resizing, setResizing] = useState(false)
+  const [remoteExpanded, setRemoteExpanded] = useState(false)
   const liveWidthRef = useRef(dockSettings.width)
   liveWidthRef.current = dockSettings.width
 
@@ -740,15 +744,16 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     }
   }, [loaded, bootstrap])
 
-  // Periodic background idle auto-hibernation sweep
+  // Periodic background idle auto-hibernation sweep (local Electron host only)
   useEffect(() => {
+    if (isRemoteRestricted) return
     const minutes = dockSettings.autoHibernateMinutes
     if (!minutes || minutes < 1) return
     const timer = window.setInterval(() => {
       void runIdleHibernationCheck()
     }, 60_000)
     return () => window.clearInterval(timer)
-  }, [dockSettings.autoHibernateMinutes, runIdleHibernationCheck])
+  }, [isRemoteRestricted, dockSettings.autoHibernateMinutes, runIdleHibernationCheck])
 
   const registerWebviewRef = useCallback((pluginId: string, el: ElectronWebviewElement | null) => {
     if (el) {
@@ -782,8 +787,8 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
   )
 
   const activeState = activePlugin ? runtimeStates[activePlugin.id] ?? null : null
-  const activeCount = mountedEntries.length
-  const isExpanded = !dockSettings.collapsed
+  const activeCount = isRemoteRestricted ? 0 : mountedEntries.length
+  const isExpanded = isRemoteRestricted ? remoteExpanded : !dockSettings.collapsed
 
   const handleStartResize = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -839,6 +844,10 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
   }
 
   const handleToggleCollapse = () => {
+    if (isRemoteRestricted) {
+      setRemoteExpanded((v) => !v)
+      return
+    }
     if (isExpanded) {
       void setCollapsed(true)
       return
@@ -856,7 +865,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     <>
       <aside className="plugin-dock" aria-label="全局插件栏">
         {/* Left drag-to-resize handle (visible only when expanded) */}
-        {isExpanded && (
+        {isExpanded && !isRemoteRestricted && (
           <div
             className={`plugin-dock-resizer ${resizing ? 'resizing' : ''}`}
             onMouseDown={handleStartResize}
@@ -895,7 +904,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
               </div>
 
               <div className="plugin-panel-actions">
-                {activePlugin && activeState?.status === 'active' && (
+                {!isRemoteRestricted && activePlugin && activeState?.status === 'active' && (
                   <>
                     <button
                       className="ghost"
@@ -927,16 +936,19 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                     </button>
                   </>
                 )}
-                {activePlugin && activePlugin.enabled && activeState?.status === 'hibernated' && (
-                  <button
-                    className="primary"
-                    style={{ fontSize: 11, padding: '2px 7px' }}
-                    onClick={() => void activatePlugin(activePlugin.id)}
-                  >
-                    唤醒
-                  </button>
-                )}
-                {activePlugin && (
+                {!isRemoteRestricted &&
+                  activePlugin &&
+                  activePlugin.enabled &&
+                  activeState?.status === 'hibernated' && (
+                    <button
+                      className="primary"
+                      style={{ fontSize: 11, padding: '2px 7px' }}
+                      onClick={() => void activatePlugin(activePlugin.id)}
+                    >
+                      唤醒
+                    </button>
+                  )}
+                {!isRemoteRestricted && activePlugin && (
                   <button
                     className="ghost"
                     title="配置此插件"
@@ -948,7 +960,9 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                 <button
                   className="ghost"
                   title="折叠面板（保留活跃插件状态）"
-                  onClick={() => void setCollapsed(true)}
+                  onClick={() =>
+                    isRemoteRestricted ? setRemoteExpanded(false) : void setCollapsed(true)
+                  }
                 >
                   <PanelRightClose size={14} />
                 </button>
@@ -967,79 +981,132 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
             )}
 
             <div className="plugin-panel-body">
-              {/* Persistent Webview Host Layer: sorted by immutable plugin.id */}
-              <div className="plugin-webview-layer">
-                {mountedEntries.map(({ plugin, state }) => (
-                  <PluginWebviewSlot
-                    key={`${plugin.id}:${state.resolvedEntryUrl}`}
-                    plugin={plugin}
-                    state={state}
-                    isVisible={isExpanded && dockSettings.activePluginId === plugin.id}
-                    onRegisterRef={registerWebviewRef}
-                    onStatusChange={handleWebviewStatus}
-                    onHibernate={(id) => void hibernatePlugin(id)}
-                  />
-                ))}
-              </div>
-
-              {/* Transparent shield during drag resize so guest <webview> doesn't steal mousemove */}
-              {resizing && <div className="plugin-resize-shield" />}
-
-              {/* Empty / Hibernated / Disabled States */}
-              {!activePlugin && (
+              {isRemoteRestricted ? (
                 <div className="plugin-placeholder">
-                  <Plug size={28} style={{ opacity: 0.55 }} />
-                  <div className="plugin-placeholder-title">
-                    {plugins.length === 0 ? '尚未配置全局插件' : '选择一个全局插件'}
-                  </div>
+                  <Shield size={26} style={{ color: 'var(--amber)' }} />
+                  <div className="plugin-placeholder-title">远程模式 · 主机插件面板不可用</div>
                   <div className="plugin-placeholder-desc">
-                    固定在最右侧的工具面板跨项目、跨会话永久常驻，支持 <code>https://</code>、
-                    <code>http://localhost</code> 与本机 <code>.html</code>，运行在硬沙箱隔离进程中。
+                    {caps.localPluginWebviewReason ??
+                      '远程连接模式下主机的本地插件 <webview> 不可跨机代理；切回本机工作台后即可使用全部插件。'}
                   </div>
-                  <button className="primary" onClick={() => openManageModal(null)}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <Plus size={14} />
-                      {plugins.length === 0 ? '添加第一个插件' : '管理全局插件'}
-                    </span>
-                  </button>
-                </div>
-              )}
-
-              {activePlugin && activeState?.status === 'hibernated' && (
-                <div className="plugin-placeholder">
-                  <div className="plugin-placeholder-icon-lg">
-                    {renderPluginIcon(activePlugin.icon, 26)}
-                  </div>
-                  <div className="plugin-placeholder-title">{activePlugin.name} 已休眠</div>
-                  <div className="plugin-placeholder-desc">
-                    休眠态不挂载 <code>&lt;webview&gt;</code>、零 Guest 进程内存占用。点击唤醒后将在独立沙箱
-                    <code> {activeState.partition} </code>中加载。
-                  </div>
-                  <div className="plugin-placeholder-url">{activePlugin.entryUrlOrPath}</div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button
-                      className="primary"
-                      onClick={() => void activatePlugin(activePlugin.id)}
+                  {plugins.length > 0 && (
+                    <div
+                      style={{
+                        width: '100%',
+                        maxHeight: 220,
+                        overflowY: 'auto',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        marginTop: 4,
+                        textAlign: 'left'
+                      }}
                     >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        <Play size={13} />
-                        立即唤醒插件
-                      </span>
-                    </button>
-                    <button onClick={() => openManageModal(activePlugin.id)}>编辑配置</button>
-                  </div>
+                      {plugins.map((p) => (
+                        <div
+                          key={p.id}
+                          style={{
+                            padding: '6px 8px',
+                            borderRadius: 6,
+                            border: '1px solid var(--border)',
+                            background: 'var(--bg-0)',
+                            fontSize: 11.5
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {renderPluginIcon(p.icon, 13)}
+                            <strong className="ellipsis">{p.name}</strong>
+                            <span className="badge">{p.enabled ? '主机已启用' : '已禁用'}</span>
+                          </div>
+                          <div
+                            className="ellipsis"
+                            style={{ fontFamily: 'var(--mono)', fontSize: 10.5, color: 'var(--text-2)', marginTop: 2 }}
+                            title={p.entryUrlOrPath}
+                          >
+                            {p.entryUrlOrPath}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
+              ) : (
+                <>
+                  {/* Persistent Webview Host Layer: sorted by immutable plugin.id */}
+                  <div className="plugin-webview-layer">
+                    {mountedEntries.map(({ plugin, state }) => (
+                      <PluginWebviewSlot
+                        key={`${plugin.id}:${state.resolvedEntryUrl}`}
+                        plugin={plugin}
+                        state={state}
+                        isVisible={isExpanded && dockSettings.activePluginId === plugin.id}
+                        onRegisterRef={registerWebviewRef}
+                        onStatusChange={handleWebviewStatus}
+                        onHibernate={(id) => void hibernatePlugin(id)}
+                      />
+                    ))}
+                  </div>
 
-              {activePlugin && !activePlugin.enabled && (
-                <div className="plugin-placeholder">
-                  <AlertTriangle size={24} style={{ color: 'var(--amber)' }} />
-                  <div className="plugin-placeholder-title">{activePlugin.name} 已禁用</div>
-                  <div className="plugin-placeholder-desc">
-                    可在插件管理弹窗中重新启用此插件。
-                  </div>
-                  <button onClick={() => openManageModal(activePlugin.id)}>打开插件管理</button>
-                </div>
+                  {/* Transparent shield during drag resize so guest <webview> doesn't steal mousemove */}
+                  {resizing && <div className="plugin-resize-shield" />}
+
+                  {/* Empty / Hibernated / Disabled States */}
+                  {!activePlugin && (
+                    <div className="plugin-placeholder">
+                      <Plug size={28} style={{ opacity: 0.55 }} />
+                      <div className="plugin-placeholder-title">
+                        {plugins.length === 0 ? '尚未配置全局插件' : '选择一个全局插件'}
+                      </div>
+                      <div className="plugin-placeholder-desc">
+                        固定在最右侧的工具面板跨项目、跨会话永久常驻，支持 <code>https://</code>、
+                        <code>http://localhost</code> 与本机 <code>.html</code>，运行在硬沙箱隔离进程中。
+                      </div>
+                      <button className="primary" onClick={() => openManageModal(null)}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <Plus size={14} />
+                          {plugins.length === 0 ? '添加第一个插件' : '管理全局插件'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {activePlugin && activeState?.status === 'hibernated' && (
+                    <div className="plugin-placeholder">
+                      <div className="plugin-placeholder-icon-lg">
+                        {renderPluginIcon(activePlugin.icon, 26)}
+                      </div>
+                      <div className="plugin-placeholder-title">{activePlugin.name} 已休眠</div>
+                      <div className="plugin-placeholder-desc">
+                        休眠态不挂载 <code>&lt;webview&gt;</code>、零 Guest 进程内存占用。点击唤醒后将在独立沙箱
+                        <code> {activeState.partition} </code>中加载。
+                      </div>
+                      <div className="plugin-placeholder-url">{activePlugin.entryUrlOrPath}</div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          className="primary"
+                          onClick={() => void activatePlugin(activePlugin.id)}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <Play size={13} />
+                            立即唤醒插件
+                          </span>
+                        </button>
+                        <button onClick={() => openManageModal(activePlugin.id)}>编辑配置</button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activePlugin && !activePlugin.enabled && (
+                    <div className="plugin-placeholder">
+                      <AlertTriangle size={24} style={{ color: 'var(--amber)' }} />
+                      <div className="plugin-placeholder-title">{activePlugin.name} 已禁用</div>
+                      <div className="plugin-placeholder-desc">
+                        可在插件管理弹窗中重新启用此插件。
+                      </div>
+                      <button onClick={() => openManageModal(activePlugin.id)}>打开插件管理</button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1073,8 +1140,9 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                   className={`plugin-rail-item-wrap ${isDropBefore ? 'drop-before' : ''} ${
                     isDropAfter ? 'drop-after' : ''
                   } ${draggingId === plugin.id ? 'dragging' : ''}`}
-                  draggable
+                  draggable={!isRemoteRestricted}
                   onDragStart={(e) => {
+                    if (isRemoteRestricted) return
                     setDraggingId(plugin.id)
                     e.dataTransfer.effectAllowed = 'move'
                     e.dataTransfer.setData('text/plain', plugin.id)
@@ -1107,8 +1175,14 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                     className={`plugin-rail-btn ${isSelected ? 'selected' : ''} ${
                       isActive ? 'running' : ''
                     }`}
-                    title={`${plugin.name}（${formatStatusLabel(st?.status)} · 拖拽可排序）`}
-                    onClick={() => void selectPlugin(plugin.id)}
+                    title={
+                      isRemoteRestricted
+                        ? `${plugin.name}（远程模式下本地插件 <webview> 不可用，点击查看说明）`
+                        : `${plugin.name}（${formatStatusLabel(st?.status)} · 拖拽可排序）`
+                    }
+                    onClick={() =>
+                      isRemoteRestricted ? setRemoteExpanded(true) : void selectPlugin(plugin.id)
+                    }
                   >
                     {renderPluginIcon(plugin.icon, 17)}
                     <span className={`plugin-rail-dot ${isActive ? 'active' : 'hibernated'}`} />
@@ -1124,11 +1198,13 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
           <div className="plugin-rail-bottom">
             <button
               className="plugin-rail-btn"
-              disabled={activeCount === 0}
+              disabled={isRemoteRestricted || activeCount === 0}
               title={
-                activeCount > 0
-                  ? `一键折叠并休眠全部 ${activeCount} 个活跃插件（释放 Guest 进程）`
-                  : '当前无活跃插件进程'
+                isRemoteRestricted
+                  ? caps.localPluginWebviewReason ?? '远程模式下不可操控主机插件进程'
+                  : activeCount > 0
+                    ? `一键折叠并休眠全部 ${activeCount} 个活跃插件（释放 Guest 进程）`
+                    : '当前无活跃插件进程'
               }
               onClick={() => void hibernateAllPlugins(true)}
             >
@@ -1137,7 +1213,12 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
             </button>
             <button
               className="plugin-rail-btn"
-              title="管理全局插件（新增 / 编辑 / 排序 / 休眠策略）"
+              disabled={isRemoteRestricted}
+              title={
+                isRemoteRestricted
+                  ? caps.localPluginWebviewReason ?? '远程模式下仅可只读查看插件列表'
+                  : '管理全局插件（新增 / 编辑 / 排序 / 休眠策略）'
+              }
               onClick={() => openManageModal(null)}
             >
               <Plus size={16} />
@@ -1146,15 +1227,17 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
         </nav>
       </aside>
 
-      <PluginManageModal
-        open={manageModalOpen}
-        editingPluginId={editingPluginId}
-        plugins={plugins}
-        runtimeStates={runtimeStates}
-        autoHibernateMinutes={dockSettings.autoHibernateMinutes}
-        dockWidth={dockSettings.width}
-        onClose={closeManageModal}
-      />
+      {!isRemoteRestricted && (
+        <PluginManageModal
+          open={manageModalOpen}
+          editingPluginId={editingPluginId}
+          plugins={plugins}
+          runtimeStates={runtimeStates}
+          autoHibernateMinutes={dockSettings.autoHibernateMinutes}
+          dockWidth={dockSettings.width}
+          onClose={closeManageModal}
+        />
+      )}
     </>
   )
 })

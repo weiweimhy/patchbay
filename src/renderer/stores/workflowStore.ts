@@ -21,6 +21,7 @@ interface WorkflowState {
   drawerError: string | null
 
   loadTemplates(reload?: boolean): Promise<void>
+  reset(): void
   loadSessionWorkflows(sessionId: string): Promise<void>
   refreshSessionHandoffs(sessionId: string): Promise<void>
   handleEnvelope(envelope: EventEnvelope): void
@@ -50,6 +51,23 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   drawerHandoff: null,
   drawerLoading: false,
   drawerError: null,
+
+  reset() {
+    set({
+      templates: [],
+      templatesLoaded: false,
+      templatesLoading: false,
+      runsBySession: {},
+      activeRunIdBySession: {},
+      handoffsBySession: {},
+      lastSeqBySession: {},
+      startingBySession: {},
+      actionErrorBySession: {},
+      drawerHandoff: null,
+      drawerLoading: false,
+      drawerError: null
+    })
+  },
 
   async loadTemplates(reload = false) {
     set({ templatesLoading: true })

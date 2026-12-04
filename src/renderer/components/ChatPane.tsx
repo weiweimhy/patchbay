@@ -11,6 +11,7 @@ import type {
 import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -246,6 +247,7 @@ export const ChatPane: React.FC = () => {
   } = useChatStore()
   const { openFilePreview, openDiffTab } = useWorkbenchStore()
   const { openMenu, launchExternalIde } = useContextMenuStore()
+  const caps = useRemoteCapabilities()
   const {
     runsBySession,
     handoffsBySession,
@@ -501,8 +503,10 @@ export const ChatPane: React.FC = () => {
         {
           id: 'md-open-external-ide',
           label: formatExternalIdeMenuLabel(relPath, line),
-          hint: `L${line}`,
+          hint: caps.canOpenExternalIde ? `L${line}` : '远端策略禁用',
+          disabled: !caps.canOpenExternalIde,
           onSelect: () => {
+            if (!caps.canOpenExternalIde) return
             void launchExternalIde({
               projectId: activeProject.id,
               relPath,
@@ -791,7 +795,16 @@ export const ChatPane: React.FC = () => {
               思考
             </label>
             <button onClick={() => void handleExport(false)}>复制</button>
-            <button className="primary" onClick={() => void handleExport(true)}>
+            <button
+              className="primary"
+              disabled={!caps.canSaveExportToHostDisk}
+              title={
+                caps.canSaveExportToHostDisk
+                  ? '保存到本地磁盘'
+                  : caps.saveExportToHostDiskReason ?? undefined
+              }
+              onClick={() => void handleExport(true)}
+            >
               保存 .md
             </button>
           </div>
@@ -1149,6 +1162,8 @@ export const ChatPane: React.FC = () => {
               </button>
               <button
                 className={activeSession.mode === 'auto' ? 'active auto' : ''}
+                disabled={!caps.canUseAutoMode}
+                title={caps.canUseAutoMode ? '自动执行模式' : caps.autoModeReason ?? undefined}
                 onClick={() => void handleModeChange('auto')}
               >
                 ⚡ 自动

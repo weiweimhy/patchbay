@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import type { FileContentResult, FileTreeEntry } from '@shared/types'
 import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import {
   makeCommitDiffViewKey,
   makeDiffViewKey,
@@ -39,6 +40,8 @@ interface VirtualizedFileTreeProps {
   onOpenRootMenu: (e: React.MouseEvent) => void
   onOpenFileMenu: OpenFileMenuFn
   onOpenRootInIde: () => void
+  canOpenExternalIde: boolean
+  externalIdeReason: string | null
   onRefreshRoot: () => void
   onToggleDir: (relPath: string) => void
   onOpenPreview: (relPath: string) => void
@@ -54,6 +57,8 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   onOpenRootMenu,
   onOpenFileMenu,
   onOpenRootInIde,
+  canOpenExternalIde,
+  externalIdeReason,
   onRefreshRoot,
   onToggleDir,
   onOpenPreview,
@@ -90,7 +95,15 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
           {projectName} — 文件树 ({flatRows.length})
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
-          <button title="在外部 IDE 打开项目根目录" onClick={onOpenRootInIde}>
+          <button
+            disabled={!canOpenExternalIde}
+            title={
+              canOpenExternalIde
+                ? '在外部 IDE 打开项目根目录'
+                : externalIdeReason ?? '远端策略已禁用外部 IDE'
+            }
+            onClick={onOpenRootInIde}
+          >
             ↗ IDE
           </button>
           <button onClick={onRefreshRoot}>刷新</button>
@@ -194,6 +207,8 @@ interface VirtualizedFilePreviewProps {
   onScrollChange: (scrollTop: number, scrollLeft: number) => void
   onOpenFileMenu: OpenFileMenuFn
   onOpenInIde: (line: number) => void
+  canOpenExternalIde: boolean
+  externalIdeReason: string | null
   onOpenDiff: () => void
   onOpenBlame: () => void
 }
@@ -205,6 +220,8 @@ const VirtualizedFilePreview: React.FC<VirtualizedFilePreviewProps> = ({
   onScrollChange,
   onOpenFileMenu,
   onOpenInIde,
+  canOpenExternalIde,
+  externalIdeReason,
   onOpenDiff,
   onOpenBlame
 }) => {
@@ -249,7 +266,12 @@ const VirtualizedFilePreview: React.FC<VirtualizedFilePreviewProps> = ({
         </span>
         <div style={{ display: 'flex', gap: 6 }}>
           <button
-            title={`在外部 IDE 打开 ${file.relPath}:${tab.startLine ?? 1}`}
+            disabled={!canOpenExternalIde}
+            title={
+              canOpenExternalIde
+                ? `在外部 IDE 打开 ${file.relPath}:${tab.startLine ?? 1}`
+                : externalIdeReason ?? '远端策略已禁用外部 IDE'
+            }
             onClick={() => onOpenInIde(tab.startLine ?? 1)}
           >
             ↗ IDE
@@ -306,6 +328,7 @@ const VirtualizedFilePreview: React.FC<VirtualizedFilePreviewProps> = ({
 export const RightWorkbench: React.FC = () => {
   const { projects, sessions, selectedProjectId, activeSessionId } = useWorkspaceStore()
   const { openMenu, launchExternalIde } = useContextMenuStore()
+  const caps = useRemoteCapabilities()
   const {
     byProject,
     ensureProject,
@@ -423,8 +446,10 @@ export const RightWorkbench: React.FC = () => {
         {
           id: 'open-external-ide',
           label: formatExternalIdeMenuLabel(relPath, isDirectory ? null : line, isDirectory),
-          hint: isDirectory ? '目录' : `L${line}`,
+          hint: caps.canOpenExternalIde ? (isDirectory ? '目录' : `L${line}`) : '远端策略禁用',
+          disabled: !caps.canOpenExternalIde,
           onSelect: () => {
+            if (!caps.canOpenExternalIde) return
             void launchExternalIde({
               projectId: selectedProject.id,
               relPath,
@@ -528,7 +553,10 @@ export const RightWorkbench: React.FC = () => {
                 {
                   id: 'open-root-ide',
                   label: formatExternalIdeMenuLabel(null),
+                  hint: caps.canOpenExternalIde ? undefined : '远端策略禁用',
+                  disabled: !caps.canOpenExternalIde,
                   onSelect: () => {
+                    if (!caps.canOpenExternalIde) return
                     void launchExternalIde({ projectId: selectedProject.id })
                   }
                 }
@@ -536,7 +564,12 @@ export const RightWorkbench: React.FC = () => {
             })
           }}
           onOpenFileMenu={openFileIdeContextMenu}
-          onOpenRootInIde={() => void launchExternalIde({ projectId: selectedProject.id })}
+          onOpenRootInIde={() => {
+            if (!caps.canOpenExternalIde) return
+            void launchExternalIde({ projectId: selectedProject.id })
+          }}
+          canOpenExternalIde={caps.canOpenExternalIde}
+          externalIdeReason={caps.externalIdeReason}
           onRefreshRoot={() => void loadDirectory(selectedProject.id, '')}
           onToggleDir={(relPath) => void toggleDirectory(selectedProject.id, relPath)}
           onOpenPreview={(relPath) => void openFilePreview(selectedProject.id, relPath)}
@@ -580,14 +613,17 @@ export const RightWorkbench: React.FC = () => {
           initialScrollTop={scrollSnap?.scrollTop ?? 0}
           onScrollChange={(top, left) => setTabScroll(selectedProject.id, activeTab.id, top, left)}
           onOpenFileMenu={openFileIdeContextMenu}
-          onOpenInIde={(line) =>
+          onOpenInIde={(line) => {
+            if (!caps.canOpenExternalIde) return
             void launchExternalIde({
               projectId: selectedProject.id,
               relPath: file.relPath,
               line,
               column: 1
             })
-          }
+          }}
+          canOpenExternalIde={caps.canOpenExternalIde}
+          externalIdeReason={caps.externalIdeReason}
           onOpenDiff={() =>
             void openDiffTab(selectedProject.id, file.relPath, {
               sessionId: projectScopedSessionId,
@@ -637,6 +673,8 @@ export const RightWorkbench: React.FC = () => {
             onHeaderContextMenu={(e, line) =>
               openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1 })
             }
+            allowExternalIde={caps.canOpenExternalIde}
+            externalIdeDisabledReason={caps.externalIdeReason}
           />
         )
       }
@@ -751,6 +789,10 @@ export const RightWorkbench: React.FC = () => {
           onHeaderContextMenu={(e, line) =>
             openFileIdeContextMenu(e, relPath, { line: line ?? 1 })
           }
+          allowRevert={caps.canDiscardOrRevert}
+          revertDisabledReason={caps.discardReason}
+          allowExternalIde={caps.canOpenExternalIde}
+          externalIdeDisabledReason={caps.externalIdeReason}
         />
       )
     }

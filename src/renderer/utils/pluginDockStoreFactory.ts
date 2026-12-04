@@ -40,6 +40,7 @@ export interface PluginDockStoreState {
   error: string | null
 
   bootstrap(): Promise<void>
+  reset(): void
   refresh(): Promise<void>
   selectPlugin(id: string): Promise<void>
   activatePlugin(id: string): Promise<GlobalPluginState | null>
@@ -96,6 +97,19 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       manageModalOpen: false,
       editingPluginId: null,
       error: null,
+
+      reset() {
+        set({
+          plugins: [],
+          runtimeStates: {},
+          dockSettings: { ...DEFAULT_PLUGIN_DOCK_SETTINGS },
+          loaded: false,
+          loading: false,
+          manageModalOpen: false,
+          editingPluginId: null,
+          error: null
+        })
+      },
 
       async bootstrap() {
         if (get().loading) return

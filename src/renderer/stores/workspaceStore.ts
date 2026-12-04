@@ -33,6 +33,7 @@ interface WorkspaceState {
   error: string | null
 
   bootstrap(): Promise<void>
+  reset(): void
   refreshWorkspace(): Promise<void>
   refreshProbe(): Promise<void>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
@@ -122,6 +123,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   usageReportOpen: false,
   loading: false,
   error: null,
+
+  reset() {
+    set({
+      projectGroups: [],
+      projects: [],
+      sessionGroups: [],
+      sessions: [],
+      selectedProjectId: null,
+      activeSessionId: null,
+      searchQuery: '',
+      activeTagFilter: null,
+      showArchived: false,
+      batchMode: false,
+      selectedSessionIds: [],
+      settings: null,
+      probe: null,
+      settingsOpen: false,
+      onboardingOpen: false,
+      usageReportOpen: false,
+      loading: false,
+      error: null
+    })
+  },
 
   async bootstrap() {
     set({ loading: true, error: null })
