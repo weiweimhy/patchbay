@@ -247,6 +247,30 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['switchSessionEngine']>>('switchSessionEngine', input)
   getSessionLineage = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionLineage']>>('getSessionLineage', sessionId)
+
+  listGlobalPlugins = () =>
+    invoke<ReturnType<IPatchbayTransport['listGlobalPlugins']>>('listGlobalPlugins')
+  createGlobalPlugin = (input: Parameters<IPatchbayTransport['createGlobalPlugin']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['createGlobalPlugin']>>('createGlobalPlugin', input)
+  updateGlobalPlugin = (
+    id: string,
+    patch: Parameters<IPatchbayTransport['updateGlobalPlugin']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['updateGlobalPlugin']>>('updateGlobalPlugin', id, patch)
+  deleteGlobalPlugin = (id: string) => invoke<void>('deleteGlobalPlugin', id)
+  reorderGlobalPlugins = (orderedIds: string[]) => invoke<void>('reorderGlobalPlugins', orderedIds)
+  getPluginRuntimeStates = () =>
+    invoke<ReturnType<IPatchbayTransport['getPluginRuntimeStates']>>('getPluginRuntimeStates')
+  setPluginRuntimeStatus = (
+    id: string,
+    status: Parameters<IPatchbayTransport['setPluginRuntimeStatus']>[1]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['setPluginRuntimeStatus']>>(
+      'setPluginRuntimeStatus',
+      id,
+      status
+    )
+  pickPluginHtmlFile = () =>
+    invoke<ReturnType<IPatchbayTransport['pickPluginHtmlFile']>>('pickPluginHtmlFile')
 }
 
 export const transport: IPatchbayTransport = new ElectronIpcTransport()

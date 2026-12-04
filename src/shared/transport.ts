@@ -8,6 +8,7 @@ import type {
 import type {
   CacheStats,
   ChatMessage,
+  CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
   EngineSwitchPreview,
@@ -17,6 +18,8 @@ import type {
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  GlobalPlugin,
+  GlobalPluginState,
   HandoffFileContent,
   HandoffFileMeta,
   MarkdownExportOptions,
@@ -35,6 +38,7 @@ import type {
   SwitchSessionEngineResult,
   TerminalTabInfo,
   TtlCleanupResult,
+  UpdateGlobalPluginPatch,
   UsageRecord,
   VcsBlameLine,
   VcsCommit,
@@ -259,4 +263,17 @@ export interface IPatchbayTransport {
   ): Promise<EngineSwitchPreview>
   switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult>
   getSessionLineage(sessionId: string): Promise<SessionLineage>
+
+  // Global Plugin Dock (P2.3a / P2.3b)
+  listGlobalPlugins(): Promise<GlobalPlugin[]>
+  createGlobalPlugin(input: CreateGlobalPluginInput): Promise<GlobalPlugin>
+  updateGlobalPlugin(id: string, patch: UpdateGlobalPluginPatch): Promise<GlobalPlugin>
+  deleteGlobalPlugin(id: string): Promise<void>
+  reorderGlobalPlugins(orderedIds: string[]): Promise<void>
+  getPluginRuntimeStates(): Promise<GlobalPluginState[]>
+  setPluginRuntimeStatus(
+    id: string,
+    status: 'active' | 'hibernated'
+  ): Promise<GlobalPluginState>
+  pickPluginHtmlFile(): Promise<string | null>
 }

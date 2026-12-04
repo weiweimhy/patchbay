@@ -118,6 +118,41 @@ export interface GlobalPlugin {
   pinned: boolean
 }
 
+export type PluginRuntimeStatus = 'active' | 'hibernated' | 'disabled'
+
+export interface GlobalPluginState {
+  pluginId: string
+  status: PluginRuntimeStatus
+  partition: string
+  resolvedEntryUrl: string
+  lastActivatedAt: number | null
+  hibernatedAt: number | null
+}
+
+export interface CreateGlobalPluginInput {
+  name: string
+  icon?: string
+  entryUrlOrPath: string
+  enabled?: boolean
+  pinned?: boolean
+}
+
+export interface UpdateGlobalPluginPatch {
+  name?: string
+  icon?: string
+  entryUrlOrPath?: string
+  sortOrder?: number
+  enabled?: boolean
+  pinned?: boolean
+}
+
+export interface PluginDockSettings {
+  collapsed: boolean
+  width: number
+  activePluginId: string | null
+  autoHibernateMinutes: number | null
+}
+
 export interface ChatToolCallItem {
   callId: string
   name: string

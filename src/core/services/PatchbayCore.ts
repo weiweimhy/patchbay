@@ -16,6 +16,7 @@ import type { WorkspaceSnapshot } from '@shared/transport'
 import type {
   CacheStats,
   ChatMessage,
+  CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
   EngineSwitchPreview,
@@ -25,6 +26,8 @@ import type {
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  GlobalPlugin,
+  GlobalPluginState,
   HandoffFileContent,
   HandoffFileMeta,
   MarkdownExportOptions,
@@ -44,6 +47,7 @@ import type {
   SwitchSessionEngineResult,
   TerminalTabInfo,
   TtlCleanupResult,
+  UpdateGlobalPluginPatch,
   UsageRecord,
   VcsBlameLine,
   VcsCommit,
@@ -69,6 +73,7 @@ import { FileTreeService } from '../files/FileTreeService'
 import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { createPatchbayPaths, type PatchbayPaths } from '../paths'
+import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { VcsService } from '../vcs/VcsService'
@@ -122,6 +127,7 @@ export class PatchbayCore {
   public readonly workflowTemplates: WorkflowTemplateLoader
   public readonly codexExec: CodexExecAdapter
   public readonly workflows: WorkflowOrchestrator
+  public readonly plugins: PluginService
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
@@ -167,6 +173,7 @@ export class PatchbayCore {
     })
     this.workflowTemplates = new WorkflowTemplateLoader(this.paths)
     this.codexExec = options?.codexExec ?? new CodexExecAdapter()
+    this.plugins = new PluginService(this.repo)
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
@@ -1000,6 +1007,39 @@ export class PatchbayCore {
 
   getSessionLineage(sessionId: string): SessionLineage {
     return this.handoffPack.getSessionLineage(sessionId)
+  }
+
+  // ---------------- Global Plugins (P2.3a) ----------------
+
+  listGlobalPlugins(): GlobalPlugin[] {
+    return this.plugins.listGlobalPlugins()
+  }
+
+  createGlobalPlugin(input: CreateGlobalPluginInput): GlobalPlugin {
+    return this.plugins.createGlobalPlugin(input)
+  }
+
+  updateGlobalPlugin(id: string, patch: UpdateGlobalPluginPatch): GlobalPlugin {
+    return this.plugins.updateGlobalPlugin(id, patch)
+  }
+
+  deleteGlobalPlugin(id: string): void {
+    this.plugins.deleteGlobalPlugin(id)
+  }
+
+  reorderGlobalPlugins(orderedIds: string[]): void {
+    this.plugins.reorderGlobalPlugins(orderedIds)
+  }
+
+  getPluginRuntimeStates(): GlobalPluginState[] {
+    return this.plugins.getPluginRuntimeStates()
+  }
+
+  setPluginRuntimeStatus(
+    id: string,
+    status: 'active' | 'hibernated'
+  ): GlobalPluginState {
+    return this.plugins.setPluginRuntimeStatus(id, status)
   }
 
   // ---------------- Shutdown ----------------

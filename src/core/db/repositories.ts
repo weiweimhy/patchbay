@@ -822,9 +822,23 @@ export class PatchbayRepository {
 
   listGlobalPlugins(): GlobalPlugin[] {
     const rows = this.db
-      .prepare('SELECT * FROM global_plugins ORDER BY sort_order ASC')
+      .prepare('SELECT * FROM global_plugins ORDER BY sort_order ASC, rowid ASC')
       .all() as GlobalPluginRow[]
     return rows.map(mapGlobalPlugin)
+  }
+
+  getGlobalPlugin(id: string): GlobalPlugin | null {
+    const row = this.db
+      .prepare('SELECT * FROM global_plugins WHERE id = ?')
+      .get(id) as GlobalPluginRow | undefined
+    return row ? mapGlobalPlugin(row) : null
+  }
+
+  getNextGlobalPluginSortOrder(): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM global_plugins')
+      .get() as { m: number }
+    return (row?.m ?? -1) + 1
   }
 
   upsertGlobalPlugin(plugin: GlobalPlugin): GlobalPlugin {
@@ -853,5 +867,35 @@ export class PatchbayRepository {
       .prepare('SELECT * FROM global_plugins WHERE id = ?')
       .get(plugin.id) as GlobalPluginRow
     return mapGlobalPlugin(row)
+  }
+
+  deleteGlobalPlugin(id: string): void {
+    this.db.prepare('DELETE FROM global_plugins WHERE id = ?').run(id)
+  }
+
+  reorderGlobalPlugins(orderedIds: string[]): void {
+    const existingIds = this.listGlobalPlugins().map((p) => p.id)
+    const existingSet = new Set(existingIds)
+    const finalOrder: string[] = []
+    const seen = new Set<string>()
+
+    for (const id of orderedIds) {
+      if (existingSet.has(id) && !seen.has(id)) {
+        seen.add(id)
+        finalOrder.push(id)
+      }
+    }
+    for (const id of existingIds) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        finalOrder.push(id)
+      }
+    }
+
+    const stmt = this.db.prepare('UPDATE global_plugins SET sort_order = ? WHERE id = ?')
+    const tx = this.db.transaction((ids: string[]) => {
+      ids.forEach((id, idx) => stmt.run(idx, id))
+    })
+    tx(finalOrder)
   }
 }

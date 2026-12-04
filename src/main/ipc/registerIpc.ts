@@ -81,7 +81,14 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'readSessionHandoff',
   'prepareEngineSwitchHandoff',
   'switchSessionEngine',
-  'getSessionLineage'
+  'getSessionLineage',
+  'listGlobalPlugins',
+  'createGlobalPlugin',
+  'updateGlobalPlugin',
+  'deleteGlobalPlugin',
+  'reorderGlobalPlugins',
+  'getPluginRuntimeStates',
+  'setPluginRuntimeStatus'
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {
@@ -132,6 +139,19 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
               process.platform === 'win32'
                 ? [{ name: 'Executable', extensions: ['exe', 'cmd', 'bat'] }]
                 : undefined
+          }
+          const res = win
+            ? await dialog.showOpenDialog(win, opts)
+            : await dialog.showOpenDialog(opts)
+          return { ok: true, data: res.canceled ? null : res.filePaths[0] ?? null }
+        }
+
+        if (method === 'pickPluginHtmlFile') {
+          const win = getWindow()
+          const opts = {
+            title: '选择本地插件 HTML 文件',
+            properties: ['openFile' as const],
+            filters: [{ name: 'HTML Files', extensions: ['html', 'htm'] }]
           }
           const res = win
             ? await dialog.showOpenDialog(win, opts)

@@ -2,10 +2,12 @@ import path from 'node:path'
 import { app, BrowserWindow, shell } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { registerIpcBridge } from './ipc/registerIpc'
+import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
 
 let mainWindow: BrowserWindow | null = null
 let core: PatchbayCore | null = null
 let unregisterIpc: (() => void) | null = null
+let disposePluginGuard: (() => void) | null = null
 let idleTtlTimer: NodeJS.Timeout | null = null
 let isQuitting = false
 
@@ -21,7 +23,23 @@ function createMainWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      webviewTag: true
+    }
+  })
+
+  // Enforce hard sandbox isolation for all Global Plugin Dock <webview> guests
+  disposePluginGuard = installPluginSecurityGuard(mainWindow.webContents, {
+    authorizeAttachment: (partition, src) =>
+      core
+        ? core.plugins.authorizeWebviewAttachment(partition, src)
+        : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
+    authorizeNavigation: (currentUrl, targetUrl, partition) =>
+      core
+        ? core.plugins.authorizeGuestNavigation(currentUrl, targetUrl, partition)
+        : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
+    onExternalLink: (url) => {
+      void shell.openExternal(url)
     }
   })
 
@@ -52,6 +70,10 @@ function createMainWindow(): void {
   }
 
   mainWindow.on('closed', () => {
+    if (disposePluginGuard) {
+      disposePluginGuard()
+      disposePluginGuard = null
+    }
     mainWindow = null
   })
 }
