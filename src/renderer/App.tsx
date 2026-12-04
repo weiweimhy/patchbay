@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react'
 import { ChatPane } from './components/ChatPane'
+import { ContextMenuHost } from './components/ContextMenuHost'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { LeftSidebar } from './components/LeftSidebar'
 import { RightWorkbench } from './components/RightWorkbench'
@@ -41,6 +42,7 @@ export const App: React.FC = () => {
       </main>
       <SettingsModal />
       <UsageReportModal />
+      <ContextMenuHost />
     </>
   )
 }

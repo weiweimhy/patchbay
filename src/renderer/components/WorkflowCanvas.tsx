@@ -17,6 +17,7 @@ interface WorkflowCanvasProps {
   isChatSending: boolean
   draftPrompt?: string
   onMarkdownLinkClick: (e: React.MouseEvent<HTMLDivElement>) => void
+  onMarkdownContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void
   onClose?: () => void
 }
 
@@ -84,6 +85,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   isChatSending,
   draftPrompt,
   onMarkdownLinkClick,
+  onMarkdownContextMenu,
   onClose
 }) => {
   const {
@@ -558,7 +560,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </div>
             )}
 
-            <div className="scroll-area" style={{ padding: 14 }} onClick={onMarkdownLinkClick}>
+            <div
+              className="scroll-area"
+              style={{ padding: 14 }}
+              onClick={onMarkdownLinkClick}
+              onContextMenu={onMarkdownContextMenu}
+            >
               {drawerLoading && <div style={{ color: 'var(--text-2)' }}>正在读取交接文档...</div>}
               {drawerError && <div className="wf-error-banner">{drawerError}</div>}
               {drawerHandoff && !drawerLoading && (

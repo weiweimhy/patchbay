@@ -94,7 +94,10 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'getPluginRuntimeStates',
   'setPluginRuntimeStatus',
   'getUsageReport',
-  'getEngineQuotas'
+  'getEngineQuotas',
+  'listExternalIdePresets',
+  'openInExternalIde',
+  'testExternalIde'
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {

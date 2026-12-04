@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import type {
   AutoCompactConfig,
+  ExternalIdeConfig,
+  ExternalIdePresetId,
   PatchbaySettings,
   PluginDockSettings,
   TtlPolicyConfig
@@ -32,13 +34,44 @@ export const DEFAULT_PLUGIN_DOCK: PluginDockSettings = {
   autoHibernateMinutes: null
 }
 
+export const DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET: Record<ExternalIdePresetId, string[]> = {
+  vscode: ['--goto', '{file}:{line}:{col}'],
+  antigravity: ['--goto', '{file}:{line}:{col}'],
+  rider: ['--line', '{line}', '--column', '{col}', '{file}'],
+  custom: ['--goto', '{file}:{line}:{col}']
+}
+
+export const DEFAULT_EXTERNAL_IDE: ExternalIdeConfig = {
+  preset: 'vscode',
+  executablePath: null,
+  argsTemplate: [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET.vscode]
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   svnPath: null,
   defaultEngine: 'agy',
   defaultMode: 'approve-edits',
   autoCompact: DEFAULT_AUTO_COMPACT,
   ttl: DEFAULT_TTL_POLICY,
-  pluginDock: DEFAULT_PLUGIN_DOCK
+  pluginDock: DEFAULT_PLUGIN_DOCK,
+  externalIde: DEFAULT_EXTERNAL_IDE
+}
+
+function isExternalIdePresetId(value: unknown): value is ExternalIdePresetId {
+  return value === 'vscode' || value === 'antigravity' || value === 'rider' || value === 'custom'
+}
+
+function sanitizeArgsTemplate(raw: unknown, fallbackPreset: ExternalIdePresetId): string[] {
+  if (Array.isArray(raw)) {
+    const cleaned = raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0 && !item.includes('\0'))
+    if (cleaned.length > 0) {
+      return cleaned
+    }
+  }
+  return [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET[fallbackPreset]]
 }
 
 function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): PatchbaySettings {
@@ -123,7 +156,22 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
               input.pluginDock.autoHibernateMinutes >= 1
             ? Math.floor(input.pluginDock.autoHibernateMinutes)
             : DEFAULT_PLUGIN_DOCK.autoHibernateMinutes
-    }
+    },
+    externalIde: (() => {
+      const preset: ExternalIdePresetId = isExternalIdePresetId(input.externalIde?.preset)
+        ? input.externalIde.preset
+        : DEFAULT_EXTERNAL_IDE.preset
+      const executablePath =
+        typeof input.externalIde?.executablePath === 'string' &&
+        input.externalIde.executablePath.trim().length > 0
+          ? input.externalIde.executablePath.trim()
+          : null
+      return {
+        preset,
+        executablePath,
+        argsTemplate: sanitizeArgsTemplate(input.externalIde?.argsTemplate, preset)
+      }
+    })()
   }
 }
 
@@ -182,7 +230,18 @@ export class SettingsStore {
       ttl: patch.ttl ? { ...current.ttl, ...patch.ttl } : current.ttl,
       pluginDock: patch.pluginDock
         ? { ...current.pluginDock, ...patch.pluginDock }
-        : current.pluginDock
+        : current.pluginDock,
+      externalIde: patch.externalIde
+        ? {
+            ...current.externalIde,
+            ...patch.externalIde,
+            argsTemplate: patch.externalIde.argsTemplate
+              ? [...patch.externalIde.argsTemplate]
+              : patch.externalIde.preset && patch.externalIde.preset !== current.externalIde.preset
+                ? [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET[patch.externalIde.preset]]
+                : [...current.externalIde.argsTemplate]
+          }
+        : current.externalIde
     })
     this.writeAtomic(next)
     this.cached = next

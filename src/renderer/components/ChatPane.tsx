@@ -7,10 +7,12 @@ import type {
   SwitchSessionEngineResult
 } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
+import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
 import { SwitchEngineModal } from './SwitchEngineModal'
@@ -53,7 +55,8 @@ export const ChatPane: React.FC = () => {
     abortTurn,
     triggerCompact
   } = useChatStore()
-  const { openFilePreview } = useWorkbenchStore()
+  const { openFilePreview, openDiffTab } = useWorkbenchStore()
+  const { openMenu, launchExternalIde } = useContextMenuStore()
   const {
     runsBySession,
     handoffsBySession,
@@ -199,6 +202,100 @@ export const ChatPane: React.FC = () => {
     if (resolved.externalUrl && /^https?:\/\//i.test(resolved.externalUrl)) {
       window.open(resolved.externalUrl, '_blank', 'noopener,noreferrer')
     }
+  }
+
+  const handleMarkdownContextMenu = async (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = (e.target as HTMLElement).closest('a')
+    if (!target || !activeProject) return
+    const href = target.getAttribute('href')
+    if (!href) return
+
+    const clientX = e.clientX
+    const clientY = e.clientY
+    e.preventDefault()
+
+    const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
+    if (!resolved.isWorkspaceFile || !resolved.relPath) {
+      if (resolved.externalUrl && /^https?:\/\//i.test(resolved.externalUrl)) {
+        const extUrl = resolved.externalUrl
+        openMenu({
+          x: clientX,
+          y: clientY,
+          title: extUrl,
+          items: [
+            {
+              id: 'md-open-ext-url',
+              label: '在外部浏览器打开链接',
+              onSelect: () => {
+                window.open(extUrl, '_blank', 'noopener,noreferrer')
+              }
+            },
+            {
+              id: 'md-copy-ext-url',
+              label: '复制链接地址',
+              onSelect: () => {
+                void navigator.clipboard.writeText(extUrl)
+              }
+            }
+          ]
+        })
+      }
+      return
+    }
+
+    const relPath = resolved.relPath
+    const line = resolved.startLine ?? 1
+    const projectScopedSessionId =
+      activeSession && activeSession.projectId === activeProject.id ? activeSession.id : null
+
+    openMenu({
+      x: clientX,
+      y: clientY,
+      title: `${relPath}:${line}`,
+      items: [
+        {
+          id: 'md-open-external-ide',
+          label: formatExternalIdeMenuLabel(relPath, line),
+          hint: `L${line}`,
+          onSelect: () => {
+            void launchExternalIde({
+              projectId: activeProject.id,
+              relPath,
+              line,
+              column: 1
+            })
+          }
+        },
+        {
+          id: 'md-open-preview',
+          label: '在右侧工作台打开预览',
+          onSelect: () => {
+            void openFilePreview(activeProject.id, relPath, {
+              startLine: resolved.startLine,
+              endLine: resolved.endLine
+            })
+          }
+        },
+        {
+          id: 'md-open-diff',
+          label: '打开内联 Diff',
+          onSelect: () => {
+            void openDiffTab(activeProject.id, relPath, {
+              sessionId: projectScopedSessionId,
+              source: projectScopedSessionId ? 'session' : 'vcs'
+            })
+          }
+        },
+        {
+          id: 'md-copy-path',
+          label: '复制相对路径',
+          dividerBefore: true,
+          onSelect: () => {
+            void navigator.clipboard.writeText(relPath)
+          }
+        }
+      ]
+    })
   }
 
   const handleInputChange = (value: string) => {
@@ -589,12 +686,18 @@ export const ChatPane: React.FC = () => {
           isChatSending={isSending}
           draftPrompt={promptText}
           onMarkdownLinkClick={handleMarkdownClick}
+          onMarkdownContextMenu={handleMarkdownContextMenu}
           onClose={() => setWorkflowOpen(false)}
         />
       )}
 
       {/* Messages Stream */}
-      <div className="scroll-area chat-messages" ref={scrollRef} onClick={handleMarkdownClick}>
+      <div
+        className="scroll-area chat-messages"
+        ref={scrollRef}
+        onClick={handleMarkdownClick}
+        onContextMenu={(e) => void handleMarkdownContextMenu(e)}
+      >
         {messages.map((msg) => {
           if (msg.role === 'checkpoint' && msg.checkpoint) {
             return (
@@ -893,7 +996,12 @@ export const ChatPane: React.FC = () => {
                 <button onClick={() => closeHandoffDrawer()}>关闭</button>
               </div>
             </div>
-            <div className="scroll-area" style={{ padding: 14 }} onClick={handleMarkdownClick}>
+            <div
+              className="scroll-area"
+              style={{ padding: 14 }}
+              onClick={handleMarkdownClick}
+              onContextMenu={(e) => void handleMarkdownContextMenu(e)}
+            >
               {drawerLoading && <div style={{ color: 'var(--text-2)' }}>正在读取交接包...</div>}
               {drawerError && <div className="wf-error-banner">{drawerError}</div>}
               {drawerHandoff && (
@@ -929,6 +1037,7 @@ export const ChatPane: React.FC = () => {
         onClose={() => setSwitchModalOpen(false)}
         onSwitched={handleEngineSwitched}
         onMarkdownLinkClick={handleMarkdownClick}
+        onMarkdownContextMenu={handleMarkdownContextMenu}
       />
     </section>
   )

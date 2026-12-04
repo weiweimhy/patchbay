@@ -237,6 +237,7 @@ export interface PatchbaySettings {
   autoCompact: AutoCompactConfig
   ttl: TtlPolicyConfig
   pluginDock: PluginDockSettings
+  externalIde: ExternalIdeConfig
 }
 
 export interface FileTreeEntry {
@@ -566,4 +567,34 @@ export interface UsageExportResult {
   content: string
   rowCount: number
   savedPath?: string
+}
+
+export type ExternalIdePresetId = 'vscode' | 'antigravity' | 'rider' | 'custom'
+
+export interface ExternalIdeConfig {
+  preset: ExternalIdePresetId
+  executablePath: string | null
+  argsTemplate: string[]
+}
+
+export interface ExternalIdePresetInfo {
+  id: ExternalIdePresetId
+  label: string
+  defaultArgsTemplate: string[]
+  detectedPath: string | null
+  available: boolean
+}
+
+export interface OpenInExternalIdeInput {
+  projectId: string
+  relPath?: string | null
+  line?: number | null
+  column?: number | null
+}
+
+export interface OpenInExternalIdeResult {
+  launched: boolean
+  executablePath: string
+  args: string[]
+  message?: string
 }

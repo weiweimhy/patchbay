@@ -14,6 +14,8 @@ import type {
   EngineQuotaSnapshot,
   EngineSwitchPreview,
   EnvironmentProbeResult,
+  ExternalIdeConfig,
+  ExternalIdePresetInfo,
   FileContentResult,
   FileDiffSummary,
   FileDiffView,
@@ -25,6 +27,8 @@ import type {
   HandoffFileMeta,
   MarkdownExportOptions,
   MarkdownExportResult,
+  OpenInExternalIdeInput,
+  OpenInExternalIdeResult,
   PatchbaySettings,
   Project,
   ProjectGroup,
@@ -290,4 +294,9 @@ export interface IPatchbayTransport {
     format: UsageExportFormat,
     saveToDisk?: boolean
   ): Promise<UsageExportResult>
+
+  // External IDE Deep-Link Launch (P2.5)
+  listExternalIdePresets(): Promise<ExternalIdePresetInfo[]>
+  openInExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult>
+  testExternalIde(config?: Partial<ExternalIdeConfig>): Promise<OpenInExternalIdeResult>
 }

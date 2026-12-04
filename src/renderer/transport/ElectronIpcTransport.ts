@@ -287,6 +287,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       format,
       saveToDisk
     )
+
+  listExternalIdePresets = () =>
+    invoke<ReturnType<IPatchbayTransport['listExternalIdePresets']>>('listExternalIdePresets')
+  openInExternalIde = (input: Parameters<IPatchbayTransport['openInExternalIde']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['openInExternalIde']>>('openInExternalIde', input)
+  testExternalIde = (config?: Parameters<IPatchbayTransport['testExternalIde']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['testExternalIde']>>('testExternalIde', config)
 }
 
 export const transport: IPatchbayTransport = new ElectronIpcTransport()

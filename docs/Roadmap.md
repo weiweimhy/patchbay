@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P2.4 多维 Token 账本与配额观测报表已完成` → **下一步推进 `P2.5`（外部 IDE 一键精准定位与 P2 收口验收）**
-- **最新交接**：[handoff/P2.4-usage-analytics-and-report.md](handoff/P2.4-usage-analytics-and-report.md)
-- **下一步直接执行**：按 [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) 推进 `P2.5`（P0/P1 人工实机抽检另可择机核销）。
+- **当前阶段**：`P2 全部自动阶段（P2.0–P2.5）已完成，进入 [CHECKPOINT] 人工验收（M-P2.5）` → **下一步待人工验收后推进 `P3.0`（性能治理与开源首版 `[PLAN]`）**
+- **最新交接**：[handoff/P2.5-external-ide-deep-link.md](handoff/P2.5-external-ide-deep-link.md)
+- **下一步直接执行**：完成 `M-P2.5` 人工 GUI 验收后，按 [06-P3打磨与开源发布施工图.md](specs/06-P3打磨与开源发布施工图.md) 推进 `P3.0`（P0/P1 人工实机抽检另可择机核销）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -21,7 +21,7 @@
 | `M-P1.1.5` | P1.1 | 多项目并发下验证左栏拖拽固定排序不跳动、跨组移动与状态灯/徽标辨识度 | 待手测 |
 | `M-P1.4.6` | P1.4 | 多文件 CM6 内联 Diff Tab 切换、逐块接受/回撤、Undo 与强确认弹窗手感核验 | 待手测 |
 | `M-P1.5.6` | P1.5 | 本机安装/配置 `svn.exe` 后针对真实 SVN 工作副本验证 Status / Log / Blame / 安全 Discard | 待实机 |
-| `M-P2.5` | P2.5 | P2 收口 `[CHECKPOINT]` 人工 GUI 验收：真实双引擎编排、全局插件跨项目常驻内存与本机外部 IDE 跳转 | 待 P2 完成 |
+| `M-P2.5` | P2.5 | P2 收口 `[CHECKPOINT]` 人工 GUI 验收：真实双引擎编排、全局插件跨项目常驻内存与本机外部 IDE 跳转 | 待手测 |
 | `M-P3.3` | P3.3 | P3 收口 `[CHECKPOINT]` 人工实机验收：3+ 项目常态内存实测（`250–350MB`）、干净 Windows 安装运行 NSIS/便携版与 `v0.1.0` 发版推送 | 待 P3 完成 |
 | `M-P4.3b` | P4.3b | P4 收口 `[CHECKPOINT]` 人工真机验收：手机 PWA 与副机 Remote Host 经私网隧道端到端实测与吊销演练 | 待 P4 完成 |
 
@@ -34,7 +34,7 @@
 | **立项** | 背景定稿与协议 PoC | 已完成 | 4 / 4 | 15 项痛点、产品边界、双 CLI 协议实测与三层文档基座 | 架构与协议基线文档定稿 | [01-背景与需求边界](specs/01-背景与需求边界.md) · [02-CLI协议PoC实测基线](specs/02-CLI协议PoC实测基线.md) |
 | **P0** | 底座与双引擎协议闭环 | 第 1 周 | 5 / 5 *(待 M-P0.5.3)* | Electron + React 19 + TS（`src/core/` 零 Electron + `IPatchbayTransport`）、SQLite 7 表、`agy`/`codex` 双引擎对话与入库 | `typecheck` + `test` + `build` 全绿；双引擎只读冒烟通过；完成人工 GUI 核验 | [03-P0底座施工图](specs/03-P0底座施工图.md) |
 | **P1** | 核心工作台、内联 Diff 与双 VCS | 第 2–4 周 | 6 / 6 *(待 3 项手测)* | 固定单层分组左栏 + 看板、模式锁 + 中文链接拦截、独立右栏 + 终端、CM6 全文内联 Diff、Git/SVN 视图、双阈值压缩 + TTL | 自动化单测全绿；无会话独立操作右栏；Git/SVN 与 Diff/Undo 实测无异常 | [04-P1工作台与Diff施工图](specs/04-P1工作台与Diff施工图.md) |
-| **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 7 / 8 | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
+| **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 8 / 8 *(待 M-P2.5)* | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 0 / 5 | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 0 / 5 | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 
@@ -81,7 +81,7 @@
 - [x] **P2.3a** 实现 `PluginService`（`global_plugins` 仓储/校验）与 Electron `will-attach-webview` 硬沙箱拦截及休眠状态契约 *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run` | 交接: [P2.3a-plugin-service-and-sandbox.md](handoff/P2.3a-plugin-service-and-sandbox.md)
 - [x] **P2.3b** 实现最右侧常驻 `GlobalPluginDock`（四区布局、跨项目不卸载重排与管理弹窗） *(痛点 #7)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P2.3b-global-plugin-dock-ui.md](handoff/P2.3b-global-plugin-dock-ui.md)
 - [x] **P2.4** 多维 Token 账本聚合、`rateLimits`/Tier 缓存、CSV/JSON 导出与 `UsageReportModal` *(痛点 #9)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P2.4-usage-analytics-and-report.md](handoff/P2.4-usage-analytics-and-report.md)
-- [ ] **P2.5** [CHECKPOINT] `ExternalIdeService` 预设/安全转义、全工作台右键接入与设置页集成 *(痛点 #14；收口暂停见 `M-P2.5`)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **P2.5** [CHECKPOINT] `ExternalIdeService` 预设/安全转义、全工作台右键接入与设置页集成 *(痛点 #14；收口暂停见 `M-P2.5`)* | Spec: [05-P2编排与插件施工图.md](specs/05-P2编排与插件施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P2.5-external-ide-deep-link.md](handoff/P2.5-external-ide-deep-link.md)
 
 ### P3：性能治理、工程加固与开源首版
 

@@ -1,14 +1,17 @@
 import React, { useEffect } from 'react'
 import type { FileDiffView, FileTreeEntry } from '@shared/types'
-import { makeDiffViewKey, useWorkbenchStore } from '../stores/workbenchStore'
+import { useContextMenuStore } from '../stores/contextMenuStore'
+import { makeDiffViewKey, useWorkbenchStore, type WorkbenchTab } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { TerminalPanel } from './TerminalPanel'
 import { VcsPanel } from './VcsPanel'
 
 export const RightWorkbench: React.FC = () => {
   const { projects, sessions, selectedProjectId, activeSessionId } = useWorkspaceStore()
+  const { openMenu, launchExternalIde } = useContextMenuStore()
   const {
     byProject,
     ensureProject,
@@ -49,6 +52,105 @@ export const RightWorkbench: React.FC = () => {
   const activeTabId = projectState?.activeTabId ?? 'builtin:files'
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
 
+  const openFileIdeContextMenu = (
+    e: React.MouseEvent,
+    relPath: string,
+    opts?: { line?: number; isDirectory?: boolean; extraItems?: Parameters<typeof openMenu>[0]['items'] }
+  ) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const line = opts?.line ?? 1
+    const isDirectory = Boolean(opts?.isDirectory)
+    openMenu({
+      x: e.clientX,
+      y: e.clientY,
+      title: isDirectory ? relPath : `${relPath}:${line}`,
+      items: [
+        {
+          id: 'open-external-ide',
+          label: formatExternalIdeMenuLabel(relPath, isDirectory ? null : line, isDirectory),
+          hint: isDirectory ? '目录' : `L${line}`,
+          onSelect: () => {
+            void launchExternalIde({
+              projectId: selectedProject.id,
+              relPath,
+              line: isDirectory ? undefined : line,
+              column: isDirectory ? undefined : 1
+            })
+          }
+        },
+        ...(opts?.extraItems ?? []),
+        {
+          id: 'copy-rel-path',
+          label: '复制相对路径',
+          dividerBefore: true,
+          onSelect: () => {
+            void navigator.clipboard.writeText(relPath)
+          }
+        }
+      ]
+    })
+  }
+
+  const handleTabContextMenu = (e: React.MouseEvent, tab: WorkbenchTab) => {
+    if (!tab.relPath) return
+    e.preventDefault()
+    e.stopPropagation()
+    const relPath = tab.relPath
+    let targetLine = tab.startLine ?? 1
+    if (tab.kind === 'diff' && !tab.commitDiff) {
+      const tabSessionId =
+        tab.baselineSessionId &&
+        sessions.some(
+          (s) => s.id === tab.baselineSessionId && s.projectId === selectedProject.id
+        )
+          ? tab.baselineSessionId
+          : projectScopedSessionId
+      const source = tab.baselineSource ?? (tabSessionId ? 'session' : 'vcs')
+      const view = projectState?.diffViewByKey[makeDiffViewKey(relPath, source, tabSessionId)]
+      if (view?.hunks[0]?.newStart) {
+        targetLine = view.hunks[0].newStart
+      }
+    }
+
+    openFileIdeContextMenu(e, relPath, {
+      line: targetLine,
+      extraItems: [
+        ...(tab.kind === 'diff'
+          ? [
+              {
+                id: 'open-preview',
+                label: '打开只读预览',
+                onSelect: () => {
+                  void openFilePreview(selectedProject.id, relPath, { startLine: targetLine })
+                }
+              }
+            ]
+          : [
+              {
+                id: 'open-diff',
+                label: '打开内联 Diff',
+                onSelect: () => {
+                  void openDiffTab(selectedProject.id, relPath, {
+                    sessionId: projectScopedSessionId,
+                    source: projectScopedSessionId ? 'session' : 'vcs'
+                  })
+                }
+              }
+            ]),
+        ...(!tab.id.startsWith('builtin:')
+          ? [
+              {
+                id: 'close-tab',
+                label: '关闭标签页',
+                onSelect: () => closeTab(selectedProject.id, tab.id)
+              }
+            ]
+          : [])
+      ]
+    })
+  }
+
   const renderTreeEntries = (relDir: string, depth: number): React.ReactNode => {
     const entries: FileTreeEntry[] = projectState?.treeByDir[relDir] ?? []
     return entries.map((entry) => {
@@ -58,6 +160,40 @@ export const RightWorkbench: React.FC = () => {
           <div
             className="tree-row"
             style={{ paddingLeft: 10 + depth * 14 }}
+            onContextMenu={(e) => {
+              openFileIdeContextMenu(e, entry.relPath, {
+                line: 1,
+                isDirectory: entry.isDirectory,
+                extraItems: entry.isDirectory
+                  ? undefined
+                  : [
+                      {
+                        id: 'preview-file',
+                        label: '打开只读预览',
+                        onSelect: () => {
+                          void openFilePreview(selectedProject.id, entry.relPath)
+                        }
+                      },
+                      {
+                        id: 'diff-file',
+                        label: '打开内联 Diff',
+                        onSelect: () => {
+                          void openDiffTab(selectedProject.id, entry.relPath, {
+                            sessionId: projectScopedSessionId,
+                            source: projectScopedSessionId ? 'session' : 'vcs'
+                          })
+                        }
+                      },
+                      {
+                        id: 'blame-file',
+                        label: '查看单文件历史 / Blame',
+                        onSelect: () => {
+                          void loadFileHistoryAndBlame(selectedProject.id, entry.relPath)
+                        }
+                      }
+                    ]
+              })
+            }}
             onClick={() => {
               if (entry.isDirectory) {
                 void toggleDirectory(selectedProject.id, entry.relPath)
@@ -114,11 +250,39 @@ export const RightWorkbench: React.FC = () => {
     if (activeTab.kind === 'files') {
       return (
         <div className="scroll-area" style={{ padding: 6 }}>
-          <div className="section-title" style={{ padding: '4px 6px' }}>
+          <div
+            className="section-title"
+            style={{ padding: '4px 6px' }}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              openMenu({
+                x: e.clientX,
+                y: e.clientY,
+                title: selectedProject.rootPath,
+                items: [
+                  {
+                    id: 'open-root-ide',
+                    label: formatExternalIdeMenuLabel(null),
+                    onSelect: () => {
+                      void launchExternalIde({ projectId: selectedProject.id })
+                    }
+                  }
+                ]
+              })
+            }}
+          >
             <span className="ellipsis" title={selectedProject.rootPath}>
               {selectedProject.name} — 文件树
             </span>
-            <button onClick={() => void loadDirectory(selectedProject.id, '')}>刷新</button>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                title="在外部 IDE 打开项目根目录"
+                onClick={() => void launchExternalIde({ projectId: selectedProject.id })}
+              >
+                ↗ IDE
+              </button>
+              <button onClick={() => void loadDirectory(selectedProject.id, '')}>刷新</button>
+            </div>
           </div>
           {renderTreeEntries('', 0)}
         </div>
@@ -143,6 +307,9 @@ export const RightWorkbench: React.FC = () => {
       return (
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
           <div
+            onContextMenu={(e) =>
+              openFileIdeContextMenu(e, file.relPath, { line: activeTab.startLine ?? 1 })
+            }
             style={{
               padding: '6px 10px',
               borderBottom: '1px solid var(--border)',
@@ -157,6 +324,19 @@ export const RightWorkbench: React.FC = () => {
               {file.relPath} ({file.lineCount} 行 · {file.lineEnding})
             </span>
             <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                title={`在外部 IDE 打开 ${file.relPath}:${activeTab.startLine ?? 1}`}
+                onClick={() =>
+                  void launchExternalIde({
+                    projectId: selectedProject.id,
+                    relPath: file.relPath,
+                    line: activeTab.startLine ?? 1,
+                    column: 1
+                  })
+                }
+              >
+                ↗ IDE
+              </button>
               <button
                 onClick={() =>
                   void openDiffTab(selectedProject.id, file.relPath, {
@@ -180,8 +360,22 @@ export const RightWorkbench: React.FC = () => {
                 lineNo >= activeTab.startLine &&
                 lineNo <= (activeTab.endLine ?? activeTab.startLine)
               return (
-                <div key={lineNo} className={`code-line ${highlighted ? 'highlight' : ''}`}>
-                  <span className="code-lineno">{lineNo}</span>
+                <div
+                  key={lineNo}
+                  className={`code-line ${highlighted ? 'highlight' : ''}`}
+                  onContextMenu={(e) =>
+                    openFileIdeContextMenu(e, file.relPath, { line: lineNo })
+                  }
+                >
+                  <span
+                    className="code-lineno"
+                    title={`右键在外部 IDE 定位到第 ${lineNo} 行`}
+                    onContextMenu={(e) =>
+                      openFileIdeContextMenu(e, file.relPath, { line: lineNo })
+                    }
+                  >
+                    {lineNo}
+                  </span>
                   <span style={{ whiteSpace: 'pre' }}>{line}</span>
                 </div>
               )
@@ -216,6 +410,17 @@ export const RightWorkbench: React.FC = () => {
             relPath={activeTab.relPath}
             view={syntheticView}
             readOnlyCommitDiff
+            onOpenInExternalIde={(line) =>
+              void launchExternalIde({
+                projectId: selectedProject.id,
+                relPath: activeTab.relPath!,
+                line: line ?? 1,
+                column: 1
+              })
+            }
+            onHeaderContextMenu={(e, line) =>
+              openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1 })
+            }
           />
         )
       }
@@ -302,6 +507,17 @@ export const RightWorkbench: React.FC = () => {
               source
             })
           }
+          onOpenInExternalIde={(line) =>
+            void launchExternalIde({
+              projectId: selectedProject.id,
+              relPath,
+              line: line ?? 1,
+              column: 1
+            })
+          }
+          onHeaderContextMenu={(e, line) =>
+            openFileIdeContextMenu(e, relPath, { line: line ?? 1 })
+          }
         />
       )
     }
@@ -317,7 +533,9 @@ export const RightWorkbench: React.FC = () => {
           <div
             key={tab.id}
             className={`tab-btn ${tab.id === activeTabId ? 'active' : ''}`}
+            title={tab.relPath ? `${tab.relPath}（右键可在外部 IDE 打开）` : tab.title}
             onClick={() => setActiveTab(selectedProject.id, tab.id)}
+            onContextMenu={(e) => handleTabContextMenu(e, tab)}
           >
             <span>{tab.title}</span>
             {!tab.id.startsWith('builtin:') && (

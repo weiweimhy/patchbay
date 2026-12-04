@@ -22,6 +22,8 @@ import type {
   EngineQuotaSnapshot,
   EngineSwitchPreview,
   EnvironmentProbeResult,
+  ExternalIdeConfig,
+  ExternalIdePresetInfo,
   FileContentResult,
   FileDiffSummary,
   FileDiffView,
@@ -33,6 +35,8 @@ import type {
   HandoffFileMeta,
   MarkdownExportOptions,
   MarkdownExportResult,
+  OpenInExternalIdeInput,
+  OpenInExternalIdeResult,
   PatchbaySettings,
   PendingApproval,
   Project,
@@ -78,6 +82,7 @@ import { formatSessionMarkdown } from '../export/MarkdownExportService'
 import { FileTreeService } from '../files/FileTreeService'
 import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
+import { ExternalIdeService, type ExternalIdeServiceDeps } from '../ide/ExternalIdeService'
 import { createPatchbayPaths, type PatchbayPaths } from '../paths'
 import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
@@ -97,6 +102,8 @@ export interface PatchbayCoreOptions {
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
   codexExec?: CodexExecAdapter
   probeService?: ProbeService
+  externalIdeService?: ExternalIdeService
+  externalIdeDeps?: ExternalIdeServiceDeps
 }
 
 interface ActiveTurnBuffer {
@@ -135,6 +142,7 @@ export class PatchbayCore {
   public readonly workflows: WorkflowOrchestrator
   public readonly plugins: PluginService
   public readonly analytics: UsageAnalyticsService
+  public readonly externalIde: ExternalIdeService
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
@@ -186,6 +194,9 @@ export class PatchbayCore {
     this.codexExec = options?.codexExec ?? new CodexExecAdapter()
     this.plugins = new PluginService(this.repo)
     this.analytics = new UsageAnalyticsService(this.database.db)
+    this.externalIde =
+      options?.externalIdeService ??
+      new ExternalIdeService(this.settings, options?.externalIdeDeps)
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
@@ -1087,6 +1098,21 @@ export class PatchbayCore {
 
   exportUsageReport(query: UsageAnalyticsQuery, format: UsageExportFormat): UsageExportResult {
     return this.analytics.exportReport(query, format)
+  }
+
+  // ---------------- External IDE Deep-Link Launch (P2.5) ----------------
+
+  listExternalIdePresets(): ExternalIdePresetInfo[] {
+    return this.externalIde.listPresets()
+  }
+
+  async openInExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult> {
+    const project = this.requireProject(input.projectId)
+    return this.externalIde.open(project.rootPath, input)
+  }
+
+  async testExternalIde(config?: Partial<ExternalIdeConfig>): Promise<OpenInExternalIdeResult> {
+    return this.externalIde.testLaunch(config)
   }
 
   private recordEngineQuota(

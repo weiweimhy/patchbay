@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import type { VcsFileDiff } from '@shared/types'
+import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 
 interface VcsPanelProps {
   projectId: string
@@ -10,6 +12,7 @@ interface VcsPanelProps {
 
 export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const { activeSessionId, sessions } = useWorkspaceStore()
+  const { openMenu, launchExternalIde } = useContextMenuStore()
   const projectScopedSessionId =
     sessions.find((s) => s.id === activeSessionId && s.projectId === projectId)?.id ?? null
   const {
@@ -212,7 +215,51 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               statusItems.map((item) => {
                 const checked = selectedFiles.includes(item.relPath)
                 return (
-                  <div key={item.relPath} className="tree-row" style={{ gap: 8 }}>
+                  <div
+                    key={item.relPath}
+                    className="tree-row"
+                    style={{ gap: 8 }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      openMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        title: item.relPath,
+                        items: [
+                          {
+                            id: 'vcs-open-ide',
+                            label: formatExternalIdeMenuLabel(item.relPath, 1),
+                            hint: 'L1',
+                            onSelect: () => {
+                              void launchExternalIde({
+                                projectId,
+                                relPath: item.relPath,
+                                line: 1,
+                                column: 1
+                              })
+                            }
+                          },
+                          {
+                            id: 'vcs-open-diff',
+                            label: '打开内联 Diff',
+                            onSelect: () => {
+                              void openDiffTab(projectId, item.relPath, {
+                                sessionId: projectScopedSessionId,
+                                source: 'vcs'
+                              })
+                            }
+                          },
+                          {
+                            id: 'vcs-blame',
+                            label: '查看单文件历史 / Blame',
+                            onSelect: () => {
+                              void loadFileHistoryAndBlame(projectId, item.relPath)
+                            }
+                          }
+                        ]
+                      })
+                    }}
+                  >
                     <input
                       type="checkbox"
                       checked={checked}
@@ -409,6 +456,30 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                   {fileHistory.blame.map((b) => (
                     <div
                       key={b.lineNumber}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        openMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          title: `${fileHistory.relPath}:${b.lineNumber}`,
+                          items: [
+                            {
+                              id: 'blame-open-ide',
+                              label: formatExternalIdeMenuLabel(fileHistory.relPath, b.lineNumber),
+                              hint: `L${b.lineNumber}`,
+                              onSelect: () => {
+                                void launchExternalIde({
+                                  projectId,
+                                  relPath: fileHistory.relPath,
+                                  line: b.lineNumber,
+                                  column: 1
+                                })
+                              }
+                            }
+                          ]
+                        })
+                      }}
+                      title={`右键在外部 IDE 定位到 ${fileHistory.relPath}:${b.lineNumber}`}
                       style={{
                         display: 'grid',
                         gridTemplateColumns: '44px 72px 100px 84px 1fr',

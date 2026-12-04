@@ -23,6 +23,8 @@ interface CodeMirrorDiffViewProps {
   onRevertAll?: () => Promise<void>
   onUndo?: () => Promise<void>
   onRefresh?: () => Promise<void>
+  onOpenInExternalIde?: (line?: number) => void
+  onHeaderContextMenu?: (e: React.MouseEvent, line?: number) => void
 }
 
 function languageExtensionFor(relPath: string) {
@@ -49,7 +51,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   onAcceptAll,
   onRevertAll,
   onUndo,
-  onRefresh
+  onRefresh,
+  onOpenInExternalIde,
+  onHeaderContextMenu
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const [confirmRevertAll, setConfirmRevertAll] = useState(false)
@@ -103,6 +107,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       {/* Diff Toolbar */}
       <div
+        onContextMenu={(e) => {
+          if (!onHeaderContextMenu) return
+          const firstLine = view.hunks[0]?.newStart ?? 1
+          onHeaderContextMenu(e, firstLine)
+        }}
         style={{
           padding: '6px 10px',
           borderBottom: '1px solid var(--border)',
@@ -169,6 +178,15 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 ↶ Undo
               </button>
             </>
+          )}
+          {onOpenInExternalIde && (
+            <button
+              disabled={busy}
+              title={`在外部 IDE 打开 ${relPath}:${view.hunks[0]?.newStart ?? 1}`}
+              onClick={() => onOpenInExternalIde(view.hunks[0]?.newStart ?? 1)}
+            >
+              ↗ IDE
+            </button>
           )}
           {onRefresh && (
             <button disabled={busy} onClick={() => void runAction(onRefresh)}>
@@ -254,6 +272,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           {view.hunks.map((h) => (
             <div
               key={h.id}
+              onContextMenu={(e) => {
+                if (!onHeaderContextMenu) return
+                onHeaderContextMenu(e, h.newStart)
+              }}
+              title="右键可在外部 IDE 定位到此 Hunk 起始行"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

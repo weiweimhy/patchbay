@@ -17,6 +17,7 @@ interface SwitchEngineModalProps {
     opts: { initialPrompt: string; autoSend: boolean }
   ) => void | Promise<void>
   onMarkdownLinkClick: (e: React.MouseEvent<HTMLDivElement>) => void
+  onMarkdownContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void
 }
 
 function engineDisplayName(engine: EngineId): string {
@@ -32,7 +33,8 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   session,
   onClose,
   onSwitched,
-  onMarkdownLinkClick
+  onMarkdownLinkClick,
+  onMarkdownContextMenu
 }) => {
   const targetEngine: EngineId = session.engine === 'agy' ? 'codex' : 'agy'
 
@@ -261,6 +263,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
               <div
                 className="md-body switch-md-preview"
                 onClick={onMarkdownLinkClick}
+                onContextMenu={onMarkdownContextMenu}
                 dangerouslySetInnerHTML={{
                   __html: renderSafeMarkdownHtml(handoffMarkdown || '_交接包为空_')
                 }}
