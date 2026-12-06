@@ -944,6 +944,7 @@ export const RightWorkbench: React.FC = () => {
 
   const [rehydrateError, setRehydrateError] = useState<string | null>(null)
   const [rehydrateNonce, setRehydrateNonce] = useState(0)
+  const [mountedTerminalProjectIds, setMountedTerminalProjectIds] = useState<string[]>([])
   const tabBarRef = useRef<HTMLDivElement | null>(null)
   const activeTabElRef = useRef<HTMLDivElement | null>(null)
   const vcsInitLoadedRef = useRef<Set<string>>(new Set())
@@ -957,6 +958,33 @@ export const RightWorkbench: React.FC = () => {
   const tabs = projectState?.tabs ?? []
   const activeTabId = projectState?.activeTabId ?? 'builtin:files'
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+
+  // Keep visited project TerminalPanels mounted across tab/project switches; dispose only on project removal
+  useEffect(() => {
+    if (!selectedProjectId || activeTab?.kind !== 'terminal') return
+    setMountedTerminalProjectIds((prev) =>
+      prev.includes(selectedProjectId) ? prev : [...prev, selectedProjectId]
+    )
+  }, [selectedProjectId, activeTab?.kind])
+
+  useEffect(() => {
+    const validIds = new Set(projects.map((p) => p.id))
+    setMountedTerminalProjectIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [projects])
+
+  const effectiveMountedTerminalProjectIds = useMemo(() => {
+    if (
+      selectedProject &&
+      activeTab?.kind === 'terminal' &&
+      !mountedTerminalProjectIds.includes(selectedProject.id)
+    ) {
+      return [...mountedTerminalProjectIds, selectedProject.id]
+    }
+    return mountedTerminalProjectIds
+  }, [mountedTerminalProjectIds, selectedProject, activeTab?.kind])
 
   useEffect(() => {
     if (!selectedProjectId) return
@@ -1344,7 +1372,8 @@ export const RightWorkbench: React.FC = () => {
     }
 
     if (activeTab.kind === 'terminal') {
-      return <TerminalPanel key={selectedProject.id} projectId={selectedProject.id} />
+      // Rendered in persistent hidden/visible keep-alive slots below to preserve xterm scrollback & TUI state
+      return null
     }
 
     if (activeTab.kind === 'preview' && activeTab.relPath) {
@@ -1690,7 +1719,22 @@ export const RightWorkbench: React.FC = () => {
         })}
       </div>
 
-      <div className="right-workbench-body">{renderActiveContent()}</div>
+      <div className="right-workbench-body">
+        {renderActiveContent()}
+        {effectiveMountedTerminalProjectIds.map((pid) => {
+          const isTerminalVisible = selectedProject.id === pid && activeTab?.kind === 'terminal'
+          return (
+            <div
+              key={`terminal-keepalive:${pid}`}
+              className="terminal-keepalive-slot"
+              style={{ display: isTerminalVisible ? 'flex' : 'none' }}
+              aria-hidden={!isTerminalVisible}
+            >
+              <TerminalPanel projectId={pid} visible={isTerminalVisible} />
+            </div>
+          )
+        })}
+      </div>
     </section>
   )
 }

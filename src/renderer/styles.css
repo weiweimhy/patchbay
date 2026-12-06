@@ -7583,3 +7583,824 @@ input[type='checkbox'] {
 .toast-close-btn {
   color: var(--text-2);
 }
+
+/* ==========================================================================
+   P5.7: TerminalPanel Keep-Alive / Status / 16-Color Obsidian Chrome
+   ========================================================================== */
+
+.terminal-keepalive-slot {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+}
+
+.terminal-panel-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-0);
+}
+
+.terminal-header-bar {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-0);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.terminal-tabs-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  scrollbar-width: thin;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text-1);
+  flex-shrink: 0;
+  max-width: 170px;
+}
+
+.terminal-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--tone-info-border);
+  color: var(--text-0);
+}
+
+.terminal-tab.exited {
+  opacity: 0.78;
+}
+
+.terminal-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0 2px 0 0;
+  height: 100%;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.terminal-tab-title {
+  max-width: 110px;
+}
+
+.terminal-tab-close {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+.terminal-tab-close:hover {
+  color: var(--text-0);
+}
+
+.terminal-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.terminal-status-dot.alive {
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--tone-success-bg);
+}
+
+.terminal-status-dot.exited {
+  background: var(--text-2);
+}
+
+.terminal-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.terminal-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.terminal-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.terminal-font-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+}
+
+.terminal-font-btn {
+  padding: 1px 5px;
+  font-size: 11px;
+  height: 22px;
+  min-width: 24px;
+}
+
+.terminal-font-readout {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+  padding: 0 3px;
+  user-select: none;
+}
+
+.terminal-exited-banner {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--tone-warn-border);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.terminal-exited-banner button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  flex-shrink: 0;
+}
+
+.terminal-hosts-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-0);
+}
+
+.terminal-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 6px 8px;
+  background: var(--bg-0);
+  box-sizing: border-box;
+}
+
+.terminal-xterm-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.terminal-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.terminal-empty-text {
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.terminal-disabled-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-1);
+}
+
+.terminal-disabled-desc {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+/* ==========================================================================
+   P5.7: VcsPanel Grouped Status, Log Search/Pagination, Sticky Blame & Undo
+   ========================================================================== */
+
+.vcs-panel-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.vcs-empty-repo {
+  padding: 16px;
+  color: var(--text-1);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vcs-header {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: var(--bg-0);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vcs-header-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vcs-mode-tabs {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.vcs-mode-tabs button {
+  padding: 3px 7px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.vcs-undo-banner {
+  padding: 6px 10px;
+  background: var(--tone-info-bg);
+  border-bottom: 1px solid var(--tone-info-border);
+  color: var(--tone-info-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vcs-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vcs-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.vcs-feedback-banner {
+  padding: 6px 10px;
+  background: var(--tone-success-bg);
+  border-bottom: 1px solid var(--tone-success-border);
+  color: var(--tone-success-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vcs-error-banner {
+  padding: 6px 10px;
+  background: var(--tone-danger-bg);
+  border-bottom: 1px solid var(--tone-danger-border);
+  color: var(--tone-danger-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vcs-subtab-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.vcs-filter-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-1);
+  flex-shrink: 0;
+}
+
+.vcs-filter-icon {
+  position: absolute;
+  left: 16px;
+  color: var(--text-2);
+  pointer-events: none;
+}
+
+.vcs-filter-input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 2px 26px 2px 26px;
+  font-size: 12px;
+}
+
+.vcs-filter-clear {
+  position: absolute;
+  right: 12px;
+}
+
+.vcs-list-scroll {
+  padding: 6px 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.vcs-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+}
+
+.vcs-group-header--staged {
+  color: var(--tone-success-text);
+}
+
+.vcs-group-header--unstaged {
+  color: var(--tone-warn-text);
+}
+
+.vcs-group-header--untracked {
+  color: var(--tone-info-text);
+}
+
+.vcs-group-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--text-1);
+  flex-shrink: 0;
+}
+
+.vcs-status-row {
+  gap: 8px;
+  cursor: pointer;
+}
+
+.vcs-status-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.vcs-status-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vcs-row-action-btn {
+  font-size: 11px;
+  padding: 2px 5px;
+}
+
+.vcs-empty-hint {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 14px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.vcs-empty-hint--error {
+  color: var(--tone-danger-text);
+}
+
+.vcs-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.vcs-commit-box {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vcs-commit-textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  min-height: 48px;
+  font-size: 12px;
+}
+
+.vcs-commit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vcs-commit-actions-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vcs-commit-submit-btn {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.vcs-log-column {
+  display: flex;
+  flex-direction: column;
+}
+
+.vcs-commit-card {
+  padding: 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+}
+
+.vcs-commit-card.is-expanded {
+  background: var(--accent-soft);
+  border-color: var(--tone-info-border);
+}
+
+.vcs-commit-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.vcs-rev-badge {
+  font-family: var(--mono);
+  flex-shrink: 0;
+}
+
+.vcs-commit-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-0);
+}
+
+.vcs-commit-meta {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vcs-commit-card-detail {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vcs-commit-full-msg-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+}
+
+.vcs-commit-full-msg {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.vcs-copy-rev-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 6px;
+  flex-shrink: 0;
+}
+
+.vcs-commit-state-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 4px 2px;
+}
+
+.vcs-commit-state-row--error {
+  color: var(--tone-danger-text);
+}
+
+.vcs-commit-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vcs-commit-diff-row {
+  gap: 8px;
+  cursor: pointer;
+}
+
+.vcs-commit-open-link {
+  font-size: 11px;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vcs-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 10px 4px 6px;
+}
+
+.vcs-load-more-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.vcs-history-pane {
+  padding: 10px;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vcs-history-commits-section {
+  flex-shrink: 0;
+  max-height: 36%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.vcs-section-bar {
+  flex-shrink: 0;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vcs-section-count {
+  flex-shrink: 0;
+  font-family: var(--mono);
+}
+
+.vcs-history-commits-list {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.vcs-history-commit-row {
+  gap: 8px;
+  cursor: pointer;
+}
+
+.vcs-history-commit-msg {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.vcs-history-open-icon {
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.vcs-history-commit-row:hover .vcs-history-open-icon {
+  color: var(--accent);
+}
+
+.vcs-blame-section {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.vcs-blame-scroll {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-0);
+  overflow: auto;
+}
+
+.vcs-blame-inner {
+  width: max-content;
+  min-width: 100%;
+}
+
+.vcs-blame-row {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  min-width: 100%;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.vcs-blame-row:hover {
+  background: var(--bg-1);
+}
+
+.vcs-blame-meta-sticky {
+  position: sticky;
+  left: 0;
+  z-index: var(--z-sticky);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 10px 0 4px;
+  background: var(--bg-0);
+  border-right: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.vcs-blame-row:hover .vcs-blame-meta-sticky {
+  background: var(--bg-1);
+}
+
+.vcs-blame-commit-bar {
+  width: 3px;
+  height: 100%;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.vcs-blame-lineno {
+  width: 40px;
+  color: var(--text-2);
+  text-align: right;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.vcs-blame-rev-btn {
+  width: 68px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--tone-info-text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vcs-blame-rev-btn:hover {
+  text-decoration: underline;
+  color: var(--accent);
+}
+
+.vcs-blame-author {
+  width: 90px;
+  color: var(--text-1);
+  flex-shrink: 0;
+}
+
+.vcs-blame-date {
+  width: 78px;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.vcs-blame-code {
+  padding: 0 10px;
+  white-space: pre;
+  color: var(--text-0);
+}

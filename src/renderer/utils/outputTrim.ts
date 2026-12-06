@@ -150,6 +150,55 @@ export function trimTailByUtf8Bytes(text: string, maxBytes: number): string {
   return text.slice(start)
 }
 
+const LEADING_CSI_FRAGMENT_RE =
+  /^(?:\[[0-9;:?]+[\x20-\x2f]*[A-Za-z@~]|\?[0-9;]+[hl]|;[0-9;:]*[\x20-\x2f]*[A-Za-z@~]|[0-9]+(?:;[0-9]+)+[\x20-\x2f]*[A-Za-z@~]|[0-9]{1,3}m)/
+
+/**
+ * Strips broken leading ANSI CSI/OSC/ST escape fragments that can appear at the head
+ * of a byte-trimmed terminal replay buffer, while preserving complete ESC sequences
+ * and ordinary plain text.
+ */
+export function stripLeadingIncompleteAnsi(text: string): string {
+  if (!text) return text
+
+  // Preserve complete ESC sequences at the start of the buffer (drop only a lone trailing ESC)
+  if (text.charCodeAt(0) === 0x1b) {
+    return text.length === 1 ? '' : text
+  }
+
+  let current = text
+
+  // 1. Strip orphan OSC / DCS / APC payload terminated by BEL (\x07) or ST (\x1b\\)
+  //    when no ESC introducer or line break precedes it.
+  const scanLimit = Math.min(current.length, 256)
+  for (let i = 0; i < scanLimit; i++) {
+    const ch = current.charCodeAt(i)
+    if (ch === 0x0a || ch === 0x0d) break
+    if (ch === 0x07) {
+      current = current.slice(i + 1)
+      break
+    }
+    if (ch === 0x1b) {
+      if (i + 1 < current.length && current.charCodeAt(i + 1) === 0x5c) {
+        current = current.slice(i + 2)
+      }
+      break
+    }
+  }
+
+  if (!current || current.charCodeAt(0) === 0x1b) {
+    return current === '\x1b' ? '' : current
+  }
+
+  // 2. Strip severed CSI introducer / parameter tails (e.g. `[38;5;196m`, `38;5;196m`, `;5;196m`, `?25h`, `0m`)
+  const csiMatch = LEADING_CSI_FRAGMENT_RE.exec(current)
+  if (csiMatch) {
+    current = current.slice(csiMatch[0].length)
+  }
+
+  return current
+}
+
 export interface TerminalBufferRegistryOptions {
   maxBytesPerTerminal?: number
   maxExitedTerminals?: number
@@ -167,6 +216,7 @@ export class TerminalBufferRegistry {
   private readonly buffers = new Map<string, string>()
   private readonly exitedOrder: string[] = []
   private readonly exitedSet = new Set<string>()
+  private readonly truncatedSet = new Set<string>()
 
   constructor(opts?: TerminalBufferRegistryOptions) {
     this.maxBytesPerTerminal = Math.max(256, Math.floor(opts?.maxBytesPerTerminal ?? TERMINAL_BUFFER_MAX_BYTES))
@@ -176,7 +226,11 @@ export class TerminalBufferRegistry {
   append(terminalId: string, chunk: string): string {
     if (!chunk) return this.buffers.get(terminalId) ?? ''
     const prev = this.buffers.get(terminalId) ?? ''
-    const next = trimTailByUtf8Bytes(prev + chunk, this.maxBytesPerTerminal)
+    const combined = prev + chunk
+    const next = trimTailByUtf8Bytes(combined, this.maxBytesPerTerminal)
+    if (next.length < combined.length) {
+      this.truncatedSet.add(terminalId)
+    }
     this.buffers.set(terminalId, next)
     return next
   }
@@ -196,6 +250,16 @@ export class TerminalBufferRegistry {
     return this.buffers.get(terminalId) ?? ''
   }
 
+  getReplay(terminalId: string): string {
+    const raw = this.buffers.get(terminalId) ?? ''
+    if (!raw) return ''
+    return this.truncatedSet.has(terminalId) ? stripLeadingIncompleteAnsi(raw) : raw
+  }
+
+  wasTruncated(terminalId: string): boolean {
+    return this.truncatedSet.has(terminalId)
+  }
+
   getByteSize(terminalId: string): number {
     const val = this.buffers.get(terminalId)
     return val ? utf8ByteLength(val) : 0
@@ -207,6 +271,7 @@ export class TerminalBufferRegistry {
 
   delete(terminalId: string): void {
     this.buffers.delete(terminalId)
+    this.truncatedSet.delete(terminalId)
     if (this.exitedSet.delete(terminalId)) {
       const idx = this.exitedOrder.indexOf(terminalId)
       if (idx >= 0) this.exitedOrder.splice(idx, 1)
@@ -233,6 +298,7 @@ export class TerminalBufferRegistry {
 
   clear(): void {
     this.buffers.clear()
+    this.truncatedSet.clear()
     this.exitedOrder.length = 0
     this.exitedSet.clear()
   }
@@ -242,6 +308,7 @@ export class TerminalBufferRegistry {
       const oldest = this.exitedOrder.shift()
       if (!oldest) break
       this.exitedSet.delete(oldest)
+      this.truncatedSet.delete(oldest)
       this.buffers.delete(oldest)
     }
   }

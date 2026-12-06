@@ -63,6 +63,7 @@ export interface ProjectWorkbenchState {
   vcsKind: VcsKind
   vcsStatus: VcsFileStatus[]
   vcsLog: VcsCommit[]
+  vcsLogHasMore: boolean
   vcsError: string | null
   vcsFileHistory: { relPath: string; commits: VcsCommit[]; blame: VcsBlameLine[] } | null
   lastDiscardBackups: VcsDiscardResult[]
@@ -118,6 +119,7 @@ function defaultProjectState(): ProjectWorkbenchState {
     vcsKind: 'none',
     vcsStatus: [],
     vcsLog: [],
+    vcsLogHasMore: false,
     vcsError: null,
     vcsFileHistory: null,
     lastDiscardBackups: [],
@@ -186,12 +188,14 @@ export interface WorkbenchStoreState {
   updateDiffView(projectId: string, key: string, view: FileDiffView, tabId?: string): void
 
   refreshVcs(projectId: string): Promise<void>
+  loadMoreVcsLog(projectId: string, pageSize?: number): Promise<number>
   loadFileHistoryAndBlame(projectId: string, relPath: string): Promise<void>
   setLastDiscardBackups(projectId: string, backups: VcsDiscardResult[]): void
 
   refreshTerminals(projectId: string): Promise<void>
   createTerminal(projectId: string): Promise<TerminalTabInfo>
   setActiveTerminal(projectId: string, terminalId: string | null): void
+  markTerminalExited(projectId: string, terminalId: string): void
   closeTerminal(projectId: string, terminalId: string): Promise<void>
 }
 
@@ -930,6 +934,7 @@ export function createWorkbenchStore(
       },
 
       async refreshVcs(projectId) {
+        const initialLogLimit = 200
         try {
           const vcsKind = await deps.getVcsKind(projectId)
           updateProjectState(projectId, (prev) => ({ ...prev, vcsKind }))
@@ -939,19 +944,21 @@ export function createWorkbenchStore(
               vcsKind,
               vcsStatus: [],
               vcsLog: [],
+              vcsLogHasMore: false,
               vcsError: null
             }))
             return
           }
           const [vcsStatus, vcsLog] = await Promise.all([
             deps.getVcsStatus(projectId),
-            deps.getVcsLog(projectId, { limit: 200 })
+            deps.getVcsLog(projectId, { limit: initialLogLimit })
           ])
           updateProjectState(projectId, (prev) => ({
             ...prev,
             vcsKind,
             vcsStatus,
             vcsLog,
+            vcsLogHasMore: vcsLog.length >= initialLogLimit,
             vcsError: null
           }))
         } catch (err) {
@@ -960,6 +967,32 @@ export function createWorkbenchStore(
             vcsError: err instanceof Error ? err.message : String(err)
           }))
         }
+      },
+
+      async loadMoreVcsLog(projectId, pageSize = 100) {
+        const current = get().ensureProject(projectId)
+        if (current.vcsKind === 'none') return 0
+        const safeLimit = Math.max(1, Math.floor(pageSize))
+        const offset = current.vcsLog.length
+        const nextPage = await deps.getVcsLog(projectId, { limit: safeLimit, offset })
+        let addedCount = 0
+        updateProjectState(projectId, (prev) => {
+          const seen = new Set(prev.vcsLog.map((c) => c.rev))
+          const appended: VcsCommit[] = []
+          for (const commit of nextPage) {
+            if (!seen.has(commit.rev)) {
+              seen.add(commit.rev)
+              appended.push(commit)
+            }
+          }
+          addedCount = appended.length
+          return {
+            ...prev,
+            vcsLog: appended.length > 0 ? [...prev.vcsLog, ...appended] : prev.vcsLog,
+            vcsLogHasMore: nextPage.length >= safeLimit && appended.length > 0
+          }
+        })
+        return addedCount
       },
 
       async loadFileHistoryAndBlame(projectId, relPath) {
@@ -980,14 +1013,21 @@ export function createWorkbenchStore(
 
       async refreshTerminals(projectId) {
         const terminals = await deps.listTerminals(projectId)
-        updateProjectState(projectId, (prev) => ({
-          ...prev,
-          terminals,
-          activeTerminalId:
-            prev.activeTerminalId && terminals.some((t) => t.terminalId === prev.activeTerminalId)
-              ? prev.activeTerminalId
-              : terminals[0]?.terminalId ?? null
-        }))
+        updateProjectState(projectId, (prev) => {
+          const liveIds = new Set(terminals.map((t) => t.terminalId))
+          const preservedExited = prev.terminals.filter(
+            (t) => !t.alive && !liveIds.has(t.terminalId)
+          )
+          const merged = [...terminals, ...preservedExited]
+          return {
+            ...prev,
+            terminals: merged,
+            activeTerminalId:
+              prev.activeTerminalId && merged.some((t) => t.terminalId === prev.activeTerminalId)
+                ? prev.activeTerminalId
+                : merged[0]?.terminalId ?? null
+          }
+        })
       },
 
       async createTerminal(projectId) {
@@ -1002,6 +1042,20 @@ export function createWorkbenchStore(
 
       setActiveTerminal(projectId, terminalId) {
         updateProjectState(projectId, (prev) => ({ ...prev, activeTerminalId: terminalId }))
+      },
+
+      markTerminalExited(projectId, terminalId) {
+        updateProjectState(projectId, (prev) => {
+          let changed = false
+          const terminals = prev.terminals.map((t) => {
+            if (t.terminalId === terminalId && t.alive) {
+              changed = true
+              return { ...t, alive: false }
+            }
+            return t
+          })
+          return changed ? { ...prev, terminals } : prev
+        })
       },
 
       async closeTerminal(projectId, terminalId) {
