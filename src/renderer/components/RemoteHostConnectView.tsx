@@ -460,7 +460,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
         : 'var(--amber)'
 
   return (
-    <div className="remote-host-chrome">
+    <div className="remote-host-chrome" role="region" aria-label="远程主机连接状态栏">
       <div className="remote-desktop-strip">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
           <span className="status-dot" style={{ background: statusColor }} />

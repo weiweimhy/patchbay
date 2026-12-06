@@ -35,6 +35,7 @@ import {
   X
 } from 'lucide-react'
 import type { GlobalPlugin, GlobalPluginState } from '@shared/types'
+import { useLayoutStore } from '../stores/layoutStore'
 import { usePluginDockStore } from '../stores/pluginDockStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import type { ElectronWebviewElement, WebviewDidFailLoadEvent } from '../types/webview'
@@ -734,9 +735,20 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     position: 'before' | 'after'
   } | null>(null)
   const [resizing, setResizing] = useState(false)
-  const [remoteExpanded, setRemoteExpanded] = useState(false)
+  const remoteExpanded = useLayoutStore((s) => s.remotePluginDockExpanded)
+  const setRemoteExpanded = useLayoutStore((s) => s.setRemotePluginDockExpanded)
+  const setGlobalResizing = useLayoutStore((s) => s.setResizing)
+  const panelRef = useRef<HTMLElement | null>(null)
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
   const liveWidthRef = useRef(dockSettings.width)
   liveWidthRef.current = dockSettings.width
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.()
+      resizeCleanupRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (!loaded) {
@@ -793,10 +805,16 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
   const handleStartResize = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault()
+      resizeCleanupRef.current?.()
       const startX = e.clientX
-      const startWidth = liveWidthRef.current
+      const renderedWidth = panelRef.current?.offsetWidth
+      const startWidth =
+        renderedWidth && renderedWidth > 0 ? renderedWidth : liveWidthRef.current
+      liveWidthRef.current = startWidth
       setResizing(true)
+      setGlobalResizing(true)
 
+      let finished = false
       const onMouseMove = (moveEvt: MouseEvent) => {
         const delta = startX - moveEvt.clientX
         const nextWidth = clampPluginDockWidth(startWidth + delta)
@@ -804,17 +822,29 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
         void setWidth(nextWidth, false)
       }
 
-      const onMouseUp = () => {
+      const finishResize = (persist: boolean) => {
+        if (finished) return
+        finished = true
         window.removeEventListener('mousemove', onMouseMove)
         window.removeEventListener('mouseup', onMouseUp)
+        window.removeEventListener('blur', onBlur)
+        resizeCleanupRef.current = null
         setResizing(false)
-        void setWidth(liveWidthRef.current, true)
+        setGlobalResizing(false)
+        if (persist) {
+          void setWidth(liveWidthRef.current, true)
+        }
       }
 
+      const onMouseUp = () => finishResize(true)
+      const onBlur = () => finishResize(true)
+
+      resizeCleanupRef.current = () => finishResize(false)
       window.addEventListener('mousemove', onMouseMove)
       window.addEventListener('mouseup', onMouseUp)
+      window.addEventListener('blur', onBlur)
     },
-    [setWidth]
+    [setWidth, setGlobalResizing]
   )
 
   const handleRailDrop = async (targetId: string, position: 'before' | 'after') => {
@@ -845,7 +875,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
 
   const handleToggleCollapse = () => {
     if (isRemoteRestricted) {
-      setRemoteExpanded((v) => !v)
+      setRemoteExpanded(!remoteExpanded)
       return
     }
     if (isExpanded) {
@@ -875,11 +905,17 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
 
         {/* Expandable Panel — kept mounted when collapsed with width: 0 so active <webview> never reloads */}
         <section
+          ref={panelRef}
           className={`plugin-dock-panel ${isExpanded ? 'expanded' : 'collapsed'}`}
-          style={{ width: isExpanded ? dockSettings.width : 0 }}
+          style={{ width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : 0 }}
           aria-hidden={!isExpanded}
         >
-          <div className="plugin-dock-panel-inner" style={{ width: dockSettings.width }}>
+          <div
+            className="plugin-dock-panel-inner"
+            style={{
+              width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : dockSettings.width
+            }}
+          >
             <div className="panel-header plugin-panel-header">
               <div className="plugin-panel-title">
                 {activePlugin ? (

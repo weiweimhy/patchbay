@@ -250,20 +250,6 @@ input[type='checkbox'] {
    App Frame, Custom Electron TitleBar & Resizable 4-Zone Desktop Shell
    ============================================================================ */
 
-.remote-desktop-wrapper {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--bg-0);
-}
-
-.remote-desktop-wrapper > .app-frame {
-  flex: 1;
-  min-height: 0;
-}
-
 .app-frame {
   display: flex;
   flex-direction: column;
@@ -276,6 +262,11 @@ input[type='checkbox'] {
 .app-frame.is-resizing {
   user-select: none;
   cursor: col-resize;
+}
+
+.app-frame.is-resizing webview,
+.app-frame.is-resizing iframe {
+  pointer-events: none;
 }
 
 .app-titlebar {
@@ -292,9 +283,14 @@ input[type='checkbox'] {
   user-select: none;
 }
 
-.app-titlebar.electron-overlay {
+.app-titlebar.platform-win-overlay {
   /* Leave safe room for Windows native titleBarOverlay min/max/close buttons */
   padding-right: 144px;
+}
+
+.app-titlebar.platform-mac-inset {
+  /* Leave safe room for macOS hiddenInset traffic-light controls */
+  padding-left: 78px;
 }
 
 .app-titlebar button,
@@ -352,21 +348,35 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
   margin-left: 4px;
   padding-left: 8px;
   border-left: 1px solid var(--border);
   font-size: 12px;
 }
 
-.titlebar-breadcrumb .ellipsis {
-  flex: 0 1 auto;
+.breadcrumb-project {
+  display: block;
+  flex: 0 2 auto;
+  min-width: 0;
+  padding: 2px 5px;
+  margin: -2px 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-weight: 600;
+  font-size: inherit;
+  line-height: 1.35;
+  color: var(--text-0);
+  text-align: left;
 }
 
-.breadcrumb-project {
-  font-weight: 600;
+.breadcrumb-project:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
   color: var(--text-0);
-  max-width: 180px;
 }
 
 .breadcrumb-sep {
@@ -375,8 +385,9 @@ input[type='checkbox'] {
 }
 
 .breadcrumb-session {
+  flex: 1 1 0;
+  min-width: 0;
   color: var(--text-1);
-  max-width: 320px;
 }
 
 .pill-vcs,
@@ -511,6 +522,12 @@ input[type='checkbox'] {
 .pane-resizer:hover,
 .pane-resizer.resizing {
   background: var(--accent);
+}
+
+.pane-resizer:focus-visible {
+  background: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .panel {
@@ -3776,6 +3793,8 @@ input[type='checkbox'] {
   z-index: var(--z-menu);
   min-width: 220px;
   max-width: 340px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 4px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -3784,6 +3803,11 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  outline: none;
+}
+
+.context-submenu {
+  min-width: 196px;
 }
 
 .context-menu-title {
@@ -3793,6 +3817,7 @@ input[type='checkbox'] {
   color: var(--text-2);
   border-bottom: 1px solid var(--border);
   margin-bottom: 2px;
+  flex-shrink: 0;
 }
 
 .context-menu-item {
@@ -3808,9 +3833,41 @@ input[type='checkbox'] {
   color: var(--text-0);
   text-align: left;
   font-size: 12px;
+  flex-shrink: 0;
 }
 
-.context-menu-item:hover:not(:disabled) {
+.context-menu-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.context-menu-icon {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-1);
+}
+
+.context-menu-item-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.context-menu-arrow {
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.context-menu-item:hover:not(:disabled),
+.context-menu-item.is-active:not(:disabled) {
   background: var(--accent-soft);
   color: #fff;
 }
@@ -3819,7 +3876,8 @@ input[type='checkbox'] {
   color: var(--tone-danger-text);
 }
 
-.context-menu-item.danger:hover:not(:disabled) {
+.context-menu-item.danger:hover:not(:disabled),
+.context-menu-item.danger.is-active:not(:disabled) {
   background: var(--tone-danger-bg);
 }
 
@@ -3830,10 +3888,20 @@ input[type='checkbox'] {
   flex-shrink: 0;
 }
 
+.context-menu-item:hover:not(:disabled) .context-menu-hint,
+.context-menu-item.is-active:not(:disabled) .context-menu-hint,
+.context-menu-item:hover:not(:disabled) .context-menu-icon,
+.context-menu-item.is-active:not(:disabled) .context-menu-icon,
+.context-menu-item:hover:not(:disabled) .context-menu-arrow,
+.context-menu-item.is-active:not(:disabled) .context-menu-arrow {
+  color: rgba(255, 255, 255, 0.86);
+}
+
 .context-menu-divider {
   height: 1px;
   background: var(--border);
   margin: 3px 4px;
+  flex-shrink: 0;
 }
 
 .ide-toast {
@@ -4452,12 +4520,6 @@ input[type='checkbox'] {
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   flex-shrink: 0;
-}
-
-.remote-desktop-wrapper .app-shell {
-  flex: 1;
-  min-height: 0;
-  height: auto;
 }
 
 .remote-host-offline-banner {

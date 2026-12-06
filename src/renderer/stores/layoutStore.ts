@@ -51,11 +51,17 @@ interface LayoutState {
   rightWidth: number
   leftCollapsed: boolean
   rightCollapsed: boolean
+  isResizing: boolean
+  remotePluginDockExpanded: boolean
   setLeftWidth: (w: number, persist?: boolean) => void
   setRightWidth: (w: number, persist?: boolean) => void
+  resetLeftWidth: () => void
+  resetRightWidth: () => void
   toggleLeftCollapsed: () => void
   toggleRightCollapsed: () => void
   ensureRightVisible: () => void
+  setResizing: (resizing: boolean) => void
+  setRemotePluginDockExpanded: (expanded: boolean) => void
 }
 
 export const useLayoutStore = create<LayoutState>((set) => ({
@@ -63,6 +69,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   rightWidth: readStoredNumber(RIGHT_WIDTH_KEY, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, RIGHT_MAX_WIDTH),
   leftCollapsed: readStoredBool(LEFT_COLLAPSED_KEY, false),
   rightCollapsed: readStoredBool(RIGHT_COLLAPSED_KEY, false),
+  isResizing: false,
+  remotePluginDockExpanded: false,
 
   setLeftWidth: (w, persist = false) => {
     const clamped = Math.min(LEFT_MAX_WIDTH, Math.max(LEFT_MIN_WIDTH, Math.round(w)))
@@ -74,6 +82,16 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     const clamped = Math.min(RIGHT_MAX_WIDTH, Math.max(RIGHT_MIN_WIDTH, Math.round(w)))
     if (persist) writeStorage(RIGHT_WIDTH_KEY, String(clamped))
     set({ rightWidth: clamped })
+  },
+
+  resetLeftWidth: () => {
+    writeStorage(LEFT_WIDTH_KEY, String(LEFT_DEFAULT_WIDTH))
+    set({ leftWidth: LEFT_DEFAULT_WIDTH })
+  },
+
+  resetRightWidth: () => {
+    writeStorage(RIGHT_WIDTH_KEY, String(RIGHT_DEFAULT_WIDTH))
+    set({ rightWidth: RIGHT_DEFAULT_WIDTH })
   },
 
   toggleLeftCollapsed: () =>
@@ -95,5 +113,9 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       if (!s.rightCollapsed) return s
       writeStorage(RIGHT_COLLAPSED_KEY, '0')
       return { rightCollapsed: false }
-    })
+    }),
+
+  setResizing: (resizing) => set({ isResizing: resizing }),
+
+  setRemotePluginDockExpanded: (expanded) => set({ remotePluginDockExpanded: expanded })
 }))

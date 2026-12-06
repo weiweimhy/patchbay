@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { create } from 'zustand'
 import type { OpenInExternalIdeInput, OpenInExternalIdeResult } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
@@ -7,11 +8,16 @@ import { useWorkspaceStore } from './workspaceStore'
 export interface ContextMenuItem {
   id: string
   label: string
+  icon?: ReactNode
   hint?: string
+  checked?: boolean
   disabled?: boolean
+  disabledReason?: string
   danger?: boolean
   dividerBefore?: boolean
-  onSelect: () => void | Promise<void>
+  /** Single-level nested submenu items */
+  children?: ContextMenuItem[]
+  onSelect?: () => void | Promise<void>
 }
 
 export interface ContextMenuState {
