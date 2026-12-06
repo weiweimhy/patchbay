@@ -1,0 +1,238 @@
+import type { ChatToolCallItem } from '@shared/types'
+
+export interface ToolCallSummary {
+  title: string
+  detail: string | null
+  hasPayload: boolean
+  outputLineCount: number
+}
+
+export interface ToolBatchSummary {
+  total: number
+  runningCount: number
+  doneCount: number
+  errorCount: number
+  activeTool: ChatToolCallItem | null
+  activeLabel: string | null
+  errorTools: ChatToolCallItem[]
+}
+
+const DEFAULT_THINKING_PREVIEW_CHARS = 110
+const DEFAULT_DETAIL_CHARS = 96
+
+function collapseWhitespace(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim()
+}
+
+function truncateText(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw
+  return `${raw.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+}
+
+/**
+ * Extracts a single-line live preview from the tail of thinking text so collapsed
+ * streaming thoughts still convey progress without occupying vertical space.
+ */
+export function extractThinkingPreview(
+  thinking: string,
+  maxChars = DEFAULT_THINKING_PREVIEW_CHARS
+): string {
+  const lines = thinking
+    .split(/\r\n|\n/)
+    .map((line) => collapseWhitespace(line.replace(/^[#>*\-\d.\s]+/, '')))
+    .filter(Boolean)
+
+  if (lines.length === 0) return ''
+  const latest = lines[lines.length - 1]
+  return truncateText(latest, maxChars)
+}
+
+/**
+ * Shortens a filesystem path to at most its trailing two segments for compact rows.
+ */
+export function shortenToolPath(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/^\/+([A-Za-z]:[\\/])/, '$1').replace(/\\/g, '/')
+  const parts = cleaned.split('/').filter(Boolean)
+  if (parts.length <= 2) return cleaned
+  return `…/${parts.slice(-2).join('/')}`
+}
+
+function tryParseArgsObject(argsPreview: string): Record<string, unknown> | null {
+  const trimmed = argsPreview.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    // Fall through to lightweight regex extraction for truncated JSON previews.
+  }
+
+  const fallback: Record<string, unknown> = {}
+  const stringFieldPattern =
+    /"(toolSummary|CommandLine|command|cmd|Path|path|file_path|filePath|TargetFile|Query|query|pattern|Pattern)"\s*:\s*"((?:\\.|[^"\\])*)"/g
+  let match: RegExpExecArray | null
+  while ((match = stringFieldPattern.exec(trimmed)) !== null) {
+    try {
+      fallback[match[1]] = JSON.parse(`"${match[2]}"`)
+    } catch {
+      fallback[match[1]] = match[2]
+    }
+  }
+
+  const numFieldPattern = /"(StartLine|EndLine|startLine|endLine)"\s*:\s*(\d+)/g
+  while ((match = numFieldPattern.exec(trimmed)) !== null) {
+    fallback[match[1]] = Number(match[2])
+  }
+
+  return Object.keys(fallback).length > 0 ? fallback : null
+}
+
+function readStringField(obj: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim()
+    }
+  }
+  return null
+}
+
+function readNumberField(obj: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const val = obj[key]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val
+    }
+  }
+  return null
+}
+
+function countLines(text?: string): number {
+  if (!text) return 0
+  return text.split(/\r\n|\n/).length
+}
+
+/**
+ * Produces a concise, human-scannable single-line summary for a tool call while
+ * deferring raw JSON arguments and stdout to on-demand expansion.
+ */
+export function summarizeToolCall(tc: ChatToolCallItem): ToolCallSummary {
+  const rawName = collapseWhitespace(tc.name || 'tool')
+  const rawArgs = tc.argsPreview?.trim() ?? ''
+  const parsedArgs = rawArgs ? tryParseArgsObject(rawArgs) : null
+  const hasPayload = Boolean(rawArgs || tc.outputPreview?.trim())
+  const outputLineCount = countLines(tc.outputPreview)
+
+  let title = rawName
+  let detail: string | null = null
+
+  // Handle "File /D:/.../SettingsModal.tsx" style names emitted by ACP/CLI adapters
+  const filePrefixMatch = rawName.match(/^File\s+(.+)$/i)
+  if (filePrefixMatch) {
+    title = 'File'
+    const shortPath = shortenToolPath(filePrefixMatch[1])
+    const startLine = parsedArgs ? readNumberField(parsedArgs, ['StartLine', 'startLine']) : null
+    const endLine = parsedArgs ? readNumberField(parsedArgs, ['EndLine', 'endLine']) : null
+    const rangeSuffix =
+      startLine !== null && endLine !== null
+        ? `:L${startLine}-${endLine}`
+        : startLine !== null
+          ? `:L${startLine}`
+          : ''
+    detail = `${shortPath}${rangeSuffix}`
+    return {
+      title,
+      detail: truncateText(detail, DEFAULT_DETAIL_CHARS),
+      hasPayload,
+      outputLineCount
+    }
+  }
+
+  if (parsedArgs) {
+    const toolSummary = readStringField(parsedArgs, ['toolSummary'])
+    const pathVal = readStringField(parsedArgs, ['Path', 'path', 'file_path', 'filePath', 'TargetFile'])
+    const cmdVal = readStringField(parsedArgs, ['CommandLine', 'command', 'cmd'])
+    const queryVal = readStringField(parsedArgs, ['Query', 'query', 'Pattern', 'pattern'])
+
+    if (pathVal) {
+      const shortPath = shortenToolPath(pathVal)
+      const startLine = readNumberField(parsedArgs, ['StartLine', 'startLine'])
+      const endLine = readNumberField(parsedArgs, ['EndLine', 'endLine'])
+      const rangeSuffix =
+        startLine !== null && endLine !== null
+          ? `:L${startLine}-${endLine}`
+          : startLine !== null
+            ? `:L${startLine}`
+            : ''
+      detail = `${shortPath}${rangeSuffix}`
+    } else if (toolSummary && toolSummary !== rawName) {
+      detail = toolSummary
+    } else if (cmdVal && collapseWhitespace(cmdVal) !== rawName) {
+      detail = collapseWhitespace(cmdVal)
+    } else if (queryVal) {
+      detail = collapseWhitespace(queryVal)
+    }
+  } else if (rawArgs && !rawArgs.startsWith('{')) {
+    const normalized = collapseWhitespace(rawArgs)
+    if (normalized !== rawName) {
+      detail = normalized
+    }
+  }
+
+  return {
+    title: truncateText(title, 72),
+    detail: detail ? truncateText(detail, DEFAULT_DETAIL_CHARS) : null,
+    hasPayload,
+    outputLineCount
+  }
+}
+
+/**
+ * Aggregates status counters and the current focus tool for a collapsed tool-call bar.
+ */
+export function summarizeToolBatch(toolCalls: ChatToolCallItem[]): ToolBatchSummary {
+  let runningCount = 0
+  let doneCount = 0
+  let errorCount = 0
+  const errorTools: ChatToolCallItem[] = []
+  let latestRunning: ChatToolCallItem | null = null
+
+  for (const tc of toolCalls) {
+    if (tc.status === 'running') {
+      runningCount++
+      latestRunning = tc
+    } else if (tc.status === 'error') {
+      errorCount++
+      errorTools.push(tc)
+    } else {
+      doneCount++
+    }
+  }
+
+  const activeTool =
+    latestRunning ??
+    (errorTools.length > 0 ? errorTools[errorTools.length - 1] : toolCalls[toolCalls.length - 1] ?? null)
+
+  let activeLabel: string | null = null
+  if (activeTool) {
+    const summary = summarizeToolCall(activeTool)
+    activeLabel = summary.detail ? `${summary.title} · ${summary.detail}` : summary.title
+  }
+
+  return {
+    total: toolCalls.length,
+    runningCount,
+    doneCount,
+    errorCount,
+    activeTool,
+    activeLabel,
+    errorTools
+  }
+}
+
+export function formatCompactCharCount(chars: number): string {
+  if (chars < 1000) return `${chars} 字`
+  return `${(chars / 1000).toFixed(1)}k 字`
+}

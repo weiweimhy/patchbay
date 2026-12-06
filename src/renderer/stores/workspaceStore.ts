@@ -12,6 +12,8 @@ import type {
 import { getTransportMode, transport } from '../transport/ElectronIpcTransport'
 import { shouldShowOnboarding } from '../utils/onboardingHelpers'
 
+export type SettingsTabId = 'general' | 'context' | 'usage' | 'cache' | 'remote'
+
 interface WorkspaceState {
   projectGroups: ProjectGroup[]
   projects: Project[]
@@ -27,6 +29,7 @@ interface WorkspaceState {
   settings: PatchbaySettings | null
   probe: EnvironmentProbeResult | null
   settingsOpen: boolean
+  settingsTab: SettingsTabId
   onboardingOpen: boolean
   usageReportOpen: boolean
   loading: boolean
@@ -38,6 +41,8 @@ interface WorkspaceState {
   refreshProbe(): Promise<void>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
   setSettingsOpen(open: boolean): void
+  setSettingsTab(tab: SettingsTabId): void
+  openSettingsTab(tab: SettingsTabId): void
   setOnboardingOpen(open: boolean): void
   setUsageReportOpen(open: boolean): void
 
@@ -120,6 +125,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   settings: null,
   probe: null,
   settingsOpen: false,
+  settingsTab: 'general',
   onboardingOpen: false,
   usageReportOpen: false,
   loading: false,
@@ -142,6 +148,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       settings: null,
       probe: null,
       settingsOpen: false,
+      settingsTab: 'general',
       onboardingOpen: false,
       usageReportOpen: false,
       loading: false,
@@ -223,6 +230,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setSettingsOpen(open) {
     set({ settingsOpen: open })
+  },
+
+  setSettingsTab(tab) {
+    set({ settingsTab: tab })
+  },
+
+  openSettingsTab(tab) {
+    set({ settingsTab: tab, settingsOpen: true })
   },
 
   setOnboardingOpen(open) {

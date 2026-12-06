@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react'
 import {
-  BarChart3,
   ChevronRight,
   GitBranch,
   PanelLeft,
@@ -15,7 +14,7 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
 
 export const TitleBar: React.FC = () => {
-  const { projects, sessions, selectedProjectId, activeSessionId, setSettingsOpen, setUsageReportOpen } =
+  const { projects, sessions, selectedProjectId, activeSessionId, setSettingsOpen } =
     useWorkspaceStore()
   const { leftCollapsed, rightCollapsed, toggleLeftCollapsed, toggleRightCollapsed } = useLayoutStore()
   const caps = useRemoteCapabilities()
@@ -97,16 +96,7 @@ export const TitleBar: React.FC = () => {
         <button
           type="button"
           className="icon-btn titlebar-btn"
-          title="多维 Token 账本与配额观测报表"
-          onClick={() => setUsageReportOpen(true)}
-        >
-          <BarChart3 size={15} strokeWidth={1.75} />
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn titlebar-btn"
-          title="设置中心"
+          title="设置中心（含全局用量账本与上下文策略）"
           onClick={() => setSettingsOpen(true)}
         >
           <Settings size={15} strokeWidth={1.75} />

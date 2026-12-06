@@ -54,8 +54,18 @@ const renderQuotaWindowBar = (label: string, win: RateLimitWindow) => {
   )
 }
 
-export const UsageReportModal: React.FC = () => {
-  const { projects, sessions, usageReportOpen, setUsageReportOpen } = useWorkspaceStore()
+export interface UsageAnalyticsContentProps {
+  active: boolean
+  embedded?: boolean
+  onClose?: () => void
+}
+
+export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
+  active,
+  embedded = false,
+  onClose
+}) => {
+  const { projects, sessions } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
 
   const [datePreset, setDatePreset] = useState<UsageDatePreset>('all')
@@ -128,20 +138,9 @@ export const UsageReportModal: React.FC = () => {
   }, [activeQuery])
 
   useEffect(() => {
-    if (!usageReportOpen) return
+    if (!active) return
     void loadData()
-  }, [usageReportOpen, loadData])
-
-  useEffect(() => {
-    if (!usageReportOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setUsageReportOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [usageReportOpen, setUsageReportOpen])
+  }, [active, loadData])
 
   const availableModels = useMemo(() => {
     const set = new Set<string>(knownModels)
@@ -152,7 +151,7 @@ export const UsageReportModal: React.FC = () => {
     return [...set].sort()
   }, [knownModels, report?.byEngineModel, model])
 
-  if (!usageReportOpen) return null
+  if (!active) return null
 
   const totals = report?.totals ?? {
     turnCount: 0,
@@ -209,15 +208,69 @@ export const UsageReportModal: React.FC = () => {
       report?.bySession.find((s) => s.sessionId === sessionId)?.sessionTitle ??
       sessionId.slice(0, 8))
 
-  return (
-    <div className="modal-backdrop" onClick={() => setUsageReportOpen(false)}>
-      <div
-        className="modal-card usage-modal-card"
-        role="dialog"
-        aria-label="多维 Token 账本与配额观测报表"
-        onClick={(e) => e.stopPropagation()}
+  const headerActions = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <button type="button" disabled={loading} onClick={() => void loadData()}>
+        {loading ? '刷新中...' : '刷新'}
+      </button>
+      <button
+        type="button"
+        disabled={exporting !== null}
+        title={
+          caps.canSaveExportToHostDisk
+            ? '按当前筛选导出 UTF-8 BOM CSV（兼容 Excel 中文）'
+            : '远端模式下复制 CSV 到剪贴板（不写主机磁盘）'
+        }
+        onClick={() => void handleExport('csv')}
       >
-        {/* Header */}
+        {exporting === 'csv'
+          ? '导出中...'
+          : caps.canSaveExportToHostDisk
+            ? '导出 CSV'
+            : '复制 CSV'}
+      </button>
+      <button
+        type="button"
+        disabled={exporting !== null}
+        title={
+          caps.canSaveExportToHostDisk
+            ? '按当前筛选导出完整 JSON 账单'
+            : '远端模式下复制 JSON 到剪贴板（不写主机磁盘）'
+        }
+        onClick={() => void handleExport('json')}
+      >
+        {exporting === 'json'
+          ? '导出中...'
+          : caps.canSaveExportToHostDisk
+            ? '导出 JSON'
+            : '复制 JSON'}
+      </button>
+      {!embedded && onClose && (
+        <button type="button" onClick={onClose}>
+          关闭
+        </button>
+      )}
+    </div>
+  )
+
+  return (
+    <>
+      {embedded ? (
+        <div className="settings-section-head">
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h3 className="settings-section-title">全局用量与配额账本</h3>
+              <span className="badge" title="SQLite usage_records 永久保留，不受 TTL 清理影响">
+                永久账本
+              </span>
+            </div>
+            <p className="settings-section-desc">
+              跨项目、跨引擎的累计 Token 消耗、缓存命中率与订阅配额窗口统计；单会话实时上下文占用位于输入框工具栏。
+            </p>
+          </div>
+          {headerActions}
+        </div>
+      ) : (
         <div className="panel-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <strong>多维 Token 账本与配额观测</strong>
@@ -225,45 +278,11 @@ export const UsageReportModal: React.FC = () => {
               永久账本
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button disabled={loading} onClick={() => void loadData()}>
-              {loading ? '刷新中...' : '刷新'}
-            </button>
-            <button
-              disabled={exporting !== null}
-              title={
-                caps.canSaveExportToHostDisk
-                  ? '按当前筛选导出 UTF-8 BOM CSV（兼容 Excel 中文）'
-                  : '远端模式下复制 CSV 到剪贴板（不写主机磁盘）'
-              }
-              onClick={() => void handleExport('csv')}
-            >
-              {exporting === 'csv'
-                ? '导出中...'
-                : caps.canSaveExportToHostDisk
-                  ? '导出 CSV'
-                  : '复制 CSV'}
-            </button>
-            <button
-              disabled={exporting !== null}
-              title={
-                caps.canSaveExportToHostDisk
-                  ? '按当前筛选导出完整 JSON 账单'
-                  : '远端模式下复制 JSON 到剪贴板（不写主机磁盘）'
-              }
-              onClick={() => void handleExport('json')}
-            >
-              {exporting === 'json'
-                ? '导出中...'
-                : caps.canSaveExportToHostDisk
-                  ? '导出 JSON'
-                  : '复制 JSON'}
-            </button>
-            <button onClick={() => setUsageReportOpen(false)}>关闭</button>
-          </div>
+          {headerActions}
         </div>
+      )}
 
-        <div className="modal-body usage-modal-body">
+      <div className={embedded ? 'usage-embedded-body' : 'modal-body usage-modal-body'}>
           {/* Filter Toolbar */}
           <div className="usage-filter-bar">
             <div className="usage-filter-group">
@@ -905,6 +924,35 @@ export const UsageReportModal: React.FC = () => {
             </div>
           </div>
         </div>
+    </>
+  )
+}
+
+export const UsageReportModal: React.FC = () => {
+  const { usageReportOpen, setUsageReportOpen } = useWorkspaceStore()
+
+  useEffect(() => {
+    if (!usageReportOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setUsageReportOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [usageReportOpen, setUsageReportOpen])
+
+  if (!usageReportOpen) return null
+
+  return (
+    <div className="modal-backdrop" onClick={() => setUsageReportOpen(false)}>
+      <div
+        className="modal-card usage-modal-card"
+        role="dialog"
+        aria-label="多维 Token 账本与配额观测报表"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <UsageAnalyticsContent active={usageReportOpen} onClose={() => setUsageReportOpen(false)} />
       </div>
     </div>
   )

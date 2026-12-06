@@ -13,13 +13,20 @@ import {
   Minimize2,
   Plus,
   Shield,
+  SlidersHorizontal,
   Square,
   Upload,
   X,
   Zap
 } from 'lucide-react'
 import type { ModelOption, UnifiedMode } from '@shared/events'
-import type { FileSearchMatch, Session, StagedAttachment } from '@shared/types'
+import type {
+  AutoCompactConfig,
+  FileSearchMatch,
+  Session,
+  SessionUsageSummary,
+  StagedAttachment
+} from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
 
 const SEND_KEY_PREF_STORAGE = 'patchbay.composer.sendOnEnter'
@@ -90,6 +97,42 @@ function readSendOnEnterPref(): boolean {
   }
 }
 
+function formatTokenCompact(n: number | null | undefined): string {
+  if (!n || n <= 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+function formatTokenExact(n: number | null | undefined): string {
+  if (!n || n <= 0) return '0'
+  return Math.round(n).toLocaleString('en-US')
+}
+
+function resolveEffectiveAutoCompact(
+  policy: AutoCompactConfig | null | undefined,
+  engine: Session['engine'],
+  model: string | null
+): { enabled: boolean; maxTokens: number | null; contextRatio: number | null } {
+  if (!policy) {
+    return { enabled: false, maxTokens: null, contextRatio: null }
+  }
+  const byEngine = policy.overrides?.[engine]
+  const byModel = model ? policy.overrides?.[model] : undefined
+  return {
+    enabled: policy.enabled,
+    maxTokens: byModel?.maxTokens ?? byEngine?.maxTokens ?? policy.maxTokens ?? null,
+    contextRatio: byModel?.contextRatio ?? byEngine?.contextRatio ?? policy.contextRatio ?? null
+  }
+}
+
+export interface SessionContextMetrics {
+  contextUsed: number | null
+  contextWindow: number | null
+  usageSummary?: SessionUsageSummary
+  autoCompact?: AutoCompactConfig | null
+}
+
 export interface PromptComposerProps {
   session: Session
   projectId: string | null
@@ -102,6 +145,7 @@ export interface PromptComposerProps {
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void
   history: string[]
   models: ModelOption[]
+  sessionContext?: SessionContextMetrics
   isSending: boolean
   isWorkflowRunning: boolean
   workflowOpen: boolean
@@ -113,6 +157,10 @@ export interface PromptComposerProps {
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
   onModelChange: (model: string | null) => void | Promise<void>
   onToggleWorkflow: () => void
+  onCompactContext?: () => void | Promise<void>
+  onOpenSwitchEngine?: () => void
+  onOpenContextSettings?: () => void
+  onOpenGlobalUsage?: () => void
   onOpenFilePreview?: (relPath: string) => void
   onSlashCommand: (commandId: string) => void
   focusSignal?: number
@@ -130,6 +178,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onPaste,
   history,
   models,
+  sessionContext,
   isSending,
   isWorkflowRunning,
   workflowOpen,
@@ -141,10 +190,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onModeChange,
   onModelChange,
   onToggleWorkflow,
+  onCompactContext,
+  onOpenSwitchEngine,
+  onOpenContextSettings,
+  onOpenGlobalUsage,
   onOpenFilePreview,
   onSlashCommand,
   focusSignal
 }) => {
+  const shellRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composingRef = useRef(false)
@@ -158,6 +212,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [isDragging, setIsDragging] = useState(false)
   const [customModelMode, setCustomModelMode] = useState(false)
   const [customModelInput, setCustomModelInput] = useState(session.model ?? '')
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false)
 
   // Auto-resize textarea smoothly (Cursor / Codex / Antigravity feel)
   const syncTextareaHeight = useCallback(() => {
@@ -178,6 +233,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setActiveToken(null)
     setCustomModelMode(false)
     setCustomModelInput(session.model ?? '')
+    setContextPopoverOpen(false)
     const raf = window.requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
@@ -186,6 +242,30 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     })
     return () => window.cancelAnimationFrame(raf)
   }, [session.id, focusSignal, syncTextareaHeight])
+
+  // Close session context popover on outside click, Escape, or @ / popup activation
+  useEffect(() => {
+    if (activeToken && contextPopoverOpen) {
+      setContextPopoverOpen(false)
+    }
+  }, [activeToken, contextPopoverOpen])
+
+  useEffect(() => {
+    if (!contextPopoverOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (shellRef.current && shellRef.current.contains(e.target as Node)) return
+      setContextPopoverOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextPopoverOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [contextPopoverOpen])
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
@@ -523,9 +603,218 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const canSend = Boolean(value.trim()) && !isSending && !isWorkflowRunning
 
+  // Session-level Context Window & Token Usage derived metrics
+  const ctxUsed = sessionContext?.contextUsed ?? null
+  const ctxWindow = sessionContext?.contextWindow ?? null
+  const usage = sessionContext?.usageSummary
+  const effectiveCompact = useMemo(
+    () => resolveEffectiveAutoCompact(sessionContext?.autoCompact, session.engine, session.model),
+    [sessionContext?.autoCompact, session.engine, session.model]
+  )
+  const hasKnownWindow = Boolean(ctxWindow && ctxWindow > 0)
+  const contextRatio =
+    hasKnownWindow && ctxUsed !== null && ctxWindow ? Math.min(1, Math.max(0, ctxUsed / ctxWindow)) : 0
+  const contextPct = Math.round(contextRatio * 100)
+  const contextRemaining =
+    hasKnownWindow && ctxWindow !== null && ctxUsed !== null ? Math.max(0, ctxWindow - ctxUsed) : null
+
+  // Effective threshold marker on the context bar (minimum of ratio threshold and maxTokens/window)
+  const compactThresholdRatio = useMemo(() => {
+    if (!effectiveCompact.enabled) return null
+    const candidates: number[] = []
+    if (effectiveCompact.contextRatio && effectiveCompact.contextRatio > 0) {
+      candidates.push(Math.min(1, effectiveCompact.contextRatio))
+    }
+    if (effectiveCompact.maxTokens && ctxWindow && ctxWindow > 0) {
+      candidates.push(Math.min(1, effectiveCompact.maxTokens / ctxWindow))
+    }
+    return candidates.length > 0 ? Math.min(...candidates) : null
+  }, [effectiveCompact, ctxWindow])
+
+  const hitCompactWarn =
+    (compactThresholdRatio !== null && contextRatio >= Math.max(0.55, compactThresholdRatio - 0.1)) ||
+    (effectiveCompact.enabled &&
+      effectiveCompact.maxTokens !== null &&
+      ctxUsed !== null &&
+      ctxUsed >= effectiveCompact.maxTokens * 0.85)
+
+  const contextSeverity: 'normal' | 'warn' | 'danger' =
+    contextRatio >= 0.85 ||
+    (effectiveCompact.enabled &&
+      effectiveCompact.maxTokens !== null &&
+      ctxUsed !== null &&
+      ctxUsed >= effectiveCompact.maxTokens)
+      ? 'danger'
+      : contextRatio >= 0.65 || hitCompactWarn
+        ? 'warn'
+        : 'normal'
+
+  const ringRadius = 6
+  const ringCircumference = 2 * Math.PI * ringRadius
+  const ringOffset = ringCircumference * (1 - contextRatio)
+
+  const contextPillLabel = hasKnownWindow
+    ? `${formatTokenCompact(ctxUsed)}/${formatTokenCompact(ctxWindow)}`
+    : ctxUsed && ctxUsed > 0
+      ? formatTokenCompact(ctxUsed)
+      : '上下文'
+
+  const contextTooltip = hasKnownWindow
+    ? `当前会话上下文：${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
+    : `当前会话上下文占用与累计用量（累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}，点击展开详情）`
+
   return (
     <div className="composer-dock">
-      <div className="composer-shell">
+      <div className="composer-shell" ref={shellRef}>
+        {/* Session Context & Usage Popover anchored above Composer */}
+        {contextPopoverOpen && (
+          <div className="composer-context-popover" role="dialog" aria-label="当前会话上下文与用量">
+            <div className="ctx-pop-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <strong>当前会话上下文与用量</strong>
+                <span className="badge" style={{ fontSize: 10 }}>
+                  {usage?.turnCount ?? 0} 轮
+                </span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title="关闭"
+                onClick={() => setContextPopoverOpen(false)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div className="ctx-pop-section">
+              <div className="ctx-pop-limit-row">
+                <span className="ctx-pop-label">上下文窗口限制</span>
+                <span className={`ctx-pop-value ${contextSeverity}`}>
+                  {hasKnownWindow
+                    ? `${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%)`
+                    : ctxUsed && ctxUsed > 0
+                      ? `${formatTokenExact(ctxUsed)} tokens`
+                      : '首轮响应后自动上报'}
+                </span>
+              </div>
+
+              <div className="ctx-pop-track">
+                <div
+                  className={`ctx-pop-fill ${contextSeverity}`}
+                  style={{ width: `${Math.min(100, Math.max(0, contextRatio * 100))}%` }}
+                />
+                {compactThresholdRatio !== null && (
+                  <span
+                    className="ctx-pop-threshold"
+                    style={{ left: `${Math.round(compactThresholdRatio * 100)}%` }}
+                    title={`自动压缩触发线：${Math.round(compactThresholdRatio * 100)}%`}
+                  />
+                )}
+              </div>
+
+              <div className="ctx-pop-subrow">
+                <span>
+                  {contextRemaining !== null
+                    ? `剩余可用 ${formatTokenExact(contextRemaining)} tokens`
+                    : '尚未获取到模型窗口上限'}
+                </span>
+                <span>
+                  {effectiveCompact.enabled
+                    ? `自动压缩：${effectiveCompact.contextRatio ? `${Math.round(effectiveCompact.contextRatio * 100)}%` : ''}${effectiveCompact.contextRatio && effectiveCompact.maxTokens ? ' / ' : ''}${effectiveCompact.maxTokens ? formatTokenCompact(effectiveCompact.maxTokens) : ''}`
+                    : '自动压缩：已关闭'}
+                </span>
+              </div>
+            </div>
+
+            <div className="ctx-pop-metrics">
+              <div className="ctx-pop-metric">
+                <span>输入 Input</span>
+                <strong>{formatTokenCompact(usage?.inputTokens)}</strong>
+              </div>
+              <div className="ctx-pop-metric">
+                <span>输出 Output</span>
+                <strong>{formatTokenCompact(usage?.outputTokens)}</strong>
+              </div>
+              <div className="ctx-pop-metric">
+                <span>缓存命中</span>
+                <strong>{((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%</strong>
+              </div>
+              <div className="ctx-pop-metric">
+                <span>{(usage?.reasoningTokens ?? 0) > 0 ? '思考推理' : '会话合计'}</span>
+                <strong>
+                  {(usage?.reasoningTokens ?? 0) > 0
+                    ? formatTokenCompact(usage?.reasoningTokens)
+                    : formatTokenCompact(usage?.totalTokens)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="ctx-pop-actions">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {onCompactContext && (
+                  <button
+                    type="button"
+                    className={contextSeverity !== 'normal' ? 'primary' : ''}
+                    disabled={isSending || isWorkflowRunning}
+                    title="生成 Checkpoint 并压缩当前会话上下文 (/compact)"
+                    onClick={() => {
+                      setContextPopoverOpen(false)
+                      void onCompactContext()
+                    }}
+                  >
+                    <Minimize2 size={12} />
+                    压缩上下文
+                  </button>
+                )}
+                {onOpenSwitchEngine && (
+                  <button
+                    type="button"
+                    disabled={isSending || isWorkflowRunning}
+                    title="生成交接包并切换到另一引擎继续 (/switch)"
+                    onClick={() => {
+                      setContextPopoverOpen(false)
+                      onOpenSwitchEngine()
+                    }}
+                  >
+                    <ArrowLeftRight size={12} />
+                    切引擎续接
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {onOpenContextSettings && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ fontSize: 11.5 }}
+                    onClick={() => {
+                      setContextPopoverOpen(false)
+                      onOpenContextSettings()
+                    }}
+                  >
+                    <SlidersHorizontal size={12} />
+                    阈值设置
+                  </button>
+                )}
+                {onOpenGlobalUsage && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ fontSize: 11.5 }}
+                    onClick={() => {
+                      setContextPopoverOpen(false)
+                      onOpenGlobalUsage()
+                    }}
+                  >
+                    <BarChart3 size={12} />
+                    全局账本
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
         {/* Floating @file Autocomplete Palette */}
         {activeToken?.kind === '@' && atMatches.length > 0 && (
           <div className="composer-popup" role="listbox" aria-label="引用项目文件">
@@ -823,6 +1112,46 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
 
             <div className="composer-toolbar-right">
+              {/* Session-Level Context Window & Usage Pill (Right beside Input for instant visibility) */}
+              <button
+                type="button"
+                className={`composer-context-pill ${contextSeverity} ${contextPopoverOpen ? 'open' : ''}`}
+                title={contextTooltip}
+                onClick={() => setContextPopoverOpen((v) => !v)}
+              >
+                <svg className="context-ring" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle className="context-ring-track" cx="8" cy="8" r={ringRadius} />
+                  <circle
+                    className={`context-ring-fill ${contextSeverity}`}
+                    cx="8"
+                    cy="8"
+                    r={ringRadius}
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
+                  />
+                </svg>
+                <span className="composer-context-text">{contextPillLabel}</span>
+                {hasKnownWindow && <span className="composer-context-pct">{contextPct}%</span>}
+                {!hasKnownWindow && (usage?.totalTokens ?? 0) > 0 && (
+                  <span className="composer-context-pct">
+                    ↑{formatTokenCompact(usage?.inputTokens)} ↓{formatTokenCompact(usage?.outputTokens)}
+                  </span>
+                )}
+              </button>
+
+              {contextSeverity !== 'normal' && onCompactContext && (
+                <button
+                  type="button"
+                  className="composer-compact-quick-btn"
+                  disabled={isSending || isWorkflowRunning}
+                  title="上下文接近上限，一键压缩释放窗口 (/compact)"
+                  onClick={() => void onCompactContext()}
+                >
+                  <Minimize2 size={12} />
+                  <span>压缩</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="composer-hint-btn"

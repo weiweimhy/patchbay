@@ -48,6 +48,12 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import {
+  extractThinkingPreview,
+  formatCompactCharCount,
+  summarizeToolBatch,
+  summarizeToolCall
+} from '../utils/chatProcessSummary'
+import {
   formatCollapsibleOutput,
   TOOL_ARGS_COLLAPSE_CHARS,
   TOOL_ARGS_COLLAPSE_LINES,
@@ -89,13 +95,6 @@ const STARTER_PROMPTS = [
   }
 ] as const
 
-function formatTokenCount(n: number | null | undefined): string {
-  if (!n || n <= 0) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
-}
-
 function renderMarkdownHtml(md: string): string {
   return renderSafeMarkdownHtml(md)
 }
@@ -111,85 +110,250 @@ function estimateMessageCardHeight(msg: ChatMessage): number {
   return Math.max(64, 48 + effectiveLines * 22 + toolExtra + thinkingExtra + warnExtra)
 }
 
-const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
-  const [argsExpanded, setArgsExpanded] = useState(false)
-  const [outputExpanded, setOutputExpanded] = useState(false)
+const ToolCallItemView: React.FC<{ tc: ChatToolCallItem; defaultExpanded?: boolean }> = memo(
+  ({ tc, defaultExpanded = false }) => {
+    const [expanded, setExpanded] = useState(defaultExpanded)
+    const [argsExpanded, setArgsExpanded] = useState(false)
+    const [outputExpanded, setOutputExpanded] = useState(false)
 
-  const argsView = useMemo(
-    () =>
-      tc.argsPreview
-        ? formatCollapsibleOutput(tc.argsPreview, {
-            maxChars: TOOL_ARGS_COLLAPSE_CHARS,
-            maxLines: TOOL_ARGS_COLLAPSE_LINES
-          })
-        : null,
-    [tc.argsPreview]
-  )
+    const summary = useMemo(() => summarizeToolCall(tc), [tc])
 
-  const outputView = useMemo(
-    () =>
-      tc.outputPreview
-        ? formatCollapsibleOutput(tc.outputPreview, {
-            maxChars: TOOL_OUTPUT_COLLAPSE_CHARS,
-            maxLines: TOOL_OUTPUT_COLLAPSE_LINES
-          })
-        : null,
-    [tc.outputPreview]
-  )
-
-  const statusIcon =
-    tc.status === 'running' ? (
-      <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
-    ) : tc.status === 'error' ? (
-      <XCircle size={12} style={{ color: 'var(--red)', flexShrink: 0 }} />
-    ) : (
-      <CheckCircle2 size={12} style={{ color: 'var(--green)', flexShrink: 0 }} />
+    const argsView = useMemo(
+      () =>
+        expanded && tc.argsPreview
+          ? formatCollapsibleOutput(tc.argsPreview, {
+              maxChars: TOOL_ARGS_COLLAPSE_CHARS,
+              maxLines: TOOL_ARGS_COLLAPSE_LINES
+            })
+          : null,
+      [expanded, tc.argsPreview]
     )
 
-  return (
-    <div className="tool-call-row">
-      <div className="tool-call-header">
-        {statusIcon}
-        <strong style={{ color: 'var(--text-0)' }}>{tc.name}</strong>
-        {argsView && (
-          <span className="tool-call-args">
-            {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
+    const outputView = useMemo(
+      () =>
+        expanded && tc.outputPreview
+          ? formatCollapsibleOutput(tc.outputPreview, {
+              maxChars: TOOL_OUTPUT_COLLAPSE_CHARS,
+              maxLines: TOOL_OUTPUT_COLLAPSE_LINES
+            })
+          : null,
+      [expanded, tc.outputPreview]
+    )
+
+    const statusIcon =
+      tc.status === 'running' ? (
+        <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+      ) : tc.status === 'error' ? (
+        <XCircle size={12} style={{ color: 'var(--red)', flexShrink: 0 }} />
+      ) : (
+        <CheckCircle2 size={12} style={{ color: 'var(--green)', flexShrink: 0 }} />
+      )
+
+    return (
+      <div
+        className={`tool-call-row${tc.status === 'error' ? ' is-error' : ''}${
+          expanded ? ' is-expanded' : ''
+        }`}
+      >
+        <button
+          type="button"
+          className="tool-call-summary-btn"
+          disabled={!summary.hasPayload}
+          aria-expanded={summary.hasPayload ? expanded : undefined}
+          onClick={() => {
+            if (summary.hasPayload) setExpanded((v) => !v)
+          }}
+        >
+          <ChevronRight
+            size={11}
+            className={`fold-chevron${expanded ? ' open' : ''}${
+              summary.hasPayload ? '' : ' muted-hidden'
+            }`}
+          />
+          {statusIcon}
+          <strong className="tool-call-title">{summary.title}</strong>
+          {summary.detail && <span className="tool-call-detail ellipsis">{summary.detail}</span>}
+          <span className="tool-call-meta">
+            {tc.status === 'error' && <span className="tool-call-err-tag">失败</span>}
+            {summary.outputLineCount > 0 && (
+              <span className="tool-call-lines">{summary.outputLineCount} 行</span>
+            )}
           </span>
-        )}
-        {argsView?.isTruncated && (
-          <button
-            type="button"
-            className="ghost tool-call-toggle"
-            onClick={() => setArgsExpanded((v) => !v)}
-          >
-            {argsExpanded ? '收起参数' : `展开 (+${argsView.omittedChars})`}
-          </button>
+        </button>
+
+        {expanded && (argsView || outputView) && (
+          <div className="tool-call-body">
+            {argsView && (
+              <div className="tool-call-section">
+                <div className="tool-call-section-label">参数</div>
+                <pre className="tool-call-output tool-call-args-block">
+                  {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
+                </pre>
+                {argsView.isTruncated && (
+                  <button
+                    type="button"
+                    className="ghost tool-call-toggle"
+                    onClick={() => setArgsExpanded((v) => !v)}
+                  >
+                    {argsExpanded ? '收起参数' : `展开完整参数 (+${argsView.omittedChars} 字符)`}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {outputView && (
+              <div className="tool-call-section">
+                <div className="tool-call-section-label">输出</div>
+                <pre className="tool-call-output">
+                  {outputExpanded || !outputView.isTruncated
+                    ? outputView.fullText
+                    : `${outputView.preview}\n...`}
+                </pre>
+                {outputView.isTruncated && (
+                  <button
+                    type="button"
+                    className="ghost tool-call-toggle"
+                    onClick={() => setOutputExpanded((v) => !v)}
+                  >
+                    {outputExpanded
+                      ? '收起输出'
+                      : `展开完整输出 (${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
+    )
+  }
+)
 
-      {outputView && (
-        <div className="tool-call-output-wrap">
-          <pre className="tool-call-output">
-            {outputExpanded || !outputView.isTruncated
-              ? outputView.fullText
-              : `${outputView.preview}\n...`}
-          </pre>
-          {outputView.isTruncated && (
-            <button
-              type="button"
-              className="ghost tool-call-toggle"
-              onClick={() => setOutputExpanded((v) => !v)}
-            >
-              {outputExpanded
-                ? '收起输出'
-                : `展开完整输出 (${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
-            </button>
+interface ThinkingFoldProps {
+  thinking: string
+  isStreaming?: boolean
+  isActivelyThinking?: boolean
+  elapsedSeconds?: number | null
+  open?: boolean
+  onToggle?: () => void
+}
+
+const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
+  ({ thinking, isStreaming = false, isActivelyThinking = false, elapsedSeconds = null, open, onToggle }) => {
+    const [localOpen, setLocalOpen] = useState(false)
+    const isControlled = open !== undefined && onToggle !== undefined
+    const isOpen = isControlled ? open : localOpen
+    const handleToggle = isControlled ? onToggle : () => setLocalOpen((v) => !v)
+
+    const preview = useMemo(() => extractThinkingPreview(thinking), [thinking])
+    const label = isActivelyThinking ? '正在思考…' : '思考过程'
+
+    return (
+      <div className={`fold-box thinking-fold${isOpen ? ' is-open' : ''}`}>
+        <button
+          type="button"
+          className="fold-trigger"
+          aria-expanded={isOpen}
+          onClick={handleToggle}
+        >
+          <ChevronRight size={12} className={`fold-chevron${isOpen ? ' open' : ''}`} />
+          {isActivelyThinking ? (
+            <Loader2 size={12} className="spin" style={{ color: '#c4b5fd', flexShrink: 0 }} />
+          ) : (
+            <Brain size={13} style={{ color: '#c4b5fd', flexShrink: 0 }} />
           )}
-        </div>
-      )}
-    </div>
-  )
-})
+          <span className="fold-title">{label}</span>
+          {!isOpen && preview && <span className="fold-preview ellipsis">{preview}</span>}
+          <span className="fold-meta">
+            {isStreaming && isActivelyThinking && elapsedSeconds !== null && elapsedSeconds > 0
+              ? `${elapsedSeconds}s`
+              : formatCompactCharCount(thinking.length)}
+          </span>
+        </button>
+        {isOpen && <pre className="thinking-pre">{thinking}</pre>}
+      </div>
+    )
+  }
+)
+
+interface ToolCallsFoldProps {
+  toolCalls: ChatToolCallItem[]
+  isStreaming?: boolean
+  open?: boolean
+  onToggle?: () => void
+}
+
+const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
+  ({ toolCalls, isStreaming = false, open, onToggle }) => {
+    const [localOpen, setLocalOpen] = useState(false)
+    const isControlled = open !== undefined && onToggle !== undefined
+    const isOpen = isControlled ? open : localOpen
+    const handleToggle = isControlled ? onToggle : () => setLocalOpen((v) => !v)
+
+    const batch = useMemo(() => summarizeToolBatch(toolCalls), [toolCalls])
+    const isRunning = isStreaming && batch.runningCount > 0
+    const title = isRunning
+      ? `工具执行中 · ${batch.doneCount}/${batch.total}`
+      : isStreaming
+        ? `工具调用 · ${batch.total} 步`
+        : `工具调用 · ${batch.total} 步`
+
+    return (
+      <div className={`fold-box tool-fold${isOpen ? ' is-open' : ''}`}>
+        <button
+          type="button"
+          className="fold-trigger"
+          aria-expanded={isOpen}
+          onClick={handleToggle}
+        >
+          <ChevronRight size={12} className={`fold-chevron${isOpen ? ' open' : ''}`} />
+          {isRunning ? (
+            <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+          ) : (
+            <Wrench size={12} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
+          )}
+          <span className="fold-title">{title}</span>
+          {batch.errorCount > 0 && (
+            <span className="fold-error-pill">{batch.errorCount} 失败</span>
+          )}
+          {!isOpen && batch.activeLabel && (
+            <span className="fold-preview ellipsis">{batch.activeLabel}</span>
+          )}
+        </button>
+
+        {!isOpen && isStreaming && batch.errorTools.length > 0 && (
+          <div className="fold-inline-errors">
+            {batch.errorTools.slice(-2).map((tc) => {
+              const s = summarizeToolCall(tc)
+              return (
+                <button
+                  key={tc.callId}
+                  type="button"
+                  className="fold-inline-error-row"
+                  onClick={handleToggle}
+                >
+                  <XCircle size={11} style={{ color: 'var(--red)', flexShrink: 0 }} />
+                  <span className="ellipsis">
+                    {s.detail ? `${s.title} · ${s.detail}` : s.title}
+                  </span>
+                  <span className="fold-inline-error-hint">点击查看</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {isOpen && (
+          <div className="tool-call-list">
+            {toolCalls.map((tc) => (
+              <ToolCallItemView key={tc.callId} tc={tc} />
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+)
 
 interface ChatMessageCardProps {
   msg: ChatMessage
@@ -345,29 +509,9 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine, onR
           </div>
         )}
 
-        {msg.thinking && (
-          <details className="fold-box thinking-fold">
-            <summary>
-              <Brain size={13} style={{ color: '#c4b5fd' }} />
-              <span>思考过程</span>
-            </summary>
-            <pre className="thinking-pre">{msg.thinking}</pre>
-          </details>
-        )}
+        {msg.thinking && <ThinkingFold thinking={msg.thinking} />}
 
-        {msg.toolCalls && msg.toolCalls.length > 0 && (
-          <details className="fold-box">
-            <summary>
-              <Wrench size={12} style={{ color: 'var(--text-2)' }} />
-              <span>工具调用 · {msg.toolCalls.length} 步</span>
-            </summary>
-            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {msg.toolCalls.map((tc) => (
-                <ToolCallItemView key={tc.callId} tc={tc} />
-              ))}
-            </div>
-          </details>
-        )}
+        {msg.toolCalls && msg.toolCalls.length > 0 && <ToolCallsFold toolCalls={msg.toolCalls} />}
 
         <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
       </div>
@@ -387,7 +531,7 @@ export const ChatPane: React.FC = () => {
     addProjectViaDialog,
     refreshWorkspace,
     updateSession,
-    setUsageReportOpen
+    openSettingsTab
   } = useWorkspaceStore()
   const {
     messagesBySession,
@@ -533,6 +677,64 @@ export const ChatPane: React.FC = () => {
     [activeSessionId, messagesBySession]
   )
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
+  const streamTurnKey = streaming ? `${activeSessionId ?? ''}:${streaming.turnId || 'active'}` : null
+  const [streamFoldState, setStreamFoldState] = useState<{
+    turnKey: string | null
+    thinkingOpen: boolean
+    toolsOpen: boolean
+  }>({ turnKey: null, thinkingOpen: false, toolsOpen: false })
+  const [thinkingElapsedSec, setThinkingElapsedSec] = useState<number | null>(null)
+  const thinkingStartRef = useRef<{ turnKey: string | null; startedAt: number | null }>({
+    turnKey: null,
+    startedAt: null
+  })
+
+  const streamThinkingOpen =
+    streamFoldState.turnKey === streamTurnKey ? streamFoldState.thinkingOpen : false
+  const streamToolsOpen =
+    streamFoldState.turnKey === streamTurnKey ? streamFoldState.toolsOpen : false
+  const isActivelyThinking = Boolean(
+    streaming &&
+      streaming.thinking &&
+      !streaming.text &&
+      !streaming.toolCalls.some((tc) => tc.status === 'running')
+  )
+
+  useEffect(() => {
+    if (!streamTurnKey || !streaming?.thinking) {
+      thinkingStartRef.current = { turnKey: null, startedAt: null }
+      setThinkingElapsedSec(null)
+      return
+    }
+    if (thinkingStartRef.current.turnKey !== streamTurnKey || thinkingStartRef.current.startedAt === null) {
+      thinkingStartRef.current = { turnKey: streamTurnKey, startedAt: Date.now() }
+      setThinkingElapsedSec(0)
+    }
+    if (!isActivelyThinking) return
+    const timer = window.setInterval(() => {
+      const startedAt = thinkingStartRef.current.startedAt
+      if (startedAt !== null) {
+        setThinkingElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)))
+      }
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [streamTurnKey, Boolean(streaming?.thinking), isActivelyThinking])
+
+  const toggleStreamThinking = useCallback(() => {
+    setStreamFoldState((prev) => ({
+      turnKey: streamTurnKey,
+      thinkingOpen: prev.turnKey === streamTurnKey ? !prev.thinkingOpen : true,
+      toolsOpen: prev.turnKey === streamTurnKey ? prev.toolsOpen : false
+    }))
+  }, [streamTurnKey])
+
+  const toggleStreamTools = useCallback(() => {
+    setStreamFoldState((prev) => ({
+      turnKey: streamTurnKey,
+      thinkingOpen: prev.turnKey === streamTurnKey ? prev.thinkingOpen : false,
+      toolsOpen: prev.turnKey === streamTurnKey ? !prev.toolsOpen : true
+    }))
+  }, [streamTurnKey])
   const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
   const availableModels = useMemo(
@@ -609,7 +811,14 @@ export const ChatPane: React.FC = () => {
     if (!el || !isNearBottomRef.current) return
     el.scrollTop = el.scrollHeight
     onVirtualScroll()
-  }, [activeSessionId, messages.length, streaming?.text.length, onVirtualScroll])
+  }, [
+    activeSessionId,
+    messages.length,
+    streaming?.text.length,
+    streaming?.toolCalls.length,
+    Boolean(streaming?.thinking),
+    onVirtualScroll
+  ])
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -621,10 +830,6 @@ export const ChatPane: React.FC = () => {
 
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
-  const contextRatio =
-    contextUsed && contextWindow && contextWindow > 0 ? Math.min(1, contextUsed / contextWindow) : 0
-  const contextBarClass =
-    contextRatio >= 0.85 ? 'danger' : contextRatio >= 0.65 ? 'warn' : ''
 
   // Unified Markdown click handler: code block copy button + workspace link interceptor (Invariant #7)
   const handleMarkdownClick = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -832,7 +1037,7 @@ export const ChatPane: React.FC = () => {
         if (caps.canUseAutoMode) void handleModeChange('auto')
         break
       case 'usage':
-        setUsageReportOpen(true)
+        openSettingsTab('usage')
         break
       case 'new':
         if (activeProject) {
@@ -1115,35 +1320,6 @@ export const ChatPane: React.FC = () => {
         </div>
 
         <div className="chat-header-right">
-          {/* Live Context Window Meter (Pain point #1) */}
-          <div
-            className="context-bar"
-            title={`实时上下文窗口：${formatTokenCount(contextUsed)} / ${formatTokenCount(contextWindow)} (${Math.round(contextRatio * 100)}%)`}
-          >
-            <div className="context-track">
-              <div
-                className={`context-fill ${contextBarClass}`}
-                style={{ width: `${Math.round(contextRatio * 100)}%` }}
-              />
-            </div>
-            <span style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-              {Math.round(contextRatio * 100)}%
-            </span>
-          </div>
-
-          {/* Token & Cache Hit Rate Pill -> Usage Report Modal (Pain point #9) */}
-          <button
-            type="button"
-            className="ghost"
-            style={{ fontSize: 11, fontFamily: 'var(--mono)', padding: '3px 7px' }}
-            title={`点击查看多维 Token 账本报表 | Input: ${usageSummary?.inputTokens ?? 0} | Output: ${usageSummary?.outputTokens ?? 0} | CacheRead: ${usageSummary?.cachedReadTokens ?? 0} | Reasoning: ${usageSummary?.reasoningTokens ?? 0}`}
-            onClick={() => setUsageReportOpen(true)}
-          >
-            ↑{formatTokenCount(usageSummary?.inputTokens)} ↓
-            {formatTokenCount(usageSummary?.outputTokens)} ·{' '}
-            {((usageSummary?.cacheHitRate ?? 0) * 100).toFixed(0)}%
-          </button>
-
           <button
             type="button"
             className={`icon-btn ${tagsOpen ? 'is-active' : ''}`}
@@ -1164,16 +1340,6 @@ export const ChatPane: React.FC = () => {
             onClick={() => setSwitchModalOpen(true)}
           >
             <ArrowLeftRight size={14} />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title="手动生成 Checkpoint 并压缩上下文 (/compact)"
-            disabled={Boolean(runningWorkflow) || isSending}
-            onClick={() => void triggerCompact(activeSession.id)}
-          >
-            <Minimize2 size={14} />
           </button>
 
           <button
@@ -1550,27 +1716,23 @@ export const ChatPane: React.FC = () => {
                     )}
 
                     {streaming.thinking && (
-                      <details className="fold-box thinking-fold" open>
-                        <summary>
-                          <Brain size={13} style={{ color: '#c4b5fd' }} />
-                          <span>正在思考…</span>
-                        </summary>
-                        <pre className="thinking-pre">{streaming.thinking}</pre>
-                      </details>
+                      <ThinkingFold
+                        thinking={streaming.thinking}
+                        isStreaming
+                        isActivelyThinking={isActivelyThinking}
+                        elapsedSeconds={thinkingElapsedSec}
+                        open={streamThinkingOpen}
+                        onToggle={toggleStreamThinking}
+                      />
                     )}
 
                     {streaming.toolCalls.length > 0 && (
-                      <details className="fold-box" open>
-                        <summary>
-                          <Wrench size={12} style={{ color: 'var(--accent)' }} />
-                          <span>工具执行中 ({streaming.toolCalls.length})</span>
-                        </summary>
-                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                          {streaming.toolCalls.map((tc) => (
-                            <ToolCallItemView key={tc.callId} tc={tc} />
-                          ))}
-                        </div>
-                      </details>
+                      <ToolCallsFold
+                        toolCalls={streaming.toolCalls}
+                        isStreaming
+                        open={streamToolsOpen}
+                        onToggle={toggleStreamTools}
+                      />
                     )}
 
                     <div
@@ -1648,6 +1810,12 @@ export const ChatPane: React.FC = () => {
         onPaste={handlePaste}
         history={history}
         models={availableModels}
+        sessionContext={{
+          contextUsed,
+          contextWindow,
+          usageSummary,
+          autoCompact: settings?.autoCompact ?? null
+        }}
         isSending={isSending}
         isWorkflowRunning={Boolean(runningWorkflow)}
         workflowOpen={workflowOpen}
@@ -1659,6 +1827,10 @@ export const ChatPane: React.FC = () => {
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
         onToggleWorkflow={() => setWorkflowOpen((v) => !v)}
+        onCompactContext={() => triggerCompact(activeSession.id)}
+        onOpenSwitchEngine={() => setSwitchModalOpen(true)}
+        onOpenContextSettings={() => openSettingsTab('context')}
+        onOpenGlobalUsage={() => openSettingsTab('usage')}
         onOpenFilePreview={
           activeProject
             ? (relPath) => void openFilePreview(activeProject.id, relPath)
