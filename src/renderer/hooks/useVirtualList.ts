@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   computeFixedVirtualRange,
+  computeScrollTopCompensation,
   computeVariableVirtualRange,
+  type HeightChangeEntry,
   type VirtualRange
 } from '../utils/virtualList'
 
@@ -161,31 +163,67 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
     scrollContainerRef
   } = options
 
-  const { scrollRef, scrollTop, viewportHeight, onScroll } = useScrollViewport(
+  const { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow } = useScrollViewport(
     scrollContainerRef,
     fallbackViewportHeight
   )
 
   const measuredByKeyRef = useRef<Map<string, number>>(new Map())
   const observedElsRef = useRef<Map<HTMLElement, string>>(new Map())
+  const observedByKeyRef = useRef<Map<string, HTMLElement>>(new Map())
+  const measureCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map())
   const observerRef = useRef<ResizeObserver | null>(null)
+  const latestOptionsRef = useRef({ itemCount, getItemKey, estimateSize, gap })
+  latestOptionsRef.current = { itemCount, getItemKey, estimateSize, gap }
   const [measureVersion, setMeasureVersion] = useState(0)
+
+  const applyHeightChanges = useCallback(
+    (changes: HeightChangeEntry[]) => {
+      if (changes.length === 0) return
+      const el = scrollRef.current
+      const opts = latestOptionsRef.current
+      let delta = 0
+      if (el && el.scrollTop > 0) {
+        delta = computeScrollTopCompensation({
+          scrollTop: el.scrollTop,
+          itemCount: opts.itemCount,
+          getItemKey: opts.getItemKey,
+          estimateSize: opts.estimateSize,
+          previousMeasuredByKey: measuredByKeyRef.current,
+          heightChanges: changes,
+          gap: opts.gap
+        })
+      }
+
+      for (const change of changes) {
+        measuredByKeyRef.current.set(change.key, change.nextHeight)
+      }
+
+      if (el && delta !== 0) {
+        el.scrollTop = Math.max(0, el.scrollTop + delta)
+        syncScrollNow()
+      }
+
+      setMeasureVersion((v) => v + 1)
+    },
+    [scrollRef, syncScrollNow]
+  )
 
   useEffect(() => {
     const ro = new ResizeObserver((entries) => {
-      let changed = false
+      const changes: HeightChangeEntry[] = []
       for (const entry of entries) {
         const el = entry.target as HTMLElement
         const key = observedElsRef.current.get(el)
         if (!key) continue
         const nextHeight = Math.ceil(el.getBoundingClientRect().height)
-        if (nextHeight > 0 && measuredByKeyRef.current.get(key) !== nextHeight) {
-          measuredByKeyRef.current.set(key, nextHeight)
-          changed = true
+        const prevHeight = measuredByKeyRef.current.get(key)
+        if (nextHeight > 0 && prevHeight !== nextHeight) {
+          changes.push({ key, prevHeight, nextHeight })
         }
       }
-      if (changed) {
-        setMeasureVersion((v) => v + 1)
+      if (changes.length > 0) {
+        applyHeightChanges(changes)
       }
     })
     observerRef.current = ro
@@ -196,27 +234,40 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
       ro.disconnect()
       observerRef.current = null
     }
-  }, [])
+  }, [applyHeightChanges])
 
   const measureElement = useCallback(
-    (key: string) => (el: HTMLElement | null) => {
-      // Remove stale element bound to this key if replaced
-      for (const [prevEl, prevKey] of observedElsRef.current.entries()) {
-        if (prevKey === key && prevEl !== el) {
+    (key: string) => {
+      const existing = measureCallbacksRef.current.get(key)
+      if (existing) return existing
+
+      const callback = (el: HTMLElement | null) => {
+        const prevEl = observedByKeyRef.current.get(key)
+        if (prevEl && prevEl !== el) {
           observerRef.current?.unobserve(prevEl)
           observedElsRef.current.delete(prevEl)
+          observedByKeyRef.current.delete(key)
+        }
+        if (!el) {
+          measureCallbacksRef.current.delete(key)
+          return
+        }
+        if (prevEl !== el) {
+          observedElsRef.current.set(el, key)
+          observedByKeyRef.current.set(key, el)
+          observerRef.current?.observe(el)
+        }
+        const h = Math.ceil(el.getBoundingClientRect().height)
+        const prevHeight = measuredByKeyRef.current.get(key)
+        if (h > 0 && prevHeight !== h) {
+          applyHeightChanges([{ key, prevHeight, nextHeight: h }])
         }
       }
-      if (!el) return
-      observedElsRef.current.set(el, key)
-      observerRef.current?.observe(el)
-      const h = Math.ceil(el.getBoundingClientRect().height)
-      if (h > 0 && measuredByKeyRef.current.get(key) !== h) {
-        measuredByKeyRef.current.set(key, h)
-        setMeasureVersion((v) => v + 1)
-      }
+
+      measureCallbacksRef.current.set(key, callback)
+      return callback
     },
-    []
+    [applyHeightChanges]
   )
 
   const resetMeasurements = useCallback(() => {

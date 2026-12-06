@@ -14,6 +14,7 @@ import {
   Copy,
   CornerUpLeft,
   Download,
+  ExternalLink,
   FileSearch,
   FileText,
   GitBranch,
@@ -23,8 +24,10 @@ import {
   Paperclip,
   RotateCcw,
   Shield,
+  ShieldAlert,
   Sparkles,
   Tag,
+  Terminal,
   Wrench,
   X,
   XCircle,
@@ -43,10 +46,24 @@ import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
+import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  computeVirtualListPaddingBottom,
+  extractFileBaseName,
+  extractToolCallFileTarget,
+  formatApprovalPayloadPreview,
+  formatSettledToolErrorsSummary,
+  isLongAssistantMessage,
+  resolveApprovalRiskMeta,
+  resolveInheritedFoldOnSettle,
+  shouldShowScrollToBottom,
+  type InheritedFoldPreference,
+  type PendingFoldInheritance
+} from '../utils/chatPaneHelpers'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import {
   extractThinkingPreview,
@@ -56,6 +73,7 @@ import {
   summarizeToolBatch,
   summarizeToolCall
 } from '../utils/chatProcessSummary'
+import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   formatCollapsibleOutput,
   TOOL_ARGS_COLLAPSE_CHARS,
@@ -71,6 +89,48 @@ import { SwitchEngineModal } from './SwitchEngineModal'
 import { WorkflowCanvas } from './WorkflowCanvas'
 
 const CHAT_MESSAGE_GAP = 18
+
+type OpenWorkspacePathHandler = (
+  rawPath: string,
+  range?: { startLine?: number; endLine?: number }
+) => void
+
+interface ChatNoticeState {
+  tone: 'success' | 'error'
+  message: string
+}
+
+const TurnElapsedBadge: React.FC<{
+  startedAt: number | undefined
+  sessionKey: string | null
+}> = memo(({ startedAt, sessionKey }) => {
+  const fallbackAnchorRef = useRef<{ key: string | null; at: number }>({
+    key: sessionKey,
+    at: startedAt ?? Date.now()
+  })
+
+  if (startedAt !== undefined) {
+    fallbackAnchorRef.current = { key: sessionKey, at: startedAt }
+  } else if (fallbackAnchorRef.current.key !== sessionKey) {
+    fallbackAnchorRef.current = { key: sessionKey, at: Date.now() }
+  }
+
+  const effectiveStart = startedAt ?? fallbackAnchorRef.current.at
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    Math.max(0, Math.floor((Date.now() - effectiveStart) / 1000))
+  )
+
+  useEffect(() => {
+    const update = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - effectiveStart) / 1000)))
+    }
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [effectiveStart])
+
+  return <span className="turn-elapsed-badge">{formatElapsedDuration(elapsedSec)}</span>
+})
 
 const STARTER_PROMPTS = [
   {
@@ -114,51 +174,56 @@ function estimateMessageCardHeight(msg: ChatMessage): number {
   return Math.max(64, 48 + effectiveLines * 22 + toolExtra + thinkingExtra + warnExtra)
 }
 
-const ToolCallItemView: React.FC<{ tc: ChatToolCallItem; defaultExpanded?: boolean }> = memo(
-  ({ tc, defaultExpanded = false }) => {
-    const [expanded, setExpanded] = useState(defaultExpanded)
-    const [argsExpanded, setArgsExpanded] = useState(false)
-    const [outputExpanded, setOutputExpanded] = useState(false)
+const ToolCallItemView: React.FC<{
+  tc: ChatToolCallItem
+  defaultExpanded?: boolean
+  onOpenWorkspacePath?: OpenWorkspacePathHandler
+}> = memo(({ tc, defaultExpanded = false, onOpenWorkspacePath }) => {
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const [argsExpanded, setArgsExpanded] = useState(false)
+  const [outputExpanded, setOutputExpanded] = useState(false)
 
-    const summary = useMemo(() => summarizeToolCall(tc), [tc])
+  const summary = useMemo(() => summarizeToolCall(tc), [tc])
+  const fileTarget = useMemo(() => extractToolCallFileTarget(tc), [tc])
 
-    const argsView = useMemo(
-      () =>
-        expanded && tc.argsPreview
-          ? formatCollapsibleOutput(tc.argsPreview, {
-              maxChars: TOOL_ARGS_COLLAPSE_CHARS,
-              maxLines: TOOL_ARGS_COLLAPSE_LINES
-            })
-          : null,
-      [expanded, tc.argsPreview]
+  const argsView = useMemo(
+    () =>
+      expanded && tc.argsPreview
+        ? formatCollapsibleOutput(tc.argsPreview, {
+            maxChars: TOOL_ARGS_COLLAPSE_CHARS,
+            maxLines: TOOL_ARGS_COLLAPSE_LINES
+          })
+        : null,
+    [expanded, tc.argsPreview]
+  )
+
+  const outputView = useMemo(
+    () =>
+      expanded && tc.outputPreview
+        ? formatCollapsibleOutput(tc.outputPreview, {
+            maxChars: TOOL_OUTPUT_COLLAPSE_CHARS,
+            maxLines: TOOL_OUTPUT_COLLAPSE_LINES
+          })
+        : null,
+    [expanded, tc.outputPreview]
+  )
+
+  const statusIcon =
+    tc.status === 'running' ? (
+      <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+    ) : tc.status === 'error' ? (
+      <XCircle size={12} style={{ color: 'var(--red)', flexShrink: 0 }} />
+    ) : (
+      <CheckCircle2 size={12} style={{ color: 'var(--green)', flexShrink: 0 }} />
     )
 
-    const outputView = useMemo(
-      () =>
-        expanded && tc.outputPreview
-          ? formatCollapsibleOutput(tc.outputPreview, {
-              maxChars: TOOL_OUTPUT_COLLAPSE_CHARS,
-              maxLines: TOOL_OUTPUT_COLLAPSE_LINES
-            })
-          : null,
-      [expanded, tc.outputPreview]
-    )
-
-    const statusIcon =
-      tc.status === 'running' ? (
-        <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
-      ) : tc.status === 'error' ? (
-        <XCircle size={12} style={{ color: 'var(--red)', flexShrink: 0 }} />
-      ) : (
-        <CheckCircle2 size={12} style={{ color: 'var(--green)', flexShrink: 0 }} />
-      )
-
-    return (
-      <div
-        className={`tool-call-row${tc.status === 'error' ? ' is-error' : ''}${
-          expanded ? ' is-expanded' : ''
-        }`}
-      >
+  return (
+    <div
+      className={`tool-call-row${tc.status === 'error' ? ' is-error' : ''}${
+        expanded ? ' is-expanded' : ''
+      }`}
+    >
+      <div className="tool-call-row-head">
         <button
           type="button"
           className="tool-call-summary-btn"
@@ -185,64 +250,86 @@ const ToolCallItemView: React.FC<{ tc: ChatToolCallItem; defaultExpanded?: boole
           </span>
         </button>
 
-        {expanded && (argsView || outputView) && (
-          <div className="tool-call-body">
-            {argsView && (
-              <div className="tool-call-section">
-                <div className="tool-call-section-label">参数</div>
-                <pre className="tool-call-output tool-call-args-block">
-                  {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
-                </pre>
-                {argsView.isTruncated && (
-                  <button
-                    type="button"
-                    className="ghost tool-call-toggle"
-                    onClick={() => setArgsExpanded((v) => !v)}
-                  >
-                    {argsExpanded ? '收起参数' : `展开完整参数 (+${argsView.omittedChars} 字符)`}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {outputView && (
-              <div className="tool-call-section">
-                <div className="tool-call-section-label">输出</div>
-                <pre className="tool-call-output">
-                  {outputExpanded || !outputView.isTruncated
-                    ? outputView.fullText
-                    : `${outputView.preview}\n...`}
-                </pre>
-                {outputView.isTruncated && (
-                  <button
-                    type="button"
-                    className="ghost tool-call-toggle"
-                    onClick={() => setOutputExpanded((v) => !v)}
-                  >
-                    {outputExpanded
-                      ? '收起输出'
-                      : `展开完整输出 (${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+        {fileTarget && onOpenWorkspacePath && (
+          <button
+            type="button"
+            className="tool-call-open-file-btn"
+            title={`在右侧工作台打开预览：${fileTarget.rawPath}`}
+            aria-label={`打开工作区文件 ${extractFileBaseName(fileTarget.rawPath)}`}
+            onClick={() =>
+              onOpenWorkspacePath(fileTarget.rawPath, {
+                startLine: fileTarget.startLine,
+                endLine: fileTarget.endLine
+              })
+            }
+          >
+            <ExternalLink size={11} />
+            <span>预览</span>
+          </button>
         )}
       </div>
-    )
-  }
-)
+
+      {expanded && (argsView || outputView) && (
+        <div className="tool-call-body">
+          {argsView && (
+            <div className="tool-call-section">
+              <div className="tool-call-section-label">参数</div>
+              <pre className="tool-call-output tool-call-args-block">
+                {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
+              </pre>
+              {argsView.isTruncated && (
+                <button
+                  type="button"
+                  className="ghost tool-call-toggle"
+                  onClick={() => setArgsExpanded((v) => !v)}
+                >
+                  {argsExpanded ? '收起参数' : `展开完整参数 (+${argsView.omittedChars} 字符)`}
+                </button>
+              )}
+            </div>
+          )}
+
+          {outputView && (
+            <div className="tool-call-section">
+              <div className="tool-call-section-label">输出</div>
+              <pre className="tool-call-output">
+                {outputExpanded || !outputView.isTruncated
+                  ? outputView.fullText
+                  : `${outputView.preview}\n...`}
+              </pre>
+              {outputView.isTruncated && (
+                <button
+                  type="button"
+                  className="ghost tool-call-toggle"
+                  onClick={() => setOutputExpanded((v) => !v)}
+                >
+                  {outputExpanded
+                    ? '收起输出'
+                    : `展开完整输出 (${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+})
 
 interface ThinkingFoldProps {
   thinking: string
   isActivelyThinking?: boolean
+  defaultOpen?: boolean
   open?: boolean
   onToggle?: () => void
 }
 
 const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
-  ({ thinking, isActivelyThinking = false, open, onToggle }) => {
-    const [localOpen, setLocalOpen] = useState(false)
+  ({ thinking, isActivelyThinking = false, defaultOpen = false, open, onToggle }) => {
+    const [localOpen, setLocalOpen] = useState(defaultOpen)
+    useEffect(() => {
+      if (defaultOpen) setLocalOpen(true)
+    }, [defaultOpen])
     const isControlled = open !== undefined && onToggle !== undefined
     const isOpen = isControlled ? open : localOpen
     const handleToggle = isControlled ? onToggle : () => setLocalOpen((v) => !v)
@@ -261,7 +348,7 @@ const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
           <ChevronRight size={12} className={`fold-chevron${isOpen ? ' open' : ''}`} />
           <Brain
             size={13}
-            style={{ color: isActivelyThinking ? '#c4b5fd' : '#a78bfa', flexShrink: 0 }}
+            style={{ color: isActivelyThinking ? '#c4b5fd' : 'var(--purple)', flexShrink: 0 }}
           />
           <span className="fold-title">{label}</span>
           {!isOpen && preview && <span className="fold-preview ellipsis">{preview}</span>}
@@ -276,18 +363,27 @@ const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
 interface ToolCallsFoldProps {
   toolCalls: ChatToolCallItem[]
   isStreaming?: boolean
+  defaultOpen?: boolean
   open?: boolean
   onToggle?: () => void
+  onOpenWorkspacePath?: OpenWorkspacePathHandler
 }
 
 const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
-  ({ toolCalls, isStreaming = false, open, onToggle }) => {
-    const [localOpen, setLocalOpen] = useState(false)
+  ({ toolCalls, isStreaming = false, defaultOpen = false, open, onToggle, onOpenWorkspacePath }) => {
+    const [localOpen, setLocalOpen] = useState(defaultOpen)
+    useEffect(() => {
+      if (defaultOpen) setLocalOpen(true)
+    }, [defaultOpen])
     const isControlled = open !== undefined && onToggle !== undefined
     const isOpen = isControlled ? open : localOpen
     const handleToggle = isControlled ? onToggle : () => setLocalOpen((v) => !v)
 
     const batch = useMemo(() => summarizeToolBatch(toolCalls), [toolCalls])
+    const settledErrorSummary = useMemo(
+      () => (!isStreaming && batch.errorTools.length > 0 ? formatSettledToolErrorsSummary(batch.errorTools) : ''),
+      [isStreaming, batch.errorTools]
+    )
     const isRunning = isStreaming && batch.runningCount > 0
     const title = isRunning ? '工具执行中' : '工具调用'
     const metaLabel = isRunning ? `${batch.doneCount}/${batch.total}` : `${batch.total} 步`
@@ -337,10 +433,28 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
           </div>
         )}
 
+        {!isOpen && !isStreaming && settledErrorSummary && (
+          <div className="fold-inline-errors is-settled">
+            <button
+              type="button"
+              className="fold-inline-error-row"
+              onClick={handleToggle}
+            >
+              <XCircle size={11} style={{ color: 'var(--red)', flexShrink: 0 }} />
+              <span className="ellipsis">失败：{settledErrorSummary}</span>
+              <span className="fold-inline-error-hint">点击展开</span>
+            </button>
+          </div>
+        )}
+
         {isOpen && (
           <div className="tool-call-list">
             {toolCalls.map((tc) => (
-              <ToolCallItemView key={tc.callId} tc={tc} />
+              <ToolCallItemView
+                key={tc.callId}
+                tc={tc}
+                onOpenWorkspacePath={onOpenWorkspacePath}
+              />
             ))}
           </div>
         )}
@@ -352,171 +466,228 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
 interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
+  inheritedFold?: InheritedFoldPreference
   onReusePrompt?: (text: string) => void
+  onOpenWorkspacePath?: OpenWorkspacePathHandler
 }
 
-const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine, onReusePrompt }) => {
-  const [copied, setCopied] = useState(false)
-  const renderedHtml = useMemo(
-    () =>
-      renderMarkdownHtml(
-        msg.role === 'checkpoint' && msg.checkpoint ? msg.checkpoint.summaryMarkdown : msg.content
-      ),
-    [msg.role, msg.checkpoint, msg.content]
-  )
+const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
+  ({ msg, engine, inheritedFold, onReusePrompt, onOpenWorkspacePath }) => {
+    const [copied, setCopied] = useState(false)
+    const [checkpointOpen, setCheckpointOpen] = useState(false)
+    const copyTimerRef = useRef<number | null>(null)
 
-  const handleCopy = () => {
-    void navigator.clipboard.writeText(msg.content)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
-  }
+    useEffect(() => {
+      return () => {
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current)
+        }
+      }
+    }, [])
 
-  const timeLabel = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-
-  if (msg.role === 'checkpoint' && msg.checkpoint) {
-    return (
-      <div className="msg-row checkpoint">
-        <div className="msg-card checkpoint">
-          <div className="msg-meta">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#c4b5fd' }}>
-              <Minimize2 size={12} />
-              <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
-            </span>
-            <span>{msg.checkpoint.triggerReason}</span>
-          </div>
-          <details className="fold-box" style={{ marginBottom: 0 }}>
-            <summary>
-              <FileText size={12} />
-              <span>查看已落盘 Checkpoint 摘要 ({msg.checkpoint.filePath})</span>
-            </summary>
-            <div
-              className="md-body"
-              style={{ marginTop: 8 }}
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
-            />
-          </details>
-        </div>
-      </div>
+    const renderedHtml = useMemo(
+      () =>
+        renderMarkdownHtml(
+          msg.role === 'checkpoint' && msg.checkpoint ? msg.checkpoint.summaryMarkdown : msg.content
+        ),
+      [msg.role, msg.checkpoint, msg.content]
     )
-  }
 
-  if (msg.role === 'user') {
-    return (
-      <div className="msg-row user">
-        <div className="msg-bubble-user">
-          {msg.attachments && msg.attachments.length > 0 && (
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-              {msg.attachments.map((att) => (
-                <span key={att.id} className="badge">
-                  <Paperclip size={11} />
-                  {att.fileName}
+    const showBottomCopy = useMemo(
+      () => msg.role === 'assistant' && isLongAssistantMessage(msg.content),
+      [msg.role, msg.content]
+    )
+
+    const handleCopy = () => {
+      void navigator.clipboard.writeText(msg.content)
+      setCopied(true)
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        copyTimerRef.current = null
+      }, 1600)
+    }
+
+    const timeLabel = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+
+    if (msg.role === 'checkpoint' && msg.checkpoint) {
+      const checkpointFileName = extractFileBaseName(msg.checkpoint.filePath)
+      return (
+        <div className="msg-row checkpoint">
+          <div className="msg-card checkpoint">
+            <div className="msg-meta">
+              <span className="checkpoint-meta-title">
+                <Minimize2 size={12} />
+                <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
+              </span>
+              <span>{msg.checkpoint.triggerReason}</span>
+            </div>
+            <div className={`fold-box checkpoint-fold${checkpointOpen ? ' is-open' : ''}`}>
+              <button
+                type="button"
+                className="fold-trigger"
+                aria-expanded={checkpointOpen}
+                title={msg.checkpoint.filePath}
+                onClick={() => setCheckpointOpen((v) => !v)}
+              >
+                <ChevronRight size={12} className={`fold-chevron${checkpointOpen ? ' open' : ''}`} />
+                <FileText size={12} style={{ color: 'var(--purple)', flexShrink: 0 }} />
+                <span className="fold-title">查看已落盘 Checkpoint 摘要</span>
+                <span className="fold-preview ellipsis">{checkpointFileName}</span>
+              </button>
+              {checkpointOpen && (
+                <div
+                  className="md-body checkpoint-fold-body"
+                  dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    if (msg.role === 'user') {
+      return (
+        <div className="msg-row user">
+          <div className="msg-bubble-user">
+            {msg.attachments && msg.attachments.length > 0 && (
+              <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+                {msg.attachments.map((att) => (
+                  <span key={att.id} className="badge">
+                    <Paperclip size={11} />
+                    {att.fileName}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+          </div>
+          <div className="msg-user-footer">
+            <span>{timeLabel}</span>
+            <button type="button" className="icon-btn icon-btn-sm" title="复制内容" onClick={handleCopy}>
+              {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
+            </button>
+            {onReusePrompt && (
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title="填回输入框编辑重发"
+                onClick={() => onReusePrompt(msg.content)}
+              >
+                <CornerUpLeft size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      )
+    }
+
+    if (msg.role === 'system') {
+      return (
+        <div className="msg-row system">
+          <div className="msg-card system">
+            <div className="msg-header">
+              <div className="msg-header-left">
+                <span className="msg-avatar system">
+                  <ArrowLeftRight size={11} />
                 </span>
+                <strong style={{ color: 'var(--tone-info-text)' }}>跨引擎交接上下文</strong>
+                <span>· {timeLabel}</span>
+              </div>
+            </div>
+            <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className="msg-row assistant">
+        <div className="msg-article-assistant">
+          <div className="msg-header">
+            <div className="msg-header-left">
+              <span className={`msg-avatar ${engine}`}>
+                <Bot size={12} />
+              </span>
+              <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
+                {engine === 'agy' ? 'Antigravity' : 'Codex'}
+              </strong>
+              <span>{timeLabel}</span>
+              {typeof msg.durationMs === 'number' && msg.durationMs > 0 && (
+                <span className="msg-duration-meta">
+                  · {formatElapsedDuration(Math.max(1, Math.round(msg.durationMs / 1000)))}
+                </span>
+              )}
+            </div>
+            <div className="msg-actions">
+              <button type="button" className="icon-btn icon-btn-sm" title="复制 Markdown" onClick={handleCopy}>
+                {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
+              </button>
+            </div>
+          </div>
+
+          {msg.warnings && msg.warnings.length > 0 && (
+            <div className="msg-warnings-box">
+              {msg.warnings.map((w, idx) => (
+                <div key={idx} className="msg-warning-item">
+                  <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                  <span>{w}</span>
+                </div>
               ))}
             </div>
           )}
+
+          {msg.thinking && (
+            <ThinkingFold
+              thinking={msg.thinking}
+              defaultOpen={Boolean(inheritedFold?.thinkingOpen)}
+            />
+          )}
+
+          {msg.toolCalls && msg.toolCalls.length > 0 && (
+            <ToolCallsFold
+              toolCalls={msg.toolCalls}
+              defaultOpen={Boolean(inheritedFold?.toolsOpen)}
+              onOpenWorkspacePath={onOpenWorkspacePath}
+            />
+          )}
+
           <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-        </div>
-        <div className="msg-user-footer">
-          <span>{timeLabel}</span>
-          <button type="button" className="icon-btn icon-btn-sm" title="复制内容" onClick={handleCopy}>
-            {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
-          </button>
-          {onReusePrompt && (
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              title="填回输入框编辑重发"
-              onClick={() => onReusePrompt(msg.content)}
-            >
-              <CornerUpLeft size={12} />
-            </button>
+
+          {showBottomCopy && (
+            <div className="msg-assistant-footer">
+              <button
+                type="button"
+                className="ghost msg-footer-copy-btn"
+                title="复制整条助手回复 Markdown"
+                onClick={handleCopy}
+              >
+                {copied ? (
+                  <>
+                    <Check size={12} style={{ color: 'var(--green)' }} />
+                    <span>已复制 Markdown</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} />
+                    <span>复制回复</span>
+                  </>
+                )}
+              </button>
+            </div>
           )}
         </div>
       </div>
     )
   }
-
-  if (msg.role === 'system') {
-    return (
-      <div className="msg-row system">
-        <div className="msg-card system">
-          <div className="msg-header">
-            <div className="msg-header-left">
-              <span className="msg-avatar system">
-                <ArrowLeftRight size={11} />
-              </span>
-              <strong style={{ color: '#93c5fd' }}>跨引擎交接上下文</strong>
-              <span>· {timeLabel}</span>
-            </div>
-          </div>
-          <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="msg-row assistant">
-      <div className="msg-article-assistant">
-        <div className="msg-header">
-          <div className="msg-header-left">
-            <span className={`msg-avatar ${engine}`}>
-              <Bot size={12} />
-            </span>
-            <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
-              {engine === 'agy' ? 'Antigravity' : 'Codex'}
-            </strong>
-            <span>{timeLabel}</span>
-            {typeof msg.durationMs === 'number' && msg.durationMs > 0 && (
-              <span className="msg-duration-meta">
-                · {formatElapsedDuration(Math.max(1, Math.round(msg.durationMs / 1000)))}
-              </span>
-            )}
-          </div>
-          <div className="msg-actions">
-            <button type="button" className="icon-btn icon-btn-sm" title="复制 Markdown" onClick={handleCopy}>
-              {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
-            </button>
-          </div>
-        </div>
-
-        {msg.warnings && msg.warnings.length > 0 && (
-          <div
-            style={{
-              marginBottom: 8,
-              padding: '6px 10px',
-              borderRadius: 8,
-              background: 'rgba(251, 191, 36, 0.1)',
-              border: '1px solid rgba(251, 191, 36, 0.25)',
-              color: '#fcd34d',
-              fontSize: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3
-            }}
-          >
-            {msg.warnings.map((w, idx) => (
-              <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                <span>{w}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {msg.thinking && <ThinkingFold thinking={msg.thinking} />}
-
-        {msg.toolCalls && msg.toolCalls.length > 0 && <ToolCallsFold toolCalls={msg.toolCalls} />}
-
-        <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-      </div>
-    </div>
-  )
-})
+)
 
 export const ChatPane: React.FC = () => {
   const {
@@ -585,12 +756,50 @@ export const ChatPane: React.FC = () => {
     includeToolCalls: true,
     includeUsageHeader: true
   })
-  const [exportNotice, setExportNotice] = useState<string | null>(null)
-  const [resumeNotice, setResumeNotice] = useState<string | null>(null)
+  const [chatNotice, setChatNotice] = useState<ChatNoticeState | null>(null)
+  const noticeTimerRef = useRef<number | null>(null)
+  const headerPopoverRootRef = useRef<HTMLDivElement | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [focusSignal, setFocusSignal] = useState(0)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [respondingApprovalIds, setRespondingApprovalIds] = useState<Record<string, 'allow' | 'deny'>>({})
+  const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({})
+  const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
+
+  const clearChatNotice = useCallback(() => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = null
+    }
+    setChatNotice(null)
+  }, [])
+
+  const showChatNotice = useCallback(
+    (tone: 'success' | 'error', message: string, autoHideMs = 0) => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current)
+        noticeTimerRef.current = null
+      }
+      setChatNotice({ tone, message })
+      if (autoHideMs > 0) {
+        noticeTimerRef.current = window.setTimeout(() => {
+          setChatNotice(null)
+          noticeTimerRef.current = null
+        }, autoHideMs)
+      }
+    },
+    []
+  )
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current)
+        noticeTimerRef.current = null
+      }
+    }
+  }, [])
 
   // Quick Launcher state when no session is selected
   const [quickPrompt, setQuickPrompt] = useState('')
@@ -600,6 +809,7 @@ export const ChatPane: React.FC = () => {
   const [quickLaunching, setQuickLaunching] = useState(false)
   const quickComposingRef = useRef(false)
   const quickCardRef = useRef<HTMLDivElement | null>(null)
+  const quickTextareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
     if (!quickModeOpen) return
@@ -607,16 +817,40 @@ export const ChatPane: React.FC = () => {
       if (quickCardRef.current && quickCardRef.current.contains(e.target as Node)) return
       setQuickModeOpen(false)
     }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setQuickModeOpen(false)
-    }
+    const popEsc = pushModalEscape(() => setQuickModeOpen(false))
     window.addEventListener('mousedown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('mousedown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
+      popEsc()
     }
   }, [quickModeOpen])
+
+  useEffect(() => {
+    if (!tagsOpen && !exportOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (headerPopoverRootRef.current && headerPopoverRootRef.current.contains(e.target as Node)) {
+        return
+      }
+      setTagsOpen(false)
+      setExportOpen(false)
+    }
+    const popEsc = pushModalEscape(() => {
+      setTagsOpen(false)
+      setExportOpen(false)
+    })
+    window.addEventListener('mousedown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      popEsc()
+    }
+  }, [tagsOpen, exportOpen])
+
+  const handleComposerError = useCallback(
+    (msg: string) => {
+      showChatNotice('error', msg)
+    },
+    [showChatNotice]
+  )
 
   const {
     draft: promptText,
@@ -629,7 +863,7 @@ export const ChatPane: React.FC = () => {
     handlePaste,
     history,
     pushHistory
-  } = useSessionComposer(activeSessionId, setResumeNotice)
+  } = useSessionComposer(activeSessionId, handleComposerError)
 
   const [workflowOpen, setWorkflowOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
@@ -650,6 +884,8 @@ export const ChatPane: React.FC = () => {
   }, [caps.canUseAutoMode, quickMode])
 
   useEffect(() => {
+    clearChatNotice()
+    setDismissedErrorKey(null)
     if (activeSessionId) {
       void loadSession(activeSessionId)
       void loadSessionWorkflows(activeSessionId)
@@ -659,7 +895,7 @@ export const ChatPane: React.FC = () => {
       setExportOpen(false)
       setEditingTitle(false)
     }
-  }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer])
+  }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer, clearChatNotice])
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -682,13 +918,7 @@ export const ChatPane: React.FC = () => {
 
   useEffect(() => {
     if (workflowOpen || (!drawerHandoff && !drawerLoading && !drawerError)) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeHandoffDrawer()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return pushModalEscape(() => closeHandoffDrawer())
   }, [workflowOpen, drawerHandoff, drawerLoading, drawerError, closeHandoffDrawer])
 
   const messages = useMemo(
@@ -698,18 +928,16 @@ export const ChatPane: React.FC = () => {
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
-  const isTurnActive = Boolean(streaming || isSending)
   const streamTurnKey = streaming ? `${activeSessionId ?? ''}:${streaming.turnId || 'active'}` : null
   const [streamFoldState, setStreamFoldState] = useState<{
     turnKey: string | null
     thinkingOpen: boolean
     toolsOpen: boolean
   }>({ turnKey: null, thinkingOpen: false, toolsOpen: false })
-  const [turnElapsedSec, setTurnElapsedSec] = useState<number | null>(null)
-  const fallbackTurnStartRef = useRef<{ sessionId: string | null; startedAt: number | null }>({
-    sessionId: null,
-    startedAt: null
-  })
+  const pendingFoldInheritBySessionRef = useRef<Record<string, PendingFoldInheritance>>({})
+  const [inheritedFoldByMsgId, setInheritedFoldByMsgId] = useState<
+    Record<string, InheritedFoldPreference>
+  >({})
 
   const streamThinkingOpen =
     streamFoldState.turnKey === streamTurnKey ? streamFoldState.thinkingOpen : false
@@ -722,31 +950,41 @@ export const ChatPane: React.FC = () => {
       !streaming.toolCalls.some((tc) => tc.status === 'running')
   )
 
+  const latestAssistantMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'assistant') return messages[i].id
+    }
+    return null
+  }, [messages])
+
   useEffect(() => {
-    if (!isTurnActive || !activeSessionId) {
-      fallbackTurnStartRef.current = { sessionId: null, startedAt: null }
-      setTurnElapsedSec(null)
-      return
+    if (!activeSessionId || !streaming || !streamTurnKey) return
+    const existing = pendingFoldInheritBySessionRef.current[activeSessionId]
+    const prevLastAssistantId =
+      existing && existing.turnKey === streamTurnKey
+        ? existing.prevLastAssistantId
+        : latestAssistantMessageId
+    pendingFoldInheritBySessionRef.current[activeSessionId] = {
+      sessionId: activeSessionId,
+      turnKey: streamTurnKey,
+      prevLastAssistantId,
+      thinkingOpen: streamThinkingOpen,
+      toolsOpen: streamToolsOpen
     }
-    let startedAt = turnStartedAt
-    if (startedAt === undefined) {
-      if (
-        fallbackTurnStartRef.current.sessionId !== activeSessionId ||
-        fallbackTurnStartRef.current.startedAt === null
-      ) {
-        fallbackTurnStartRef.current = { sessionId: activeSessionId, startedAt: Date.now() }
-      }
-      startedAt = fallbackTurnStartRef.current.startedAt!
-    } else {
-      fallbackTurnStartRef.current = { sessionId: activeSessionId, startedAt }
+  }, [activeSessionId, streaming, streamTurnKey, streamThinkingOpen, streamToolsOpen, latestAssistantMessageId])
+
+  useEffect(() => {
+    if (!activeSessionId || streaming) return
+    const pending = pendingFoldInheritBySessionRef.current[activeSessionId]
+    const resolved = resolveInheritedFoldOnSettle(pending, messages, activeSessionId)
+    if (resolved) {
+      setInheritedFoldByMsgId((prev) => ({
+        ...prev,
+        [resolved.messageId]: resolved.preference
+      }))
+      delete pendingFoldInheritBySessionRef.current[activeSessionId]
     }
-    const updateElapsed = () => {
-      setTurnElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt!) / 1000)))
-    }
-    updateElapsed()
-    const timer = window.setInterval(updateElapsed, 1000)
-    return () => window.clearInterval(timer)
-  }, [isTurnActive, activeSessionId, turnStartedAt])
+  }, [activeSessionId, streaming, messages])
 
   const toggleStreamThinking = useCallback(() => {
     setStreamFoldState((prev) => ({
@@ -763,6 +1001,27 @@ export const ChatPane: React.FC = () => {
       toolsOpen: prev.turnKey === streamTurnKey ? !prev.toolsOpen : true
     }))
   }, [streamTurnKey])
+
+  const streamingRenderedHtml = useMemo(
+    () => (streaming?.text ? renderMarkdownHtml(streaming.text) : ''),
+    [streaming?.text]
+  )
+  const drawerHandoffHtml = useMemo(
+    () => (drawerHandoff?.content ? renderMarkdownHtml(drawerHandoff.content) : ''),
+    [drawerHandoff?.content]
+  )
+  const streamingToolSignature = useMemo(() => {
+    if (!streaming || streaming.toolCalls.length === 0) return 0
+    return streaming.toolCalls.reduce(
+      (acc, tc) =>
+        acc +
+        tc.argsPreview.length +
+        (tc.outputPreview?.length ?? 0) +
+        (tc.status === 'done' ? 1 : tc.status === 'error' ? 2 : 0),
+      0
+    )
+  }, [streaming])
+
   const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
   const availableModels = useMemo(
@@ -782,6 +1041,19 @@ export const ChatPane: React.FC = () => {
     (activeSession?.status === 'error'
       ? '底层 CLI 会话已处于错误/中断状态，可点击「恢复会话」重启进程并续接上下文。'
       : null)
+  const currentErrorKey =
+    activeSessionId && displayErrorText ? `${activeSessionId}:${displayErrorText}` : null
+  const visibleErrorText =
+    !canResumeSession && currentErrorKey && dismissedErrorKey === currentErrorKey
+      ? null
+      : displayErrorText
+
+  useEffect(() => {
+    if (isSending || !displayErrorText) {
+      setDismissedErrorKey(null)
+    }
+  }, [isSending, displayErrorText])
+
   const errorKindLabel =
     recoverableError?.code === 'process-exited'
       ? 'CLI 进程异常退出'
@@ -827,6 +1099,13 @@ export const ChatPane: React.FC = () => {
     [messages, messageRange.startIndex, messageRange.endIndex]
   )
 
+  const virtualPaddingBottom = computeVirtualListPaddingBottom(
+    messageRange,
+    messages.length,
+    visibleMessages.length,
+    CHAT_MESSAGE_GAP
+  )
+
   useEffect(() => {
     resetMessageMeasurements()
     isNearBottomRef.current = true
@@ -835,16 +1114,30 @@ export const ChatPane: React.FC = () => {
 
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || !isNearBottomRef.current) return
-    el.scrollTop = el.scrollHeight
-    onVirtualScroll()
+    if (!el) return
+    if (isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight
+      onVirtualScroll()
+      setShowScrollBottom(false)
+    } else {
+      setShowScrollBottom(
+        shouldShowScrollToBottom({
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight
+        })
+      )
+    }
   }, [
     activeSessionId,
     messages.length,
     isSending,
     streaming?.text.length,
+    streaming?.thinking.length,
     streaming?.toolCalls.length,
-    Boolean(streaming?.thinking),
+    streamingToolSignature,
+    streaming?.warnings.length,
+    visibleErrorText,
     onVirtualScroll
   ])
 
@@ -859,9 +1152,76 @@ export const ChatPane: React.FC = () => {
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
 
-  // Unified Markdown click handler: code block copy button + workspace link interceptor (Invariant #7)
+  const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
+    async (rawPath, range) => {
+      if (!activeProject) {
+        showChatNotice('error', '请先选择文件所属项目')
+        return
+      }
+      try {
+        const resolved = await transport.resolveWorkspaceLink(activeProject.id, rawPath)
+        if (!resolved.isWorkspaceFile || !resolved.relPath) {
+          showChatNotice('error', `无法定位工作区文件：${rawPath}`)
+          return
+        }
+        await openFilePreview(activeProject.id, resolved.relPath, {
+          startLine: range?.startLine ?? resolved.startLine,
+          endLine: range?.endLine ?? resolved.endLine
+        })
+      } catch (err) {
+        showChatNotice('error', err instanceof Error ? err.message : String(err))
+      }
+    },
+    [activeProject, openFilePreview, showChatNotice]
+  )
+
+  const handleRespondApproval = useCallback(
+    async (sessionId: string, requestId: string, decision: 'allow' | 'deny') => {
+      if (respondingApprovalIds[requestId]) return
+      setRespondingApprovalIds((prev) => ({ ...prev, [requestId]: decision }))
+      try {
+        await respondApproval(sessionId, requestId, decision)
+      } catch (err) {
+        showChatNotice(
+          'error',
+          `审批提交失败：${err instanceof Error ? err.message : String(err)}`
+        )
+      } finally {
+        setRespondingApprovalIds((prev) => {
+          if (!(requestId in prev)) return prev
+          const next = { ...prev }
+          delete next[requestId]
+          return next
+        })
+      }
+    },
+    [respondingApprovalIds, respondApproval, showChatNotice]
+  )
+
+  // Unified Markdown click handler: code block copy/collapse + workspace link interceptor (Invariant #7)
   const handleMarkdownClick = async (e: React.MouseEvent<HTMLDivElement>) => {
-    const copyBtn = (e.target as HTMLElement).closest('button[data-copy-code="1"]') as HTMLButtonElement | null
+    const targetEl = e.target as HTMLElement
+
+    const collapseBtn = targetEl.closest(
+      'button[data-toggle-code-collapse="1"]'
+    ) as HTMLButtonElement | null
+    if (collapseBtn) {
+      e.preventDefault()
+      e.stopPropagation()
+      const block = collapseBtn.closest('.md-code-block')
+      if (block) {
+        const nextCollapsed = block.classList.toggle('is-collapsed')
+        const lineCount = collapseBtn.dataset.lineCount || ''
+        const suffix = lineCount ? `（共 ${lineCount} 行）` : ''
+        collapseBtn.textContent = nextCollapsed
+          ? `展开全部代码${suffix}`
+          : `收起代码${suffix}`
+        collapseBtn.setAttribute('aria-expanded', String(!nextCollapsed))
+      }
+      return
+    }
+
+    const copyBtn = targetEl.closest('button[data-copy-code="1"]') as HTMLButtonElement | null
     if (copyBtn) {
       e.preventDefault()
       e.stopPropagation()
@@ -878,7 +1238,7 @@ export const ChatPane: React.FC = () => {
             copyBtn.classList.remove('copied')
           }, 1500)
         } catch {
-          // ignore clipboard errors
+          showChatNotice('error', '复制代码失败：剪贴板不可用')
         }
       }
       return
@@ -889,7 +1249,7 @@ export const ChatPane: React.FC = () => {
         openFilePreview(activeProject!.id, rel, range)
       )
     } catch (err) {
-      setResumeNotice(String(err))
+      showChatNotice('error', err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -1035,21 +1395,26 @@ export const ChatPane: React.FC = () => {
     if (!activeSession || isResuming || isSending || runningWorkflow) return
     const ok = await resumeSession(activeSession.id)
     if (ok) {
-      setResumeNotice('已重启底层 CLI 并恢复会话连接，可继续发送指令。')
-      window.setTimeout(() => setResumeNotice(null), 4000)
+      showChatNotice('success', '已重启底层 CLI 并恢复会话连接，可继续发送指令。', 4000)
     }
   }
 
   const handleExport = async (saveToDisk: boolean) => {
     if (!activeSession) return
-    const res = await transport.exportSessionMarkdown(activeSession.id, exportOpts, saveToDisk)
-    if (!saveToDisk) {
-      await navigator.clipboard.writeText(res.markdown)
-      setExportNotice(`已复制干净 GFM Markdown 到剪贴板 (${res.fileName})`)
-    } else if (res.savedPath) {
-      setExportNotice(`已导出至 ${res.savedPath}`)
+    try {
+      const res = await transport.exportSessionMarkdown(activeSession.id, exportOpts, saveToDisk)
+      if (!saveToDisk) {
+        await navigator.clipboard.writeText(res.markdown)
+        showChatNotice('success', `已复制干净 GFM Markdown 到剪贴板 (${res.fileName})`, 4000)
+      } else if (res.savedPath) {
+        showChatNotice('success', `已导出至 ${res.savedPath}`, 4000)
+      }
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `导出 Markdown 失败：${err instanceof Error ? err.message : String(err)}`
+      )
     }
-    window.setTimeout(() => setExportNotice(null), 4000)
   }
 
   const handleSlashCommand = (commandId: string) => {
@@ -1123,6 +1488,7 @@ export const ChatPane: React.FC = () => {
 
   const handleQuickStartSession = async (overridePrompt?: string) => {
     if (!activeProject || quickLaunching) return
+    const isBlankSession = overridePrompt === ''
     const text = (overridePrompt ?? quickPrompt).trim()
     setQuickLaunching(true)
     try {
@@ -1131,7 +1497,9 @@ export const ChatPane: React.FC = () => {
         engine: quickEngine,
         mode: !caps.canUseAutoMode && quickMode === 'auto' ? 'approve-edits' : quickMode
       })
-      setQuickPrompt('')
+      if (!isBlankSession && overridePrompt === undefined) {
+        setQuickPrompt('')
+      }
       if (text) {
         void sendPrompt({
           sessionId: created.id,
@@ -1140,6 +1508,11 @@ export const ChatPane: React.FC = () => {
           model: created.model
         })
       }
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        message: `创建会话失败：${err instanceof Error ? err.message : String(err)}`
+      })
     } finally {
       setQuickLaunching(false)
     }
@@ -1149,206 +1522,219 @@ export const ChatPane: React.FC = () => {
   if (!activeSession) {
     return (
       <section className="panel chat-pane">
-        <div className="chat-empty-state">
-          <div className="chat-empty-hero">
-            <div className="chat-empty-icon">
-              <Sparkles size={22} strokeWidth={1.9} />
+        <div className="chat-empty-scroll">
+          <div className="chat-empty-state">
+            <div className="chat-empty-hero">
+              <div className="chat-empty-icon">
+                <Sparkles size={22} strokeWidth={1.9} />
+              </div>
+              <h2>
+                {activeProject ? `在「${activeProject.name}」开始新对话` : '欢迎使用 Patchbay'}
+              </h2>
+              <p>
+                {activeProject
+                  ? '直接输入指令即可创建会话并开聊，支持 Antigravity 与 Codex 双引擎协同；右侧文件树、Diff、Git/SVN 与终端已独立就绪。'
+                  : '在左侧添加本地项目目录后即可启动 Antigravity 或 Codex 会话，并获得全文内联 Diff、Git/SVN 审阅与 Token 可观测能力。'}
+              </p>
             </div>
-            <h2>
-              {activeProject ? `在「${activeProject.name}」开始新对话` : '欢迎使用 Patchbay'}
-            </h2>
-            <p>
-              {activeProject
-                ? '直接输入指令即可创建会话并开聊，支持 Antigravity 与 Codex 双引擎协同；右侧文件树、Diff、Git/SVN 与终端已独立就绪。'
-                : '在左侧添加本地项目目录后即可启动 Antigravity 或 Codex 会话，并获得全文内联 Diff、Git/SVN 审阅与 Token 可观测能力。'}
-            </p>
-          </div>
 
-          {activeProject ? (
-            <>
-              <div className="quick-launcher-card" ref={quickCardRef}>
-                {quickModeOpen && (
-                  <div
-                    className="composer-picker-popover composer-mode-popover"
-                    role="listbox"
-                    aria-label="选择新建会话权限模式"
-                  >
-                    <div className="composer-picker-list">
-                      {COMPOSER_MODES.map((item) => {
-                        const disabled = item.id === 'auto' && !caps.canUseAutoMode
-                        const selected = quickMode === item.id
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            disabled={disabled}
-                            className={`composer-picker-option composer-mode-option tone-${item.tone}${
-                              selected ? ' is-selected' : ''
-                            }`}
-                            onClick={() => {
-                              if (disabled) return
-                              setQuickMode(item.id)
-                              setQuickModeOpen(false)
-                            }}
-                          >
-                            <span className={`composer-mode-option-icon tone-${item.tone}`}>
-                              {item.id === 'read-only' ? (
-                                <Shield size={13} />
-                              ) : item.id === 'approve-edits' ? (
-                                <Hand size={13} />
-                              ) : (
-                                <Zap size={13} />
-                              )}
-                            </span>
-                            <div className="composer-picker-option-main">
-                              <div className="composer-picker-option-title">
-                                <span>{item.label}</span>
-                              </div>
-                              <span className="composer-picker-option-desc ellipsis">
-                                {disabled
-                                  ? caps.autoModeReason ?? '远端策略已禁用'
-                                  : item.shortDescription}
+            {activeProject ? (
+              <>
+                <div className="quick-launcher-card" ref={quickCardRef}>
+                  {quickModeOpen && (
+                    <div
+                      className="composer-picker-popover composer-mode-popover"
+                      role="listbox"
+                      aria-label="选择新建会话权限模式"
+                    >
+                      <div className="composer-picker-list">
+                        {COMPOSER_MODES.map((item) => {
+                          const disabled = item.id === 'auto' && !caps.canUseAutoMode
+                          const selected = quickMode === item.id
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              disabled={disabled}
+                              className={`composer-picker-option composer-mode-option tone-${item.tone}${
+                                selected ? ' is-selected' : ''
+                              }`}
+                              onClick={() => {
+                                if (disabled) return
+                                setQuickMode(item.id)
+                                setQuickModeOpen(false)
+                              }}
+                            >
+                              <span className={`composer-mode-option-icon tone-${item.tone}`}>
+                                {item.id === 'read-only' ? (
+                                  <Shield size={13} />
+                                ) : item.id === 'approve-edits' ? (
+                                  <Hand size={13} />
+                                ) : (
+                                  <Zap size={13} />
+                                )}
                               </span>
-                            </div>
-                            {selected && <Check size={13} className="composer-picker-check" />}
-                          </button>
-                        )
-                      })}
+                              <div className="composer-picker-option-main">
+                                <div className="composer-picker-option-title">
+                                  <span>{item.label}</span>
+                                </div>
+                                <span className="composer-picker-option-desc ellipsis">
+                                  {disabled
+                                    ? caps.autoModeReason ?? '远端策略已禁用'
+                                    : item.shortDescription}
+                                </span>
+                              </div>
+                              {selected && <Check size={13} className="composer-picker-check" />}
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
-                <textarea
-                  rows={3}
-                  className="composer-textarea"
-                  style={{ minHeight: 64, padding: '4px 4px 0' }}
-                  placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述你想在 ${activeProject.name} 中完成的任务… (Enter 立即创建并发送)`}
-                  value={quickPrompt}
-                  disabled={quickLaunching}
-                  onChange={(e) => setQuickPrompt(e.target.value)}
-                  onCompositionStart={() => {
-                    quickComposingRef.current = true
-                  }}
-                  onCompositionEnd={() => {
-                    quickComposingRef.current = false
-                  }}
-                  onKeyDown={(e) => {
-                    if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
-                      return
-                    }
-                    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-                      e.preventDefault()
-                      if (quickPrompt.trim()) void handleQuickStartSession()
-                    }
-                  }}
-                />
-                <div className="composer-toolbar" style={{ padding: '4px 0 0' }}>
-                  <div className="composer-toolbar-left">
-                    <div className="mode-lock">
-                      <button
-                        type="button"
-                        className={quickEngine === 'agy' ? 'active' : ''}
-                        onClick={() => setQuickEngine('agy')}
-                      >
-                        Antigravity
-                      </button>
-                      <button
-                        type="button"
-                        className={quickEngine === 'codex' ? 'active auto' : ''}
-                        onClick={() => setQuickEngine('codex')}
-                      >
-                        Codex
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="composer-toolbar-right">
-                    {(() => {
-                      const qMeta = getComposerModeMeta(quickMode)
-                      return (
+                  )}
+                  <textarea
+                    ref={quickTextareaRef}
+                    rows={3}
+                    className="composer-textarea"
+                    style={{ minHeight: 64, padding: '4px 4px 0' }}
+                    placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述你想在 ${activeProject.name} 中完成的任务… (Enter 立即创建并发送)`}
+                    value={quickPrompt}
+                    disabled={quickLaunching}
+                    onChange={(e) => setQuickPrompt(e.target.value)}
+                    onCompositionStart={() => {
+                      quickComposingRef.current = true
+                    }}
+                    onCompositionEnd={() => {
+                      quickComposingRef.current = false
+                    }}
+                    onKeyDown={(e) => {
+                      if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                        return
+                      }
+                      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+                        e.preventDefault()
+                        if (quickPrompt.trim()) void handleQuickStartSession()
+                      }
+                    }}
+                  />
+                  <div className="composer-toolbar" style={{ padding: '4px 0 0' }}>
+                    <div className="composer-toolbar-left">
+                      <div className="mode-lock">
                         <button
                           type="button"
-                          className={`composer-picker-trigger composer-mode-trigger tone-${qMeta.tone}${
-                            quickModeOpen ? ' open' : ''
-                          }`}
-                          aria-haspopup="listbox"
-                          aria-expanded={quickModeOpen}
-                          title={`权限模式：${qMeta.label}（点击切换）`}
-                          onClick={() => setQuickModeOpen((v) => !v)}
+                          className={quickEngine === 'agy' ? 'active' : ''}
+                          onClick={() => setQuickEngine('agy')}
                         >
-                          {quickMode === 'read-only' ? (
-                            <Shield size={13} />
-                          ) : quickMode === 'approve-edits' ? (
-                            <Hand size={13} />
-                          ) : (
-                            <Zap size={13} />
-                          )}
-                          <span className="composer-picker-primary">{qMeta.label}</span>
-                          <ChevronDown
-                            size={11}
-                            className={`composer-picker-chevron${quickModeOpen ? ' open' : ''}`}
-                          />
+                          Antigravity
                         </button>
-                      )
-                    })()}
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={quickLaunching}
-                      onClick={() => void handleQuickStartSession('')}
-                    >
-                      仅建空白会话
-                    </button>
-                    <button
-                      type="button"
-                      className="composer-send-btn"
-                      disabled={quickLaunching || !quickPrompt.trim()}
-                      title="创建会话并发送"
-                      onClick={() => void handleQuickStartSession()}
-                    >
-                      {quickLaunching ? (
-                        <Loader2 size={14} className="spin" />
-                      ) : (
-                        <ArrowUp size={16} strokeWidth={2.4} />
-                      )}
-                    </button>
+                        <button
+                          type="button"
+                          className={quickEngine === 'codex' ? 'active auto' : ''}
+                          onClick={() => setQuickEngine('codex')}
+                        >
+                          Codex
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="composer-toolbar-right">
+                      {(() => {
+                        const qMeta = getComposerModeMeta(quickMode)
+                        return (
+                          <button
+                            type="button"
+                            className={`composer-picker-trigger composer-mode-trigger tone-${qMeta.tone}${
+                              quickModeOpen ? ' open' : ''
+                            }`}
+                            aria-haspopup="listbox"
+                            aria-expanded={quickModeOpen}
+                            title={`权限模式：${qMeta.label}（点击切换）`}
+                            onClick={() => setQuickModeOpen((v) => !v)}
+                          >
+                            {quickMode === 'read-only' ? (
+                              <Shield size={13} />
+                            ) : quickMode === 'approve-edits' ? (
+                              <Hand size={13} />
+                            ) : (
+                              <Zap size={13} />
+                            )}
+                            <span className="composer-picker-primary">{qMeta.label}</span>
+                            <ChevronDown
+                              size={11}
+                              className={`composer-picker-chevron${quickModeOpen ? ' open' : ''}`}
+                            />
+                          </button>
+                        )
+                      })()}
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={quickLaunching}
+                        title="创建空白会话并保留当前草稿"
+                        onClick={() => void handleQuickStartSession('')}
+                      >
+                        仅建空白会话
+                      </button>
+                      <button
+                        type="button"
+                        className="composer-send-btn"
+                        disabled={quickLaunching || !quickPrompt.trim()}
+                        title="创建会话并发送"
+                        onClick={() => void handleQuickStartSession()}
+                      >
+                        {quickLaunching ? (
+                          <Loader2 size={14} className="spin" />
+                        ) : (
+                          <ArrowUp size={16} strokeWidth={2.4} />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="starter-grid">
-                {STARTER_PROMPTS.map((item) => {
-                  const Icon = item.icon
-                  return (
-                    <button
-                      key={item.title}
-                      type="button"
-                      className="starter-card"
-                      disabled={quickLaunching}
-                      onClick={() => setQuickPrompt(item.prompt)}
-                    >
-                      <span className="starter-card-title">
-                        <Icon size={13} style={{ color: '#93c5fd' }} />
-                        {item.title}
-                      </span>
-                      <span className="starter-card-desc">{item.desc}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="primary"
-              style={{ padding: '8px 16px', fontSize: 13 }}
-              disabled={!caps.canManageHostProjects}
-              onClick={() => void addProjectViaDialog()}
-            >
-              添加本地项目目录
-            </button>
-          )}
+                <div className="starter-grid">
+                  {STARTER_PROMPTS.map((item) => {
+                    const Icon = item.icon
+                    return (
+                      <button
+                        key={item.title}
+                        type="button"
+                        className="starter-card"
+                        disabled={quickLaunching}
+                        onClick={() => {
+                          setQuickPrompt(item.prompt)
+                          window.requestAnimationFrame(() => {
+                            const ta = quickTextareaRef.current
+                            if (!ta) return
+                            ta.focus()
+                            const len = ta.value.length
+                            ta.setSelectionRange(len, len)
+                          })
+                        }}
+                      >
+                        <span className="starter-card-title">
+                          <Icon size={13} style={{ color: 'var(--tone-info-text)' }} />
+                          {item.title}
+                        </span>
+                        <span className="starter-card-desc">{item.desc}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                style={{ padding: '8px 16px', fontSize: 13 }}
+                disabled={!caps.canManageHostProjects}
+                onClick={() => void addProjectViaDialog()}
+              >
+                添加本地项目目录
+              </button>
+            )}
+          </div>
         </div>
       </section>
     )
@@ -1364,206 +1750,213 @@ export const ChatPane: React.FC = () => {
 
   return (
     <section className="panel chat-pane">
-      {/* Sleek Single-Row Session Header */}
-      <div className="chat-header">
-        <div className="chat-header-left">
-          <span className={`badge ${activeSession.engine}`}>
-            {activeSession.engine === 'agy' ? 'AGY' : 'Codex'}
-          </span>
-
-          {editingTitle ? (
-            <input
-              className="chat-title-input"
-              value={titleDraft}
-              autoFocus
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={commitTitleRename}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitTitleRename()
-                if (e.key === 'Escape') setEditingTitle(false)
-              }}
-            />
-          ) : (
-            <strong
-              className="chat-title-text ellipsis"
-              title={`${activeSession.title}（双击重命名）`}
-              onDoubleClick={() => {
-                setTitleDraft(activeSession.title)
-                setEditingTitle(true)
-              }}
-            >
-              {activeSession.title}
-            </strong>
-          )}
-
-          {activeSession.tags.length > 0 && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              {activeSession.tags.slice(0, 2).map((tag) => (
-                <span key={tag} className="badge" style={{ fontSize: 10.5 }}>
-                  #{tag}
-                </span>
-              ))}
-              {activeSession.tags.length > 2 && (
-                <span className="badge" style={{ fontSize: 10.5 }}>
-                  +{activeSession.tags.length - 2}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="chat-header-right">
-          <button
-            type="button"
-            className={`icon-btn ${tagsOpen ? 'is-active' : ''}`}
-            title="管理会话标签"
-            onClick={() => {
-              setTagsOpen((v) => !v)
-              setExportOpen(false)
-            }}
-          >
-            <Tag size={14} />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title="切换引擎继续（生成跨引擎交接包，原会话保持独立）"
-            disabled={Boolean(runningWorkflow) || isSending}
-            onClick={() => setSwitchModalOpen(true)}
-          >
-            <ArrowLeftRight size={14} />
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${exportOpen ? 'is-active' : ''}`}
-            title="导出干净 GFM Markdown (/export)"
-            onClick={() => {
-              setExportOpen((v) => !v)
-              setTagsOpen(false)
-            }}
-          >
-            <Download size={14} />
-          </button>
-        </div>
-      </div>
-
-      {/* On-demand Tags Bar */}
-      {tagsOpen && (
-        <div className="chat-sub-popover">
-          <span style={{ color: 'var(--text-2)' }}>会话标签：</span>
-          {activeSession.tags.map((tag) => (
-            <span key={tag} className="badge">
-              #{tag}
-              <button
-                type="button"
-                className="ghost"
-                style={{ padding: '0 2px', fontSize: 10 }}
-                onClick={() =>
-                  void updateSession(activeSession.id, {
-                    tags: activeSession.tags.filter((t) => t !== tag)
-                  })
-                }
-              >
-                <X size={10} />
-              </button>
+      {/* Sleek Single-Row Session Header + Popover Root */}
+      <div className="chat-header-group" ref={headerPopoverRootRef}>
+        <div className="chat-header">
+          <div className="chat-header-left">
+            <span className={`badge ${activeSession.engine}`}>
+              {activeSession.engine === 'agy' ? 'AGY' : 'Codex'}
             </span>
-          ))}
-          <input
-            placeholder="输入标签按回车添加..."
-            value={tagDraft}
-            autoFocus
-            onChange={(e) => setTagDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && tagDraft.trim()) {
-                const next = tagDraft.trim()
-                if (!activeSession.tags.includes(next)) {
-                  void updateSession(activeSession.id, {
-                    tags: [...activeSession.tags, next]
-                  })
-                }
-                setTagDraft('')
-              } else if (e.key === 'Escape') {
-                setTagsOpen(false)
-              }
-            }}
-            style={{ width: 140, height: 26, padding: '2px 8px', fontSize: 11.5 }}
-          />
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            style={{ marginLeft: 'auto' }}
-            onClick={() => setTagsOpen(false)}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      )}
 
-      {/* On-demand Markdown Export Options Popover */}
-      {exportOpen && (
-        <div className="chat-sub-popover">
-          <span style={{ color: 'var(--text-2)', fontWeight: 600 }}>导出 GFM Markdown：</span>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <input
-              type="checkbox"
-              checked={exportOpts.includeUsageHeader}
-              onChange={(e) =>
-                setExportOpts((o) => ({ ...o, includeUsageHeader: e.target.checked }))
-              }
-            />
-            Token 头
-          </label>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <input
-              type="checkbox"
-              checked={exportOpts.includeToolCalls}
-              onChange={(e) =>
-                setExportOpts((o) => ({ ...o, includeToolCalls: e.target.checked }))
-              }
-            />
-            工具块
-          </label>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <input
-              type="checkbox"
-              checked={exportOpts.includeThinking}
-              onChange={(e) =>
-                setExportOpts((o) => ({ ...o, includeThinking: e.target.checked }))
-              }
-            />
-            思考过程
-          </label>
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button type="button" onClick={() => void handleExport(false)}>
-              <Copy size={12} />
-              复制
-            </button>
+            {editingTitle ? (
+              <input
+                className="chat-title-input"
+                value={titleDraft}
+                autoFocus
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={commitTitleRename}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitTitleRename()
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setEditingTitle(false)
+                  }
+                }}
+              />
+            ) : (
+              <strong
+                className="chat-title-text ellipsis"
+                title={`${activeSession.title}（双击重命名）`}
+                onDoubleClick={() => {
+                  setTitleDraft(activeSession.title)
+                  setEditingTitle(true)
+                }}
+              >
+                {activeSession.title}
+              </strong>
+            )}
+
+            {activeSession.tags.length > 0 && (
+              <div className="chat-header-tags">
+                {activeSession.tags.slice(0, 2).map((tag) => (
+                  <span key={tag} className="badge chat-header-tag-pill" title={`#${tag}`}>
+                    #{tag}
+                  </span>
+                ))}
+                {activeSession.tags.length > 2 && (
+                  <span className="badge chat-header-tag-pill">
+                    +{activeSession.tags.length - 2}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="chat-header-right">
             <button
               type="button"
-              className="primary"
-              disabled={!caps.canSaveExportToHostDisk}
-              title={
-                caps.canSaveExportToHostDisk
-                  ? '保存到本地磁盘'
-                  : caps.saveExportToHostDiskReason ?? undefined
-              }
-              onClick={() => void handleExport(true)}
+              className={`icon-btn ${tagsOpen ? 'is-active' : ''}`}
+              title="管理会话标签"
+              aria-expanded={tagsOpen}
+              onClick={() => {
+                setTagsOpen((v) => !v)
+                setExportOpen(false)
+              }}
             >
-              <Download size={12} />
-              保存 .md
+              <Tag size={14} />
             </button>
+
+            <button
+              type="button"
+              className="icon-btn"
+              title="切换引擎继续（生成跨引擎交接包，原会话保持独立）"
+              disabled={Boolean(runningWorkflow) || isSending}
+              onClick={() => setSwitchModalOpen(true)}
+            >
+              <ArrowLeftRight size={14} />
+            </button>
+
+            <button
+              type="button"
+              className={`icon-btn ${exportOpen ? 'is-active' : ''}`}
+              title="导出干净 GFM Markdown (/export)"
+              aria-expanded={exportOpen}
+              onClick={() => {
+                setExportOpen((v) => !v)
+                setTagsOpen(false)
+              }}
+            >
+              <Download size={14} />
+            </button>
+          </div>
+        </div>
+
+        {/* On-demand Tags Bar */}
+        {tagsOpen && (
+          <div className="chat-sub-popover">
+            <span style={{ color: 'var(--text-2)' }}>会话标签：</span>
+            {activeSession.tags.map((tag) => (
+              <span key={tag} className="badge">
+                #{tag}
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ padding: '0 2px', fontSize: 10 }}
+                  onClick={() =>
+                    void updateSession(activeSession.id, {
+                      tags: activeSession.tags.filter((t) => t !== tag)
+                    })
+                  }
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
+            <input
+              placeholder="输入标签按回车添加..."
+              value={tagDraft}
+              autoFocus
+              onChange={(e) => setTagDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && tagDraft.trim()) {
+                  const next = tagDraft.trim()
+                  if (!activeSession.tags.includes(next)) {
+                    void updateSession(activeSession.id, {
+                      tags: [...activeSession.tags, next]
+                    })
+                  }
+                  setTagDraft('')
+                }
+              }}
+              style={{ width: 140, height: 26, padding: '2px 8px', fontSize: 11.5 }}
+            />
             <button
               type="button"
               className="icon-btn icon-btn-sm"
-              onClick={() => setExportOpen(false)}
+              style={{ marginLeft: 'auto' }}
+              aria-label="关闭标签栏"
+              onClick={() => setTagsOpen(false)}
             >
               <X size={13} />
             </button>
           </div>
-        </div>
-      )}
+        )}
+
+        {/* On-demand Markdown Export Options Popover */}
+        {exportOpen && (
+          <div className="chat-sub-popover">
+            <span style={{ color: 'var(--text-2)', fontWeight: 600 }}>导出 GFM Markdown：</span>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                checked={exportOpts.includeUsageHeader}
+                onChange={(e) =>
+                  setExportOpts((o) => ({ ...o, includeUsageHeader: e.target.checked }))
+                }
+              />
+              Token 头
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                checked={exportOpts.includeToolCalls}
+                onChange={(e) =>
+                  setExportOpts((o) => ({ ...o, includeToolCalls: e.target.checked }))
+                }
+              />
+              工具块
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                checked={exportOpts.includeThinking}
+                onChange={(e) =>
+                  setExportOpts((o) => ({ ...o, includeThinking: e.target.checked }))
+                }
+              />
+              思考过程
+            </label>
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button type="button" onClick={() => void handleExport(false)}>
+                <Copy size={12} />
+                复制
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={!caps.canSaveExportToHostDisk}
+                title={
+                  caps.canSaveExportToHostDisk
+                    ? '保存到本地磁盘'
+                    : caps.saveExportToHostDiskReason ?? undefined
+                }
+                onClick={() => void handleExport(true)}
+              >
+                <Download size={12} />
+                保存 .md
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                aria-label="关闭导出选项"
+                onClick={() => setExportOpen(false)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Session Lineage Bar (Parent <-> Child Bidirectional Jump + Handoff Preview) */}
       {lineage && (lineage.parent || lineage.children.length > 0 || lineage.handoffFileName) && (
@@ -1628,44 +2021,119 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
-      {(exportNotice || resumeNotice) && (
-        <div className="chat-notice-banner">
-          <CheckCircle2 size={13} />
-          <span>{resumeNotice ?? exportNotice}</span>
+      {chatNotice && (
+        <div
+          className={`chat-notice-banner tone-${chatNotice.tone}`}
+          role={chatNotice.tone === 'error' ? 'alert' : 'status'}
+        >
+          {chatNotice.tone === 'error' ? (
+            <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+          ) : (
+            <CheckCircle2 size={13} style={{ flexShrink: 0 }} />
+          )}
+          <span className="chat-notice-text">{chatNotice.message}</span>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm chat-notice-close"
+            title="关闭提示"
+            aria-label="关闭提示"
+            onClick={clearChatNotice}
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
 
       {/* Pending Approvals Banner */}
       {approvals.length > 0 && (
         <div className="approval-banner">
-          {approvals.map((req) => (
-            <div key={req.requestId} className="approval-row">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <strong style={{ color: '#fcd34d', fontSize: 12 }}>
-                  待审批 · {req.kind === 'file' ? '文件修改' : req.kind === 'command' ? '命令执行' : '操作'}
-                </strong>
-                <div style={{ color: 'var(--text-0)', fontSize: 12.5, marginTop: 2, wordBreak: 'break-word' }}>
-                  {req.summary}
+          {approvals.map((req) => {
+            const risk = resolveApprovalRiskMeta(req.kind)
+            const payloadPreview = formatApprovalPayloadPreview(req.rawPayload)
+            const isPayloadOpen = Boolean(expandedApprovalIds[req.requestId])
+            const pendingDecision = respondingApprovalIds[req.requestId] ?? null
+            const isSubmitting = pendingDecision !== null
+            return (
+              <div key={req.requestId} className={`approval-row risk-${risk.level}`}>
+                <div className="approval-row-top">
+                  <div className="approval-row-main">
+                    <div className="approval-row-header">
+                      <span className={`approval-kind-title risk-${risk.level}`}>
+                        {req.kind === 'command' ? (
+                          <Terminal size={12} />
+                        ) : (
+                          <ShieldAlert size={12} />
+                        )}
+                        <strong>待审批 · {risk.kindLabel}</strong>
+                      </span>
+                      <span className={`approval-risk-badge risk-${risk.level}`}>
+                        {risk.riskBadge}
+                      </span>
+                      <span className="approval-risk-hint ellipsis">{risk.hint}</span>
+                    </div>
+                    <div className="approval-summary-text">{req.summary}</div>
+                    {payloadPreview.hasPayload && (
+                      <button
+                        type="button"
+                        className="ghost approval-payload-toggle"
+                        aria-expanded={isPayloadOpen}
+                        onClick={() =>
+                          setExpandedApprovalIds((prev) => ({
+                            ...prev,
+                            [req.requestId]: !prev[req.requestId]
+                          }))
+                        }
+                      >
+                        <ChevronRight
+                          size={11}
+                          className={`fold-chevron${isPayloadOpen ? ' open' : ''}`}
+                        />
+                        <span>{isPayloadOpen ? '收起原始负载' : '查看完整参数 / 原始负载'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="approval-row-actions">
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={isSubmitting}
+                      onClick={() => void handleRespondApproval(activeSession.id, req.requestId, 'deny')}
+                    >
+                      {pendingDecision === 'deny' && <Loader2 size={12} className="spin" />}
+                      {pendingDecision === 'deny' ? '处理中…' : '拒绝'}
+                    </button>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={isSubmitting}
+                      onClick={() => void handleRespondApproval(activeSession.id, req.requestId, 'allow')}
+                    >
+                      {pendingDecision === 'allow' && <Loader2 size={12} className="spin" />}
+                      {pendingDecision === 'allow' ? '处理中…' : '允许'}
+                    </button>
+                  </div>
                 </div>
+
+                {isPayloadOpen && payloadPreview.hasPayload && (
+                  <div className="approval-payload-box">
+                    {payloadPreview.highlights.length > 0 && (
+                      <div className="approval-payload-highlights">
+                        {payloadPreview.highlights.map((h, idx) => (
+                          <div key={`${h.label}-${idx}`} className="approval-payload-kv">
+                            <span className="approval-payload-k">{h.label}</span>
+                            <code className="approval-payload-v">{h.value}</code>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {payloadPreview.rawJson && (
+                      <pre className="approval-payload-pre">{payloadPreview.rawJson}</pre>
+                    )}
+                  </div>
+                )}
               </div>
-              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => void respondApproval(activeSession.id, req.requestId, 'deny')}
-                >
-                  拒绝
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void respondApproval(activeSession.id, req.requestId, 'allow')}
-                >
-                  允许
-                </button>
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -1716,192 +2184,211 @@ export const ChatPane: React.FC = () => {
             if (el) {
               const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
               isNearBottomRef.current = nearBottom
-              setShowScrollBottom(!nearBottom && messages.length > 2)
+              setShowScrollBottom(
+                shouldShowScrollToBottom({
+                  scrollHeight: el.scrollHeight,
+                  scrollTop: el.scrollTop,
+                  clientHeight: el.clientHeight
+                })
+              )
             }
             onVirtualScroll()
           }}
           onClick={handleMarkdownClick}
           onContextMenu={(e) => void handleMarkdownContextMenu(e)}
         >
-          {messages.length === 0 && !streaming && !isSending && !displayErrorText ? (
-            <div className="chat-empty-state" style={{ paddingTop: 40 }}>
-              <div className="chat-empty-hero">
-                <div className="chat-empty-icon">
-                  <Bot size={22} strokeWidth={1.8} />
+          {messages.length === 0 && !streaming && !isSending && !visibleErrorText ? (
+            <div className="chat-empty-scroll">
+              <div className="chat-empty-state" style={{ paddingTop: 40 }}>
+                <div className="chat-empty-hero">
+                  <div className="chat-empty-icon">
+                    <Bot size={22} strokeWidth={1.8} />
+                  </div>
+                  <h2>{activeSession.engine === 'agy' ? 'Antigravity 已就绪' : 'Codex 已就绪'}</h2>
+                  <p>
+                    {activeProject ? `当前工作区：${activeProject.name}` : '准备就绪'} · 输入 <code>@</code>{' '}
+                    可模糊引用文件，输入 <code>/</code> 可调用快捷命令。
+                  </p>
                 </div>
-                <h2>{activeSession.engine === 'agy' ? 'Antigravity 已就绪' : 'Codex 已就绪'}</h2>
-                <p>
-                  {activeProject ? `当前工作区：${activeProject.name}` : '准备就绪'} · 输入 <code>@</code>{' '}
-                  可模糊引用文件，输入 <code>/</code> 可调用快捷命令。
-                </p>
-              </div>
-              <div className="starter-grid">
-                {STARTER_PROMPTS.map((item) => {
-                  const Icon = item.icon
-                  return (
-                    <button
-                      key={item.title}
-                      type="button"
-                      className="starter-card"
-                      onClick={() => {
-                        setPromptText(item.prompt)
-                        setFocusSignal((n) => n + 1)
-                      }}
-                    >
-                      <span className="starter-card-title">
-                        <Icon size={13} style={{ color: '#93c5fd' }} />
-                        {item.title}
-                      </span>
-                      <span className="starter-card-desc">{item.desc}</span>
-                    </button>
-                  )
-                })}
+                <div className="starter-grid">
+                  {STARTER_PROMPTS.map((item) => {
+                    const Icon = item.icon
+                    return (
+                      <button
+                        key={item.title}
+                        type="button"
+                        className="starter-card"
+                        onClick={() => {
+                          setPromptText(item.prompt)
+                          setFocusSignal((n) => n + 1)
+                        }}
+                      >
+                        <span className="starter-card-title">
+                          <Icon size={13} style={{ color: 'var(--tone-info-text)' }} />
+                          {item.title}
+                        </span>
+                        <span className="starter-card-desc">{item.desc}</span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
             </div>
           ) : (
             <div className="chat-column">
-              {messageRange.paddingTop > 0 && (
-                <div style={{ height: messageRange.paddingTop, flexShrink: 0 }} aria-hidden="true" />
-              )}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: CHAT_MESSAGE_GAP }}>
-                {visibleMessages.map((msg) => (
-                  <div key={msg.id} ref={measureMessageEl(msg.id)}>
-                    <ChatMessageCard
-                      msg={msg}
-                      engine={activeSession.engine}
-                      onReusePrompt={handleReusePrompt}
-                    />
-                  </div>
-                ))}
-              </div>
-              {messageRange.paddingBottom > 0 && (
+              {messages.length > 0 && (
                 <div
-                  style={{ height: messageRange.paddingBottom, flexShrink: 0 }}
-                  aria-hidden="true"
-                />
+                  className="chat-virtual-list"
+                  style={{
+                    paddingTop: messageRange.paddingTop,
+                    paddingBottom: virtualPaddingBottom
+                  }}
+                >
+                  {visibleMessages.map((msg) => (
+                    <div key={msg.id} ref={measureMessageEl(msg.id)}>
+                      <ChatMessageCard
+                        msg={msg}
+                        engine={activeSession.engine}
+                        inheritedFold={inheritedFoldByMsgId[msg.id]}
+                        onReusePrompt={handleReusePrompt}
+                        onOpenWorkspacePath={handleOpenToolWorkspacePath}
+                      />
+                    </div>
+                  ))}
+                </div>
               )}
 
-              {/* Live Streaming Turn */}
-              {streaming && (
-                <div className="msg-row assistant">
-                  <div className="msg-article-assistant streaming">
-                    <div className="msg-header">
-                      <div className="msg-header-left">
-                        <span className={`msg-avatar ${activeSession.engine}`}>
-                          <Loader2 size={12} className="spin" />
-                        </span>
-                        <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
-                          {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
-                        </strong>
-                        <span style={{ color: '#93c5fd' }}>
-                          {resolveStreamingPhaseLabel(streaming)}
-                        </span>
-                        {turnElapsedSec !== null && (
-                          <span className="turn-elapsed-badge">
-                            {formatElapsedDuration(turnElapsedSec)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {streaming.warnings.length > 0 && (
-                      <div style={{ color: '#fcd34d', fontSize: 12, marginBottom: 8 }}>
-                        {streaming.warnings.map((w, i) => (
-                          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <AlertTriangle size={12} />
-                            <span>{w}</span>
+              {(streaming || isSending || visibleErrorText) && (
+                <div className="chat-live-tail">
+                  {/* Live Streaming Turn */}
+                  {streaming && (
+                    <div className="msg-row assistant">
+                      <div className="msg-article-assistant streaming">
+                        <div className="msg-header">
+                          <div className="msg-header-left">
+                            <span className={`msg-avatar ${activeSession.engine}`}>
+                              <Loader2 size={12} className="spin" />
+                            </span>
+                            <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
+                              {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
+                            </strong>
+                            <span style={{ color: 'var(--tone-info-text)' }}>
+                              {resolveStreamingPhaseLabel(streaming)}
+                            </span>
+                            <TurnElapsedBadge
+                              startedAt={turnStartedAt}
+                              sessionKey={activeSessionId}
+                            />
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        </div>
 
-                    {streaming.thinking && (
-                      <ThinkingFold
-                        thinking={streaming.thinking}
-                        isActivelyThinking={isActivelyThinking}
-                        open={streamThinkingOpen}
-                        onToggle={toggleStreamThinking}
-                      />
-                    )}
+                        {streaming.warnings.length > 0 && (
+                          <div className="msg-warnings-box">
+                            {streaming.warnings.map((w, i) => (
+                              <div key={i} className="msg-warning-item">
+                                <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                                <span>{w}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
-                    {streaming.toolCalls.length > 0 && (
-                      <ToolCallsFold
-                        toolCalls={streaming.toolCalls}
-                        isStreaming
-                        open={streamToolsOpen}
-                        onToggle={toggleStreamTools}
-                      />
-                    )}
+                        {streaming.thinking && (
+                          <ThinkingFold
+                            thinking={streaming.thinking}
+                            isActivelyThinking={isActivelyThinking}
+                            open={streamThinkingOpen}
+                            onToggle={toggleStreamThinking}
+                          />
+                        )}
 
-                    {streaming.text.length > 0 && (
-                      <div
-                        className="md-body"
-                        dangerouslySetInnerHTML={{
-                          __html: renderMarkdownHtml(streaming.text)
-                        }}
-                      />
-                    )}
-                  </div>
-                </div>
-              )}
+                        {streaming.toolCalls.length > 0 && (
+                          <ToolCallsFold
+                            toolCalls={streaming.toolCalls}
+                            isStreaming
+                            open={streamToolsOpen}
+                            onToggle={toggleStreamTools}
+                            onOpenWorkspacePath={handleOpenToolWorkspacePath}
+                          />
+                        )}
 
-              {/* Pending Turn Indicator before first turn.started event */}
-              {!streaming && isSending && (
-                <div className="msg-row assistant">
-                  <div className="msg-article-assistant streaming">
-                    <div className="msg-header">
-                      <div className="msg-header-left">
-                        <span className={`msg-avatar ${activeSession.engine}`}>
-                          <Loader2 size={12} className="spin" />
-                        </span>
-                        <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
-                          {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
-                        </strong>
-                        <span style={{ color: '#93c5fd' }}>正在启动…</span>
-                        {turnElapsedSec !== null && (
-                          <span className="turn-elapsed-badge">
-                            {formatElapsedDuration(turnElapsedSec)}
-                          </span>
+                        {streamingRenderedHtml.length > 0 && (
+                          <div
+                            className="md-body"
+                            dangerouslySetInnerHTML={{
+                              __html: streamingRenderedHtml
+                            }}
+                          />
                         )}
                       </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {/* Recoverable Crash / Error Card */}
-              {displayErrorText && (
-                <div className="chat-error-card">
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span
-                        className="badge"
-                        style={{ background: 'rgba(248, 113, 113, 0.22)', color: '#fecaca' }}
-                      >
-                        <AlertTriangle size={11} />
-                        {errorKindLabel}
-                      </span>
-                      {canResumeSession && (
-                        <span style={{ fontSize: 11, color: '#fecaca', opacity: 0.85 }}>
-                          可保留历史上下文一键续接
-                        </span>
+                  {/* Pending Turn Indicator before first turn.started event */}
+                  {!streaming && isSending && (
+                    <div className="msg-row assistant">
+                      <div className="msg-article-assistant streaming">
+                        <div className="msg-header">
+                          <div className="msg-header-left">
+                            <span className={`msg-avatar ${activeSession.engine}`}>
+                              <Loader2 size={12} className="spin" />
+                            </span>
+                            <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
+                              {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
+                            </strong>
+                            <span style={{ color: 'var(--tone-info-text)' }}>正在启动…</span>
+                            <TurnElapsedBadge
+                              startedAt={turnStartedAt}
+                              sessionKey={activeSessionId}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Recoverable Crash / Error Card */}
+                  {visibleErrorText && (
+                    <div className="chat-error-card" role="alert">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="badge chat-error-kind-badge">
+                            <AlertTriangle size={11} />
+                            {errorKindLabel}
+                          </span>
+                          {canResumeSession && (
+                            <span style={{ fontSize: 11, color: 'var(--tone-danger-text)', opacity: 0.85 }}>
+                              可保留历史上下文一键续接
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ wordBreak: 'break-word', fontSize: 12.5 }}>{visibleErrorText}</div>
+                      </div>
+
+                      {canResumeSession ? (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={isResuming || isSending || Boolean(runningWorkflow)}
+                          title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
+                          onClick={() => void handleResumeSession()}
+                          style={{ flexShrink: 0 }}
+                        >
+                          <RotateCcw size={13} />
+                          {isResuming ? '恢复中…' : '恢复会话 (Resume)'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-sm chat-error-dismiss"
+                          title="关闭错误提示"
+                          aria-label="关闭错误提示"
+                          onClick={() => setDismissedErrorKey(currentErrorKey)}
+                        >
+                          <X size={13} />
+                        </button>
                       )}
                     </div>
-                    <div style={{ wordBreak: 'break-word', fontSize: 12.5 }}>{displayErrorText}</div>
-                  </div>
-
-                  {canResumeSession && (
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={isResuming || isSending || Boolean(runningWorkflow)}
-                      title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
-                      onClick={() => void handleResumeSession()}
-                      style={{ flexShrink: 0 }}
-                    >
-                      <RotateCcw size={13} />
-                      {isResuming ? '恢复中…' : '恢复会话 (Resume)'}
-                    </button>
                   )}
                 </div>
               )}
@@ -2016,7 +2503,7 @@ export const ChatPane: React.FC = () => {
                   <div
                     className="md-body"
                     dangerouslySetInnerHTML={{
-                      __html: renderMarkdownHtml(drawerHandoff.content)
+                      __html: drawerHandoffHtml
                     }}
                   />
                 </>

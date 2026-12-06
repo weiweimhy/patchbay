@@ -27,6 +27,22 @@ export interface VariableVirtualRangeInput {
   gap?: number
 }
 
+export interface HeightChangeEntry {
+  key: string
+  prevHeight: number | undefined
+  nextHeight: number
+}
+
+export interface ScrollAnchorCompensationInput {
+  scrollTop: number
+  itemCount: number
+  getItemKey: (index: number) => string
+  estimateSize: (index: number) => number
+  previousMeasuredByKey: ReadonlyMap<string, number>
+  heightChanges: ReadonlyArray<HeightChangeEntry>
+  gap?: number
+}
+
 export interface FlattenedTreeRow {
   entry: FileTreeEntry
   depth: number
@@ -169,6 +185,62 @@ export function computeVariableVirtualRange(input: VariableVirtualRangeInput): V
     totalHeight,
     visibleCount: Math.max(0, endIndex - startIndex)
   }
+}
+
+/**
+ * Computes scrollTop compensation delta when measured heights change for items
+ * strictly above the viewport's first visible item, eliminating upward-scroll jitter.
+ */
+export function computeScrollTopCompensation(input: ScrollAnchorCompensationInput): number {
+  const scrollTop = clampNonNegative(input.scrollTop)
+  const itemCount = Math.max(0, Math.floor(input.itemCount))
+  if (scrollTop <= 0 || itemCount === 0 || input.heightChanges.length === 0) {
+    return 0
+  }
+
+  const gap = clampNonNegative(input.gap ?? 0)
+  const changeByKey = new Map<string, HeightChangeEntry>()
+  for (const entry of input.heightChanges) {
+    if (Number.isFinite(entry.nextHeight) && entry.nextHeight > 0) {
+      changeByKey.set(entry.key, entry)
+    }
+  }
+  if (changeByKey.size === 0) return 0
+
+  let offset = 0
+  let delta = 0
+  for (let i = 0; i < itemCount; i++) {
+    const key = input.getItemKey(i)
+    const prevMeasured = input.previousMeasuredByKey.get(key)
+    const rawOld =
+      prevMeasured !== undefined && Number.isFinite(prevMeasured) && prevMeasured > 0
+        ? prevMeasured
+        : input.estimateSize(i)
+    const oldSize = Math.max(16, Number.isFinite(rawOld) ? rawOld : 48)
+    const trailingGap = i < itemCount - 1 ? gap : 0
+    const bottom = offset + oldSize + trailingGap
+
+    // First item whose bottom enters the viewport is the anchor item; stop before it.
+    if (bottom > scrollTop) {
+      break
+    }
+
+    const change = changeByKey.get(key)
+    if (change) {
+      const oldEffective =
+        change.prevHeight !== undefined && Number.isFinite(change.prevHeight) && change.prevHeight > 0
+          ? Math.max(16, change.prevHeight)
+          : oldSize
+      const nextEffective = Math.max(16, change.nextHeight)
+      delta += nextEffective - oldEffective
+    }
+
+    offset = bottom
+  }
+
+  if (delta === 0) return 0
+  if (scrollTop + delta < 0) return -scrollTop
+  return delta
 }
 
 /**

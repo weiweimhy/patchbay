@@ -1,4 +1,6 @@
-import { Marked, type Tokens } from 'marked'
+import { Marked, Renderer, type Tokens } from 'marked'
+
+export const CODE_BLOCK_COLLAPSE_LINES = 24
 
 function escapeHtml(text: string): string {
   return text
@@ -83,17 +85,29 @@ const safeMarked = new Marked({
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : ''
       return `<a href="${safeHref}"${titleAttr}>${text}</a>`
     },
+    table(token: Tokens.Table): string {
+      const tableHtml = Renderer.prototype.table.call(this, token)
+      return `<div class="md-table-wrap">${tableHtml}</div>`
+    },
     code(token: Tokens.Code): string {
       const rawLang = (token.lang ?? '').trim().split(/\s+/)[0] ?? ''
       const safeLang = escapeHtml(rawLang || 'text')
       const safeCode = escapeHtml(token.text)
+      const lineCount = token.text ? token.text.split(/\r\n|\n/).length : 0
+      const isCollapsible = lineCount > CODE_BLOCK_COLLAPSE_LINES
+      const blockClass = isCollapsible ? 'md-code-block is-collapsible is-collapsed' : 'md-code-block'
+      const lineBadge = lineCount > 0 ? `<span class="md-code-lines">${lineCount} 行</span>` : ''
+      const collapseBtn = isCollapsible
+        ? `<button type="button" class="md-code-expand-btn" data-toggle-code-collapse="1" data-line-count="${lineCount}" aria-expanded="false">展开全部代码（共 ${lineCount} 行）</button>`
+        : ''
       return (
-        `<div class="md-code-block">` +
+        `<div class="${blockClass}">` +
         `<div class="md-code-header">` +
-        `<span class="md-code-lang">${safeLang}</span>` +
+        `<div class="md-code-header-left"><span class="md-code-lang">${safeLang}</span>${lineBadge}</div>` +
         `<button type="button" class="md-code-copy" data-copy-code="1" title="复制代码">复制</button>` +
         `</div>` +
         `<pre><code>${safeCode}</code></pre>` +
+        collapseBtn +
         `</div>`
       )
     },
