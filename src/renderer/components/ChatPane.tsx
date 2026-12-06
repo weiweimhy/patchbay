@@ -33,7 +33,7 @@ import {
   XCircle,
   Zap
 } from 'lucide-react'
-import type { EngineId, UnifiedMode } from '@shared/events'
+import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import type {
   ChatMessage,
   ChatToolCallItem,
@@ -82,8 +82,10 @@ import {
   TOOL_OUTPUT_COLLAPSE_LINES
 } from '../utils/outputTrim'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
 import { COMPOSER_MODES, getComposerModeMeta } from '../utils/composerPickerHelpers'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
+import { HandoffDrawer } from './HandoffDrawer'
 import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { WorkflowCanvas } from './WorkflowCanvas'
@@ -729,9 +731,7 @@ export const ChatPane: React.FC = () => {
   const {
     runsBySession,
     handoffsBySession,
-    drawerHandoff,
-    drawerLoading,
-    drawerError,
+    abortingRunIdBySession,
     loadSessionWorkflows,
     abortWorkflow,
     openHandoffDrawer,
@@ -916,11 +916,6 @@ export const ChatPane: React.FC = () => {
     }
   }, [activeSessionId, sessions])
 
-  useEffect(() => {
-    if (workflowOpen || (!drawerHandoff && !drawerLoading && !drawerError)) return
-    return pushModalEscape(() => closeHandoffDrawer())
-  }, [workflowOpen, drawerHandoff, drawerLoading, drawerError, closeHandoffDrawer])
-
   const messages = useMemo(
     () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
     [activeSessionId, messagesBySession]
@@ -1006,10 +1001,6 @@ export const ChatPane: React.FC = () => {
     () => (streaming?.text ? renderMarkdownHtml(streaming.text) : ''),
     [streaming?.text]
   )
-  const drawerHandoffHtml = useMemo(
-    () => (drawerHandoff?.content ? renderMarkdownHtml(drawerHandoff.content) : ''),
-    [drawerHandoff?.content]
-  )
   const streamingToolSignature = useMemo(() => {
     if (!streaming || streaming.toolCalls.length === 0) return 0
     return streaming.toolCalls.reduce(
@@ -1028,6 +1019,22 @@ export const ChatPane: React.FC = () => {
     () => (activeSessionId ? modelsBySession[activeSessionId] ?? [] : []),
     [activeSessionId, modelsBySession]
   )
+  const targetEngineModels = useMemo<ModelOption[]>(() => {
+    if (!activeSession) return []
+    const targetEngine: EngineId = activeSession.engine === 'agy' ? 'codex' : 'agy'
+    const seen = new Set<string>()
+    const collected: ModelOption[] = []
+    for (const s of sessions) {
+      if (s.engine !== targetEngine) continue
+      for (const m of modelsBySession[s.id] ?? []) {
+        if (m.id && !seen.has(m.id)) {
+          seen.add(m.id)
+          collected.push(m)
+        }
+      }
+    }
+    return collected
+  }, [activeSession, sessions, modelsBySession])
   const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
   const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
@@ -1062,6 +1069,7 @@ export const ChatPane: React.FC = () => {
         : '会话错误'
   const sessionRuns = activeSessionId ? runsBySession[activeSessionId] ?? [] : []
   const sessionHandoffs = activeSessionId ? handoffsBySession[activeSessionId] ?? [] : []
+  const abortingRunId = activeSessionId ? abortingRunIdBySession[activeSessionId] ?? null : null
   const runningWorkflow = useMemo(
     () => sessionRuns.find((r) => r.status === 'running') ?? null,
     [sessionRuns]
@@ -1464,9 +1472,7 @@ export const ChatPane: React.FC = () => {
     await refreshWorkspace()
     await selectSession(result.newSession.id)
     if (opts.autoSend) {
-      const promptToRun =
-        opts.initialPrompt ||
-        '请先阅读上述跨引擎交接上下文并核对当前工作区状态，然后继续推进原会话未完成的任务。'
+      const promptToRun = opts.initialPrompt || DEFAULT_SWITCH_CONTINUATION_PROMPT
       void sendPrompt({
         sessionId: result.newSession.id,
         text: promptToRun,
@@ -2146,6 +2152,12 @@ export const ChatPane: React.FC = () => {
             <span className="badge">
               {runningWorkflowSummary.completedSteps}/{runningWorkflowSummary.totalSteps} 步
             </span>
+            {approvals.length > 0 && (
+              <span className="badge wf-status-approval">
+                <ShieldAlert size={10} />
+                <span>等待审批 ({approvals.length})</span>
+              </span>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             <button type="button" onClick={() => setWorkflowOpen(true)}>
@@ -2154,9 +2166,10 @@ export const ChatPane: React.FC = () => {
             <button
               type="button"
               className="danger"
+              disabled={abortingRunId === runningWorkflow.runId}
               onClick={() => void abortWorkflow(activeSession.id, runningWorkflow.runId)}
             >
-              中止
+              {abortingRunId === runningWorkflow.runId ? '中止中…' : '中止'}
             </button>
           </div>
         </div>
@@ -2167,9 +2180,8 @@ export const ChatPane: React.FC = () => {
         <WorkflowCanvas
           sessionId={activeSession.id}
           isChatSending={isSending}
+          pendingApprovalCount={approvals.length}
           draftPrompt={promptText}
-          onMarkdownLinkClick={handleMarkdownClick}
-          onMarkdownContextMenu={handleMarkdownContextMenu}
           onClose={() => setWorkflowOpen(false)}
         />
       )}
@@ -2451,72 +2463,17 @@ export const ChatPane: React.FC = () => {
         focusSignal={focusSignal}
       />
 
-      {/* Standalone Handoff Preview Drawer when WorkflowCanvas is collapsed */}
-      {!workflowOpen && (drawerHandoff || drawerLoading || drawerError) && (
-        <div className="wf-drawer-backdrop" onClick={() => closeHandoffDrawer()}>
-          <div className="wf-drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="panel-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <FileText size={14} />
-                <strong className="ellipsis">
-                  {drawerHandoff ? drawerHandoff.fileName : '加载交接包...'}
-                </strong>
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {drawerHandoff && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(drawerHandoff.content)
-                    }}
-                  >
-                    <Copy size={12} />
-                    复制原文
-                  </button>
-                )}
-                <button type="button" onClick={() => closeHandoffDrawer()}>
-                  关闭
-                </button>
-              </div>
-            </div>
-            <div
-              className="scroll-area"
-              style={{ padding: 16 }}
-              onClick={handleMarkdownClick}
-              onContextMenu={(e) => void handleMarkdownContextMenu(e)}
-            >
-              {drawerLoading && <div style={{ color: 'var(--text-2)' }}>正在读取交接包...</div>}
-              {drawerError && <div className="wf-error-banner">{drawerError}</div>}
-              {drawerHandoff && (
-                <>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: 'var(--text-2)',
-                      fontFamily: 'var(--mono)',
-                      marginBottom: 12,
-                      wordBreak: 'break-all'
-                    }}
-                  >
-                    {drawerHandoff.filePath}
-                  </div>
-                  <div
-                    className="md-body"
-                    dangerouslySetInnerHTML={{
-                      __html: drawerHandoffHtml
-                    }}
-                  />
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Single Unified Handoff Preview Drawer (shared by WorkflowCanvas & Session Lineage) */}
+      <HandoffDrawer
+        onMarkdownLinkClick={handleMarkdownClick}
+        onMarkdownContextMenu={(e) => void handleMarkdownContextMenu(e)}
+      />
 
       {/* Bidirectional Engine Switch Modal (P2.2) */}
       <SwitchEngineModal
         open={switchModalOpen}
         session={activeSession}
+        targetEngineModels={targetEngineModels}
         onClose={() => setSwitchModalOpen(false)}
         onSwitched={handleEngineSwitched}
         onMarkdownLinkClick={handleMarkdownClick}

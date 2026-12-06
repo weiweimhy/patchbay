@@ -1,17 +1,38 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import type { EngineId, UnifiedMode } from '@shared/events'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  FileDiff,
+  FileText,
+  GitBranch,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Sparkles,
+  X
+} from 'lucide-react'
+import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import type {
   EngineSwitchPreview,
   Session,
   SwitchSessionEngineResult
 } from '@shared/types'
+import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import { ModalShell } from './ModalShell'
 
-interface SwitchEngineModalProps {
+const CUSTOM_MODEL_SENTINEL = '__custom__'
+
+export interface SwitchEngineModalProps {
   open: boolean
   session: Session
+  targetEngineModels?: ModelOption[]
   onClose: () => void
   onSwitched: (
     result: SwitchSessionEngineResult,
@@ -32,6 +53,7 @@ function engineShortLabel(engine: EngineId): string {
 export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   open,
   session,
+  targetEngineModels = [],
   onClose,
   onSwitched,
   onMarkdownLinkClick,
@@ -47,11 +69,27 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
 
   const [title, setTitle] = useState('')
   const [mode, setMode] = useState<UnifiedMode>(session.mode)
+  const [modelMode, setModelMode] = useState<'default' | 'preset' | 'custom'>('default')
   const [model, setModel] = useState('')
   const [handoffMarkdown, setHandoffMarkdown] = useState('')
   const [initialPrompt, setInitialPrompt] = useState('')
   const [autoSend, setAutoSend] = useState(false)
   const [activeTab, setActiveTab] = useState<'edit' | 'preview'>('edit')
+  const [diffFilesOpen, setDiffFilesOpen] = useState(false)
+
+  const dedupedModels = useMemo(() => {
+    const seen = new Set<string>()
+    const list: ModelOption[] = []
+    for (const m of targetEngineModels) {
+      if (m.id && !seen.has(m.id)) {
+        seen.add(m.id)
+        list.push(m)
+      }
+    }
+    return list
+  }, [targetEngineModels])
+
+  const isHandoffDirty = Boolean(preview && handoffMarkdown !== preview.handoffMarkdown)
 
   const loadPreview = useCallback(async () => {
     setLoading(true)
@@ -61,6 +99,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
       setPreview(res)
       setTitle(res.suggestedTitle)
       setHandoffMarkdown(res.handoffMarkdown)
+      setDiffFilesOpen(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -71,25 +110,37 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   useEffect(() => {
     if (!open) return
     setMode(!caps.canUseAutoMode && session.mode === 'auto' ? 'approve-edits' : session.mode)
+    setModelMode('default')
     setModel('')
     setInitialPrompt('')
     setAutoSend(false)
     setActiveTab('edit')
+    setDiffFilesOpen(false)
     void loadPreview()
   }, [open, session.mode, caps.canUseAutoMode, loadPreview])
 
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, submitting, onClose])
+  const renderedPreviewHtml = useMemo(
+    () =>
+      activeTab === 'preview'
+        ? renderSafeMarkdownHtml(handoffMarkdown || '_交接包为空_')
+        : '',
+    [activeTab, handoffMarkdown]
+  )
 
-  if (!open) return null
+  const handleRegenerate = async () => {
+    if (loading || submitting) return
+    if (isHandoffDirty) {
+      const confirmed = await confirmAction({
+        title: '重新生成交接摘要',
+        message: '你已手动修改过交接包内容，重新生成将覆盖当前编辑，是否继续？',
+        confirmLabel: '覆盖并重新生成',
+        cancelLabel: '保留当前编辑',
+        tone: 'danger'
+      })
+      if (!confirmed) return
+    }
+    await loadPreview()
+  }
 
   const handleConfirm = async () => {
     if (!handoffMarkdown.trim()) {
@@ -99,11 +150,12 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
     setSubmitting(true)
     setError(null)
     try {
+      const effectiveModel = modelMode === 'default' ? null : model.trim() || null
       const result = await transport.switchSessionEngine({
         sourceSessionId: session.id,
         targetEngine,
         title: title.trim() || preview?.suggestedTitle,
-        model: model.trim() || null,
+        model: effectiveModel,
         mode,
         handoffMarkdown,
         initialPrompt: initialPrompt.trim() || undefined,
@@ -120,224 +172,301 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
     }
   }
 
+  const pendingFiles = preview?.pendingDiffFiles ?? []
+  const selectModelValue =
+    modelMode === 'default'
+      ? ''
+      : modelMode === 'custom'
+        ? CUSTOM_MODEL_SENTINEL
+        : dedupedModels.some((m) => m.id === model)
+          ? model
+          : CUSTOM_MODEL_SENTINEL
+
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!submitting) onClose()
-      }}
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      busy={submitting}
+      ariaLabel="切换引擎继续"
+      cardClassName="switch-modal-card"
     >
-      <div className="modal-card switch-modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong>切换引擎继续</strong>
-            <span className={`badge ${session.engine}`}>{engineShortLabel(session.engine)}</span>
-            <span style={{ color: 'var(--text-2)' }}>→</span>
-            <span className={`badge ${targetEngine}`}>{engineShortLabel(targetEngine)}</span>
+      <div className="panel-header switch-modal-header">
+        <div className="switch-modal-title-row">
+          <strong>切换引擎继续</strong>
+          <span className={`badge ${session.engine}`}>{engineShortLabel(session.engine)}</span>
+          <ArrowRight size={13} className="switch-modal-arrow" />
+          <span className={`badge ${targetEngine}`}>{engineShortLabel(targetEngine)}</span>
+        </div>
+        <button
+          type="button"
+          className="icon-btn"
+          disabled={submitting}
+          title="关闭 (Esc)"
+          aria-label="关闭切换引擎弹窗"
+          onClick={onClose}
+        >
+          <X size={14} />
+        </button>
+      </div>
+
+      <div className="modal-body">
+        {/* Mandatory KV Cache Non-Interoperability Confirmation Notice */}
+        <div className="switch-warning-box">
+          <div className="switch-warning-title">
+            <AlertTriangle size={14} />
+            <strong>二次确认：不同引擎之间 KV Cache 不互通</strong>
           </div>
-          <button disabled={submitting} onClick={onClose}>
-            关闭
-          </button>
+          <div className="switch-warning-desc">
+            当前会话已锁定为 <code>{engineDisplayName(session.engine)}</code>，无法直接改写引擎或热迁移底层上下文。
+            确认后 Patchbay 将在 <code>{engineDisplayName(targetEngine)}</code> 下新建一条关联续接会话：
+            原会话历史、Diff Baseline 与 Token 账单完全独立保留；下方交接包将隔离落盘至新会话私有{' '}
+            <code>handoff/</code> 目录，并在新会话首轮发送指令时自动注入。
+          </div>
         </div>
 
-        <div className="modal-body">
-          {/* Mandatory KV Cache Non-Interoperability Confirmation Notice */}
-          <div className="switch-warning-box">
-            <strong>⚠ 二次确认：不同引擎之间 KV Cache 不互通</strong>
-            <div style={{ marginTop: 4, lineHeight: 1.55 }}>
-              当前会话已锁定为 <code>{engineDisplayName(session.engine)}</code>，无法直接改写引擎或热迁移底层上下文。
-              确认后 Patchbay 将在 <code>{engineDisplayName(targetEngine)}</code> 下新建一条关联续接会话：
-              原会话历史、Diff Baseline 与 Token 账单完全独立保留；下方交接包将隔离落盘至新会话私有{' '}
-              <code>handoff/</code> 目录，并在新会话首轮发送指令时自动注入。
-            </div>
-          </div>
-
-          {error && (
-            <div className="wf-error-banner">
+        {error && (
+          <div className="wf-error-banner" role="alert">
+            <span className="wf-inline-flex">
+              <AlertTriangle size={13} />
               <span>{error}</span>
-              <button className="ghost" onClick={() => setError(null)}>
-                ×
-              </button>
-            </div>
-          )}
-
-          {/* Context Snapshot Meta */}
-          <div className="switch-meta-strip">
-            <span className="badge">
-              未决 Diff：{preview ? `${preview.pendingDiffFiles.length} 个文件` : '加载中...'}
             </span>
-            <span className="badge" title={preview?.vcsSummary}>
-              VCS：{preview?.vcsSummary ?? '读取中...'}
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              aria-label="关闭错误提示"
+              onClick={() => setError(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
+        {/* Context Snapshot Meta */}
+        <div className="switch-meta-block">
+          <div className="switch-meta-strip">
+            {pendingFiles.length > 0 ? (
+              <button
+                type="button"
+                className={`switch-diff-toggle${diffFilesOpen ? ' is-open' : ''}`}
+                aria-expanded={diffFilesOpen}
+                title={`未决 Diff 文件：\n${pendingFiles.join('\n')}`}
+                onClick={() => setDiffFilesOpen((v) => !v)}
+              >
+                <FileDiff size={12} />
+                <span>未决 Diff：{pendingFiles.length} 个文件</span>
+                {diffFilesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              </button>
+            ) : (
+              <span className="badge switch-meta-badge">
+                <FileDiff size={11} />
+                <span>未决 Diff：{preview ? '0 个文件' : '加载中…'}</span>
+              </span>
+            )}
+            <span className="badge switch-meta-badge" title={preview?.vcsSummary}>
+              <GitBranch size={11} />
+              <span className="ellipsis">VCS：{preview?.vcsSummary ?? '读取中…'}</span>
             </span>
             {preview?.defaultFileName && (
-              <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
-                {preview.defaultFileName}
+              <span className="badge switch-meta-badge switch-meta-mono">
+                <FileText size={11} />
+                <span>{preview.defaultFileName}</span>
               </span>
             )}
           </div>
 
-          {/* Target Session Config */}
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 8 }}>
-            <label className="switch-field">
-              <span>新会话标题</span>
-              <input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="续接会话标题"
-                disabled={loading || submitting}
-              />
-            </label>
-            <label className="switch-field">
-              <span>权限模式</span>
-              <select
-                value={!caps.canUseAutoMode && mode === 'auto' ? 'approve-edits' : mode}
-                onChange={(e) => setMode(e.target.value as UnifiedMode)}
-                disabled={loading || submitting}
-              >
-                <option value="read-only">🔒 只读</option>
-                <option value="approve-edits">✋ 审批</option>
-                <option value="auto" disabled={!caps.canUseAutoMode}>
-                  {caps.canUseAutoMode ? '⚡ 自动' : '⚡ 自动（远端策略禁用）'}
-                </option>
-              </select>
-            </label>
-            <label className="switch-field">
-              <span>目标模型（可选）</span>
-              <input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="留空用 CLI 默认"
-                disabled={loading || submitting}
-              />
-            </label>
-          </div>
+          {diffFilesOpen && pendingFiles.length > 0 && (
+            <div className="switch-diff-files-panel">
+              {pendingFiles.map((file) => (
+                <div key={file} className="switch-diff-file-item" title={file}>
+                  <FileText size={11} />
+                  <span className="ellipsis">{file}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
-          {/* Handoff Package Editor / Preview */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8
-              }}
+        {/* Target Session Config (responsive 3-column grid) */}
+        <div className="switch-config-grid">
+          <label className="switch-field">
+            <span>新会话标题</span>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="续接会话标题"
+              disabled={loading || submitting}
+            />
+          </label>
+          <label className="switch-field">
+            <span>权限模式</span>
+            <select
+              value={!caps.canUseAutoMode && mode === 'auto' ? 'approve-edits' : mode}
+              onChange={(e) => setMode(e.target.value as UnifiedMode)}
+              disabled={loading || submitting}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>交接包内容（可微调）</span>
-                <button
-                  className={activeTab === 'edit' ? 'primary' : ''}
-                  style={{ fontSize: 11, padding: '2px 8px' }}
-                  onClick={() => setActiveTab('edit')}
-                >
-                  编辑 Markdown
-                </button>
-                <button
-                  className={activeTab === 'preview' ? 'primary' : ''}
-                  style={{ fontSize: 11, padding: '2px 8px' }}
-                  onClick={() => setActiveTab('preview')}
-                >
-                  预览
-                </button>
-              </div>
-              <button
+              <option value="read-only">只读模式（仅分析不写盘）</option>
+              <option value="approve-edits">审批模式（改前弹窗确认）</option>
+              <option value="auto" disabled={!caps.canUseAutoMode}>
+                {caps.canUseAutoMode ? '自动模式（自动执行修改）' : '自动模式（远端策略禁用）'}
+              </option>
+            </select>
+          </label>
+          <div className="switch-field">
+            <label htmlFor={`switch-model-select-${session.id}`}>目标模型（可选）</label>
+            <div className="switch-model-combo">
+              <select
+                id={`switch-model-select-${session.id}`}
+                value={selectModelValue}
                 disabled={loading || submitting}
-                onClick={() => void loadPreview()}
-                style={{ fontSize: 11 }}
+                onChange={(e) => {
+                  const val = e.target.value
+                  if (val === '') {
+                    setModelMode('default')
+                    setModel('')
+                  } else if (val === CUSTOM_MODEL_SENTINEL) {
+                    setModelMode('custom')
+                  } else {
+                    setModelMode('preset')
+                    setModel(val)
+                  }
+                }}
               >
-                {loading ? '生成中...' : '重新生成摘要'}
+                <option value="">跟随 {engineShortLabel(targetEngine)} CLI 默认</option>
+                {dedupedModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                  </option>
+                ))}
+                <option value={CUSTOM_MODEL_SENTINEL}>自定义模型 ID…</option>
+              </select>
+              {(modelMode === 'custom' || dedupedModels.length === 0) && (
+                <input
+                  value={model}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setModel(nextVal)
+                    setModelMode(nextVal.trim() ? 'custom' : 'default')
+                  }}
+                  placeholder={`输入 ${engineShortLabel(targetEngine)} 模型 ID（留空用默认）`}
+                  disabled={loading || submitting}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Handoff Package Editor / Preview */}
+        <div className="switch-section">
+          <div className="switch-section-header">
+            <div className="switch-section-tabs">
+              <span className="switch-section-title">交接包内容（可微调）</span>
+              {isHandoffDirty && <span className="badge switch-dirty-badge">已手动修改</span>}
+              <button
+                type="button"
+                className={`switch-tab-btn${activeTab === 'edit' ? ' primary' : ''}`}
+                onClick={() => setActiveTab('edit')}
+              >
+                <Pencil size={11} />
+                <span>编辑 Markdown</span>
+              </button>
+              <button
+                type="button"
+                className={`switch-tab-btn${activeTab === 'preview' ? ' primary' : ''}`}
+                onClick={() => setActiveTab('preview')}
+              >
+                <Eye size={11} />
+                <span>预览</span>
               </button>
             </div>
-
-            {activeTab === 'edit' ? (
-              <textarea
-                rows={11}
-                value={handoffMarkdown}
-                onChange={(e) => setHandoffMarkdown(e.target.value)}
-                disabled={loading || submitting}
-                placeholder={loading ? '正在汇总近期对话、未决 Diff 与 VCS 摘要...' : '输入交接上下文...'}
-                style={{
-                  width: '100%',
-                  fontFamily: 'var(--mono)',
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                  resize: 'vertical'
-                }}
-              />
-            ) : (
-              <div
-                className="md-body switch-md-preview"
-                onClick={onMarkdownLinkClick}
-                onContextMenu={onMarkdownContextMenu}
-                dangerouslySetInnerHTML={{
-                  __html: renderSafeMarkdownHtml(handoffMarkdown || '_交接包为空_')
-                }}
-              />
-            )}
-          </div>
-
-          {/* Optional Initial Continuation Prompt */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <label className="switch-field">
-              <span>首轮续接指令（可选）</span>
-              <textarea
-                rows={2}
-                value={initialPrompt}
-                onChange={(e) => setInitialPrompt(e.target.value)}
-                disabled={loading || submitting}
-                placeholder="例如：请基于交接上下文继续补齐单测并检查边界条件（留空则进入新会话后手动输入）"
-                style={{ width: '100%', resize: 'vertical' }}
-              />
-            </label>
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 12,
-                color: 'var(--text-1)'
-              }}
+            <button
+              type="button"
+              className="switch-tab-btn"
+              disabled={loading || submitting}
+              onClick={() => void handleRegenerate()}
             >
-              <input
-                type="checkbox"
-                checked={autoSend}
-                onChange={(e) => setAutoSend(e.target.checked)}
-                disabled={loading || submitting}
-              />
-              创建新会话后立即自动发送首轮续接指令（自动附带本交接包上下文）
-            </label>
+              <RefreshCw size={11} className={loading ? 'spin' : undefined} />
+              <span>{loading ? '生成中…' : '重新生成摘要'}</span>
+            </button>
           </div>
+
+          {activeTab === 'edit' ? (
+            <textarea
+              rows={10}
+              className="switch-handoff-textarea"
+              value={handoffMarkdown}
+              onChange={(e) => setHandoffMarkdown(e.target.value)}
+              disabled={loading || submitting}
+              placeholder={loading ? '正在汇总近期对话、未决 Diff 与 VCS 摘要…' : '输入交接上下文…'}
+            />
+          ) : (
+            <div
+              className="md-body switch-md-preview"
+              onClick={onMarkdownLinkClick}
+              onContextMenu={onMarkdownContextMenu}
+              dangerouslySetInnerHTML={{
+                __html: renderedPreviewHtml
+              }}
+            />
+          )}
         </div>
 
-        <div
-          style={{
-            padding: '10px 16px',
-            borderTop: '1px solid var(--border)',
-            background: 'var(--bg-0)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8
-          }}
-        >
-          <span style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-            原会话将保持只读独立，可随时通过顶栏溯源链接双向跳转。
-          </span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button disabled={submitting} onClick={onClose}>
-              取消
-            </button>
-            <button
-              className="primary"
-              disabled={loading || submitting || !handoffMarkdown.trim()}
-              onClick={() => void handleConfirm()}
-            >
-              {submitting
-                ? '正在创建续接会话...'
-                : `确认切换并创建 ${engineShortLabel(targetEngine)} 续接会话`}
-            </button>
-          </div>
+        {/* Optional Initial Continuation Prompt */}
+        <div className="switch-section">
+          <label className="switch-field">
+            <span>首轮续接指令（可选）</span>
+            <textarea
+              rows={2}
+              className="switch-prompt-textarea"
+              value={initialPrompt}
+              onChange={(e) => setInitialPrompt(e.target.value)}
+              disabled={loading || submitting}
+              placeholder="例如：请基于交接上下文继续补齐单测并检查边界条件（留空则进入新会话后手动输入）"
+            />
+          </label>
+          <label className="switch-checkbox-row">
+            <input
+              type="checkbox"
+              checked={autoSend}
+              onChange={(e) => setAutoSend(e.target.checked)}
+              disabled={loading || submitting}
+            />
+            <span>创建新会话后立即自动发送首轮续接指令（自动附带本交接包上下文）</span>
+          </label>
+          {autoSend && !initialPrompt.trim() && (
+            <div className="switch-default-prompt-preview">
+              <div className="switch-default-prompt-label">
+                <Sparkles size={11} />
+                <span>未填写自定义指令时将自动发送默认续接文案：</span>
+              </div>
+              <div className="switch-default-prompt-text">{DEFAULT_SWITCH_CONTINUATION_PROMPT}</div>
+            </div>
+          )}
         </div>
       </div>
-    </div>
+
+      <div className="switch-modal-footer">
+        <span className="switch-footer-hint">
+          原会话将保持只读独立，可随时通过顶栏溯源链接双向跳转。
+        </span>
+        <div className="switch-footer-actions">
+          <button type="button" disabled={submitting} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={loading || submitting || !handoffMarkdown.trim()}
+            onClick={() => void handleConfirm()}
+          >
+            {submitting && <Loader2 size={12} className="spin" />}
+            <span>
+              {submitting
+                ? '正在创建续接会话…'
+                : `确认切换并创建 ${engineShortLabel(targetEngine)} 续接会话`}
+            </span>
+          </button>
+        </div>
+      </div>
+    </ModalShell>
   )
 }

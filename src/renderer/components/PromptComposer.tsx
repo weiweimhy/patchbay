@@ -12,6 +12,7 @@ import {
   GitFork,
   Hand,
   ImagePlus,
+  Loader2,
   Minimize2,
   Plus,
   Search,
@@ -31,7 +32,14 @@ import type {
   SessionUsageSummary,
   StagedAttachment
 } from '@shared/types'
+import { pushToast } from '../stores/toastStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  extractReferencedFiles,
+  findFirstEnabledIndex,
+  findNextEnabledIndex,
+  removeReferencedFileFromText
+} from '../utils/composerHelpers'
 import {
   buildModelPickerEntries,
   COMPOSER_MODES,
@@ -39,6 +47,7 @@ import {
   resolveModelDisplay,
   type ModelPickerEntry
 } from '../utils/composerPickerHelpers'
+import { ModalShell } from './ModalShell'
 
 const SEND_KEY_PREF_STORAGE = 'patchbay.composer.sendOnEnter'
 
@@ -78,16 +87,6 @@ function detectActiveToken(text: string, caret: number): ActiveToken | null {
     }
   }
   return null
-}
-
-function extractReferencedFiles(text: string): string[] {
-  const matches = text.matchAll(/(?:^|\s)@([^\s@]+(?:\.[a-zA-Z0-9_-]+|\/[^\s@]+))/g)
-  const seen = new Set<string>()
-  for (const m of matches) {
-    const raw = m[1]?.replace(/[),.;:!?]+$/, '')
-    if (raw) seen.add(raw)
-  }
-  return [...seen].slice(0, 8)
 }
 
 function splitRelPath(relPath: string): { fileName: string; dir: string } {
@@ -213,6 +212,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const modelSearchRef = useRef<HTMLInputElement | null>(null)
+  const popupItemRefs = useRef<Array<HTMLDivElement | null>>([])
   const composingRef = useRef(false)
   const historyIdxRef = useRef<number>(-1)
   const savedDraftBeforeHistoryRef = useRef<string>('')
@@ -220,8 +220,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(readSendOnEnterPref)
   const [activeToken, setActiveToken] = useState<ActiveToken | null>(null)
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
+  const [atLoading, setAtLoading] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
+  const [aborting, setAborting] = useState(false)
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; fileName: string } | null>(null)
   const [openPopover, setOpenPopover] = useState<'model' | 'mode' | 'context' | null>(null)
   const [modelQuery, setModelQuery] = useState('')
   const [modelHighlightIdx, setModelHighlightIdx] = useState(0)
@@ -260,6 +263,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setActiveToken(null)
     setOpenPopover(null)
     setModelQuery('')
+    setAborting(false)
+    setLightboxImage(null)
     const raf = window.requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
@@ -268,6 +273,27 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     })
     return () => window.cancelAnimationFrame(raf)
   }, [session.id, focusSignal, syncTextareaHeight])
+
+  // Reset aborting transition once sending settles
+  useEffect(() => {
+    if (!isSending) {
+      setAborting(false)
+    }
+  }, [isSending])
+
+  const handleAbortClick = useCallback(async () => {
+    if (aborting || !isSending) return
+    setAborting(true)
+    try {
+      await onAbort()
+    } catch (err) {
+      setAborting(false)
+      pushToast({
+        tone: 'error',
+        message: `停止生成失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    }
+  }, [aborting, isSending, onAbort])
 
   // Close toolbar popovers when @ or / autocomplete activates
   useEffect(() => {
@@ -473,20 +499,27 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   useEffect(() => {
     if (!projectId || activeToken?.kind !== '@') {
       setAtMatches([])
+      setAtLoading(false)
       return
     }
     let cancelled = false
+    setAtLoading(true)
     const timer = window.setTimeout(() => {
       void transport
         .searchProjectFiles(projectId, activeToken.query, 12)
         .then((res) => {
           if (!cancelled) {
             setAtMatches(res)
-            setSelectedIndex(0)
+            setAtLoading(false)
+            setSelectedIndex(res.length > 0 ? 0 : -1)
           }
         })
         .catch(() => {
-          if (!cancelled) setAtMatches([])
+          if (!cancelled) {
+            setAtMatches([])
+            setAtLoading(false)
+            setSelectedIndex(-1)
+          }
         })
     }, 65)
     return () => {
@@ -496,8 +529,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   }, [projectId, activeToken])
 
   useEffect(() => {
-    setSelectedIndex(0)
-  }, [activeToken?.kind, activeToken?.query])
+    if (activeToken?.kind === '/') {
+      setSelectedIndex(findFirstEnabledIndex(filteredSlashCommands))
+    } else if (activeToken?.kind === '@') {
+      setSelectedIndex(atMatches.length > 0 ? 0 : -1)
+    } else {
+      setSelectedIndex(0)
+    }
+  }, [activeToken?.kind, activeToken?.query, filteredSlashCommands, atMatches.length])
+
+  // Keep highlighted autocomplete option visible within the scrollable popup
+  useEffect(() => {
+    if (!activeToken || selectedIndex < 0) return
+    popupItemRefs.current[selectedIndex]?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeToken, selectedIndex])
 
   const popupItemsCount =
     activeToken?.kind === '@'
@@ -581,12 +626,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     if (activeToken && popupItemsCount > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        setSelectedIndex((i) => (i + 1) % popupItemsCount)
+        if (activeToken.kind === '/') {
+          setSelectedIndex((i) => findNextEnabledIndex(filteredSlashCommands, i, 1))
+        } else {
+          setSelectedIndex((i) => (i + 1) % popupItemsCount)
+        }
         return
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault()
-        setSelectedIndex((i) => (i - 1 + popupItemsCount) % popupItemsCount)
+        if (activeToken.kind === '/') {
+          setSelectedIndex((i) => findNextEnabledIndex(filteredSlashCommands, i, -1))
+        } else {
+          setSelectedIndex((i) => (i - 1 + popupItemsCount) % popupItemsCount)
+        }
         return
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -595,8 +648,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           const match = atMatches[selectedIndex]
           if (match) applyAtSelection(match.relPath)
         } else {
-          const cmd = filteredSlashCommands[selectedIndex]
-          if (cmd) applySlashSelection(cmd)
+          const cmd =
+            (selectedIndex >= 0 ? filteredSlashCommands[selectedIndex] : undefined) ??
+            filteredSlashCommands.find((c) => !c.disabled)
+          if (cmd && !cmd.disabled) applySlashSelection(cmd)
         }
         return
       }
@@ -662,12 +717,32 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       return
     }
 
-    // 3. Send shortcut (Enter sends by default; Shift+Enter newline; Ctrl/Cmd+Enter always sends)
+    // 3. Send shortcut (Enter sends when ready; while generating/orchestrating, plain Enter inserts newline instead of silently swallowing)
     if (e.key === 'Enter') {
       const hasModifier = e.ctrlKey || e.metaKey
-      if (hasModifier || (sendOnEnter && !e.shiftKey && !e.altKey)) {
+      if (hasModifier) {
         e.preventDefault()
-        if (!isSending && !isWorkflowRunning && value.trim()) {
+        if (isSending || isWorkflowRunning) {
+          pushToast({
+            id: 'composer-busy-send',
+            tone: 'info',
+            message: isSending
+              ? '模型正在生成中，点击停止可中断或等待完成后发送'
+              : '跨 Agent 编排运行中，完成后方可发送',
+            durationMs: 2600
+          })
+        } else if (value.trim()) {
+          void onSend()
+        }
+        return
+      }
+      if (sendOnEnter && !e.shiftKey && !e.altKey) {
+        if (isSending || isWorkflowRunning) {
+          // Let plain Enter insert a newline so the user can draft the next prompt smoothly
+          return
+        }
+        e.preventDefault()
+        if (value.trim()) {
           void onSend()
         }
       }
@@ -690,9 +765,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     setIsDragging(false)
-    const dropped = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))
-    if (dropped.length > 0) {
-      onStageFiles(dropped)
+    const allFiles = [...e.dataTransfer.files]
+    if (allFiles.length === 0) return
+    const droppedImages = allFiles.filter((f) => f.type.startsWith('image/'))
+    const skippedCount = allFiles.length - droppedImages.length
+    if (droppedImages.length > 0) {
+      onStageFiles(droppedImages)
+      if (skippedCount > 0) {
+        pushToast({
+          tone: 'warn',
+          message: `已跳过 ${skippedCount} 个非图片文件（仅图片可作为附件，引用项目文件请使用 @）`,
+          durationMs: 3200
+        })
+      }
+    } else {
+      pushToast({
+        tone: 'warn',
+        message: '仅支持拖入图片作为附件；如需引用代码或文档请使用 @ 搜索项目文件',
+        durationMs: 3200
+      })
     }
   }
 
@@ -1064,77 +1155,106 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         )}
 
         {/* Floating @file Autocomplete Palette */}
-        {activeToken?.kind === '@' && atMatches.length > 0 && (
+        {activeToken?.kind === '@' && (
           <div className="composer-popup" role="listbox" aria-label="引用项目文件">
             <div className="composer-popup-header">
               <span>引用文件 · {activeToken.query ? `匹配 "${activeToken.query}"` : '最近/项目文件'}</span>
               <span>↑↓ 选择 · ↵/Tab 插入 · Esc 关闭</span>
             </div>
-            {atMatches.map((m, idx) => {
-              const { fileName, dir } = splitRelPath(m.relPath)
-              return (
-                <div
-                  key={m.relPath}
-                  role="option"
-                  aria-selected={idx === selectedIndex}
-                  className={`composer-popup-item ${idx === selectedIndex ? 'selected' : ''}`}
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    applyAtSelection(m.relPath)
-                  }}
-                >
-                  <div className="composer-popup-item-main">
-                    <FileCode2 size={14} style={{ color: '#93c5fd', flexShrink: 0 }} />
-                    <span className="composer-popup-item-title">{fileName}</span>
-                    {dir && <span className="composer-popup-item-sub">{dir}</span>}
+            {atLoading ? (
+              <div className="composer-popup-empty">
+                <Loader2 size={12} className="spin" />
+                <span>搜索中…</span>
+              </div>
+            ) : !projectId ? (
+              <div className="composer-popup-empty">当前会话未绑定工作区项目</div>
+            ) : atMatches.length === 0 ? (
+              <div className="composer-popup-empty">
+                {activeToken.query ? `无匹配 “${activeToken.query}” 的项目文件` : '未找到可引用的项目文件'}
+              </div>
+            ) : (
+              atMatches.map((m, idx) => {
+                const { fileName, dir } = splitRelPath(m.relPath)
+                return (
+                  <div
+                    key={m.relPath}
+                    ref={(el) => {
+                      popupItemRefs.current[idx] = el
+                    }}
+                    role="option"
+                    aria-selected={idx === selectedIndex}
+                    className={`composer-popup-item ${idx === selectedIndex ? 'selected' : ''}`}
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      applyAtSelection(m.relPath)
+                    }}
+                  >
+                    <div className="composer-popup-item-main">
+                      <FileCode2 size={14} className="composer-popup-accent-icon" />
+                      <span className="composer-popup-item-title">{fileName}</span>
+                      {dir && <span className="composer-popup-item-sub">{dir}</span>}
+                    </div>
+                    <span className="composer-popup-kbd" aria-hidden={idx !== selectedIndex}>
+                      ↵
+                    </span>
                   </div>
-                  <span className="composer-popup-kbd" aria-hidden={idx !== selectedIndex}>
-                    ↵
-                  </span>
-                </div>
-              )
-            })}
+                )
+              })
+            )}
           </div>
         )}
 
         {/* Floating / Slash Command Palette */}
-        {activeToken?.kind === '/' && filteredSlashCommands.length > 0 && (
+        {activeToken?.kind === '/' && (
           <div className="composer-popup" role="listbox" aria-label="快捷斜杠命令">
             <div className="composer-popup-header">
               <span>快捷命令</span>
               <span>↑↓ 选择 · ↵ 执行 · Esc 关闭</span>
             </div>
-            {filteredSlashCommands.map((cmd, idx) => (
-              <div
-                key={cmd.id}
-                role="option"
-                aria-selected={idx === selectedIndex}
-                className={`composer-popup-item ${idx === selectedIndex ? 'selected' : ''}`}
-                style={cmd.disabled ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
-                onMouseEnter={() => setSelectedIndex(idx)}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  applySlashSelection(cmd)
-                }}
-              >
-                <div className="composer-popup-item-main">
-                  <span style={{ color: '#93c5fd', display: 'inline-flex', flexShrink: 0 }}>
-                    {renderSlashIcon(cmd.id)}
-                  </span>
-                  <span className="composer-popup-item-title">{cmd.command}</span>
-                  <span className="composer-popup-item-sub">
-                    {cmd.label} — {cmd.description}
+            {filteredSlashCommands.length === 0 ? (
+              <div className="composer-popup-empty">
+                无匹配 “/{activeToken.query}” 的快捷命令
+              </div>
+            ) : (
+              filteredSlashCommands.map((cmd, idx) => (
+                <div
+                  key={cmd.id}
+                  ref={(el) => {
+                    popupItemRefs.current[idx] = el
+                  }}
+                  role="option"
+                  aria-disabled={cmd.disabled || undefined}
+                  aria-selected={idx === selectedIndex && !cmd.disabled}
+                  className={`composer-popup-item${idx === selectedIndex && !cmd.disabled ? ' selected' : ''}${
+                    cmd.disabled ? ' is-disabled' : ''
+                  }`}
+                  onMouseEnter={() => {
+                    if (!cmd.disabled) setSelectedIndex(idx)
+                  }}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    applySlashSelection(cmd)
+                  }}
+                >
+                  <div className="composer-popup-item-main">
+                    <span className="composer-popup-accent-icon">
+                      {renderSlashIcon(cmd.id)}
+                    </span>
+                    <span className="composer-popup-item-title">{cmd.command}</span>
+                    <span className="composer-popup-item-sub">
+                      {cmd.label} — {cmd.description}
+                    </span>
+                  </div>
+                  <span
+                    className={`composer-popup-kbd${cmd.disabled ? ' disabled' : ''}`}
+                    aria-hidden={idx !== selectedIndex || cmd.disabled}
+                  >
+                    ↵
                   </span>
                 </div>
-                <span
-                  className={`composer-popup-kbd${cmd.disabled ? ' disabled' : ''}`}
-                  aria-hidden={idx !== selectedIndex || cmd.disabled}
-                >
-                  ↵
-                </span>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         )}
 
@@ -1152,6 +1272,33 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
+          {/* Live Generating / Orchestrating Status Strip */}
+          {(isSending || isWorkflowRunning) && (
+            <div className="composer-status-strip" role="status">
+              <div className="composer-status-strip-main">
+                <Loader2 size={12} className="spin composer-status-spinner" />
+                <span className="ellipsis">
+                  {isSending
+                    ? aborting
+                      ? '正在中断生成…'
+                      : '正在生成中 · 点击停止可中断（Enter 可继续起草换行）'
+                    : '跨 Agent 编排运行中 · 完成后方可发送'}
+                </span>
+              </div>
+              {isSending && (
+                <button
+                  type="button"
+                  className="composer-status-stop-btn"
+                  disabled={aborting}
+                  onClick={() => void handleAbortClick()}
+                >
+                  {aborting ? <Loader2 size={11} className="spin" /> : <Square size={10} fill="currentColor" />}
+                  <span>{aborting ? '中断中…' : '停止'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Staged Image Thumbnails & Referenced @file Chips */}
           {(attachments.length > 0 || referencedFiles.length > 0) && (
             <div className="composer-chips-bar">
@@ -1159,18 +1306,27 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 const thumb = previewUrls[att.id]
                 return (
                   <div key={att.id} className="composer-attachment-chip" title={att.fileName}>
-                    {thumb ? (
-                      <img src={thumb} alt={att.fileName} className="composer-attachment-thumb" />
-                    ) : (
-                      <ImagePlus size={14} style={{ color: 'var(--text-2)', marginLeft: 4 }} />
-                    )}
-                    <span className="ellipsis" style={{ maxWidth: 130 }}>
-                      {att.fileName}
-                    </span>
+                    <button
+                      type="button"
+                      className="composer-attachment-preview-trigger"
+                      disabled={!thumb}
+                      title={thumb ? `点击查看大图：${att.fileName}` : att.fileName}
+                      onClick={() => {
+                        if (thumb) setLightboxImage({ src: thumb, fileName: att.fileName })
+                      }}
+                    >
+                      {thumb ? (
+                        <img src={thumb} alt={att.fileName} className="composer-attachment-thumb" />
+                      ) : (
+                        <ImagePlus size={14} className="composer-attachment-fallback-icon" />
+                      )}
+                      <span className="ellipsis composer-attachment-name">{att.fileName}</span>
+                    </button>
                     <button
                       type="button"
                       className="icon-btn icon-btn-sm"
                       title="移除附件"
+                      aria-label={`移除附件 ${att.fileName}`}
                       onClick={() => onRemoveAttachment(att.id)}
                     >
                       <X size={12} />
@@ -1180,16 +1336,26 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               })}
 
               {referencedFiles.map((relPath) => (
-                <button
-                  key={relPath}
-                  type="button"
-                  className="composer-file-chip"
-                  title={`点击在右侧工作台预览 ${relPath}`}
-                  onClick={() => onOpenFilePreview?.(relPath)}
-                >
-                  <FileCode2 size={12} />
-                  <span>{splitRelPath(relPath).fileName}</span>
-                </button>
+                <div key={relPath} className="composer-file-chip-wrap" title={relPath}>
+                  <button
+                    type="button"
+                    className="composer-file-chip"
+                    title={`点击在右侧工作台预览 ${relPath}`}
+                    onClick={() => onOpenFilePreview?.(relPath)}
+                  >
+                    <FileCode2 size={12} />
+                    <span>{splitRelPath(relPath).fileName}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="composer-file-chip-remove"
+                    title={`移除引用 @${relPath}`}
+                    aria-label={`移除引用 ${relPath}`}
+                    onClick={() => onChange(removeReferencedFileFromText(value, relPath))}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -1298,11 +1464,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 ) : (
                   <GitFork size={13} />
                 )}
-                <span>编排</span>
+                <span className="composer-workflow-label">编排</span>
                 {workflowBadgeCount > 0 && (
-                  <span className="badge" style={{ padding: '0 5px', fontSize: 10 }}>
-                    {workflowBadgeCount}
-                  </span>
+                  <span className="badge composer-badge-compact">{workflowBadgeCount}</span>
                 )}
               </button>
             </div>
@@ -1364,7 +1528,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   onClick={() => void onCompactContext()}
                 >
                   <Minimize2 size={12} />
-                  <span>压缩</span>
+                  <span className="composer-compact-label">压缩</span>
                 </button>
               )}
 
@@ -1385,11 +1549,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               {isSending ? (
                 <button
                   type="button"
-                  className="composer-send-btn stop"
-                  title="停止生成"
-                  onClick={() => void onAbort()}
+                  className={`composer-send-btn stop${aborting ? ' is-aborting' : ''}`}
+                  disabled={aborting}
+                  title={aborting ? '正在中断生成…' : '停止生成'}
+                  aria-label={aborting ? '正在中断生成' : '停止生成'}
+                  onClick={() => void handleAbortClick()}
                 >
-                  <Square size={12} fill="currentColor" />
+                  {aborting ? (
+                    <Loader2 size={13} className="spin" />
+                  ) : (
+                    <Square size={12} fill="currentColor" />
+                  )}
                 </button>
               ) : (
                 <button
@@ -1412,6 +1582,38 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Image Attachment Lightbox Preview (mounted outside .composer-shell container-type) */}
+      <ModalShell
+        open={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        ariaLabel={lightboxImage ? `预览附件图片：${lightboxImage.fileName}` : '预览附件图片'}
+        cardClassName="composer-lightbox-card"
+      >
+        {lightboxImage && (
+          <>
+            <div className="panel-header">
+              <strong className="ellipsis">{lightboxImage.fileName}</strong>
+              <button
+                type="button"
+                className="icon-btn"
+                title="关闭 (Esc)"
+                aria-label="关闭图片预览"
+                onClick={() => setLightboxImage(null)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="composer-lightbox-body">
+              <img
+                src={lightboxImage.src}
+                alt={lightboxImage.fileName}
+                className="composer-lightbox-img"
+              />
+            </div>
+          </>
+        )}
+      </ModalShell>
     </div>
   )
 }

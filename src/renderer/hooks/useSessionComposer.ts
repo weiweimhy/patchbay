@@ -1,24 +1,93 @@
-import { useCallback, useState, type ClipboardEvent, type SetStateAction } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type SetStateAction
+} from 'react'
 import type { StagedAttachment } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  DRAFT_DEBOUNCE_MS,
+  pruneOrphanPreviewUrls,
+  readPersistedDrafts,
+  toDraftTextRecord,
+  upsertPersistedDraft,
+  writePersistedDrafts,
+  type PersistedDraftMap
+} from '../utils/composerHelpers'
 
 const MAX_PROMPT_HISTORY = 50
 
 export function useSessionComposer(sessionId: string | null, onError: (message: string) => void) {
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const persistedMapRef = useRef<PersistedDraftMap | null>(null)
+  if (persistedMapRef.current === null) {
+    persistedMapRef.current = readPersistedDrafts()
+  }
+
+  const [drafts, setDrafts] = useState<Record<string, string>>(() =>
+    toDraftTextRecord(persistedMapRef.current ?? {})
+  )
   const [files, setFiles] = useState<Record<string, StagedAttachment[]>>({})
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({})
   const [historyBySession, setHistoryBySession] = useState<Record<string, string[]>>({})
+  const persistTimerRef = useRef<number | null>(null)
+  const dirtyPersistRef = useRef(false)
   const key = sessionId ?? ''
+
+  const scheduleDraftPersist = useCallback(() => {
+    dirtyPersistRef.current = true
+    if (typeof window === 'undefined') return
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current)
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null
+      if (!dirtyPersistRef.current) return
+      dirtyPersistRef.current = false
+      writePersistedDrafts(persistedMapRef.current ?? {})
+    }, DRAFT_DEBOUNCE_MS)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current)
+        persistTimerRef.current = null
+      }
+      if (dirtyPersistRef.current) {
+        dirtyPersistRef.current = false
+        writePersistedDrafts(persistedMapRef.current ?? {})
+      }
+    }
+  }, [])
+
+  // Prune base64 preview URLs whenever attachments are removed or sent/cleared
+  useEffect(() => {
+    setPreviewUrls((prev) => pruneOrphanPreviewUrls(prev, files))
+  }, [files])
 
   const setDraft = useCallback(
     (next: SetStateAction<string>, target = key) => {
-      setDrafts((prev) => ({
-        ...prev,
-        [target]: typeof next === 'function' ? next(prev[target] ?? '') : next
-      }))
+      setDrafts((prev) => {
+        const nextVal = typeof next === 'function' ? next(prev[target] ?? '') : next
+        if (target) {
+          persistedMapRef.current = upsertPersistedDraft(
+            persistedMapRef.current ?? {},
+            target,
+            nextVal
+          )
+          scheduleDraftPersist()
+        }
+        if ((prev[target] ?? '') === nextVal) return prev
+        return {
+          ...prev,
+          [target]: nextVal
+        }
+      })
     },
-    [key]
+    [key, scheduleDraftPersist]
   )
 
   const setAttachments = useCallback(

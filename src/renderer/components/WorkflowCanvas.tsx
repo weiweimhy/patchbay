@@ -1,4 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  CornerDownLeft,
+  FileText,
+  GitFork,
+  Hand,
+  Loader2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  ShieldAlert,
+  Square,
+  X,
+  Zap
+} from 'lucide-react'
 import type {
   UnifiedMode,
   WorkflowRunState,
@@ -6,18 +26,17 @@ import type {
   WorkflowStepStatus
 } from '@shared/events'
 import { useWorkflowStore } from '../stores/workflowStore'
-import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import { formatHandoffBytes } from '../utils/composerHelpers'
 import {
   groupWorkflowStepsIntoLanes,
   summarizeWorkflowRun
 } from '../utils/workflowEventReducer'
 
-interface WorkflowCanvasProps {
+export interface WorkflowCanvasProps {
   sessionId: string
   isChatSending: boolean
+  pendingApprovalCount?: number
   draftPrompt?: string
-  onMarkdownLinkClick: (e: React.MouseEvent<HTMLDivElement>) => void
-  onMarkdownContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void
   onClose?: () => void
 }
 
@@ -36,16 +55,29 @@ function formatTokenCount(n: number): string {
   return String(n)
 }
 
-function formatBytes(size: number): string {
-  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`
-  if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${size} B`
-}
-
-function modeLabel(mode: UnifiedMode): string {
-  if (mode === 'read-only') return '🔒 只读'
-  if (mode === 'approve-edits') return '✋ 审批'
-  return '⚡ 自动'
+function renderModeBadgeContent(mode: UnifiedMode): React.ReactNode {
+  if (mode === 'read-only') {
+    return (
+      <>
+        <Shield size={10} />
+        <span>只读</span>
+      </>
+    )
+  }
+  if (mode === 'approve-edits') {
+    return (
+      <>
+        <Hand size={10} />
+        <span>审批</span>
+      </>
+    )
+  }
+  return (
+    <>
+      <Zap size={10} />
+      <span>自动</span>
+    </>
+  )
 }
 
 function runStatusLabel(status: WorkflowRunStatus): string {
@@ -80,12 +112,15 @@ function stepStatusLabel(status: WorkflowStepStatus): string {
   }
 }
 
+function resolveStepRetryActionLabel(status: WorkflowStepStatus): string {
+  return status === 'failed' || status === 'aborted' ? '重试此步' : '从此步续跑'
+}
+
 export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   sessionId,
   isChatSending,
+  pendingApprovalCount = 0,
   draftPrompt,
-  onMarkdownLinkClick,
-  onMarkdownContextMenu,
   onClose
 }) => {
   const {
@@ -96,10 +131,9 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     activeRunIdBySession,
     handoffsBySession,
     startingBySession,
+    retryingStepKeyBySession,
+    abortingRunIdBySession,
     actionErrorBySession,
-    drawerHandoff,
-    drawerLoading,
-    drawerError,
     loadTemplates,
     loadSessionWorkflows,
     startWorkflow,
@@ -107,13 +141,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     abortWorkflow,
     selectRun,
     openHandoffDrawer,
-    closeHandoffDrawer,
     clearSessionError
   } = useWorkflowStore()
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('')
   const [taskPrompt, setTaskPrompt] = useState<string>('')
-  const [copiedNotice, setCopiedNotice] = useState<boolean>(false)
+  const [launcherCollapsed, setLauncherCollapsed] = useState<boolean>(false)
+  const composingRef = useRef(false)
 
   useEffect(() => {
     if (!templatesLoaded) {
@@ -123,6 +157,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
   useEffect(() => {
     void loadSessionWorkflows(sessionId)
+    setLauncherCollapsed(false)
   }, [sessionId, loadSessionWorkflows])
 
   useEffect(() => {
@@ -130,16 +165,6 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       setSelectedTemplateId(templates[0].id)
     }
   }, [templates, selectedTemplateId])
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && (drawerHandoff || drawerLoading || drawerError)) {
-        closeHandoffDrawer()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [drawerHandoff, drawerLoading, drawerError, closeHandoffDrawer])
 
   const selectedTemplate = useMemo(
     () => templates.find((t) => t.id === selectedTemplateId) ?? templates[0] ?? null,
@@ -149,6 +174,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const runs = runsBySession[sessionId] ?? []
   const handoffs = handoffsBySession[sessionId] ?? []
   const isStarting = Boolean(startingBySession[sessionId])
+  const retryingStepKey = retryingStepKeyBySession[sessionId] ?? null
+  const abortingRunId = abortingRunIdBySession[sessionId] ?? null
   const actionError = actionErrorBySession[sessionId] ?? null
 
   const activeRunId = activeRunIdBySession[sessionId] ?? runs[0]?.runId ?? null
@@ -159,6 +186,19 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
   const hasRunningWorkflow = runs.some((r) => r.status === 'running')
   const isBusy = isStarting || hasRunningWorkflow || isChatSending
+  const showWaitingApproval = pendingApprovalCount > 0 && hasRunningWorkflow
+
+  const startDisabledReason = isStarting
+    ? '正在启动编排…'
+    : hasRunningWorkflow
+      ? '当前会话已有编排运行中，请等待完成或先中止'
+      : isChatSending
+        ? '主对话正在生成中，请等待完成或先停止后再运行编排'
+        : !selectedTemplate
+          ? '暂无可用的编排模板'
+          : !taskPrompt.trim()
+            ? '请先输入本次编排的任务需求'
+            : null
 
   const runSummary = useMemo(
     () => (activeRun ? summarizeWorkflowRun(activeRun) : null),
@@ -185,157 +225,248 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     })
     if (started) {
       setTaskPrompt('')
+      setLauncherCollapsed(true)
     }
   }
-
-  const handleCopyHandoff = async () => {
-    if (!drawerHandoff) return
-    try {
-      await navigator.clipboard.writeText(drawerHandoff.content)
-      setCopiedNotice(true)
-      setTimeout(() => setCopiedNotice(false), 2000)
-    } catch {
-      // Clipboard may be unavailable in restricted contexts
-    }
-  }
-
-  const drawerOpen = Boolean(drawerHandoff || drawerLoading || drawerError)
 
   return (
     <div className="wf-panel">
       {/* Header */}
       <div className="wf-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <strong style={{ fontSize: 13 }}>跨 Agent 编排画布</strong>
+        <div className="wf-header-left">
+          <GitFork size={14} className="wf-header-icon" />
+          <strong className="wf-header-title">跨 Agent 编排画布</strong>
           <span className="badge">{templates.length} 套模板</span>
-          {hasRunningWorkflow && <span className="badge wf-status-running">编排运行中</span>}
+          {hasRunningWorkflow && (
+            <span className="badge wf-status-running">
+              <Loader2 size={10} className="spin" />
+              <span>编排运行中</span>
+            </span>
+          )}
+          {showWaitingApproval && (
+            <span
+              className="badge wf-status-approval"
+              title="上方审批横幅存在待处理授权请求，请先在横幅中允许或拒绝"
+            >
+              <ShieldAlert size={10} />
+              <span>等待审批 ({pendingApprovalCount})</span>
+            </span>
+          )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="wf-header-actions">
+          {activeRun && (
+            <button
+              type="button"
+              className="ghost wf-compact-btn"
+              title={launcherCollapsed ? '展开新建编排表单' : '折叠启动表单以扩大画布视野'}
+              onClick={() => setLauncherCollapsed((v) => !v)}
+            >
+              {launcherCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+              <span>{launcherCollapsed ? '新建编排' : '折叠表单'}</span>
+            </button>
+          )}
           <button
-            className="ghost"
+            type="button"
+            className="ghost wf-compact-btn"
             disabled={templatesLoading}
             title="重新扫描 %APPDATA%\\patchbay\\workflows\\*.json 自定义模板"
             onClick={() => void loadTemplates(true)}
           >
-            {templatesLoading ? '刷新中...' : '↻ 刷新模板'}
+            <RefreshCw size={12} className={templatesLoading ? 'spin' : undefined} />
+            <span>{templatesLoading ? '刷新中…' : '刷新模板'}</span>
           </button>
           {onClose && (
-            <button className="ghost" title="收起编排画布" onClick={onClose}>
-              收起 ▲
+            <button
+              type="button"
+              className="ghost wf-compact-btn"
+              title="收起编排画布"
+              onClick={onClose}
+            >
+              <ChevronUp size={12} />
+              <span>收起</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Template Picker & Launch Form */}
-      <div className="wf-launcher">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <label style={{ fontSize: 12, color: 'var(--text-1)' }}>编排模板：</label>
-          <select
-            value={selectedTemplate?.id ?? ''}
-            onChange={(e) => setSelectedTemplateId(e.target.value)}
-            style={{ flex: 1, minWidth: 220 }}
-          >
-            {templates.map((tpl) => (
-              <option key={tpl.id} value={tpl.id}>
-                [{tpl.builtin ? '内置' : '自定义'}] {tpl.name} ({tpl.steps.length} 步)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {selectedTemplate && (
-          <div className="wf-template-meta">
-            {selectedTemplate.description && (
-              <div style={{ fontSize: 12, color: 'var(--text-1)', marginBottom: 6 }}>
-                {selectedTemplate.description}
-              </div>
-            )}
-            <div className="wf-preview-flow">
-              {previewLanes.map((lane, laneIdx) => (
-                <React.Fragment key={laneIdx}>
-                  {laneIdx > 0 && <span className="wf-flow-arrow">→</span>}
-                  <div className={lane.length > 1 ? 'wf-preview-parallel' : 'wf-preview-serial'}>
-                    {lane.map((step) => (
-                      <span key={step.id} className="wf-preview-chip" title={step.id}>
-                        <span className={`badge ${step.engine}`}>{step.engine.toUpperCase()}</span>
-                        <span>{step.name}</span>
-                        <span
-                          className={`badge ${step.mode === 'read-only' ? 'wf-mode-readonly' : ''}`}
-                        >
-                          {modeLabel(step.mode)}
-                        </span>
-                        {step.executor === 'codex-exec' && <span className="badge">exec</span>}
-                      </span>
-                    ))}
-                  </div>
-                </React.Fragment>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <textarea
-            rows={2}
-            placeholder="输入本次跨 Agent 编排的任务需求（将注入模板的 {{task}}）... Ctrl+Enter 启动"
-            value={taskPrompt}
-            onChange={(e) => setTaskPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault()
-                void handleStart()
-              }
-            }}
-            style={{ width: '100%', resize: 'vertical' }}
-          />
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-2)' }}>
-              {draftPrompt && draftPrompt.trim() && (
-                <button
-                  className="ghost"
-                  style={{ fontSize: 11 }}
-                  onClick={() => setTaskPrompt(draftPrompt.trim())}
-                >
-                  ↙ 填入主输入框内容
-                </button>
-              )}
-              <span>交接产物隔离落盘至私有 sessions/handoff/</span>
-            </div>
-            <button
-              className="primary"
-              disabled={!selectedTemplate || !taskPrompt.trim() || isBusy}
-              onClick={() => void handleStart()}
+      {/* Template Picker & Launch Form (collapsible when an activeRun is present) */}
+      {(!launcherCollapsed || !activeRun) && (
+        <div className="wf-launcher">
+          <div className="wf-template-row">
+            <label className="wf-field-label" htmlFor={`wf-tpl-select-${sessionId}`}>
+              编排模板：
+            </label>
+            <select
+              id={`wf-tpl-select-${sessionId}`}
+              className="wf-template-select"
+              value={selectedTemplate?.id ?? ''}
+              onChange={(e) => setSelectedTemplateId(e.target.value)}
             >
-              {isStarting ? '启动中...' : hasRunningWorkflow ? '编排运行中' : '▶ 运行编排'}
+              {templates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  [{tpl.builtin ? '内置' : '自定义'}] {tpl.name} ({tpl.steps.length} 步)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {selectedTemplate && (
+            <div className="wf-template-meta">
+              {selectedTemplate.description && (
+                <div className="wf-template-desc">{selectedTemplate.description}</div>
+              )}
+              <div className="wf-preview-flow">
+                {previewLanes.map((lane, laneIdx) => (
+                  <React.Fragment key={laneIdx}>
+                    {laneIdx > 0 && (
+                      <span className="wf-flow-arrow" aria-hidden="true">
+                        <ArrowRight size={12} />
+                      </span>
+                    )}
+                    <div className={lane.length > 1 ? 'wf-preview-parallel' : 'wf-preview-serial'}>
+                      {lane.map((step) => (
+                        <span key={step.id} className="wf-preview-chip" title={step.id}>
+                          <span className={`badge ${step.engine}`}>{step.engine.toUpperCase()}</span>
+                          <span>{step.name}</span>
+                          <span
+                            className={`badge wf-mode-badge ${
+                              step.mode === 'read-only'
+                                ? 'wf-mode-readonly'
+                                : step.mode === 'auto'
+                                  ? 'wf-mode-auto'
+                                  : ''
+                            }`}
+                          >
+                            {renderModeBadgeContent(step.mode)}
+                          </span>
+                          {step.executor === 'codex-exec' && <span className="badge">exec</span>}
+                        </span>
+                      ))}
+                    </div>
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="wf-prompt-box">
+            <textarea
+              rows={2}
+              className="wf-task-textarea"
+              placeholder="输入本次跨 Agent 编排的任务需求（将注入模板的 {{task}}）… Ctrl+Enter 启动"
+              value={taskPrompt}
+              onChange={(e) => setTaskPrompt(e.target.value)}
+              onCompositionStart={() => {
+                composingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false
+              }}
+              onKeyDown={(e) => {
+                if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault()
+                  void handleStart()
+                }
+              }}
+            />
+            <div className="wf-prompt-footer">
+              <div className="wf-prompt-hints">
+                {draftPrompt && draftPrompt.trim() && (
+                  <button
+                    type="button"
+                    className="ghost wf-compact-btn"
+                    onClick={() => setTaskPrompt(draftPrompt.trim())}
+                  >
+                    <CornerDownLeft size={11} />
+                    <span>填入主输入框内容</span>
+                  </button>
+                )}
+                {isChatSending ? (
+                  <span className="wf-busy-hint">
+                    <AlertTriangle size={11} />
+                    <span>主对话正在生成中，完成后方可运行编排</span>
+                  </span>
+                ) : (
+                  <span>交接产物隔离落盘至私有 sessions/handoff/</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="primary wf-run-btn"
+                disabled={Boolean(startDisabledReason)}
+                title={startDisabledReason ?? '启动跨 Agent 编排 (Ctrl+Enter)'}
+                onClick={() => void handleStart()}
+              >
+                {isStarting || hasRunningWorkflow ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Play size={12} fill="currentColor" />
+                )}
+                <span>
+                  {isStarting ? '启动中…' : hasRunningWorkflow ? '编排运行中' : '运行编排'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {actionError && (
+            <div className="wf-error-banner" role="alert">
+              <span className="wf-inline-flex">
+                <AlertTriangle size={13} />
+                <span>{actionError}</span>
+              </span>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                aria-label="关闭编排错误提示"
+                onClick={() => clearSessionError(sessionId)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Action error remains visible even when launcher is collapsed */}
+      {launcherCollapsed && activeRun && actionError && (
+        <div className="wf-collapsed-error-wrap">
+          <div className="wf-error-banner" role="alert">
+            <span className="wf-inline-flex">
+              <AlertTriangle size={13} />
+              <span>{actionError}</span>
+            </span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              aria-label="关闭编排错误提示"
+              onClick={() => clearSessionError(sessionId)}
+            >
+              <X size={12} />
             </button>
           </div>
         </div>
-
-        {actionError && (
-          <div className="wf-error-banner">
-            <span>{actionError}</span>
-            <button className="ghost" onClick={() => clearSessionError(sessionId)}>
-              ×
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Active / Historical Run Canvas */}
       {activeRun && runSummary && (
         <div className="wf-canvas-body">
           <div className="wf-run-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+            <div className="wf-run-toolbar-left">
               {runs.length > 1 ? (
                 <select
+                  className="wf-run-select"
                   value={activeRun.runId}
                   onChange={(e) => selectRun(sessionId, e.target.value)}
-                  style={{ maxWidth: 260 }}
                 >
                   {runs.map((r) => (
                     <option key={r.runId} value={r.runId}>
-                      {r.templateName} · {new Date(r.startedAt).toLocaleTimeString('zh-CN', { hour12: false })} [{runStatusLabel(r.status)}]
+                      {r.templateName} ·{' '}
+                      {new Date(r.startedAt).toLocaleTimeString('zh-CN', { hour12: false })} [
+                      {runStatusLabel(r.status)}]
                     </option>
                   ))}
                 </select>
@@ -359,32 +490,32 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
             {activeRun.status === 'running' && (
               <button
-                className="danger"
+                type="button"
+                className="danger wf-abort-btn"
+                disabled={abortingRunId === activeRun.runId}
                 onClick={() => void abortWorkflow(sessionId, activeRun.runId)}
               >
-                ■ 中止编排
+                {abortingRunId === activeRun.runId ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Square size={11} fill="currentColor" />
+                )}
+                <span>{abortingRunId === activeRun.runId ? '中止中…' : '中止编排'}</span>
               </button>
             )}
           </div>
 
-          <div
-            style={{
-              fontSize: 12,
-              color: 'var(--text-1)',
-              padding: '4px 8px',
-              background: 'var(--bg-0)',
-              borderRadius: 5,
-              border: '1px solid var(--border)'
-            }}
-            title={activeRun.taskPrompt}
-          >
-            <span style={{ color: 'var(--text-2)' }}>任务：</span>
-            {activeRun.taskPrompt}
+          <div className="wf-task-summary" title={activeRun.taskPrompt}>
+            <span className="wf-task-summary-label">任务：</span>
+            <span>{activeRun.taskPrompt}</span>
           </div>
 
           {activeRun.error && (
-            <div className="wf-error-banner">
-              <span>{activeRun.error}</span>
+            <div className="wf-error-banner" role="alert">
+              <span className="wf-inline-flex">
+                <AlertTriangle size={13} />
+                <span>{activeRun.error}</span>
+              </span>
             </div>
           )}
 
@@ -394,22 +525,34 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               const isParallel = lane.length > 1
               return (
                 <React.Fragment key={laneIdx}>
-                  {laneIdx > 0 && <div className="wf-lane-connector">↓</div>}
+                  {laneIdx > 0 && (
+                    <div className="wf-lane-connector" aria-hidden="true">
+                      <ArrowDown size={13} />
+                    </div>
+                  )}
                   <div className={isParallel ? 'wf-parallel-lane' : 'wf-serial-lane'}>
                     {isParallel && (
                       <div className="wf-parallel-label">
-                        ∥ 并行执行组：{lane[0].parallelGroup}
+                        <GitFork size={11} />
+                        <span>并行执行组：{lane[0].parallelGroup}</span>
                       </div>
                     )}
                     <div className={isParallel ? 'wf-parallel-grid' : ''}>
                       {lane.map((step) => {
-                        const blockedUpstream = activeRun.steps.slice(0, activeRun.steps.indexOf(step))
-                          .find(s => !s.continueOnError && s.status !== 'completed')
+                        const blockedUpstream = activeRun.steps
+                          .slice(0, activeRun.steps.indexOf(step))
+                          .find((s) => !s.continueOnError && s.status !== 'completed')
+                        const stepKey = `${activeRun.runId}:${step.stepId}`
+                        const isRetryingThis = retryingStepKey === stepKey
+                        const isAnyRetrying = Boolean(retryingStepKey)
+                        const isStepWaitingApproval =
+                          step.status === 'running' && pendingApprovalCount > 0
                         const canRetry =
                           activeRun.status !== 'running' &&
                           !hasRunningWorkflow &&
                           !isChatSending &&
                           step.status !== 'running'
+                        const retryActionLabel = resolveStepRetryActionLabel(step.status)
 
                         return (
                           <div
@@ -417,10 +560,19 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                             className={`wf-step-card wf-step-${step.status}`}
                           >
                             <div className="wf-step-top">
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <div className="wf-step-badges">
                                 <span className={`badge wf-status-${step.status}`}>
-                                  {stepStatusLabel(step.status)}
+                                  {step.status === 'running' && (
+                                    <Loader2 size={10} className="spin" />
+                                  )}
+                                  <span>{stepStatusLabel(step.status)}</span>
                                 </span>
+                                {isStepWaitingApproval && (
+                                  <span className="badge wf-status-approval">
+                                    <ShieldAlert size={10} />
+                                    <span>等待审批</span>
+                                  </span>
+                                )}
                                 <strong>{step.name}</strong>
                                 <span className={`badge ${step.engine}`}>
                                   {step.engine.toUpperCase()}
@@ -429,12 +581,18 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                                   <span className="badge">codex exec</span>
                                 )}
                                 <span
-                                  className={`badge ${step.mode === 'read-only' ? 'wf-mode-readonly' : ''}`}
+                                  className={`badge wf-mode-badge ${
+                                    step.mode === 'read-only'
+                                      ? 'wf-mode-readonly'
+                                      : step.mode === 'auto'
+                                        ? 'wf-mode-auto'
+                                        : ''
+                                  }`}
                                 >
-                                  {modeLabel(step.mode)}
+                                  {renderModeBadgeContent(step.mode)}
                                 </span>
                               </div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-2)' }}>
+                              <div className="wf-step-metrics">
                                 <span>{formatDuration(step.durationMs)}</span>
                                 {step.usage && (
                                   <span>
@@ -448,7 +606,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                             {step.warnings.length > 0 && (
                               <div className="wf-step-warnings">
                                 {step.warnings.map((w, idx) => (
-                                  <div key={idx}>⚠ {w}</div>
+                                  <div key={idx} className="wf-inline-flex">
+                                    <AlertTriangle size={11} />
+                                    <span>{w}</span>
+                                  </div>
                                 ))}
                               </div>
                             )}
@@ -464,18 +625,27 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                             <div className="wf-step-actions">
                               {step.outputFileName && (
                                 <button
+                                  type="button"
                                   onClick={() =>
                                     void openHandoffDrawer(sessionId, step.outputFileName!)
                                   }
                                 >
-                                  📄 查看交接 ({step.outputFileName})
+                                  <FileText size={12} />
+                                  <span>查看交接 ({step.outputFileName})</span>
                                 </button>
                               )}
                               {canRetry && (
                                 <button
+                                  type="button"
                                   className="ghost"
-                                  disabled={Boolean(blockedUpstream)}
-                                  title={blockedUpstream ? `请先重试上游步骤 ${blockedUpstream.name}` : "保留上游已完成输出，从此步骤重新执行"}
+                                  disabled={Boolean(blockedUpstream) || isAnyRetrying}
+                                  title={
+                                    blockedUpstream
+                                      ? `请先处理上游步骤 ${blockedUpstream.name}`
+                                      : step.status === 'failed' || step.status === 'aborted'
+                                        ? '保留上游已完成输出，重新执行当前步骤'
+                                        : '保留上游已完成输出，从此步骤重新向后续跑'
+                                  }
                                   onClick={() =>
                                     void retryWorkflowStep(
                                       sessionId,
@@ -484,7 +654,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                                     )
                                   }
                                 >
-                                  ↻ 重试此步
+                                  {isRetryingThis ? (
+                                    <Loader2 size={12} className="spin" />
+                                  ) : step.status === 'failed' || step.status === 'aborted' ? (
+                                    <RotateCcw size={12} />
+                                  ) : (
+                                    <Play size={11} />
+                                  )}
+                                  <span>{isRetryingThis ? '执行中…' : retryActionLabel}</span>
                                 </button>
                               )}
                             </div>
@@ -503,84 +680,21 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       {/* Session Handoff Files Strip */}
       {handoffs.length > 0 && (
         <div className="wf-handoffs-bar">
-          <span style={{ fontSize: 11, color: 'var(--text-2)', flexShrink: 0 }}>
-            交接文档 ({handoffs.length})：
-          </span>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <span className="wf-handoffs-label">交接文档 ({handoffs.length})：</span>
+          <div className="wf-handoffs-list">
             {handoffs.map((h) => (
               <button
                 key={h.fileName}
+                type="button"
                 className="wf-handoff-pill"
-                title={`${h.filePath} (${formatBytes(h.size)})`}
+                title={`${h.filePath} (${formatHandoffBytes(h.size)})`}
                 onClick={() => void openHandoffDrawer(sessionId, h.fileName)}
               >
-                📄 {h.fileName}
+                <FileText size={11} />
+                <span>{h.fileName}</span>
               </button>
             ))}
           </div>
-        </div>
-      )}
-
-      {/* Handoff Markdown Preview Drawer */}
-      {drawerOpen && (
-        <div className="wf-drawer-backdrop" onClick={() => closeHandoffDrawer()}>
-          <aside className="wf-drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="panel-header">
-              <div style={{ minWidth: 0 }}>
-                <strong className="ellipsis" style={{ display: 'block' }}>
-                  📄 {drawerHandoff?.fileName ?? '交接文档预览'}
-                </strong>
-                {drawerHandoff && (
-                  <div style={{ fontSize: 11, color: 'var(--text-2)' }}>
-                    {formatBytes(drawerHandoff.size)} · 更新于{' '}
-                    {new Date(drawerHandoff.updatedAt).toLocaleString('zh-CN', { hour12: false })}
-                  </div>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                {drawerHandoff && (
-                  <button onClick={() => void handleCopyHandoff()}>
-                    {copiedNotice ? '✓ 已复制' : '复制原文'}
-                  </button>
-                )}
-                <button onClick={() => closeHandoffDrawer()}>关闭</button>
-              </div>
-            </div>
-
-            {drawerHandoff && (
-              <div
-                style={{
-                  padding: '5px 12px',
-                  fontSize: 11,
-                  color: 'var(--text-2)',
-                  background: 'var(--bg-0)',
-                  borderBottom: '1px solid var(--border)',
-                  fontFamily: 'var(--mono)',
-                  wordBreak: 'break-all'
-                }}
-              >
-                {drawerHandoff.filePath}
-              </div>
-            )}
-
-            <div
-              className="scroll-area"
-              style={{ padding: 14 }}
-              onClick={onMarkdownLinkClick}
-              onContextMenu={onMarkdownContextMenu}
-            >
-              {drawerLoading && <div style={{ color: 'var(--text-2)' }}>正在读取交接文档...</div>}
-              {drawerError && <div className="wf-error-banner">{drawerError}</div>}
-              {drawerHandoff && !drawerLoading && (
-                <div
-                  className="md-body"
-                  dangerouslySetInnerHTML={{
-                    __html: renderSafeMarkdownHtml(drawerHandoff.content)
-                  }}
-                />
-              )}
-            </div>
-          </aside>
         </div>
       )}
     </div>
