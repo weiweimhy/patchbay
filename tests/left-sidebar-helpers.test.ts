@@ -1,0 +1,389 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
+import {
+  canAcceptDrop,
+  computeProjectReorderItems,
+  computeSessionReorderItems,
+  computeSidebarFilterVisibility,
+  parseSessionTagsInput,
+  resolveBatchMoveTargetGroups,
+  resolveSessionStatusVisual,
+  resolveVisibleTagStrip,
+  sortProjectGroupsByOrder,
+  summarizeBoardStatusCounts
+} from '@renderer/utils/leftSidebarHelpers'
+
+function makeProjectGroup(overrides: Partial<ProjectGroup> & { id: string }): ProjectGroup {
+  return {
+    name: overrides.id,
+    color: '#4f8cff',
+    sortOrder: 0,
+    collapsed: false,
+    createdAt: 100,
+    ...overrides
+  }
+}
+
+function makeProject(overrides: Partial<Project> & { id: string }): Project {
+  return {
+    groupId: null,
+    name: overrides.id,
+    rootPath: `D:\\work\\${overrides.id}`,
+    vcsType: 'git',
+    sortOrder: 0,
+    defaultEngine: 'agy',
+    createdAt: 100,
+    ...overrides
+  }
+}
+
+function makeSessionGroup(
+  overrides: Partial<SessionGroup> & { id: string; projectId: string }
+): SessionGroup {
+  return {
+    name: overrides.id,
+    sortOrder: 0,
+    collapsed: false,
+    createdAt: 100,
+    ...overrides
+  }
+}
+
+function makeSession(
+  overrides: Partial<Session> & { id: string; projectId: string }
+): Session {
+  return {
+    groupId: null,
+    title: overrides.id,
+    engine: 'agy',
+    externalSessionId: null,
+    model: null,
+    mode: 'approve-edits',
+    status: 'idle',
+    unread: false,
+    pinned: false,
+    neverExpire: false,
+    sortOrder: 0,
+    tags: [],
+    lastActiveAt: 100,
+    archivedAt: null,
+    createdAt: 100,
+    parentSessionId: null,
+    handoffPath: null,
+    ...overrides
+  }
+}
+
+function collectRendererSourceFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...collectRendererSourceFiles(full))
+    } else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+describe('P5.3 LeftSidebar helpers & static guardrails', () => {
+  describe('resolveBatchMoveTargetGroups (cross-project safety)', () => {
+    const sessionGroups: SessionGroup[] = [
+      makeSessionGroup({ id: 'sg-a2', projectId: 'proj-a', name: 'A-后端', sortOrder: 2 }),
+      makeSessionGroup({ id: 'sg-a1', projectId: 'proj-a', name: 'A-前端', sortOrder: 1 }),
+      makeSessionGroup({ id: 'sg-b1', projectId: 'proj-b', name: 'B-核心', sortOrder: 0 })
+    ]
+
+    it('returns empty groups and no hint when nothing is selected', () => {
+      expect(resolveBatchMoveTargetGroups([], sessionGroups)).toEqual({
+        isSingleProject: false,
+        projectId: null,
+        projectCount: 0,
+        groups: [],
+        hint: null
+      })
+    })
+
+    it('lists strictly the common project session groups sorted by sortOrder for single-project selections', () => {
+      const res = resolveBatchMoveTargetGroups(
+        [
+          { id: 's1', projectId: 'proj-a' },
+          { id: 's2', projectId: 'proj-a' }
+        ],
+        sessionGroups
+      )
+      expect(res.isSingleProject).toBe(true)
+      expect(res.projectId).toBe('proj-a')
+      expect(res.projectCount).toBe(1)
+      expect(res.hint).toBeNull()
+      expect(res.groups.map((g) => g.id)).toEqual(['sg-a1', 'sg-a2'])
+    })
+
+    it('restricts cross-project selections to ungrouped only and provides an explicit hint', () => {
+      const res = resolveBatchMoveTargetGroups(
+        [
+          { id: 's1', projectId: 'proj-a' },
+          { id: 's3', projectId: 'proj-b' }
+        ],
+        sessionGroups
+      )
+      expect(res.isSingleProject).toBe(false)
+      expect(res.projectId).toBeNull()
+      expect(res.projectCount).toBe(2)
+      expect(res.groups).toEqual([])
+      expect(res.hint).toContain('未分组')
+      expect(res.hint).toContain('2')
+    })
+  })
+
+  describe('computeSidebarFilterVisibility (auto-expand & hide empty groups)', () => {
+    const projectGroups = [
+      makeProjectGroup({ id: 'pg-1', collapsed: true, sortOrder: 0 }),
+      makeProjectGroup({ id: 'pg-2', collapsed: false, sortOrder: 1 })
+    ]
+    const projects = [
+      makeProject({ id: 'p-1', groupId: 'pg-1', name: 'Patchbay' }),
+      makeProject({ id: 'p-2', groupId: 'pg-2', name: 'Billing' }),
+      makeProject({ id: 'p-3', groupId: null, name: 'Standalone' })
+    ]
+    const sessionGroups = [
+      makeSessionGroup({ id: 'sg-1', projectId: 'p-1', collapsed: true }),
+      makeSessionGroup({ id: 'sg-2', projectId: 'p-1', collapsed: false }),
+      makeSessionGroup({ id: 'sg-3', projectId: 'p-2', collapsed: false })
+    ]
+
+    it('respects persisted collapsed states and shows all groups when no filter is active', () => {
+      const vis = computeSidebarFilterVisibility({
+        projectGroups,
+        projects,
+        sessionGroups,
+        filteredSessions: [],
+        searchQuery: '   ',
+        activeTagFilter: null
+      })
+      expect(vis.filterActive).toBe(false)
+      expect(vis.hasAnyMatch).toBe(true)
+      expect(vis.visibleProjectGroupIds).toEqual(new Set(['pg-1', 'pg-2']))
+      expect(vis.visibleSessionGroupIds).toEqual(new Set(['sg-1', 'sg-2', 'sg-3']))
+      expect(vis.effectiveProjectGroupExpanded.get('pg-1')).toBe(false)
+      expect(vis.effectiveProjectGroupExpanded.get('pg-2')).toBe(true)
+      expect(vis.effectiveSessionGroupExpanded.get('sg-1')).toBe(false)
+    })
+
+    it('auto-expands matching collapsed groups and hides 0-hit groups when filtering', () => {
+      const vis = computeSidebarFilterVisibility({
+        projectGroups,
+        projects,
+        sessionGroups,
+        filteredSessions: [{ id: 's-hit', projectId: 'p-1', groupId: 'sg-1' }],
+        searchQuery: 'refactor',
+        activeTagFilter: null
+      })
+      expect(vis.filterActive).toBe(true)
+      expect(vis.hasAnyMatch).toBe(true)
+      expect(vis.visibleProjectGroupIds).toEqual(new Set(['pg-1']))
+      expect(vis.effectiveProjectGroupExpanded.get('pg-1')).toBe(true)
+      expect(vis.visibleProjectIds).toEqual(new Set(['p-1']))
+      expect(vis.visibleSessionGroupIds).toEqual(new Set(['sg-1']))
+      expect(vis.effectiveSessionGroupExpanded.get('sg-1')).toBe(true)
+      expect(vis.visibleSessionGroupIds.has('sg-2')).toBe(false)
+      expect(vis.visibleProjectGroupIds.has('pg-2')).toBe(false)
+    })
+
+    it('reports hasAnyMatch=false when active tag or query matches nothing', () => {
+      const vis = computeSidebarFilterVisibility({
+        projectGroups,
+        projects,
+        sessionGroups,
+        filteredSessions: [],
+        searchQuery: '',
+        activeTagFilter: 'non-existent-tag'
+      })
+      expect(vis.filterActive).toBe(true)
+      expect(vis.hasAnyMatch).toBe(false)
+      expect(vis.visibleProjectIds.size).toBe(0)
+      expect(vis.visibleProjectGroupIds.size).toBe(0)
+    })
+
+    it('matches projects by name during text search (without tag filter) and expands parent group', () => {
+      const vis = computeSidebarFilterVisibility({
+        projectGroups,
+        projects,
+        sessionGroups,
+        filteredSessions: [],
+        searchQuery: 'patch',
+        activeTagFilter: null
+      })
+      expect(vis.hasAnyMatch).toBe(true)
+      expect(vis.visibleProjectIds).toEqual(new Set(['p-1']))
+      expect(vis.visibleProjectGroupIds).toEqual(new Set(['pg-1']))
+      expect(vis.effectiveProjectGroupExpanded.get('pg-1')).toBe(true)
+    })
+  })
+
+  describe('resolveSessionStatusVisual & summarizeBoardStatusCounts', () => {
+    it('promotes idle + unread sessions to the unread indicator instead of gray idle', () => {
+      expect(resolveSessionStatusVisual({ status: 'idle', unread: true })).toEqual({
+        dotClass: 'completed-unread',
+        label: '有未读消息'
+      })
+      expect(resolveSessionStatusVisual({ status: 'idle', unread: false })).toEqual({
+        dotClass: 'idle',
+        label: '空闲'
+      })
+    })
+
+    it('preserves high-priority status visuals and counts board alerts accurately', () => {
+      expect(resolveSessionStatusVisual({ status: 'waiting-approval', unread: true }).dotClass).toBe(
+        'waiting-approval'
+      )
+      expect(resolveSessionStatusVisual({ status: 'running', unread: false }).dotClass).toBe(
+        'running'
+      )
+      expect(resolveSessionStatusVisual({ status: 'error', unread: false }).dotClass).toBe('error')
+
+      const counts = summarizeBoardStatusCounts([
+        { status: 'waiting-approval', unread: false },
+        { status: 'waiting-approval', unread: true },
+        { status: 'error', unread: false },
+        { status: 'running', unread: false },
+        { status: 'idle', unread: true },
+        { status: 'idle', unread: false }
+      ])
+      expect(counts).toEqual({
+        total: 6,
+        waitingApproval: 2,
+        running: 1,
+        error: 1,
+        unread: 1
+      })
+    })
+  })
+
+  describe('Drag & Drop validation and deterministic sortOrder calculation', () => {
+    it('validates drag payload kinds and same-project session boundaries strictly', () => {
+      const projPayload = { kind: 'project' as const, id: 'p-1' }
+      expect(canAcceptDrop(projPayload, { targetKind: 'project-group', targetId: 'pg-1' })).toBe(true)
+      expect(canAcceptDrop(projPayload, { targetKind: 'ungrouped-projects', targetId: 'ungrouped' })).toBe(true)
+      expect(canAcceptDrop(projPayload, { targetKind: 'project', targetId: 'p-2' })).toBe(true)
+      expect(canAcceptDrop(projPayload, { targetKind: 'project', targetId: 'p-1' })).toBe(false)
+      expect(canAcceptDrop(projPayload, { targetKind: 'session-group', targetId: 'sg-1', projectId: 'p-1' })).toBe(false)
+      expect(canAcceptDrop(projPayload, { targetKind: 'session', targetId: 's-1', projectId: 'p-1' })).toBe(false)
+
+      const sessPayload = { kind: 'session' as const, id: 's-1', projectId: 'p-1' }
+      expect(canAcceptDrop(sessPayload, { targetKind: 'project', targetId: 'p-1', projectId: 'p-1' })).toBe(true)
+      expect(canAcceptDrop(sessPayload, { targetKind: 'session-group', targetId: 'sg-1', projectId: 'p-1' })).toBe(true)
+      expect(canAcceptDrop(sessPayload, { targetKind: 'session', targetId: 's-2', projectId: 'p-1' })).toBe(true)
+      expect(canAcceptDrop(sessPayload, { targetKind: 'session', targetId: 's-1', projectId: 'p-1' })).toBe(false)
+      expect(canAcceptDrop(sessPayload, { targetKind: 'session', targetId: 's-3', projectId: 'p-2' })).toBe(false)
+      expect(canAcceptDrop(sessPayload, { targetKind: 'project-group', targetId: 'pg-1' })).toBe(false)
+      expect(canAcceptDrop(null, { targetKind: 'project-group', targetId: 'pg-1' })).toBe(false)
+    })
+
+    it('sorts projectGroups explicitly by sortOrder with createdAt tie-breaker', () => {
+      const sorted = sortProjectGroupsByOrder([
+        makeProjectGroup({ id: 'pg-c', sortOrder: 2, createdAt: 10 }),
+        makeProjectGroup({ id: 'pg-b', sortOrder: 0, createdAt: 20 }),
+        makeProjectGroup({ id: 'pg-a', sortOrder: 0, createdAt: 10 }),
+        makeProjectGroup({ id: 'pg-d', sortOrder: 1, createdAt: 5 })
+      ])
+      expect(sorted.map((g) => g.id)).toEqual(['pg-a', 'pg-b', 'pg-d', 'pg-c'])
+    })
+
+    it('reorders projects with before/after placement and cross-group move', () => {
+      const projects = [
+        makeProject({ id: 'p-1', groupId: null, sortOrder: 0 }),
+        makeProject({ id: 'p-2', groupId: null, sortOrder: 1 }),
+        makeProject({ id: 'p-3', groupId: 'pg-1', sortOrder: 0 })
+      ]
+
+      expect(computeProjectReorderItems(projects, 'p-1', null, 'p-2', 'after')).toEqual([
+        { id: 'p-2', groupId: null, sortOrder: 0 },
+        { id: 'p-1', groupId: null, sortOrder: 1 }
+      ])
+
+      expect(computeProjectReorderItems(projects, 'p-2', 'pg-1', 'p-3', 'before')).toEqual([
+        { id: 'p-2', groupId: 'pg-1', sortOrder: 0 },
+        { id: 'p-3', groupId: 'pg-1', sortOrder: 1 }
+      ])
+
+      expect(computeProjectReorderItems(projects, 'p-1', null, 'p-1', 'before')).toBeNull()
+    })
+
+    it('excludes archived sessions when computing session sortOrder', () => {
+      const sessions = [
+        makeSession({ id: 's-arch', projectId: 'p-1', groupId: null, sortOrder: 0, archivedAt: 999 }),
+        makeSession({ id: 's-1', projectId: 'p-1', groupId: null, sortOrder: 1, archivedAt: null }),
+        makeSession({ id: 's-2', projectId: 'p-1', groupId: null, sortOrder: 2, archivedAt: null }),
+        makeSession({ id: 's-3', projectId: 'p-1', groupId: null, sortOrder: 3, archivedAt: null })
+      ]
+
+      const items = computeSessionReorderItems(sessions, 'p-1', null, 's-3', 's-1', 'before')
+      expect(items).toEqual([
+        { id: 's-3', groupId: null, sortOrder: 0 },
+        { id: 's-1', groupId: null, sortOrder: 1 },
+        { id: 's-2', groupId: null, sortOrder: 2 }
+      ])
+
+      // Archived or cross-project dragged sessions are rejected
+      expect(computeSessionReorderItems(sessions, 'p-1', null, 's-arch', 's-1', 'before')).toBeNull()
+      expect(computeSessionReorderItems(sessions, 'p-2', null, 's-1')).toBeNull()
+    })
+  })
+
+  describe('Tag parsing & collapsible tag strip', () => {
+    it('parses mixed comma/whitespace tag inputs and strips # prefixes without duplicates', () => {
+      expect(parseSessionTagsInput(' #bug, perf， #bug  ui/ux ')).toEqual(['bug', 'perf', 'ui/ux'])
+    })
+
+    it('keeps activeTagFilter visible even when tag strip is collapsed', () => {
+      const tags = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+      const collapsed = resolveVisibleTagStrip(tags, 'g', false, 5)
+      expect(collapsed.visibleTags).toEqual(['a', 'b', 'c', 'd', 'g'])
+      expect(collapsed.hiddenCount).toBe(2)
+
+      const expanded = resolveVisibleTagStrip(tags, 'g', true, 5)
+      expect(expanded.visibleTags).toEqual(tags)
+      expect(expanded.hiddenCount).toBe(0)
+    })
+  })
+
+  describe('Repository-wide static guardrails for renderer dialogs & LeftSidebar wiring', () => {
+    it('forbids native window.confirm, window.alert, and window.prompt across all src/renderer/ files', () => {
+      const rendererDir = path.resolve(__dirname, '../src/renderer')
+      const files = collectRendererSourceFiles(rendererDir)
+      expect(files.length).toBeGreaterThan(10)
+
+      const nativeDialogRe = /\bwindow\.(confirm|alert|prompt)\s*\(/
+      const offenders: string[] = []
+      for (const file of files) {
+        const src = fs.readFileSync(file, 'utf8')
+        if (nativeDialogRe.test(src)) {
+          offenders.push(path.relative(rendererDir, file))
+        }
+      }
+      expect(offenders).toEqual([])
+    })
+
+    it('wires LeftSidebar to confirmAction, ContextMenuHost, deleteProject, and drag-end cleanup', () => {
+      const sidebarSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
+        'utf8'
+      )
+      expect(sidebarSrc).toContain('confirmAction')
+      expect(sidebarSrc).toContain('useContextMenuStore')
+      expect(sidebarSrc).toContain('deleteProject')
+      expect(sidebarSrc).toContain('resolveBatchMoveTargetGroups')
+      expect(sidebarSrc).toContain('computeSidebarFilterVisibility')
+      expect(sidebarSrc).toContain('resolveSessionStatusVisual')
+      expect(sidebarSrc).toContain('onDragEnd')
+      expect(sidebarSrc).toContain('openProjectGroupContextMenu')
+      expect(sidebarSrc).toContain('openProjectContextMenu')
+      expect(sidebarSrc).toContain('openSessionGroupContextMenu')
+      expect(sidebarSrc).toContain('openSessionContextMenu')
+    })
+  })
+})
