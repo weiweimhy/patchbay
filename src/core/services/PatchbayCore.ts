@@ -188,6 +188,7 @@ export class PatchbayCore {
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly modelsBySession = new Map<string, ModelOption[]>()
+  private readonly modelsByEngine = new Map<EngineId, ModelOption[]>()
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
   private readonly engineQuotas = new Map<EngineId, EngineQuotaSnapshot>([
     ['agy', { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null }],
@@ -598,9 +599,14 @@ export class PatchbayCore {
 
   getSessionRuntime(sessionId: string): SessionRuntimeState {
     const approvals = this.approvalsBySession.get(sessionId)
+    const session = this.repo.getSession(sessionId)
+    const models =
+      this.modelsBySession.get(sessionId) ??
+      (session ? this.modelsByEngine.get(session.engine) : undefined) ??
+      []
     return {
       sessionId,
-      models: this.modelsBySession.get(sessionId) ?? [],
+      models,
       rateLimit: this.rateLimitBySession.get(sessionId),
       recoverableError: this.recoverableErrorsBySession.get(sessionId) ?? null,
       pendingApprovals: approvals ? [...approvals.values()] : []
@@ -1715,6 +1721,10 @@ export class PatchbayCore {
       case 'session.meta': {
         if (event.models && event.models.length > 0) {
           this.modelsBySession.set(sessionId, event.models)
+          const session = this.repo.getSession(sessionId)
+          if (session) {
+            this.modelsByEngine.set(session.engine, event.models)
+          }
         }
         if (event.rateLimit) {
           this.rateLimitBySession.set(sessionId, event.rateLimit)

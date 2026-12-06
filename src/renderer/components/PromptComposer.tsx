@@ -4,6 +4,8 @@ import {
   ArrowUp,
   AtSign,
   BarChart3,
+  Check,
+  ChevronDown,
   CornerDownLeft,
   Download,
   FileCode2,
@@ -12,8 +14,10 @@ import {
   ImagePlus,
   Minimize2,
   Plus,
+  Search,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Upload,
   X,
@@ -28,6 +32,13 @@ import type {
   StagedAttachment
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  buildModelPickerEntries,
+  COMPOSER_MODES,
+  getComposerModeMeta,
+  resolveModelDisplay,
+  type ModelPickerEntry
+} from '../utils/composerPickerHelpers'
 
 const SEND_KEY_PREF_STORAGE = 'patchbay.composer.sendOnEnter'
 
@@ -201,6 +212,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const shellRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const modelSearchRef = useRef<HTMLInputElement | null>(null)
   const composingRef = useRef(false)
   const historyIdxRef = useRef<number>(-1)
   const savedDraftBeforeHistoryRef = useRef<string>('')
@@ -210,9 +222,24 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
-  const [customModelMode, setCustomModelMode] = useState(false)
-  const [customModelInput, setCustomModelInput] = useState(session.model ?? '')
-  const [contextPopoverOpen, setContextPopoverOpen] = useState(false)
+  const [openPopover, setOpenPopover] = useState<'model' | 'mode' | 'context' | null>(null)
+  const [modelQuery, setModelQuery] = useState('')
+  const [modelHighlightIdx, setModelHighlightIdx] = useState(0)
+  const [modeHighlightIdx, setModeHighlightIdx] = useState(0)
+
+  const contextPopoverOpen = openPopover === 'context'
+  const modelPopoverOpen = openPopover === 'model'
+  const modePopoverOpen = openPopover === 'mode'
+
+  const modelDisplay = useMemo(
+    () => resolveModelDisplay(session.model, models, session.engine),
+    [session.model, models, session.engine]
+  )
+  const modeMeta = useMemo(() => getComposerModeMeta(session.mode), [session.mode])
+  const modelEntries = useMemo(
+    () => buildModelPickerEntries(session.model, models, session.engine, modelQuery),
+    [session.model, models, session.engine, modelQuery]
+  )
 
   // Auto-resize textarea smoothly (Cursor / Codex / Antigravity feel)
   const syncTextareaHeight = useCallback(() => {
@@ -231,9 +258,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   useEffect(() => {
     historyIdxRef.current = -1
     setActiveToken(null)
-    setCustomModelMode(false)
-    setCustomModelInput(session.model ?? '')
-    setContextPopoverOpen(false)
+    setOpenPopover(null)
+    setModelQuery('')
     const raf = window.requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
@@ -243,21 +269,76 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     return () => window.cancelAnimationFrame(raf)
   }, [session.id, focusSignal, syncTextareaHeight])
 
-  // Close session context popover on outside click, Escape, or @ / popup activation
+  // Close toolbar popovers when @ or / autocomplete activates
   useEffect(() => {
-    if (activeToken && contextPopoverOpen) {
-      setContextPopoverOpen(false)
+    if (activeToken && openPopover) {
+      setOpenPopover(null)
     }
-  }, [activeToken, contextPopoverOpen])
+  }, [activeToken, openPopover])
 
+  // Sync highlight index when model filter changes
   useEffect(() => {
-    if (!contextPopoverOpen) return
+    if (!modelPopoverOpen) return
+    const selectedIdx = modelEntries.findIndex((item) => item.selected)
+    setModelHighlightIdx(selectedIdx >= 0 ? selectedIdx : 0)
+  }, [modelPopoverOpen, modelQuery, modelEntries])
+
+  // Focus model search input when model popover opens
+  useEffect(() => {
+    if (!modelPopoverOpen) return
+    const raf = window.requestAnimationFrame(() => {
+      modelSearchRef.current?.focus()
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [modelPopoverOpen])
+
+  const selectModelEntry = useCallback(
+    (entry: ModelPickerEntry) => {
+      void onModelChange(entry.id)
+      setOpenPopover(null)
+      setModelQuery('')
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+    [onModelChange]
+  )
+
+  const selectPermissionMode = useCallback(
+    (mode: UnifiedMode) => {
+      if (mode === 'auto' && !canUseAutoMode) return
+      void onModeChange(mode)
+      setOpenPopover(null)
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+    [canUseAutoMode, onModeChange]
+  )
+
+  // Close open popover on outside click or Escape, plus keyboard nav for mode popover
+  useEffect(() => {
+    if (!openPopover) return
     const onPointerDown = (e: MouseEvent) => {
       if (shellRef.current && shellRef.current.contains(e.target as Node)) return
-      setContextPopoverOpen(false)
+      setOpenPopover(null)
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextPopoverOpen(false)
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setOpenPopover(null)
+        window.requestAnimationFrame(() => textareaRef.current?.focus())
+        return
+      }
+      if (openPopover === 'mode') {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          setModeHighlightIdx((i) => (i + 1) % COMPOSER_MODES.length)
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          setModeHighlightIdx((i) => (i - 1 + COMPOSER_MODES.length) % COMPOSER_MODES.length)
+        } else if (e.key === 'Enter') {
+          e.preventDefault()
+          const target = COMPOSER_MODES[modeHighlightIdx]
+          if (target) selectPermissionMode(target.id)
+        }
+      }
     }
     window.addEventListener('mousedown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown)
@@ -265,7 +346,44 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       window.removeEventListener('mousedown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [contextPopoverOpen])
+  }, [openPopover, modeHighlightIdx, selectPermissionMode])
+
+  const toggleModelPopover = () => {
+    setActiveToken(null)
+    if (modelPopoverOpen) {
+      setOpenPopover(null)
+      return
+    }
+    setModelQuery('')
+    setOpenPopover('model')
+  }
+
+  const toggleModePopover = () => {
+    setActiveToken(null)
+    if (modePopoverOpen) {
+      setOpenPopover(null)
+      return
+    }
+    const idx = COMPOSER_MODES.findIndex((m) => m.id === session.mode)
+    setModeHighlightIdx(idx >= 0 ? idx : 0)
+    setOpenPopover('mode')
+  }
+
+  const toggleContextPopover = () => {
+    setActiveToken(null)
+    setOpenPopover((cur) => (cur === 'context' ? null : 'context'))
+  }
+
+  const renderModeIcon = (mode: UnifiedMode, size = 13) => {
+    switch (mode) {
+      case 'read-only':
+        return <Shield size={size} />
+      case 'approve-edits':
+        return <Hand size={size} />
+      case 'auto':
+        return <Zap size={size} />
+    }
+  }
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
@@ -680,7 +798,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 type="button"
                 className="icon-btn icon-btn-sm"
                 title="关闭"
-                onClick={() => setContextPopoverOpen(false)}
+                onClick={() => setOpenPopover(null)}
               >
                 <X size={13} />
               </button>
@@ -758,7 +876,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     disabled={isSending || isWorkflowRunning}
                     title="生成 Checkpoint 并压缩当前会话上下文 (/compact)"
                     onClick={() => {
-                      setContextPopoverOpen(false)
+                      setOpenPopover(null)
                       void onCompactContext()
                     }}
                   >
@@ -772,7 +890,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     disabled={isSending || isWorkflowRunning}
                     title="生成交接包并切换到另一引擎继续 (/switch)"
                     onClick={() => {
-                      setContextPopoverOpen(false)
+                      setOpenPopover(null)
                       onOpenSwitchEngine()
                     }}
                   >
@@ -789,7 +907,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     className="ghost"
                     style={{ fontSize: 11.5 }}
                     onClick={() => {
-                      setContextPopoverOpen(false)
+                      setOpenPopover(null)
                       onOpenContextSettings()
                     }}
                   >
@@ -803,7 +921,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     className="ghost"
                     style={{ fontSize: 11.5 }}
                     onClick={() => {
-                      setContextPopoverOpen(false)
+                      setOpenPopover(null)
                       onOpenGlobalUsage()
                     }}
                   >
@@ -815,6 +933,136 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           </div>
         )}
+        {/* Antigravity-style Model Picker Popover */}
+        {modelPopoverOpen && (
+          <div
+            className="composer-picker-popover composer-model-popover"
+            role="listbox"
+            aria-label="切换当前会话模型"
+          >
+            <div className="composer-picker-search">
+              <Search size={12} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
+              <input
+                ref={modelSearchRef}
+                value={modelQuery}
+                onChange={(e) => setModelQuery(e.target.value)}
+                placeholder={`搜索或输入 ${session.engine.toUpperCase()} 模型 ID…`}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown' && modelEntries.length > 0) {
+                    e.preventDefault()
+                    setModelHighlightIdx((i) => (i + 1) % modelEntries.length)
+                  } else if (e.key === 'ArrowUp' && modelEntries.length > 0) {
+                    e.preventDefault()
+                    setModelHighlightIdx((i) => (i - 1 + modelEntries.length) % modelEntries.length)
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault()
+                    const target = modelEntries[modelHighlightIdx] ?? modelEntries[0]
+                    if (target) selectModelEntry(target)
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setOpenPopover(null)
+                    window.requestAnimationFrame(() => textareaRef.current?.focus())
+                  }
+                }}
+              />
+              {modelQuery && (
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title="清空"
+                  onClick={() => setModelQuery('')}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+
+            <div className="composer-picker-list">
+              {modelEntries.map((entry, idx) => (
+                <button
+                  key={`${entry.kind}:${entry.id ?? 'default'}`}
+                  type="button"
+                  role="option"
+                  aria-selected={entry.selected}
+                  className={`composer-picker-option${entry.selected ? ' is-selected' : ''}${
+                    idx === modelHighlightIdx ? ' is-highlighted' : ''
+                  }`}
+                  onMouseEnter={() => setModelHighlightIdx(idx)}
+                  onClick={() => selectModelEntry(entry)}
+                >
+                  <div className="composer-picker-option-main">
+                    <div className="composer-picker-option-title">
+                      <span className="ellipsis">{entry.primary}</span>
+                      {entry.secondary && (
+                        <span className="composer-picker-option-tier">{entry.secondary}</span>
+                      )}
+                    </div>
+                    {entry.description && (
+                      <span className="composer-picker-option-desc ellipsis">
+                        {entry.description}
+                      </span>
+                    )}
+                  </div>
+                  {entry.selected && (
+                    <Check size={13} className="composer-picker-check" aria-hidden="true" />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            {models.length === 0 && !modelQuery && (
+              <div className="composer-picker-footnote">
+                首次发送消息后自动同步可用模型，也可直接输入模型 ID 回车生效
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Antigravity-style Compact Permission Mode Popover */}
+        {modePopoverOpen && (
+          <div
+            className="composer-picker-popover composer-mode-popover"
+            role="listbox"
+            aria-label="切换会话权限模式"
+          >
+            <div className="composer-picker-list">
+              {COMPOSER_MODES.map((item, idx) => {
+                const disabled = item.id === 'auto' && !canUseAutoMode
+                const selected = session.mode === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={disabled}
+                    className={`composer-picker-option composer-mode-option tone-${item.tone}${
+                      selected ? ' is-selected' : ''
+                    }${idx === modeHighlightIdx ? ' is-highlighted' : ''}`}
+                    onMouseEnter={() => setModeHighlightIdx(idx)}
+                    onClick={() => selectPermissionMode(item.id)}
+                  >
+                    <span className={`composer-mode-option-icon tone-${item.tone}`}>
+                      {renderModeIcon(item.id, 13)}
+                    </span>
+                    <div className="composer-picker-option-main">
+                      <div className="composer-picker-option-title">
+                        <span>{item.label}</span>
+                      </div>
+                      <span className="composer-picker-option-desc ellipsis">
+                        {disabled ? autoModeReason ?? '远端策略已禁用' : item.shortDescription}
+                      </span>
+                    </div>
+                    {selected && (
+                      <Check size={13} className="composer-picker-check" aria-hidden="true" />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Floating @file Autocomplete Palette */}
         {activeToken?.kind === '@' && atMatches.length > 0 && (
           <div className="composer-popup" role="listbox" aria-label="引用项目文件">
@@ -989,95 +1237,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             }}
           />
 
-          {/* Bottom Micro-Toolbar */}
+          {/* Bottom Micro-Toolbar (Antigravity-inspired clean inline triggers) */}
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
-              {/* Persistent 3-Mode Lock (Pain point #11) */}
-              <div className="mode-lock" title="三档权限模式锁（实时同步到底层 CLI）">
-                <button
-                  type="button"
-                  className={session.mode === 'read-only' ? 'active readonly' : ''}
-                  onClick={() => void onModeChange('read-only')}
-                >
-                  <Shield size={12} />
-                  <span>只读</span>
-                </button>
-                <button
-                  type="button"
-                  className={session.mode === 'approve-edits' ? 'active' : ''}
-                  onClick={() => void onModeChange('approve-edits')}
-                >
-                  <Hand size={12} />
-                  <span>审批</span>
-                </button>
-                <button
-                  type="button"
-                  className={session.mode === 'auto' ? 'active auto' : ''}
-                  disabled={!canUseAutoMode}
-                  title={canUseAutoMode ? '自动执行模式' : autoModeReason ?? undefined}
-                  onClick={() => void onModeChange('auto')}
-                >
-                  <Zap size={12} />
-                  <span>自动</span>
-                </button>
-              </div>
-
-              {/* Inline Model Switcher (Codex / Cursor style) */}
-              {customModelMode ? (
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <input
-                    value={customModelInput}
-                    onChange={(e) => setCustomModelInput(e.target.value)}
-                    placeholder="模型 ID（留空用默认）"
-                    style={{ height: 27, width: 150, fontSize: 11.5, padding: '2px 7px' }}
-                    autoFocus
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        void onModelChange(customModelInput.trim() || null)
-                        setCustomModelMode(false)
-                      } else if (e.key === 'Escape') {
-                        setCustomModelMode(false)
-                      }
-                    }}
-                    onBlur={() => {
-                      void onModelChange(customModelInput.trim() || null)
-                      setCustomModelMode(false)
-                    }}
-                  />
-                </div>
-              ) : (
-                <select
-                  className="composer-model-select"
-                  title="切换当前会话模型"
-                  value={session.model ?? ''}
-                  onChange={(e) => {
-                    const next = e.target.value
-                    if (next === '__custom__') {
-                      setCustomModelInput(session.model ?? '')
-                      setCustomModelMode(true)
-                      return
-                    }
-                    void onModelChange(next || null)
-                  }}
-                >
-                  <option value="">默认模型 ({session.engine.toUpperCase()})</option>
-                  {session.model && !models.some((m) => m.id === session.model) && (
-                    <option value={session.model}>{session.model}</option>
-                  )}
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label || m.id}
-                    </option>
-                  ))}
-                  <option value="__custom__">自定义模型 ID…</option>
-                </select>
-              )}
-
               {/* Attach Image */}
               <button
                 type="button"
-                className="composer-tool-btn"
+                className="composer-tool-btn composer-tool-icon"
                 title="添加图片附件（也支持直接 Ctrl+V 粘贴或拖入）"
                 onClick={() => fileInputRef.current?.click()}
               >
@@ -1087,12 +1253,37 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               {/* Quick @file trigger */}
               <button
                 type="button"
-                className="composer-tool-btn"
+                className="composer-tool-btn composer-tool-icon"
                 title="引用项目文件 (@)"
                 disabled={!projectId}
                 onClick={insertAtTrigger}
               >
                 <AtSign size={14} />
+              </button>
+
+              {/* Inline Model Picker Trigger */}
+              <button
+                type="button"
+                className={`composer-picker-trigger composer-model-trigger${modelPopoverOpen ? ' open' : ''}`}
+                aria-haspopup="listbox"
+                aria-expanded={modelPopoverOpen}
+                title={`切换模型（当前：${session.model ?? `默认模型 (${session.engine.toUpperCase()})`}）`}
+                onClick={toggleModelPopover}
+              >
+                <Sparkles
+                  size={13}
+                  className={`composer-model-sparkle ${session.engine}`}
+                  aria-hidden="true"
+                />
+                <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
+                {modelDisplay.secondary && (
+                  <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
+                )}
+                <ChevronDown
+                  size={12}
+                  className={`composer-picker-chevron${modelPopoverOpen ? ' open' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
 
               {/* Workflow Orchestration Toggle */}
@@ -1117,12 +1308,32 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
 
             <div className="composer-toolbar-right">
-              {/* Session-Level Context Window & Usage Pill (Right beside Input for instant visibility) */}
+              {/* Compact Inline Permission Mode Trigger (Antigravity-style) */}
+              <button
+                type="button"
+                className={`composer-picker-trigger composer-mode-trigger tone-${modeMeta.tone}${
+                  modePopoverOpen ? ' open' : ''
+                }`}
+                aria-haspopup="listbox"
+                aria-expanded={modePopoverOpen}
+                title={`权限模式：${modeMeta.label}（${modeMeta.shortDescription}，点击切换）`}
+                onClick={toggleModePopover}
+              >
+                {renderModeIcon(session.mode, 13)}
+                <span className="composer-picker-primary">{modeMeta.label}</span>
+                <ChevronDown
+                  size={11}
+                  className={`composer-picker-chevron${modePopoverOpen ? ' open' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {/* Session-Level Context Window & Usage Pill */}
               <button
                 type="button"
                 className={`composer-context-pill ${contextSeverity} ${contextPopoverOpen ? 'open' : ''}`}
                 title={contextTooltip}
-                onClick={() => setContextPopoverOpen((v) => !v)}
+                onClick={toggleContextPopover}
               >
                 <svg className="context-ring" viewBox="0 0 16 16" aria-hidden="true">
                   <circle className="context-ring-track" cx="8" cy="8" r={ringRadius} />

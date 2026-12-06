@@ -8,6 +8,7 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Code2,
   Copy,
@@ -63,6 +64,7 @@ import {
   TOOL_OUTPUT_COLLAPSE_LINES
 } from '../utils/outputTrim'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import { COMPOSER_MODES, getComposerModeMeta } from '../utils/composerPickerHelpers'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
 import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
@@ -594,8 +596,27 @@ export const ChatPane: React.FC = () => {
   const [quickPrompt, setQuickPrompt] = useState('')
   const [quickEngine, setQuickEngine] = useState<EngineId>(settings?.defaultEngine ?? 'agy')
   const [quickMode, setQuickMode] = useState<UnifiedMode>(settings?.defaultMode ?? 'approve-edits')
+  const [quickModeOpen, setQuickModeOpen] = useState(false)
   const [quickLaunching, setQuickLaunching] = useState(false)
   const quickComposingRef = useRef(false)
+  const quickCardRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!quickModeOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (quickCardRef.current && quickCardRef.current.contains(e.target as Node)) return
+      setQuickModeOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQuickModeOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [quickModeOpen])
 
   const {
     draft: promptText,
@@ -1145,7 +1166,59 @@ export const ChatPane: React.FC = () => {
 
           {activeProject ? (
             <>
-              <div className="quick-launcher-card">
+              <div className="quick-launcher-card" ref={quickCardRef}>
+                {quickModeOpen && (
+                  <div
+                    className="composer-picker-popover composer-mode-popover"
+                    role="listbox"
+                    aria-label="选择新建会话权限模式"
+                  >
+                    <div className="composer-picker-list">
+                      {COMPOSER_MODES.map((item) => {
+                        const disabled = item.id === 'auto' && !caps.canUseAutoMode
+                        const selected = quickMode === item.id
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            disabled={disabled}
+                            className={`composer-picker-option composer-mode-option tone-${item.tone}${
+                              selected ? ' is-selected' : ''
+                            }`}
+                            onClick={() => {
+                              if (disabled) return
+                              setQuickMode(item.id)
+                              setQuickModeOpen(false)
+                            }}
+                          >
+                            <span className={`composer-mode-option-icon tone-${item.tone}`}>
+                              {item.id === 'read-only' ? (
+                                <Shield size={13} />
+                              ) : item.id === 'approve-edits' ? (
+                                <Hand size={13} />
+                              ) : (
+                                <Zap size={13} />
+                              )}
+                            </span>
+                            <div className="composer-picker-option-main">
+                              <div className="composer-picker-option-title">
+                                <span>{item.label}</span>
+                              </div>
+                              <span className="composer-picker-option-desc ellipsis">
+                                {disabled
+                                  ? caps.autoModeReason ?? '远端策略已禁用'
+                                  : item.shortDescription}
+                              </span>
+                            </div>
+                            {selected && <Check size={13} className="composer-picker-check" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
                 <textarea
                   rows={3}
                   className="composer-textarea"
@@ -1188,39 +1261,40 @@ export const ChatPane: React.FC = () => {
                         Codex
                       </button>
                     </div>
-
-                    <div className="mode-lock">
-                      <button
-                        type="button"
-                        className={quickMode === 'read-only' ? 'active readonly' : ''}
-                        onClick={() => setQuickMode('read-only')}
-                      >
-                        <Shield size={12} />
-                        只读
-                      </button>
-                      <button
-                        type="button"
-                        className={quickMode === 'approve-edits' ? 'active' : ''}
-                        onClick={() => setQuickMode('approve-edits')}
-                      >
-                        <Hand size={12} />
-                        审批
-                      </button>
-                      <button
-                        type="button"
-                        className={quickMode === 'auto' ? 'active auto' : ''}
-                        disabled={!caps.canUseAutoMode}
-                        onClick={() => setQuickMode('auto')}
-                      >
-                        <Zap size={12} />
-                        自动
-                      </button>
-                    </div>
                   </div>
 
                   <div className="composer-toolbar-right">
+                    {(() => {
+                      const qMeta = getComposerModeMeta(quickMode)
+                      return (
+                        <button
+                          type="button"
+                          className={`composer-picker-trigger composer-mode-trigger tone-${qMeta.tone}${
+                            quickModeOpen ? ' open' : ''
+                          }`}
+                          aria-haspopup="listbox"
+                          aria-expanded={quickModeOpen}
+                          title={`权限模式：${qMeta.label}（点击切换）`}
+                          onClick={() => setQuickModeOpen((v) => !v)}
+                        >
+                          {quickMode === 'read-only' ? (
+                            <Shield size={13} />
+                          ) : quickMode === 'approve-edits' ? (
+                            <Hand size={13} />
+                          ) : (
+                            <Zap size={13} />
+                          )}
+                          <span className="composer-picker-primary">{qMeta.label}</span>
+                          <ChevronDown
+                            size={11}
+                            className={`composer-picker-chevron${quickModeOpen ? ' open' : ''}`}
+                          />
+                        </button>
+                      )
+                    })()}
                     <button
                       type="button"
+                      className="ghost"
                       disabled={quickLaunching}
                       onClick={() => void handleQuickStartSession('')}
                     >

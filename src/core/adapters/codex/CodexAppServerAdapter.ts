@@ -4,7 +4,7 @@ import {
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
-import type { UnifiedMode, UnifiedUsage } from '@shared/events'
+import type { ModelOption, UnifiedMode, UnifiedUsage } from '@shared/events'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
 import type { ReviewDecision } from './generated/ReviewDecision'
@@ -239,6 +239,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       this.sessions.set(params.sessionId, runtime)
       this.startingClients.delete(params.sessionId)
       callbacks.onExternalSessionId?.(params.sessionId, threadId)
+      void this.fetchAvailableModels(runtime)
       return threadId
     } catch (err) {
       await client.kill()
@@ -733,5 +734,59 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     }
 
     runtime.client.respondError(rpcId, -32601, `Unsupported server request: ${method}`)
+  }
+
+  private async fetchAvailableModels(runtime: CodexSessionRuntime): Promise<void> {
+    try {
+      const res = asRecord(
+        await runtime.client.request('model/list', { includeHidden: false }, 10_000)
+      )
+      if (this.sessions.get(runtime.sessionId) !== runtime) return
+      const data = Array.isArray(res.data) ? res.data : []
+      const models: ModelOption[] = []
+      for (const item of data) {
+        const rec = asRecord(item)
+        if (rec.hidden === true) continue
+        const id =
+          typeof rec.model === 'string' && rec.model.trim()
+            ? rec.model.trim()
+            : typeof rec.id === 'string' && rec.id.trim()
+              ? rec.id.trim()
+              : ''
+        if (!id) continue
+        const label =
+          typeof rec.displayName === 'string' && rec.displayName.trim()
+            ? rec.displayName.trim()
+            : id
+        const description =
+          typeof rec.description === 'string' && rec.description.trim()
+            ? rec.description.trim()
+            : undefined
+        const efforts = Array.isArray(rec.supportedReasoningEfforts)
+          ? rec.supportedReasoningEfforts
+              .map((entry) => asRecord(entry).reasoningEffort)
+              .filter((v): v is string => typeof v === 'string' && v.length > 0)
+          : []
+        const defaultThoughtLevel =
+          typeof rec.defaultReasoningEffort === 'string' && rec.defaultReasoningEffort
+            ? rec.defaultReasoningEffort
+            : undefined
+        models.push({
+          id,
+          label,
+          description,
+          thoughtLevels: efforts.length > 0 ? efforts : undefined,
+          defaultThoughtLevel
+        })
+      }
+      if (models.length > 0) {
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'session.meta',
+          models
+        })
+      }
+    } catch {
+      // Best-effort discovery: older/custom servers or test mocks may not implement model/list
+    }
   }
 }
