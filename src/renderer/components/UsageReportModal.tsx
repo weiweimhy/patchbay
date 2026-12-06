@@ -556,9 +556,26 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 
           {/* Trend SVG Chart */}
           <div className="usage-section-card">
-            <div className="section-title">
-              <span>{granularity === 'week' ? '按周消耗趋势' : '按日消耗趋势'}</span>
-              <span style={{ fontSize: 11, color: 'var(--text-1)' }}>
+            <div className="section-title" style={{ gap: 8, minHeight: 20 }}>
+              <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                {granularity === 'week' ? '按周消耗趋势' : '按日消耗趋势'}
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  color: 'var(--text-1)',
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  textAlign: 'right'
+                }}
+                title={
+                  hoveredBucket
+                    ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存命中 ${formatPercent(hoveredBucket.cacheHitRate, 1)}`
+                    : `共 ${trend.length} 个时间桶（悬停柱状查看明细）`
+                }
+              >
                 {hoveredBucket
                   ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存命中 ${formatPercent(hoveredBucket.cacheHitRate, 1)}`
                   : `共 ${trend.length} 个时间桶（悬停柱状查看明细）`}

@@ -464,11 +464,14 @@ export const LeftSidebar: React.FC = () => {
               }}
             >
               <div
-                className="tree-row"
-                style={{ fontSize: 12, color: 'var(--text-2)', padding: '4px 8px' }}
+                className="tree-row sidebar-group-row"
                 onClick={() => void updateSessionGroup(sg.id, { collapsed: !sg.collapsed })}
               >
-                {sg.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                {sg.collapsed ? (
+                  <ChevronRight size={13} style={{ flexShrink: 0 }} />
+                ) : (
+                  <ChevronDown size={13} style={{ flexShrink: 0 }} />
+                )}
                 <span className="ellipsis" style={{ fontWeight: 550 }}>
                   {sg.name}
                 </span>
@@ -754,11 +757,14 @@ export const LeftSidebar: React.FC = () => {
               onDrop={() => void handleDropProject(pg.id)}
             >
               <div
-                className="tree-row"
-                style={{ fontSize: 12, color: 'var(--text-1)', padding: '4px 6px' }}
+                className="tree-row sidebar-project-group-row"
                 onClick={() => void updateProjectGroup(pg.id, { collapsed: !pg.collapsed })}
               >
-                {pg.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                {pg.collapsed ? (
+                  <ChevronRight size={13} style={{ flexShrink: 0 }} />
+                ) : (
+                  <ChevronDown size={13} style={{ flexShrink: 0 }} />
+                )}
                 <span
                   style={{
                     width: 8,

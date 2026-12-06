@@ -190,7 +190,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
           <div
             key={t.terminalId}
             className={`tab-btn ${t.terminalId === activeTerminalId ? 'active' : ''}`}
-            style={{ borderRadius: 5, border: '1px solid var(--border)', padding: '3px 8px' }}
+            style={{
+              borderRadius: 5,
+              border: '1px solid var(--border)',
+              height: 26,
+              padding: '0 8px'
+            }}
             onClick={() => setActiveTerminal(projectId, t.terminalId)}
           >
             <span>{t.title}</span>

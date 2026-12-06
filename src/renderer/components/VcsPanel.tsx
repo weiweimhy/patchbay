@@ -260,7 +260,16 @@ const VirtualizedCommitLog: React.FC<VirtualizedCommitLogProps> = ({
                       <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }} className="ellipsis">
                         {d.relPath}
                       </span>
-                      <span style={{ fontSize: 11, color: 'var(--accent)' }}>打开内联 Diff →</span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          color: 'var(--accent)',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0
+                        }}
+                      >
+                        打开内联 Diff →
+                      </span>
                     </div>
                   ))
                 )}
@@ -726,7 +735,14 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                         {c.shortRev}
                       </span>
                       <span className="ellipsis">{c.message}</span>
-                      <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          color: 'var(--text-2)',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0
+                        }}
+                      >
                         {c.author} · {c.date.slice(0, 10)}
                       </span>
                     </div>

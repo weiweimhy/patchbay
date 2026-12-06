@@ -841,7 +841,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     <span className="composer-popup-item-title">{fileName}</span>
                     {dir && <span className="composer-popup-item-sub">{dir}</span>}
                   </div>
-                  {idx === selectedIndex && <span className="composer-popup-kbd">↵</span>}
+                  <span className="composer-popup-kbd" aria-hidden={idx !== selectedIndex}>
+                    ↵
+                  </span>
                 </div>
               )
             })}
@@ -877,9 +879,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     {cmd.label} — {cmd.description}
                   </span>
                 </div>
-                {idx === selectedIndex && !cmd.disabled && (
-                  <span className="composer-popup-kbd">↵</span>
-                )}
+                <span
+                  className={`composer-popup-kbd${cmd.disabled ? ' disabled' : ''}`}
+                  aria-hidden={idx !== selectedIndex || cmd.disabled}
+                >
+                  ↵
+                </span>
               </div>
             ))}
           </div>
