@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { BarChart3, RefreshCw, X } from 'lucide-react'
 import type { EngineId, RateLimitWindow } from '@shared/events'
 import type {
   EngineQuotaSnapshot,
@@ -12,9 +13,12 @@ import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
+  buildStackedBarSegments,
   buildTokenBreakdownSegments,
+  buildTrendChartModel,
   formatDurationMs,
   formatPercent,
+  formatQuotaWindowPercentages,
   formatResetTime,
   formatTimestampShort,
   formatTokenCompact,
@@ -22,8 +26,13 @@ import {
   formatWindowDurationMins,
   getPaginationInfo,
   resolveDateRange,
+  resolveModelsForEngine,
+  shouldClearModelOnEngineChange,
+  validateCustomDateRange,
+  type EngineModelPair,
   type UsageDatePreset
 } from '../utils/usageReportHelpers'
+import { ModalShell } from './ModalShell'
 
 type ReportTab = 'projects' | 'models' | 'sessions' | 'records'
 
@@ -36,18 +45,20 @@ const DATE_PRESETS: Array<{ id: UsageDatePreset; label: string }> = [
 ]
 
 const renderQuotaWindowBar = (label: string, win: RateLimitWindow) => {
-  const pct = Math.max(0, Math.min(100, Math.round(win.usedPercent)))
-  const barClass = pct >= 85 ? 'danger' : pct >= 65 ? 'warn' : ''
+  const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+  const barClass = usedPct >= 85 ? 'danger' : usedPct >= 65 ? 'warn' : ''
   return (
     <div className="usage-quota-window" key={label}>
       <div className="usage-quota-window-head">
         <span>
           {label}（{formatWindowDurationMins(win.windowDurationMins)}）
         </span>
-        <strong>{pct}%</strong>
+        <strong className="usage-quota-pct">
+          已用 {usedPct}% · 剩余 {remainingPct}%
+        </strong>
       </div>
       <div className="usage-quota-track">
-        <div className={`usage-quota-fill ${barClass}`} style={{ width: `${pct}%` }} />
+        <div className={`usage-quota-fill ${barClass}`} style={{ width: `${usedPct}%` }} />
       </div>
       <div className="usage-quota-reset">重置时间：{formatResetTime(win.resetsAt)}</div>
     </div>
@@ -82,7 +93,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [hoveredBucket, setHoveredBucket] = useState<UsageTrendBucket | null>(null)
 
   const [report, setReport] = useState<UsageReportResult | null>(null)
-  const [knownModels, setKnownModels] = useState<string[]>([])
+  const [knownEngineModels, setKnownEngineModels] = useState<EngineModelPair[]>([])
   const [quotas, setQuotas] = useState<EngineQuotaSnapshot[]>([])
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState<UsageExportFormat | null>(null)
@@ -96,6 +107,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const sessionTitleById = useMemo(
     () => new Map(sessions.map((s) => [s.id, s.title])),
     [sessions]
+  )
+
+  const dateRangeError = useMemo(
+    () => validateCustomDateRange(datePreset, customFromDate, customToDate),
+    [datePreset, customFromDate, customToDate]
   )
 
   const activeQuery = useMemo<UsageAnalyticsQuery>(() => {
@@ -114,6 +130,10 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   }, [datePreset, customFromDate, customToDate, projectId, sessionId, engine, model, granularity, page, pageSize])
 
   const loadData = useCallback(async () => {
+    if (dateRangeError) {
+      setError(dateRangeError)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -122,12 +142,17 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
         transport.getEngineQuotas()
       ])
       setReport(nextReport)
-      setKnownModels((prev) => {
-        const merged = new Set(prev)
-        for (const row of nextReport.byEngineModel) {
-          if (row.model) merged.add(row.model)
+      setKnownEngineModels((prev) => {
+        const merged = new Map<string, EngineModelPair>()
+        for (const item of prev) {
+          merged.set(`${item.engine}:${item.model}`, item)
         }
-        return [...merged].sort()
+        for (const row of nextReport.byEngineModel) {
+          if (row.model) {
+            merged.set(`${row.engine}:${row.model}`, { engine: row.engine, model: row.model })
+          }
+        }
+        return [...merged.values()]
       })
       setQuotas(nextQuotas)
     } catch (err) {
@@ -135,23 +160,39 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     } finally {
       setLoading(false)
     }
-  }, [activeQuery])
+  }, [activeQuery, dateRangeError])
 
   useEffect(() => {
     if (!active) return
     void loadData()
   }, [active, loadData])
 
-  const availableModels = useMemo(() => {
-    const set = new Set<string>(knownModels)
-    for (const row of report?.byEngineModel ?? []) {
-      if (row.model) set.add(row.model)
+  const mergedEngineModels = useMemo<EngineModelPair[]>(() => {
+    const merged = new Map<string, EngineModelPair>()
+    for (const item of knownEngineModels) {
+      merged.set(`${item.engine}:${item.model}`, item)
     }
-    if (model.trim()) set.add(model.trim())
-    return [...set].sort()
-  }, [knownModels, report?.byEngineModel, model])
+    for (const row of report?.byEngineModel ?? []) {
+      if (row.model) {
+        merged.set(`${row.engine}:${row.model}`, { engine: row.engine, model: row.model })
+      }
+    }
+    return [...merged.values()]
+  }, [knownEngineModels, report?.byEngineModel])
 
-  if (!active) return null
+  const availableModels = useMemo(
+    () => resolveModelsForEngine(mergedEngineModels, engine, model),
+    [mergedEngineModels, engine, model]
+  )
+
+  const hasActiveFilters =
+    datePreset !== 'all' ||
+    Boolean(customFromDate) ||
+    Boolean(customToDate) ||
+    Boolean(projectId) ||
+    Boolean(engine) ||
+    Boolean(model) ||
+    Boolean(sessionId)
 
   const totals = report?.totals ?? {
     turnCount: 0,
@@ -164,12 +205,19 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     cacheHitRate: 0,
     avgDurationMs: null
   }
-  const tokenSegments = buildTokenBreakdownSegments(totals)
+  const tokenSegments = useMemo(() => buildTokenBreakdownSegments(totals), [totals])
+  const stackedSegments = useMemo(() => buildStackedBarSegments(tokenSegments), [tokenSegments])
   const trend = report?.trend ?? []
-  const maxTrendTokens = Math.max(1, ...trend.map((b) => b.totalTokens))
+  const trendChart = useMemo(() => buildTrendChartModel(trend), [trend])
   const pagination = getPaginationInfo(page, pageSize, report?.totalRecordCount ?? 0)
 
+  if (!active) return null
+
   const handleExport = async (format: UsageExportFormat) => {
+    if (dateRangeError) {
+      setError(dateRangeError)
+      return
+    }
     setExporting(format)
     setError(null)
     setNotice(null)
@@ -199,6 +247,15 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     setEngine('')
     setModel('')
     setSessionId('')
+    setError(null)
+    setPage(1)
+  }
+
+  const handleEngineChange = (nextEngine: EngineId | '') => {
+    setEngine(nextEngine)
+    if (shouldClearModelOnEngineChange(mergedEngineModels, nextEngine, model)) {
+      setModel('')
+    }
     setPage(1)
   }
 
@@ -211,11 +268,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const headerActions = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       <button type="button" disabled={loading} onClick={() => void loadData()}>
+        <RefreshCw size={12} className={loading ? 'spin' : undefined} />
         {loading ? '刷新中...' : '刷新'}
       </button>
       <button
         type="button"
-        disabled={exporting !== null}
+        disabled={exporting !== null || Boolean(dateRangeError)}
         title={
           caps.canSaveExportToHostDisk
             ? '按当前筛选导出 UTF-8 BOM CSV（兼容 Excel 中文）'
@@ -231,7 +289,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       </button>
       <button
         type="button"
-        disabled={exporting !== null}
+        disabled={exporting !== null || Boolean(dateRangeError)}
         title={
           caps.canSaveExportToHostDisk
             ? '按当前筛选导出完整 JSON 账单'
@@ -246,8 +304,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             : '复制 JSON'}
       </button>
       {!embedded && onClose && (
-        <button type="button" onClick={onClose}>
-          关闭
+        <button
+          type="button"
+          className="icon-btn"
+          title="关闭报表 (Esc)"
+          aria-label="关闭多维 Token 账本与配额报表"
+          onClick={onClose}
+        >
+          <X size={15} />
         </button>
       )}
     </div>
@@ -273,6 +337,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       ) : (
         <div className="panel-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <BarChart3 size={15} style={{ color: 'var(--accent)' }} />
             <strong>多维 Token 账本与配额观测</strong>
             <span className="badge" title="SQLite usage_records 永久保留，不受 TTL 清理影响">
               永久账本
@@ -339,11 +404,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             </select>
 
             <select
+              aria-label="按引擎筛选"
               value={engine}
-              onChange={(e) => {
-                setEngine((e.target.value as EngineId | '') || '')
-                setPage(1)
-              }}
+              onChange={(e) => handleEngineChange((e.target.value as EngineId | '') || '')}
             >
               <option value="">全部引擎</option>
               <option value="agy">AGY</option>
@@ -351,6 +414,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             </select>
 
             <select
+              aria-label="按模型筛选"
               value={model}
               onChange={(e) => {
                 setModel(e.target.value)
@@ -367,30 +431,33 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 
             <div className="usage-filter-group" style={{ marginLeft: 'auto' }}>
               <button
+                type="button"
                 className={granularity === 'day' ? 'primary' : ''}
                 onClick={() => setGranularity('day')}
               >
                 按日
               </button>
               <button
+                type="button"
                 className={granularity === 'week' ? 'primary' : ''}
                 onClick={() => setGranularity('week')}
               >
                 按周
               </button>
-              <button className="ghost" onClick={resetFilters}>
+              <button type="button" className="ghost" onClick={resetFilters}>
                 重置
               </button>
             </div>
           </div>
 
           {selectedSessionLabel && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-              <span className="badge" style={{ background: 'rgba(59, 130, 246, 0.2)', color: '#93c5fd' }}>
+            <div className="usage-drill-row">
+              <span className="badge usage-session-drill-badge">
                 当前下钻会话：{selectedSessionLabel}
                 <button
-                  className="ghost"
-                  style={{ padding: '0 4px', marginLeft: 4 }}
+                  type="button"
+                  className="ghost usage-inline-dismiss"
+                  aria-label="清除下钻会话筛选"
                   onClick={() => {
                     setSessionId('')
                     setPage(1)
@@ -403,13 +470,31 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           )}
 
           {notice && (
-            <div className="usage-banner success">
+            <div className="usage-banner success" role="status">
               <span>{notice}</span>
+              <button
+                type="button"
+                className="ghost usage-banner-close"
+                aria-label="关闭通知"
+                onClick={() => setNotice(null)}
+              >
+                ×
+              </button>
             </div>
           )}
-          {error && (
-            <div className="usage-banner error">
-              <span>{error}</span>
+          {(dateRangeError || error) && (
+            <div className="usage-banner error" role="alert">
+              <span>{dateRangeError ?? error}</span>
+              {!dateRangeError && (
+                <button
+                  type="button"
+                  className="ghost usage-banner-close"
+                  aria-label="关闭错误提示"
+                  onClick={() => setError(null)}
+                >
+                  ×
+                </button>
+              )}
             </div>
           )}
 
@@ -514,36 +599,44 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               </div>
               <div className="usage-six-item">
                 <span>Cache Read</span>
-                <strong style={{ color: '#4ade80' }}>{formatTokenExact(totals.cachedReadTokens)}</strong>
+                <strong style={{ color: 'var(--green)' }}>
+                  {formatTokenExact(totals.cachedReadTokens)}
+                </strong>
               </div>
               <div className="usage-six-item">
                 <span>Cache Write</span>
-                <strong style={{ color: '#22d3ee' }}>{formatTokenExact(totals.cachedWriteTokens)}</strong>
+                <strong style={{ color: 'var(--cyan)' }}>
+                  {formatTokenExact(totals.cachedWriteTokens)}
+                </strong>
               </div>
               <div className="usage-six-item">
                 <span>Reasoning</span>
-                <strong style={{ color: '#c084fc' }}>{formatTokenExact(totals.reasoningTokens)}</strong>
+                <strong style={{ color: 'var(--purple)' }}>
+                  {formatTokenExact(totals.reasoningTokens)}
+                </strong>
               </div>
               <div className="usage-six-item">
                 <span>Total</span>
                 <strong>{formatTokenExact(totals.totalTokens)}</strong>
               </div>
             </div>
-            <div className="usage-stacked-bar" aria-label="Token 组成比例条">
-              {tokenSegments.map(
-                (seg) =>
-                  seg.ratio > 0 && (
-                    <div
-                      key={seg.key}
-                      style={{
-                        width: `${Math.max(1, seg.ratio * 100)}%`,
-                        background: seg.color
-                      }}
-                      title={`${seg.label}: ${formatTokenExact(seg.tokens)} (${formatPercent(seg.ratio, 1)})`}
-                    />
-                  )
-              )}
-            </div>
+            {stackedSegments.length === 0 ? (
+              <div className="usage-stacked-empty">当前筛选条件下暂无 Token 消耗占比数据</div>
+            ) : (
+              <div className="usage-stacked-bar" aria-label="Token 组成比例条">
+                {stackedSegments.map((seg) => (
+                  <div
+                    key={seg.key}
+                    className="usage-stacked-seg"
+                    style={{
+                      flexGrow: seg.flexGrow,
+                      background: seg.color
+                    }}
+                    title={`${seg.label}: ${formatTokenExact(seg.tokens)} (${formatPercent(seg.ratio, 1)})`}
+                  />
+                ))}
+              </div>
+            )}
             <div className="usage-legend">
               {tokenSegments.map((seg) => (
                 <span key={seg.key} className="usage-legend-item">
@@ -554,102 +647,96 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             </div>
           </div>
 
-          {/* Trend SVG Chart */}
+          {/* Pure CSS Flexbox Trend Bar Chart (Zero SVG Text Stretch) */}
           <div className="usage-section-card">
-            <div className="section-title" style={{ gap: 8, minHeight: 20 }}>
-              <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
-                {granularity === 'week' ? '按周消耗趋势' : '按日消耗趋势'}
-              </span>
+            <div className="usage-trend-header">
+              <div className="usage-trend-title-row">
+                <span style={{ flexShrink: 0, whiteSpace: 'nowrap', fontWeight: 600 }}>
+                  {granularity === 'week' ? '按周消耗趋势' : '按日消耗趋势'}
+                </span>
+                <div className="usage-trend-legend">
+                  <span className="usage-legend-item">
+                    <i style={{ background: 'var(--accent)' }} />
+                    总消耗 Tokens
+                  </span>
+                  <span className="usage-legend-item">
+                    <i style={{ background: 'var(--green)' }} />
+                    缓存读取 (Cache Read)
+                  </span>
+                </div>
+              </div>
               <span
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-1)',
-                  minWidth: 0,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  textAlign: 'right'
-                }}
+                className="usage-trend-detail"
                 title={
                   hoveredBucket
-                    ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存命中 ${formatPercent(hoveredBucket.cacheHitRate, 1)}`
-                    : `共 ${trend.length} 个时间桶（悬停柱状查看明细）`
+                    ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存读取 ${formatTokenExact(hoveredBucket.cachedReadTokens)} (${formatPercent(hoveredBucket.cacheHitRate, 1)})`
+                    : `共 ${trend.length} 个时间桶（悬停或聚焦柱状查看明细）`
                 }
               >
                 {hoveredBucket
                   ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存命中 ${formatPercent(hoveredBucket.cacheHitRate, 1)}`
-                  : `共 ${trend.length} 个时间桶（悬停柱状查看明细）`}
+                  : `共 ${trend.length} 个时间桶（悬停或聚焦柱状查看明细）`}
               </span>
             </div>
-            {trend.length === 0 ? (
-              <div className="usage-empty-hint">当前筛选条件下暂无消耗趋势数据</div>
+            {trendChart.bars.length === 0 ? (
+              <div className="usage-empty-hint">
+                <span>当前筛选条件下暂无消耗趋势数据</span>
+                {hasActiveFilters && (
+                  <button type="button" className="ghost" onClick={resetFilters}>
+                    一键重置筛选
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="usage-chart-wrap">
-                <svg
-                  className="usage-trend-svg"
-                  viewBox={`0 0 ${Math.max(560, trend.length * 56)} 150`}
-                  preserveAspectRatio="none"
-                >
-                  <line x1="0" y1="120" x2={Math.max(560, trend.length * 56)} y2="120" stroke="#2a3140" />
-                  {trend.map((bucket, idx) => {
-                    const width = Math.max(560, trend.length * 56)
-                    const slotW = width / trend.length
-                    const barW = Math.min(34, Math.max(12, slotW * 0.56))
-                    const x = idx * slotW + (slotW - barW) / 2
-                    const totalH = Math.max(4, Math.round((bucket.totalTokens / maxTrendTokens) * 102))
-                    const cachedH =
-                      bucket.totalTokens > 0
-                        ? Math.min(
-                            totalH,
-                            Math.round((bucket.cachedReadTokens / bucket.totalTokens) * totalH)
-                          )
-                        : 0
-                    const y = 120 - totalH
-                    return (
-                      <g
-                        key={bucket.bucketKey}
-                        onMouseEnter={() => setHoveredBucket(bucket)}
-                        onMouseLeave={() => setHoveredBucket(null)}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <rect
-                          x={x}
-                          y={y}
-                          width={barW}
-                          height={totalH}
-                          rx={3}
-                          fill="#3b82f6"
-                          opacity={hoveredBucket?.bucketKey === bucket.bucketKey ? 1 : 0.82}
-                        >
-                          <title>
-                            {`${bucket.bucketKey}\n回合: ${bucket.turnCount}\n总计: ${formatTokenExact(bucket.totalTokens)}\n缓存读取: ${formatTokenExact(bucket.cachedReadTokens)} (${formatPercent(bucket.cacheHitRate, 1)})`}
-                          </title>
-                        </rect>
-                        {cachedH > 0 && (
-                          <rect
-                            x={x}
-                            y={120 - cachedH}
-                            width={barW}
-                            height={cachedH}
-                            rx={2}
-                            fill="#22c55e"
-                          />
-                        )}
-                        <text
-                          x={x + barW / 2}
-                          y={138}
-                          textAnchor="middle"
-                          fill="#94a3b8"
-                          fontSize="10"
-                        >
-                          {bucket.bucketKey.length > 7
-                            ? bucket.bucketKey.slice(5)
-                            : bucket.bucketKey}
-                        </text>
-                      </g>
-                    )
-                  })}
-                </svg>
+                <div className="usage-bar-chart" role="img" aria-label="Token 消耗趋势柱状图">
+                  <div className="usage-bar-yaxis" aria-hidden="true">
+                    <span>{formatTokenCompact(trendChart.maxTokens)}</span>
+                    <span>{formatTokenCompact(trendChart.midTokens)}</span>
+                    <span>0</span>
+                  </div>
+                  <div className="usage-bar-plot">
+                    <div className="usage-bar-gridlines" aria-hidden="true">
+                      <span className="usage-bar-gridline top" />
+                      <span className="usage-bar-gridline mid" />
+                      <span className="usage-bar-gridline base" />
+                    </div>
+                    <div className="usage-bar-columns">
+                      {trendChart.bars.map((bar) => {
+                        const isActive = hoveredBucket?.bucketKey === bar.bucket.bucketKey
+                        return (
+                          <div
+                            key={bar.bucket.bucketKey}
+                            className={`usage-bar-col ${isActive ? 'active' : ''}`}
+                            tabIndex={0}
+                            onMouseEnter={() => setHoveredBucket(bar.bucket)}
+                            onMouseLeave={() => setHoveredBucket(null)}
+                            onFocus={() => setHoveredBucket(bar.bucket)}
+                            onBlur={() => setHoveredBucket(null)}
+                            title={`${bar.bucket.bucketKey}\n回合: ${bar.bucket.turnCount}\n总计: ${formatTokenExact(bar.bucket.totalTokens)}\n缓存读取: ${formatTokenExact(bar.bucket.cachedReadTokens)} (${formatPercent(bar.bucket.cacheHitRate, 1)})`}
+                          >
+                            <div className="usage-bar-track">
+                              {!bar.isZero && (
+                                <div
+                                  className="usage-bar-total"
+                                  style={{ height: `${bar.totalHeightPct}%` }}
+                                >
+                                  {bar.cachedHeightPct > 0 && (
+                                    <div
+                                      className="usage-bar-cached"
+                                      style={{ height: `${bar.cachedHeightPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <span className="usage-bar-label">{bar.shortLabel}</span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -703,7 +790,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                     {(report?.byProject ?? []).length === 0 ? (
                       <tr>
                         <td colSpan={9} className="usage-empty-cell">
-                          暂无数据
+                          <div className="usage-empty-inline">
+                            <span>暂无数据</span>
+                            {hasActiveFilters && (
+                              <button type="button" className="ghost" onClick={resetFilters}>
+                                一键重置筛选
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ) : (
@@ -756,7 +850,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                     {(report?.byEngineModel ?? []).length === 0 ? (
                       <tr>
                         <td colSpan={10} className="usage-empty-cell">
-                          暂无数据
+                          <div className="usage-empty-inline">
+                            <span>暂无数据</span>
+                            {hasActiveFilters && (
+                              <button type="button" className="ghost" onClick={resetFilters}>
+                                一键重置筛选
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ) : (
@@ -811,7 +912,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                     {(report?.bySession ?? []).length === 0 ? (
                       <tr>
                         <td colSpan={7} className="usage-empty-cell">
-                          暂无数据
+                          <div className="usage-empty-inline">
+                            <span>暂无数据</span>
+                            {hasActiveFilters && (
+                              <button type="button" className="ghost" onClick={resetFilters}>
+                                一键重置筛选
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ) : (
@@ -867,7 +975,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                       {(report?.records ?? []).length === 0 ? (
                         <tr>
                           <td colSpan={9} className="usage-empty-cell">
-                            暂无单轮明细记录
+                            <div className="usage-empty-inline">
+                              <span>暂无单轮明细记录</span>
+                              {hasActiveFilters && (
+                                <button type="button" className="ghost" onClick={resetFilters}>
+                                  一键重置筛选
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ) : (
@@ -948,29 +1063,17 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 export const UsageReportModal: React.FC = () => {
   const { usageReportOpen, setUsageReportOpen } = useWorkspaceStore()
 
-  useEffect(() => {
-    if (!usageReportOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setUsageReportOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [usageReportOpen, setUsageReportOpen])
-
-  if (!usageReportOpen) return null
-
   return (
-    <div className="modal-backdrop" onClick={() => setUsageReportOpen(false)}>
-      <div
-        className="modal-card usage-modal-card"
-        role="dialog"
-        aria-label="多维 Token 账本与配额观测报表"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <UsageAnalyticsContent active={usageReportOpen} onClose={() => setUsageReportOpen(false)} />
-      </div>
-    </div>
+    <ModalShell
+      open={usageReportOpen}
+      onClose={() => setUsageReportOpen(false)}
+      ariaLabel="多维 Token 账本与配额观测报表"
+      cardClassName="usage-modal-card"
+    >
+      <UsageAnalyticsContent
+        active={usageReportOpen}
+        onClose={() => setUsageReportOpen(false)}
+      />
+    </ModalShell>
   )
 }

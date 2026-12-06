@@ -58,12 +58,14 @@ function readLocationSearch(): string {
 interface WorkspaceRuntimeViewProps {
   isLocalElectron: boolean
   browserConnectionState: WsConnectionState | null
+  onBrowserRetryReconnect?: () => Promise<void> | void
   onSignOut?: () => void
 }
 
 const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   isLocalElectron,
   browserConnectionState,
+  onBrowserRetryReconnect,
   onSignOut
 }) => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
@@ -360,6 +362,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           isLocalElectron={isLocalElectron}
           connectionState={effectiveConnectionState}
           onSwitchToMobile={!isLocalElectron ? () => setManualOverride('mobile') : undefined}
+          onBrowserRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
           onBrowserSignOut={!isLocalElectron ? onSignOut : undefined}
         />
       )}
@@ -429,10 +432,13 @@ export const App: React.FC = () => {
   if (!isLocalElectron) {
     return (
       <RemotePairingGate>
-        {({ connectionState, onSignOut }) => (
+        {({ wsTransport, connectionState, onSignOut }) => (
           <WorkspaceRuntimeView
             isLocalElectron={false}
             browserConnectionState={connectionState}
+            onBrowserRetryReconnect={async () => {
+              await wsTransport.connect()
+            }}
             onSignOut={onSignOut}
           />
         )}

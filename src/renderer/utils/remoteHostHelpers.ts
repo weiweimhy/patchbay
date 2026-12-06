@@ -13,6 +13,18 @@ export const REMOTE_HOST_PROFILES_STORAGE_KEY = 'patchbay.remote.hostProfiles.v1
 export const MAX_SAVED_REMOTE_HOSTS = 12
 
 const PAIRING_CODE_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}$/
+const PAIRING_CODE_ALLOWED_CHARS_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]*$/
+
+export interface PairingCodeValidationState {
+  normalized: string
+  formatted: string
+  charCount: number
+  maxChars: 8
+  isValid: boolean
+  hasInvalidChars: boolean
+  status: 'empty' | 'incomplete' | 'invalid-chars' | 'valid'
+  message: string
+}
 
 export interface RemoteStorageLike {
   getItem(key: string): string | null
@@ -117,6 +129,73 @@ export function formatPairingCodeDisplay(raw: string): string {
     return `${clean.slice(0, 4)}-${clean.slice(4)}`
   }
   return clean
+}
+
+/**
+ * Formats user typing into uppercase `XXXX-XXXX` (max 8 normalized characters)
+ * while preserving illegal characters so inline validation can immediately point them out.
+ */
+export function formatPairingCodeInput(raw: string): string {
+  const clean = normalizePairingCode(raw).slice(0, 8)
+  if (clean.length > 4) {
+    return `${clean.slice(0, 4)}-${clean.slice(4)}`
+  }
+  return clean
+}
+
+export function getPairingCodeValidationState(raw: string): PairingCodeValidationState {
+  const normalized = normalizePairingCode(raw).slice(0, 8)
+  const formatted = formatPairingCodeInput(normalized)
+  const charCount = normalized.length
+  const hasInvalidChars = !PAIRING_CODE_ALLOWED_CHARS_RE.test(normalized)
+  const valid = isValidPairingCode(normalized)
+
+  if (charCount === 0) {
+    return {
+      normalized,
+      formatted,
+      charCount: 0,
+      maxChars: 8,
+      isValid: false,
+      hasInvalidChars: false,
+      status: 'empty',
+      message: '0/8'
+    }
+  }
+  if (hasInvalidChars) {
+    return {
+      normalized,
+      formatted,
+      charCount,
+      maxChars: 8,
+      isValid: false,
+      hasInvalidChars: true,
+      status: 'invalid-chars',
+      message: `${charCount}/8 · 含无效字符（不含 0/1/I/L/O）`
+    }
+  }
+  if (valid) {
+    return {
+      normalized,
+      formatted,
+      charCount,
+      maxChars: 8,
+      isValid: true,
+      hasInvalidChars: false,
+      status: 'valid',
+      message: '✓ 8/8 格式有效'
+    }
+  }
+  return {
+    normalized,
+    formatted,
+    charCount,
+    maxChars: 8,
+    isValid: false,
+    hasInvalidChars: false,
+    status: 'incomplete',
+    message: `${charCount}/8`
+  }
 }
 
 export function parsePairingQrPayload(

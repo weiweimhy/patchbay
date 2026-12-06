@@ -1,14 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { Check, Laptop, RefreshCw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
+import { confirmAction } from '../stores/dialogStore'
 import { useRemoteHostStore } from '../stores/remoteHostStore'
+import { getActiveTransport } from '../transport/ElectronIpcTransport'
+import { WebSocketTransport } from '../transport/WebSocketTransport'
 import {
   deriveHostConnectionBanner,
   detectDefaultDesktopDeviceName,
   formatPairingCodeDisplay,
+  formatPairingCodeInput,
+  getPairingCodeValidationState,
+  isValidPairingCode,
   parsePairingQrPayload,
   summarizePolicyBadges,
   type SavedRemoteHostProfile
 } from '../utils/remoteHostHelpers'
+import { ModalShell } from './ModalShell'
 
 function formatLastTime(ts: number | null): string {
   if (!ts) return '尚未连接'
@@ -51,16 +59,8 @@ export const RemoteHostConnectView: React.FC = () => {
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null)
   const [editingAliasDraft, setEditingAliasDraft] = useState('')
 
-  useEffect(() => {
-    if (!connectViewOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        closeConnectView()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [connectViewOpen, busy, closeConnectView])
+  const codeValidation = useMemo(() => getPairingCodeValidationState(codeInput), [codeInput])
+  const pairingCodeReady = isValidPairingCode(codeInput)
 
   if (!connectViewOpen) return null
 
@@ -86,6 +86,10 @@ export const RemoteHostConnectView: React.FC = () => {
     setLocalErr(null)
     setLocalMsg(null)
     clearError()
+    if (!pairingCodeReady) {
+      setLocalErr('请输入有效的 8 位一次性配对码（不含易混淆字符 0/1/I/L/O）。')
+      return
+    }
     const created = await pairAndConnect({
       alias: aliasInput,
       baseUrl: baseUrlInput,
@@ -104,300 +108,360 @@ export const RemoteHostConnectView: React.FC = () => {
     setEditingAliasDraft(p.alias)
   }
 
+  const cancelRename = () => {
+    setEditingAliasId(null)
+    setEditingAliasDraft('')
+  }
+
   const commitRename = (profileId: string) => {
     renameProfile(profileId, editingAliasDraft)
     setEditingAliasId(null)
     setEditingAliasDraft('')
   }
 
+  const handleRemoveProfile = async (p: SavedRemoteHostProfile, isCurrent: boolean) => {
+    const ok = await confirmAction({
+      title: '移除已保存的远程主机',
+      message: `确定从本机移除远程主机「${p.alias}」吗？`,
+      details: isCurrent
+        ? [
+            `地址：${p.baseUrl}`,
+            '该主机当前处于连接状态，移除后将立即断开远程会话并切回本地工作台。',
+            '此操作仅删除本副机保存的别名与设备 Token，不影响主力机数据。'
+          ]
+        : [
+            `地址：${p.baseUrl}`,
+            '此操作仅删除本副机保存的别名与设备 Token，后续如需连接需在主力机重新生成配对码。'
+          ],
+      confirmLabel: '确认移除',
+      tone: 'danger'
+    })
+    if (!ok) return
+    if (editingAliasId === p.id) {
+      cancelRename()
+    }
+    await removeProfile(p.id)
+  }
+
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!busy) closeConnectView()
-      }}
+    <ModalShell
+      open={connectViewOpen}
+      onClose={closeConnectView}
+      busy={busy}
+      ariaLabel="连接远程主机（Remote Host 模式）"
+      cardClassName="remote-host-modal"
     >
-      <div
-        className="modal-card remote-host-modal"
-        role="dialog"
-        aria-label="连接远程主机（Remote Host 模式）"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <strong>副机连接远程主机（Remote Host 模式）</strong>
-            <span className="badge">
-              {mode === 'remote-ws'
-                ? `当前已连远程：${activeProfile?.alias ?? connectionState?.baseUrl ?? 'Remote'}`
-                : '当前处于：本地工作台'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            {mode === 'remote-ws' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void switchToLocal('已切回本机工作台。')}
-              >
-                切回本地工作台
-              </button>
-            )}
-            <button type="button" disabled={busy} onClick={closeConnectView}>
-              关闭
-            </button>
-          </div>
+      <div className="panel-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+          <Laptop size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+          <strong>副机连接远程主机（Remote Host 模式）</strong>
+          <span className="badge">
+            {mode === 'remote-ws'
+              ? `当前已连远程：${activeProfile?.alias ?? connectionState?.baseUrl ?? 'Remote'}`
+              : '当前处于：本地工作台'}
+          </span>
         </div>
-
-        <div className="modal-body">
-          <div className="remote-host-info-box">
-            <div>
-              <strong>免配环境直连主力机完整四区工作台：</strong>
-              支持复用完整项目树、对话流、CodeMirror 6 全文内联 Diff 与 Git/SVN 视图，并自动按主机{' '}
-              <code>auth.ok.policy</code> 灰显受限高危操作。
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-              安全隔离：副机本地仅保存主机别名、规范化 URL 与设备 Token（绝不写入任何业务仓库）；Token 仅经首帧{' '}
-              <code>auth.hello</code> 鉴权，主机离线时自动退避重连并按 <code>seq</code> 增量追帧。
-            </div>
-          </div>
-
-          {lastNotice && (
-            <div className="remote-host-banner info">
-              <span>{lastNotice}</span>
-              <button type="button" className="ghost" onClick={clearNotice}>
-                ×
-              </button>
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {mode === 'remote-ws' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void switchToLocal('已切回本机工作台。')}
+            >
+              切回本地工作台
+            </button>
           )}
-
-          {localMsg && (
-            <div className="remote-host-banner success">
-              <span>{localMsg}</span>
-              <button type="button" className="ghost" onClick={() => setLocalMsg(null)}>
-                ×
-              </button>
-            </div>
-          )}
-
-          {(error || localErr) && (
-            <div className="remote-host-banner danger">
-              <span>{localErr ?? error}</span>
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  setLocalErr(null)
-                  clearError()
-                }}
-              >
-                ×
-              </button>
-            </div>
-          )}
-
-          {/* Saved Remote Host Profiles */}
-          <div>
-            <div className="section-title">
-              <span>已保存的远程主机（仅存别名 / URL / 设备 Token）</span>
-              <span>{profiles.length}</span>
-            </div>
-
-            {profiles.length === 0 ? (
-              <div className="remote-host-empty">
-                尚无已配对的远程主机。请在主力机打开「设置 → 远程访问」启动本地安全网关并生成 8 位一次性配对码，然后在下方完成首次配对。
-              </div>
-            ) : (
-              <div className="remote-host-profile-list">
-                {profiles.map((p) => {
-                  const isCurrent = mode === 'remote-ws' && activeProfileId === p.id
-                  const isConnectingThis = busy && connectingProfileId === p.id
-                  return (
-                    <div
-                      key={p.id}
-                      className={`remote-host-profile-row ${isCurrent ? 'active' : ''}`}
-                    >
-                      <div className="remote-host-profile-meta">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          {editingAliasId === p.id ? (
-                            <>
-                              <input
-                                value={editingAliasDraft}
-                                onChange={(e) => setEditingAliasDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') commitRename(p.id)
-                                  if (e.key === 'Escape') setEditingAliasId(null)
-                                }}
-                                style={{ width: 180, padding: '2px 6px', fontSize: 12 }}
-                                autoFocus
-                              />
-                              <button
-                                type="button"
-                                className="primary"
-                                onClick={() => commitRename(p.id)}
-                              >
-                                保存
-                              </button>
-                              <button type="button" onClick={() => setEditingAliasId(null)}>
-                                取消
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <span
-                                className="status-dot"
-                                style={{
-                                  background: isCurrent
-                                    ? connectionState?.status === 'connected'
-                                      ? 'var(--green)'
-                                      : 'var(--amber)'
-                                    : 'var(--text-2)'
-                                }}
-                              />
-                              <strong>{p.alias}</strong>
-                              {isCurrent && <span className="badge">当前连接</span>}
-                              <span className="badge">{p.deviceName}</span>
-                            </>
-                          )}
-                        </div>
-                        <div className="remote-host-profile-url" title={p.baseUrl}>
-                          <code>{p.baseUrl}</code>
-                          <span>· 最近连接：{formatLastTime(p.lastConnectedAt)}</span>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
-                        {isCurrent ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void switchToLocal('已断开远程主机并切回本地工作台。')}
-                          >
-                            断开切本地
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="primary"
-                            disabled={busy}
-                            onClick={() => void connectToProfile(p.id)}
-                          >
-                            {isConnectingThis ? '连接中…' : '连接主机'}
-                          </button>
-                        )}
-                        {editingAliasId !== p.id && (
-                          <button type="button" disabled={busy} onClick={() => startRename(p)}>
-                            重命名
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={busy}
-                          title="从副机移除此主机别名与设备 Token"
-                          onClick={() => void removeProfile(p.id)}
-                        >
-                          移除
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* New Host Pairing Form */}
-          <form className="remote-host-pair-form" onSubmit={(e) => void handleSubmitPair(e)}>
-            <div className="section-title" style={{ marginBottom: 0 }}>
-              <span>配对新的远程主机（经 Tailscale / Cloudflare Tunnel / frp 私网隧道）</span>
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => setShowQrPaste((v) => !v)}
-              >
-                {showQrPaste ? '▾ 收起二维码 JSON 粘贴' : '▸ 粘贴主机二维码 JSON 快速填入'}
-              </button>
-            </div>
-
-            {showQrPaste && (
-              <div className="remote-host-qr-box">
-                <textarea
-                  rows={2}
-                  style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
-                  value={qrPasteInput}
-                  onChange={(e) => setQrPasteInput(e.target.value)}
-                  placeholder='{"v":1,"baseUrl":"https://host.tailnet.ts.net","code":"ABCD2345","expiresAt":...}'
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button type="button" onClick={handleApplyQrPayload}>
-                    解析并填入表单
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="remote-host-form-grid">
-              <label className="gateway-field">
-                <span>主机隧道地址（必填，http:// 或 https://）</span>
-                <input
-                  type="url"
-                  value={baseUrlInput}
-                  onChange={(e) => setBaseUrlInput(e.target.value)}
-                  placeholder="https://my-pc.tailnet.ts.net 或 http://127.0.0.1:39281"
-                  disabled={busy}
-                  required
-                />
-              </label>
-
-              <label className="gateway-field">
-                <span>主机别名（可选，留空自动按地址生成）</span>
-                <input
-                  type="text"
-                  maxLength={64}
-                  value={aliasInput}
-                  onChange={(e) => setAliasInput(e.target.value)}
-                  placeholder="例如：办公室主力机"
-                  disabled={busy}
-                />
-              </label>
-
-              <label className="gateway-field">
-                <span>8 位一次性配对码（主机 120s 有效）</span>
-                <input
-                  type="text"
-                  spellCheck={false}
-                  style={{ fontFamily: 'var(--mono)', letterSpacing: '0.08em' }}
-                  value={codeInput}
-                  onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-                  placeholder="例如 ABCD-2345"
-                  disabled={busy}
-                  required
-                />
-              </label>
-
-              <label className="gateway-field">
-                <span>本副机设备名称（显示于主机设备列表与审计日志）</span>
-                <input
-                  type="text"
-                  maxLength={160}
-                  value={deviceNameInput}
-                  onChange={(e) => setDeviceNameInput(e.target.value)}
-                  placeholder="Patchbay Desktop (Windows)"
-                  disabled={busy}
-                  required
-                />
-              </label>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="submit" className="primary" disabled={busy}>
-                {busy ? '正在换票并连接主机…' : '配对并连接远程主机'}
-              </button>
-            </div>
-          </form>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={busy}
+            title="关闭窗口 (Esc)"
+            aria-label="关闭远程主机连接窗口"
+            onClick={closeConnectView}
+          >
+            <X size={15} />
+          </button>
         </div>
       </div>
-    </div>
+
+      <div className="modal-body">
+        <div className="remote-host-info-box">
+          <div>
+            <strong>免配环境直连主力机完整四区工作台：</strong>
+            支持复用完整项目树、对话流、CodeMirror 6 全文内联 Diff 与 Git/SVN 视图，并自动按主机{' '}
+            <code>auth.ok.policy</code> 灰显受限高危操作。
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
+            安全隔离：副机本地仅保存主机别名、规范化 URL 与设备 Token（绝不写入任何业务仓库）；Token 仅经首帧{' '}
+            <code>auth.hello</code> 鉴权，主机离线时自动退避重连并按 <code>seq</code> 增量追帧。
+          </div>
+        </div>
+
+        {lastNotice && (
+          <div className="remote-host-banner info" role="status">
+            <span>{lastNotice}</span>
+            <button type="button" className="ghost" aria-label="关闭提示" onClick={clearNotice}>
+              ×
+            </button>
+          </div>
+        )}
+
+        {localMsg && (
+          <div className="remote-host-banner success" role="status">
+            <span>{localMsg}</span>
+            <button
+              type="button"
+              className="ghost"
+              aria-label="关闭成功提示"
+              onClick={() => setLocalMsg(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {(error || localErr) && (
+          <div className="remote-host-banner danger" role="alert">
+            <span>{localErr ?? error}</span>
+            <button
+              type="button"
+              className="ghost"
+              aria-label="关闭错误提示"
+              onClick={() => {
+                setLocalErr(null)
+                clearError()
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* Saved Remote Host Profiles */}
+        <div>
+          <div className="section-title">
+            <span>已保存的远程主机（仅存别名 / URL / 设备 Token）</span>
+            <span>{profiles.length}</span>
+          </div>
+
+          {profiles.length === 0 ? (
+            <div className="remote-host-empty">
+              尚无已配对的远程主机。请在主力机打开「设置 → 远程访问」启动本地安全网关并生成 8 位一次性配对码，然后在下方完成首次配对。
+            </div>
+          ) : (
+            <div className="remote-host-profile-list">
+              {profiles.map((p) => {
+                const isCurrent = mode === 'remote-ws' && activeProfileId === p.id
+                const isConnectingThis = busy && connectingProfileId === p.id
+                return (
+                  <div
+                    key={p.id}
+                    className={`remote-host-profile-row ${isCurrent ? 'active' : ''}`}
+                  >
+                    <div className="remote-host-profile-meta">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {editingAliasId === p.id ? (
+                          <>
+                            <input
+                              value={editingAliasDraft}
+                              aria-label="编辑远程主机别名"
+                              onChange={(e) => setEditingAliasDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  commitRename(p.id)
+                                }
+                                if (e.key === 'Escape') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  e.nativeEvent?.stopPropagation?.()
+                                  cancelRename()
+                                }
+                              }}
+                              style={{ width: 180, padding: '2px 6px', fontSize: 12 }}
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() => commitRename(p.id)}
+                            >
+                              保存
+                            </button>
+                            <button type="button" onClick={cancelRename}>
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span
+                              className="status-dot"
+                              style={{
+                                background: isCurrent
+                                  ? connectionState?.status === 'connected'
+                                    ? 'var(--green)'
+                                    : 'var(--amber)'
+                                  : 'var(--text-2)'
+                              }}
+                            />
+                            <strong>{p.alias}</strong>
+                            {isCurrent && <span className="badge">当前连接</span>}
+                            <span className="badge">{p.deviceName}</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="remote-host-profile-url" title={p.baseUrl}>
+                        <code>{p.baseUrl}</code>
+                        <span>· 最近连接：{formatLastTime(p.lastConnectedAt)}</span>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                      {isCurrent ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void switchToLocal('已断开远程主机并切回本地工作台。')}
+                        >
+                          断开切本地
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={busy}
+                          onClick={() => void connectToProfile(p.id)}
+                        >
+                          {isConnectingThis ? '连接中…' : '连接主机'}
+                        </button>
+                      )}
+                      {editingAliasId !== p.id && (
+                        <button type="button" disabled={busy} onClick={() => startRename(p)}>
+                          重命名
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        title="从副机移除此主机别名与设备 Token"
+                        onClick={() => void handleRemoveProfile(p, isCurrent)}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* New Host Pairing Form */}
+        <form className="remote-host-pair-form" onSubmit={(e) => void handleSubmitPair(e)}>
+          <div className="section-title" style={{ marginBottom: 0 }}>
+            <span>配对新的远程主机（经 Tailscale / Cloudflare Tunnel / frp 私网隧道）</span>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setShowQrPaste((v) => !v)}
+            >
+              {showQrPaste ? '▾ 收起二维码 JSON 粘贴' : '▸ 粘贴主机二维码 JSON 快速填入'}
+            </button>
+          </div>
+
+          {showQrPaste && (
+            <div className="remote-host-qr-box">
+              <textarea
+                rows={2}
+                style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                value={qrPasteInput}
+                onChange={(e) => setQrPasteInput(e.target.value)}
+                placeholder='{"v":1,"baseUrl":"https://host.tailnet.ts.net","code":"ABCD2345","expiresAt":...}'
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" onClick={handleApplyQrPayload}>
+                  解析并填入表单
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="remote-host-form-grid">
+            <label className="gateway-field">
+              <span>主机隧道地址（必填，http:// 或 https://）</span>
+              <input
+                type="url"
+                value={baseUrlInput}
+                onChange={(e) => setBaseUrlInput(e.target.value)}
+                placeholder="https://my-pc.tailnet.ts.net 或 http://127.0.0.1:39281"
+                disabled={busy}
+                required
+              />
+            </label>
+
+            <label className="gateway-field">
+              <span>主机别名（可选，留空自动按地址生成）</span>
+              <input
+                type="text"
+                maxLength={64}
+                value={aliasInput}
+                onChange={(e) => setAliasInput(e.target.value)}
+                placeholder="例如：办公室主力机"
+                disabled={busy}
+              />
+            </label>
+
+            <label className="gateway-field">
+              <span className="remote-host-code-label">
+                <span>8 位一次性配对码（主机 120s 有效）</span>
+                <span className={`remote-host-code-status ${codeValidation.status}`}>
+                  {codeValidation.status === 'valid' && <Check size={11} strokeWidth={2.5} />}
+                  {codeValidation.message}
+                </span>
+              </span>
+              <input
+                type="text"
+                spellCheck={false}
+                maxLength={9}
+                className={`remote-host-code-input ${
+                  codeValidation.status === 'valid'
+                    ? 'valid'
+                    : codeValidation.status === 'invalid-chars'
+                      ? 'invalid'
+                      : ''
+                }`}
+                value={codeInput}
+                onChange={(e) => setCodeInput(formatPairingCodeInput(e.target.value))}
+                placeholder="例如 ABCD-2345"
+                disabled={busy}
+                required
+              />
+            </label>
+
+            <label className="gateway-field">
+              <span>本副机设备名称（显示于主机设备列表与审计日志）</span>
+              <input
+                type="text"
+                maxLength={160}
+                value={deviceNameInput}
+                onChange={(e) => setDeviceNameInput(e.target.value)}
+                placeholder="Patchbay Desktop (Windows)"
+                disabled={busy}
+                required
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? '正在换票并连接主机…' : '配对并连接远程主机'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </ModalShell>
   )
 }
 
@@ -405,6 +469,7 @@ interface RemoteHostStatusBarProps {
   isLocalElectron: boolean
   connectionState: WsConnectionState | null
   onSwitchToMobile?: () => void
+  onBrowserRetryReconnect?: () => Promise<void> | void
   onBrowserSignOut?: () => void
 }
 
@@ -412,6 +477,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
   isLocalElectron,
   connectionState,
   onSwitchToMobile,
+  onBrowserRetryReconnect,
   onBrowserSignOut
 }) => {
   const {
@@ -427,6 +493,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null
   const [nowTs, setNowTs] = useState(() => Date.now())
+  const [reconnectingManual, setReconnectingManual] = useState(false)
 
   useEffect(() => {
     if (connectionState?.status !== 'reconnecting') return
@@ -434,6 +501,12 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
     const timer = window.setInterval(() => setNowTs(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [connectionState?.status, connectionState?.nextRetryAt])
+
+  useEffect(() => {
+    if (connectionState?.status === 'connected' || connectionState?.status === 'revoked') {
+      setReconnectingManual(false)
+    }
+  }, [connectionState?.status])
 
   const policyBadges = useMemo(
     () => summarizePolicyBadges(connectionState?.policy),
@@ -452,6 +525,32 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
     [isLocalElectron, mode, activeProfile?.alias, connectionState, syncFeedback, nowTs]
   )
 
+  const handleManualReconnect = async () => {
+    if (reconnectingManual) return
+    setReconnectingManual(true)
+    try {
+      if (isLocalElectron) {
+        await retryReconnectNow()
+      } else if (onBrowserRetryReconnect) {
+        await onBrowserRetryReconnect()
+      } else {
+        const active = getActiveTransport()
+        if (active instanceof WebSocketTransport) {
+          await active.connect()
+        }
+      }
+    } catch {
+      // Connection state listener surfaces any reconnect error in the banner
+    } finally {
+      setReconnectingManual(false)
+    }
+  }
+
+  const hostLabel = activeProfile?.alias ?? connectionState?.deviceName ?? '远程主机'
+  const hostTooltip = connectionState?.baseUrl
+    ? `${hostLabel} (${connectionState.baseUrl})`
+    : hostLabel
+
   const statusColor =
     connectionState?.status === 'connected'
       ? 'var(--green)'
@@ -462,20 +561,19 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
   return (
     <div className="remote-host-chrome" role="region" aria-label="远程主机连接状态栏">
       <div className="remote-desktop-strip">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-          <span className="status-dot" style={{ background: statusColor }} />
-          <strong>{isLocalElectron ? 'Remote Host' : 'Patchbay Remote'}</strong>
-          <span className="badge" title={connectionState?.baseUrl ?? ''}>
-            {activeProfile?.alias ?? connectionState?.deviceName ?? '远程主机'}
+        <div className="remote-strip-left">
+          <span className="status-dot" style={{ background: statusColor, flexShrink: 0 }} />
+          <strong className="remote-strip-brand">
+            {isLocalElectron ? 'Remote Host' : 'Patchbay Remote'}
+          </strong>
+          <span className="badge remote-strip-host-badge ellipsis" title={hostTooltip}>
+            {hostLabel}
           </span>
-          {connectionState?.baseUrl && (
-            <code style={{ fontSize: 11, color: 'var(--text-2)' }}>{connectionState.baseUrl}</code>
-          )}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+          <div className="remote-strip-policies">
             {policyBadges.map((b) => (
               <span
                 key={b.label}
-                className={`badge ${b.allowed ? 'policy-allow' : 'policy-lock'}`}
+                className={`badge remote-strip-policy-badge ${b.allowed ? 'policy-allow' : 'policy-lock'}`}
                 title={b.title}
               >
                 {b.label}
@@ -484,7 +582,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <div className="remote-strip-actions">
           {isLocalElectron ? (
             <>
               <button type="button" onClick={openConnectView}>
@@ -524,14 +622,16 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
             <strong>{banner.headline}</strong>
             <span>{banner.detail}</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
-            {banner.showReconnectNow && isLocalElectron && (
+          <div className="remote-host-offline-actions">
+            {banner.showReconnectNow && (
               <button
                 type="button"
                 className="primary"
-                onClick={() => void retryReconnectNow()}
+                disabled={reconnectingManual}
+                onClick={() => void handleManualReconnect()}
               >
-                立即重试
+                <RefreshCw size={12} className={reconnectingManual ? 'spin' : undefined} />
+                {reconnectingManual ? '重连中…' : '立即重连'}
               </button>
             )}
             {banner.showRepairAction && isLocalElectron && (
@@ -539,6 +639,13 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
                 重新配对主机
               </button>
             )}
+            {!isLocalElectron &&
+              onBrowserSignOut &&
+              (banner.showRepairAction || banner.showReconnectNow || banner.tone === 'danger') && (
+                <button type="button" onClick={onBrowserSignOut}>
+                  返回配对页
+                </button>
+              )}
             {banner.showSwitchLocal && isLocalElectron && (
               <button
                 type="button"
@@ -548,7 +655,13 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
               </button>
             )}
             {banner.tone === 'success' && (
-              <button type="button" className="ghost" onClick={clearSyncFeedback} title="关闭提示">
+              <button
+                type="button"
+                className="ghost"
+                onClick={clearSyncFeedback}
+                title="关闭提示"
+                aria-label="关闭同步提示"
+              >
                 ×
               </button>
             )}

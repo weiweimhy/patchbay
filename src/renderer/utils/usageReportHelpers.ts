@@ -1,4 +1,5 @@
-import type { UsageTotals } from '@shared/types'
+import type { EngineId } from '@shared/events'
+import type { UsageTotals, UsageTrendBucket } from '@shared/types'
 
 export type UsageDatePreset = 'all' | 'today' | '7d' | '30d' | 'custom'
 
@@ -8,6 +9,29 @@ export interface TokenSegmentItem {
   tokens: number
   ratio: number
   color: string
+}
+
+export interface StackedBarSegmentItem extends TokenSegmentItem {
+  flexGrow: number
+}
+
+export interface TrendBarMetric {
+  bucket: UsageTrendBucket
+  shortLabel: string
+  totalHeightPct: number
+  cachedHeightPct: number
+  isZero: boolean
+}
+
+export interface TrendChartModel {
+  maxTokens: number
+  midTokens: number
+  bars: TrendBarMetric[]
+}
+
+export interface EngineModelPair {
+  engine: EngineId
+  model: string
 }
 
 export interface PaginationInfo {
@@ -66,6 +90,20 @@ export function resolveDateRange(
     fromTs: parseLocalDateInput(customFromDate, false),
     toTs: parseLocalDateInput(customToDate, true)
   }
+}
+
+export function validateCustomDateRange(
+  preset: UsageDatePreset,
+  customFromDate: string,
+  customToDate: string
+): string | null {
+  if (preset !== 'custom') return null
+  const fromTs = parseLocalDateInput(customFromDate, false)
+  const toTs = parseLocalDateInput(customToDate, true)
+  if (fromTs !== null && toTs !== null && fromTs > toTs) {
+    return '开始日期不能晚于结束日期，请调整自定义日期范围。'
+  }
+  return null
 }
 
 export function formatTokenCompact(value: number | null | undefined): string {
@@ -127,31 +165,31 @@ export function buildTokenBreakdownSegments(totals: UsageTotals): TokenSegmentIt
       key: 'uncachedInput',
       label: '未命中输入 (Uncached Input)',
       tokens: uncachedInput,
-      color: '#3b82f6'
+      color: 'var(--accent)'
     },
     {
       key: 'cachedRead',
       label: '缓存读取 (Cache Read)',
       tokens: Math.max(0, totals.cachedReadTokens),
-      color: '#22c55e'
+      color: 'var(--green)'
     },
     {
       key: 'cachedWrite',
       label: '缓存写入 (Cache Write)',
       tokens: Math.max(0, totals.cachedWriteTokens),
-      color: '#06b6d4'
+      color: 'var(--cyan)'
     },
     {
       key: 'output',
       label: '输出 (Output)',
       tokens: Math.max(0, totals.outputTokens),
-      color: '#f59e0b'
+      color: 'var(--amber)'
     },
     {
       key: 'reasoning',
       label: '推理思考 (Reasoning)',
       tokens: Math.max(0, totals.reasoningTokens),
-      color: '#a855f7'
+      color: 'var(--purple)'
     }
   ]
 
@@ -160,6 +198,99 @@ export function buildTokenBreakdownSegments(totals: UsageTotals): TokenSegmentIt
     ...item,
     ratio: sum > 0 ? item.tokens / sum : 0
   }))
+}
+
+/**
+ * Returns positive-token segments with exact token counts as `flexGrow` weights.
+ * Paired with `flex-basis: 0; min-width: 3px; gap: 1px` in CSS, segments never
+ * overflow 100% container width even when multiple tiny segments coexist.
+ */
+export function buildStackedBarSegments(
+  segments: ReadonlyArray<TokenSegmentItem>
+): StackedBarSegmentItem[] {
+  return segments
+    .filter((seg) => Number.isFinite(seg.tokens) && seg.tokens > 0)
+    .map((seg) => ({
+      ...seg,
+      flexGrow: seg.tokens
+    }))
+}
+
+export function buildTrendChartModel(trend: ReadonlyArray<UsageTrendBucket>): TrendChartModel {
+  if (trend.length === 0) {
+    return { maxTokens: 0, midTokens: 0, bars: [] }
+  }
+  const maxTokens = Math.max(0, ...trend.map((b) => Math.max(0, b.totalTokens)))
+  const scaleMax = Math.max(1, maxTokens)
+  const midTokens = Math.round(maxTokens / 2)
+
+  const bars: TrendBarMetric[] = trend.map((bucket) => {
+    const safeTotal = Math.max(0, bucket.totalTokens)
+    const safeCached = Math.max(0, bucket.cachedReadTokens)
+    const isZero = safeTotal <= 0
+    const rawTotalPct = (safeTotal / scaleMax) * 100
+    const totalHeightPct = isZero
+      ? 0
+      : Math.round(Math.max(4, Math.min(100, rawTotalPct)) * 10) / 10
+    const cachedRatio = safeTotal > 0 ? Math.max(0, Math.min(1, safeCached / safeTotal)) : 0
+    const cachedHeightPct = Math.round(cachedRatio * 1000) / 10
+    const shortLabel =
+      bucket.bucketKey.length > 7 ? bucket.bucketKey.slice(5) : bucket.bucketKey
+
+    return {
+      bucket,
+      shortLabel,
+      totalHeightPct,
+      cachedHeightPct,
+      isZero
+    }
+  })
+
+  return { maxTokens, midTokens, bars }
+}
+
+export function resolveModelsForEngine(
+  knownPairs: ReadonlyArray<EngineModelPair>,
+  selectedEngine: EngineId | '',
+  currentModel: string
+): string[] {
+  const set = new Set<string>()
+  for (const item of knownPairs) {
+    if (!item.model) continue
+    if (!selectedEngine || item.engine === selectedEngine) {
+      set.add(item.model)
+    }
+  }
+  const trimmed = currentModel.trim()
+  if (trimmed) {
+    set.add(trimmed)
+  }
+  return [...set].sort()
+}
+
+export function shouldClearModelOnEngineChange(
+  knownPairs: ReadonlyArray<EngineModelPair>,
+  nextEngine: EngineId | '',
+  currentModel: string
+): boolean {
+  const trimmed = currentModel.trim()
+  if (!trimmed || !nextEngine) return false
+  const belongsToNext = knownPairs.some(
+    (item) => item.engine === nextEngine && item.model === trimmed
+  )
+  return !belongsToNext
+}
+
+export function formatQuotaWindowPercentages(usedPercent: number): {
+  usedPct: number
+  remainingPct: number
+} {
+  const safe = Number.isFinite(usedPercent) ? usedPercent : 0
+  const usedPct = Math.max(0, Math.min(100, Math.round(safe)))
+  return {
+    usedPct,
+    remainingPct: 100 - usedPct
+  }
 }
 
 export function getPaginationInfo(

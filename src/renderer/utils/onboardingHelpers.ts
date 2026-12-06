@@ -17,10 +17,16 @@ export interface ProbeReadinessSummary {
   missingOptional: Array<'git' | 'svn'>
 }
 
+export interface CliCommandSnippet {
+  label: string
+  command: string
+}
+
 export interface CliInstallHint {
   title: string
   required: boolean
   hint: string
+  commands: CliCommandSnippet[]
 }
 
 /**
@@ -84,27 +90,49 @@ export function getCliInstallHint(name: CliProbeItem['name']): CliInstallHint {
       return {
         title: 'Antigravity CLI (agy)',
         required: false,
-        hint: '建议至少安装 agy 或 codex 之一。安装 Antigravity CLI 并完成登录后，确认 agy 已加入系统 PATH。'
+        hint: '建议至少安装 agy 或 codex 之一。安装 Antigravity CLI 并完成登录后，确认 agy 已加入系统 PATH。',
+        commands: [
+          { label: '检查 PATH', command: 'agy --version' },
+          { label: '登录认证', command: 'agy login' }
+        ]
       }
     case 'codex':
       return {
         title: 'OpenAI Codex CLI (codex)',
         required: false,
-        hint: '安装 @openai/codex 并完成认证后，确认 codex 已加入 PATH，即可启用 Codex 会话与跨 Agent 编排复核。'
+        hint: '安装 @openai/codex 并完成认证后，确认 codex 已加入 PATH，即可启用 Codex 会话与跨 Agent 编排复核。',
+        commands: [
+          { label: '全局安装', command: 'npm install -g @openai/codex' },
+          { label: '登录认证', command: 'codex login' }
+        ]
       }
     case 'git':
       return {
         title: 'Git CLI (git)',
         required: false,
-        hint: '用于 Git 仓库状态、Commit Log、单文件历史与 Blame；未安装不影响无 VCS 目录浏览。'
+        hint: '用于 Git 仓库状态、Commit Log、单文件历史与 Blame；未安装不影响无 VCS 目录浏览。',
+        commands: [{ label: 'Winget 安装', command: 'winget install --id Git.Git -e' }]
       }
     case 'svn':
       return {
         title: 'Subversion CLI (svn.exe · 可选)',
         required: false,
-        hint: 'Windows 默认不在 PATH 中；如需 SVN 视图，可安装 TortoiseSVN（勾选 Command Line Client Tools）并在下方指定 svn.exe 路径。'
+        hint: 'Windows 默认不在 PATH 中；如需 SVN 视图，可安装 TortoiseSVN（勾选 Command Line Client Tools）并在下方指定 svn.exe 路径。',
+        commands: [
+          { label: 'Winget 安装', command: 'winget install --id TortoiseSVN.TortoiseSVN -e' }
+        ]
       }
   }
+}
+
+export function resolveOnboardingDefaultEngine(
+  probe: EnvironmentProbeResult | null,
+  preferred: EngineId
+): EngineId {
+  if (!probe) return preferred
+  if (preferred === 'codex' && probe.codex.available) return 'codex'
+  if (preferred === 'agy' && probe.agy.available) return 'agy'
+  return summarizeProbeReadiness(probe).recommendedEngine
 }
 
 export function pickRecommendedIdePreset(
