@@ -1,19 +1,31 @@
 import { resetAllWorkspaceStores } from '../stores/remoteHostStore'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ClipboardPaste, Globe, Pencil, RefreshCw, ShieldAlert, Wifi, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { defaultLocalTransport, setActiveTransport } from '../transport/ElectronIpcTransport'
 import { WebSocketTransport } from '../transport/WebSocketTransport'
 import {
   clearStoredMobileCredential,
+  completeGatewayBaseUrl,
   detectDefaultDeviceName,
+  detectMixedContentWarning,
   exchangePairingCode,
   formatPairingCodeDisplay,
+  formatPairingCodeInput,
+  getMobilePairingCodeState,
+  loadRecentMobileHosts,
   loadStoredMobileCredential,
   normalizeGatewayBaseUrl,
   parsePairingQrPayload,
+  probeGatewayHealth,
+  removeRecentMobileHost,
+  saveRecentMobileHost,
   saveStoredMobileCredential,
+  type GatewayHealthCheckResult,
+  type RecentMobileHost,
   type StoredMobileCredential
 } from './mobileCredentials'
+import { computeRetryCountdownSeconds } from './weakNetworkHelpers'
 
 export interface RemoteSessionRenderProps {
   wsTransport: WebSocketTransport
@@ -35,23 +47,87 @@ function getDefaultOriginUrl(): string {
   return ''
 }
 
+const PatchbayBrandLogo: React.FC = () => {
+  const [imgError, setImgError] = useState(false)
+
+  if (imgError) {
+    return (
+      <span className="mobile-gate-icon mobile-gate-icon-fallback" aria-hidden="true">
+        <svg viewBox="0 0 256 256" width="42" height="42">
+          <rect
+            x="12"
+            y="12"
+            width="232"
+            height="232"
+            rx="48"
+            fill="var(--bg-2)"
+            stroke="var(--border-strong)"
+            strokeWidth="8"
+          />
+          <path
+            d="M 76 82 C 128 82, 128 174, 180 174"
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth="18"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 76 174 C 128 174, 128 82, 180 82"
+            fill="none"
+            stroke="var(--green)"
+            strokeWidth="18"
+            strokeLinecap="round"
+          />
+          <circle cx="76" cy="82" r="20" fill="var(--bg-0)" stroke="var(--accent)" strokeWidth="9" />
+          <circle cx="180" cy="174" r="20" fill="var(--bg-0)" stroke="var(--accent)" strokeWidth="9" />
+          <circle cx="76" cy="174" r="20" fill="var(--bg-0)" stroke="var(--green)" strokeWidth="9" />
+          <circle cx="180" cy="82" r="20" fill="var(--bg-0)" stroke="var(--green)" strokeWidth="9" />
+        </svg>
+      </span>
+    )
+  }
+
+  return (
+    <img
+      src="./icon.png"
+      alt="Patchbay"
+      className="mobile-gate-icon"
+      onError={() => setImgError(true)}
+    />
+  )
+}
+
 export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }) => {
   const [credential, setCredential] = useState<StoredMobileCredential | null>(() =>
     loadStoredMobileCredential()
   )
+  const [recentHosts, setRecentHosts] = useState<RecentMobileHost[]>(() => loadRecentMobileHosts())
   const [wsTransport, setWsTransport] = useState<WebSocketTransport | null>(null)
   const [connectionState, setConnectionState] = useState<WsConnectionState | null>(null)
   const [hasConnectedOnce, setHasConnectedOnce] = useState(false)
 
   // Pairing form state
-  const [baseUrlInput, setBaseUrlInput] = useState<string>(() => getDefaultOriginUrl())
+  const [baseUrlInput, setBaseUrlInput] = useState<string>(() => {
+    const origin = getDefaultOriginUrl()
+    if (origin) return origin
+    const recents = loadRecentMobileHosts()
+    return recents[0]?.baseUrl ?? ''
+  })
   const [codeInput, setCodeInput] = useState('')
   const [deviceNameInput, setDeviceNameInput] = useState<string>(() => detectDefaultDeviceName())
   const [qrPasteInput, setQrPasteInput] = useState('')
   const [showQrPaste, setShowQrPaste] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [probingHealth, setProbingHealth] = useState(false)
+  const [healthResult, setHealthResult] = useState<GatewayHealthCheckResult | null>(null)
   const [gateNotice, setGateNotice] = useState<string | null>(null)
   const [gateError, setGateError] = useState<string | null>(null)
+
+  // Initial-connect host address editor (allows fixing tunnel URL without wiping device token first)
+  const [editingHostUrl, setEditingHostUrl] = useState(false)
+  const [editHostUrlInput, setEditHostUrlInput] = useState('')
+  const [editHostUrlError, setEditHostUrlError] = useState<string | null>(null)
+  const [retryNowTick, setRetryNowTick] = useState(() => Date.now())
 
   const wsRef = useRef<WebSocketTransport | null>(null)
 
@@ -80,6 +156,8 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
     setWsTransport(null)
     setConnectionState(null)
     setHasConnectedOnce(false)
+    setEditingHostUrl(false)
+    setEditHostUrlError(null)
     if (notice) {
       setGateNotice(notice)
     }
@@ -105,6 +183,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
         setHasConnectedOnce(true)
         setGateError(null)
         setGateNotice(null)
+        setEditingHostUrl(false)
       } else if (next.status === 'revoked') {
         const reason = next.revokedReason || '当前设备已被主机吊销，请重新扫码或输入配对码。'
         teardownTransport(true, reason)
@@ -122,46 +201,165 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
     }
   }, [credential, teardownTransport])
 
+  useEffect(() => {
+    if (hasConnectedOnce || connectionState?.status !== 'reconnecting' || !connectionState.nextRetryAt) {
+      return
+    }
+    setRetryNowTick(Date.now())
+    const timer = window.setInterval(() => setRetryNowTick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasConnectedOnce, connectionState?.status, connectionState?.nextRetryAt])
+
   const handleSignOut = useCallback(() => {
     teardownTransport(true, '已退出当前远程连接并清除本机凭据（零业务数据残留）。')
   }, [teardownTransport])
 
-  const handleApplyQrPayload = () => {
+  const codeState = useMemo(() => getMobilePairingCodeState(codeInput), [codeInput])
+  const mixedContentWarning = useMemo(
+    () => detectMixedContentWarning(baseUrlInput),
+    [baseUrlInput]
+  )
+
+  const handleUrlBlur = () => {
+    const completed = completeGatewayBaseUrl(baseUrlInput)
+    if (completed && completed !== baseUrlInput) {
+      setBaseUrlInput(completed)
+    }
+  }
+
+  const handleTestConnectivity = async () => {
     setGateError(null)
-    const parsed = parsePairingQrPayload(qrPasteInput)
+    setHealthResult(null)
+    const rawTarget = baseUrlInput.trim() || getDefaultOriginUrl()
+    const completed = completeGatewayBaseUrl(rawTarget)
+    if (completed && completed !== baseUrlInput) {
+      setBaseUrlInput(completed)
+    }
+    setProbingHealth(true)
+    try {
+      const result = await probeGatewayHealth(completed)
+      setHealthResult(result)
+      if (result.ok) {
+        setBaseUrlInput(result.baseUrl)
+      }
+    } finally {
+      setProbingHealth(false)
+    }
+  }
+
+  const applyQrPayloadText = (rawText: string) => {
+    setGateError(null)
+    setHealthResult(null)
+    const parsed = parsePairingQrPayload(rawText)
     if (!parsed.ok) {
       setGateError(parsed.error)
-      return
+      return false
     }
     setBaseUrlInput(parsed.payload.baseUrl)
     setCodeInput(formatPairingCodeDisplay(parsed.payload.code))
     setQrPasteInput('')
     setShowQrPaste(false)
-    setGateNotice('已从二维码载荷填入主机地址与一次性配对码，请点击「配对并连接」。')
+    setGateNotice('已从配对 JSON 载荷填入主机地址与一次性配对码，请点击「配对并连接主机」。')
+    return true
+  }
+
+  const handleApplyQrPayload = () => {
+    applyQrPayloadText(qrPasteInput)
+  }
+
+  const handleReadClipboardQr = async () => {
+    setGateError(null)
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      setShowQrPaste(true)
+      setGateError('当前浏览器不支持直接读取剪贴板，请展开下方输入框手动粘贴配对 JSON。')
+      return
+    }
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text.trim()) {
+        setGateError('剪贴板为空，请先在主机端点击「复制配对 JSON」。')
+        return
+      }
+      applyQrPayloadText(text)
+    } catch {
+      setShowQrPaste(true)
+      setGateError('未能获取剪贴板读取权限，请在下方手动粘贴主机复制的配对 JSON。')
+    }
+  }
+
+  const handleSelectRecentHost = (host: RecentMobileHost) => {
+    setBaseUrlInput(host.baseUrl)
+    if (host.deviceName) {
+      setDeviceNameInput(host.deviceName)
+    }
+    setHealthResult(null)
+    setGateError(null)
+    setGateNotice(`已填入最近主机「${host.alias}」，请输入新的 8 位一次性配对码。`)
+  }
+
+  const handleRemoveRecentHost = (baseUrl: string) => {
+    const next = removeRecentMobileHost(baseUrl)
+    setRecentHosts(next)
+  }
+
+  const handleApplyEditedHostUrl = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!credential) return
+    setEditHostUrlError(null)
+    try {
+      const completed = completeGatewayBaseUrl(editHostUrlInput)
+      const normalized = normalizeGatewayBaseUrl(completed)
+      const updatedCred: StoredMobileCredential = {
+        ...credential,
+        baseUrl: normalized
+      }
+      saveStoredMobileCredential(updatedCred)
+      setRecentHosts(
+        saveRecentMobileHost({ baseUrl: normalized, deviceName: credential.deviceName })
+      )
+      setBaseUrlInput(normalized)
+      setEditingHostUrl(false)
+      setCredential(updatedCred)
+    } catch (err) {
+      setEditHostUrlError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const handleSubmitPairing = async (e: React.FormEvent) => {
     e.preventDefault()
     setGateError(null)
     setGateNotice(null)
+    if (!codeState.isValid) {
+      setGateError(
+        codeState.hasInvalidChars
+          ? `配对码${codeState.message}`
+          : '请输入完整的 8 位 Crockford Base32 配对码（例如 ABCD-2345）'
+      )
+      return
+    }
     setSubmitting(true)
     try {
-      const normalizedUrl = normalizeGatewayBaseUrl(baseUrlInput || getDefaultOriginUrl())
+      const completed = completeGatewayBaseUrl(baseUrlInput || getDefaultOriginUrl())
+      const normalizedUrl = normalizeGatewayBaseUrl(completed)
+      setBaseUrlInput(normalizedUrl)
       const res = await exchangePairingCode({
         baseUrl: normalizedUrl,
         code: codeInput,
         deviceName: deviceNameInput,
         deviceKind: 'mobile-pwa'
       })
+      const trimmedName = deviceNameInput.trim()
       const nextCred: StoredMobileCredential = {
         baseUrl: normalizedUrl,
         deviceId: res.deviceId,
-        deviceName: deviceNameInput.trim(),
+        deviceName: trimmedName,
         token: res.token,
         pairedAt: Date.now()
       }
       saveStoredMobileCredential(nextCred)
+      setRecentHosts(saveRecentMobileHost({ baseUrl: normalizedUrl, deviceName: trimmedName }))
       setCodeInput('')
+      setHealthResult(null)
       setCredential(nextCred)
     } catch (err) {
       setGateError(err instanceof Error ? err.message : String(err))
@@ -184,11 +382,14 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
       )
     }
 
+    const retryCountdown = computeRetryCountdownSeconds(connectionState.nextRetryAt, retryNowTick)
+    const editMixedWarning = editingHostUrl ? detectMixedContentWarning(editHostUrlInput) : null
+
     return (
       <div className="mobile-gate">
         <div className="mobile-gate-card">
           <div className="mobile-gate-brand">
-            <img src="./icon.png" alt="Patchbay" className="mobile-gate-icon" />
+            <PatchbayBrandLogo />
             <div>
               <div className="mobile-gate-title">Patchbay Remote</div>
               <div className="mobile-gate-sub">正在建立加密 WebSocket 会话…</div>
@@ -197,7 +398,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
           <div className="mobile-status-box">
             <div>
               <strong>目标主机：</strong>
-              <code>{credential.baseUrl}</code>
+              <code className="mobile-break-code">{credential.baseUrl}</code>
             </div>
             <div>
               <strong>当前设备：</strong>
@@ -209,26 +410,90 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
                 {connectionState.status === 'authenticating'
                   ? '首帧 auth.hello 鉴权中…'
                   : connectionState.status === 'reconnecting'
-                    ? `主机暂不可达，正在第 ${connectionState.reconnectAttempt} 次自动重试…`
-                    : '连接中…'}
+                    ? `主机暂不可达，第 ${connectionState.reconnectAttempt} 次自动重试${retryCountdown !== null && retryCountdown > 0 ? `（${retryCountdown}s 后）` : '中…'}`
+                    : connectionState.status === 'error'
+                      ? '连接失败'
+                      : '连接中…'}
               </span>
             </div>
             {connectionState.lastError && (
               <div className="mobile-error-banner">{connectionState.lastError}</div>
             )}
           </div>
+
+          {editingHostUrl && (
+            <form className="mobile-gate-form" onSubmit={handleApplyEditedHostUrl}>
+              <label className="mobile-field">
+                <span>修改目标主机地址（隧道域名变化时可直接更新）</span>
+                <input
+                  type="url"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={editHostUrlInput}
+                  onChange={(e) => setEditHostUrlInput(e.target.value)}
+                  onBlur={() => {
+                    const completed = completeGatewayBaseUrl(editHostUrlInput)
+                    if (completed) setEditHostUrlInput(completed)
+                  }}
+                  placeholder="https://my-pc.tailnet.ts.net"
+                  required
+                />
+              </label>
+              {editMixedWarning && (
+                <div className="mobile-warn-banner">
+                  <ShieldAlert size={14} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                  {editMixedWarning}
+                </div>
+              )}
+              {editHostUrlError && <div className="mobile-error-banner">{editHostUrlError}</div>}
+              <div className="mobile-gate-actions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingHostUrl(false)
+                    setEditHostUrlError(null)
+                  }}
+                >
+                  取消
+                </button>
+                <button type="submit" className="primary">
+                  保存地址并重连
+                </button>
+              </div>
+            </form>
+          )}
+
           <div className="mobile-gate-actions">
             <button
               type="button"
               className="primary"
               onClick={() => void wsTransport.connect().catch(() => undefined)}
             >
-              立即重试
+              <RefreshCw size={14} /> 立即重试
             </button>
-            <button type="button" className="danger" onClick={handleSignOut}>
-              清除凭据并重新配对
+            <button
+              type="button"
+              onClick={() => {
+                setEditHostUrlInput(credential.baseUrl)
+                setEditHostUrlError(null)
+                setEditingHostUrl((v) => !v)
+              }}
+            >
+              <Pencil size={14} /> 修改地址
             </button>
           </div>
+          <button
+            type="button"
+            className="danger mobile-btn-lg"
+            onClick={() => {
+              setBaseUrlInput(credential.baseUrl)
+              setDeviceNameInput(credential.deviceName)
+              handleSignOut()
+            }}
+          >
+            清除凭据并重新配对
+          </button>
         </div>
       </div>
     )
@@ -238,7 +503,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
     <div className="mobile-gate">
       <div className="mobile-gate-card">
         <div className="mobile-gate-brand">
-          <img src="./icon.png" alt="Patchbay" className="mobile-gate-icon" />
+          <PatchbayBrandLogo />
           <div>
             <div className="mobile-gate-title">Patchbay Remote</div>
             <div className="mobile-gate-sub">手机轻量审阅与审批视图 · 零业务离线缓存</div>
@@ -248,20 +513,86 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
         {gateNotice && <div className="mobile-info-banner">{gateNotice}</div>}
         {gateError && <div className="mobile-error-banner">{gateError}</div>}
 
+        {recentHosts.length > 0 && (
+          <div className="mobile-recent-hosts">
+            <div className="mobile-recent-hosts-title">
+              <Globe size={13} /> 最近连接的主机（仅存地址，不含令牌）
+            </div>
+            <div className="mobile-recent-host-list">
+              {recentHosts.map((host) => (
+                <div key={host.baseUrl} className="mobile-recent-host-chip">
+                  <button
+                    type="button"
+                    className="mobile-recent-host-select"
+                    title={host.baseUrl}
+                    onClick={() => handleSelectRecentHost(host)}
+                  >
+                    <span className="ellipsis">{host.alias}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mobile-recent-host-remove"
+                    aria-label={`移除最近主机 ${host.alias}`}
+                    onClick={() => handleRemoveRecentHost(host.baseUrl)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <form className="mobile-gate-form" onSubmit={(e) => void handleSubmitPairing(e)}>
-          <label className="mobile-field">
-            <span>主机网关地址（经 Tailscale / Cloudflare / frp 暴露）</span>
-            <input
-              type="url"
-              inputMode="url"
-              autoCapitalize="none"
-              autoCorrect="off"
-              value={baseUrlInput}
-              onChange={(e) => setBaseUrlInput(e.target.value)}
-              placeholder="https://my-pc.tailnet.ts.net"
-              required
-            />
-          </label>
+          <div className="mobile-field">
+            <label htmlFor="mobile-gateway-url">
+              主机网关地址（经 Tailscale / Cloudflare / frp 暴露）
+            </label>
+            <div className="mobile-url-row">
+              <input
+                id="mobile-gateway-url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={baseUrlInput}
+                onChange={(e) => {
+                  setBaseUrlInput(e.target.value)
+                  if (healthResult) setHealthResult(null)
+                }}
+                onBlur={handleUrlBlur}
+                placeholder="my-pc.tailnet.ts.net（失焦自动补全 https://）"
+                required
+              />
+              <button
+                type="button"
+                className="mobile-health-btn"
+                disabled={probingHealth || (!baseUrlInput.trim() && !getDefaultOriginUrl())}
+                onClick={() => void handleTestConnectivity()}
+              >
+                <Wifi size={14} />
+                {probingHealth ? '测通中…' : '测通'}
+              </button>
+            </div>
+            {mixedContentWarning && (
+              <div className="mobile-warn-banner">
+                <ShieldAlert size={14} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                {mixedContentWarning}
+              </div>
+            )}
+            {healthResult && (
+              <div
+                className={
+                  healthResult.ok ? 'mobile-success-banner' : 'mobile-error-banner'
+                }
+              >
+                {healthResult.ok
+                  ? `✓ 网关连通正常（v${healthResult.version ?? '?'} · ${healthResult.latencyMs}ms）`
+                  : healthResult.error}
+              </div>
+            )}
+          </div>
 
           <label className="mobile-field">
             <span>8 位一次性配对码（主机「设置 → 远程访问」生成，120s 有效）</span>
@@ -270,12 +601,16 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
               autoCapitalize="characters"
               autoCorrect="off"
               spellCheck={false}
-              className="mobile-code-input"
+              maxLength={9}
+              className={`mobile-code-input ${codeState.status === 'invalid-chars' ? 'is-invalid' : codeState.status === 'valid' ? 'is-valid' : ''}`}
               value={codeInput}
-              onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+              onChange={(e) => setCodeInput(formatPairingCodeInput(e.target.value))}
               placeholder="例如 ABCD-2345"
               required
             />
+            <span className={`mobile-code-hint tone-${codeState.status}`}>
+              {codeState.message}
+            </span>
           </label>
 
           <label className="mobile-field">
@@ -296,13 +631,22 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
         </form>
 
         <div className="mobile-qr-helper">
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => setShowQrPaste((v) => !v)}
-          >
-            {showQrPaste ? '▾ 收起二维码载荷导入' : '▸ 粘贴主机二维码 JSON 载荷快速填入'}
-          </button>
+          <div className="mobile-qr-btn-row">
+            <button
+              type="button"
+              className="mobile-touch-btn"
+              onClick={() => void handleReadClipboardQr()}
+            >
+              <ClipboardPaste size={15} /> 从剪贴板导入配对 JSON
+            </button>
+            <button
+              type="button"
+              className="ghost mobile-touch-btn"
+              onClick={() => setShowQrPaste((v) => !v)}
+            >
+              {showQrPaste ? '收起手动粘贴' : '手动粘贴'}
+            </button>
+          </div>
           {showQrPaste && (
             <div className="mobile-qr-paste-box">
               <textarea
@@ -311,7 +655,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
                 onChange={(e) => setQrPasteInput(e.target.value)}
                 placeholder='{"v":1,"baseUrl":"https://...","code":"...","expiresAt":...}'
               />
-              <button type="button" onClick={handleApplyQrPayload}>
+              <button type="button" className="mobile-touch-btn" onClick={handleApplyQrPayload}>
                 解析并填入表单
               </button>
             </div>

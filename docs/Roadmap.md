@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P5 进行中（已完成 P5.1–P5.8b，待推进 P5.9，剩余 1 个自动阶段）`
-- **最新交接**：[handoff/P5.8b-usage-onboarding-and-remote-host.md](handoff/P5.8b-usage-onboarding-and-remote-host.md)（P5 逐面板审计与施工图定稿见 [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md)）
-- **下一步直接执行**：`P5.9 [CHECKPOINT]`（移动端 PWA 与 `RemotePairingGate` 全面精修及全工作台回归收口）→ 暂停开展桌面与移动端人工实机核验（`M-P5.1` / `M-P5.2`）。
+- **当前阶段**：`P5 已完成代码与自动化全量收口（P5.1–P5.9 全部 10/10 绿灯，暂停待人工实机验收 M-P5.1 / M-P5.2）`
+- **最新交接**：[handoff/P5.9-mobile-pwa-and-pairing-gate.md](handoff/P5.9-mobile-pwa-and-pairing-gate.md)（P5 逐面板审计与施工图见 [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md)）
+- **下一步直接执行**：在 `P5.9 [CHECKPOINT]` 开展桌面端（`M-P5.1`）与移动端真机（`M-P5.2`）人工验收，核销后即可规划下一里程碑或发布新版本。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -39,7 +39,7 @@
 | **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 8 / 8 *(待 M-P2.5)* | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 5 / 5 *(待 M-P3.3)* | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 5 / 5 *(待 M-P4.3b)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
-| **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 9 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
+| **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 10 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 
 ### 推进原则
 
@@ -113,7 +113,7 @@
 - [x] **P5.7** `VcsPanel`（Git 三态分组/整行点开 Diff/Log 搜索与 loading/文件历史跳转/Blame 横滚与持久 Undo 条）与 `TerminalPanel`（切 Tab 保活 xterm/选区 `Ctrl+C` 复制与右键菜单/状态与 16 色主题）精修 | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P5.7-vcs-and-terminal.md](handoff/P5.7-vcs-and-terminal.md)
 - [x] **P5.8a** `GlobalPluginDock`（状态回传图标轨、崩溃重建沙箱、去白闪与即时校验）、`SettingsModal`（Dirty 保护、远程全禁、可视化 Context 覆写与 Cache 容量图）与 `RemoteGatewaySettings` 高危确认及交互精修 | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run` | 交接: [P5.8a-plugin-dock-and-settings.md](handoff/P5.8a-plugin-dock-and-settings.md)
 - [x] **P5.8b** `UsageReportModal`（纯 CSS 柱状图根除 SVG 文字拉伸、堆叠占比防溢出与响应式降列）、`OnboardingWizardModal`（`Esc`/步骤条/CLI 复制命令）与 `RemoteHostConnectView`（修复重命名 `Esc` 冒泡与浏览器断线恢复）精修 | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P5.8b-usage-onboarding-and-remote-host.md](handoff/P5.8b-usage-onboarding-and-remote-host.md)
-- [ ] **P5.9** [CHECKPOINT] 移动端 PWA 与 `RemotePairingGate` 全面精修（退出二次确认、固定审批浮层防误点、`16px` 防 iOS 缩放与相册选图、VCS Diff 截断/行号与配对防呆）及全工作台回归收口 *(收口暂停见 `M-P5.1` / `M-P5.2`)* | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **P5.9** [CHECKPOINT] 移动端 PWA 与 `RemotePairingGate` 全面精修（退出二次确认、固定审批浮层防误点、`16px` 防 iOS 缩放与相册选图、VCS Diff 截断/行号与配对防呆）及全工作台回归收口 *(收口暂停见 `M-P5.1` / `M-P5.2`)* | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P5.9-mobile-pwa-and-pairing-gate.md](handoff/P5.9-mobile-pwa-and-pairing-gate.md)
 
 ---
 

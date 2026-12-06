@@ -1,11 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import {
+  FileDiff,
+  LayoutDashboard,
+  LogOut,
+  MessageSquare,
+  Monitor,
+  RefreshCw,
+  ShieldAlert,
+  X
+} from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { MobileBoardTab } from './MobileBoardTab'
 import { MobileChangesTab } from './MobileChangesTab'
 import { MobileChatTab } from './MobileChatTab'
-import { detectWeakNetworkState } from './weakNetworkHelpers'
+import { computeRetryCountdownSeconds, detectWeakNetworkState } from './weakNetworkHelpers'
 
 export type MobileTabId = 'board' | 'chat' | 'changes'
 
@@ -14,7 +24,10 @@ interface MobilePwaShellProps {
   isRemoteMode: boolean
   canSwitchToDesktop: boolean
   onSwitchToDesktop?: () => void
+  onRetryReconnect?: () => Promise<void> | void
   onSignOut?: () => void
+  syncNotice?: string | null
+  onDismissSyncNotice?: () => void
 }
 
 interface NetworkInfoLike {
@@ -41,7 +54,10 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   isRemoteMode,
   canSwitchToDesktop,
   onSwitchToDesktop,
-  onSignOut
+  onRetryReconnect,
+  onSignOut,
+  syncNotice,
+  onDismissSyncNotice
 }) => {
   const { projects, sessions, activeSessionId, selectSession } = useWorkspaceStore()
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
@@ -49,6 +65,10 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   const [activeTab, setActiveTab] = useState<MobileTabId>('board')
   const [manualDataSaver, setManualDataSaver] = useState(false)
   const [netInfo, setNetInfo] = useState(readNavigatorNetwork)
+  const [signOutSheetOpen, setSignOutSheetOpen] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [composerFocused, setComposerFocused] = useState(false)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -63,6 +83,33 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
       conn?.removeEventListener?.('change', sync)
     }
   }, [])
+
+  useEffect(() => {
+    if (!isRemoteMode || connectionState?.status !== 'reconnecting' || !connectionState.nextRetryAt) {
+      return
+    }
+    setNowTick(Date.now())
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [isRemoteMode, connectionState?.status, connectionState?.nextRetryAt])
+
+  useEffect(() => {
+    if (!signOutSheetOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setSignOutSheetOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [signOutSheetOpen])
+
+  useEffect(() => {
+    if (activeTab !== 'chat') {
+      setComposerFocused(false)
+    }
+  }, [activeTab])
 
   const weakNet = useMemo(
     () =>
@@ -95,33 +142,87 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
     return count
   }, [waitingApprovalSessions, approvalsBySession])
 
+  // Hide duplicate global approval strip when user is already viewing the only pending session in ChatTab
+  const bannerApprovalSessions = useMemo(() => {
+    if (activeTab === 'chat' && activeSessionId) {
+      return waitingApprovalSessions.filter((s) => s.id !== activeSessionId)
+    }
+    return waitingApprovalSessions
+  }, [waitingApprovalSessions, activeTab, activeSessionId])
+
+  const bannerPendingCount = useMemo(() => {
+    let count = 0
+    for (const s of bannerApprovalSessions) {
+      count += Math.max(1, approvalsBySession[s.id]?.length ?? 0)
+    }
+    return count
+  }, [bannerApprovalSessions, approvalsBySession])
+
   const handleOpenSession = (sessionId: string) => {
     void selectSession(sessionId)
     setActiveTab('chat')
   }
 
+  const handleRetryNow = async () => {
+    if (!onRetryReconnect || retrying) return
+    setRetrying(true)
+    try {
+      await onRetryReconnect()
+    } catch {
+      // Errors surface via connectionState
+    } finally {
+      setRetrying(false)
+    }
+  }
+
   const effectiveDataSaver =
     manualDataSaver || weakNet.severity === 'slow' || weakNet.severity === 'saver'
 
-  const statusDotColor = !isRemoteMode
-    ? 'var(--green)'
-    : connectionState?.status === 'connected'
-      ? 'var(--green)'
-      : connectionState?.status === 'reconnecting' ||
-          connectionState?.status === 'connecting' ||
-          connectionState?.status === 'authenticating'
-        ? 'var(--amber)'
-        : 'var(--red)'
+  const connectionStatusMeta = useMemo(() => {
+    if (!isRemoteMode) {
+      return { color: 'var(--green)', label: '移动预览' }
+    }
+    if (!netInfo.online) {
+      return { color: 'var(--red)', label: '已离线' }
+    }
+    switch (connectionState?.status) {
+      case 'connected':
+        return { color: 'var(--green)', label: '已连接' }
+      case 'reconnecting':
+        return { color: 'var(--amber)', label: '重连中' }
+      case 'connecting':
+      case 'authenticating':
+        return { color: 'var(--amber)', label: '连接中' }
+      case 'revoked':
+        return { color: 'var(--red)', label: '已吊销' }
+      default:
+        return { color: 'var(--red)', label: '已断开' }
+    }
+  }, [isRemoteMode, netInfo.online, connectionState?.status])
+
+  const retryCountdown = computeRetryCountdownSeconds(connectionState?.nextRetryAt, nowTick)
+  const canShowRetryAction =
+    isRemoteMode &&
+    Boolean(onRetryReconnect) &&
+    (connectionState?.status === 'reconnecting' ||
+      connectionState?.status === 'disconnected' ||
+      connectionState?.status === 'error')
+
+  const hideBottomTabbar = activeTab === 'chat' && composerFocused
 
   return (
     <div className="mobile-shell" data-mobile-pwa="true">
-      {/* Compact Top Bar */}
+      {/* Compact Top Bar with explicit status text & touch-safe controls */}
       <header className="mobile-topbar">
         <div className="mobile-topbar-left">
-          <span className="status-dot" style={{ background: statusDotColor }} />
-          <strong>Patchbay</strong>
-          <span className="badge">
-            {isRemoteMode ? (connectionState?.deviceName ?? 'PWA') : '移动预览'}
+          <span
+            className="status-dot"
+            style={{ background: connectionStatusMeta.color }}
+            aria-hidden="true"
+          />
+          <strong className="mobile-brand-name">Patchbay</strong>
+          <span className="mobile-conn-badge" title={connectionState?.deviceName ?? undefined}>
+            {connectionStatusMeta.label}
           </span>
         </div>
 
@@ -130,6 +231,7 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             type="button"
             className={`ghost mobile-pill-btn ${manualDataSaver ? 'active' : ''}`}
             title="开启后大文件与长提交默认仅展示摘要"
+            aria-pressed={manualDataSaver}
             onClick={() => setManualDataSaver((v) => !v)}
           >
             {manualDataSaver ? '省流:开' : '省流'}
@@ -138,41 +240,89 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             <button
               type="button"
               className="ghost mobile-pill-btn"
+              title="切换至桌面视图"
               onClick={onSwitchToDesktop}
             >
-              桌面版
+              <Monitor size={14} />
+              <span>桌面版</span>
             </button>
           )}
           {isRemoteMode && onSignOut && (
-            <button type="button" className="ghost mobile-pill-btn" onClick={onSignOut}>
-              退出
+            <button
+              type="button"
+              className="ghost mobile-pill-btn mobile-signout-trigger"
+              aria-label="退出远程连接"
+              onClick={() => setSignOutSheetOpen(true)}
+            >
+              <LogOut size={14} />
+              <span>退出</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* Weak-network / Reconnecting Degradation Banner */}
+      {/* Weak-network / Reconnecting Degradation Banner with countdown & retry */}
       {weakNet.degraded && (
         <div className={`mobile-net-banner ${weakNet.severity}`}>
-          <strong>{weakNet.title}</strong>
-          <span>{weakNet.detail}</span>
+          <div className="mobile-net-banner-main">
+            <div className="mobile-net-banner-text">
+              <strong>
+                {weakNet.title}
+                {connectionState?.status === 'reconnecting' &&
+                  retryCountdown !== null &&
+                  retryCountdown > 0 &&
+                  ` · ${retryCountdown}s 后重试`}
+              </strong>
+              <span>{weakNet.detail}</span>
+            </div>
+            {canShowRetryAction && (
+              <button
+                type="button"
+                className="mobile-net-retry-btn"
+                disabled={retrying}
+                onClick={() => void handleRetryNow()}
+              >
+                <RefreshCw size={13} className={retrying ? 'spin' : ''} />
+                <span>{retrying ? '重试中…' : '立即重试'}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Global Pending Approval Alert Strip */}
-      {waitingApprovalSessions.length > 0 && (
+      {/* Snapshot Sync / Catch-up Transient Notice */}
+      {syncNotice && (
+        <div className="mobile-sync-toast" role="status">
+          <span className="ellipsis">{syncNotice}</span>
+          {onDismissSyncNotice && (
+            <button
+              type="button"
+              className="mobile-inline-close"
+              aria-label="关闭同步提示"
+              onClick={onDismissSyncNotice}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Global Pending Approval Alert Strip (hidden when already handling the only pending session in ChatTab) */}
+      {bannerApprovalSessions.length > 0 && (
         <button
           type="button"
           className="mobile-global-approval-strip"
-          onClick={() => handleOpenSession(waitingApprovalSessions[0].id)}
+          onClick={() => handleOpenSession(bannerApprovalSessions[0].id)}
         >
-          <span>
-            ⏳ 有 {totalPendingApprovals} 项待审批请求 · [
-            {projectById.get(waitingApprovalSessions[0].projectId)?.name ?? '项目'}]
-            {' '}
-            {waitingApprovalSessions[0].title}
+          <span className="mobile-global-approval-text">
+            <ShieldAlert size={14} style={{ flexShrink: 0 }} />
+            <span className="ellipsis">
+              有 {bannerPendingCount} 项待审批请求 · [
+              {projectById.get(bannerApprovalSessions[0].projectId)?.name ?? '项目'}]{' '}
+              {bannerApprovalSessions[0].title}
+            </span>
           </span>
-          <span style={{ fontWeight: 600 }}>立即处理 →</span>
+          <span className="mobile-global-approval-cta">立即处理 →</span>
         </button>
       )}
 
@@ -192,6 +342,7 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             readOnlyDegraded={weakNet.readOnlyHint}
             onBackToBoard={() => setActiveTab('board')}
             onOpenChanges={() => setActiveTab('changes')}
+            onComposerFocusChange={setComposerFocused}
           />
         )}
         {activeTab === 'changes' && (
@@ -203,38 +354,93 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
         )}
       </main>
 
-      {/* Bottom 3-Tab Navigation (Spec 8.6: Board / Chat & Approvals / Changes Overview) */}
-      <nav className="mobile-tabbar" aria-label="移动端主导航">
-        <button
-          type="button"
-          className={`mobile-tab-btn ${activeTab === 'board' ? 'active' : ''}`}
-          onClick={() => setActiveTab('board')}
+      {/* Bottom 3-Tab Navigation (hidden while composer textarea is focused on mobile) */}
+      {!hideBottomTabbar && (
+        <nav className="mobile-tabbar" aria-label="移动端主导航">
+          <button
+            type="button"
+            className={`mobile-tab-btn ${activeTab === 'board' ? 'active' : ''}`}
+            aria-current={activeTab === 'board' ? 'page' : undefined}
+            onClick={() => setActiveTab('board')}
+          >
+            <span className="mobile-tab-icon-wrap">
+              <LayoutDashboard size={18} className="mobile-tab-icon" />
+            </span>
+            <span>看板</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
+            aria-current={activeTab === 'chat' ? 'page' : undefined}
+            onClick={() => setActiveTab('chat')}
+          >
+            <span className="mobile-tab-icon-wrap">
+              <MessageSquare size={18} className="mobile-tab-icon" />
+              {totalPendingApprovals > 0 && (
+                <span className="mobile-tab-badge" aria-label={`${totalPendingApprovals} 项待审批`}>
+                  {totalPendingApprovals > 99 ? '99+' : totalPendingApprovals}
+                </span>
+              )}
+            </span>
+            <span>对话与审批</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-tab-btn ${activeTab === 'changes' ? 'active' : ''}`}
+            aria-current={activeTab === 'changes' ? 'page' : undefined}
+            onClick={() => setActiveTab('changes')}
+          >
+            <span className="mobile-tab-icon-wrap">
+              <FileDiff size={18} className="mobile-tab-icon" />
+            </span>
+            <span>{activeSessionId ? '改动概览' : '项目改动'}</span>
+          </button>
+        </nav>
+      )}
+
+      {/* Mobile Lightweight Secondary Confirmation ActionSheet for Sign Out */}
+      {signOutSheetOpen && onSignOut && (
+        <div
+          className="mobile-sheet-backdrop"
+          role="presentation"
+          onClick={() => setSignOutSheetOpen(false)}
         >
-          <span className="mobile-tab-icon">📋</span>
-          <span>看板</span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
-          onClick={() => setActiveTab('chat')}
-        >
-          <span className="mobile-tab-icon">💬</span>
-          <span>
-            对话与审批
-            {totalPendingApprovals > 0 && (
-              <span className="mobile-tab-badge">{totalPendingApprovals}</span>
-            )}
-          </span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${activeTab === 'changes' ? 'active' : ''}`}
-          onClick={() => setActiveTab('changes')}
-        >
-          <span className="mobile-tab-icon">±</span>
-          <span>{activeSessionId ? '改动概览' : '项目改动'}</span>
-        </button>
-      </nav>
+          <div
+            className="mobile-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mobile-signout-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mobile-sheet-handle" aria-hidden="true" />
+            <div id="mobile-signout-title" className="mobile-sheet-title">
+              确认退出远程连接？
+            </div>
+            <p className="mobile-sheet-desc">
+              退出将清除本机保存的设备配对令牌，下次需重新扫码或输入 8 位配对码连接主机；主机上的项目与会话数据不受影响。
+            </p>
+            <div className="mobile-sheet-actions">
+              <button
+                type="button"
+                className="danger mobile-sheet-btn"
+                onClick={() => {
+                  setSignOutSheetOpen(false)
+                  onSignOut()
+                }}
+              >
+                确认退出并清除凭据
+              </button>
+              <button
+                type="button"
+                className="mobile-sheet-btn"
+                onClick={() => setSignOutSheetOpen(false)}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

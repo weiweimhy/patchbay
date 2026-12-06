@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { Plus, RefreshCw, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type { Session } from '@shared/types'
@@ -58,6 +59,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
   const [query, setQuery] = useState('')
   const [projectFilter, setProjectFilter] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [newProjectId, setNewProjectId] = useState<string>('')
   const [newEngine, setNewEngine] = useState<EngineId>(settings?.defaultEngine ?? 'agy')
@@ -69,7 +71,11 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
   const allowedModes = useMemo(() => getAllowedMobileModes(policy), [policy])
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects])
 
-  const boardSessions = useMemo(() => getBoardSessions(sessions), [sessions])
+  // Incorporate live approvalsBySession into priority sorting
+  const boardSessions = useMemo(
+    () => getBoardSessions(sessions, approvalsBySession),
+    [sessions, approvalsBySession]
+  )
 
   const priorityBoard = useMemo(
     () =>
@@ -85,6 +91,9 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
     [boardSessions, approvalsBySession]
   )
 
+  const priorityIdSet = useMemo(() => new Set(priorityBoard.map((s) => s.id)), [priorityBoard])
+  const isFilterActive = query.trim().length > 0 || projectFilter !== 'all'
+
   const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase()
     return boardSessions.filter((s) => {
@@ -96,10 +105,19 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
     })
   }, [boardSessions, projectFilter, query, projectById])
 
+  // Deduplicate lower list when no search/project filter is active so cards aren't repeated
+  const lowerListSessions = useMemo(() => {
+    if (isFilterActive) return filteredSessions
+    return filteredSessions.filter((s) => !priorityIdSet.has(s.id))
+  }, [isFilterActive, filteredSessions, priorityIdSet])
+
   const handleRefresh = async () => {
     setRefreshing(true)
+    setRefreshError(null)
     try {
       await refreshWorkspace()
+    } catch (err) {
+      setRefreshError(err instanceof Error ? err.message : String(err))
     } finally {
       setRefreshing(false)
     }
@@ -144,23 +162,41 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
         />
         <button
           type="button"
-          disabled={refreshing || readOnlyDegraded}
+          className="mobile-touch-btn"
+          disabled={refreshing}
+          title={readOnlyDegraded ? '尝试在恢复期间重新拉取工作区状态' : '刷新工作区状态'}
           onClick={() => void handleRefresh()}
         >
-          {refreshing ? '刷新中' : '刷新'}
+          <RefreshCw size={14} className={refreshing ? 'spin' : ''} />
+          <span>{refreshing ? '刷新中' : '刷新'}</span>
         </button>
         <button
           type="button"
-          className="primary"
+          className="primary mobile-touch-btn"
           disabled={readOnlyDegraded || projects.length === 0}
           onClick={() => {
             setNewProjectId(selectedProjectId ?? projects[0]?.id ?? '')
             setShowCreateForm((v) => !v)
           }}
         >
-          + 新会话
+          <Plus size={14} />
+          <span>新会话</span>
         </button>
       </div>
+
+      {refreshError && (
+        <div className="mobile-error-banner mobile-dismissible-banner">
+          <span>刷新失败：{refreshError}</span>
+          <button
+            type="button"
+            className="mobile-inline-close"
+            aria-label="关闭刷新错误提示"
+            onClick={() => setRefreshError(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {showCreateForm && (
         <form className="mobile-card mobile-create-card" onSubmit={(e) => void handleCreateSession(e)}>
@@ -216,10 +252,10 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
             </div>
           )}
           <div className="mobile-row-actions">
-            <button type="button" onClick={() => setShowCreateForm(false)}>
+            <button type="button" className="mobile-touch-btn" onClick={() => setShowCreateForm(false)}>
               取消
             </button>
-            <button type="submit" className="primary" disabled={creating}>
+            <button type="submit" className="primary mobile-touch-btn" disabled={creating}>
               {creating ? '创建中…' : '创建并进入对话'}
             </button>
           </div>
@@ -240,6 +276,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const proj = projectById.get(s.projectId)
               const pendingCount = approvalsBySession[s.id]?.length ?? 0
               const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
+              const effectiveStatusLabel = isWaiting ? '等审批' : STATUS_LABEL[s.status]
               return (
                 <button
                   key={s.id}
@@ -248,10 +285,12 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
                   onClick={() => onOpenSession(s.id)}
                 >
                   <div className="mobile-session-top">
-                    <span className={`status-dot ${s.status}`} />
-                    <span className="project-badge">[{proj?.name ?? '未知项目'}]</span>
+                    <span className={`status-dot ${isWaiting ? 'waiting-approval' : s.status}`} />
+                    <span className="project-badge" title={proj?.name ?? '未知项目'}>
+                      [{proj?.name ?? '未知项目'}]
+                    </span>
                     <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
-                    <span className="mobile-status-chip">{STATUS_LABEL[s.status]}</span>
+                    <span className="mobile-status-chip">{effectiveStatusLabel}</span>
                     {pendingCount > 0 && (
                       <span className="mobile-approval-pill">待审批 {pendingCount}</span>
                     )}
@@ -269,11 +308,11 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
         )}
       </section>
 
-      {/* Project pills & project-scoped sessions */}
+      {/* Project pills & deduplicated remaining/filtered sessions */}
       <section className="mobile-section">
         <div className="mobile-section-heading">
-          <span>项目与全部会话</span>
-          <span className="badge">{filteredSessions.length}</span>
+          <span>{isFilterActive ? '筛选结果' : '项目与其他会话'}</span>
+          <span className="badge">{lowerListSessions.length}</span>
         </div>
 
         <div className="mobile-chip-row">
@@ -305,30 +344,43 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               当前项目：{projectById.get(projectFilter)?.name ?? ''}（
               {projectById.get(projectFilter)?.vcsType.toUpperCase() ?? 'NONE'}）
             </span>
-            <button type="button" className="ghost" onClick={onOpenChanges}>
+            <button type="button" className="ghost mobile-touch-btn" onClick={onOpenChanges}>
               查看项目改动与历史 →
             </button>
           </div>
         )}
 
-        {filteredSessions.length === 0 ? (
-          <div className="mobile-empty-card">没有匹配的会话记录。</div>
+        {lowerListSessions.length === 0 ? (
+          <div className="mobile-empty-card">
+            {!isFilterActive && filteredSessions.length > 0
+              ? '全部会话已在上方活跃/待审批看板中展示。'
+              : '没有匹配的会话记录。'}
+          </div>
         ) : (
           <div className="mobile-card-list">
-            {filteredSessions.map((s) => {
+            {lowerListSessions.map((s) => {
               const proj = projectById.get(s.projectId)
+              const pendingCount = approvalsBySession[s.id]?.length ?? 0
+              const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
               return (
                 <button
                   key={s.id}
                   type="button"
-                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''}`}
+                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''} ${isWaiting ? 'waiting' : ''}`}
                   onClick={() => onOpenSession(s.id)}
                 >
                   <div className="mobile-session-top">
-                    <span className={`status-dot ${s.status}`} />
-                    <span className="project-badge">[{proj?.name ?? '未知项目'}]</span>
+                    <span className={`status-dot ${isWaiting ? 'waiting-approval' : s.status}`} />
+                    <span className="project-badge" title={proj?.name ?? '未知项目'}>
+                      [{proj?.name ?? '未知项目'}]
+                    </span>
                     <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
-                    <span className="mobile-status-chip">{STATUS_LABEL[s.status]}</span>
+                    <span className="mobile-status-chip">
+                      {isWaiting ? '等审批' : STATUS_LABEL[s.status]}
+                    </span>
+                    {pendingCount > 0 && (
+                      <span className="mobile-approval-pill">待审批 {pendingCount}</span>
+                    )}
                     {s.unread && <span className="mobile-unread-dot" title="未读" />}
                   </div>
                   <div className="mobile-session-title">{s.title}</div>

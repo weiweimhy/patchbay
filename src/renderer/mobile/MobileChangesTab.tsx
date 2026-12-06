@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { WrapText } from 'lucide-react'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type {
   DiffBaselineSource,
@@ -12,25 +13,171 @@ import { transport } from '../transport/ElectronIpcTransport'
 import {
   COMMIT_LOG_PAGE_SIZE,
   LARGE_DIFF_THRESHOLD_BYTES,
+  classifyCommitPatchLine,
   evaluateCommitDiffDegradation,
   evaluateDiffDegradation,
   formatByteSize,
   mergeCommitLogPage,
-  type CommitDiffPreviewItem
+  type CommitDiffPreviewItem,
+  type DiffDegradationResult
 } from './weakNetworkHelpers'
 
 interface MobileChangesTabProps {
-  policy: RemoteEffectivePolicy | null
-  dataSaverMode: boolean
-  readOnlyDegraded: boolean
+  policy?: RemoteEffectivePolicy | null
+  dataSaverMode?: boolean
+  readOnlyDegraded?: boolean
 }
 
 type ChangesSubTab = 'diff' | 'log'
 
+interface MobileDiffPreviewProps {
+  selectedDiffView: FileDiffView | null
+  diffDegradation: DiffDegradationResult | null
+  diffLoading: boolean
+  diffError: string | null
+  externalConflict?: boolean
+  expandedLargeDiff: boolean
+  wrapLines: boolean
+  onToggleWrap: () => void
+  onExpandFull: () => void
+  onLoadMoreHunks: () => void
+  onExpandHunkLines: (hunkId: string) => void
+  onRetryFile: () => void
+}
+
+const MobileDiffPreview: React.FC<MobileDiffPreviewProps> = ({
+  selectedDiffView,
+  diffDegradation,
+  diffLoading,
+  diffError,
+  externalConflict,
+  expandedLargeDiff,
+  wrapLines,
+  onToggleWrap,
+  onExpandFull,
+  onLoadMoreHunks,
+  onExpandHunkLines,
+  onRetryFile
+}) => {
+  return (
+    <div className="mobile-diff-drawer">
+      {diffLoading && (
+        <div className="mobile-muted-hint">
+          {selectedDiffView ? '正在加载完整内容…' : '正在按需拉取单文件 Diff…'}
+        </div>
+      )}
+      {diffError && (
+        <div className="mobile-error-banner mobile-dismissible-banner">
+          <span>{diffError}</span>
+          <button type="button" className="mobile-inline-retry" onClick={onRetryFile}>
+            重试
+          </button>
+        </div>
+      )}
+      {diffDegradation && (
+        <div className="mobile-diff-preview-box">
+          <div className="mobile-diff-meta-strip">
+            <span className="badge">体积 {formatByteSize(diffDegradation.maxFileBytes)}</span>
+            <span className="badge">
+              {selectedDiffView?.contentOmitted
+                ? 'Hunk 待加载'
+                : `${diffDegradation.totalHunks} Hunk`}
+            </span>
+            {!selectedDiffView?.contentOmitted && (
+              <>
+                <span className="mobile-diff-stat-add">+{diffDegradation.totalAddedLines}</span>
+                <span className="mobile-diff-stat-del">-{diffDegradation.totalRemovedLines}</span>
+              </>
+            )}
+            {externalConflict && <span className="mobile-approval-pill">外部改写冲突</span>}
+            <button
+              type="button"
+              className={`ghost mobile-diff-wrap-toggle ${wrapLines ? 'active' : ''}`}
+              aria-pressed={wrapLines}
+              onClick={onToggleWrap}
+            >
+              <WrapText size={13} />
+              <span>{wrapLines ? '自动折行' : '横向滚动'}</span>
+            </button>
+          </div>
+
+          {diffDegradation.notice && (
+            <div className="mobile-warn-banner">{diffDegradation.notice}</div>
+          )}
+
+          {diffDegradation.defaultCollapsed &&
+            !expandedLargeDiff &&
+            !diffDegradation.isBinary &&
+            (selectedDiffView?.contentOmitted || diffDegradation.totalHunks > 0) && (
+              <button
+                type="button"
+                className="mobile-touch-btn"
+                disabled={diffLoading}
+                onClick={onExpandFull}
+              >
+                {diffLoading ? '正在展开完整内容…' : '展开完整内容（每批展示 6 个 Hunk）'}
+              </button>
+            )}
+
+          {diffDegradation.visibleHunks.map((hunk) => (
+            <div key={hunk.id} className="mobile-hunk-block">
+              <div className="mobile-hunk-head">
+                <code>{hunk.header}</code>
+                <span>
+                  +{hunk.addedCount} / -{hunk.removedCount}
+                </span>
+              </div>
+              <pre className={`mobile-diff-code ${wrapLines ? 'is-wrapped' : ''}`}>
+                <div className="mobile-diff-code-inner">
+                  {hunk.lines.map((line, idx) => (
+                    <div key={idx} className={`mobile-diff-line ${line.kind}`}>
+                      <span className="mobile-diff-lineno" aria-hidden="true">
+                        {line.oldLine ?? ''}
+                      </span>
+                      <span className="mobile-diff-lineno" aria-hidden="true">
+                        {line.newLine ?? ''}
+                      </span>
+                      <span className="mobile-diff-sign">
+                        {line.kind === 'add' ? '+' : '-'}
+                      </span>
+                      <span className="mobile-diff-text">{line.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </pre>
+              {hunk.truncatedLines > 0 && (
+                <div className="mobile-hunk-truncated-bar">
+                  <span className="mobile-muted-hint">
+                    该 Hunk 剩余 {hunk.truncatedLines} 行已省略（弱网保护）
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost mobile-hunk-expand-btn"
+                    onClick={() => onExpandHunkLines(hunk.id)}
+                  >
+                    展开剩余 {hunk.truncatedLines} 行
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+
+          {(!diffDegradation.defaultCollapsed || expandedLargeDiff) &&
+            diffDegradation.hasMoreHunks && (
+              <button type="button" className="mobile-touch-btn" onClick={onLoadMoreHunks}>
+                加载更多 Hunk（剩余 {diffDegradation.remainingHunkCount} 个）
+              </button>
+            )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
-  policy,
-  dataSaverMode,
-  readOnlyDegraded
+  policy = null,
+  dataSaverMode = false,
+  readOnlyDegraded = false
 }) => {
   const { projects, sessions, selectedProjectId, activeSessionId, selectProject } =
     useWorkspaceStore()
@@ -66,6 +213,8 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   const [diffError, setDiffError] = useState<string | null>(null)
   const [expandedLargeDiff, setExpandedLargeDiff] = useState(false)
   const [hunkPage, setHunkPage] = useState(1)
+  const [expandedHunkIds, setExpandedHunkIds] = useState<string[]>([])
+  const [wrapLines, setWrapLines] = useState(false)
 
   // Paginated Commit Log state (limit = 20 per page)
   const [commits, setCommits] = useState<VcsCommit[]>([])
@@ -76,11 +225,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   const logReqCounter = useRef(0)
   const [logError, setLogError] = useState<string | null>(null)
 
-  // On-demand commit diff preview
+  // On-demand commit diff preview + per-commit inline error state
   const [expandedCommitRev, setExpandedCommitRev] = useState<string | null>(null)
   const [commitDiffsByRev, setCommitDiffsByRev] = useState<Record<string, CommitDiffPreviewItem[]>>(
     {}
   )
+  const [commitDiffErrorByRev, setCommitDiffErrorByRev] = useState<Record<string, string>>({})
   const [commitDiffLoadingRev, setCommitDiffLoadingRev] = useState<string | null>(null)
 
   const diffReqCounter = useRef(0)
@@ -128,6 +278,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     setDiffError(null)
     setExpandedLargeDiff(false)
     setHunkPage(1)
+    setExpandedHunkIds([])
     if (subTab === 'diff') {
       void loadDiffMetadata()
     }
@@ -181,6 +332,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     setExpandedCommitRev(null)
     setCommitDiffLoadingRev(null)
     setCommitDiffsByRev({})
+    setCommitDiffErrorByRev({})
   }, [projectId])
 
   useEffect(() => {
@@ -196,14 +348,20 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
       setSelectedRelPath(null)
       setSelectedDiffView(null)
       setDiffError(null)
+      setExpandedHunkIds([])
       return
     }
     const reqId = ++diffReqCounter.current
+    const isExpandingSameFile = full && selectedRelPath === relPath
     setSelectedRelPath(relPath)
-    setSelectedDiffView(null)
+    // Preserve previous summary view while expanding a large file to eliminate flicker
+    if (!isExpandingSameFile) {
+      setSelectedDiffView(null)
+      setExpandedLargeDiff(false)
+      setHunkPage(1)
+      setExpandedHunkIds([])
+    }
     setDiffError(null)
-    setExpandedLargeDiff(false)
-    setHunkPage(1)
     setDiffLoading(true)
     try {
       const view = await transport.getFileDiff(projectId, relPath, {
@@ -226,17 +384,27 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     }
   }
 
-  const handleToggleCommit = async (rev: string) => {
+  const handleExpandHunkLines = useCallback((hunkId: string) => {
+    setExpandedHunkIds((prev) => (prev.includes(hunkId) ? prev : [...prev, hunkId]))
+  }, [])
+
+  const handleToggleCommit = async (rev: string, forceRetry = false) => {
     if (!projectId) return
-    if (expandedCommitRev === rev) {
+    if (!forceRetry && expandedCommitRev === rev) {
       setExpandedCommitRev(null)
       return
     }
     setExpandedCommitRev(rev)
     const cacheKey = `${projectId}:${rev}`
-    if (commitDiffsByRev[cacheKey]) return
+    if (!forceRetry && commitDiffsByRev[cacheKey]) return
     const reqId = ++commitDiffReqCounter.current
     setCommitDiffLoadingRev(rev)
+    setCommitDiffErrorByRev((prev) => {
+      if (!(cacheKey in prev)) return prev
+      const next = { ...prev }
+      delete next[cacheKey]
+      return next
+    })
     try {
       const rawDiffs = await transport.getVcsCommitDiff(projectId, rev)
       if (commitDiffReqCounter.current !== reqId) return
@@ -244,7 +412,10 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
       setCommitDiffsByRev((prev) => ({ ...prev, [cacheKey]: evaluated }))
     } catch (err) {
       if (commitDiffReqCounter.current !== reqId) return
-      setLogError(err instanceof Error ? err.message : String(err))
+      setCommitDiffErrorByRev((prev) => ({
+        ...prev,
+        [cacheKey]: err instanceof Error ? err.message : String(err)
+      }))
     } finally {
       if (commitDiffReqCounter.current === reqId) {
         setCommitDiffLoadingRev((cur) => (cur === rev ? null : cur))
@@ -265,9 +436,10 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     return evaluateDiffDegradation(selectedDiffView, {
       expanded: expandedLargeDiff,
       dataSaverMode,
-      hunkPage
+      hunkPage,
+      expandedHunkIds
     })
-  }, [selectedDiffView, expandedLargeDiff, dataSaverMode, hunkPage])
+  }, [selectedDiffView, expandedLargeDiff, dataSaverMode, hunkPage, expandedHunkIds])
 
   if (!projectId || !activeProject) {
     return (
@@ -340,6 +512,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
             </div>
             <button
               type="button"
+              className="mobile-touch-btn"
               disabled={listLoading || readOnlyDegraded}
               onClick={() => void loadDiffMetadata()}
             >
@@ -374,87 +547,24 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                         <span className="badge">{item.hunkCount} Hunk</span>
                       </button>
                       {isSelected && (
-                        <div className="mobile-diff-drawer">
-                          {diffLoading && (
-                            <div className="mobile-muted-hint">正在按需拉取单文件 Diff…</div>
-                          )}
-                          {diffError && <div className="mobile-error-banner">{diffError}</div>}
-                          {diffDegradation && (
-                            <div className="mobile-diff-preview-box">
-                              <div className="mobile-diff-meta-strip">
-                                <span className="badge">
-                                  体积 {formatByteSize(diffDegradation.maxFileBytes)}
-                                </span>
-                                <span className="badge">{selectedDiffView?.contentOmitted ? 'Hunk 待加载' : `${diffDegradation.totalHunks} Hunk`}</span>
-                                <span className="mobile-diff-stat-add">
-                                  {!selectedDiffView?.contentOmitted && `+${diffDegradation.totalAddedLines}`}
-                                </span>
-                                <span className="mobile-diff-stat-del">
-                                  {!selectedDiffView?.contentOmitted && `-${diffDegradation.totalRemovedLines}`}
-                                </span>
-                                {item.externalConflict && (
-                                  <span className="mobile-approval-pill">外部改写冲突</span>
-                                )}
-                              </div>
-
-                              {diffDegradation.notice && (
-                                <div className="mobile-warn-banner">{diffDegradation.notice}</div>
-                              )}
-
-                              {diffDegradation.defaultCollapsed &&
-                                !expandedLargeDiff &&
-                                !diffDegradation.isBinary &&
-                                (selectedDiffView?.contentOmitted || diffDegradation.totalHunks > 0) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => selectedDiffView?.contentOmitted && selectedRelPath ? void handleSelectFile(selectedRelPath, true) : setExpandedLargeDiff(true)}
-                                  >
-                                    展开完整内容（每批展示 6 个 Hunk）
-                                  </button>
-                                )}
-
-                              {diffDegradation.visibleHunks.map((hunk) => (
-                                <div key={hunk.id} className="mobile-hunk-block">
-                                  <div className="mobile-hunk-head">
-                                    <code>{hunk.header}</code>
-                                    <span>
-                                      +{hunk.addedCount} / -{hunk.removedCount}
-                                    </span>
-                                  </div>
-                                  <pre className="mobile-diff-code">
-                                    {hunk.lines.map((line, idx) => (
-                                      <div
-                                        key={idx}
-                                        className={`mobile-diff-line ${line.kind}`}
-                                      >
-                                        <span className="mobile-diff-sign">
-                                          {line.kind === 'add' ? '+' : '-'}
-                                        </span>
-                                        <span>{line.text}</span>
-                                      </div>
-                                    ))}
-                                  </pre>
-                                  {hunk.truncatedLines > 0 && (
-                                    <div className="mobile-muted-hint">
-                                      该 Hunk 剩余 {hunk.truncatedLines} 行已省略（弱网保护）
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-
-                              {!diffDegradation.defaultCollapsed || expandedLargeDiff ? (
-                                diffDegradation.hasMoreHunks ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setHunkPage((p) => p + 1)}
-                                  >
-                                    加载更多 Hunk（剩余 {diffDegradation.remainingHunkCount} 个）
-                                  </button>
-                                ) : null
-                              ) : null}
-                            </div>
-                          )}
-                        </div>
+                        <MobileDiffPreview
+                          selectedDiffView={selectedDiffView}
+                          diffDegradation={diffDegradation}
+                          diffLoading={diffLoading}
+                          diffError={diffError}
+                          externalConflict={item.externalConflict}
+                          expandedLargeDiff={expandedLargeDiff}
+                          wrapLines={wrapLines}
+                          onToggleWrap={() => setWrapLines((v) => !v)}
+                          onExpandFull={() =>
+                            selectedDiffView?.contentOmitted && selectedRelPath
+                              ? void handleSelectFile(selectedRelPath, true)
+                              : setExpandedLargeDiff(true)
+                          }
+                          onLoadMoreHunks={() => setHunkPage((p) => p + 1)}
+                          onExpandHunkLines={handleExpandHunkLines}
+                          onRetryFile={() => void handleSelectFile(item.relPath, expandedLargeDiff)}
+                        />
                       )}
                     </div>
                   )
@@ -481,74 +591,23 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                       <span className="badge">按需 Diff</span>
                     </button>
                     {isSelected && (
-                      <div className="mobile-diff-drawer">
-                        {diffLoading && (
-                          <div className="mobile-muted-hint">正在按需拉取单文件 Diff…</div>
-                        )}
-                        {diffError && <div className="mobile-error-banner">{diffError}</div>}
-                        {diffDegradation && (
-                          <div className="mobile-diff-preview-box">
-                            <div className="mobile-diff-meta-strip">
-                              <span className="badge">
-                                体积 {formatByteSize(diffDegradation.maxFileBytes)}
-                              </span>
-                              <span className="badge">{selectedDiffView?.contentOmitted ? 'Hunk 待加载' : `${diffDegradation.totalHunks} Hunk`}</span>
-                              <span className="mobile-diff-stat-add">
-                                {!selectedDiffView?.contentOmitted && `+${diffDegradation.totalAddedLines}`}
-                              </span>
-                              <span className="mobile-diff-stat-del">
-                                {!selectedDiffView?.contentOmitted && `-${diffDegradation.totalRemovedLines}`}
-                              </span>
-                            </div>
-                            {diffDegradation.notice && (
-                              <div className="mobile-warn-banner">{diffDegradation.notice}</div>
-                            )}
-                            {diffDegradation.defaultCollapsed &&
-                              !expandedLargeDiff &&
-                              !diffDegradation.isBinary &&
-                              (selectedDiffView?.contentOmitted || diffDegradation.totalHunks > 0) && (
-                                <button
-                                  type="button"
-                                  onClick={() => selectedDiffView?.contentOmitted && selectedRelPath ? void handleSelectFile(selectedRelPath, true) : setExpandedLargeDiff(true)}
-                                >
-                                  展开完整内容（每批展示 6 个 Hunk）
-                                </button>
-                              )}
-                            {diffDegradation.visibleHunks.map((hunk) => (
-                              <div key={hunk.id} className="mobile-hunk-block">
-                                <div className="mobile-hunk-head">
-                                  <code>{hunk.header}</code>
-                                  <span>
-                                    +{hunk.addedCount} / -{hunk.removedCount}
-                                  </span>
-                                </div>
-                                <pre className="mobile-diff-code">
-                                  {hunk.lines.map((line, idx) => (
-                                    <div
-                                      key={idx}
-                                      className={`mobile-diff-line ${line.kind}`}
-                                    >
-                                      <span className="mobile-diff-sign">
-                                        {line.kind === 'add' ? '+' : '-'}
-                                      </span>
-                                      <span>{line.text}</span>
-                                    </div>
-                                  ))}
-                                </pre>
-                              </div>
-                            ))}
-                            {(!diffDegradation.defaultCollapsed || expandedLargeDiff) &&
-                              diffDegradation.hasMoreHunks && (
-                                <button
-                                  type="button"
-                                  onClick={() => setHunkPage((p) => p + 1)}
-                                >
-                                  加载更多 Hunk（剩余 {diffDegradation.remainingHunkCount} 个）
-                                </button>
-                              )}
-                          </div>
-                        )}
-                      </div>
+                      <MobileDiffPreview
+                        selectedDiffView={selectedDiffView}
+                        diffDegradation={diffDegradation}
+                        diffLoading={diffLoading}
+                        diffError={diffError}
+                        expandedLargeDiff={expandedLargeDiff}
+                        wrapLines={wrapLines}
+                        onToggleWrap={() => setWrapLines((v) => !v)}
+                        onExpandFull={() =>
+                          selectedDiffView?.contentOmitted && selectedRelPath
+                            ? void handleSelectFile(selectedRelPath, true)
+                            : setExpandedLargeDiff(true)
+                        }
+                        onLoadMoreHunks={() => setHunkPage((p) => p + 1)}
+                        onExpandHunkLines={handleExpandHunkLines}
+                        onRetryFile={() => void handleSelectFile(item.relPath, expandedLargeDiff)}
+                      />
                     )}
                   </div>
                 )
@@ -562,6 +621,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
             <span>Commit Log（每页 {COMMIT_LOG_PAGE_SIZE} 条分页加载）</span>
             <button
               type="button"
+              className="mobile-touch-btn"
               disabled={logLoading || readOnlyDegraded}
               onClick={() => void loadCommitLogPage(true)}
             >
@@ -572,12 +632,18 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
           {logError && <div className="mobile-error-banner">{logError}</div>}
 
           {commits.length === 0 && !logLoading ? (
-            <div className="mobile-empty-card">暂无提交历史或该项目未启用 Git / SVN。</div>
+            <div className="mobile-empty-card">
+              {logStatus === 'error'
+                ? '提交历史加载失败，请点击「重试」重新拉取。'
+                : '暂无提交历史或该项目未启用 Git / SVN。'}
+            </div>
           ) : (
             <div className="mobile-card-list">
               {commits.map((commit) => {
                 const isExpanded = expandedCommitRev === commit.rev
-                const previewItems = projectId ? commitDiffsByRev[`${projectId}:${commit.rev}`] : undefined
+                const cacheKey = `${projectId}:${commit.rev}`
+                const previewItems = commitDiffsByRev[cacheKey]
+                const commitError = commitDiffErrorByRev[cacheKey]
                 return (
                   <div key={commit.rev} className="mobile-file-group">
                     <button
@@ -587,12 +653,8 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                     >
                       <div className="mobile-session-top">
                         <code className="badge">{commit.shortRev}</code>
-                        <span style={{ fontSize: 11.5, color: 'var(--text-1)' }}>
-                          {commit.author}
-                        </span>
-                        <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--text-2)' }}>
-                          {commit.date.slice(0, 10)}
-                        </span>
+                        <span className="mobile-commit-author">{commit.author}</span>
+                        <span className="mobile-commit-date">{commit.date.slice(0, 10)}</span>
                       </div>
                       <div className="mobile-session-title">{commit.message}</div>
                     </button>
@@ -601,6 +663,17 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                       <div className="mobile-diff-drawer">
                         {commitDiffLoadingRev === commit.rev ? (
                           <div className="mobile-muted-hint">正在按需加载该提交变更…</div>
+                        ) : commitError ? (
+                          <div className="mobile-error-banner mobile-dismissible-banner">
+                            <span>加载该提交变更失败：{commitError}</span>
+                            <button
+                              type="button"
+                              className="mobile-inline-retry"
+                              onClick={() => void handleToggleCommit(commit.rev, true)}
+                            >
+                              重试
+                            </button>
+                          </div>
                         ) : !previewItems || previewItems.length === 0 ? (
                           <div className="mobile-muted-hint">该提交无文本变更明细。</div>
                         ) : (
@@ -619,7 +692,18 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                                 <div className="mobile-warn-banner">{diff.notice}</div>
                               )}
                               {diff.previewText && (
-                                <pre className="mobile-pre">{diff.previewText}</pre>
+                                <pre className={`mobile-diff-code ${wrapLines ? 'is-wrapped' : ''}`}>
+                                  <div className="mobile-diff-code-inner">
+                                    {diff.previewText.split(/\r\n|\n/).map((line, idx) => {
+                                      const kind = classifyCommitPatchLine(line)
+                                      return (
+                                        <div key={idx} className={`mobile-diff-line ${kind}`}>
+                                          <span className="mobile-diff-text">{line}</span>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                </pre>
                               )}
                             </div>
                           ))
@@ -631,9 +715,19 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
               })}
 
               <div className="mobile-log-footer">
-                {logHasMore ? (
+                {logStatus === 'error' ? (
                   <button
                     type="button"
+                    className="mobile-touch-btn"
+                    disabled={logLoading || readOnlyDegraded}
+                    onClick={() => void loadCommitLogPage(commits.length === 0)}
+                  >
+                    重试
+                  </button>
+                ) : logHasMore ? (
+                  <button
+                    type="button"
+                    className="mobile-touch-btn"
                     disabled={logLoading || readOnlyDegraded}
                     onClick={() => void loadCommitLogPage(false)}
                   >

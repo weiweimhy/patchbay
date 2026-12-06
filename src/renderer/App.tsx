@@ -44,6 +44,7 @@ import {
   computeResizerKeyAction,
   resolveGlobalShortcut
 } from './utils/layoutClamp'
+import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
 
 function readViewportWidth(): number {
   if (typeof window === 'undefined') return 1280
@@ -210,6 +211,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth)
   const [manualOverride, setManualOverride] = useState<ViewportViewOverride>(null)
+  const [mobileSyncNotice, setMobileSyncNotice] = useState<string | null>(null)
+  const mobileSyncTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -304,6 +307,14 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           workflows.resetSessionCursor(payload.sessionId, payload.latestSeq, payload.hostEpochId)
           void workflows.loadSessionWorkflows(payload.sessionId).catch(() => {})
           void refreshWorkspace()
+          setMobileSyncNotice(formatSnapshotSyncReason(payload.reason))
+          if (mobileSyncTimerRef.current !== null) {
+            window.clearTimeout(mobileSyncTimerRef.current)
+          }
+          mobileSyncTimerRef.current = window.setTimeout(() => {
+            mobileSyncTimerRef.current = null
+            setMobileSyncNotice(null)
+          }, 4500)
         })
       }
     }
@@ -317,6 +328,10 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       unsubSession()
       unsubSnapshot?.()
       unsubTransport()
+      if (mobileSyncTimerRef.current !== null) {
+        window.clearTimeout(mobileSyncTimerRef.current)
+        mobileSyncTimerRef.current = null
+      }
     }
   }, [applySnapshotSync, handleEnvelope, handleWorkflowEnvelope, refreshWorkspace])
 
@@ -343,7 +358,10 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         isRemoteMode={!isLocalElectron}
         canSwitchToDesktop={canSwitchToDesktop}
         onSwitchToDesktop={() => setManualOverride('desktop')}
+        onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
         onSignOut={onSignOut}
+        syncNotice={mobileSyncNotice}
+        onDismissSyncNotice={() => setMobileSyncNotice(null)}
       />
     )
   }

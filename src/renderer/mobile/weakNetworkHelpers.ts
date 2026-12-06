@@ -9,6 +9,8 @@ export const COMMIT_LOG_PAGE_SIZE = 20
 export const DEFAULT_DIFF_HUNKS_PER_PAGE = 6
 export const DEFAULT_DIFF_LINES_PER_HUNK = 80
 export const LARGE_COMMIT_PATCH_MAX_CHARS = 24_000
+export const MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES = 30
+export const MOBILE_CHAT_LOAD_MORE_STEP = 30
 
 const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null
 
@@ -63,6 +65,8 @@ export interface DiffDegradationOptions {
   hunkPage?: number
   hunksPerPage?: number
   maxLinesPerHunk?: number
+  /** Per-hunk IDs explicitly expanded by user to view remaining truncated lines. */
+  expandedHunkIds?: ReadonlySet<string> | readonly string[]
 }
 
 export interface DiffDegradationResult {
@@ -167,10 +171,21 @@ export function evaluateDiffDegradation(
     }
   }
 
+  const expandedHunkSet =
+    opts.expandedHunkIds instanceof Set
+      ? opts.expandedHunkIds
+      : Array.isArray(opts.expandedHunkIds)
+        ? new Set(opts.expandedHunkIds)
+        : null
   const visibleLimit = Math.min(totalHunks, hunkPage * hunksPerPage)
   const visibleHunks = view.hunks
     .slice(0, visibleLimit)
-    .map((hunk) => formatHunkPreview(hunk, maxLinesPerHunk))
+    .map((hunk) =>
+      formatHunkPreview(
+        hunk,
+        expandedHunkSet?.has(hunk.id) ? Number.MAX_SAFE_INTEGER : maxLinesPerHunk
+      )
+    )
   const remainingHunkCount = Math.max(0, totalHunks - visibleHunks.length)
 
   return {
@@ -388,9 +403,12 @@ export function getAllowedMobileModes(policy: RemoteEffectivePolicy | null | und
   return ['read-only', 'approve-edits']
 }
 
-export function getBoardSessions(sessions: Session[]): Session[] {
+export function getBoardSessions(
+  sessions: Session[],
+  approvalsBySession?: Record<string, readonly unknown[]>
+): Session[] {
   const priority = (s: Session): number => {
-    if (s.status === 'waiting-approval') return 0
+    if (s.status === 'waiting-approval' || (approvalsBySession?.[s.id]?.length ?? 0) > 0) return 0
     if (s.status === 'running') return 1
     if (s.status === 'error') return 2
     if (s.unread || s.status === 'completed-unread') return 3
@@ -400,4 +418,159 @@ export function getBoardSessions(sessions: Session[]): Session[] {
   return sessions
     .filter((s) => !s.archivedAt)
     .sort((a, b) => priority(a) - priority(b) || b.lastActiveAt - a.lastActiveAt)
+}
+
+export interface ChatPaginationSlice<T> {
+  visible: T[]
+  hiddenCount: number
+  hasEarlier: boolean
+}
+
+export function sliceVisibleChatMessages<T>(
+  messages: readonly T[],
+  visibleCount = MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES
+): ChatPaginationSlice<T> {
+  const safeCount = Math.max(1, Math.floor(visibleCount))
+  if (messages.length <= safeCount) {
+    return {
+      visible: [...messages],
+      hiddenCount: 0,
+      hasEarlier: false
+    }
+  }
+  const hiddenCount = messages.length - safeCount
+  return {
+    visible: messages.slice(hiddenCount),
+    hiddenCount,
+    hasEarlier: true
+  }
+}
+
+export function requiresTwoStepMobileApproval(kind: string): boolean {
+  return kind === 'command' || kind === 'file'
+}
+
+export interface ApprovalHighlightPreview {
+  label: string
+  value: string
+}
+
+function readFirstNonEmptyString(
+  obj: Record<string, unknown>,
+  keys: readonly string[]
+): string | null {
+  for (const key of keys) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim()
+    }
+    if (Array.isArray(val) && val.length > 0 && val.every((item) => typeof item === 'string')) {
+      const joined = (val as string[]).join(' ').trim()
+      if (joined) return joined
+    }
+  }
+  return null
+}
+
+/**
+ * Extracts a prominent command or file-path preview from an approval request so mobile users
+ * can immediately inspect what will run or be modified before arming/confirming approval.
+ */
+export function extractApprovalHighlightPreview(
+  kind: string,
+  summary: string,
+  rawPayload: unknown
+): ApprovalHighlightPreview | null {
+  if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    const obj = rawPayload as Record<string, unknown>
+    const nestedParams =
+      obj.params && typeof obj.params === 'object' && !Array.isArray(obj.params)
+        ? (obj.params as Record<string, unknown>)
+        : obj.input && typeof obj.input === 'object' && !Array.isArray(obj.input)
+          ? (obj.input as Record<string, unknown>)
+          : null
+    const sources = nestedParams ? [obj, nestedParams] : [obj]
+
+    if (kind === 'command') {
+      for (const src of sources) {
+        const cmd = readFirstNonEmptyString(src, ['command', 'cmd', 'commandLine', 'argv', 'script'])
+        if (cmd) {
+          return {
+            label: '待执行命令',
+            value: cmd.length > 240 ? `${cmd.slice(0, 240)}…` : cmd
+          }
+        }
+      }
+    }
+
+    if (kind === 'file') {
+      for (const src of sources) {
+        const target = readFirstNonEmptyString(src, [
+          'filePath',
+          'relPath',
+          'path',
+          'targetPath',
+          'file',
+          'files'
+        ])
+        if (target) {
+          return {
+            label: '目标路径',
+            value: target.length > 240 ? `${target.slice(0, 240)}…` : target
+          }
+        }
+      }
+    }
+
+    for (const src of sources) {
+      const anyTarget = readFirstNonEmptyString(src, [
+        'command',
+        'cmd',
+        'filePath',
+        'relPath',
+        'path',
+        'targetPath'
+      ])
+      if (anyTarget) {
+        return {
+          label: kind === 'command' ? '待执行命令' : '目标参数',
+          value: anyTarget.length > 240 ? `${anyTarget.slice(0, 240)}…` : anyTarget
+        }
+      }
+    }
+  }
+
+  const trimmedSummary = summary.trim()
+  if (!trimmedSummary) return null
+  return {
+    label: kind === 'command' ? '待执行命令' : kind === 'file' ? '目标路径 / 改动' : '请求摘要',
+    value: trimmedSummary.length > 240 ? `${trimmedSummary.slice(0, 240)}…` : trimmedSummary
+  }
+}
+
+export type CommitPatchLineKind = 'hunk' | 'add' | 'remove' | 'meta' | 'context'
+
+export function classifyCommitPatchLine(line: string): CommitPatchLineKind {
+  if (line.startsWith('@@')) return 'hunk'
+  if (
+    line.startsWith('+++') ||
+    line.startsWith('---') ||
+    line.startsWith('diff --git ') ||
+    line.startsWith('index ')
+  ) {
+    return 'meta'
+  }
+  if (line.startsWith('+')) return 'add'
+  if (line.startsWith('-')) return 'remove'
+  return 'context'
+}
+
+export function computeRetryCountdownSeconds(
+  nextRetryAt: number | null | undefined,
+  now = Date.now()
+): number | null {
+  if (typeof nextRetryAt !== 'number' || !Number.isFinite(nextRetryAt)) return null
+  const remainingMs = nextRetryAt - now
+  if (remainingMs <= 0) return 0
+  return Math.ceil(remainingMs / 1000)
 }
