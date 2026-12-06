@@ -1,14 +1,23 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   BarChart3,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Code2,
   Gauge,
   HardDrive,
   Play,
+  Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X
 } from 'lucide-react'
 import type {
@@ -18,6 +27,7 @@ import type {
   OpenInExternalIdeResult,
   TtlCleanupResult
 } from '@shared/types'
+import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore, type SettingsTabId } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
@@ -26,6 +36,26 @@ import {
   formatArgsTemplateLines,
   parseArgsTemplateLines
 } from '../utils/externalIdeHelpers'
+import {
+  CACHE_CATEGORY_META,
+  MAX_AUTO_COMPACT_RATIO_PCT,
+  MAX_AUTO_COMPACT_TOKENS,
+  MIN_AUTO_COMPACT_RATIO_PCT,
+  MIN_AUTO_COMPACT_TOKENS,
+  buildSettingsDraftFromSettings,
+  computeCacheBarSegments,
+  createEmptyOverrideRow,
+  formatAutoCompactRulePreview,
+  isSettingsDraftDirty,
+  overridesRecordToRows,
+  parseOverridesJsonText,
+  rowsToOverridesRecord,
+  validateAutoCompactMaxTokens,
+  validateAutoCompactRatioPct,
+  type ContextOverrideRow,
+  type SettingsDraftSnapshot
+} from '../utils/settingsHelpers'
+import { ModalShell } from './ModalShell'
 import { RemoteGatewaySettings } from './RemoteGatewaySettings'
 import { UsageAnalyticsContent } from './UsageReportModal'
 
@@ -35,6 +65,13 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
+
+const FALLBACK_IDE_PRESETS: Array<{ id: ExternalIdePresetId; label: string; subtitle: string }> = [
+  { id: 'vscode', label: 'VS Code', subtitle: '自动探测 Code.exe' },
+  { id: 'antigravity', label: 'Antigravity IDE', subtitle: '自动探测 Antigravity' },
+  { id: 'rider', label: 'JetBrains Rider', subtitle: '自动探测 rider64.exe' },
+  { id: 'custom', label: '自定义外部 IDE', subtitle: '手动指定可执行文件与参数' }
+]
 
 const SETTINGS_NAV: Array<{
   id: SettingsTabId
@@ -65,64 +102,208 @@ export const SettingsModal: React.FC = () => {
   const isReadOnlyRemote = !caps.canModifyHostSettings
 
   const [svnPath, setSvnPath] = useState('')
+  const [svnVerifying, setSvnVerifying] = useState(false)
+  const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const [probingCli, setProbingCli] = useState(false)
+  const [probingIde, setProbingIde] = useState(false)
+
   const [idePresets, setIdePresets] = useState<ExternalIdePresetInfo[]>([])
   const [idePreset, setIdePreset] = useState<ExternalIdePresetId>('vscode')
   const [ideExecutablePath, setIdeExecutablePath] = useState('')
   const [ideArgsText, setIdeArgsText] = useState('--goto\n{file}:{line}:{col}')
   const [ideTesting, setIdeTesting] = useState(false)
   const [ideTestResult, setIdeTestResult] = useState<OpenInExternalIdeResult | null>(null)
+
   const [compactEnabled, setCompactEnabled] = useState(true)
   const [maxTokens, setMaxTokens] = useState('512000')
   const [contextRatio, setContextRatio] = useState('70')
+  const [overrideMode, setOverrideMode] = useState<'visual' | 'json'>('visual')
+  const [overrideRows, setOverrideRows] = useState<ContextOverrideRow[]>([])
   const [overridesText, setOverridesText] = useState('{}')
+
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
+  const [cleaning, setCleaning] = useState(false)
   const [cleanupResult, setCleanupResult] = useState<TtlCleanupResult | null>(null)
+  const [pendingWarningsOpen, setPendingWarningsOpen] = useState(true)
+
+  const [saving, setSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const refreshIdePresets = async () => {
+  const wasOpenRef = useRef(false)
+  const saveMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (saveMsgTimerRef.current) {
+        clearTimeout(saveMsgTimerRef.current)
+        saveMsgTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const hydrateFromSettings = useCallback((src: NonNullable<typeof settings>) => {
+    const draft = buildSettingsDraftFromSettings(src)
+    setSvnPath(draft.svnPath)
+    setIdePreset(draft.idePreset)
+    setIdeExecutablePath(draft.ideExecutablePath)
+    setIdeArgsText(draft.ideArgsText)
+    setCompactEnabled(draft.compactEnabled)
+    setMaxTokens(draft.maxTokens)
+    setContextRatio(draft.contextRatio)
+    setOverridesText(draft.overridesText)
+    setOverrideRows(overridesRecordToRows(src.autoCompact.overrides ?? {}))
+    setOverrideMode('visual')
+    setIdeTestResult(null)
+    setSvnVerifyNotice(null)
+    setError(null)
+  }, [])
+
+  const refreshIdePresets = useCallback(async () => {
+    setProbingIde(true)
     try {
       const list = await transport.listExternalIdePresets()
       setIdePresets(list)
     } catch {
       // Ignore probe error in restricted test environments
+    } finally {
+      setProbingIde(false)
     }
-  }
+  }, [])
+
+  const handleRefreshCliProbe = useCallback(async () => {
+    setProbingCli(true)
+    try {
+      await refreshProbe()
+    } finally {
+      setProbingCli(false)
+    }
+  }, [refreshProbe])
 
   useEffect(() => {
-    if (!settingsOpen || !settings) return
-    setSvnPath(settings.svnPath ?? '')
-    setIdePreset(settings.externalIde.preset)
-    setIdeExecutablePath(settings.externalIde.executablePath ?? '')
-    setIdeArgsText(formatArgsTemplateLines(settings.externalIde.argsTemplate))
-    setIdeTestResult(null)
-    setCompactEnabled(settings.autoCompact.enabled)
-    setMaxTokens(settings.autoCompact.maxTokens ? String(settings.autoCompact.maxTokens) : '')
-    setContextRatio(
-      settings.autoCompact.contextRatio ? String(Math.round(settings.autoCompact.contextRatio * 100)) : ''
-    )
-    setOverridesText(JSON.stringify(settings.autoCompact.overrides, null, 2))
-    void transport.getCacheStats().then(setCacheStats)
-    void refreshIdePresets()
-  }, [settingsOpen, settings])
-
-  useEffect(() => {
-    if (!settingsOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSettingsOpen(false)
-      }
+    if (!settingsOpen || !settings) {
+      wasOpenRef.current = false
+      return
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [settingsOpen, setSettingsOpen])
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true
+      hydrateFromSettings(settings)
+      setSaveMessage(null)
+      setCleanupResult(null)
+      void transport.getCacheStats().then(setCacheStats).catch(() => {})
+      void refreshIdePresets()
+    }
+  }, [settingsOpen, settings, hydrateFromSettings, refreshIdePresets])
+
+  // Keep overridesText in sync when editing in visual mode
+  const visualRowsValidation = useMemo(() => rowsToOverridesRecord(overrideRows), [overrideRows])
+  const jsonTextValidation = useMemo(() => parseOverridesJsonText(overridesText), [overridesText])
+
+  const effectiveOverridesText = useMemo(() => {
+    if (overrideMode === 'json') return overridesText
+    if (visualRowsValidation.ok) {
+      return JSON.stringify(visualRowsValidation.overrides, null, 2)
+    }
+    // Preserve dirty signal when visual rows are incomplete/invalid
+    return `__visual_draft__:${JSON.stringify(overrideRows)}`
+  }, [overrideMode, overridesText, visualRowsValidation, overrideRows])
+
+  const baselineDraft = useMemo<SettingsDraftSnapshot | null>(
+    () => (settings ? buildSettingsDraftFromSettings(settings) : null),
+    [settings]
+  )
+
+  const currentDraft = useMemo<SettingsDraftSnapshot>(
+    () => ({
+      svnPath,
+      idePreset,
+      ideExecutablePath,
+      ideArgsText,
+      compactEnabled,
+      maxTokens,
+      contextRatio,
+      overridesText: effectiveOverridesText
+    }),
+    [
+      svnPath,
+      idePreset,
+      ideExecutablePath,
+      ideArgsText,
+      compactEnabled,
+      maxTokens,
+      contextRatio,
+      effectiveOverridesText
+    ]
+  )
+
+  const isDirty = useMemo(() => {
+    if (!baselineDraft || isReadOnlyRemote) return false
+    return isSettingsDraftDirty(baselineDraft, currentDraft)
+  }, [baselineDraft, currentDraft, isReadOnlyRemote])
+
+  const maxTokensCheck = useMemo(() => validateAutoCompactMaxTokens(maxTokens), [maxTokens])
+  const contextRatioCheck = useMemo(() => validateAutoCompactRatioPct(contextRatio), [contextRatio])
+  const rulePreview = useMemo(
+    () =>
+      formatAutoCompactRulePreview(
+        compactEnabled,
+        maxTokensCheck.valid ? maxTokensCheck.value : null,
+        contextRatioCheck.valid ? contextRatioCheck.pct : null
+      ),
+    [compactEnabled, maxTokensCheck, contextRatioCheck]
+  )
+
+  const cacheBarSummary = useMemo(
+    () => (cacheStats ? computeCacheBarSegments(cacheStats) : null),
+    [cacheStats]
+  )
+
+  const handleRequestClose = useCallback(async () => {
+    if (saving) return
+    if (isDirty && !isReadOnlyRemote) {
+      const discard = await confirmAction({
+        title: '放弃未保存的设置更改？',
+        message: '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。',
+        confirmLabel: '放弃并关闭',
+        cancelLabel: '继续编辑',
+        tone: 'danger'
+      })
+      if (!discard) return
+    }
+    setSettingsOpen(false)
+  }, [saving, isDirty, isReadOnlyRemote, setSettingsOpen])
 
   if (!settingsOpen || !settings) return null
 
   const currentPresetInfo = idePresets.find((p) => p.id === idePreset) ?? null
   const showSaveFooter = settingsTab === 'general' || settingsTab === 'context'
 
+  const idePresetCards = FALLBACK_IDE_PRESETS.map((fallback) => {
+    const detected = idePresets.find((p) => p.id === fallback.id)
+    return {
+      id: fallback.id,
+      label: detected?.label ?? fallback.label,
+      available: detected?.available ?? false,
+      detectedPath: detected?.detectedPath ?? null,
+      subtitle: fallback.subtitle,
+      isCustom: fallback.id === 'custom'
+    }
+  })
+
+  const handleSelectTab = (tab: SettingsTabId) => {
+    if (tab === settingsTab) return
+    setSaveMessage(null)
+    setError(null)
+    setIdeTestResult(null)
+    setSvnVerifyNotice(null)
+    setSettingsTab(tab)
+    if (tab === 'cache') {
+      void transport.getCacheStats().then(setCacheStats).catch(() => {})
+    }
+  }
+
   const handlePresetChange = (nextPreset: ExternalIdePresetId) => {
+    if (isReadOnlyRemote) return
     setIdePreset(nextPreset)
     setIdeTestResult(null)
     const info = idePresets.find((p) => p.id === nextPreset)
@@ -173,199 +354,313 @@ export const SettingsModal: React.FC = () => {
     }
   }
 
-  const handleSave = async () => {
-    setError(null)
-    let parsedOverrides = settings.autoCompact.overrides
+  const handleQuickVerifySvn = async () => {
+    if (isReadOnlyRemote || svnVerifying) return
+    setSvnVerifying(true)
+    setSvnVerifyNotice(null)
     try {
-      parsedOverrides = JSON.parse(overridesText || '{}')
-    } catch {
-      setError('按引擎/模型覆盖配置 JSON 格式不正确')
+      await updateSettings({ svnPath: svnPath.trim() || null })
+      await refreshProbe()
+      const latestSvn = useWorkspaceStore.getState().probe?.svn
+      if (latestSvn?.available) {
+        setSvnVerifyNotice({
+          ok: true,
+          text: `SVN 可用${latestSvn.version ? ` (${latestSvn.version})` : ''} · ${
+            latestSvn.executablePath ?? latestSvn.message
+          }`
+        })
+      } else {
+        setSvnVerifyNotice({
+          ok: false,
+          text: latestSvn?.message ?? '未检测到可用 svn.exe，请检查路径是否正确。'
+        })
+      }
+    } catch (err) {
+      setSvnVerifyNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err)
+      })
+    } finally {
+      setSvnVerifying(false)
+    }
+  }
+
+  const handleToggleOverrideMode = (nextMode: 'visual' | 'json') => {
+    if (nextMode === overrideMode) return
+    setError(null)
+    if (nextMode === 'json') {
+      if (visualRowsValidation.ok) {
+        setOverridesText(JSON.stringify(visualRowsValidation.overrides, null, 2))
+      }
+      setOverrideMode('json')
+    } else {
+      const parsed = parseOverridesJsonText(overridesText)
+      if (!parsed.ok) {
+        setError(`无法切回可视化模式：${parsed.error}`)
+        return
+      }
+      setOverrideRows(overridesRecordToRows(parsed.overrides))
+      setOverrideMode('visual')
+    }
+  }
+
+  const handleUpdateOverrideRow = (id: string, patch: Partial<ContextOverrideRow>) => {
+    setOverrideRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+  }
+
+  const handleRemoveOverrideRow = (id: string) => {
+    setOverrideRows((prev) => prev.filter((row) => row.id !== id))
+  }
+
+  const handleResetChanges = () => {
+    hydrateFromSettings(settings)
+    setSaveMessage(null)
+  }
+
+  const handleSave = async () => {
+    if (isReadOnlyRemote || saving) return
+    setError(null)
+
+    if (!maxTokensCheck.valid) {
+      setError(maxTokensCheck.error ?? '绝对 Token 上限配置无效')
+      setSettingsTab('context')
+      return
+    }
+    if (!contextRatioCheck.valid) {
+      setError(contextRatioCheck.error ?? '窗口比例上限配置无效')
+      setSettingsTab('context')
+      return
+    }
+
+    const overridesRes =
+      overrideMode === 'visual' ? visualRowsValidation : jsonTextValidation
+    if (!overridesRes.ok) {
+      setError(overridesRes.error)
+      setSettingsTab('context')
       return
     }
 
     const parsedIdeArgs = parseArgsTemplateLines(ideArgsText)
     if (parsedIdeArgs.length === 0) {
       setError('外部 IDE 参数模板不能为空（每行一个参数）')
+      setSettingsTab('general')
       return
     }
 
-    const parsedMax = maxTokens.trim() ? Number.parseInt(maxTokens.trim(), 10) : null
-    const parsedRatioPct = contextRatio.trim() ? Number.parseFloat(contextRatio.trim()) : null
-    await updateSettings({
-      svnPath: svnPath.trim() || null,
-      externalIde: {
-        preset: idePreset,
-        executablePath: ideExecutablePath.trim() || null,
-        argsTemplate: parsedIdeArgs
-      },
-      autoCompact: {
-        enabled: compactEnabled,
-        maxTokens: parsedMax && Number.isFinite(parsedMax) ? parsedMax : null,
-        contextRatio:
-          parsedRatioPct && Number.isFinite(parsedRatioPct)
-            ? Math.min(1, Math.max(0.1, parsedRatioPct / 100))
-            : null,
-        overrides: parsedOverrides
-      }
-    })
-    await refreshProbe()
-    await refreshIdePresets()
-    setSaveMessage('设置已保存并生效')
-    setTimeout(() => setSaveMessage(null), 3000)
+    setSaving(true)
+    try {
+      await updateSettings({
+        svnPath: svnPath.trim() || null,
+        externalIde: {
+          preset: idePreset,
+          executablePath: ideExecutablePath.trim() || null,
+          argsTemplate: parsedIdeArgs
+        },
+        autoCompact: {
+          enabled: compactEnabled,
+          maxTokens: maxTokensCheck.value,
+          contextRatio: contextRatioCheck.valueRatio,
+          overrides: overridesRes.overrides
+        }
+      })
+      setOverridesText(JSON.stringify(overridesRes.overrides, null, 2))
+      setOverrideRows(overridesRecordToRows(overridesRes.overrides))
+      await Promise.all([handleRefreshCliProbe(), refreshIdePresets()])
+      if (saveMsgTimerRef.current) clearTimeout(saveMsgTimerRef.current)
+      setSaveMessage('设置已保存并生效')
+      saveMsgTimerRef.current = setTimeout(() => {
+        saveMsgTimerRef.current = null
+        setSaveMessage(null)
+      }, 3000)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
   }
 
   const handleBrowseSvn = async () => {
     const picked = await transport.pickExecutable('选择 svn.exe')
-    if (picked) setSvnPath(picked)
+    if (picked) {
+      setSvnPath(picked)
+      setSvnVerifyNotice(null)
+    }
   }
 
   const handleCleanup = async (forceTmpAndTrash: boolean) => {
-    const res = await transport.runTtlCleanup({ forceTmpAndTrash })
-    setCleanupResult(res)
-    setCacheStats(await transport.getCacheStats())
+    if (isReadOnlyRemote || cleaning) return
+    if (forceTmpAndTrash) {
+      const confirmed = await confirmAction({
+        title: '立即清理所有非豁免 tmp / trash',
+        message:
+          '确定立即清空全部非 Pinned / 非免清理会话的临时文件（tmp）与软删回收区（trash）吗？',
+        details: [
+          '已清理的 trash 软删备份将不可再通过 Undo 恢复。',
+          `当前有 ${cacheStats?.pinnedOrExemptCount ?? 0} 个 Pinned / 豁免会话会被安全跳过。`,
+          'SQLite 中的 usage_records 永久 Token 账本不受任何影响（零改动）。'
+        ],
+        confirmLabel: '确认立即清理',
+        tone: 'danger'
+      })
+      if (!confirmed) return
+    }
+
+    setCleaning(true)
+    setError(null)
+    try {
+      const res = await transport.runTtlCleanup({ forceTmpAndTrash })
+      setCleanupResult(res)
+      setPendingWarningsOpen(true)
+      setCacheStats(await transport.getCacheStats())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCleaning(false)
+    }
   }
 
   return (
-    <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
-      <div
-        className="modal-card settings-modal-card"
-        role="dialog"
-        aria-label="Patchbay 设置中心"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <SlidersHorizontal size={14} style={{ color: 'var(--accent)' }} />
-            <strong>设置中心</strong>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            title="关闭设置 (Esc)"
-            onClick={() => setSettingsOpen(false)}
-          >
-            <X size={15} />
-          </button>
+    <ModalShell
+      open={settingsOpen}
+      onClose={() => void handleRequestClose()}
+      busy={saving}
+      ariaLabel="Patchbay 设置中心"
+      cardClassName="settings-modal-card"
+    >
+      <div className="panel-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <SlidersHorizontal size={14} style={{ color: 'var(--accent)' }} />
+          <strong>设置中心</strong>
+          {isDirty && <span className="badge settings-dirty-badge">未保存</span>}
         </div>
+        <button
+          type="button"
+          className="icon-btn"
+          title="关闭设置 (Esc)"
+          aria-label="关闭设置中心"
+          onClick={() => void handleRequestClose()}
+        >
+          <X size={15} />
+        </button>
+      </div>
 
-        <div className="settings-shell">
-          {/* Left Navigation Rail */}
-          <nav className="settings-nav" aria-label="设置分类">
-            {SETTINGS_NAV.map((item) => {
-              const Icon = item.icon
-              const isActive = settingsTab === item.id
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`settings-nav-item ${isActive ? 'active' : ''}`}
-                  onClick={() => setSettingsTab(item.id)}
-                >
-                  <Icon size={15} strokeWidth={1.8} />
-                  <span className="settings-nav-copy">
-                    <span className="settings-nav-label">{item.label}</span>
-                    <span className="settings-nav-hint">{item.hint}</span>
-                  </span>
-                </button>
-              )
-            })}
-          </nav>
+      <div className="settings-shell">
+        {/* Left Navigation Rail */}
+        <nav className="settings-nav" aria-label="设置分类">
+          {SETTINGS_NAV.map((item) => {
+            const Icon = item.icon
+            const isActive = settingsTab === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-nav-item ${isActive ? 'active' : ''}`}
+                onClick={() => handleSelectTab(item.id)}
+              >
+                <Icon size={15} strokeWidth={1.8} />
+                <span className="settings-nav-copy">
+                  <span className="settings-nav-label">{item.label}</span>
+                  <span className="settings-nav-hint">{item.hint}</span>
+                </span>
+              </button>
+            )
+          })}
+        </nav>
 
-          {/* Right Scrollable Content */}
-          <div className="settings-content">
-            <div className="settings-content-scroll">
-              {isReadOnlyRemote && (
-                <div className="remote-host-banner info">
-                  <span>
-                    {caps.hostSettingsReason ??
-                      '当前处于远程连接模式：仅可只读查看主机设置，所有修改、路径浏览与缓存清理须在主机端执行。'}
-                  </span>
-                </div>
-              )}
+        {/* Right Scrollable Content */}
+        <div className="settings-content">
+          <div className="settings-content-scroll">
+            {isReadOnlyRemote && (
+              <div className="remote-host-banner info">
+                <span>
+                  {caps.hostSettingsReason ??
+                    '当前处于远程连接模式：仅可只读查看主机设置，所有修改、路径浏览与缓存清理须在主机端执行。'}
+                </span>
+              </div>
+            )}
 
-              {/* Tab 1: General & Environment */}
-              {settingsTab === 'general' && (
-                <>
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">本地 CLI 健康探针</h3>
-                      <p className="settings-section-desc">
-                        检查 Antigravity、Codex、Git 与 SVN 本机可执行环境状态。
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        disabled={isReadOnlyRemote}
-                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                        onClick={() => {
-                          setSettingsOpen(false)
-                          setOnboardingOpen(true)
-                        }}
-                      >
-                        <Sparkles size={13} />
-                        首启向导
-                      </button>
-                      <button type="button" onClick={() => void refreshProbe()}>
-                        <RefreshCw size={13} />
-                        重新探测
-                      </button>
-                    </div>
+            {/* Tab 1: General & Environment */}
+            {settingsTab === 'general' && (
+              <>
+                <div className="settings-section-head">
+                  <div>
+                    <h3 className="settings-section-title">本地 CLI 健康探针</h3>
+                    <p className="settings-section-desc">
+                      检查 Antigravity、Codex、Git 与 SVN 本机可执行环境状态。
+                    </p>
                   </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                    {probe &&
-                      [probe.agy, probe.codex, probe.git, probe.svn].map((item) => (
-                        <div
-                          key={item.name}
-                          style={{
-                            padding: 10,
-                            borderRadius: 8,
-                            border: '1px solid var(--border)',
-                            background: 'var(--bg-0)'
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                            <span
-                              className="status-dot"
-                              style={{ background: item.available ? 'var(--green)' : 'var(--amber)' }}
-                            />
-                            <strong>{item.name.toUpperCase()}</strong>
-                            {item.version && <span className="badge">{item.version}</span>}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>{item.message}</div>
-                        </div>
-                      ))}
-                  </div>
-
-                  <div className="settings-divider" />
-
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">外部 IDE 一键精准定位</h3>
-                      <p className="settings-section-desc">
-                        右键文件、行号或 Diff Hunk 时按数组参数安全唤起外部编辑器（严禁 Shell 拼接）。
-                      </p>
-                    </div>
-                    <button type="button" onClick={() => void refreshIdePresets()}>
-                      <RefreshCw size={13} />
-                      重新探测
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      disabled={isReadOnlyRemote}
+                      title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                      onClick={() => {
+                        setSettingsOpen(false)
+                        setOnboardingOpen(true)
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      首启向导
+                    </button>
+                    <button
+                      type="button"
+                      disabled={probingCli}
+                      onClick={() => void handleRefreshCliProbe()}
+                    >
+                      <RefreshCw size={13} className={probingCli ? 'spin' : undefined} />
+                      {probingCli ? '探测中...' : '重新探测'}
                     </button>
                   </div>
+                </div>
 
+                <div className="settings-probe-grid">
+                  {probe &&
+                    [probe.agy, probe.codex, probe.git, probe.svn].map((item) => (
+                      <div key={item.name} className="settings-probe-card">
+                        <div className="settings-probe-head">
+                          <span
+                            className="status-dot"
+                            style={{ background: item.available ? 'var(--green)' : 'var(--amber)' }}
+                          />
+                          <strong>{item.name.toUpperCase()}</strong>
+                          {item.version && <span className="badge">{item.version}</span>}
+                        </div>
+                        <div className="settings-probe-msg">{item.message}</div>
+                        <div
+                          className="settings-probe-exe ellipsis"
+                          title={item.executablePath ?? '未检测到可执行路径'}
+                        >
+                          {item.executablePath ?? '路径：未检测到'}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+
+                <div className="settings-divider" />
+
+                <div className="settings-section-head">
+                  <div>
+                    <h3 className="settings-section-title">外部 IDE 一键精准定位</h3>
+                    <p className="settings-section-desc">
+                      右键文件、行号或 Diff Hunk 时按数组参数安全唤起外部编辑器（严禁 Shell 拼接）。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={probingIde}
+                    onClick={() => void refreshIdePresets()}
+                  >
+                    <RefreshCw size={13} className={probingIde ? 'spin' : undefined} />
+                    {probingIde ? '探测中...' : '重新探测'}
+                  </button>
+                </div>
+
+                <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
                   <div className="ide-settings-box">
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <label style={{ fontSize: 12, color: 'var(--text-1)' }}>IDE 预设：</label>
-                      <select
-                        value={idePreset}
-                        onChange={(e) => handlePresetChange(e.target.value as ExternalIdePresetId)}
-                        style={{ minWidth: 180 }}
-                      >
-                        <option value="vscode">VS Code</option>
-                        <option value="antigravity">Antigravity IDE</option>
-                        <option value="rider">JetBrains Rider</option>
-                        <option value="custom">自定义外部 IDE</option>
-                      </select>
+                    <div className="ide-preset-head-row">
+                      <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                        选择 IDE 预设（点击切换默认参数模板）：
+                      </span>
                       {currentPresetInfo && idePreset !== 'custom' && (
                         <span className="badge" title={currentPresetInfo.detectedPath ?? '未探测到'}>
                           <span
@@ -380,7 +675,7 @@ export const SettingsModal: React.FC = () => {
                       <button
                         type="button"
                         style={{ marginLeft: 'auto' }}
-                        disabled={ideTesting || !caps.canOpenExternalIde}
+                        disabled={ideTesting || !caps.canOpenExternalIde || isReadOnlyRemote}
                         title={caps.canOpenExternalIde ? undefined : caps.externalIdeReason ?? undefined}
                         onClick={() => void handleTestExternalIde()}
                       >
@@ -389,29 +684,36 @@ export const SettingsModal: React.FC = () => {
                       </button>
                     </div>
 
-                    {idePresets.length > 0 && (
-                      <div className="ide-preset-chips">
-                        {idePresets
-                          .filter((p) => p.id !== 'custom')
-                          .map((p) => (
-                            <div
-                              key={p.id}
-                              className={`ide-preset-chip ${idePreset === p.id ? 'selected' : ''}`}
-                              title={p.detectedPath ?? '未在本机自动探测到可执行文件'}
-                              onClick={() => handlePresetChange(p.id)}
-                            >
-                              <span
-                                className="status-dot"
-                                style={{ background: p.available ? 'var(--green)' : 'var(--text-2)' }}
-                              />
-                              <strong>{p.label}</strong>
-                              <span className="ellipsis" style={{ fontSize: 11, color: 'var(--text-2)' }}>
-                                {p.detectedPath ?? '未检测到'}
-                              </span>
-                            </div>
-                          ))}
-                      </div>
-                    )}
+                    <div className="ide-preset-chips" role="radiogroup" aria-label="外部 IDE 预设">
+                      {idePresetCards.map((card) => (
+                        <button
+                          key={card.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={idePreset === card.id}
+                          className={`ide-preset-chip ${idePreset === card.id ? 'selected' : ''}`}
+                          title={card.detectedPath ?? card.subtitle}
+                          onClick={() => handlePresetChange(card.id)}
+                        >
+                          <div className="ide-preset-chip-top">
+                            <span
+                              className="status-dot"
+                              style={{
+                                background: card.isCustom
+                                  ? 'var(--accent)'
+                                  : card.available
+                                    ? 'var(--green)'
+                                    : 'var(--text-2)'
+                              }}
+                            />
+                            <strong className="ellipsis">{card.label}</strong>
+                          </div>
+                          <span className="ide-preset-chip-path ellipsis">
+                            {card.isCustom ? card.subtitle : card.detectedPath ?? '未检测到'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
@@ -513,12 +815,15 @@ export const SettingsModal: React.FC = () => {
                       </p>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div className="settings-svn-row">
                     <input
                       style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
                       placeholder="例如 C:\Program Files\TortoiseSVN\bin\svn.exe（留空走 PATH）"
                       value={svnPath}
-                      onChange={(e) => setSvnPath(e.target.value)}
+                      onChange={(e) => {
+                        setSvnPath(e.target.value)
+                        setSvnVerifyNotice(null)
+                      }}
                     />
                     <button
                       type="button"
@@ -528,22 +833,54 @@ export const SettingsModal: React.FC = () => {
                     >
                       浏览...
                     </button>
+                    {svnPath.trim().length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isReadOnlyRemote}
+                        title="清空自定义路径，改由系统 PATH 查找 svn.exe"
+                        onClick={() => {
+                          setSvnPath('')
+                          setSvnVerifyNotice(null)
+                        }}
+                      >
+                        清空走 PATH
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isReadOnlyRemote || svnVerifying}
+                      title="应用当前 SVN 路径并立即探测版本与可用性"
+                      onClick={() => void handleQuickVerifySvn()}
+                    >
+                      <RefreshCw size={12} className={svnVerifying ? 'spin' : undefined} />
+                      {svnVerifying ? '验证中...' : '快速验证'}
+                    </button>
                   </div>
-                </>
-              )}
-
-              {/* Tab 2: Global Context Policy & Dual-Threshold Auto-Compact */}
-              {settingsTab === 'context' && (
-                <>
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">全局上下文压缩策略</h3>
-                      <p className="settings-section-desc">
-                        配置双阈值自动压缩（仅在 Turn 结束安全边界触发）；每个会话的实时上下文占比与一键压缩可在输入框直接查看与操作。
-                      </p>
+                  {svnVerifyNotice && (
+                    <div
+                      className={`settings-inline-notice ${svnVerifyNotice.ok ? 'ok' : 'error'}`}
+                    >
+                      {svnVerifyNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                      <span>{svnVerifyNotice.text}</span>
                     </div>
-                  </div>
+                  )}
+                </fieldset>
+              </>
+            )}
 
+            {/* Tab 2: Global Context Policy & Dual-Threshold Auto-Compact */}
+            {settingsTab === 'context' && (
+              <>
+                <div className="settings-section-head">
+                  <div>
+                    <h3 className="settings-section-title">全局上下文压缩策略</h3>
+                    <p className="settings-section-desc">
+                      配置双阈值自动压缩（仅在 Turn 结束安全边界触发）；每个会话的实时上下文占比与一键压缩可在输入框直接查看与操作。
+                    </p>
+                  </div>
+                </div>
+
+                <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
                   <div className="settings-card">
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                       <input
@@ -556,140 +893,421 @@ export const SettingsModal: React.FC = () => {
                       </span>
                     </label>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className={`settings-rule-preview ${rulePreview.tone}`}>
+                      <Gauge size={14} style={{ flexShrink: 0 }} />
+                      <span>{rulePreview.text}</span>
+                    </div>
+
+                    <div className="settings-two-col">
                       <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                         <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                          绝对 Token 上限（默认 512000，留空禁用）
+                          绝对 Token 上限（{MIN_AUTO_COMPACT_TOKENS.toLocaleString()}–
+                          {MAX_AUTO_COMPACT_TOKENS.toLocaleString()}，留空禁用）
                         </span>
                         <input
+                          type="number"
+                          min={MIN_AUTO_COMPACT_TOKENS}
+                          max={MAX_AUTO_COMPACT_TOKENS}
+                          step={1000}
+                          className={!maxTokensCheck.valid ? 'input-invalid' : undefined}
                           value={maxTokens}
                           onChange={(e) => setMaxTokens(e.target.value)}
                           placeholder="512000"
                           style={{ fontFamily: 'var(--mono)' }}
                         />
+                        {!maxTokensCheck.valid && (
+                          <span className="settings-field-error">{maxTokensCheck.error}</span>
+                        )}
                       </label>
                       <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                         <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                          窗口比例上限 %（默认 70，留空禁用）
+                          窗口比例上限 %（{MIN_AUTO_COMPACT_RATIO_PCT}–{MAX_AUTO_COMPACT_RATIO_PCT}
+                          %，留空禁用）
                         </span>
                         <input
+                          type="number"
+                          min={MIN_AUTO_COMPACT_RATIO_PCT}
+                          max={MAX_AUTO_COMPACT_RATIO_PCT}
+                          step={1}
+                          className={!contextRatioCheck.valid ? 'input-invalid' : undefined}
                           value={contextRatio}
                           onChange={(e) => setContextRatio(e.target.value)}
                           placeholder="70"
                           style={{ fontFamily: 'var(--mono)' }}
                         />
+                        {!contextRatioCheck.valid && (
+                          <span className="settings-field-error">{contextRatioCheck.error}</span>
+                        )}
                       </label>
                     </div>
 
-                    <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                        按引擎 / 模型覆写（JSON，如{' '}
-                        <code>{`{"codex": {"contextRatio": 0.75}}`}</code>）
-                      </span>
-                      <textarea
-                        rows={4}
-                        style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
-                        value={overridesText}
-                        onChange={(e) => setOverridesText(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                </>
-              )}
-
-              {/* Tab 3: Global Usage Analytics & Engine Quotas (Moved from Top-Right into Settings) */}
-              {settingsTab === 'usage' && <UsageAnalyticsContent active={settingsOpen} embedded />}
-
-              {/* Tab 4: Cache & Tiered TTL Cleanup */}
-              {settingsTab === 'cache' && (
-                <>
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">私有缓存占用与分级 TTL 清理</h3>
-                      <p className="settings-section-desc">
-                        所有临时附件、Diff 基线与软删回收区均隔离在 Patchbay 私有目录；Pinned 会话免清理，SQLite Token 账本永久保留。
-                      </p>
-                    </div>
-                  </div>
-                  {cacheStats && (
-                    <div className="settings-card">
-                      <div style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.6 }}>
-                        数据目录：<code>{cacheStats.dataRoot}</code> · 总计{' '}
-                        <strong style={{ color: 'var(--text-0)' }}>{formatBytes(cacheStats.totalBytes)}</strong> /{' '}
-                        {formatBytes(cacheStats.maxDiskBytes)} · 免清理会话 {cacheStats.pinnedOrExemptCount} 个
+                    {/* Engine / Model Overrides: Visual Row Editor + Advanced JSON Toggle */}
+                    <div className="settings-overrides-block">
+                      <div className="settings-overrides-head">
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-1)' }}>
+                          按引擎 / 模型覆写规则
+                        </span>
+                        <div className="settings-mode-toggle" role="group" aria-label="覆写编辑模式">
+                          <button
+                            type="button"
+                            className={`ghost ${overrideMode === 'visual' ? 'active' : ''}`}
+                            onClick={() => handleToggleOverrideMode('visual')}
+                          >
+                            可视化行编辑
+                          </button>
+                          <button
+                            type="button"
+                            className={`ghost ${overrideMode === 'json' ? 'active' : ''}`}
+                            onClick={() => handleToggleOverrideMode('json')}
+                          >
+                            <Code2 size={12} />
+                            高级 JSON 模式
+                          </button>
+                        </div>
                       </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {cacheStats.categories.map((c) => (
-                          <span key={c.category} className="badge">
-                            {c.category}: {formatBytes(c.bytes)} ({c.fileCount})
+
+                      {overrideMode === 'visual' ? (
+                        <div className="settings-override-rows">
+                          {overrideRows.length === 0 ? (
+                            <div className="settings-override-empty">
+                              暂无引擎/模型覆写规则，全部会话均使用上方全局阈值。点击下方可按{' '}
+                              <code>agy</code> / <code>codex</code> 或具体模型名单独覆写。
+                            </div>
+                          ) : (
+                            <>
+                              <div className="settings-override-cols-head">
+                                <span>引擎 / 模型标识</span>
+                                <span>开关覆写</span>
+                                <span>Token 上限</span>
+                                <span>比例 %</span>
+                                <span />
+                              </div>
+                              {overrideRows.map((row) => (
+                                <div key={row.id} className="settings-override-row">
+                                  <input
+                                    list="patchbay-override-targets"
+                                    value={row.key}
+                                    onChange={(e) =>
+                                      handleUpdateOverrideRow(row.id, { key: e.target.value })
+                                    }
+                                    placeholder="如 codex / agy / gpt-5"
+                                    style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                                  />
+                                  <select
+                                    value={row.enabled}
+                                    onChange={(e) =>
+                                      handleUpdateOverrideRow(row.id, {
+                                        enabled: e.target.value as ContextOverrideRow['enabled']
+                                      })
+                                    }
+                                  >
+                                    <option value="inherit">继承全局</option>
+                                    <option value="true">强制启用</option>
+                                    <option value="false">强制禁用</option>
+                                  </select>
+                                  <input
+                                    type="number"
+                                    min={MIN_AUTO_COMPACT_TOKENS}
+                                    max={MAX_AUTO_COMPACT_TOKENS}
+                                    step={1000}
+                                    value={row.maxTokens}
+                                    onChange={(e) =>
+                                      handleUpdateOverrideRow(row.id, { maxTokens: e.target.value })
+                                    }
+                                    placeholder="继承"
+                                    style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                                  />
+                                  <input
+                                    type="number"
+                                    min={MIN_AUTO_COMPACT_RATIO_PCT}
+                                    max={MAX_AUTO_COMPACT_RATIO_PCT}
+                                    step={1}
+                                    value={row.contextRatioPct}
+                                    onChange={(e) =>
+                                      handleUpdateOverrideRow(row.id, {
+                                        contextRatioPct: e.target.value
+                                      })
+                                    }
+                                    placeholder="继承"
+                                    style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="ghost danger-icon-btn"
+                                    title="删除此覆写规则"
+                                    aria-label="删除覆写规则"
+                                    onClick={() => handleRemoveOverrideRow(row.id)}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              ))}
+                            </>
+                          )}
+                          <datalist id="patchbay-override-targets">
+                            <option value="agy" />
+                            <option value="codex" />
+                          </datalist>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOverrideRows((prev) => [...prev, createEmptyOverrideRow()])
+                              }
+                            >
+                              <Plus size={12} />
+                              添加覆写规则
+                            </button>
+                          </div>
+                          {!visualRowsValidation.ok && (
+                            <div className="settings-field-error">{visualRowsValidation.error}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <span style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
+                            示例：<code>{`{"codex": {"contextRatio": 0.75, "maxTokens": 400000}}`}</code>
                           </span>
-                        ))}
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          disabled={isReadOnlyRemote}
-                          title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                          onClick={() => void handleCleanup(false)}
-                        >
-                          按 TTL 规则清理过期缓存
-                        </button>
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={isReadOnlyRemote}
-                          title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                          onClick={() => void handleCleanup(true)}
-                        >
-                          立即清理所有非豁免 tmp / trash
-                        </button>
-                      </div>
-                      {cleanupResult && (
-                        <div style={{ fontSize: 12, color: '#86efac' }}>
-                          已清理 {cleanupResult.removedFiles} 个文件，释放{' '}
-                          {formatBytes(cleanupResult.freedBytes)}（跳过 {cleanupResult.skippedSessions}{' '}
-                          个 Pinned/豁免会话，usage_records 零改动）
+                          <textarea
+                            rows={5}
+                            className={!jsonTextValidation.ok ? 'input-invalid' : undefined}
+                            style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                            value={overridesText}
+                            onChange={(e) => setOverridesText(e.target.value)}
+                          />
+                          {!jsonTextValidation.ok && (
+                            <span className="settings-field-error">{jsonTextValidation.error}</span>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
-                </>
-              )}
-
-              {/* Tab 5: Remote Access Gateway & Zero-Trust Tunnel Wizard */}
-              {settingsTab === 'remote' && <RemoteGatewaySettings />}
-            </div>
-
-            {showSaveFooter && (
-              <div className="settings-footer">
-                <div className="settings-footer-status">
-                  {error && <span style={{ color: '#fca5a5', fontSize: 12 }}>{error}</span>}
-                  {saveMessage && (
-                    <span style={{ color: '#86efac', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <Check size={13} />
-                      {saveMessage}
-                    </span>
-                  )}
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" onClick={() => setSettingsOpen(false)}>
-                    {isReadOnlyRemote ? '关闭' : '取消'}
-                  </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={isReadOnlyRemote}
-                    title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                    onClick={() => void handleSave()}
-                  >
-                    保存设置
-                  </button>
-                </div>
-              </div>
+                  </div>
+                </fieldset>
+              </>
             )}
+
+            {/* Tab 3: Global Usage Analytics & Engine Quotas */}
+            {settingsTab === 'usage' && <UsageAnalyticsContent active={settingsOpen} embedded />}
+
+            {/* Tab 4: Cache & Tiered TTL Cleanup */}
+            {settingsTab === 'cache' && (
+              <>
+                <div className="settings-section-head">
+                  <div>
+                    <h3 className="settings-section-title">私有缓存占用与分级 TTL 清理</h3>
+                    <p className="settings-section-desc">
+                      所有临时附件、Diff 基线与软删回收区均隔离在 Patchbay 私有目录；Pinned 会话免清理，SQLite Token 账本永久保留。
+                    </p>
+                  </div>
+                </div>
+                {cacheStats && cacheBarSummary && (
+                  <div className="settings-card">
+                    <div className="cache-summary-top">
+                      <div style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.6 }}>
+                        数据目录：<code>{cacheStats.dataRoot}</code>
+                      </div>
+                      <div className="cache-capacity-metrics">
+                        <strong style={{ color: 'var(--text-0)' }}>
+                          {formatBytes(cacheStats.totalBytes)}
+                        </strong>
+                        <span> / {formatBytes(cacheStats.maxDiskBytes)}</span>
+                        <span
+                          className={`badge ${cacheBarSummary.overLimit ? 'cache-over-badge' : ''}`}
+                        >
+                          {cacheBarSummary.overLimit
+                            ? '已超出上限（将触发 LRU 兜底）'
+                            : `已用 ${cacheBarSummary.usedPctOfCap.toFixed(1)}%`}
+                        </span>
+                        <span className="badge">
+                          免清理会话：{cacheStats.pinnedOrExemptCount} / {cacheStats.sessionCount}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Multi-segment CSS Capacity Bar */}
+                    <div
+                      className={`cache-capacity-bar ${cacheBarSummary.overLimit ? 'over-limit' : ''}`}
+                      role="img"
+                      aria-label={`缓存容量占用 ${cacheBarSummary.usedPctOfCap.toFixed(1)}%`}
+                    >
+                      {cacheBarSummary.segments.map((seg) =>
+                        seg.widthPct > 0 ? (
+                          <div
+                            key={seg.category}
+                            className="cache-capacity-segment"
+                            style={{
+                              width: `${seg.widthPct}%`,
+                              background: seg.colorVar
+                            }}
+                            title={`${seg.label}：${formatBytes(seg.bytes)}（${seg.fileCount} 个文件，占当前缓存 ${seg.shareOfUsedPct.toFixed(1)}%）`}
+                          />
+                        ) : null
+                      )}
+                    </div>
+
+                    {/* Category Details with Chinese Labels & TTL Days */}
+                    <div className="cache-category-grid">
+                      {cacheBarSummary.segments.map((seg) => {
+                        const meta = CACHE_CATEGORY_META[seg.category]
+                        return (
+                          <div key={seg.category} className="cache-category-card">
+                            <div className="cache-category-head">
+                              <span
+                                className="status-dot"
+                                style={{ background: seg.colorVar }}
+                              />
+                              <strong>{meta.label}</strong>
+                              <span className="cache-category-bytes">{formatBytes(seg.bytes)}</span>
+                            </div>
+                            <div className="cache-category-meta">
+                              <span>{seg.fileCount} 个文件</span>
+                              <span>·</span>
+                              <span>{meta.formatTtl(settings.ttl)}</span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+
+                    <div className="cache-ledger-guard">
+                      <ShieldCheck size={14} style={{ color: 'var(--green)', flexShrink: 0 }} />
+                      <span>
+                        永久账本保护：<code>patchbay.db</code> 中的 <code>usage_records</code>{' '}
+                        Token 消耗记录永不随缓存 GC 或手动清理删除。
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        disabled={isReadOnlyRemote || cleaning}
+                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                        onClick={() => void handleCleanup(false)}
+                      >
+                        <RefreshCw size={12} className={cleaning ? 'spin' : undefined} />
+                        {cleaning ? '清理中...' : '按 TTL 规则清理过期缓存'}
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={isReadOnlyRemote || cleaning}
+                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                        onClick={() => void handleCleanup(true)}
+                      >
+                        {cleaning ? '清理中...' : '立即清理所有非豁免 tmp / trash'}
+                      </button>
+                    </div>
+
+                    {cleanupResult && (
+                      <div className="cache-cleanup-result">
+                        <div className="cache-cleanup-summary">
+                          <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                          <span>
+                            已清理 <strong>{cleanupResult.removedFiles}</strong> 个文件，释放{' '}
+                            <strong>{formatBytes(cleanupResult.freedBytes)}</strong>
+                            {cleanupResult.lruEvictedBytes > 0
+                              ? `（其中触发 2GB LRU 兜底回收 ${formatBytes(cleanupResult.lruEvictedBytes)}）`
+                              : '（未触发 LRU 兜底回收）'}
+                            ；跳过 {cleanupResult.skippedSessions} 个 Pinned/豁免会话，
+                            <code>usage_records</code> 永久账本零改动。
+                          </span>
+                        </div>
+
+                        {cleanupResult.pendingBaselineWarnings.length > 0 && (
+                          <div className="cache-pending-warnings">
+                            <button
+                              type="button"
+                              className="ghost cache-pending-toggle"
+                              onClick={() => setPendingWarningsOpen((v) => !v)}
+                            >
+                              {pendingWarningsOpen ? (
+                                <ChevronDown size={13} />
+                              ) : (
+                                <ChevronRight size={13} />
+                              )}
+                              <AlertTriangle size={13} style={{ color: 'var(--amber)' }} />
+                              <span>
+                                有 {cleanupResult.pendingBaselineWarnings.length}{' '}
+                                个会话存在即将到期的未决 Diff 基线（待审阅）
+                              </span>
+                            </button>
+                            {pendingWarningsOpen && (
+                              <div className="cache-pending-list">
+                                {cleanupResult.pendingBaselineWarnings.map((w) => (
+                                  <div key={w.sessionId} className="cache-pending-row">
+                                    <strong className="ellipsis">{w.title}</strong>
+                                    <code>{w.sessionId.slice(0, 8)}</code>
+                                    <span className="badge">
+                                      已滞留 {Math.floor(w.ageDays)} 天
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Tab 5: Remote Access Gateway & Zero-Trust Tunnel Wizard */}
+            {settingsTab === 'remote' && <RemoteGatewaySettings />}
           </div>
+
+          {showSaveFooter && (
+            <div className="settings-footer">
+              <div className="settings-footer-status">
+                {error ? (
+                  <span className="settings-footer-error">
+                    <AlertTriangle size={13} />
+                    <span>{error}</span>
+                  </span>
+                ) : saveMessage ? (
+                  <span className="settings-footer-saved">
+                    <Check size={13} />
+                    <span>{saveMessage}</span>
+                  </span>
+                ) : isDirty ? (
+                  <span className="settings-footer-dirty">
+                    <span className="settings-dirty-dot" />
+                    <span>有未保存的更改</span>
+                    <button
+                      type="button"
+                      className="ghost settings-reset-btn"
+                      disabled={saving}
+                      onClick={handleResetChanges}
+                    >
+                      <RotateCcw size={12} />
+                      重置更改
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleRequestClose()}
+                >
+                  {isReadOnlyRemote ? '关闭' : '取消'}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={isReadOnlyRemote || saving}
+                  title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                  onClick={() => void handleSave()}
+                >
+                  {saving ? '保存中...' : '保存设置'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

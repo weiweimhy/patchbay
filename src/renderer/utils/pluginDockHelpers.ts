@@ -4,6 +4,152 @@ export const PLUGIN_DOCK_MIN_WIDTH = 240
 export const PLUGIN_DOCK_MAX_WIDTH = 720
 export const PLUGIN_DOCK_DEFAULT_WIDTH = 360
 export const PLUGIN_DOCK_RAIL_WIDTH = 46
+export const PLUGIN_DOCK_NARROW_THRESHOLD = 300
+
+const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/
+const WINDOWS_ABS_PATH_REGEX = /^[a-zA-Z]:[\\/]/
+const UNC_PATH_REGEX = /^(\\\\|\/\/)/
+const LOCAL_HTML_EXT_REGEX = /\.html?$/i
+const ALLOWED_LOCALHOST_HOSTS = new Set(['localhost', '127.0.0.1'])
+
+export type PluginEntryKind = 'https' | 'http-localhost' | 'local-html'
+
+export interface PluginEntryValidationResult {
+  valid: boolean
+  kind?: PluginEntryKind
+  hint?: string
+  error?: string
+}
+
+export type PluginRailIndicator = 'active' | 'loading' | 'error' | 'hibernated' | 'disabled'
+
+export interface PluginWebviewIndicatorInput {
+  loading?: boolean
+  loadError?: string | null
+  crashed?: boolean
+}
+
+export function isNarrowPluginDrawer(width: number): boolean {
+  return Number.isFinite(width) && width > 0 && width < PLUGIN_DOCK_NARROW_THRESHOLD
+}
+
+/**
+ * Pure frontend instant validation matching PluginService's protocol/path rules.
+ * Accepts https://, http://localhost[:port], http://127.0.0.1[:port], or local absolute .html/.htm paths.
+ */
+export function validatePluginEntryInput(rawEntry: string): PluginEntryValidationResult {
+  if (typeof rawEntry !== 'string') {
+    return { valid: false, error: '请输入插件入口 URL 或本机 .html/.htm 文件路径。' }
+  }
+  const trimmed = rawEntry.trim()
+  if (!trimmed) {
+    return { valid: false, error: '请输入插件入口 URL 或本机 .html/.htm 文件路径。' }
+  }
+  if (CONTROL_CHAR_REGEX.test(trimmed)) {
+    return { valid: false, error: '入口地址包含非法控制字符。' }
+  }
+  if (UNC_PATH_REGEX.test(trimmed)) {
+    return {
+      valid: false,
+      error: '禁止使用远程 UNC 网络路径，仅允许本机绝对路径的 .html/.htm 文件。'
+    }
+  }
+
+  // Raw local OS absolute path (Windows drive letter or POSIX leading single slash)
+  if (WINDOWS_ABS_PATH_REGEX.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    if (!LOCAL_HTML_EXT_REGEX.test(trimmed)) {
+      return {
+        valid: false,
+        error: '本机插件入口仅允许 .html 或 .htm 文件。'
+      }
+    }
+    return {
+      valid: true,
+      kind: 'local-html',
+      hint: '本机 HTML 沙箱面板（保存时校验文件存在性）'
+    }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return {
+      valid: false,
+      error: '格式无效；仅允许 https://、http://localhost、http://127.0.0.1 或本机 .html/.htm 绝对路径。'
+    }
+  }
+
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol === 'https:') {
+    if (!parsed.hostname) {
+      return { valid: false, error: 'HTTPS 入口缺少有效主机名。' }
+    }
+    return { valid: true, kind: 'https', hint: `HTTPS 沙箱网页 (${parsed.host})` }
+  }
+
+  if (protocol === 'http:') {
+    const host = parsed.hostname.toLowerCase()
+    if (!ALLOWED_LOCALHOST_HOSTS.has(host)) {
+      return {
+        valid: false,
+        error: `HTTP 仅允许 localhost 或 127.0.0.1（已拦截：${parsed.origin}），远端地址请使用 https://。`
+      }
+    }
+    return { valid: true, kind: 'http-localhost', hint: `本机开发服务 (${parsed.host})` }
+  }
+
+  if (protocol === 'file:') {
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+      return { valid: false, error: `禁止加载远程主机的 file:// 路径：${parsed.hostname}` }
+    }
+    const cleanPath = decodeURIComponent(parsed.pathname || '')
+    if (!LOCAL_HTML_EXT_REGEX.test(cleanPath)) {
+      return { valid: false, error: 'file:// 入口仅允许 .html 或 .htm 文件。' }
+    }
+    return { valid: true, kind: 'local-html', hint: '本地 file:// HTML 面板' }
+  }
+
+  return {
+    valid: false,
+    error: `不支持的协议「${protocol}」；仅允许 https://、http://localhost、http://127.0.0.1 或本机 .html/.htm。`
+  }
+}
+
+/**
+ * Case-insensitive icon preset matcher.
+ */
+export function matchIconPresetKey(icon: string, presetKeys: readonly string[]): string | null {
+  const normalized = (icon || '').trim().toLowerCase()
+  if (!normalized) return null
+  for (const key of presetKeys) {
+    if (key.toLowerCase() === normalized) return key
+  }
+  return null
+}
+
+/**
+ * Derives the rail dot & header status indicator from runtime state + live webview status.
+ */
+export function derivePluginRailIndicator(
+  runtimeStatus: GlobalPluginState['status'] | undefined,
+  webviewStatus?: PluginWebviewIndicatorInput | null
+): PluginRailIndicator {
+  if (runtimeStatus === 'disabled') return 'disabled'
+  if (runtimeStatus !== 'active') return 'hibernated'
+  if (webviewStatus?.crashed || webviewStatus?.loadError) return 'error'
+  if (webviewStatus?.loading) return 'loading'
+  return 'active'
+}
+
+/**
+ * Returns enabled plugins that are NOT pinned to the icon rail, sorted by sortOrder then name.
+ */
+export function getUnpinnedEnabledPlugins(plugins: readonly GlobalPlugin[]): GlobalPlugin[] {
+  return [...plugins]
+    .filter((plugin) => plugin.enabled && !plugin.pinned)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+}
 
 export const DEFAULT_PLUGIN_DOCK_SETTINGS: PluginDockSettings = {
   collapsed: false,

@@ -1,4 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  RefreshCw,
+  X
+} from 'lucide-react'
 import type {
   PairedDeviceInfo,
   PairingTicketView,
@@ -8,9 +17,18 @@ import type {
   TunnelProbeResult,
   TunnelProviderInfo
 } from '@shared/gateway'
+import { confirmAction } from '../stores/dialogStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { getTransportMode, transport } from '../transport/ElectronIpcTransport'
 import { encodeQrMatrix } from '../utils/qrSvg'
+import {
+  filterAuditLogs,
+  MAX_GATEWAY_PORT,
+  MIN_GATEWAY_PORT,
+  validateGatewayPortInput,
+  validateGatewayPublicUrlInput,
+  type AuditLogFilter
+} from '../utils/settingsHelpers'
 
 const DEFAULT_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
   enabled: false,
@@ -46,7 +64,7 @@ function providerStatusLabel(info: TunnelProviderInfo): { text: string; color: s
     case 'installed':
       return { text: '已安装', color: 'var(--amber)' }
     case 'error':
-      return { text: '异常', color: 'var(--red, #ef4444)' }
+      return { text: '异常', color: 'var(--red)' }
     default:
       return { text: '未安装', color: 'var(--text-2)' }
   }
@@ -114,9 +132,12 @@ export const RemoteGatewaySettings: React.FC = () => {
   const [tunnels, setTunnels] = useState<TunnelProbeResult | null>(null)
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([])
   const [auditLogs, setAuditLogs] = useState<RemoteAuditEntry[]>([])
+  const [auditFilter, setAuditFilter] = useState<AuditLogFilter>('all')
+  const [refreshingAudit, setRefreshingAudit] = useState(false)
   const [showAudit, setShowAudit] = useState(false)
   const [ticket, setTicket] = useState<PairingTicketView | null>(null)
   const [remainingSec, setRemainingSec] = useState(0)
+  const [expandedTunnelCmds, setExpandedTunnelCmds] = useState<Record<string, boolean>>({})
 
   const [portInput, setPortInput] = useState(String(currentCfg.port))
   const [publicBaseUrlInput, setPublicBaseUrlInput] = useState(currentCfg.publicBaseUrl ?? '')
@@ -145,6 +166,12 @@ export const RemoteGatewaySettings: React.FC = () => {
     currentCfg.allowRemoteTerminal,
     currentCfg.allowRemoteExternalIde
   ])
+
+  const portValidation = useMemo(() => validateGatewayPortInput(portInput), [portInput])
+  const publicUrlValidation = useMemo(
+    () => validateGatewayPublicUrlInput(publicBaseUrlInput),
+    [publicBaseUrlInput]
+  )
 
   const refreshAll = useCallback(async () => {
     if (isRemoteMode) return
@@ -175,11 +202,14 @@ export const RemoteGatewaySettings: React.FC = () => {
 
   const refreshAudit = useCallback(async () => {
     if (isRemoteMode) return
+    setRefreshingAudit(true)
     try {
-      const logs = await transport.listRemoteAuditLogs(30)
+      const logs = await transport.listRemoteAuditLogs(50)
       setAuditLogs(logs)
     } catch {
       // Ignore transient audit read error
+    } finally {
+      setRefreshingAudit(false)
     }
   }, [isRemoteMode])
 
@@ -212,6 +242,16 @@ export const RemoteGatewaySettings: React.FC = () => {
     return () => clearInterval(timer)
   }, [ticket])
 
+  const filteredAuditLogs = useMemo(
+    () => filterAuditLogs(auditLogs, auditFilter),
+    [auditLogs, auditFilter]
+  )
+  const allowAuditCount = useMemo(
+    () => auditLogs.filter((entry) => entry.allowed).length,
+    [auditLogs]
+  )
+  const denyAuditCount = auditLogs.length - allowAuditCount
+
   if (isRemoteMode) {
     return (
       <div className="gateway-settings-box">
@@ -225,18 +265,25 @@ export const RemoteGatewaySettings: React.FC = () => {
     )
   }
 
-  const persistGatewayConfig = async (overrides?: Partial<RemoteGatewayConfig>) => {
+  const persistGatewayConfig = async (
+    overrides?: Partial<RemoteGatewayConfig>
+  ): Promise<RemoteGatewayConfig | null> => {
     setError(null)
-    const parsedPort = Number.parseInt(portInput.trim(), 10)
-    const safePort = Number.isFinite(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
-      ? parsedPort
-      : currentCfg.port
-    const trimmedUrl = publicBaseUrlInput.trim()
+    const portCheck = validateGatewayPortInput(portInput)
+    if (!portCheck.valid || portCheck.port === null) {
+      setError(portCheck.error ?? `端口须为 ${MIN_GATEWAY_PORT}–${MAX_GATEWAY_PORT} 之间的整数。`)
+      return null
+    }
+    const urlCheck = validateGatewayPublicUrlInput(publicBaseUrlInput)
+    if (!urlCheck.valid) {
+      setError(urlCheck.error ?? '零信任隧道入口地址格式无效。')
+      return null
+    }
     const nextConfig: RemoteGatewayConfig = {
       ...currentCfg,
       host: '127.0.0.1',
-      port: safePort,
-      publicBaseUrl: trimmedUrl || null,
+      port: portCheck.port,
+      publicBaseUrl: urlCheck.normalized,
       forceApprovalForRemote: forceApproval,
       allowRemoteDiscard: allowDiscard,
       allowRemoteTerminal: allowTerminal,
@@ -248,18 +295,42 @@ export const RemoteGatewaySettings: React.FC = () => {
   }
 
   const handleToggleGateway = async () => {
-    setBusy(true)
     setError(null)
     setFeedback(null)
+
+    if (status?.running) {
+      const activeWs = status.activeConnections ?? 0
+      const confirmed = await confirmAction({
+        title: '停止本地远程安全网关',
+        message: '停止本地网关后，所有远程连接的手机 PWA 与副机桌面端都将立即断开。',
+        details: [
+          activeWs > 0
+            ? `当前有 ${activeWs} 个活跃 WebSocket 远程连接将被强制中断。`
+            : '当前无活跃远程连接。',
+          `监听地址：${status.baseUrl ?? `http://127.0.0.1:${currentCfg.port}`}`
+        ],
+        confirmLabel: '确认停止网关',
+        tone: 'danger'
+      })
+      if (!confirmed) return
+    }
+
+    setBusy(true)
     try {
       if (status?.running) {
-        await persistGatewayConfig({ enabled: false })
+        await updateSettings({
+          remoteGateway: {
+            ...currentCfg,
+            enabled: false
+          }
+        })
         const stopped = await transport.stopGateway()
         setStatus(stopped)
         setTicket(null)
         setFeedback('本地安全网关已停止')
       } else {
-        await persistGatewayConfig({ enabled: true })
+        const saved = await persistGatewayConfig({ enabled: true })
+        if (!saved) return
         const started = await transport.startGateway()
         setStatus(started)
         setFeedback(`本地安全网关已监听 ${started.baseUrl ?? 'http://127.0.0.1'}`)
@@ -277,7 +348,8 @@ export const RemoteGatewaySettings: React.FC = () => {
     setError(null)
     setFeedback(null)
     try {
-      await persistGatewayConfig()
+      const saved = await persistGatewayConfig()
+      if (!saved) return
       await refreshAll()
       await refreshTunnels()
       setFeedback('远端网关策略与入口地址已保存（若修改了端口请重启网关生效）')
@@ -293,7 +365,8 @@ export const RemoteGatewaySettings: React.FC = () => {
     setFeedback(null)
     try {
       if (!status?.running) {
-        await persistGatewayConfig({ enabled: true })
+        const saved = await persistGatewayConfig({ enabled: true })
+        if (!saved) return
         const started = await transport.startGateway()
         setStatus(started)
       }
@@ -306,6 +379,20 @@ export const RemoteGatewaySettings: React.FC = () => {
   }
 
   const handleRevokeDevice = async (device: PairedDeviceInfo) => {
+    const confirmed = await confirmAction({
+      title: '吊销已配对设备',
+      message: `确定吊销设备「${device.name}」的远端访问凭据吗？`,
+      details: [
+        `设备类型：${device.deviceKind} · Token 前缀：${device.tokenPrefix}…`,
+        device.activeConnections > 0
+          ? `将立即踢断该设备的 ${device.activeConnections} 个活跃连接。`
+          : '吊销后该设备需重新生成一次性配对码方可连接。'
+      ],
+      confirmLabel: '确认吊销',
+      tone: 'danger'
+    })
+    if (!confirmed) return
+
     setError(null)
     setFeedback(null)
     try {
@@ -323,9 +410,11 @@ export const RemoteGatewaySettings: React.FC = () => {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(value)
         setFeedback(`已复制${label}`)
+        return
       }
+      setFeedback(`当前环境不支持剪贴板 API，请手动复制${label}`)
     } catch {
-      setFeedback(`请手动复制${label}`)
+      setFeedback(`剪贴板写入受限，请手动复制${label}`)
     }
   }
 
@@ -334,13 +423,39 @@ export const RemoteGatewaySettings: React.FC = () => {
 
   return (
     <div className="gateway-settings-box">
+      {/* Top Sticky Dismissible Feedback / Error Banner */}
+      {(error || feedback) && (
+        <div
+          className={`gateway-sticky-notice ${error ? 'error' : 'success'}`}
+          role={error ? 'alert' : 'status'}
+        >
+          <div className="gateway-sticky-notice-copy">
+            {error ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+            <span>{error ?? feedback}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="关闭通知"
+            onClick={() => {
+              setError(null)
+              setFeedback(null)
+            }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
       <div className="section-title">
         <span>远程访问安全网关与零信任隧道（强制回环 127.0.0.1）</span>
         <div style={{ display: 'flex', gap: 6 }}>
-          <button disabled={probingTunnels} onClick={() => void refreshTunnels()}>
+          <button type="button" disabled={probingTunnels} onClick={() => void refreshTunnels()}>
+            <RefreshCw size={12} className={probingTunnels ? 'spin' : undefined} />
             {probingTunnels ? '探测隧道中...' : '重新探测隧道'}
           </button>
           <button
+            type="button"
             className={status?.running ? 'danger' : 'primary'}
             disabled={busy}
             onClick={() => void handleToggleGateway()}
@@ -361,7 +476,8 @@ export const RemoteGatewaySettings: React.FC = () => {
           {status?.running && status.baseUrl ? status.baseUrl : `127.0.0.1:${currentCfg.port}`}
         </span>
         <span className="badge">
-          活跃 WS：{status?.activeConnections ?? 0} / {status?.maxActiveConnections ?? currentCfg.maxActiveConnections}
+          活跃 WS：{status?.activeConnections ?? 0} /{' '}
+          {status?.maxActiveConnections ?? currentCfg.maxActiveConnections}
         </span>
         <span className="badge">已绑设备：{activeDevices.length}</span>
         {status?.hostEpochId && (
@@ -374,17 +490,27 @@ export const RemoteGatewaySettings: React.FC = () => {
       {/* Port, Public URL & Security Policy */}
       <div className="gateway-policy-grid">
         <label className="gateway-field">
-          <span>回环端口（仅绑定 127.0.0.1，1024–65535）</span>
+          <span>回环端口（仅绑定 127.0.0.1，{MIN_GATEWAY_PORT}–{MAX_GATEWAY_PORT}）</span>
           <input
+            type="number"
+            min={MIN_GATEWAY_PORT}
+            max={MAX_GATEWAY_PORT}
+            step={1}
+            className={!portValidation.valid ? 'input-invalid' : undefined}
+            style={{ fontFamily: 'var(--mono)' }}
             value={portInput}
             onChange={(e) => setPortInput(e.target.value)}
             placeholder="39281"
           />
+          {!portValidation.valid && (
+            <span className="settings-field-error">{portValidation.error}</span>
+          )}
         </label>
         <label className="gateway-field">
           <span>零信任隧道入口地址（可选，用于生成手机扫码入口）</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <input
+              className={!publicUrlValidation.valid ? 'input-invalid' : undefined}
               style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
               value={publicBaseUrlInput}
               onChange={(e) => setPublicBaseUrlInput(e.target.value)}
@@ -399,6 +525,9 @@ export const RemoteGatewaySettings: React.FC = () => {
               </button>
             )}
           </div>
+          {!publicUrlValidation.valid && (
+            <span className="settings-field-error">{publicUrlValidation.error}</span>
+          )}
         </label>
       </div>
 
@@ -437,11 +566,20 @@ export const RemoteGatewaySettings: React.FC = () => {
         </label>
       </div>
 
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <button disabled={busy} onClick={() => void handleSaveGatewayPolicy()}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
+          onClick={() => void handleSaveGatewayPolicy()}
+        >
           保存网关策略
         </button>
-        <button className="primary" disabled={busy} onClick={() => void handleCreatePairingCode()}>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
+          onClick={() => void handleCreatePairingCode()}
+        >
           生成一次性配对码与二维码（120s）
         </button>
       </div>
@@ -451,18 +589,38 @@ export const RemoteGatewaySettings: React.FC = () => {
         <div className="gateway-pairing-card">
           <PairingQrGraphic payload={ticket.qrPayload} />
           <div className="gateway-pairing-meta">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span className="gateway-pairing-code">{formatCode(ticket.code)}</span>
-              <span className="badge" style={{ color: remainingSec <= 20 ? '#fca5a5' : '#86efac' }}>
+              <span
+                className="badge"
+                style={{
+                  color:
+                    remainingSec <= 20 ? 'var(--tone-danger-text)' : 'var(--tone-success-text)'
+                }}
+              >
                 剩余 {remainingSec}s
               </span>
-              <button onClick={() => void handleCopyText(ticket.code, '配对码')}>复制配对码</button>
+              <button
+                type="button"
+                onClick={() => void handleCopyText(ticket.code, '配对码')}
+              >
+                <Copy size={12} />
+                复制配对码
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyText(ticket.qrPayload, '配对 JSON')}
+                title="复制完整配对 JSON（可直接粘贴到副机或手机配对页）"
+              >
+                <Copy size={12} />
+                复制配对 JSON
+              </button>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-1)' }}>
               入口地址：<code>{ticket.baseUrl}</code>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-              一次性有效（单次兑换或 5 次输错立即作废）；二维码仅包含入口地址与短时配对码，绝不含长期 Token。
+              一次性有效（单次兑换或 5 次输错立即作废）；二维码与配对 JSON 仅包含入口地址与短时配对码，绝不含长期 Token。
             </div>
           </div>
         </div>
@@ -476,6 +634,7 @@ export const RemoteGatewaySettings: React.FC = () => {
         <div className="gateway-tunnel-grid">
           {(tunnels?.providers ?? []).map((provider) => {
             const badge = providerStatusLabel(provider)
+            const cmdExpanded = Boolean(expandedTunnelCmds[provider.id])
             return (
               <div key={provider.id} className="gateway-tunnel-card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -491,6 +650,7 @@ export const RemoteGatewaySettings: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
                     <code className="ellipsis">{provider.publicUrl}</code>
                     <button
+                      type="button"
                       className="ghost"
                       style={{ fontSize: 11 }}
                       onClick={() => setPublicBaseUrlInput(provider.publicUrl ?? '')}
@@ -499,17 +659,37 @@ export const RemoteGatewaySettings: React.FC = () => {
                     </button>
                   </div>
                 )}
-                <div className="gateway-cmd-row">
-                  <code className="ellipsis" title={provider.suggestedCommand}>
+                <div className={`gateway-cmd-row ${cmdExpanded ? 'expanded' : ''}`}>
+                  <code className="gateway-cmd-code" title={provider.suggestedCommand}>
                     {provider.suggestedCommand}
                   </code>
-                  <button
-                    className="ghost"
-                    style={{ fontSize: 11, flexShrink: 0 }}
-                    onClick={() => void handleCopyText(provider.suggestedCommand, `${provider.label} 启动命令`)}
-                  >
-                    复制命令
-                  </button>
+                  <div className="gateway-cmd-actions">
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ fontSize: 11, flexShrink: 0 }}
+                      title={cmdExpanded ? '收起命令' : '展开查看完整命令'}
+                      onClick={() =>
+                        setExpandedTunnelCmds((prev) => ({
+                          ...prev,
+                          [provider.id]: !prev[provider.id]
+                        }))
+                      }
+                    >
+                      {cmdExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                      {cmdExpanded ? '收起' : '展开'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ fontSize: 11, flexShrink: 0 }}
+                      onClick={() =>
+                        void handleCopyText(provider.suggestedCommand, `${provider.label} 启动命令`)
+                      }
+                    >
+                      复制命令
+                    </button>
+                  </div>
                 </div>
               </div>
             )
@@ -527,14 +707,14 @@ export const RemoteGatewaySettings: React.FC = () => {
             {activeDevices.map((dev) => (
               <div key={dev.id} className="gateway-device-row">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <strong>{dev.name}</strong>
                     <span className="badge">{dev.deviceKind}</span>
                     <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
                       {dev.tokenPrefix}…
                     </span>
                     {dev.activeConnections > 0 && (
-                      <span className="badge" style={{ color: '#86efac' }}>
+                      <span className="badge" style={{ color: 'var(--tone-success-text)' }}>
                         在线 ({dev.activeConnections})
                       </span>
                     )}
@@ -543,7 +723,11 @@ export const RemoteGatewaySettings: React.FC = () => {
                     最近活跃：{formatTime(dev.lastSeenAt)} · 来源：{dev.lastRemoteAddr ?? '未知'}
                   </div>
                 </div>
-                <button className="danger" onClick={() => void handleRevokeDevice(dev)}>
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => void handleRevokeDevice(dev)}
+                >
                   一键吊销
                 </button>
               </div>
@@ -559,21 +743,68 @@ export const RemoteGatewaySettings: React.FC = () => {
 
       {/* Audit Logs */}
       <div>
-        <button
-          className="ghost"
-          style={{ fontSize: 12, padding: 0 }}
-          onClick={() => setShowAudit((v) => !v)}
-        >
-          {showAudit ? '▾ 收起最近远端操作审计日志' : '▸ 查看最近远端操作审计日志（脱敏 · 零明文 Token）'}
-        </button>
+        <div className="gateway-audit-header">
+          <button
+            type="button"
+            className="ghost"
+            style={{ fontSize: 12, padding: '2px 4px' }}
+            onClick={() => setShowAudit((v) => !v)}
+          >
+            {showAudit ? '▾ 收起最近远端操作审计日志' : '▸ 查看最近远端操作审计日志（脱敏 · 零明文 Token）'}
+          </button>
+
+          {showAudit && (
+            <div className="gateway-audit-toolbar">
+              <div className="gateway-audit-filters" role="group" aria-label="审计结果筛选">
+                <button
+                  type="button"
+                  className={`ghost ${auditFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setAuditFilter('all')}
+                >
+                  全部 ({auditLogs.length})
+                </button>
+                <button
+                  type="button"
+                  className={`ghost ${auditFilter === 'allow' ? 'active' : ''}`}
+                  onClick={() => setAuditFilter('allow')}
+                >
+                  ALLOW ({allowAuditCount})
+                </button>
+                <button
+                  type="button"
+                  className={`ghost ${auditFilter === 'deny' ? 'active' : ''}`}
+                  onClick={() => setAuditFilter('deny')}
+                >
+                  DENY ({denyAuditCount})
+                </button>
+              </div>
+              <button
+                type="button"
+                className="ghost"
+                disabled={refreshingAudit}
+                onClick={() => void refreshAudit()}
+              >
+                <RefreshCw size={12} className={refreshingAudit ? 'spin' : undefined} />
+                刷新
+              </button>
+            </div>
+          )}
+        </div>
+
         {showAudit && (
           <div className="gateway-audit-list">
-            {auditLogs.length === 0 ? (
-              <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>暂无远端审计记录。</div>
+            {filteredAuditLogs.length === 0 ? (
+              <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
+                {auditLogs.length === 0
+                  ? '暂无远端审计记录。'
+                  : `当前筛选（${auditFilter.toUpperCase()}）下无匹配审计记录。`}
+              </div>
             ) : (
-              auditLogs.map((entry, idx) => (
+              filteredAuditLogs.map((entry, idx) => (
                 <div key={`${entry.ts}-${idx}`} className="gateway-audit-row">
-                  <span style={{ color: entry.allowed ? '#86efac' : '#fca5a5' }}>
+                  <span
+                    className={`gateway-audit-verdict ${entry.allowed ? 'allow' : 'deny'}`}
+                  >
                     {entry.allowed ? 'ALLOW' : 'DENY'}
                   </span>
                   <code>{entry.event}</code>
@@ -589,9 +820,6 @@ export const RemoteGatewaySettings: React.FC = () => {
           </div>
         )}
       </div>
-
-      {error && <div className="gateway-error-box">{error}</div>}
-      {feedback && <div style={{ color: '#86efac', fontSize: 12 }}>{feedback}</div>}
     </div>
   )
 }
