@@ -83,6 +83,20 @@ const safeMarked = new Marked({
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : ''
       return `<a href="${safeHref}"${titleAttr}>${text}</a>`
     },
+    code(token: Tokens.Code): string {
+      const rawLang = (token.lang ?? '').trim().split(/\s+/)[0] ?? ''
+      const safeLang = escapeHtml(rawLang || 'text')
+      const safeCode = escapeHtml(token.text)
+      return (
+        `<div class="md-code-block">` +
+        `<div class="md-code-header">` +
+        `<span class="md-code-lang">${safeLang}</span>` +
+        `<button type="button" class="md-code-copy" data-copy-code="1" title="复制代码">复制</button>` +
+        `</div>` +
+        `<pre><code>${safeCode}</code></pre>` +
+        `</div>`
+      )
+    },
     image(token: Tokens.Image): string {
       const alt = escapeHtml(token.text || '')
       if (!isSafeHref(token.href) || !/^https?:\/\//i.test(token.href.trim())) {

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { Check, ExternalLink, RefreshCw, RotateCcw, Undo2 } from 'lucide-react'
 import { EditorState } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
 import { unifiedMergeView } from '@codemirror/merge'
@@ -212,17 +213,20 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           {canMutateSession && (
             <>
               <button
+                type="button"
                 className="primary"
                 disabled={busy || !hasFileDiff}
                 onClick={() => void runAction(onAcceptAll)}
               >
-                ✓ 全部接受
+                <Check size={12} />
+                全部接受
               </button>
               <button
+                type="button"
                 className="danger"
                 disabled={busy || !hasFileDiff || !allowRevert}
                 title={
@@ -235,18 +239,23 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                   setConfirmRevertAll(true)
                 }}
               >
-                ↩ 全部回撤
+                <RotateCcw size={12} />
+                全部回撤
               </button>
               <button
+                type="button"
                 disabled={busy || !view.canUndo}
                 onClick={() => void runAction(onUndo)}
               >
-                ↶ Undo
+                <Undo2 size={12} />
+                Undo
               </button>
             </>
           )}
           {onOpenInExternalIde && (
             <button
+              type="button"
+              className="ghost"
               disabled={busy || !allowExternalIde}
               title={
                 allowExternalIde
@@ -258,12 +267,19 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 onOpenInExternalIde(view.hunks[0]?.newStart ?? 1)
               }}
             >
-              ↗ IDE
+              <ExternalLink size={12} />
+              IDE
             </button>
           )}
           {onRefresh && (
-            <button disabled={busy} onClick={() => void runAction(onRefresh)}>
-              刷新
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="刷新 Diff"
+              disabled={busy}
+              onClick={() => void runAction(onRefresh)}
+            >
+              <RefreshCw size={13} />
             </button>
           )}
         </div>

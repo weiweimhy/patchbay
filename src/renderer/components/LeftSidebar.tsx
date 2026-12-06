@@ -1,9 +1,24 @@
 import React, { useMemo, useState } from 'react'
+import {
+  Archive,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Layers,
+  Pin,
+  Plus,
+  Search,
+  Trash2,
+  X
+} from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { Project, Session } from '@shared/types'
-import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
 
 const STATUS_LABEL: Record<Session['status'], string> = {
   idle: '空闲',
@@ -47,13 +62,9 @@ export const LeftSidebar: React.FC = () => {
     updateSession,
     reorderSessions,
     runBatchAction,
-    deleteSession,
-    setSettingsOpen,
-    setUsageReportOpen
+    deleteSession
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
-  const openConnectView = useRemoteHostStore((s) => s.openConnectView)
-  const isLocalElectron = hasLocalIpcBridge()
 
   const [newProjectGroupName, setNewProjectGroupName] = useState('')
   const [showGroupInput, setShowGroupInput] = useState(false)
@@ -90,7 +101,7 @@ export const LeftSidebar: React.FC = () => {
     return [...set].sort()
   }, [sessions])
 
-  // Flat cross-project active / pinned board (Invariant #1: ALWAYS shows [Project Badge] + Engine + Status)
+  // Flat cross-project active / pinned board (Pain point #3: ALWAYS shows [Project Badge] + Engine + Status)
   const crossProjectBoard = useMemo(() => {
     return sessions
       .filter(
@@ -191,8 +202,7 @@ export const LeftSidebar: React.FC = () => {
     return (
       <div
         key={s.id}
-        className={`tree-row ${isActive ? 'active' : ''}`}
-        style={{ paddingLeft: 18 }}
+        className={`tree-row sidebar-session-row ${isActive ? 'active' : ''}`}
         draggable={!batchMode}
         onDragStart={(e) => {
           e.stopPropagation()
@@ -220,48 +230,57 @@ export const LeftSidebar: React.FC = () => {
           />
         )}
         <span className={`status-dot ${s.status}`} title={STATUS_LABEL[s.status]} />
-        <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+        <span className={`pill-engine ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
         {s.parentSessionId && (
           <span
-            className="badge"
-            style={{ fontSize: 10, padding: '1px 4px', opacity: 0.85 }}
+            style={{ color: 'var(--text-2)', display: 'inline-flex', flexShrink: 0 }}
             title="由其他引擎会话切引擎续接而来"
           >
-            ↳
+            <CornerDownRight size={11} />
           </span>
         )}
         <span className="ellipsis" title={s.title}>
           {s.title}
         </span>
-        {s.tags.slice(0, 2).map((t) => (
-          <span key={t} className="badge" style={{ fontSize: 10 }}>
+        {s.tags.slice(0, 1).map((t) => (
+          <span key={t} className="badge" style={{ fontSize: 10, padding: '1px 5px' }}>
             #{t}
           </span>
         ))}
-        <button
-          className="ghost"
-          title={s.pinned ? '取消 Pin' : 'Pin 到跨项目看板（免 TTL 自动清理）'}
-          onClick={(e) => {
-            e.stopPropagation()
-            void updateSession(s.id, { pinned: !s.pinned })
-          }}
-        >
-          {s.pinned ? '📌' : '☆'}
-        </button>
-        <button
-          className="ghost"
-          title={caps.canDeleteResources ? '删除会话' : caps.deleteResourcesReason ?? '远端策略禁止删除'}
-          disabled={!caps.canDeleteResources}
-          onClick={(e) => {
-            e.stopPropagation()
-            if (!caps.canDeleteResources) return
-            if (window.confirm(`确认删除会话「${s.title}」？（Token 账本会永久保留）`)) {
-              void deleteSession(s.id)
-            }
-          }}
-        >
-          ×
-        </button>
+        {s.pinned && (
+          <span className="row-pin-indicator" title="已固定到看板">
+            <Pin size={11} fill="currentColor" />
+          </span>
+        )}
+        <div className="row-actions">
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            style={s.pinned ? { color: '#fcd34d' } : undefined}
+            title={s.pinned ? '取消 Pin' : 'Pin 到跨项目看板（免 TTL 自动清理）'}
+            onClick={(e) => {
+              e.stopPropagation()
+              void updateSession(s.id, { pinned: !s.pinned })
+            }}
+          >
+            <Pin size={12} fill={s.pinned ? 'currentColor' : 'none'} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title={caps.canDeleteResources ? '删除会话' : caps.deleteResourcesReason ?? '远端策略禁止删除'}
+            disabled={!caps.canDeleteResources}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (!caps.canDeleteResources) return
+              if (window.confirm(`确认删除会话「${s.title}」？（Token 账本会永久保留）`)) {
+                void deleteSession(s.id)
+              }
+            }}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
       </div>
     )
   }
@@ -279,7 +298,7 @@ export const LeftSidebar: React.FC = () => {
     return (
       <div
         key={project.id}
-        style={{ marginBottom: 6 }}
+        style={{ marginBottom: 4 }}
         draggable
         onDragStart={(e) => {
           e.stopPropagation()
@@ -296,52 +315,72 @@ export const LeftSidebar: React.FC = () => {
         }}
       >
         <div
-          className={`tree-row ${isSelected ? 'active' : ''}`}
+          className={`tree-row sidebar-project-row ${isSelected ? 'active' : ''}`}
           onClick={() => selectProject(project.id)}
         >
-          <span style={{ fontWeight: 700 }} className="ellipsis" title={project.rootPath}>
+          {isSelected ? (
+            <FolderOpen size={14} style={{ color: '#93c5fd', flexShrink: 0 }} />
+          ) : (
+            <Folder size={14} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
+          )}
+          <span className="ellipsis" title={project.rootPath}>
             {project.name}
           </span>
           {project.vcsType !== 'none' && (
-            <span className={`badge ${project.vcsType}`}>{project.vcsType.toUpperCase()}</span>
+            <span className={`pill-vcs ${project.vcsType}`}>{project.vcsType.toUpperCase()}</span>
           )}
-          <button
-            className="ghost"
-            title="新建对话分组（单层）"
-            onClick={(e) => {
-              e.stopPropagation()
-              setNewSessionGroupForProject(
-                newSessionGroupForProject === project.id ? null : project.id
-              )
-            }}
-          >
-            📁+
-          </button>
-          <button
-            className="ghost"
-            title="在此项目下新建会话"
-            onClick={(e) => {
-              e.stopPropagation()
-              setNewSessionForProject(newSessionForProject === project.id ? null : project.id)
-              setNewSessionEngine(project.defaultEngine)
-              if (!caps.canUseAutoMode && newSessionMode === 'auto') {
-                setNewSessionMode('approve-edits')
-              }
-            }}
-          >
-            +
-          </button>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="新建对话分组（单层）"
+              onClick={(e) => {
+                e.stopPropagation()
+                setNewSessionGroupForProject(
+                  newSessionGroupForProject === project.id ? null : project.id
+                )
+              }}
+            >
+              <FolderPlus size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="在此项目下新建会话"
+              onClick={(e) => {
+                e.stopPropagation()
+                setNewSessionForProject(newSessionForProject === project.id ? null : project.id)
+                setNewSessionEngine(project.defaultEngine)
+                if (!caps.canUseAutoMode && newSessionMode === 'auto') {
+                  setNewSessionMode('approve-edits')
+                }
+              }}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
         </div>
 
         {newSessionGroupForProject === project.id && (
-          <div style={{ display: 'flex', gap: 4, padding: '4px 12px' }}>
+          <div style={{ display: 'flex', gap: 5, padding: '4px 6px 6px 18px' }}>
             <input
               placeholder="对话分组名（单层）"
               value={newSessionGroupName}
+              autoFocus
               onChange={(e) => setNewSessionGroupName(e.target.value)}
-              style={{ flex: 1, minWidth: 0 }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newSessionGroupName.trim()) {
+                  void createSessionGroup(project.id, newSessionGroupName.trim())
+                  setNewSessionGroupName('')
+                  setNewSessionGroupForProject(null)
+                } else if (e.key === 'Escape') {
+                  setNewSessionGroupForProject(null)
+                }
+              }}
+              style={{ flex: 1, minWidth: 0, height: 28, fontSize: 12 }}
             />
             <button
+              type="button"
               className="primary"
               onClick={async () => {
                 if (!newSessionGroupName.trim()) return
@@ -356,23 +395,12 @@ export const LeftSidebar: React.FC = () => {
         )}
 
         {newSessionForProject === project.id && (
-          <div
-            style={{
-              margin: '4px 10px',
-              padding: 8,
-              background: 'var(--bg-0)',
-              border: '1px solid var(--border)',
-              borderRadius: 6,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6
-            }}
-          >
+          <div className="sidebar-inline-card">
             <div style={{ display: 'flex', gap: 6 }}>
               <select
                 value={newSessionEngine}
                 onChange={(e) => setNewSessionEngine(e.target.value as EngineId)}
-                style={{ flex: 1 }}
+                style={{ flex: 1, height: 28, fontSize: 12 }}
               >
                 <option value="agy">Antigravity (agy)</option>
                 <option value="codex">Codex (app-server)</option>
@@ -380,30 +408,37 @@ export const LeftSidebar: React.FC = () => {
               <select
                 value={!caps.canUseAutoMode && newSessionMode === 'auto' ? 'approve-edits' : newSessionMode}
                 onChange={(e) => setNewSessionMode(e.target.value as UnifiedMode)}
-                style={{ flex: 1 }}
+                style={{ flex: 1, height: 28, fontSize: 12 }}
               >
-                <option value="read-only">🔒 只读</option>
-                <option value="approve-edits">✋ 审批</option>
+                <option value="read-only">只读模式</option>
+                <option value="approve-edits">审批模式</option>
                 <option value="auto" disabled={!caps.canUseAutoMode}>
-                  {caps.canUseAutoMode ? '⚡ 自动' : '⚡ 自动（远端策略禁用）'}
+                  {caps.canUseAutoMode ? '自动模式' : '自动（远端禁用）'}
                 </option>
               </select>
             </div>
             <input
-              placeholder="模型 ID（留空用 CLI 默认）"
+              placeholder="模型 ID（留空使用 CLI 默认）"
               value={newSessionModel}
               onChange={(e) => setNewSessionModel(e.target.value)}
+              style={{ height: 28, fontSize: 12 }}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-              <button onClick={() => setNewSessionForProject(null)}>取消</button>
+              <button type="button" onClick={() => setNewSessionForProject(null)}>
+                取消
+              </button>
               <button
+                type="button"
                 className="primary"
                 onClick={async () => {
                   await createSession({
                     projectId: project.id,
                     engine: newSessionEngine,
                     model: newSessionModel.trim() || null,
-                    mode: !caps.canUseAutoMode && newSessionMode === 'auto' ? 'approve-edits' : newSessionMode
+                    mode:
+                      !caps.canUseAutoMode && newSessionMode === 'auto'
+                        ? 'approve-edits'
+                        : newSessionMode
                   })
                   setNewSessionModel('')
                   setNewSessionForProject(null)
@@ -421,7 +456,7 @@ export const LeftSidebar: React.FC = () => {
           return (
             <div
               key={sg.id}
-              style={{ marginLeft: 8 }}
+              style={{ marginLeft: 10 }}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.stopPropagation()
@@ -430,28 +465,35 @@ export const LeftSidebar: React.FC = () => {
             >
               <div
                 className="tree-row"
-                style={{ fontSize: 12, color: 'var(--text-1)' }}
+                style={{ fontSize: 12, color: 'var(--text-2)', padding: '4px 8px' }}
                 onClick={() => void updateSessionGroup(sg.id, { collapsed: !sg.collapsed })}
               >
-                <span>{sg.collapsed ? '▸' : '▾'}</span>
-                <span className="ellipsis">{sg.name}</span>
-                <span className="badge">{groupSessions.length}</span>
-                <button
-                  className="ghost"
-                  disabled={!caps.canDeleteResources}
-                  title={
-                    caps.canDeleteResources
-                      ? '删除分组（组内会话退回未分组，不删数据）'
-                      : caps.deleteResourcesReason ?? '远端策略禁止删除'
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (!caps.canDeleteResources) return
-                    void deleteSessionGroup(sg.id)
-                  }}
-                >
-                  ×
-                </button>
+                {sg.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                <span className="ellipsis" style={{ fontWeight: 550 }}>
+                  {sg.name}
+                </span>
+                <span className="badge" style={{ fontSize: 10 }}>
+                  {groupSessions.length}
+                </span>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    disabled={!caps.canDeleteResources}
+                    title={
+                      caps.canDeleteResources
+                        ? '删除分组（组内会话退回未分组，不删数据）'
+                        : caps.deleteResourcesReason ?? '远端策略禁止删除'
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (!caps.canDeleteResources) return
+                      void deleteSessionGroup(sg.id)
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
               </div>
               {!sg.collapsed && groupSessions.map(renderSessionRow)}
             </div>
@@ -469,53 +511,200 @@ export const LeftSidebar: React.FC = () => {
     .sort((a, b) => a.sortOrder - b.sortOrder)
 
   return (
-    <aside className="panel">
-      <div className="panel-header">
-        <strong style={{ letterSpacing: '0.03em' }}>PATCHBAY</strong>
-        <div style={{ display: 'flex', gap: 4 }}>
-          {isLocalElectron && (
+    <aside className="panel left-sidebar">
+      {/* Sleek Search & Governance Top Strip (no duplication with TitleBar) */}
+      <div className="sidebar-search-bar">
+        <div className="sidebar-search-input-wrap">
+          <Search size={13} className="sidebar-search-icon" />
+          <input
+            data-sidebar-search="1"
+            className="sidebar-search-input"
+            placeholder="搜索会话… (Ctrl+K)"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          {searchQuery && (
             <button
-              className="ghost"
-              title={
-                caps.isRemote
-                  ? '管理远程主机连接或切回本地工作台'
-                  : '作为副机连接远程主力机（Remote Host 模式）'
-              }
-              style={caps.isRemote ? { color: 'var(--accent)' } : undefined}
-              onClick={openConnectView}
+              type="button"
+              className="icon-btn sidebar-search-clear"
+              title="清空搜索"
+              onClick={() => setSearchQuery('')}
             >
-              {caps.isRemote ? '远程●' : '远程'}
+              <X size={12} />
             </button>
           )}
-          <button
-            className="ghost"
-            title="多维 Token 账本与配额观测报表"
-            onClick={() => setUsageReportOpen(true)}
-          >
-            账本
-          </button>
-          <button
-            className="ghost"
-            title="批量整理会话"
-            onClick={() => setBatchMode(!batchMode)}
-            style={batchMode ? { color: 'var(--accent)' } : undefined}
-          >
-            整理
-          </button>
-          <button className="ghost" title="设置中心" onClick={() => setSettingsOpen(true)}>
-            ⚙
-          </button>
         </div>
+
+        <button
+          type="button"
+          className={`icon-btn ${batchMode ? 'is-active' : ''}`}
+          title="批量整理会话"
+          onClick={() => setBatchMode(!batchMode)}
+        >
+          <CheckSquare size={14} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${showArchived ? 'is-active' : ''}`}
+          title={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
+          onClick={() => setShowArchived(!showArchived)}
+        >
+          <Archive size={14} />
+        </button>
       </div>
 
-      {/* Cross-Project Flat Active / Pinned Board */}
-      <div className="sidebar-section" style={{ maxHeight: 190, overflowY: 'auto' }}>
+      {/* Tag Filter Pills */}
+      {(allTags.length > 0 || batchMode) && (
+        <div className="sidebar-tag-strip">
+          {allTags.length > 0 && (
+            <>
+              <button
+                type="button"
+                className={`tag-pill ${!activeTagFilter ? 'active' : ''}`}
+                onClick={() => setActiveTagFilter(null)}
+              >
+                全部
+              </button>
+              {allTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`tag-pill ${activeTagFilter === tag ? 'active' : ''}`}
+                  onClick={() => setActiveTagFilter(activeTagFilter === tag ? null : tag)}
+                >
+                  #{tag}
+                </button>
+              ))}
+            </>
+          )}
+
+          {batchMode && (
+            <div
+              style={{
+                width: '100%',
+                marginTop: allTags.length > 0 ? 6 : 0,
+                padding: 8,
+                borderRadius: 8,
+                background: 'var(--bg-2)',
+                border: '1px solid var(--border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 11,
+                  color: 'var(--text-1)'
+                }}
+              >
+                <span>已选 {selectedSessionIds.length} 个会话</span>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ fontSize: 11, padding: '1px 5px' }}
+                  onClick={() => setBatchMode(false)}
+                >
+                  完成
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                <button
+                  type="button"
+                  disabled={selectedSessionIds.length === 0}
+                  onClick={() => void runBatchAction({ action: 'pin' })}
+                >
+                  批量 Pin
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedSessionIds.length === 0}
+                  onClick={() => void runBatchAction({ action: 'archive' })}
+                >
+                  批量归档
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={selectedSessionIds.length === 0 || !caps.canDeleteResources}
+                  title={caps.canDeleteResources ? undefined : caps.deleteResourcesReason ?? undefined}
+                  onClick={() => {
+                    if (!caps.canDeleteResources) return
+                    if (window.confirm(`确认批量删除已选 ${selectedSessionIds.length} 个会话？`)) {
+                      void runBatchAction({ action: 'delete' })
+                    }
+                  }}
+                >
+                  批量删除
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input
+                  placeholder="批量打标签"
+                  value={batchTagInput}
+                  onChange={(e) => setBatchTagInput(e.target.value)}
+                  style={{ flex: 1, minWidth: 0, height: 26, fontSize: 11.5 }}
+                />
+                <button
+                  type="button"
+                  disabled={selectedSessionIds.length === 0 || !batchTagInput.trim()}
+                  onClick={async () => {
+                    await runBatchAction({ action: 'add-tag', tag: batchTagInput.trim() })
+                    setBatchTagInput('')
+                  }}
+                >
+                  打标
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <select
+                  value={batchTargetGroupId}
+                  onChange={(e) => setBatchTargetGroupId(e.target.value)}
+                  style={{ flex: 1, minWidth: 0, height: 26, fontSize: 11.5 }}
+                >
+                  <option value="">移至：未分组</option>
+                  {sessionGroups
+                    .filter((g) => !selectedProjectId || g.projectId === selectedProjectId)
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>
+                        移至分组：{g.name}
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={selectedSessionIds.length === 0}
+                  onClick={() =>
+                    void runBatchAction({
+                      action: 'move-group',
+                      groupId: batchTargetGroupId || null
+                    })
+                  }
+                >
+                  移动
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Cross-Project Flat Active / Pinned Board (Pain point #3) */}
+      <div className="sidebar-board">
         <div className="section-title">
-          <span>跨项目活跃 / PIN 看板</span>
-          <span>{crossProjectBoard.length}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Pin size={11} />
+            活跃 / PIN 看板
+          </span>
+          <span className="badge" style={{ fontSize: 10 }}>
+            {crossProjectBoard.length}
+          </span>
         </div>
         {crossProjectBoard.length === 0 ? (
-          <div style={{ color: 'var(--text-2)', fontSize: 12, padding: '2px 4px' }}>
+          <div style={{ color: 'var(--text-2)', fontSize: 11.5, padding: '2px 4px' }}>
             暂无运行中 / 待审批 / Pin 会话
           </div>
         ) : (
@@ -528,20 +717,10 @@ export const LeftSidebar: React.FC = () => {
                 onClick={() => void selectSession(s.id)}
               >
                 <span className={`status-dot ${s.status}`} title={STATUS_LABEL[s.status]} />
-                <span
-                  className="badge"
-                  style={{
-                    background: 'rgba(59, 130, 246, 0.22)',
-                    color: '#bfdbfe',
-                    maxWidth: 88,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis'
-                  }}
-                  title={proj?.rootPath}
-                >
+                <span className="board-proj-pill" title={proj?.rootPath}>
                   [{proj?.name ?? '项目'}]
                 </span>
-                <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+                <span className={`pill-engine ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
                 <span className="ellipsis" title={s.title}>
                   {s.title}
                 </span>
@@ -551,148 +730,16 @@ export const LeftSidebar: React.FC = () => {
         )}
       </div>
 
-      {/* Search, Tag Filters & Batch Governance */}
-      <div className="sidebar-section" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <input
-          placeholder="搜索会话 / 标签 / 项目..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-          <button
-            className="ghost"
-            style={{ fontSize: 11, color: !activeTagFilter ? 'var(--accent)' : 'var(--text-2)' }}
-            onClick={() => setActiveTagFilter(null)}
-          >
-            全部
-          </button>
-          {allTags.map((tag) => (
-            <button
-              key={tag}
-              className="ghost"
-              style={{
-                fontSize: 11,
-                color: activeTagFilter === tag ? 'var(--accent)' : 'var(--text-2)'
-              }}
-              onClick={() => setActiveTagFilter(activeTagFilter === tag ? null : tag)}
-            >
-              #{tag}
-            </button>
-          ))}
-          <label
-            style={{
-              marginLeft: 'auto',
-              fontSize: 11,
-              color: 'var(--text-2)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-            />
-            归档
-          </label>
-        </div>
-
-        {batchMode && (
-          <div
-            style={{
-              padding: 6,
-              borderRadius: 6,
-              background: 'var(--bg-0)',
-              border: '1px solid var(--border)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 5
-            }}
-          >
-            <div style={{ fontSize: 11, color: 'var(--text-1)' }}>
-              已选 {selectedSessionIds.length} 个会话
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-              <button
-                disabled={selectedSessionIds.length === 0}
-                onClick={() => void runBatchAction({ action: 'pin' })}
-              >
-                批量 Pin
-              </button>
-              <button
-                disabled={selectedSessionIds.length === 0}
-                onClick={() => void runBatchAction({ action: 'archive' })}
-              >
-                批量归档
-              </button>
-              <button
-                className="danger"
-                disabled={selectedSessionIds.length === 0 || !caps.canDeleteResources}
-                title={caps.canDeleteResources ? undefined : caps.deleteResourcesReason ?? undefined}
-                onClick={() => {
-                  if (!caps.canDeleteResources) return
-                  if (window.confirm(`确认批量删除已选 ${selectedSessionIds.length} 个会话？`)) {
-                    void runBatchAction({ action: 'delete' })
-                  }
-                }}
-              >
-                批量删除
-              </button>
-            </div>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <input
-                placeholder="批量打标签"
-                value={batchTagInput}
-                onChange={(e) => setBatchTagInput(e.target.value)}
-                style={{ flex: 1, minWidth: 0 }}
-              />
-              <button
-                disabled={selectedSessionIds.length === 0 || !batchTagInput.trim()}
-                onClick={async () => {
-                  await runBatchAction({ action: 'add-tag', tag: batchTagInput.trim() })
-                  setBatchTagInput('')
-                }}
-              >
-                打标
-              </button>
-            </div>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <select
-                value={batchTargetGroupId}
-                onChange={(e) => setBatchTargetGroupId(e.target.value)}
-                style={{ flex: 1, minWidth: 0 }}
-              >
-                <option value="">移至：未分组</option>
-                {sessionGroups
-                  .filter((g) => !selectedProjectId || g.projectId === selectedProjectId)
-                  .map((g) => (
-                    <option key={g.id} value={g.id}>
-                      移至分组：{g.name}
-                    </option>
-                  ))}
-              </select>
-              <button
-                disabled={selectedSessionIds.length === 0}
-                onClick={() =>
-                  void runBatchAction({
-                    action: 'move-group',
-                    groupId: batchTargetGroupId || null
-                  })
-                }
-              >
-                移动
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Fixed Custom Order Project Tree (Single-Layer Project Groups) */}
-      <div className="scroll-area" style={{ padding: 8 }}>
-        <div className="section-title">
-          <span>项目树（固定自定义序）</span>
-          <span>{projects.length}</span>
+      <div className="scroll-area" style={{ padding: '8px 8px 12px' }}>
+        <div className="section-title" style={{ padding: '0 4px' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Layers size={11} />
+            工作区项目
+          </span>
+          <span className="badge" style={{ fontSize: 10 }}>
+            {projects.length}
+          </span>
         </div>
 
         {projectGroups.map((pg) => {
@@ -702,16 +749,16 @@ export const LeftSidebar: React.FC = () => {
           return (
             <div
               key={pg.id}
-              style={{ marginBottom: 8 }}
+              style={{ marginBottom: 6 }}
               onDragOver={(e) => e.preventDefault()}
               onDrop={() => void handleDropProject(pg.id)}
             >
               <div
                 className="tree-row"
-                style={{ fontSize: 12, color: 'var(--text-1)' }}
+                style={{ fontSize: 12, color: 'var(--text-1)', padding: '4px 6px' }}
                 onClick={() => void updateProjectGroup(pg.id, { collapsed: !pg.collapsed })}
               >
-                <span>{pg.collapsed ? '▸' : '▾'}</span>
+                {pg.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                 <span
                   style={{
                     width: 8,
@@ -724,23 +771,28 @@ export const LeftSidebar: React.FC = () => {
                 <span className="ellipsis" style={{ fontWeight: 600 }}>
                   {pg.name}
                 </span>
-                <span className="badge">{members.length}</span>
-                <button
-                  className="ghost"
-                  disabled={!caps.canDeleteResources}
-                  title={
-                    caps.canDeleteResources
-                      ? '删除项目分组（成员回退未分组，不删项目）'
-                      : caps.deleteResourcesReason ?? '远端策略禁止删除'
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (!caps.canDeleteResources) return
-                    void deleteProjectGroup(pg.id)
-                  }}
-                >
-                  ×
-                </button>
+                <span className="badge" style={{ fontSize: 10 }}>
+                  {members.length}
+                </span>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    disabled={!caps.canDeleteResources}
+                    title={
+                      caps.canDeleteResources
+                        ? '删除项目分组（成员回退未分组，不删项目）'
+                        : caps.deleteResourcesReason ?? '远端策略禁止删除'
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (!caps.canDeleteResources) return
+                      void deleteProjectGroup(pg.id)
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
               </div>
               {!pg.collapsed && (
                 <div style={{ paddingLeft: 8 }}>{members.map(renderProjectNode)}</div>
@@ -756,25 +808,27 @@ export const LeftSidebar: React.FC = () => {
       </div>
 
       {/* Footer actions */}
-      <div
-        style={{
-          padding: 8,
-          borderTop: '1px solid var(--border)',
-          background: 'var(--bg-0)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 6
-        }}
-      >
+      <div className="sidebar-footer">
         {showGroupInput && (
-          <div style={{ display: 'flex', gap: 4 }}>
+          <div style={{ display: 'flex', gap: 5 }}>
             <input
               placeholder="新建项目分组名（单层）"
               value={newProjectGroupName}
+              autoFocus
               onChange={(e) => setNewProjectGroupName(e.target.value)}
-              style={{ flex: 1, minWidth: 0 }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newProjectGroupName.trim()) {
+                  void createProjectGroup(newProjectGroupName.trim())
+                  setNewProjectGroupName('')
+                  setShowGroupInput(false)
+                } else if (e.key === 'Escape') {
+                  setShowGroupInput(false)
+                }
+              }}
+              style={{ flex: 1, minWidth: 0, height: 28, fontSize: 12 }}
             />
             <button
+              type="button"
               className="primary"
               onClick={async () => {
                 if (!newProjectGroupName.trim()) return
@@ -788,14 +842,25 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
         {showManualPath && (
-          <div style={{ display: 'flex', gap: 4 }}>
+          <div style={{ display: 'flex', gap: 5 }}>
             <input
               placeholder="输入本地目录路径..."
               value={manualPathInput}
+              autoFocus
               onChange={(e) => setManualPathInput(e.target.value)}
-              style={{ flex: 1, minWidth: 0 }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && manualPathInput.trim()) {
+                  void addProject(manualPathInput.trim())
+                  setManualPathInput('')
+                  setShowManualPath(false)
+                } else if (e.key === 'Escape') {
+                  setShowManualPath(false)
+                }
+              }}
+              style={{ flex: 1, minWidth: 0, height: 28, fontSize: 12 }}
             />
             <button
+              type="button"
               className="primary"
               onClick={async () => {
                 if (!manualPathInput.trim()) return
@@ -810,23 +875,38 @@ export const LeftSidebar: React.FC = () => {
         )}
         <div style={{ display: 'flex', gap: 6 }}>
           <button
+            type="button"
             className="primary"
             style={{ flex: 1 }}
             disabled={!caps.canManageHostProjects}
             title={caps.canManageHostProjects ? undefined : caps.hostProjectsReason ?? undefined}
             onClick={() => void addProjectViaDialog()}
           >
-            + 添加项目
+            <Plus size={13} />
+            添加项目
           </button>
-          <button onClick={() => setShowGroupInput(!showGroupInput)}>+ 分组</button>
           <button
+            type="button"
+            title="新建项目分组（单层）"
+            onClick={() => {
+              setShowGroupInput(!showGroupInput)
+              setShowManualPath(false)
+            }}
+          >
+            <FolderPlus size={13} />
+          </button>
+          <button
+            type="button"
             disabled={!caps.canManageHostProjects}
             title={
               caps.canManageHostProjects
-                ? '手输目录路径'
+                ? '手输目录路径添加项目'
                 : caps.hostProjectsReason ?? '远程模式下禁止新增主机项目'
             }
-            onClick={() => setShowManualPath(!showManualPath)}
+            onClick={() => {
+              setShowManualPath(!showManualPath)
+              setShowGroupInput(false)
+            }}
           >
             路径
           </button>

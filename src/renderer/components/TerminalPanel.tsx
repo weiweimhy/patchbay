@@ -80,12 +80,22 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
     const term = new Terminal({
       cursorBlink: true,
       scrollback: TERMINAL_SCROLLBACK_LIMIT,
-      fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
+      fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
       fontSize: 12.5,
+      lineHeight: 1.35,
       theme: {
-        background: '#0d1016',
-        foreground: '#e2e8f0',
-        cursor: '#60a5fa'
+        background: '#0d0f13',
+        foreground: '#e5e7eb',
+        cursor: '#4f8cff',
+        selectionBackground: 'rgba(79, 140, 255, 0.28)',
+        black: '#1f2430',
+        red: '#f87171',
+        green: '#34d399',
+        yellow: '#fbbf24',
+        blue: '#60a5fa',
+        magenta: '#c084fc',
+        cyan: '#22d3ee',
+        white: '#e5e7eb'
       }
     })
     const fitAddon = new FitAddon()
@@ -221,7 +231,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId }) => {
           </button>
         </div>
       ) : (
-        <div ref={containerRef} style={{ flex: 1, minHeight: 0, padding: 4, background: '#0d1016' }} />
+        <div ref={containerRef} style={{ flex: 1, minHeight: 0, padding: '6px 8px', background: '#0d0f13' }} />
       )}
     </div>
   )

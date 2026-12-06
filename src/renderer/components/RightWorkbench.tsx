@@ -1,4 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileCode2,
+  FileDiff,
+  Folder,
+  FolderOpen,
+  FolderTree,
+  GitBranch,
+  History,
+  RefreshCw,
+  Terminal,
+  X
+} from 'lucide-react'
 import type { FileContentResult, FileTreeEntry } from '@shared/types'
 import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
@@ -81,21 +96,16 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <div
-        className="section-title"
-        style={{
-          padding: '8px 10px 6px',
-          marginBottom: 0,
-          borderBottom: '1px solid var(--border)',
-          background: 'var(--bg-0)',
-          flexShrink: 0
-        }}
+        className="workbench-subbar"
         onContextMenu={onOpenRootMenu}
       >
-        <span className="ellipsis" title={projectRootPath}>
-          {projectName} — 文件树 ({flatRows.length})
+        <span className="ellipsis" style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-1)' }} title={projectRootPath}>
+          {projectName} <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>({flatRows.length})</span>
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
           <button
+            type="button"
+            className="ghost"
             disabled={!canOpenExternalIde}
             title={
               canOpenExternalIde
@@ -104,9 +114,12 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
             }
             onClick={onOpenRootInIde}
           >
-            ↗ IDE
+            <ExternalLink size={12} />
+            IDE
           </button>
-          <button onClick={onRefreshRoot}>刷新</button>
+          <button type="button" className="icon-btn icon-btn-sm" title="刷新文件树" onClick={onRefreshRoot}>
+            <RefreshCw size={13} />
+          </button>
         </div>
       </div>
 
@@ -123,7 +136,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
             className="tree-row virtual-fixed-row"
             style={{
               height: FILE_TREE_ROW_HEIGHT,
-              paddingLeft: 10 + depth * 14
+              paddingLeft: 8 + depth * 14
             }}
             onContextMenu={(e) => {
               onOpenFileMenu(e, entry.relPath, {
@@ -158,17 +171,31 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
               }
             }}
           >
-            <span style={{ width: 14, textAlign: 'center', color: 'var(--text-2)', flexShrink: 0 }}>
-              {entry.isDirectory ? (expanded ? '▾' : '▸') : '·'}
+            <span style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--text-2)', flexShrink: 0 }}>
+              {entry.isDirectory ? (
+                expanded ? (
+                  <ChevronDown size={13} />
+                ) : (
+                  <ChevronRight size={13} />
+                )
+              ) : (
+                <FileCode2 size={13} style={{ opacity: 0.72 }} />
+              )}
             </span>
+            {entry.isDirectory && (
+              <span style={{ display: 'inline-flex', color: expanded ? '#93c5fd' : 'var(--text-2)', flexShrink: 0 }}>
+                {expanded ? <FolderOpen size={13} /> : <Folder size={13} />}
+              </span>
+            )}
             <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
               {entry.name}
             </span>
             {!entry.isDirectory && (
-              <>
+              <div className="row-actions">
                 <button
+                  type="button"
                   className="ghost"
-                  style={{ fontSize: 11, flexShrink: 0 }}
+                  style={{ fontSize: 11, padding: '2px 5px' }}
                   title="打开内联 Diff"
                   onClick={(e) => {
                     e.stopPropagation()
@@ -178,8 +205,9 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                   Diff
                 </button>
                 <button
+                  type="button"
                   className="ghost"
-                  style={{ fontSize: 11, flexShrink: 0 }}
+                  style={{ fontSize: 11, padding: '2px 5px' }}
                   title="单文件历史 & Blame"
                   onClick={(e) => {
                     e.stopPropagation()
@@ -188,7 +216,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                 >
                   Blame
                 </button>
-              </>
+              </div>
             )}
           </div>
         ))}
@@ -249,23 +277,19 @@ const VirtualizedFilePreview: React.FC<VirtualizedFilePreviewProps> = ({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div
+        className="workbench-subbar"
         onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: tab.startLine ?? 1 })}
-        style={{
-          padding: '6px 10px',
-          borderBottom: '1px solid var(--border)',
-          background: 'var(--bg-0)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          flexShrink: 0
-        }}
       >
         <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
-          {file.relPath} ({file.lineCount} 行 · {file.lineEnding})
+          {file.relPath}{' '}
+          <span style={{ color: 'var(--text-2)' }}>
+            ({file.lineCount} 行 · {file.lineEnding})
+          </span>
         </span>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 5 }}>
           <button
+            type="button"
+            className="ghost"
             disabled={!canOpenExternalIde}
             title={
               canOpenExternalIde
@@ -274,10 +298,17 @@ const VirtualizedFilePreview: React.FC<VirtualizedFilePreviewProps> = ({
             }
             onClick={() => onOpenInIde(tab.startLine ?? 1)}
           >
-            ↗ IDE
+            <ExternalLink size={12} />
+            IDE
           </button>
-          <button onClick={onOpenDiff}>内联 Diff</button>
-          <button onClick={onOpenBlame}>历史 / Blame</button>
+          <button type="button" onClick={onOpenDiff}>
+            <FileDiff size={12} />
+            内联 Diff
+          </button>
+          <button type="button" onClick={onOpenBlame}>
+            <History size={12} />
+            历史
+          </button>
         </div>
       </div>
       <div
@@ -808,29 +839,46 @@ export const RightWorkbench: React.FC = () => {
     <section className="panel">
       {/* Multi-Tab Bar (bound to selectedProjectId, completely independent of sessions) */}
       <div className="tab-bar">
-        {tabs.map((tab) => (
-          <div
-            key={tab.id}
-            className={`tab-btn ${tab.id === activeTabId ? 'active' : ''}`}
-            title={tab.relPath ? `${tab.relPath}（右键可在外部 IDE 打开）` : tab.title}
-            onClick={() => setActiveTab(selectedProject.id, tab.id)}
-            onContextMenu={(e) => handleTabContextMenu(e, tab)}
-          >
-            <span>{tab.title}</span>
-            {!tab.id.startsWith('builtin:') && (
-              <button
-                className="ghost"
-                style={{ padding: '0 2px', fontSize: 11 }}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  closeTab(selectedProject.id, tab.id)
-                }}
-              >
-                ×
-              </button>
-            )}
-          </div>
-        ))}
+        {tabs.map((tab) => {
+          const icon =
+            tab.kind === 'files' ? (
+              <FolderTree size={13} />
+            ) : tab.kind === 'vcs' ? (
+              <GitBranch size={13} />
+            ) : tab.kind === 'terminal' ? (
+              <Terminal size={13} />
+            ) : tab.kind === 'diff' ? (
+              <FileDiff size={13} style={{ color: '#fcd34d' }} />
+            ) : (
+              <FileCode2 size={13} style={{ color: '#93c5fd' }} />
+            )
+          return (
+            <div
+              key={tab.id}
+              className={`tab-btn ${tab.id === activeTabId ? 'active' : ''}`}
+              title={tab.relPath ? `${tab.relPath}（右键可在外部 IDE 打开）` : tab.title}
+              onClick={() => setActiveTab(selectedProject.id, tab.id)}
+              onContextMenu={(e) => handleTabContextMenu(e, tab)}
+            >
+              {icon}
+              <span>{tab.title}</span>
+              {!tab.id.startsWith('builtin:') && (
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  style={{ width: 18, height: 18, marginLeft: 2 }}
+                  title="关闭标签页"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    closeTab(selectedProject.id, tab.id)
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          )
+        })}
       </div>
 
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

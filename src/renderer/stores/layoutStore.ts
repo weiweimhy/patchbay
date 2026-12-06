@@ -1,0 +1,99 @@
+import { create } from 'zustand'
+
+const LEFT_WIDTH_KEY = 'patchbay.layout.leftWidth'
+const RIGHT_WIDTH_KEY = 'patchbay.layout.rightWidth'
+const LEFT_COLLAPSED_KEY = 'patchbay.layout.leftCollapsed'
+const RIGHT_COLLAPSED_KEY = 'patchbay.layout.rightCollapsed'
+
+export const LEFT_MIN_WIDTH = 220
+export const LEFT_MAX_WIDTH = 420
+export const LEFT_DEFAULT_WIDTH = 268
+
+export const RIGHT_MIN_WIDTH = 300
+export const RIGHT_MAX_WIDTH = 860
+export const RIGHT_DEFAULT_WIDTH = 460
+
+function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
+  if (typeof window === 'undefined') return fallback
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return fallback
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return fallback
+    return Math.min(max, Math.max(min, Math.round(parsed)))
+  } catch {
+    return fallback
+  }
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  if (typeof window === 'undefined') return fallback
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw === null) return fallback
+    return raw === '1'
+  } catch {
+    return fallback
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface LayoutState {
+  leftWidth: number
+  rightWidth: number
+  leftCollapsed: boolean
+  rightCollapsed: boolean
+  setLeftWidth: (w: number, persist?: boolean) => void
+  setRightWidth: (w: number, persist?: boolean) => void
+  toggleLeftCollapsed: () => void
+  toggleRightCollapsed: () => void
+  ensureRightVisible: () => void
+}
+
+export const useLayoutStore = create<LayoutState>((set) => ({
+  leftWidth: readStoredNumber(LEFT_WIDTH_KEY, LEFT_DEFAULT_WIDTH, LEFT_MIN_WIDTH, LEFT_MAX_WIDTH),
+  rightWidth: readStoredNumber(RIGHT_WIDTH_KEY, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, RIGHT_MAX_WIDTH),
+  leftCollapsed: readStoredBool(LEFT_COLLAPSED_KEY, false),
+  rightCollapsed: readStoredBool(RIGHT_COLLAPSED_KEY, false),
+
+  setLeftWidth: (w, persist = false) => {
+    const clamped = Math.min(LEFT_MAX_WIDTH, Math.max(LEFT_MIN_WIDTH, Math.round(w)))
+    if (persist) writeStorage(LEFT_WIDTH_KEY, String(clamped))
+    set({ leftWidth: clamped })
+  },
+
+  setRightWidth: (w, persist = false) => {
+    const clamped = Math.min(RIGHT_MAX_WIDTH, Math.max(RIGHT_MIN_WIDTH, Math.round(w)))
+    if (persist) writeStorage(RIGHT_WIDTH_KEY, String(clamped))
+    set({ rightWidth: clamped })
+  },
+
+  toggleLeftCollapsed: () =>
+    set((s) => {
+      const next = !s.leftCollapsed
+      writeStorage(LEFT_COLLAPSED_KEY, next ? '1' : '0')
+      return { leftCollapsed: next }
+    }),
+
+  toggleRightCollapsed: () =>
+    set((s) => {
+      const next = !s.rightCollapsed
+      writeStorage(RIGHT_COLLAPSED_KEY, next ? '1' : '0')
+      return { rightCollapsed: next }
+    }),
+
+  ensureRightVisible: () =>
+    set((s) => {
+      if (!s.rightCollapsed) return s
+      writeStorage(RIGHT_COLLAPSED_KEY, '0')
+      return { rightCollapsed: false }
+    })
+}))

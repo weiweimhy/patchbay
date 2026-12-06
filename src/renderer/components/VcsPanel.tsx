@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import { RefreshCw, Undo2 } from 'lucide-react'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
 import { useFixedVirtualList, useVariableVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
@@ -102,8 +103,21 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
               checked={checked}
               onChange={() => onToggleSelect(item.relPath)}
             />
-            <span className="badge" style={{ width: 72, justifyContent: 'center', flexShrink: 0 }}>
-              {item.status}
+            <span
+              className={`vcs-status-pill ${item.status}`}
+              title={item.status}
+            >
+              {item.status === 'modified'
+                ? 'M'
+                : item.status === 'added'
+                  ? 'A'
+                  : item.status === 'deleted'
+                    ? 'D'
+                    : item.status === 'renamed'
+                      ? 'R'
+                      : item.status === 'conflicted'
+                        ? 'C'
+                        : 'U'}
             </span>
             <span
               className="ellipsis"
@@ -113,34 +127,39 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
             >
               {item.relPath}
             </span>
-            <button
-              className="ghost"
-              style={{ flexShrink: 0 }}
-              title="打开内联 Diff"
-              onClick={() => onOpenDiff(item.relPath)}
-            >
-              Diff
-            </button>
-            <button
-              className="ghost"
-              style={{ flexShrink: 0 }}
-              title="查看单文件历史与 Blame"
-              onClick={() => onOpenBlame(item.relPath)}
-            >
-              历史
-            </button>
-            <button
-              className="danger"
-              style={{ padding: '2px 6px', fontSize: 11, flexShrink: 0 }}
-              disabled={!canDiscard}
-              title={canDiscard ? '安全 Discard 此文件' : discardReason ?? '远端策略已禁用 Discard'}
-              onClick={() => {
-                if (!canDiscard) return
-                onDiscard(item.relPath)
-              }}
-            >
-              Discard
-            </button>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="ghost"
+                style={{ fontSize: 11, padding: '2px 5px' }}
+                title="打开内联 Diff"
+                onClick={() => onOpenDiff(item.relPath)}
+              >
+                Diff
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                style={{ fontSize: 11, padding: '2px 5px' }}
+                title="查看单文件历史与 Blame"
+                onClick={() => onOpenBlame(item.relPath)}
+              >
+                历史
+              </button>
+              <button
+                type="button"
+                className="danger"
+                style={{ padding: '2px 6px', fontSize: 11 }}
+                disabled={!canDiscard}
+                title={canDiscard ? '安全 Discard 此文件' : discardReason ?? '远端策略已禁用 Discard'}
+                onClick={() => {
+                  if (!canDiscard) return
+                  onDiscard(item.relPath)
+                }}
+              >
+                Discard
+              </button>
+            </div>
           </div>
         )
       })}
@@ -517,7 +536,14 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             </button>
           </div>
         </div>
-        <button onClick={() => void refreshVcs(projectId)}>刷新</button>
+        <button
+          type="button"
+          className="icon-btn icon-btn-sm"
+          title="刷新 VCS 状态与日志"
+          onClick={() => void refreshVcs(projectId)}
+        >
+          <RefreshCw size={13} />
+        </button>
       </div>
 
       {caps.isRemote && !caps.canDiscardOrRevert && (
@@ -544,7 +570,10 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
         >
           <span>{feedback}</span>
           {lastDiscardBackups.some((b) => b.trashPath) && (
-            <button onClick={() => void handleUndoDiscard()}>↶ Undo 还原</button>
+            <button type="button" onClick={() => void handleUndoDiscard()}>
+              <Undo2 size={12} />
+              Undo 还原
+            </button>
           )}
         </div>
       )}

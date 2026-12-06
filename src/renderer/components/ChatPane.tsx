@@ -1,15 +1,43 @@
-import { useSessionComposer } from '../hooks/useSessionComposer'
-import { handleMarkdownLink } from '../hooks/markdownLink'
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  Bot,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Code2,
+  Copy,
+  CornerUpLeft,
+  Download,
+  FileSearch,
+  FileText,
+  GitBranch,
+  Hand,
+  Loader2,
+  Minimize2,
+  Paperclip,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Tag,
+  Wrench,
+  X,
+  XCircle,
+  Zap
+} from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
   ChatMessage,
   ChatToolCallItem,
-  FileSearchMatch,
   SessionLineage,
-  StagedAttachment,
   SwitchSessionEngineResult
 } from '@shared/types'
+import { handleMarkdownLink } from '../hooks/markdownLink'
+import { useSessionComposer } from '../hooks/useSessionComposer'
 import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
@@ -28,10 +56,38 @@ import {
 } from '../utils/outputTrim'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
+import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { WorkflowCanvas } from './WorkflowCanvas'
 
-const CHAT_MESSAGE_GAP = 12
+const CHAT_MESSAGE_GAP = 18
+
+const STARTER_PROMPTS = [
+  {
+    icon: FileSearch,
+    title: '梳理项目架构',
+    desc: '快速了解目录结构、核心入口与关键数据流',
+    prompt: '请帮我梳理当前项目的目录结构、核心模块职责和主要入口文件，用简明列表说明。'
+  },
+  {
+    icon: GitBranch,
+    title: '审查未提交改动',
+    desc: '检查工作区 diff 的潜在 bug、边界风险与改进点',
+    prompt: '请检查当前工作区的未提交改动，按风险级别指出潜在问题、边界遗漏和改进建议。'
+  },
+  {
+    icon: Code2,
+    title: '定位并修复问题',
+    desc: '结合日志或报错追踪根因并给出最小修改方案',
+    prompt: '帮我定位一个问题：'
+  },
+  {
+    icon: Sparkles,
+    title: '补充关键单元测试',
+    desc: '针对核心边界逻辑补齐高价值自动化测试',
+    prompt: '请查看当前项目核心模块并识别最值得补齐的边界单元测试场景。'
+  }
+] as const
 
 function formatTokenCount(n: number | null | undefined): string {
   if (!n || n <= 0) return '0'
@@ -45,14 +101,14 @@ function renderMarkdownHtml(md: string): string {
 }
 
 function estimateMessageCardHeight(msg: ChatMessage): number {
-  if (msg.role === 'checkpoint') return 92
-  const contentLines = Math.max(1, Math.ceil(msg.content.length / 72))
+  if (msg.role === 'checkpoint') return 88
+  const contentLines = Math.max(1, Math.ceil(msg.content.length / 78))
   const explicitLines = msg.content.split('\n').length
   const effectiveLines = Math.min(40, Math.max(contentLines, explicitLines))
-  const toolExtra = msg.toolCalls && msg.toolCalls.length > 0 ? 40 : 0
+  const toolExtra = msg.toolCalls && msg.toolCalls.length > 0 ? 42 : 0
   const thinkingExtra = msg.thinking ? 36 : 0
   const warnExtra = msg.warnings && msg.warnings.length > 0 ? 34 : 0
-  return Math.max(76, 56 + effectiveLines * 20 + toolExtra + thinkingExtra + warnExtra)
+  return Math.max(64, 48 + effectiveLines * 22 + toolExtra + thinkingExtra + warnExtra)
 }
 
 const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
@@ -81,11 +137,20 @@ const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
     [tc.outputPreview]
   )
 
+  const statusIcon =
+    tc.status === 'running' ? (
+      <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+    ) : tc.status === 'error' ? (
+      <XCircle size={12} style={{ color: 'var(--red)', flexShrink: 0 }} />
+    ) : (
+      <CheckCircle2 size={12} style={{ color: 'var(--green)', flexShrink: 0 }} />
+    )
+
   return (
     <div className="tool-call-row">
       <div className="tool-call-header">
-        <span className="badge">{tc.status}</span>
-        <strong>{tc.name}</strong>
+        {statusIcon}
+        <strong style={{ color: 'var(--text-0)' }}>{tc.name}</strong>
         {argsView && (
           <span className="tool-call-args">
             {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
@@ -97,7 +162,7 @@ const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
             className="ghost tool-call-toggle"
             onClick={() => setArgsExpanded((v) => !v)}
           >
-            {argsExpanded ? '收起参数' : `展开参数 (+${argsView.omittedChars} 字符)`}
+            {argsExpanded ? '收起参数' : `展开 (+${argsView.omittedChars})`}
           </button>
         )}
       </div>
@@ -117,7 +182,7 @@ const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
             >
               {outputExpanded
                 ? '收起输出'
-                : `展开完整输出 (共 ${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
+                : `展开完整输出 (${outputView.originalLines} 行 / ${outputView.originalChars} 字符)`}
             </button>
           )}
         </div>
@@ -129,9 +194,11 @@ const ToolCallItemView: React.FC<{ tc: ChatToolCallItem }> = memo(({ tc }) => {
 interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
+  onReusePrompt?: (text: string) => void
 }
 
-const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine }) => {
+const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine, onReusePrompt }) => {
+  const [copied, setCopied] = useState(false)
   const renderedHtml = useMemo(
     () =>
       renderMarkdownHtml(
@@ -140,80 +207,170 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine }) =
     [msg.role, msg.checkpoint, msg.content]
   )
 
+  const handleCopy = () => {
+    void navigator.clipboard.writeText(msg.content)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1600)
+  }
+
+  const timeLabel = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+
   if (msg.role === 'checkpoint' && msg.checkpoint) {
     return (
-      <div className="msg-card checkpoint">
-        <div className="msg-meta">
-          <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
-          <span>{msg.checkpoint.triggerReason}</span>
+      <div className="msg-row checkpoint">
+        <div className="msg-card checkpoint">
+          <div className="msg-meta">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#c4b5fd' }}>
+              <Minimize2 size={12} />
+              <strong>Checkpoint {msg.checkpoint.checkpointId}</strong>
+            </span>
+            <span>{msg.checkpoint.triggerReason}</span>
+          </div>
+          <details className="fold-box" style={{ marginBottom: 0 }}>
+            <summary>
+              <FileText size={12} />
+              <span>查看已落盘 Checkpoint 摘要 ({msg.checkpoint.filePath})</span>
+            </summary>
+            <div
+              className="md-body"
+              style={{ marginTop: 8 }}
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
+          </details>
         </div>
-        <details className="fold-box">
-          <summary>查看已落盘 Checkpoint 摘要 ({msg.checkpoint.filePath})</summary>
+      </div>
+    )
+  }
+
+  if (msg.role === 'user') {
+    return (
+      <div className="msg-row user">
+        <div className="msg-bubble-user">
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+              {msg.attachments.map((att) => (
+                <span key={att.id} className="badge">
+                  <Paperclip size={11} />
+                  {att.fileName}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-        </details>
+        </div>
+        <div className="msg-user-footer">
+          <span>{timeLabel}</span>
+          <button type="button" className="icon-btn icon-btn-sm" title="复制内容" onClick={handleCopy}>
+            {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
+          </button>
+          {onReusePrompt && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="填回输入框编辑重发"
+              onClick={() => onReusePrompt(msg.content)}
+            >
+              <CornerUpLeft size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  if (msg.role === 'system') {
+    return (
+      <div className="msg-row system">
+        <div className="msg-card system">
+          <div className="msg-header">
+            <div className="msg-header-left">
+              <span className="msg-avatar system">
+                <ArrowLeftRight size={11} />
+              </span>
+              <strong style={{ color: '#93c5fd' }}>跨引擎交接上下文</strong>
+              <span>· {timeLabel}</span>
+            </div>
+          </div>
+          <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+        </div>
       </div>
     )
   }
 
   return (
-    <div className={`msg-card ${msg.role}`}>
-      <div className="msg-meta">
-        <strong>
-          {msg.role === 'user'
-            ? '你'
-            : msg.role === 'system'
-              ? '系统 · 跨引擎交接'
-              : engine.toUpperCase()}
-        </strong>
-        <span>{new Date(msg.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
-      </div>
-
-      {msg.warnings && msg.warnings.length > 0 && (
-        <div
-          style={{
-            marginBottom: 8,
-            padding: '6px 8px',
-            borderRadius: 5,
-            background: 'rgba(245, 158, 11, 0.12)',
-            color: '#fcd34d',
-            fontSize: 12
-          }}
-        >
-          {msg.warnings.map((w, idx) => (
-            <div key={idx}>⚠ {w}</div>
-          ))}
+    <div className="msg-row assistant">
+      <div className="msg-article-assistant">
+        <div className="msg-header">
+          <div className="msg-header-left">
+            <span className={`msg-avatar ${engine}`}>
+              <Bot size={12} />
+            </span>
+            <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
+              {engine === 'agy' ? 'Antigravity' : 'Codex'}
+            </strong>
+            <span>{timeLabel}</span>
+          </div>
+          <div className="msg-actions">
+            <button type="button" className="icon-btn icon-btn-sm" title="复制 Markdown" onClick={handleCopy}>
+              {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
+            </button>
+          </div>
         </div>
-      )}
 
-      {msg.thinking && (
-        <details className="fold-box">
-          <summary>思考过程</summary>
-          <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0' }}>{msg.thinking}</pre>
-        </details>
-      )}
-
-      {msg.toolCalls && msg.toolCalls.length > 0 && (
-        <details className="fold-box">
-          <summary>工具调用 ({msg.toolCalls.length})</summary>
-          <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {msg.toolCalls.map((tc) => (
-              <ToolCallItemView key={tc.callId} tc={tc} />
+        {msg.warnings && msg.warnings.length > 0 && (
+          <div
+            style={{
+              marginBottom: 8,
+              padding: '6px 10px',
+              borderRadius: 8,
+              background: 'rgba(251, 191, 36, 0.1)',
+              border: '1px solid rgba(251, 191, 36, 0.25)',
+              color: '#fcd34d',
+              fontSize: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3
+            }}
+          >
+            {msg.warnings.map((w, idx) => (
+              <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                <span>{w}</span>
+              </div>
             ))}
           </div>
-        </details>
-      )}
+        )}
 
-      {msg.attachments && msg.attachments.length > 0 && (
-        <div style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
-          {msg.attachments.map((att) => (
-            <span key={att.id} className="badge">
-              📎 {att.fileName}
-            </span>
-          ))}
-        </div>
-      )}
+        {msg.thinking && (
+          <details className="fold-box thinking-fold">
+            <summary>
+              <Brain size={13} style={{ color: '#c4b5fd' }} />
+              <span>思考过程</span>
+            </summary>
+            <pre className="thinking-pre">{msg.thinking}</pre>
+          </details>
+        )}
 
-      <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+        {msg.toolCalls && msg.toolCalls.length > 0 && (
+          <details className="fold-box">
+            <summary>
+              <Wrench size={12} style={{ color: 'var(--text-2)' }} />
+              <span>工具调用 · {msg.toolCalls.length} 步</span>
+            </summary>
+            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {msg.toolCalls.map((tc) => (
+                <ToolCallItemView key={tc.callId} tc={tc} />
+              ))}
+            </div>
+          </details>
+        )}
+
+        <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+      </div>
     </div>
   )
 })
@@ -224,7 +381,10 @@ export const ChatPane: React.FC = () => {
     sessions,
     activeSessionId,
     selectedProjectId,
+    settings,
     selectSession,
+    createSession,
+    addProjectViaDialog,
     refreshWorkspace,
     updateSession,
     setUsageReportOpen
@@ -234,6 +394,7 @@ export const ChatPane: React.FC = () => {
     streamingBySession,
     usageSummaryBySession,
     liveUsageBySession,
+    modelsBySession,
     approvalsBySession,
     sendingBySession,
     resumingBySession,
@@ -272,8 +433,7 @@ export const ChatPane: React.FC = () => {
     [projects, activeSession, selectedProjectId]
   )
 
-  const [atQuery, setAtQuery] = useState<string | null>(null)
-  const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
+  const [tagsOpen, setTagsOpen] = useState(false)
   const [tagDraft, setTagDraft] = useState('')
   const [exportOpen, setExportOpen] = useState(false)
   const [exportOpts, setExportOpts] = useState({
@@ -283,8 +443,31 @@ export const ChatPane: React.FC = () => {
   })
   const [exportNotice, setExportNotice] = useState<string | null>(null)
   const [resumeNotice, setResumeNotice] = useState<string | null>(null)
-  const { draft: promptText, setDraft: setPromptText, attachments, setAttachments, handlePaste } =
-    useSessionComposer(activeSessionId, setResumeNotice)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
+  const [focusSignal, setFocusSignal] = useState(0)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
+
+  // Quick Launcher state when no session is selected
+  const [quickPrompt, setQuickPrompt] = useState('')
+  const [quickEngine, setQuickEngine] = useState<EngineId>(settings?.defaultEngine ?? 'agy')
+  const [quickMode, setQuickMode] = useState<UnifiedMode>(settings?.defaultMode ?? 'approve-edits')
+  const [quickLaunching, setQuickLaunching] = useState(false)
+  const quickComposingRef = useRef(false)
+
+  const {
+    draft: promptText,
+    setDraft: setPromptText,
+    attachments,
+    setAttachments,
+    previewUrls,
+    stageImageFiles,
+    removeAttachment,
+    handlePaste,
+    history,
+    pushHistory
+  } = useSessionComposer(activeSessionId, setResumeNotice)
+
   const [workflowOpen, setWorkflowOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
@@ -292,11 +475,26 @@ export const ChatPane: React.FC = () => {
   const isNearBottomRef = useRef(true)
 
   useEffect(() => {
+    if (activeProject) {
+      setQuickEngine(activeProject.defaultEngine)
+    }
+  }, [activeProject])
+
+  useEffect(() => {
+    if (!caps.canUseAutoMode && quickMode === 'auto') {
+      setQuickMode('approve-edits')
+    }
+  }, [caps.canUseAutoMode, quickMode])
+
+  useEffect(() => {
     if (activeSessionId) {
       void loadSession(activeSessionId)
       void loadSessionWorkflows(activeSessionId)
       closeHandoffDrawer()
       setSwitchModalOpen(false)
+      setTagsOpen(false)
+      setExportOpen(false)
+      setEditingTitle(false)
     }
   }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer])
 
@@ -337,6 +535,10 @@ export const ChatPane: React.FC = () => {
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
+  const availableModels = useMemo(
+    () => (activeSessionId ? modelsBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, modelsBySession]
+  )
   const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
@@ -372,7 +574,7 @@ export const ChatPane: React.FC = () => {
   const estimateMessageHeight = useCallback(
     (index: number) => {
       const m = messages[index]
-      return m ? estimateMessageCardHeight(m) : 96
+      return m ? estimateMessageCardHeight(m) : 88
     },
     [messages]
   )
@@ -399,6 +601,7 @@ export const ChatPane: React.FC = () => {
   useEffect(() => {
     resetMessageMeasurements()
     isNearBottomRef.current = true
+    setShowScrollBottom(false)
   }, [activeSessionId, resetMessageMeasurements])
 
   useEffect(() => {
@@ -408,20 +611,13 @@ export const ChatPane: React.FC = () => {
     onVirtualScroll()
   }, [activeSessionId, messages.length, streaming?.text.length, onVirtualScroll])
 
-  // @file fuzzy path autocomplete
-  useEffect(() => {
-    if (!activeProject || atQuery === null) {
-      setAtMatches([])
-      return
-    }
-    let cancelled = false
-    void transport.searchProjectFiles(activeProject.id, atQuery, 10).then((res) => {
-      if (!cancelled) setAtMatches(res)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [activeProject, atQuery])
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    isNearBottomRef.current = true
+    setShowScrollBottom(false)
+  }, [])
 
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
@@ -430,11 +626,38 @@ export const ChatPane: React.FC = () => {
   const contextBarClass =
     contextRatio >= 0.85 ? 'danger' : contextRatio >= 0.65 ? 'warn' : ''
 
-  // Unified Markdown Link Interceptor (Invariant #7: UTF-8 decode + open in Right Workbench, NEVER external browser for workspace files)
+  // Unified Markdown click handler: code block copy button + workspace link interceptor (Invariant #7)
   const handleMarkdownClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    const copyBtn = (e.target as HTMLElement).closest('button[data-copy-code="1"]') as HTMLButtonElement | null
+    if (copyBtn) {
+      e.preventDefault()
+      e.stopPropagation()
+      const block = copyBtn.closest('.md-code-block')
+      const codeText = block?.querySelector('pre code')?.textContent ?? ''
+      if (codeText) {
+        try {
+          await navigator.clipboard.writeText(codeText)
+          const orig = copyBtn.textContent
+          copyBtn.textContent = '已复制 ✓'
+          copyBtn.classList.add('copied')
+          window.setTimeout(() => {
+            copyBtn.textContent = orig || '复制'
+            copyBtn.classList.remove('copied')
+          }, 1500)
+        } catch {
+          // ignore clipboard errors
+        }
+      }
+      return
+    }
+
     try {
-      await handleMarkdownLink(e, activeProject?.id, (rel, range) => openFilePreview(activeProject!.id, rel, range))
-    } catch (err) { setResumeNotice(String(err)) }
+      await handleMarkdownLink(e, activeProject?.id, (rel, range) =>
+        openFilePreview(activeProject!.id, rel, range)
+      )
+    } catch (err) {
+      setResumeNotice(String(err))
+    }
   }
 
   const handleMarkdownContextMenu = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -533,24 +756,13 @@ export const ChatPane: React.FC = () => {
     })
   }
 
-  const handleInputChange = (value: string) => {
-    setPromptText(value)
-    const match = value.match(/(?:^|\s)@([^\s@]*)$/)
-    setAtQuery(match ? match[1] : null)
-  }
-
-  const handleInsertAtFile = (relPath: string) => {
-    setPromptText((prev) => prev.replace(/@([^\s@]*)$/, `@${relPath} `))
-    setAtQuery(null)
-    setAtMatches([])
-  }
-
   const handleSend = async () => {
     if (!activeSession || !promptText.trim() || isSending || runningWorkflow) return
     const submittedRaw = promptText
     const text = submittedRaw.trim()
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
+    pushHistory(text, activeSession.id)
     const ok = await sendPrompt({
       sessionId: activeSession.id,
       text,
@@ -561,7 +773,6 @@ export const ChatPane: React.FC = () => {
     if (ok) {
       setPromptText((prev) => (prev === submittedRaw ? '' : prev))
       setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)))
-      setAtQuery(null)
     }
   }
 
@@ -570,12 +781,17 @@ export const ChatPane: React.FC = () => {
     await setMode(activeSession.id, mode)
   }
 
+  const handleModelChange = async (model: string | null) => {
+    if (!activeSession) return
+    await updateSession(activeSession.id, { model })
+  }
+
   const handleResumeSession = async () => {
     if (!activeSession || isResuming || isSending || runningWorkflow) return
     const ok = await resumeSession(activeSession.id)
     if (ok) {
       setResumeNotice('已重启底层 CLI 并恢复会话连接，可继续发送指令。')
-      setTimeout(() => setResumeNotice(null), 4000)
+      window.setTimeout(() => setResumeNotice(null), 4000)
     }
   }
 
@@ -588,7 +804,46 @@ export const ChatPane: React.FC = () => {
     } else if (res.savedPath) {
       setExportNotice(`已导出至 ${res.savedPath}`)
     }
-    setTimeout(() => setExportNotice(null), 4000)
+    window.setTimeout(() => setExportNotice(null), 4000)
+  }
+
+  const handleSlashCommand = (commandId: string) => {
+    if (!activeSession) return
+    switch (commandId) {
+      case 'compact':
+        if (!isSending && !runningWorkflow) void triggerCompact(activeSession.id)
+        break
+      case 'switch':
+        if (!isSending && !runningWorkflow) setSwitchModalOpen(true)
+        break
+      case 'workflow':
+        setWorkflowOpen((v) => !v)
+        break
+      case 'export':
+        setExportOpen(true)
+        break
+      case 'readonly':
+        void handleModeChange('read-only')
+        break
+      case 'approve':
+        void handleModeChange('approve-edits')
+        break
+      case 'auto':
+        if (caps.canUseAutoMode) void handleModeChange('auto')
+        break
+      case 'usage':
+        setUsageReportOpen(true)
+        break
+      case 'new':
+        if (activeProject) {
+          void createSession({
+            projectId: activeProject.id,
+            engine: activeSession.engine,
+            mode: activeSession.mode
+          })
+        }
+        break
+    }
   }
 
   const handleEngineSwitched = async (
@@ -613,155 +868,421 @@ export const ChatPane: React.FC = () => {
     }
   }
 
+  const handleReusePrompt = useCallback(
+    (text: string) => {
+      setPromptText(text)
+      setFocusSignal((n) => n + 1)
+    },
+    [setPromptText]
+  )
+
+  const handleQuickStartSession = async (overridePrompt?: string) => {
+    if (!activeProject || quickLaunching) return
+    const text = (overridePrompt ?? quickPrompt).trim()
+    setQuickLaunching(true)
+    try {
+      const created = await createSession({
+        projectId: activeProject.id,
+        engine: quickEngine,
+        mode: !caps.canUseAutoMode && quickMode === 'auto' ? 'approve-edits' : quickMode
+      })
+      setQuickPrompt('')
+      if (text) {
+        void sendPrompt({
+          sessionId: created.id,
+          text,
+          mode: created.mode,
+          model: created.model
+        })
+      }
+    } finally {
+      setQuickLaunching(false)
+    }
+  }
+
+  // Empty state: No active session selected — Cursor/Codex-style instant launcher
   if (!activeSession) {
     return (
-      <section className="panel" style={{ alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <div style={{ textAlign: 'center', maxWidth: 420, color: 'var(--text-1)' }}>
-          <h3 style={{ margin: '0 0 8px', color: 'var(--text-0)' }}>未选择活跃会话</h3>
-          <p style={{ margin: 0, lineHeight: 1.6 }}>
-            你可以在左侧任意项目下点击 <strong>+</strong> 创建 <code>agy</code> 或{' '}
-            <code>codex</code> 会话；即使不开启任何会话，右侧工作台（文件树、VCS、终端）也已独立可用。
-          </p>
+      <section className="panel chat-pane">
+        <div className="chat-empty-state">
+          <div className="chat-empty-hero">
+            <div className="chat-empty-icon">
+              <Sparkles size={22} strokeWidth={1.9} />
+            </div>
+            <h2>
+              {activeProject ? `在「${activeProject.name}」开始新对话` : '欢迎使用 Patchbay'}
+            </h2>
+            <p>
+              {activeProject
+                ? '直接输入指令即可创建会话并开聊，支持 Antigravity 与 Codex 双引擎协同；右侧文件树、Diff、Git/SVN 与终端已独立就绪。'
+                : '在左侧添加本地项目目录后即可启动 Antigravity 或 Codex 会话，并获得全文内联 Diff、Git/SVN 审阅与 Token 可观测能力。'}
+            </p>
+          </div>
+
+          {activeProject ? (
+            <>
+              <div className="quick-launcher-card">
+                <textarea
+                  rows={3}
+                  className="composer-textarea"
+                  style={{ minHeight: 64, padding: '4px 4px 0' }}
+                  placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述你想在 ${activeProject.name} 中完成的任务… (Enter 立即创建并发送)`}
+                  value={quickPrompt}
+                  disabled={quickLaunching}
+                  onChange={(e) => setQuickPrompt(e.target.value)}
+                  onCompositionStart={() => {
+                    quickComposingRef.current = true
+                  }}
+                  onCompositionEnd={() => {
+                    quickComposingRef.current = false
+                  }}
+                  onKeyDown={(e) => {
+                    if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                      return
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+                      e.preventDefault()
+                      if (quickPrompt.trim()) void handleQuickStartSession()
+                    }
+                  }}
+                />
+                <div className="composer-toolbar" style={{ padding: '4px 0 0' }}>
+                  <div className="composer-toolbar-left">
+                    <div className="mode-lock">
+                      <button
+                        type="button"
+                        className={quickEngine === 'agy' ? 'active' : ''}
+                        onClick={() => setQuickEngine('agy')}
+                      >
+                        Antigravity
+                      </button>
+                      <button
+                        type="button"
+                        className={quickEngine === 'codex' ? 'active auto' : ''}
+                        onClick={() => setQuickEngine('codex')}
+                      >
+                        Codex
+                      </button>
+                    </div>
+
+                    <div className="mode-lock">
+                      <button
+                        type="button"
+                        className={quickMode === 'read-only' ? 'active readonly' : ''}
+                        onClick={() => setQuickMode('read-only')}
+                      >
+                        <Shield size={12} />
+                        只读
+                      </button>
+                      <button
+                        type="button"
+                        className={quickMode === 'approve-edits' ? 'active' : ''}
+                        onClick={() => setQuickMode('approve-edits')}
+                      >
+                        <Hand size={12} />
+                        审批
+                      </button>
+                      <button
+                        type="button"
+                        className={quickMode === 'auto' ? 'active auto' : ''}
+                        disabled={!caps.canUseAutoMode}
+                        onClick={() => setQuickMode('auto')}
+                      >
+                        <Zap size={12} />
+                        自动
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="composer-toolbar-right">
+                    <button
+                      type="button"
+                      disabled={quickLaunching}
+                      onClick={() => void handleQuickStartSession('')}
+                    >
+                      仅建空白会话
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-send-btn"
+                      disabled={quickLaunching || !quickPrompt.trim()}
+                      title="创建会话并发送"
+                      onClick={() => void handleQuickStartSession()}
+                    >
+                      {quickLaunching ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <ArrowUp size={16} strokeWidth={2.4} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="starter-grid">
+                {STARTER_PROMPTS.map((item) => {
+                  const Icon = item.icon
+                  return (
+                    <button
+                      key={item.title}
+                      type="button"
+                      className="starter-card"
+                      disabled={quickLaunching}
+                      onClick={() => setQuickPrompt(item.prompt)}
+                    >
+                      <span className="starter-card-title">
+                        <Icon size={13} style={{ color: '#93c5fd' }} />
+                        {item.title}
+                      </span>
+                      <span className="starter-card-desc">{item.desc}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              style={{ padding: '8px 16px', fontSize: 13 }}
+              disabled={!caps.canManageHostProjects}
+              onClick={() => void addProjectViaDialog()}
+            >
+              添加本地项目目录
+            </button>
+          )}
         </div>
       </section>
     )
   }
 
+  const commitTitleRename = () => {
+    const trimmed = titleDraft.trim()
+    setEditingTitle(false)
+    if (trimmed && trimmed !== activeSession.title) {
+      void updateSession(activeSession.id, { title: trimmed })
+    }
+  }
+
   return (
-    <section className="panel">
-      {/* Top Bar: Engine/Model + Live Context Bar + Cumulative Token & Export */}
-      <div className="panel-header" style={{ flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+    <section className="panel chat-pane">
+      {/* Sleek Single-Row Session Header */}
+      <div className="chat-header">
+        <div className="chat-header-left">
           <span className={`badge ${activeSession.engine}`}>
-            {activeSession.engine === 'agy' ? 'AGY ACP' : 'Codex App-Server'}
+            {activeSession.engine === 'agy' ? 'AGY' : 'Codex'}
           </span>
-          <strong className="ellipsis" style={{ maxWidth: 180 }} title={activeSession.title}>
-            {activeSession.title}
-          </strong>
-          {activeSession.model && <span className="badge">{activeSession.model}</span>}
+
+          {editingTitle ? (
+            <input
+              className="chat-title-input"
+              value={titleDraft}
+              autoFocus
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={commitTitleRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitTitleRename()
+                if (e.key === 'Escape') setEditingTitle(false)
+              }}
+            />
+          ) : (
+            <strong
+              className="chat-title-text ellipsis"
+              title={`${activeSession.title}（双击重命名）`}
+              onDoubleClick={() => {
+                setTitleDraft(activeSession.title)
+                setEditingTitle(true)
+              }}
+            >
+              {activeSession.title}
+            </strong>
+          )}
+
+          {activeSession.tags.length > 0 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {activeSession.tags.slice(0, 2).map((tag) => (
+                <span key={tag} className="badge" style={{ fontSize: 10.5 }}>
+                  #{tag}
+                </span>
+              ))}
+              {activeSession.tags.length > 2 && (
+                <span className="badge" style={{ fontSize: 10.5 }}>
+                  +{activeSession.tags.length - 2}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div className="context-bar" title="实时上下文窗口占用">
-            <span>
-              Context {formatTokenCount(contextUsed)}/{formatTokenCount(contextWindow)}
-            </span>
+        <div className="chat-header-right">
+          {/* Live Context Window Meter (Pain point #1) */}
+          <div
+            className="context-bar"
+            title={`实时上下文窗口：${formatTokenCount(contextUsed)} / ${formatTokenCount(contextWindow)} (${Math.round(contextRatio * 100)}%)`}
+          >
             <div className="context-track">
               <div
                 className={`context-fill ${contextBarClass}`}
                 style={{ width: `${Math.round(contextRatio * 100)}%` }}
               />
             </div>
-            <span>{Math.round(contextRatio * 100)}%</span>
+            <span style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
+              {Math.round(contextRatio * 100)}%
+            </span>
           </div>
 
+          {/* Token & Cache Hit Rate Pill -> Usage Report Modal (Pain point #9) */}
           <button
-            className="badge"
-            style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
-            title={`点击查看多维 Token 账本报表 | Input: ${usageSummary?.inputTokens ?? 0} | Output: ${usageSummary?.outputTokens ?? 0} | CacheRead: ${usageSummary?.cachedReadTokens ?? 0} | CacheWrite: ${usageSummary?.cachedWriteTokens ?? 0} | Reasoning: ${usageSummary?.reasoningTokens ?? 0}`}
+            type="button"
+            className="ghost"
+            style={{ fontSize: 11, fontFamily: 'var(--mono)', padding: '3px 7px' }}
+            title={`点击查看多维 Token 账本报表 | Input: ${usageSummary?.inputTokens ?? 0} | Output: ${usageSummary?.outputTokens ?? 0} | CacheRead: ${usageSummary?.cachedReadTokens ?? 0} | Reasoning: ${usageSummary?.reasoningTokens ?? 0}`}
             onClick={() => setUsageReportOpen(true)}
           >
             ↑{formatTokenCount(usageSummary?.inputTokens)} ↓
-            {formatTokenCount(usageSummary?.outputTokens)} · 缓存{' '}
+            {formatTokenCount(usageSummary?.outputTokens)} ·{' '}
             {((usageSummary?.cacheHitRate ?? 0) * 100).toFixed(0)}%
           </button>
 
           <button
-            title="在目标引擎下创建关联续接会话并生成交接包（原会话保持独立）"
+            type="button"
+            className={`icon-btn ${tagsOpen ? 'is-active' : ''}`}
+            title="管理会话标签"
+            onClick={() => {
+              setTagsOpen((v) => !v)
+              setExportOpen(false)
+            }}
+          >
+            <Tag size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title="切换引擎继续（生成跨引擎交接包，原会话保持独立）"
             disabled={Boolean(runningWorkflow) || isSending}
             onClick={() => setSwitchModalOpen(true)}
           >
-            ⇄ 切换引擎继续
+            <ArrowLeftRight size={14} />
           </button>
+
           <button
-            title="手动生成 Checkpoint 并压缩上下文"
+            type="button"
+            className="icon-btn"
+            title="手动生成 Checkpoint 并压缩上下文 (/compact)"
             disabled={Boolean(runningWorkflow) || isSending}
             onClick={() => void triggerCompact(activeSession.id)}
           >
-            压缩
+            <Minimize2 size={14} />
           </button>
-          <button onClick={() => setExportOpen(!exportOpen)}>导出 MD</button>
+
+          <button
+            type="button"
+            className={`icon-btn ${exportOpen ? 'is-active' : ''}`}
+            title="导出干净 GFM Markdown (/export)"
+            onClick={() => {
+              setExportOpen((v) => !v)
+              setTagsOpen(false)
+            }}
+          >
+            <Download size={14} />
+          </button>
         </div>
       </div>
 
-      {/* Session Tags Bar + Export Popover */}
-      <div
-        style={{
-          padding: '5px 12px',
-          borderBottom: '1px solid var(--border)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          background: 'var(--bg-1)',
-          flexWrap: 'wrap'
-        }}
-      >
-        <span style={{ fontSize: 11, color: 'var(--text-2)' }}>标签：</span>
-        {activeSession.tags.map((tag) => (
-          <span key={tag} className="badge">
-            #{tag}
-            <button
-              className="ghost"
-              style={{ padding: '0 2px', fontSize: 10 }}
-              onClick={() =>
-                void updateSession(activeSession.id, {
-                  tags: activeSession.tags.filter((t) => t !== tag)
-                })
+      {/* On-demand Tags Bar */}
+      {tagsOpen && (
+        <div className="chat-sub-popover">
+          <span style={{ color: 'var(--text-2)' }}>会话标签：</span>
+          {activeSession.tags.map((tag) => (
+            <span key={tag} className="badge">
+              #{tag}
+              <button
+                type="button"
+                className="ghost"
+                style={{ padding: '0 2px', fontSize: 10 }}
+                onClick={() =>
+                  void updateSession(activeSession.id, {
+                    tags: activeSession.tags.filter((t) => t !== tag)
+                  })
+                }
+              >
+                <X size={10} />
+              </button>
+            </span>
+          ))}
+          <input
+            placeholder="输入标签按回车添加..."
+            value={tagDraft}
+            autoFocus
+            onChange={(e) => setTagDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && tagDraft.trim()) {
+                const next = tagDraft.trim()
+                if (!activeSession.tags.includes(next)) {
+                  void updateSession(activeSession.id, {
+                    tags: [...activeSession.tags, next]
+                  })
+                }
+                setTagDraft('')
+              } else if (e.key === 'Escape') {
+                setTagsOpen(false)
               }
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        <input
-          placeholder="+ 标签回车"
-          value={tagDraft}
-          onChange={(e) => setTagDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && tagDraft.trim()) {
-              void updateSession(activeSession.id, {
-                tags: [...activeSession.tags, tagDraft.trim()]
-              })
-              setTagDraft('')
-            }
-          }}
-          style={{ width: 96, padding: '2px 6px', fontSize: 11 }}
-        />
+            }}
+            style={{ width: 140, height: 26, padding: '2px 8px', fontSize: 11.5 }}
+          />
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            style={{ marginLeft: 'auto' }}
+            onClick={() => setTagsOpen(false)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
-        {exportOpen && (
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-            <label>
-              <input
-                type="checkbox"
-                checked={exportOpts.includeUsageHeader}
-                onChange={(e) =>
-                  setExportOpts((o) => ({ ...o, includeUsageHeader: e.target.checked }))
-                }
-              />
-              Token头
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={exportOpts.includeToolCalls}
-                onChange={(e) =>
-                  setExportOpts((o) => ({ ...o, includeToolCalls: e.target.checked }))
-                }
-              />
-              工具块
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={exportOpts.includeThinking}
-                onChange={(e) =>
-                  setExportOpts((o) => ({ ...o, includeThinking: e.target.checked }))
-                }
-              />
-              思考
-            </label>
-            <button onClick={() => void handleExport(false)}>复制</button>
+      {/* On-demand Markdown Export Options Popover */}
+      {exportOpen && (
+        <div className="chat-sub-popover">
+          <span style={{ color: 'var(--text-2)', fontWeight: 600 }}>导出 GFM Markdown：</span>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={exportOpts.includeUsageHeader}
+              onChange={(e) =>
+                setExportOpts((o) => ({ ...o, includeUsageHeader: e.target.checked }))
+              }
+            />
+            Token 头
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={exportOpts.includeToolCalls}
+              onChange={(e) =>
+                setExportOpts((o) => ({ ...o, includeToolCalls: e.target.checked }))
+              }
+            />
+            工具块
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={exportOpts.includeThinking}
+              onChange={(e) =>
+                setExportOpts((o) => ({ ...o, includeThinking: e.target.checked }))
+              }
+            />
+            思考过程
+          </label>
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button type="button" onClick={() => void handleExport(false)}>
+              <Copy size={12} />
+              复制
+            </button>
             <button
+              type="button"
               className="primary"
               disabled={!caps.canSaveExportToHostDisk}
               title={
@@ -771,26 +1292,36 @@ export const ChatPane: React.FC = () => {
               }
               onClick={() => void handleExport(true)}
             >
+              <Download size={12} />
               保存 .md
             </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              onClick={() => setExportOpen(false)}
+            >
+              <X size={13} />
+            </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Session Lineage Bar (Parent <-> Child Bidirectional Jump + Handoff Preview) */}
       {lineage && (lineage.parent || lineage.children.length > 0 || lineage.handoffFileName) && (
         <div className="lineage-bar">
           {lineage.parent && (
             <button
+              type="button"
               className="lineage-chip"
               title={`跳回源会话：${lineage.parent.title}`}
               onClick={() => void selectSession(lineage.parent!.id)}
             >
-              <span>↳ 续接自</span>
+              <ChevronRight size={12} />
+              <span>续接自</span>
               <span className={`badge ${lineage.parent.engine}`}>
                 {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
               </span>
-              <span className="ellipsis" style={{ maxWidth: 180 }}>
+              <span className="ellipsis" style={{ maxWidth: 160 }}>
                 {lineage.parent.title}
               </span>
             </button>
@@ -798,26 +1329,29 @@ export const ChatPane: React.FC = () => {
 
           {lineage.handoffFileName && (
             <button
+              type="button"
               className="lineage-chip"
               title={`查看跨引擎交接包：${lineage.handoffFileName}`}
               onClick={() => void openHandoffDrawer(activeSession.id, lineage.handoffFileName!)}
             >
-              <span>📄 查看交接包</span>
+              <FileText size={12} />
+              <span>查看交接包</span>
             </button>
           )}
 
           {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
-            <span className="badge" style={{ background: 'rgba(59, 130, 246, 0.2)', color: '#93c5fd' }}>
+            <span className="badge" style={{ background: 'rgba(79, 140, 255, 0.16)', color: '#93c5fd' }}>
               首轮发送自动注入交接上下文
             </span>
           )}
 
           {lineage.children.length > 0 && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, color: 'var(--text-2)' }}>↪ 已切引擎续接：</span>
+              <span style={{ fontSize: 11, color: 'var(--text-2)' }}>续接子会话：</span>
               {lineage.children.map((child) => (
                 <button
                   key={child.id}
+                  type="button"
                   className="lineage-chip"
                   title={`跳转到续接会话：${child.title}`}
                   onClick={() => void selectSession(child.id)}
@@ -825,7 +1359,7 @@ export const ChatPane: React.FC = () => {
                   <span className={`badge ${child.engine}`}>
                     {child.engine === 'agy' ? 'AGY' : 'CDX'}
                   </span>
-                  <span className="ellipsis" style={{ maxWidth: 160 }}>
+                  <span className="ellipsis" style={{ maxWidth: 150 }}>
                     {child.title}
                   </span>
                 </button>
@@ -836,49 +1370,35 @@ export const ChatPane: React.FC = () => {
       )}
 
       {(exportNotice || resumeNotice) && (
-        <div
-          style={{
-            padding: '6px 12px',
-            background: 'rgba(34, 197, 94, 0.14)',
-            color: '#86efac',
-            fontSize: 12
-          }}
-        >
-          {resumeNotice ?? exportNotice}
+        <div className="chat-notice-banner">
+          <CheckCircle2 size={13} />
+          <span>{resumeNotice ?? exportNotice}</span>
         </div>
       )}
 
       {/* Pending Approvals Banner */}
       {approvals.length > 0 && (
-        <div
-          style={{
-            padding: 10,
-            background: 'rgba(245, 158, 11, 0.14)',
-            borderBottom: '1px solid rgba(245, 158, 11, 0.45)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8
-          }}
-        >
+        <div className="approval-banner">
           {approvals.map((req) => (
-            <div
-              key={req.requestId}
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
-            >
-              <div>
-                <strong style={{ color: '#fcd34d' }}>
-                  [待审批 · {req.kind === 'file' ? '文件修改' : req.kind === 'command' ? '命令执行' : '操作'}]
-                </strong>{' '}
-                <span>{req.summary}</span>
+            <div key={req.requestId} className="approval-row">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <strong style={{ color: '#fcd34d', fontSize: 12 }}>
+                  待审批 · {req.kind === 'file' ? '文件修改' : req.kind === 'command' ? '命令执行' : '操作'}
+                </strong>
+                <div style={{ color: 'var(--text-0)', fontSize: 12.5, marginTop: 2, wordBreak: 'break-word' }}>
+                  {req.summary}
+                </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                 <button
+                  type="button"
                   className="danger"
                   onClick={() => void respondApproval(activeSession.id, req.requestId, 'deny')}
                 >
                   拒绝
                 </button>
                 <button
+                  type="button"
                   className="primary"
                   onClick={() => void respondApproval(activeSession.id, req.requestId, 'allow')}
                 >
@@ -901,8 +1421,11 @@ export const ChatPane: React.FC = () => {
             </span>
           </div>
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            <button onClick={() => setWorkflowOpen(true)}>展开画布</button>
+            <button type="button" onClick={() => setWorkflowOpen(true)}>
+              展开画布
+            </button>
             <button
+              type="button"
               className="danger"
               onClick={() => void abortWorkflow(activeSession.id, runningWorkflow.runId)}
             >
@@ -912,7 +1435,7 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
-      {/* Cross-Agent Workflow Orchestration Canvas & Handoff Drawer */}
+      {/* Cross-Agent Workflow Orchestration Canvas */}
       {workflowOpen && (
         <WorkflowCanvas
           sessionId={activeSession.id}
@@ -924,253 +1447,226 @@ export const ChatPane: React.FC = () => {
         />
       )}
 
-      {/* Virtualized Messages Stream */}
-      <div
-        className="scroll-area chat-messages"
-        ref={scrollRef}
-        onScroll={() => {
-          const el = scrollRef.current
-          if (el) {
-            isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
-          }
-          onVirtualScroll()
-        }}
-        onClick={handleMarkdownClick}
-        onContextMenu={(e) => void handleMarkdownContextMenu(e)}
-      >
-        {messageRange.paddingTop > 0 && (
-          <div style={{ height: messageRange.paddingTop, flexShrink: 0 }} aria-hidden="true" />
-        )}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: CHAT_MESSAGE_GAP }}>
-          {visibleMessages.map((msg) => (
-            <div key={msg.id} ref={measureMessageEl(msg.id)}>
-              <ChatMessageCard msg={msg} engine={activeSession.engine} />
+      {/* Virtualized Conversation Stream */}
+      <div className="chat-scroll-wrap">
+        <div
+          className="scroll-area chat-messages"
+          ref={scrollRef}
+          onScroll={() => {
+            const el = scrollRef.current
+            if (el) {
+              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
+              isNearBottomRef.current = nearBottom
+              setShowScrollBottom(!nearBottom && messages.length > 2)
+            }
+            onVirtualScroll()
+          }}
+          onClick={handleMarkdownClick}
+          onContextMenu={(e) => void handleMarkdownContextMenu(e)}
+        >
+          {messages.length === 0 && !streaming && !displayErrorText ? (
+            <div className="chat-empty-state" style={{ paddingTop: 40 }}>
+              <div className="chat-empty-hero">
+                <div className="chat-empty-icon">
+                  <Bot size={22} strokeWidth={1.8} />
+                </div>
+                <h2>{activeSession.engine === 'agy' ? 'Antigravity 已就绪' : 'Codex 已就绪'}</h2>
+                <p>
+                  {activeProject ? `当前工作区：${activeProject.name}` : '准备就绪'} · 输入 <code>@</code>{' '}
+                  可模糊引用文件，输入 <code>/</code> 可调用快捷命令。
+                </p>
+              </div>
+              <div className="starter-grid">
+                {STARTER_PROMPTS.map((item) => {
+                  const Icon = item.icon
+                  return (
+                    <button
+                      key={item.title}
+                      type="button"
+                      className="starter-card"
+                      onClick={() => {
+                        setPromptText(item.prompt)
+                        setFocusSignal((n) => n + 1)
+                      }}
+                    >
+                      <span className="starter-card-title">
+                        <Icon size={13} style={{ color: '#93c5fd' }} />
+                        {item.title}
+                      </span>
+                      <span className="starter-card-desc">{item.desc}</span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-          ))}
-        </div>
-        {messageRange.paddingBottom > 0 && (
-          <div style={{ height: messageRange.paddingBottom, flexShrink: 0 }} aria-hidden="true" />
-        )}
-
-        {/* Live Streaming Turn Card */}
-        {streaming && (
-          <div className="msg-card assistant" style={{ borderColor: 'var(--accent)' }}>
-            <div className="msg-meta">
-              <strong>{activeSession.engine.toUpperCase()} · 输出中...</strong>
-            </div>
-            {streaming.warnings.length > 0 && (
-              <div style={{ color: '#fcd34d', fontSize: 12, marginBottom: 6 }}>
-                {streaming.warnings.map((w, i) => (
-                  <div key={i}>⚠ {w}</div>
+          ) : (
+            <div className="chat-column">
+              {messageRange.paddingTop > 0 && (
+                <div style={{ height: messageRange.paddingTop, flexShrink: 0 }} aria-hidden="true" />
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: CHAT_MESSAGE_GAP }}>
+                {visibleMessages.map((msg) => (
+                  <div key={msg.id} ref={measureMessageEl(msg.id)}>
+                    <ChatMessageCard
+                      msg={msg}
+                      engine={activeSession.engine}
+                      onReusePrompt={handleReusePrompt}
+                    />
+                  </div>
                 ))}
               </div>
-            )}
-            {streaming.thinking && (
-              <details className="fold-box" open>
-                <summary>思考中...</summary>
-                <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0' }}>{streaming.thinking}</pre>
-              </details>
-            )}
-            {streaming.toolCalls.length > 0 && (
-              <details className="fold-box" open>
-                <summary>工具执行 ({streaming.toolCalls.length})</summary>
-                <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {streaming.toolCalls.map((tc) => (
-                    <ToolCallItemView key={tc.callId} tc={tc} />
-                  ))}
-                </div>
-              </details>
-            )}
-            <div
-              className="md-body"
-              dangerouslySetInnerHTML={{
-                __html: renderMarkdownHtml(streaming.text || '_正在等待模型响应..._')
-              }}
-            />
-          </div>
-        )}
-
-        {displayErrorText && (
-          <div
-            style={{
-              padding: 10,
-              borderRadius: 6,
-              background: 'rgba(239, 68, 68, 0.14)',
-              border: '1px solid rgba(239, 68, 68, 0.45)',
-              color: '#fca5a5',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              flexWrap: 'wrap'
-            }}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span
-                  className="badge"
-                  style={{ background: 'rgba(239, 68, 68, 0.25)', color: '#fecaca' }}
-                >
-                  {errorKindLabel}
-                </span>
-                {canResumeSession && (
-                  <span style={{ fontSize: 11, color: '#fecaca', opacity: 0.85 }}>
-                    可保留历史上下文一键续接
-                  </span>
-                )}
-              </div>
-              <div style={{ wordBreak: 'break-word' }}>{displayErrorText}</div>
-            </div>
-
-            {canResumeSession && (
-              <button
-                type="button"
-                className="primary"
-                disabled={isResuming || isSending || Boolean(runningWorkflow)}
-                title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
-                onClick={() => void handleResumeSession()}
-                style={{ flexShrink: 0 }}
-              >
-                {isResuming ? '恢复中...' : '恢复会话 (Resume)'}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Composer with Persistent 3-Mode Lock, @file Autocomplete & Paste Image */}
-      <div
-        style={{
-          padding: 10,
-          borderTop: '1px solid var(--border)',
-          background: 'var(--bg-0)',
-          position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8
-        }}
-      >
-        {atQuery !== null && atMatches.length > 0 && (
-          <div
-            style={{
-              position: 'absolute',
-              bottom: '100%',
-              left: 10,
-              right: 10,
-              maxHeight: 180,
-              overflowY: 'auto',
-              background: 'var(--bg-2)',
-              border: '1px solid var(--border)',
-              borderRadius: 6,
-              boxShadow: '0 -8px 24px rgba(0,0,0,0.4)',
-              zIndex: 50
-            }}
-          >
-            {atMatches.map((m) => (
-              <div
-                key={m.relPath}
-                className="tree-row"
-                onClick={() => handleInsertAtFile(m.relPath)}
-              >
-                <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{m.relPath}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {attachments.length > 0 && (
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {attachments.map((a) => (
-              <span key={a.id} className="badge">
-                🖼 {a.fileName}
-                <button
-                  className="ghost"
-                  style={{ padding: '0 2px' }}
-                  onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-
-        <textarea
-          rows={3}
-          placeholder="输入指令... 支持 @文件 补全、粘贴图片（自动暂存私有 tmp/）、Ctrl+Enter 发送"
-          value={promptText}
-          onChange={(e) => handleInputChange(e.target.value)}
-          onPaste={(e) => void handlePaste(e)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault()
-              void handleSend()
-            }
-          }}
-          style={{ width: '100%', resize: 'vertical' }}
-        />
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {/* Persistent 3-Mode Lock (Pain point #11) */}
-            <div className="mode-lock" title="三档权限模式锁（实时同步到底层 CLI）">
-              <button
-                className={activeSession.mode === 'read-only' ? 'active readonly' : ''}
-                onClick={() => void handleModeChange('read-only')}
-              >
-                🔒 只读
-              </button>
-              <button
-                className={activeSession.mode === 'approve-edits' ? 'active' : ''}
-                onClick={() => void handleModeChange('approve-edits')}
-              >
-                ✋ 审批
-              </button>
-              <button
-                className={activeSession.mode === 'auto' ? 'active auto' : ''}
-                disabled={!caps.canUseAutoMode}
-                title={caps.canUseAutoMode ? '自动执行模式' : caps.autoModeReason ?? undefined}
-                onClick={() => void handleModeChange('auto')}
-              >
-                ⚡ 自动
-              </button>
-            </div>
-
-            {/* Workflow Template Picker & Canvas Toggle */}
-            <button
-              className={workflowOpen ? 'primary' : ''}
-              title="展开/收起跨 Agent 编排模板画布与交接文档"
-              onClick={() => setWorkflowOpen((open) => !open)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            >
-              {runningWorkflow && <span className="status-dot running" />}
-              <span>编排模板 {workflowOpen ? '▴' : '▾'}</span>
-              {(sessionRuns.length > 0 || sessionHandoffs.length > 0) && (
-                <span className="badge">
-                  {sessionRuns.length > 0 ? `${sessionRuns.length}次` : `${sessionHandoffs.length}文档`}
-                </span>
+              {messageRange.paddingBottom > 0 && (
+                <div
+                  style={{ height: messageRange.paddingBottom, flexShrink: 0 }}
+                  aria-hidden="true"
+                />
               )}
-            </button>
-          </div>
 
-          <div style={{ display: 'flex', gap: 6 }}>
-            {isSending ? (
-              <button className="danger" onClick={() => void abortTurn(activeSession.id)}>
-                停止
-              </button>
-            ) : (
-              <button
-                className="primary"
-                disabled={!promptText.trim() || Boolean(runningWorkflow)}
-                title={runningWorkflow ? '当前会话正在执行跨 Agent 编排，完成后方可发送对话指令' : undefined}
-                onClick={() => void handleSend()}
-              >
-                {runningWorkflow ? '编排运行中...' : '发送 (Ctrl+Enter)'}
-              </button>
-            )}
-          </div>
+              {/* Live Streaming Turn */}
+              {streaming && (
+                <div className="msg-row assistant">
+                  <div className="msg-article-assistant streaming">
+                    <div className="msg-header">
+                      <div className="msg-header-left">
+                        <span className={`msg-avatar ${activeSession.engine}`}>
+                          <Loader2 size={12} className="spin" />
+                        </span>
+                        <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
+                          {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
+                        </strong>
+                        <span style={{ color: '#93c5fd' }}>正在生成…</span>
+                      </div>
+                    </div>
+
+                    {streaming.warnings.length > 0 && (
+                      <div style={{ color: '#fcd34d', fontSize: 12, marginBottom: 8 }}>
+                        {streaming.warnings.map((w, i) => (
+                          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <AlertTriangle size={12} />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {streaming.thinking && (
+                      <details className="fold-box thinking-fold" open>
+                        <summary>
+                          <Brain size={13} style={{ color: '#c4b5fd' }} />
+                          <span>正在思考…</span>
+                        </summary>
+                        <pre className="thinking-pre">{streaming.thinking}</pre>
+                      </details>
+                    )}
+
+                    {streaming.toolCalls.length > 0 && (
+                      <details className="fold-box" open>
+                        <summary>
+                          <Wrench size={12} style={{ color: 'var(--accent)' }} />
+                          <span>工具执行中 ({streaming.toolCalls.length})</span>
+                        </summary>
+                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          {streaming.toolCalls.map((tc) => (
+                            <ToolCallItemView key={tc.callId} tc={tc} />
+                          ))}
+                        </div>
+                      </details>
+                    )}
+
+                    <div
+                      className="md-body"
+                      dangerouslySetInnerHTML={{
+                        __html: renderMarkdownHtml(streaming.text || '_正在等待模型响应…_')
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Recoverable Crash / Error Card */}
+              {displayErrorText && (
+                <div className="chat-error-card">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span
+                        className="badge"
+                        style={{ background: 'rgba(248, 113, 113, 0.22)', color: '#fecaca' }}
+                      >
+                        <AlertTriangle size={11} />
+                        {errorKindLabel}
+                      </span>
+                      {canResumeSession && (
+                        <span style={{ fontSize: 11, color: '#fecaca', opacity: 0.85 }}>
+                          可保留历史上下文一键续接
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ wordBreak: 'break-word', fontSize: 12.5 }}>{displayErrorText}</div>
+                  </div>
+
+                  {canResumeSession && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={isResuming || isSending || Boolean(runningWorkflow)}
+                      title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
+                      onClick={() => void handleResumeSession()}
+                      style={{ flexShrink: 0 }}
+                    >
+                      <RotateCcw size={13} />
+                      {isResuming ? '恢复中…' : '恢复会话 (Resume)'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            className="scroll-to-bottom-btn"
+            title="滚动到最新消息"
+            onClick={scrollToBottom}
+          >
+            <ArrowDown size={15} />
+          </button>
+        )}
       </div>
+
+      {/* Cursor / Codex / Antigravity Grade Floating Composer */}
+      <PromptComposer
+        session={activeSession}
+        projectId={activeProject?.id ?? null}
+        value={promptText}
+        onChange={setPromptText}
+        attachments={attachments}
+        previewUrls={previewUrls}
+        onStageFiles={(files) => stageImageFiles(files, activeSession.id)}
+        onRemoveAttachment={(id) => removeAttachment(id, activeSession.id)}
+        onPaste={handlePaste}
+        history={history}
+        models={availableModels}
+        isSending={isSending}
+        isWorkflowRunning={Boolean(runningWorkflow)}
+        workflowOpen={workflowOpen}
+        workflowBadgeCount={sessionRuns.length > 0 ? sessionRuns.length : sessionHandoffs.length}
+        canUseAutoMode={caps.canUseAutoMode}
+        autoModeReason={caps.autoModeReason}
+        onSend={handleSend}
+        onAbort={() => abortTurn(activeSession.id)}
+        onModeChange={handleModeChange}
+        onModelChange={handleModelChange}
+        onToggleWorkflow={() => setWorkflowOpen((v) => !v)}
+        onOpenFilePreview={
+          activeProject
+            ? (relPath) => void openFilePreview(activeProject.id, relPath)
+            : undefined
+        }
+        onSlashCommand={handleSlashCommand}
+        focusSignal={focusSignal}
+      />
 
       {/* Standalone Handoff Preview Drawer when WorkflowCanvas is collapsed */}
       {!workflowOpen && (drawerHandoff || drawerLoading || drawerError) && (
@@ -1178,6 +1674,7 @@ export const ChatPane: React.FC = () => {
           <div className="wf-drawer" onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <FileText size={14} />
                 <strong className="ellipsis">
                   {drawerHandoff ? drawerHandoff.fileName : '加载交接包...'}
                 </strong>
@@ -1185,19 +1682,23 @@ export const ChatPane: React.FC = () => {
               <div style={{ display: 'flex', gap: 6 }}>
                 {drawerHandoff && (
                   <button
+                    type="button"
                     onClick={() => {
                       void navigator.clipboard.writeText(drawerHandoff.content)
                     }}
                   >
+                    <Copy size={12} />
                     复制原文
                   </button>
                 )}
-                <button onClick={() => closeHandoffDrawer()}>关闭</button>
+                <button type="button" onClick={() => closeHandoffDrawer()}>
+                  关闭
+                </button>
               </div>
             </div>
             <div
               className="scroll-area"
-              style={{ padding: 14 }}
+              style={{ padding: 16 }}
               onClick={handleMarkdownClick}
               onContextMenu={(e) => void handleMarkdownContextMenu(e)}
             >
@@ -1210,7 +1711,7 @@ export const ChatPane: React.FC = () => {
                       fontSize: 11,
                       color: 'var(--text-2)',
                       fontFamily: 'var(--mono)',
-                      marginBottom: 10,
+                      marginBottom: 12,
                       wordBreak: 'break-all'
                     }}
                   >

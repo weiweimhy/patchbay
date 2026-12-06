@@ -25,6 +25,8 @@ function resolveWindowIconPath(): string | undefined {
 
 function createMainWindow(): void {
   const iconPath = resolveWindowIconPath()
+  const isWin = process.platform === 'win32'
+  const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -32,7 +34,20 @@ function createMainWindow(): void {
     minHeight: 680,
     title: 'Patchbay',
     ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor: '#0f1117',
+    backgroundColor: '#0b0c0f',
+    autoHideMenuBar: true,
+    ...(isWin
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: {
+            color: '#0b0c0f',
+            symbolColor: '#8e929b',
+            height: 38
+          }
+        }
+      : isMac
+        ? { titleBarStyle: 'hiddenInset' }
+        : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -41,6 +56,10 @@ function createMainWindow(): void {
       webviewTag: true
     }
   })
+
+  if (isWin) {
+    mainWindow.setMenuBarVisibility(false)
+  }
 
   // Enforce hard sandbox isolation for all Global Plugin Dock <webview> guests
   disposePluginGuard = installPluginSecurityGuard(mainWindow.webContents, {
