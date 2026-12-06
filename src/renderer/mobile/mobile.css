@@ -7,7 +7,7 @@
   min-height: 100dvh;
   width: 100%;
   padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
-  background: #0f1117;
+  background: var(--bg-0);
   overflow-y: auto;
 }
 
@@ -129,7 +129,7 @@
   flex-direction: column;
   width: 100%;
   height: 100dvh;
-  background: #0f1117;
+  background: var(--bg-0);
   color: var(--text-0);
   overflow: hidden;
 }
@@ -163,7 +163,7 @@
 .mobile-pill-btn.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: #93c5fd;
+  color: var(--tone-info-text);
 }
 
 .mobile-net-banner {
@@ -177,19 +177,19 @@
 }
 
 .mobile-net-banner.offline {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fecaca;
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-text);
 }
 
 .mobile-net-banner.reconnecting {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fde68a;
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
 }
 
 .mobile-net-banner.slow,
 .mobile-net-banner.saver {
-  background: rgba(59, 130, 246, 0.16);
-  color: #bfdbfe;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
 }
 
 .mobile-global-approval-strip {
@@ -199,11 +199,11 @@
   gap: 8px;
   width: 100%;
   border: 0;
-  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  border-bottom: 1px solid var(--tone-warn-border);
   border-radius: 0;
   padding: 9px 12px;
-  background: rgba(245, 158, 11, 0.18);
-  color: #fde68a;
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
   font-size: 12.5px;
   text-align: left;
   flex-shrink: 0;
@@ -315,11 +315,11 @@
 .mobile-session-card.active,
 .mobile-commit-card.active {
   border-color: var(--accent);
-  background: rgba(59, 130, 246, 0.1);
+  background: var(--accent-soft);
 }
 
 .mobile-session-card.waiting {
-  border-color: rgba(245, 158, 11, 0.65);
+  border-color: var(--tone-warn-border);
 }
 
 .mobile-session-top {
@@ -352,9 +352,9 @@
 .mobile-approval-pill {
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(245, 158, 11, 0.2);
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  color: #fcd34d;
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
   font-size: 11px;
   font-weight: 600;
 }
@@ -384,7 +384,7 @@
 .mobile-chip.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: #93c5fd;
+  color: var(--tone-info-text);
 }
 
 .mobile-project-quickbar {
@@ -451,7 +451,7 @@
 .mobile-mode-segmented button.active,
 .mobile-segmented button.active {
   background: var(--accent-soft);
-  color: #93c5fd;
+  color: var(--tone-info-text);
 }
 
 .mobile-chat-stream {
@@ -477,8 +477,8 @@
 }
 
 .mobile-msg-card.user {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.35);
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
 }
 
 .mobile-msg-card.checkpoint {
@@ -535,8 +535,8 @@
 .mobile-approval-card {
   padding: 12px;
   border-radius: 10px;
-  background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -611,7 +611,7 @@
 
 .mobile-file-row.active {
   border-color: var(--accent);
-  background: rgba(59, 130, 246, 0.1);
+  background: var(--accent-soft);
 }
 
 .mobile-file-path {
@@ -621,13 +621,13 @@
 }
 
 .mobile-diff-stat-add {
-  color: #86efac;
+  color: var(--tone-success-text);
   font-family: var(--mono);
   font-size: 11.5px;
 }
 
 .mobile-diff-stat-del {
-  color: #fca5a5;
+  color: var(--tone-danger-text);
   font-family: var(--mono);
   font-size: 11.5px;
 }
@@ -689,13 +689,13 @@
 }
 
 .mobile-diff-line.add {
-  background: rgba(34, 197, 94, 0.14);
-  color: #bbf7d0;
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
 }
 
 .mobile-diff-line.remove {
-  background: rgba(239, 68, 68, 0.15);
-  color: #fecaca;
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-text);
 }
 
 .mobile-diff-sign {
@@ -714,9 +714,9 @@
 .mobile-info-banner {
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(59, 130, 246, 0.35);
-  color: #bfdbfe;
+  background: var(--tone-info-bg);
+  border: 1px solid var(--tone-info-border);
+  color: var(--tone-info-text);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -724,9 +724,9 @@
 .mobile-warn-banner {
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  color: #fde68a;
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -734,9 +734,9 @@
 .mobile-error-banner {
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(239, 68, 68, 0.16);
-  border: 1px solid rgba(239, 68, 68, 0.45);
-  color: #fecaca;
+  background: var(--tone-danger-bg);
+  border: 1px solid var(--tone-danger-border);
+  color: var(--tone-danger-text);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -754,7 +754,7 @@
 
 .mobile-warn-item {
   font-size: 11.5px;
-  color: #fcd34d;
+  color: var(--tone-warn-text);
 }
 
 /* Bottom 3-Tab Navigation Bar */
@@ -782,7 +782,7 @@
 }
 
 .mobile-tab-btn.active {
-  color: #93c5fd;
+  color: var(--tone-info-text);
   background: var(--accent-soft);
 }
 
@@ -801,34 +801,7 @@
   margin-left: 4px;
   border-radius: 999px;
   background: var(--amber);
-  color: #111827;
+  color: var(--bg-0);
   font-size: 10px;
   font-weight: 700;
-}
-
-/* Remote Wide-Screen Strip (Browser >= 768px) */
-.remote-desktop-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 5px 12px;
-  background: var(--bg-1);
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-  flex-shrink: 0;
-}
-
-.remote-desktop-wrapper {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-}
-
-.remote-desktop-wrapper .app-shell {
-  flex: 1;
-  min-height: 0;
-  height: auto;
 }

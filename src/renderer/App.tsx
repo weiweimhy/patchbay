@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { WsConnectionState } from '@shared/gateway'
 import { ChatPane } from './components/ChatPane'
+import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { LeftSidebar } from './components/LeftSidebar'
@@ -10,6 +11,7 @@ import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
 import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './components/TerminalPanel'
 import { TitleBar } from './components/TitleBar'
+import { ToastHost } from './components/ToastHost'
 import { UsageReportModal } from './components/UsageReportModal'
 import { MobilePwaShell } from './mobile/MobilePwaShell'
 import {
@@ -283,6 +285,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <SettingsModal />
       <UsageReportModal />
       <ContextMenuHost />
+      <ConfirmDialogHost />
+      <ToastHost />
       {isLocalElectron && <RemoteHostConnectView />}
     </div>
   )

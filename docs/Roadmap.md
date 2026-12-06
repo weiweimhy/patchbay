@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P0–P4 已闭环 → 进入 P5（全工作台面板精修与 Obsidian 视觉交互一致性治理，10 个自动阶段待执行）`
-- **最新交接**：[handoff/P4.3b-remote-host-and-reconnect.md](handoff/P4.3b-remote-host-and-reconnect.md)（P5 逐面板审计与施工图定稿见 [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md)）
-- **下一步直接执行**：`P5.1`（视觉 Token 统一、通用 `ConfirmDialog`/`ToastHost`/`ModalShell` 原语与全局 `:focus-visible`）→ 经 `roadmap-runner` 自动推进至 `P5.9 [CHECKPOINT]` 后开展桌面与移动端人工实机核验。
+- **当前阶段**：`P5 进行中（已完成 P5.1，待推进 P5.2–P5.9，剩余 9 个自动阶段）`
+- **最新交接**：[handoff/P5.1-tokens-and-ui-primitives.md](handoff/P5.1-tokens-and-ui-primitives.md)（P5 逐面板审计与施工图定稿见 [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md)）
+- **下一步直接执行**：`P5.2`（四区桌面壳层自适应防裁切、TitleBar 与 `RemoteHostStatusBar` 防重叠、分栏 `<webview>` 拖拽保护与 `ContextMenuHost` 键盘/子菜单升级）→ 经 `roadmap-runner` 自动推进至 `P5.9 [CHECKPOINT]` 后开展桌面与移动端人工实机核验。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -39,7 +39,7 @@
 | **P2** | 跨 Agent 编排、全局插件与报表 | 第 5–6 周 | 8 / 8 *(待 M-P2.5)* | 声明式跨 Agent 流水线、会话切引擎交接包、Global Plugin Dock、多维 Token/缓存报表、外部 IDE 一键定位 | 跑通「`agy` 实现 → `codex` 只读 Review」；全局插件跨项目常驻；账单与 IDE 定位可用 | [05-P2编排与插件施工图](specs/05-P2编排与插件施工图.md) |
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 5 / 5 *(待 M-P3.3)* | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 5 / 5 *(待 M-P4.3b)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
-| **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 0 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
+| **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 1 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 
 ### 推进原则
 
@@ -104,7 +104,7 @@
 
 ### P5：全工作台面板精修与 Obsidian 视觉交互一致性治理 *(零新增依赖 / 零 Schema 变更)*
 
-- [ ] **P5.1** 视觉 Token 统一、CSS 死代码与重复规则清理、全局 `ConfirmDialogHost`/`ToastHost`/`ModalShell` 原语与 `:focus-visible` 基线 | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [x] **P5.1** 视觉 Token 统一、CSS 死代码与重复规则清理、全局 `ConfirmDialogHost`/`ToastHost`/`ModalShell` 原语与 `:focus-visible` 基线 | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run` | 交接: [P5.1-tokens-and-ui-primitives.md](handoff/P5.1-tokens-and-ui-primitives.md)
 - [ ] **P5.2** 四区桌面壳层自适应防裁切、TitleBar 与 `RemoteHostStatusBar` 防重叠、分栏 `<webview>` 拖拽保护与 `ContextMenuHost` 键盘/子菜单升级 | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P5.3** `LeftSidebar` 左侧总控栏全面精修（清零 `window.confirm`、全量右键菜单、跨项目批量移组修复、过滤展开、看板状态灯、拖拽指示线与零抖动浮层） | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P5.4** `ChatPane` 中栏对话流精修（虚拟滚动零抖动与计时器抽离、审批卡片风险分级与原始负载预览、错误横幅语义修复、Markdown 宽表横滚/长代码折叠与空态优化） | Spec: [08-P5全工作台面板体验精修施工图.md](specs/08-P5全工作台面板体验精修施工图.md) | 验收: `npm run typecheck && npm run test:run`
