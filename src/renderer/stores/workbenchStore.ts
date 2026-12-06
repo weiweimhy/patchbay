@@ -13,6 +13,7 @@ import type {
   VcsKind
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import { getAncestorDirs } from '../utils/workbenchHelpers'
 import {
   DEFAULT_MAX_DIFF_CACHE_ENTRIES,
   DEFAULT_MAX_PREVIEW_CACHE_ENTRIES,
@@ -37,6 +38,8 @@ export interface WorkbenchTab {
   relPath?: string
   startLine?: number
   endLine?: number
+  jumpNonce?: number
+  jumpConsumedNonce?: number
   baselineSource?: DiffBaselineSource
   baselineSessionId?: string | null
   commitRev?: string
@@ -48,6 +51,9 @@ export interface ProjectWorkbenchState {
   activeTabId: string
   treeByDir: Record<string, FileTreeEntry[]>
   expandedDirs: Record<string, boolean>
+  loadingDirs: Record<string, boolean>
+  dirErrors: Record<string, string>
+  revealRequest: { relPath: string; nonce: number } | null
   fileContentByPath: Record<string, FileContentResult>
   previewCacheOrder: string[]
   diffViewByKey: Record<string, FileDiffView>
@@ -100,6 +106,9 @@ function defaultProjectState(): ProjectWorkbenchState {
     activeTabId: 'builtin:files',
     treeByDir: {},
     expandedDirs: {},
+    loadingDirs: {},
+    dirErrors: {},
+    revealRequest: null,
     fileContentByPath: {},
     previewCacheOrder: [],
     diffViewByKey: {},
@@ -140,10 +149,18 @@ export interface WorkbenchStoreState {
   ensureProject(projectId: string): ProjectWorkbenchState
   setActiveTab(projectId: string, tabId: string): void
   closeTab(projectId: string, tabId: string): void
+  closeOtherTabs(projectId: string, keepTabId: string): void
+  closeTabsToRight(projectId: string, fromTabId: string): void
+  closeAllClosableTabs(projectId: string): void
   setTabScroll(projectId: string, tabId: string, scrollTop: number, scrollLeft?: number): void
+  markTabJumpConsumed(projectId: string, tabId: string, nonce: number): void
 
   loadDirectory(projectId: string, relDir?: string): Promise<void>
+  refreshDirectoryTree(projectId: string): Promise<void>
   toggleDirectory(projectId: string, relDir: string): Promise<void>
+  collapseAllDirectories(projectId: string): void
+  revealFileInTree(projectId: string, relPath: string): Promise<void>
+  clearRevealRequest(projectId: string): void
   openFilePreview(
     projectId: string,
     relPath: string,
@@ -190,6 +207,80 @@ export function createWorkbenchStore(
     1,
     Math.floor(options?.maxPreviewCacheEntries ?? DEFAULT_MAX_PREVIEW_CACHE_ENTRIES)
   )
+
+  let nextNonce = 1
+  const allocateNonce = (): number => nextNonce++
+
+  const closeTabsMatching = (
+    prev: ProjectWorkbenchState,
+    shouldClose: (tab: WorkbenchTab, index: number) => boolean
+  ): ProjectWorkbenchState => {
+    const closingTabs: WorkbenchTab[] = []
+    const remainingTabs: WorkbenchTab[] = []
+    prev.tabs.forEach((tab, index) => {
+      if (!tab.id.startsWith('builtin:') && shouldClose(tab, index)) {
+        closingTabs.push(tab)
+      } else {
+        remainingTabs.push(tab)
+      }
+    })
+    if (closingTabs.length === 0) return prev
+
+    const closingIds = new Set(closingTabs.map((t) => t.id))
+    let activeTabId = prev.activeTabId
+    if (closingIds.has(prev.activeTabId)) {
+      const oldIdx = prev.tabs.findIndex((t) => t.id === prev.activeTabId)
+      const fallbackIdx = Math.min(Math.max(0, oldIdx - 1), remainingTabs.length - 1)
+      activeTabId = remainingTabs[fallbackIdx]?.id ?? remainingTabs[remainingTabs.length - 1]?.id ?? 'builtin:files'
+    }
+
+    const nextScroll = { ...prev.tabScrollById }
+    const nextMeta = { ...prev.diffMetaByTabId }
+    for (const id of closingIds) {
+      delete nextScroll[id]
+      delete nextMeta[id]
+    }
+
+    let diffViewByKey = prev.diffViewByKey
+    let diffCacheOrder = prev.diffCacheOrder
+    let fileContentByPath = prev.fileContentByPath
+    let previewCacheOrder = prev.previewCacheOrder
+
+    for (const closing of closingTabs) {
+      if (closing.kind === 'diff') {
+        const closingKey = resolveDiffTabCacheKey(closing)
+        const stillReferenced =
+          closingKey !== null &&
+          remainingTabs.some((t) => resolveDiffTabCacheKey(t) === closingKey)
+        if (closingKey && !stillReferenced) {
+          const removed = lruRemove(diffViewByKey, diffCacheOrder, closingKey)
+          diffViewByKey = removed.cache
+          diffCacheOrder = removed.order
+        }
+      } else if (closing.kind === 'preview' && closing.relPath) {
+        const stillReferenced = remainingTabs.some(
+          (t) => t.kind === 'preview' && t.relPath === closing.relPath
+        )
+        if (!stillReferenced) {
+          const removed = lruRemove(fileContentByPath, previewCacheOrder, closing.relPath)
+          fileContentByPath = removed.cache
+          previewCacheOrder = removed.order
+        }
+      }
+    }
+
+    return {
+      ...prev,
+      tabs: remainingTabs,
+      activeTabId,
+      tabScrollById: nextScroll,
+      diffMetaByTabId: nextMeta,
+      diffViewByKey,
+      diffCacheOrder,
+      fileContentByPath,
+      previewCacheOrder
+    }
+  }
 
   return create<WorkbenchStoreState>((set, get) => {
     const updateProjectState = (
@@ -267,59 +358,23 @@ export function createWorkbenchStore(
 
       closeTab(projectId, tabId) {
         if (tabId.startsWith('builtin:')) return
+        updateProjectState(projectId, (prev) => closeTabsMatching(prev, (tab) => tab.id === tabId))
+      },
+
+      closeOtherTabs(projectId, keepTabId) {
+        updateProjectState(projectId, (prev) => closeTabsMatching(prev, (tab) => tab.id !== keepTabId))
+      },
+
+      closeTabsToRight(projectId, fromTabId) {
         updateProjectState(projectId, (prev) => {
-          const closing = prev.tabs.find((t) => t.id === tabId)
-          const tabs = prev.tabs.filter((t) => t.id !== tabId)
-          const activeTabId =
-            prev.activeTabId === tabId
-              ? tabs[tabs.length - 1]?.id ?? 'builtin:files'
-              : prev.activeTabId
-
-          const nextScroll = { ...prev.tabScrollById }
-          delete nextScroll[tabId]
-
-          const nextMeta = { ...prev.diffMetaByTabId }
-          delete nextMeta[tabId]
-
-          let diffViewByKey = prev.diffViewByKey
-          let diffCacheOrder = prev.diffCacheOrder
-          if (closing?.kind === 'diff') {
-            const closingKey = resolveDiffTabCacheKey(closing)
-            const stillReferenced =
-              closingKey !== null &&
-              tabs.some((t) => resolveDiffTabCacheKey(t) === closingKey)
-            if (closingKey && !stillReferenced) {
-              const removed = lruRemove(diffViewByKey, diffCacheOrder, closingKey)
-              diffViewByKey = removed.cache
-              diffCacheOrder = removed.order
-            }
-          }
-
-          let fileContentByPath = prev.fileContentByPath
-          let previewCacheOrder = prev.previewCacheOrder
-          if (closing?.kind === 'preview' && closing.relPath) {
-            const stillReferenced = tabs.some(
-              (t) => t.kind === 'preview' && t.relPath === closing.relPath
-            )
-            if (!stillReferenced) {
-              const removed = lruRemove(fileContentByPath, previewCacheOrder, closing.relPath)
-              fileContentByPath = removed.cache
-              previewCacheOrder = removed.order
-            }
-          }
-
-          return {
-            ...prev,
-            tabs,
-            activeTabId,
-            tabScrollById: nextScroll,
-            diffMetaByTabId: nextMeta,
-            diffViewByKey,
-            diffCacheOrder,
-            fileContentByPath,
-            previewCacheOrder
-          }
+          const pivotIndex = prev.tabs.findIndex((t) => t.id === fromTabId)
+          if (pivotIndex < 0) return prev
+          return closeTabsMatching(prev, (_tab, idx) => idx > pivotIndex)
         })
+      },
+
+      closeAllClosableTabs(projectId) {
+        updateProjectState(projectId, (prev) => closeTabsMatching(prev, () => true))
       },
 
       setTabScroll(projectId, tabId, scrollTop, scrollLeft = 0) {
@@ -340,30 +395,213 @@ export function createWorkbenchStore(
         })
       },
 
-      async loadDirectory(projectId, relDir = '') {
-        const entries = await deps.listDirectory(projectId, relDir)
+      markTabJumpConsumed(projectId, tabId, nonce) {
         updateProjectState(projectId, (prev) => ({
           ...prev,
-          treeByDir: { ...prev.treeByDir, [relDir]: entries }
+          tabs: prev.tabs.map((tab) =>
+            tab.id === tabId && tab.jumpNonce === nonce
+              ? { ...tab, jumpConsumedNonce: nonce }
+              : tab
+          )
         }))
+      },
+
+      async loadDirectory(projectId, relDir = '') {
+        updateProjectState(projectId, (prev) => {
+          const nextErrors = { ...prev.dirErrors }
+          delete nextErrors[relDir]
+          return {
+            ...prev,
+            loadingDirs: { ...prev.loadingDirs, [relDir]: true },
+            dirErrors: nextErrors
+          }
+        })
+        try {
+          const entries = await deps.listDirectory(projectId, relDir)
+          updateProjectState(projectId, (prev) => {
+            const nextLoading = { ...prev.loadingDirs }
+            delete nextLoading[relDir]
+            const nextErrors = { ...prev.dirErrors }
+            delete nextErrors[relDir]
+            return {
+              ...prev,
+              treeByDir: { ...prev.treeByDir, [relDir]: entries },
+              loadingDirs: nextLoading,
+              dirErrors: nextErrors
+            }
+          })
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          updateProjectState(projectId, (prev) => {
+            const nextLoading = { ...prev.loadingDirs }
+            delete nextLoading[relDir]
+            return {
+              ...prev,
+              loadingDirs: nextLoading,
+              dirErrors: { ...prev.dirErrors, [relDir]: message }
+            }
+          })
+          throw err
+        }
+      },
+
+      async refreshDirectoryTree(projectId) {
+        const current = get().ensureProject(projectId)
+        const expandedKeys = Object.keys(current.expandedDirs)
+          .filter((dir) => Boolean(current.expandedDirs[dir]) && dir !== '')
+          .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+        const dirsToFetch = ['', ...expandedKeys]
+
+        const results = await Promise.allSettled(
+          dirsToFetch.map(async (dir) => ({
+            dir,
+            entries: await deps.listDirectory(projectId, dir)
+          }))
+        )
+
+        updateProjectState(projectId, (prev) => {
+          const nextTreeByDir: Record<string, FileTreeEntry[]> = { ...prev.treeByDir }
+          const nextExpandedDirs: Record<string, boolean> = { ...prev.expandedDirs }
+          const nextDirErrors: Record<string, string> = { ...prev.dirErrors }
+          const nextLoadingDirs: Record<string, boolean> = { ...prev.loadingDirs }
+          const removedDirs = new Set<string>()
+
+          results.forEach((result, idx) => {
+            const dir = dirsToFetch[idx]
+            delete nextLoadingDirs[dir]
+            if (result.status === 'fulfilled') {
+              nextTreeByDir[dir] = result.value.entries
+              delete nextDirErrors[dir]
+            } else if (dir === '') {
+              nextDirErrors[''] =
+                result.reason instanceof Error ? result.reason.message : String(result.reason)
+            } else {
+              removedDirs.add(dir)
+            }
+          })
+
+          // Verify each expanded subdir still exists as a directory in its refreshed parent
+          for (const dir of expandedKeys) {
+            if (removedDirs.has(dir)) continue
+            const slash = dir.lastIndexOf('/')
+            const parentDir = slash >= 0 ? dir.slice(0, slash) : ''
+            const parentEntries = nextTreeByDir[parentDir]
+            if (parentEntries) {
+              const stillExists = parentEntries.some(
+                (entry) => entry.isDirectory && entry.relPath === dir
+              )
+              if (!stillExists) {
+                removedDirs.add(dir)
+              }
+            }
+          }
+
+          if (removedDirs.size > 0) {
+            const isRemovedOrDescendant = (pathKey: string): boolean => {
+              if (removedDirs.has(pathKey)) return true
+              for (const removed of removedDirs) {
+                if (pathKey.startsWith(`${removed}/`)) return true
+              }
+              return false
+            }
+
+            for (const key of Object.keys(nextExpandedDirs)) {
+              if (isRemovedOrDescendant(key)) {
+                delete nextExpandedDirs[key]
+              }
+            }
+            for (const key of Object.keys(nextTreeByDir)) {
+              if (key !== '' && isRemovedOrDescendant(key)) {
+                delete nextTreeByDir[key]
+              }
+            }
+            for (const key of Object.keys(nextDirErrors)) {
+              if (key !== '' && isRemovedOrDescendant(key)) {
+                delete nextDirErrors[key]
+              }
+            }
+          }
+
+          return {
+            ...prev,
+            treeByDir: nextTreeByDir,
+            expandedDirs: nextExpandedDirs,
+            loadingDirs: nextLoadingDirs,
+            dirErrors: nextDirErrors
+          }
+        })
       },
 
       async toggleDirectory(projectId, relDir) {
         const state = get().ensureProject(projectId)
         const isExpanded = Boolean(state.expandedDirs[relDir])
+        if (isExpanded) {
+          updateProjectState(projectId, (prev) => {
+            const nextExpanded = { ...prev.expandedDirs }
+            delete nextExpanded[relDir]
+            return { ...prev, expandedDirs: nextExpanded }
+          })
+          return
+        }
+
         updateProjectState(projectId, (prev) => ({
           ...prev,
-          expandedDirs: { ...prev.expandedDirs, [relDir]: !isExpanded }
+          expandedDirs: { ...prev.expandedDirs, [relDir]: true }
         }))
-        if (!isExpanded && !state.treeByDir[relDir]) {
-          await get().loadDirectory(projectId, relDir)
+        if (!state.treeByDir[relDir] || state.dirErrors[relDir]) {
+          try {
+            await get().loadDirectory(projectId, relDir)
+          } catch {
+            // Error is persisted in dirErrors[relDir] for inline display & retry
+          }
         }
+      },
+
+      collapseAllDirectories(projectId) {
+        updateProjectState(projectId, (prev) => ({
+          ...prev,
+          expandedDirs: {}
+        }))
+      },
+
+      async revealFileInTree(projectId, relPath) {
+        const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!normalized) return
+        const state = get().ensureProject(projectId)
+        const ancestors = getAncestorDirs(normalized)
+        const missing = ancestors.filter((dir) => !state.treeByDir[dir])
+
+        if (missing.length > 0) {
+          await Promise.allSettled(missing.map((dir) => get().loadDirectory(projectId, dir)))
+        }
+
+        const nonce = allocateNonce()
+        updateProjectState(projectId, (prev) => {
+          const nextExpanded = { ...prev.expandedDirs }
+          for (const dir of ancestors) {
+            if (dir) nextExpanded[dir] = true
+          }
+          return {
+            ...prev,
+            activeTabId: 'builtin:files',
+            expandedDirs: nextExpanded,
+            revealRequest: { relPath: normalized, nonce }
+          }
+        })
+      },
+
+      clearRevealRequest(projectId) {
+        updateProjectState(projectId, (prev) =>
+          prev.revealRequest ? { ...prev, revealRequest: null } : prev
+        )
       },
 
       async openFilePreview(projectId, relPath, opts) {
         const content = await deps.readProjectFile(projectId, relPath)
         const tabId = `preview:${relPath}`
         const fileName = relPath.split('/').pop() || relPath
+        const hasLineTarget = opts?.startLine !== undefined && opts.startLine > 0
+        const jumpNonce = hasLineTarget ? allocateNonce() : undefined
         updateProjectState(projectId, (prev) => {
           const exists = prev.tabs.some((t) => t.id === tabId)
           const nextTab: WorkbenchTab = {
@@ -371,8 +609,10 @@ export function createWorkbenchStore(
             kind: 'preview',
             title: fileName,
             relPath,
-            startLine: opts?.startLine,
-            endLine: opts?.endLine
+            startLine: hasLineTarget ? opts?.startLine : undefined,
+            endLine: hasLineTarget ? opts?.endLine : undefined,
+            jumpNonce,
+            jumpConsumedNonce: undefined
           }
           const tabs = exists
             ? prev.tabs.map((t) => (t.id === tabId ? nextTab : t))
@@ -385,10 +625,15 @@ export function createWorkbenchStore(
             maxPreviewCache,
             new Set([relPath])
           )
+          const nextScroll = hasLineTarget ? { ...prev.tabScrollById } : prev.tabScrollById
+          if (hasLineTarget) {
+            delete nextScroll[tabId]
+          }
           return {
             ...prev,
             tabs,
             activeTabId: tabId,
+            tabScrollById: nextScroll,
             fileContentByPath: lru.cache,
             previewCacheOrder: lru.order
           }
@@ -462,7 +707,9 @@ export function createWorkbenchStore(
                 relPath,
                 baselineSource: opts.source,
                 baselineSessionId: opts.sessionId ?? null,
-                canUndo: view.canUndo
+                canUndo: view.canUndo,
+                hunkCount: view.totalHunkCount ?? view.hunks.length,
+                externalConflict: view.externalConflict
               }
             }
           }
@@ -509,6 +756,8 @@ export function createWorkbenchStore(
                 baselineSource: 'vcs',
                 baselineSessionId: null,
                 canUndo: false,
+                hunkCount: syntheticView.totalHunkCount ?? syntheticView.hunks.length,
+                externalConflict: false,
                 commitRev: rev,
                 commitStatus: diff.status
               }
@@ -548,7 +797,9 @@ export function createWorkbenchStore(
                 relPath,
                 baselineSource: opts.source,
                 baselineSessionId: opts.sessionId ?? null,
-                canUndo: view.canUndo
+                canUndo: view.canUndo,
+                hunkCount: view.totalHunkCount ?? view.hunks.length,
+                externalConflict: view.externalConflict
               }
             }
           }
@@ -635,7 +886,9 @@ export function createWorkbenchStore(
                 relPath,
                 baselineSource: source,
                 baselineSessionId: sessionId,
-                canUndo: view.canUndo
+                canUndo: view.canUndo,
+                hunkCount: view.totalHunkCount ?? view.hunks.length,
+                externalConflict: view.externalConflict
               }
             }
           }
@@ -666,7 +919,9 @@ export function createWorkbenchStore(
                   ...prev.diffMetaByTabId,
                   [targetTabId]: {
                     ...prevMeta,
-                    canUndo: view.canUndo
+                    canUndo: view.canUndo,
+                    hunkCount: view.totalHunkCount ?? view.hunks.length,
+                    externalConflict: view.externalConflict
                   }
                 }
               : prev.diffMetaByTabId
