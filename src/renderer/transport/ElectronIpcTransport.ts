@@ -1,3 +1,4 @@
+import type { WebSocketLike } from './WebSocketTransport'
 import type { IPatchbayTransport } from '@shared/transport'
 import {
   createTransportProxy,
@@ -113,7 +114,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     )
   subscribeSessionEvents = (
     listener: Parameters<IPatchbayTransport['subscribeSessionEvents']>[0]
-  ) => window.patchbayApi.onSessionEvent(listener)
+  ) => (hasLocalIpcBridge() ? window.patchbayApi.onSessionEvent(listener) : () => {})
 
   listDirectory = (projectId: string, relDir?: string) =>
     invoke<ReturnType<IPatchbayTransport['listDirectory']>>('listDirectory', projectId, relDir)
@@ -146,7 +147,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ) =>
     invoke<ReturnType<IPatchbayTransport['acceptDiffHunk']>>(
       'acceptDiffHunk',
@@ -159,7 +160,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ) =>
     invoke<ReturnType<IPatchbayTransport['revertDiffHunk']>>(
       'revertDiffHunk',
@@ -171,19 +172,19 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   acceptAllDiff = (
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ) =>
     invoke<ReturnType<IPatchbayTransport['acceptAllDiff']>>('acceptAllDiff', sessionId, relPath, opts)
   revertAllDiff = (
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ) =>
     invoke<ReturnType<IPatchbayTransport['revertAllDiff']>>('revertAllDiff', sessionId, relPath, opts)
   undoDiffAction = (
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
   ) =>
     invoke<ReturnType<IPatchbayTransport['undoDiffAction']>>('undoDiffAction', sessionId, relPath, opts)
 
@@ -220,7 +221,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   closeTerminal = (terminalId: string) => invoke<void>('closeTerminal', terminalId)
   subscribeTerminalEvents = (
     listener: Parameters<IPatchbayTransport['subscribeTerminalEvents']>[0]
-  ) => window.patchbayApi.onTerminalEvent(listener)
+  ) => (hasLocalIpcBridge() ? window.patchbayApi.onTerminalEvent(listener) : () => {})
 
   getCacheStats = () => invoke<ReturnType<IPatchbayTransport['getCacheStats']>>('getCacheStats')
   runTtlCleanup = (options?: Parameters<IPatchbayTransport['runTtlCleanup']>[0]) =>
@@ -236,8 +237,8 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['getWorkflowRun']>>('getWorkflowRun', runId)
   listWorkflowRuns = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['listWorkflowRuns']>>('listWorkflowRuns', sessionId)
-  retryWorkflowStep = (runId: string, stepId: string) =>
-    invoke<ReturnType<IPatchbayTransport['retryWorkflowStep']>>('retryWorkflowStep', runId, stepId)
+  retryWorkflowStep = (runId: string, stepId: string, forceApproval?: boolean) =>
+    invoke<ReturnType<IPatchbayTransport['retryWorkflowStep']>>('retryWorkflowStep', runId, stepId, forceApproval)
   abortWorkflow = (runId: string) =>
     invoke<ReturnType<IPatchbayTransport['abortWorkflow']>>('abortWorkflow', runId)
   listSessionHandoffs = (sessionId: string) =>
@@ -328,3 +329,36 @@ export const defaultLocalTransport: IPatchbayTransport = new ElectronIpcTranspor
 setActiveTransport(defaultLocalTransport, hasLocalIpcBridge() ? 'local-ipc' : 'remote-ws')
 
 export const transport: IPatchbayTransport = createTransportProxy()
+
+export function createDesktopGatewaySocket(url: string): WebSocketLike {
+  const api = window.patchbayApi
+  const id = crypto.randomUUID()
+  let readyState = 0
+  const socket: WebSocketLike = {
+    get readyState() { return readyState },
+    onopen: null, onclose: null, onmessage: null, onerror: null,
+    send(data) { void api.invoke('remoteSocketSend', id, data).catch(fail) },
+    close() { readyState = 2; void api.invoke('remoteSocketClose', id).catch(fail) }
+  }
+  function fail(error: unknown) {
+    if (readyState === 3) return
+    unsubscribe()
+    readyState = 3
+    socket.onerror?.(error)
+    socket.onclose?.({ code: 1006 })
+  }
+  const unsubscribe = api.onRemoteSocket(event => {
+    if (event.id !== id) return
+    if (event.type === 'open') { readyState = 1; socket.onopen?.({}) }
+    if (event.type === 'message') socket.onmessage?.({ data: event.data })
+    if (event.type === 'error') socket.onerror?.({})
+    if (event.type === 'close') { readyState = 3; unsubscribe(); socket.onclose?.(event) }
+  })
+  void api.invoke('remoteSocketOpen', id, url).catch(fail)
+  return socket
+}
+
+export async function pairDesktopGateway(baseUrl: string, code: string, deviceName: string): Promise<Response> {
+  const result = await invoke<{ status: number; body: unknown }>('remoteHostPair', baseUrl, code, deviceName)
+  return new Response(JSON.stringify(result.body), { status: result.status })
+}

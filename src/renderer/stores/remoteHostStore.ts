@@ -1,12 +1,15 @@
 import { useMemo } from 'react'
 import {
+  createDesktopGatewaySocket,
+  pairDesktopGateway,
   defaultLocalTransport,
   hasLocalIpcBridge,
   setActiveTransport
 } from '../transport/ElectronIpcTransport'
-import { WebSocketTransport } from '../transport/WebSocketTransport'
+import { WebSocketTransport, type WebSocketLike } from '../transport/WebSocketTransport'
 import {
   deriveRemoteCapabilities,
+  exchangePairingCode,
   type RemoteCapabilityFlags
 } from '../utils/remoteHostHelpers'
 import {
@@ -36,7 +39,8 @@ export const useRemoteHostStore = createRemoteHostStore({
   localTransport: defaultLocalTransport,
   hasLocalIpc: hasLocalIpcBridge,
   setActiveTransport,
-  createWsTransport: (opts) => new WebSocketTransport(opts),
+  exchangePairing: input => exchangePairingCode(input, hasLocalIpcBridge() ? pairDesktopGateway : undefined),
+  createWsTransport: (opts) => new WebSocketTransport({ ...opts, webSocketFactory: (hasLocalIpcBridge() ? createDesktopGatewaySocket : undefined) }),
   resetWorkspaceStores: resetAllWorkspaceStores,
   bootstrapWorkspace: async () => {
     await useWorkspaceStore.getState().bootstrap()

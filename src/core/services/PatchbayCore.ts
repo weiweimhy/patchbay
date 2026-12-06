@@ -1,3 +1,4 @@
+import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -93,7 +94,7 @@ import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
-import { FileTreeService } from '../files/FileTreeService'
+import { FileTreeService, resolveSafeProjectPath } from '../files/FileTreeService'
 import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { ExternalIdeService, type ExternalIdeServiceDeps } from '../ide/ExternalIdeService'
@@ -126,6 +127,10 @@ export interface PatchbayCoreOptions {
 }
 
 interface ActiveTurnBuffer {
+  aborted: boolean
+  finalized?: boolean
+  settled?: boolean
+  errorEmitted?: boolean
   assistantMessageId: string
   startedAt: number
   text: string
@@ -133,6 +138,10 @@ interface ActiveTurnBuffer {
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
   latestUsage?: UnifiedUsage
+}
+
+function modePrivilegeRank(mode: UnifiedMode): number {
+  return mode === 'auto' ? 2 : mode === 'approve-edits' ? 1 : 0
 }
 
 /**
@@ -193,12 +202,17 @@ export class PatchbayCore {
       resolve: (decision: 'allow' | 'deny') => void
     }
   >()
+  private readonly turnBaselines: TurnBaselineTracker
+  private readonly closingBaselines = new Map<string, Promise<void>>()
+  private readonly deletingProjects = new Set<string>()
+  private readonly deletingSessions = new Set<string>()
   private readonly activeTurns = new Map<string, ActiveTurnBuffer>()
   private readonly recoverableErrorsBySession = new Map<string, SessionRecoverableError>()
   private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
+  private readonly modeVersionBySession = new Map<string, number>()
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
-  private readonly compactingSessions = new Set<string>()
+  private readonly compactingSessions = new Map<string, Promise<void>>()
 
   constructor(options?: PatchbayCoreOptions) {
     this.paths = createPatchbayPaths(options?.dataRoot)
@@ -220,6 +234,7 @@ export class PatchbayCore {
     this.files = new FileTreeService(this.paths)
     this.vcs = new VcsService(this.paths, this.settings)
     this.baselines = new BaselineManager(this.paths, this.repo)
+    this.turnBaselines = new TurnBaselineTracker(this.vcs, this.baselines, this.paths.dataRoot)
     this.diff = new DiffService(this.baselines, this.vcs)
     this.terminals = options?.terminals ?? new TerminalManager()
     this.autoCompact = new AutoCompactService(this.paths)
@@ -416,12 +431,23 @@ export class PatchbayCore {
     return this.repo.updateProject(id, patch)
   }
 
-  deleteProject(id: string): void {
-    // Close any live terminals for this project
-    for (const term of this.terminals.listByProject(id)) {
-      this.terminals.close(term.terminalId)
+  async deleteProject(id: string): Promise<void> {
+    if (this.deletingProjects.has(id)) throw new Error('项目正在删除')
+    this.deletingProjects.add(id)
+    try {
+      for (const session of this.repo.listSessions(id)) await this.deleteSession(session.id)
+      for (const term of this.terminals.listByProject(id)) this.terminals.close(term.terminalId)
+      this.repo.deleteProject(id)
+    } finally {
+      this.deletingProjects.delete(id)
     }
-    this.repo.deleteProject(id)
+  }
+
+  private assertSessionAvailable(id: string): void {
+    const session = this.repo.getSession(id)
+    if (this.deletingSessions.has(id) || (session && this.deletingProjects.has(session.projectId))) {
+      throw new Error('会话所属项目或会话正在删除')
+    }
   }
 
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
@@ -457,6 +483,7 @@ export class PatchbayCore {
     model?: string | null
     mode?: UnifiedMode
   }): Session {
+    if (this.deletingProjects.has(input.projectId)) throw new Error('项目正在删除')
     const project = this.repo.getProject(input.projectId)
     if (!project) throw new Error(`Project not found: ${input.projectId}`)
     const session = this.repo.createSession({
@@ -519,26 +546,53 @@ export class PatchbayCore {
   }
 
   async deleteSession(id: string): Promise<void> {
-    const recovery = this.resumingSessions.get(id)
-    if (recovery) await Promise.allSettled([recovery])
-    this.clearPendingWorkflowApprovals({ sessionId: id })
-    const activeRuns = this.workflows.listRuns(id).filter((r) => r.status === 'running')
-    await Promise.allSettled(activeRuns.map((r) => this.workflows.abortWorkflow(r.runId)))
+    if (!this.repo.getSession(id)) return
+    this.deletingSessions.add(id)
+    this.turnBaselines.end(id)
+    const turn = this.activeTurns.get(id)
+    if (turn) turn.aborted = true
+    try {
+      const recovery = this.resumingSessions.get(id)
+      if (recovery) await Promise.allSettled([recovery])
+      this.clearPendingWorkflowApprovals({ sessionId: id })
+      const activeRuns = this.workflows.listRuns(id).filter((r) => r.status === 'running')
+      await Promise.all(activeRuns.map((r) => this.workflows.abortWorkflow(r.runId)))
 
-    const session = this.repo.getSession(id)
-    if (session) {
-      await this.adapters[session.engine].closeSession(id)
+      const session = this.repo.getSession(id)
+      if (session) {
+        const adapter = this.adapters[session.engine]
+        try {
+          if (turn) await adapter.abortTurn(id)
+        } finally {
+          await adapter.closeSession(id)
+        }
+      }
+      const compacting = this.compactingSessions.get(id)
+      if (compacting) {
+        await Promise.allSettled([compacting])
+        if (session) {
+          await this.adapters[session.engine].closeSession(id)
+        }
+      }
+      this.workflows.purgeSessionRuns(id)
+      this.events.clearSession(id)
+      this.approvalsBySession.delete(id)
+      this.activeTurns.delete(id)
+      this.modeVersionBySession.delete(id)
+      this.recoverableErrorsBySession.delete(id)
+      this.repo.deleteSession(id)
+      fs.rmSync(this.paths.sessionMessagesPath(id), { force: true })
+      this.modelsBySession.delete(id)
+      this.rateLimitBySession.delete(id)
+    } finally {
+      this.deletingSessions.delete(id)
     }
-    this.events.clearSession(id)
-    this.approvalsBySession.delete(id)
-    this.activeTurns.delete(id)
-    this.recoverableErrorsBySession.delete(id)
-    this.repo.deleteSession(id)
   }
 
   // ---------------- Agent Conversation, Approvals, Usage, Auto-Compact ----------------
 
   getSessionMessages(sessionId: string): ChatMessage[] {
+    if (!this.repo.getSession(sessionId)) return []
     return this.messageStore.readMessages(sessionId)
   }
 
@@ -555,6 +609,7 @@ export class PatchbayCore {
 
   async resumeSession(sessionId: string): Promise<SessionRuntimeInfo> {
     this.assertNotClosing()
+    this.assertSessionAvailable(sessionId)
     const pending = this.resumingSessions.get(sessionId)
     if (pending) return pending
     const session = this.repo.getSession(sessionId)
@@ -639,9 +694,12 @@ export class PatchbayCore {
   async setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
     const session = this.repo.getSession(sessionId)
     if (!session) throw new Error(`Session not found: ${sessionId}`)
+    this.modeVersionBySession.set(sessionId, (this.modeVersionBySession.get(sessionId) ?? 0) + 1)
     // Confirm underlying engine accepted the mode BEFORE persisting to DB
     await this.adapters[session.engine].setMode(sessionId, mode)
-    return this.repo.updateSession(sessionId, { mode })
+    const updated = this.repo.updateSession(sessionId, { mode })
+    this.modeVersionBySession.set(sessionId, (this.modeVersionBySession.get(sessionId) ?? 0) + 1)
+    return updated
   }
 
   async sendPrompt(input: {
@@ -652,7 +710,18 @@ export class PatchbayCore {
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
   }): Promise<void> {
+    return this.executePrompt(input)
+  }
+
+  startPromptAsync(input: Parameters<PatchbayCore['sendPrompt']>[0]): Promise<void> {
+    return new Promise((resolve, reject) => {
+      void this.executePrompt(input, resolve).then(resolve, reject)
+    })
+  }
+
+  private async executePrompt(input: Parameters<PatchbayCore['sendPrompt']>[0], onAccepted?: () => void): Promise<void> {
     this.assertNotClosing()
+    this.assertSessionAvailable(input.sessionId)
     if (this.resumingSessions.has(input.sessionId)) throw new Error('当前会话正在恢复，请等待恢复完成。')
     if (this.compactingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
@@ -668,8 +737,15 @@ export class PatchbayCore {
     const project = this.repo.getProject(session.projectId)
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
+    for (const attachment of input.attachments ?? []) {
+      if (typeof attachment?.absPath !== 'string' || !path.isAbsolute(attachment.absPath) ||
+          !fs.statSync(resolveSafeProjectPath(this.paths.sessionTmpDir(session.id), attachment.absPath)).isFile()) {
+        throw new Error('附件不属于当前会话')
+      }
+    }
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
     const turnBuffer: ActiveTurnBuffer = {
+      aborted: false,
       assistantMessageId: crypto.randomUUID(),
       startedAt: Date.now(),
       text: '',
@@ -678,14 +754,12 @@ export class PatchbayCore {
       warnings: []
     }
     this.activeTurns.set(session.id, turnBuffer)
+    const cancelled = () => turnBuffer.aborted || this.activeTurns.get(session.id) !== turnBuffer
 
     try {
-      const effectiveMode = input.mode ?? session.mode
+      let effectiveMode = input.mode ?? session.mode
       const effectiveModel = input.model !== undefined ? input.model : session.model
-      if (effectiveMode !== session.mode) {
-        await this.adapters[session.engine].setMode(session.id, effectiveMode)
-      }
-
+      const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
       const resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(session, input.text)
 
@@ -699,18 +773,45 @@ export class PatchbayCore {
         createdAt: Date.now()
       })
 
-      // Snapshot currently modified VCS files before turn starts so session baseline stays accurate
-      try {
-        const vcsChanges = await this.vcs.getStatus(project.rootPath, project.vcsType)
-        for (const ch of vcsChanges.slice(0, 60)) {
-          this.baselines.captureIfMissing(session.id, project.rootPath, ch.relPath)
-        }
-      } catch {
-        // Non-VCS project or status error does not block prompt
+      if (onAccepted) {
+        this.repo.updateSession(session.id, { status: 'running', unread: false, lastActiveAt: Date.now() })
+        onAccepted()
+      }
+      if (effectiveMode !== session.mode) {
+        await this.adapters[session.engine].setMode(session.id, effectiveMode)
+        if (cancelled()) return
       }
 
+      await this.closingBaselines.get(session.id)
+      if (cancelled()) return
+      await this.turnBaselines.begin(session.id, project, cancelled)
       this.assertNotClosing()
-      if (this.activeTurns.get(session.id) !== turnBuffer) throw new Error('当前回合已终止。')
+      if (cancelled()) return
+
+      // R2-05: Re-verify mode version after async baseline capture so a concurrent downgrade is never overwritten
+      const latestSession = this.repo.getSession(session.id)
+      if (!latestSession) return
+      const currentModeVersion = this.modeVersionBySession.get(session.id) ?? 0
+      if (currentModeVersion !== initialModeVersion) {
+        if (modePrivilegeRank(latestSession.mode) < modePrivilegeRank(effectiveMode)) {
+          turnBuffer.aborted = true
+          this.activeTurns.delete(session.id)
+          this.turnBaselines.end(session.id)
+          this.repo.updateSession(session.id, { status: 'idle', lastActiveAt: Date.now() })
+          this.emitSessionEvent(session.id, {
+            type: 'warning',
+            message: `回合启动期间权限已降级为 ${latestSession.mode}，已中止本次启动。`
+          })
+          this.emitSessionEvent(session.id, {
+            type: 'turn.completed',
+            turnId: turnBuffer.assistantMessageId,
+            stopReason: 'cancelled'
+          })
+          return
+        }
+        effectiveMode = latestSession.mode
+      }
+
       const updatedSession = this.repo.updateSession(session.id, {
         mode: effectiveMode,
         model: effectiveModel,
@@ -721,7 +822,7 @@ export class PatchbayCore {
       this.messageStore.writeMeta(updatedSession)
 
       const adapter = this.adapters[session.engine]
-      const callbacks = this.createAdapterCallbacks(project, session.id)
+      const callbacks = this.createAdapterCallbacks(project, session.id, turnBuffer)
 
       const previousError = this.recoverableErrorsBySession.get(session.id)
       await adapter.sendPrompt(
@@ -738,6 +839,8 @@ export class PatchbayCore {
         callbacks
       )
 
+      await this.closingBaselines.get(session.id)
+      if (turnBuffer.aborted || this.dbClosed || !this.repo.getSession(session.id)) return
       if (this.recoverableErrorsBySession.get(session.id) === previousError) {
         this.recoverableErrorsBySession.delete(session.id)
       }
@@ -745,6 +848,10 @@ export class PatchbayCore {
         this.handoffPack.markHandoffInjected(session.id)
       }
     } catch (err) {
+      if (turnBuffer.aborted) return
+      if (onAccepted && !turnBuffer.errorEmitted && this.activeTurns.get(session.id) === turnBuffer) {
+        this.emitSessionEvent(session.id, { type: 'error', fatal: false, message: err instanceof Error ? err.message : String(err) })
+      }
       // A crash event may already have retired this turn and started a recovery.
       if (this.activeTurns.get(session.id) === turnBuffer) {
         this.activeTurns.delete(session.id)
@@ -755,6 +862,9 @@ export class PatchbayCore {
         }
       }
       throw err
+    } finally {
+      turnBuffer.settled = true
+      if (turnBuffer.aborted && this.activeTurns.get(session.id) === turnBuffer) this.activeTurns.delete(session.id)
     }
   }
 
@@ -815,16 +925,93 @@ export class PatchbayCore {
     if (blocked) throw new Error(readOnlyError)
   }
 
+  private finalizeTurnOnce(
+    project: Project | null,
+    sessionId: string,
+    turn: ActiveTurnBuffer | undefined,
+    stopReason: string,
+    turnId: string,
+    eventUsage?: UnifiedUsage
+  ): void {
+    if (turn?.finalized) return
+    if (turn) turn.finalized = true
+
+    const session = this.repo.getSession(sessionId)
+    const durationMs = turn ? Date.now() - turn.startedAt : null
+    const usage = eventUsage ?? turn?.latestUsage
+
+    if (turn) {
+      const hasPartialOutput =
+        turn.text.length > 0 ||
+        turn.thinking.length > 0 ||
+        turn.toolCalls.length > 0 ||
+        turn.warnings.length > 0
+      const isCancelled = stopReason.toLowerCase() === 'cancelled' || stopReason.toLowerCase() === 'canceled'
+      if (session && (!isCancelled || hasPartialOutput)) {
+        const warnings = isCancelled && !turn.warnings.some((w) => w.includes('已中止'))
+          ? [...turn.warnings, '本回合已被用户中止，已保留已生成的部分内容。']
+          : turn.warnings
+        this.messageStore.appendMessage(sessionId, {
+          id: turn.assistantMessageId,
+          sessionId,
+          role: 'assistant',
+          content: turn.text,
+          thinking: turn.thinking || undefined,
+          toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
+          warnings: warnings.length > 0 ? warnings : undefined,
+          usage,
+          createdAt: Date.now()
+        })
+      }
+      if (this.activeTurns.get(sessionId) === turn && (turn.settled || !turn.aborted)) {
+        this.activeTurns.delete(sessionId)
+      }
+    }
+
+    if (session && usage && project) {
+      this.repo.insertUsageRecord({
+        sessionId: session.id,
+        projectId: project.id,
+        engine: session.engine,
+        model: session.model,
+        turnId,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cachedReadTokens: usage.cachedReadTokens,
+        cachedWriteTokens: usage.cachedWriteTokens,
+        reasoningTokens: usage.reasoningTokens,
+        totalTokens: usage.totalTokens,
+        contextUsed: usage.contextUsed ?? null,
+        contextWindow: usage.contextWindow ?? null,
+        durationMs
+      })
+    }
+  }
+
   async abortTurn(sessionId: string): Promise<void> {
     const session = this.repo.getSession(sessionId)
     if (!session) return
+    const project = this.repo.getProject(session.projectId) ?? null
+    const turn = this.activeTurns.get(sessionId)
+    if (turn) {
+      turn.aborted = true
+      this.finalizeTurnOnce(project, sessionId, turn, 'cancelled', turn.assistantMessageId, turn.latestUsage)
+      if (turn.settled) this.activeTurns.delete(sessionId)
+      this.emitSessionEvent(sessionId, {
+        type: 'turn.completed',
+        turnId: turn.assistantMessageId,
+        stopReason: 'cancelled',
+        usage: turn.latestUsage
+      })
+    }
     await this.adapters[session.engine].abortTurn(sessionId)
-    if (!this.recoverableErrorsBySession.has(sessionId)) {
+    if (this.repo.getSession(sessionId) && !this.recoverableErrorsBySession.has(sessionId) && (!this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn)) {
       this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
     }
   }
 
   async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
+    this.assertSessionAvailable(sessionId)
     if (this.resumingSessions.has(sessionId)) throw new Error('当前会话正在恢复，请等待恢复后再执行压缩。')
     if (this.workflows.hasActiveRun(sessionId)) {
       throw new Error('当前会话正在执行跨 Agent 编排任务，请等待编排结束后再执行压缩。')
@@ -832,64 +1019,80 @@ export class PatchbayCore {
     if (this.activeTurns.has(sessionId)) {
       throw new Error('当前会话有进行中的回合，请等待回合结束后再执行压缩。')
     }
-    if (this.compactingSessions.has(sessionId)) return
-    this.compactingSessions.add(sessionId)
+    const existingCompact = this.compactingSessions.get(sessionId)
+    if (existingCompact) return existingCompact
+    const task = this.runCompact(sessionId, reason)
+    this.compactingSessions.set(sessionId, task)
     try {
-      const session = this.repo.getSession(sessionId)
-      if (!session) throw new Error(`Session not found: ${sessionId}`)
-      const project = this.repo.getProject(session.projectId)
-      if (!project) throw new Error(`Project not found: ${session.projectId}`)
+      await task
+    } finally {
+      if (this.compactingSessions.get(sessionId) === task) {
+        this.compactingSessions.delete(sessionId)
+      }
+    }
+  }
 
-      const messages = this.messageStore.readMessages(sessionId)
-      const changedFiles = this.baselines.listBaselines(sessionId).map((b) => b.relPath)
-      const checkpoint = this.autoCompact.writeCheckpoint({
-        session,
-        messages,
-        triggerReason: reason,
-        changedFiles
-      })
+  private async runCompact(sessionId: string, reason: string): Promise<void> {
+    const session = this.repo.getSession(sessionId)
+    if (!session) throw new Error(`Session not found: ${sessionId}`)
+    const project = this.repo.getProject(session.projectId)
+    if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
-      // Persist Checkpoint card into conversation history
-      this.messageStore.appendMessage(sessionId, {
-        id: crypto.randomUUID(),
+    const messages = this.messageStore.readMessages(sessionId)
+    const changedFiles = this.baselines.listBaselines(sessionId).map((b) => b.relPath)
+    const checkpoint = this.autoCompact.writeCheckpoint({
+      session,
+      messages,
+      triggerReason: reason,
+      changedFiles
+    })
+
+    // Persist Checkpoint card into conversation history
+    this.messageStore.appendMessage(sessionId, {
+      id: crypto.randomUUID(),
+      sessionId,
+      role: 'checkpoint',
+      content: checkpoint.summaryMarkdown,
+      checkpoint,
+      createdAt: checkpoint.createdAt
+    })
+
+    this.emitSessionEvent(sessionId, {
+      type: 'checkpoint.created',
+      checkpointId: checkpoint.checkpointId,
+      filePath: checkpoint.filePath,
+      summaryMarkdown: checkpoint.summaryMarkdown,
+      triggerReason: checkpoint.triggerReason,
+      createdAt: checkpoint.createdAt
+    })
+
+    const callbacks = this.createAdapterCallbacks(project, sessionId)
+    try {
+      if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId)) return
+      const compactRes = await this.adapters[session.engine].compactSession(
         sessionId,
-        role: 'checkpoint',
-        content: checkpoint.summaryMarkdown,
-        checkpoint,
-        createdAt: checkpoint.createdAt
-      })
-
-      this.emitSessionEvent(sessionId, {
-        type: 'checkpoint.created',
-        checkpointId: checkpoint.checkpointId,
-        filePath: checkpoint.filePath,
-        summaryMarkdown: checkpoint.summaryMarkdown,
-        triggerReason: checkpoint.triggerReason,
-        createdAt: checkpoint.createdAt
-      })
-
-      const callbacks = this.createAdapterCallbacks(project, sessionId)
-      try {
-        const compactRes = await this.adapters[session.engine].compactSession(
-          sessionId,
-          checkpoint.summaryMarkdown,
-          callbacks
-        )
-        if (compactRes.newExternalSessionId) {
-          this.repo.updateSession(sessionId, {
-            externalSessionId: compactRes.newExternalSessionId
-          })
-        }
-      } catch (err) {
-        this.emitSessionEvent(sessionId, {
-          type: 'warning',
-          message: `底层压缩调用失败（Checkpoint 已安全落盘）：${
-            err instanceof Error ? err.message : String(err)
-          }`
+        checkpoint.summaryMarkdown,
+        callbacks
+      )
+      if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId) || this.dbClosed) {
+        await this.adapters[session.engine].closeSession(sessionId)
+        return
+      }
+      if (compactRes.newExternalSessionId && this.repo.getSession(sessionId)) {
+        this.repo.updateSession(sessionId, {
+          externalSessionId: compactRes.newExternalSessionId
         })
       }
-    } finally {
-      this.compactingSessions.delete(sessionId)
+    } catch (err) {
+      if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId) || this.dbClosed) {
+        return
+      }
+      this.emitSessionEvent(sessionId, {
+        type: 'warning',
+        message: `底层压缩调用失败（Checkpoint 已安全落盘）：${
+          err instanceof Error ? err.message : String(err)
+        }`
+      })
     }
   }
 
@@ -918,6 +1121,7 @@ export class PatchbayCore {
   // ---------------- Files & Link Interception ----------------
 
   private requireProject(projectId: string): Project {
+    if (this.deletingProjects.has(projectId)) throw new Error('项目正在删除')
     const p = this.repo.getProject(projectId)
     if (!p) throw new Error(`Project not found: ${projectId}`)
     return p
@@ -941,18 +1145,20 @@ export class PatchbayCore {
 
   // ---------------- Full-File Inline Diff & Baseline ----------------
 
-  listSessionDiffs(sessionId: string): FileDiffSummary[] {
+  listSessionDiffs(sessionId: string): FileDiffSummary[] | Promise<FileDiffSummary[]> {
     const session = this.repo.getSession(sessionId)
     if (!session) return []
     const project = this.repo.getProject(session.projectId)
     if (!project) return []
-    return this.diff.listSessionDiffs(sessionId, project.rootPath)
+    const pending = this.closingBaselines.get(sessionId) ?? this.turnBaselines.discover(sessionId)
+    const list = () => (!this.dbClosed && this.repo.getSession(sessionId)) ? this.diff.listSessionDiffs(sessionId, project.rootPath) : []
+    return pending ? pending.then(list) : list()
   }
 
   async getFileDiff(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource }
+    opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number }
   ): Promise<FileDiffView> {
     const project = this.requireProject(projectId)
     if (opts.sessionId) {
@@ -966,6 +1172,7 @@ export class PatchbayCore {
     return this.diff.getFileDiff(project.rootPath, relPath, {
       sessionId: opts.sessionId,
       source: opts.source,
+      maxFullBytes: opts.maxFullBytes,
       vcsKind: project.vcsType
     })
   }
@@ -996,7 +1203,7 @@ export class PatchbayCore {
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult> {
     const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
     return this.diff.acceptHunk(
@@ -1005,7 +1212,9 @@ export class PatchbayCore {
       relPath,
       hunkIndex,
       project.vcsType,
-      opts?.expectedDiskSha256
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedHunkId
     )
   }
 
@@ -1013,7 +1222,7 @@ export class PatchbayCore {
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult> {
     const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
     return this.diff.revertHunk(
@@ -1022,14 +1231,16 @@ export class PatchbayCore {
       relPath,
       hunkIndex,
       project.vcsType,
-      opts?.expectedDiskSha256
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedHunkId
     )
   }
 
   async acceptAllDiff(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult> {
     const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
     return this.diff.acceptAll(
@@ -1037,14 +1248,16 @@ export class PatchbayCore {
       project.rootPath,
       relPath,
       project.vcsType,
-      opts?.expectedDiskSha256
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedHunkId
     )
   }
 
   async revertAllDiff(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult> {
     const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
     return this.diff.revertAll(
@@ -1052,14 +1265,16 @@ export class PatchbayCore {
       project.rootPath,
       relPath,
       project.vcsType,
-      opts?.expectedDiskSha256
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedHunkId
     )
   }
 
   async undoDiffAction(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
   ): Promise<DiffMutationResult> {
     const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
     return this.diff.undoAction(
@@ -1067,7 +1282,9 @@ export class PatchbayCore {
       project.rootPath,
       relPath,
       project.vcsType,
-      opts?.expectedDiskSha256
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedUndoId
     )
   }
 
@@ -1111,12 +1328,18 @@ export class PatchbayCore {
     sessionId?: string | null
   ): Promise<VcsDiscardResult[]> {
     const project = this.requireProject(projectId)
-    return this.vcs.safeRevertFiles(project.rootPath, relPaths, sessionId, project.vcsType)
+    try {
+      return await this.vcs.safeRevertFiles(project.rootPath, relPaths, sessionId, project.vcsType)
+    } catch (err) {
+      const backups = (err as { backups?: VcsDiscardResult[] }).backups
+      if (!backups?.length) throw err
+      return backups.map(b => ({ ...b, rollbackError: String(err) }))
+    }
   }
 
-  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): void {
+  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): void | Promise<void> {
     const project = this.requireProject(projectId)
-    this.vcs.restoreFromTrash(project.rootPath, relPath, trashPath)
+    return this.vcs.restoreFromTrash(project.rootPath, relPath, trashPath)
   }
 
   async vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string> {
@@ -1168,10 +1391,12 @@ export class PatchbayCore {
   }
 
   async startWorkflow(input: {
+    forceApproval?: boolean
     sessionId: string
     templateId: string
     taskPrompt: string
   }): Promise<WorkflowRunState> {
+    this.assertSessionAvailable(input.sessionId)
     return this.workflows.startWorkflow(input)
   }
 
@@ -1183,8 +1408,10 @@ export class PatchbayCore {
     return this.workflows.listRuns(sessionId)
   }
 
-  async retryWorkflowStep(runId: string, stepId: string): Promise<WorkflowRunState> {
-    return this.workflows.retryStep(runId, stepId)
+  async retryWorkflowStep(runId: string, stepId: string, forceApproval = false): Promise<WorkflowRunState> {
+    const run = this.workflows.getRun(runId)
+    if (run) this.assertSessionAvailable(run.sessionId)
+    return this.workflows.retryStep(runId, stepId, forceApproval)
   }
 
   async abortWorkflow(runId: string): Promise<WorkflowRunState> {
@@ -1216,6 +1443,7 @@ export class PatchbayCore {
   }
 
   async switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult> {
+    this.assertSessionAvailable(input.sourceSessionId)
     const created = this.handoffPack.createSwitchedSession(input)
     if (input.autoSend) {
       const initialText = input.initialPrompt?.trim() || DEFAULT_CONTINUATION_PROMPT
@@ -1458,14 +1686,16 @@ export class PatchbayCore {
 
   // ---------------- Internal Adapter Event Handling ----------------
 
-  private createAdapterCallbacks(project: Project, sessionId: string): AgentAdapterCallbacks {
+  private createAdapterCallbacks(project: Project, sessionId: string, owner?: ActiveTurnBuffer): AgentAdapterCallbacks {
     return {
       onExternalSessionId: (sid, extId) => {
-        if (!this.dbClosed && this.repo.getSession(sid)) {
+        if (!this.dbClosed && !owner?.aborted && !this.deletingSessions.has(sid) && this.repo.getSession(sid)) {
           this.repo.updateSession(sid, { externalSessionId: extId })
         }
       },
       onEvent: (sid, event) => {
+        if (owner?.aborted || (owner && this.activeTurns.has(sid) && this.activeTurns.get(sid) !== owner)) return
+        if (owner && event.type === 'error') owner.errorEmitted = true
         if (!this.dbClosed) this.handleAdapterEvent(project, sid, event)
       }
     }
@@ -1474,6 +1704,8 @@ export class PatchbayCore {
   private handleAdapterEvent(project: Project, sessionId: string, event: UnifiedEvent): void {
     const turn = this.activeTurns.get(sessionId)
 
+    if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(project.id) || !this.repo.getSession(sessionId)) return
+    if (event.type === 'turn.completed' && (!turn || turn.aborted)) return
     switch (event.type) {
       case 'turn.started': {
         this.recoverableErrorsBySession.delete(sessionId)
@@ -1566,46 +1798,21 @@ export class PatchbayCore {
         break
       }
       case 'turn.completed': {
+        const closing = Promise.resolve(this.turnBaselines.discover(sessionId)).finally(() => {
+          if (this.closingBaselines.get(sessionId) === closing) {
+            this.closingBaselines.delete(sessionId)
+            this.turnBaselines.end(sessionId)
+          }
+        })
+        this.closingBaselines.set(sessionId, closing)
+        void closing.catch(() => {})
         const session = this.repo.getSession(sessionId)
-        const durationMs = turn ? Date.now() - turn.startedAt : null
         const usage = event.usage ?? turn?.latestUsage
-
-        if (turn) {
-          this.messageStore.appendMessage(sessionId, {
-            id: turn.assistantMessageId,
-            sessionId,
-            role: 'assistant',
-            content: turn.text,
-            thinking: turn.thinking || undefined,
-            toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
-            warnings: turn.warnings.length > 0 ? turn.warnings : undefined,
-            usage,
-            createdAt: Date.now()
-          })
-          this.activeTurns.delete(sessionId)
-        }
+        this.finalizeTurnOnce(project, sessionId, turn, event.stopReason, event.turnId, event.usage)
 
         if (session) {
           if (session.handoffPath) {
             this.handoffPack.markHandoffInjected(session.id)
-          }
-          if (usage) {
-            this.repo.insertUsageRecord({
-              sessionId: session.id,
-              projectId: project.id,
-              engine: session.engine,
-              model: session.model,
-              turnId: event.turnId,
-              inputTokens: usage.inputTokens,
-              outputTokens: usage.outputTokens,
-              cachedReadTokens: usage.cachedReadTokens,
-              cachedWriteTokens: usage.cachedWriteTokens,
-              reasoningTokens: usage.reasoningTokens,
-              totalTokens: usage.totalTokens,
-              contextUsed: usage.contextUsed ?? null,
-              contextWindow: usage.contextWindow ?? null,
-              durationMs
-            })
           }
 
           const stopLower = event.stopReason.toLowerCase()

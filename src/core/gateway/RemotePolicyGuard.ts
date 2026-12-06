@@ -92,11 +92,16 @@ export class RemotePolicyGuard {
             (input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
         // Omitting mode must not inherit an automatic host/session default.
         if (config.forceApprovalForRemote) {
-          const mode = input.mode ?? (method === 'sendPrompt' ? undefined : inheritedMode)
+          const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : input.mode ?? inheritedMode
           return allow('L1', [{ ...input, mode: mode === 'read-only' ? 'read-only' : 'approve-edits' }])
         }
         break
       }
+      case 'startWorkflow':
+        if (!record(input)) return deny('L1')
+        return allow('L1', [{ ...input, forceApproval: config.forceApprovalForRemote || input.forceApproval === true }])
+      case 'retryWorkflowStep':
+        return allow('L1', [args[0], args[1], config.forceApprovalForRemote || args[2] === true])
       case 'setSessionMode':
         if (!modes.has(args[1]) || (config.forceApprovalForRemote && args[1] === 'auto')) return deny('L1')
         break

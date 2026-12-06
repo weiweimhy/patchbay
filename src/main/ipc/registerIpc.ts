@@ -1,3 +1,6 @@
+import WebSocket from 'ws'
+import { normalizeGatewayBaseUrl, requireSecureGateway } from '@shared/gatewayUrl'
+import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import {
@@ -110,6 +113,11 @@ const ALLOWED_CORE_METHODS = new Set<string>([
 ])
 
 export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {
+  const sockets = new Map<string, WebSocket>()
+  const closeSockets = () => {
+    for (const socket of sockets.values()) socket.terminate()
+    sockets.clear()
+  }
   const unsubSession = core.subscribeSessionEvents((envelope) => {
     const win = getWindow()
     if (win && !win.isDestroyed()) {
@@ -138,6 +146,61 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
           return { ok: false, error: 'Unauthorized IPC sender or subframe' }
         }
         const { method, args } = payload
+
+        if (method === 'remoteHostPair') {
+          const [baseUrl, code, deviceName] = args.map(String)
+          const response = await fetch(normalizeGatewayBaseUrl(baseUrl) + '/api/pair/exchange', {
+            method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, deviceName, deviceKind: 'remote-desktop' })
+          })
+          return { ok: true, data: { status: response.status, body: response.ok ? await response.json() : null } }
+        }
+        if (method === 'remoteSocketOpen') {
+          const [id, rawUrl] = args.map(String)
+          const url = new URL(rawUrl)
+          requireSecureGateway(url)
+          if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search ||
+              url.hash || !url.pathname.endsWith('/ws') || sockets.has(id)) throw new Error('无效的网关 WebSocket 连接')
+          const frame = evt.senderFrame
+          const notify = (event: RemoteSocketEvent) => {
+            if (!win.isDestroyed() && frame === win.webContents.mainFrame) frame.send(REMOTE_SOCKET_EVENT, event)
+          }
+          const socket = new WebSocket(url, { followRedirects: false })
+          sockets.set(id, socket)
+          const cleanup = () => {
+            if (sockets.get(id) === socket) {
+              sockets.delete(id)
+              socket.terminate()
+            }
+          }
+          const onNavigate = (_navEvt: Electron.Event, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+            if (isMainFrame && !isInPlace) cleanup()
+          }
+          evt.sender.once('destroyed', cleanup)
+          evt.sender.on('did-start-navigation', onNavigate)
+          evt.sender.once('render-process-gone', cleanup)
+          const detachLifecycle = () => {
+            evt.sender.removeListener('destroyed', cleanup)
+            evt.sender.removeListener('did-start-navigation', onNavigate)
+            evt.sender.removeListener('render-process-gone', cleanup)
+          }
+          socket.on('open', () => notify({ id, type: 'open' }))
+          socket.on('message', data => notify({ id, type: 'message', data: data.toString() }))
+          socket.on('error', () => notify({ id, type: 'error' }))
+          socket.on('close', (code, reason) => {
+            sockets.delete(id)
+            detachLifecycle()
+            notify({ id, type: 'close', code, reason: reason.toString() })
+          })
+          return { ok: true }
+        }
+        if (method === 'remoteSocketSend' || method === 'remoteSocketClose') {
+          const socket = sockets.get(String(args[0]))
+          if (method === 'remoteSocketClose') socket?.close()
+          else if (socket?.readyState === WebSocket.OPEN) socket.send(String(args[1]))
+          else throw new Error('远端连接已关闭')
+          return { ok: true }
+        }
 
         if (method === 'pickDirectory') {
           const win = getWindow()
@@ -259,6 +322,7 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
 
   return () => {
     unsubSession()
+    closeSockets()
     unsubTerminal()
     ipcMain.removeHandler(IPC_INVOKE_CHANNEL)
   }

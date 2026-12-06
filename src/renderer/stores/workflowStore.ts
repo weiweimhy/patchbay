@@ -21,6 +21,7 @@ interface WorkflowState {
   drawerError: string | null
 
   loadTemplates(reload?: boolean): Promise<void>
+  resetSessionCursor(sessionId: string, latestSeq: number, hostEpochId: string): void
   reset(): void
   loadSessionWorkflows(sessionId: string): Promise<void>
   refreshSessionHandoffs(sessionId: string): Promise<void>
@@ -38,6 +39,9 @@ interface WorkflowState {
   clearSessionError(sessionId: string): void
 }
 
+const sessionEpochs = new Map<string, string>()
+let generation = 0
+let drawerRequestId = 0
 export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   templates: [],
   templatesLoaded: false,
@@ -52,7 +56,16 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   drawerLoading: false,
   drawerError: null,
 
+  resetSessionCursor(sessionId, latestSeq, hostEpochId) {
+    sessionEpochs.set(sessionId, hostEpochId)
+    set(state => ({ lastSeqBySession: { ...state.lastSeqBySession,
+      [sessionId]: latestSeq } }))
+  },
+
   reset() {
+    generation++
+    drawerRequestId++
+    sessionEpochs.clear()
     set({
       templates: [],
       templatesLoaded: false,
@@ -82,11 +95,15 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   },
 
   async loadSessionWorkflows(sessionId) {
+    const epoch = sessionEpochs.get(sessionId)
+    const request = generation
+    const previousRuns = get().runsBySession[sessionId]
     const [runs, handoffs] = await Promise.all([
       transport.listWorkflowRuns(sessionId),
       transport.listSessionHandoffs(sessionId)
     ])
     set((state) => {
+      if (request !== generation || epoch !== sessionEpochs.get(sessionId) || previousRuns !== state.runsBySession[sessionId]) return state
       const currentSelected = state.activeRunIdBySession[sessionId] ?? null
       const stillExists = currentSelected && runs.some((r) => r.runId === currentSelected)
       return {
@@ -226,11 +243,15 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   },
 
   async openHandoffDrawer(sessionId, fileName) {
+    const reqId = ++drawerRequestId
+    const reqGen = generation
     set({ drawerLoading: true, drawerError: null })
     try {
       const file = await transport.readSessionHandoff(sessionId, fileName)
+      if (reqId !== drawerRequestId || reqGen !== generation) return
       set({ drawerHandoff: file, drawerLoading: false, drawerError: null })
     } catch (err) {
+      if (reqId !== drawerRequestId || reqGen !== generation) return
       set({
         drawerLoading: false,
         drawerError: err instanceof Error ? err.message : String(err)
@@ -239,6 +260,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   },
 
   closeHandoffDrawer() {
+    drawerRequestId++
     set({ drawerHandoff: null, drawerLoading: false, drawerError: null })
   },
 

@@ -10,6 +10,7 @@ import type {
   VcsKind
 } from '@shared/types'
 import {
+  isLikelyBinary as isLikelyBinaryBuffer,
   detectLineEnding,
   hasUtf8Bom,
   normalizeRelPath,
@@ -28,17 +29,12 @@ interface UndoSnapshot {
   diskExists: boolean
   diskBytes: Buffer | null
   afterDiskSha256: string
+  afterBaselineSha256: string
   status: 'modified' | 'added' | 'deleted' | 'accepted' | 'reverted'
 }
 
-function isLikelyBinaryBuffer(buf: Buffer | null): boolean {
-  if (!buf) return false
-  const len = Math.min(buf.length, 8000)
-  for (let i = 0; i < len; i++) {
-    if (buf[i] === 0) return true
-  }
-  return false
-}
+const LIST_DIFF_MAX_FILE_BYTES = 200 * 1024
+const LIST_DIFF_MAX_TOTAL_BYTES = 2 * 1024 * 1024
 
 function sha256Buffer(buf: Buffer | null): string {
   if (buf === null) return 'MISSING'
@@ -84,17 +80,49 @@ export class DiffService {
     return Boolean(stack && stack.length > 0)
   }
 
+  private latestUndoId(sessionId: string | null | undefined, relPath: string): string | null {
+    if (!sessionId) return null
+    const stack = this.undoStacks.get(this.stackKey(sessionId, relPath))
+    return stack && stack.length > 0 ? stack[stack.length - 1].id : null
+  }
+
   captureBaseline(sessionId: string, projectRoot: string, relPath: string): void {
     this.baselines.captureIfMissing(sessionId, projectRoot, relPath)
   }
 
   listSessionDiffs(sessionId: string, projectRoot: string): FileDiffSummary[] {
     const records = this.baselines.listBaselines(sessionId)
+    let scannedBytes = 0
     return records.map((rec) => {
+      const baseInfo = this.baselines.baselineInfo(sessionId, rec.relPath)
+      const absPath = resolveSafeProjectPath(projectRoot, rec.relPath)
+      const diskStat = fs.statSync(absPath, { throwIfNoEntry: false })
+      const diskExists = diskStat?.isFile() === true
+      const diskSize = diskExists ? (diskStat?.size ?? 0) : 0
+      const baseSize = baseInfo.size ?? 0
+      const pairBytes = diskSize + baseSize
+      const exceedsBudget =
+        Math.max(diskSize, baseSize) > LIST_DIFF_MAX_FILE_BYTES ||
+        scannedBytes + pairBytes > LIST_DIFF_MAX_TOTAL_BYTES
+
+      if (exceedsBudget) {
+        return {
+          relPath: rec.relPath,
+          status: rec.status,
+          hasBaseline: baseInfo.state === 'snapshot' || baseInfo.state === 'confirmed-new',
+          externalConflict: false,
+          hunkCount: 0,
+          addedLineCount: 0,
+          removedLineCount: 0,
+          statsSkipped: true,
+          diskBytes: diskSize,
+          updatedAt: rec.updatedAt
+        }
+      }
+
+      scannedBytes += pairBytes
       const snap = this.baselines.readBaseline(sessionId, rec.relPath)
       const baselineContent = snap?.state === 'snapshot' ? snap.content : ''
-      const absPath = resolveSafeProjectPath(projectRoot, rec.relPath)
-      const diskExists = fs.existsSync(absPath) && fs.statSync(absPath).isFile()
       const diskBuf = diskExists ? fs.readFileSync(absPath) : null
       const diskContent = diskBuf && !isLikelyBinaryBuffer(diskBuf) ? diskBuf.toString('utf8') : ''
       const binary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(snap?.rawBytes ?? null)
@@ -111,6 +139,7 @@ export class DiffService {
         hunkCount: hunks.length,
         addedLineCount,
         removedLineCount,
+        diskBytes: diskSize,
         updatedAt: rec.updatedAt
       }
     })
@@ -119,10 +148,29 @@ export class DiffService {
   async getFileDiff(
     projectRoot: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource; vcsKind?: VcsKind }
+    opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number; vcsKind?: VcsKind }
   ): Promise<FileDiffView> {
     const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
-    const diskExists = fs.existsSync(absPath) && fs.statSync(absPath).isFile()
+    const diskStat = fs.statSync(absPath, { throwIfNoEntry: false })
+    const diskExists = diskStat?.isFile() === true
+    const summary = (state: DiffBaselineState, baselineBytes: number | undefined, diskBytes: number): FileDiffView => ({
+      relPath: normalized, baselineSource: opts.source, baselineState: state, baselineExists: state === 'snapshot',
+      diskExists, contentOmitted: true, baselineBytes, diskBytes, baselineContent: '', diskContent: '',
+      diskSha256: '', diskMtimeMs: diskStat?.mtimeMs ?? null, isBinary: false, canMutate: false,
+      canUndo: false, hunks: [], lineEnding: 'LF', externalConflict: false
+    })
+    if (opts.maxFullBytes !== undefined) {
+      let base: { size?: number; state: DiffBaselineState }
+      if (opts.source === 'session') {
+        base = opts.sessionId ? this.baselines.baselineInfo(opts.sessionId, normalized) : { size: 0, state: 'unavailable' }
+      } else {
+        const size = await this.vcs.baseSize(projectRoot, normalized, opts.vcsKind)
+        base = { size: size ?? undefined, state: size !== null ? 'snapshot' : 'unavailable' }
+      }
+      if (Math.max(diskStat?.size ?? 0, base.size ?? 0) > opts.maxFullBytes) {
+        return summary(base.state, base.size, diskStat?.size ?? 0)
+      }
+    }
     const diskBuf = diskExists ? fs.readFileSync(absPath) : null
     const diskSha256 = sha256Buffer(diskBuf)
     const diskMtimeMs = diskExists ? fs.statSync(absPath).mtimeMs : null
@@ -164,6 +212,10 @@ export class DiffService {
       }
     }
 
+    // A file may grow after stat, or an older SVN working copy may not expose BASE size.
+    if (opts.maxFullBytes !== undefined && Math.max(diskBuf?.length ?? 0, baselineBuf?.length ?? 0) > opts.maxFullBytes) {
+      return summary(baselineState, baselineBuf?.length ?? 0, diskBuf?.length ?? 0)
+    }
     const isBinary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(baselineBuf)
     const diskContent = !isBinary && diskBuf ? stripUtf8Bom(diskBuf.toString('utf8')) : ''
     const baselineContent = !isBinary && baselineBuf ? stripUtf8Bom(baselineBuf.toString('utf8')) : ''
@@ -186,6 +238,8 @@ export class DiffService {
       isBinary,
       canMutate,
       diskSha256,
+      baselineSha256: sha256Buffer(baselineBuf),
+      latestUndoId: this.latestUndoId(opts.sessionId, normalized),
       lineEnding,
       hunks,
       externalConflict,
@@ -200,7 +254,9 @@ export class DiffService {
     relPath: string,
     hunkIndex: number,
     vcsKind?: VcsKind,
-    expectedDiskSha256?: string
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedHunkId?: string
   ): Promise<DiffMutationResult> {
     const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
@@ -210,8 +266,10 @@ export class DiffService {
       vcsKind,
       expectedDiskSha256
     )
+    this.verifyMutation(sessionId, projectRoot, normalized, before.view, expectedBaselineSha256)
 
     checkHunkIndex(before.view, hunkIndex)
+    if (expectedHunkId !== undefined && before.view.hunks[hunkIndex].id !== expectedHunkId) throw new Error('目标 Hunk 已改变，请先刷新 Diff 视图。')
     const undoId = crypto.randomUUID()
     const nextBaseline = applyHunkToBaseline(
       before.view.baselineContent,
@@ -221,8 +279,15 @@ export class DiffService {
     )
     const remaining = computeDiffHunks(nextBaseline, before.view.diskContent)
     const status = remaining.length === 0 ? 'accepted' : 'modified'
-    this.baselines.writeBaselineContent(sessionId, normalized,
-      withOriginalBom(nextBaseline, before.baselineBytes ?? before.diskBytes), status)
+    let afterBaselineBytes: Buffer | null
+    if (remaining.length === 0 && !before.diskExists) {
+      this.baselines.writeBaselineBytes(sessionId, normalized, null, 'accepted')
+      afterBaselineBytes = null
+    } else {
+      const nextBaselineWithBom = withOriginalBom(nextBaseline, before.baselineBytes ?? before.diskBytes)
+      this.baselines.writeBaselineContent(sessionId, normalized, nextBaselineWithBom, status)
+      afterBaselineBytes = Buffer.from(nextBaselineWithBom, 'utf8')
+    }
 
     this.pushUndo(sessionId, normalized, {
       id: undoId,
@@ -231,6 +296,7 @@ export class DiffService {
       diskExists: before.diskExists,
       diskBytes: before.diskBytes,
       afterDiskSha256: sha256Buffer(before.diskBytes),
+      afterBaselineSha256: sha256Buffer(afterBaselineBytes),
       status: before.baselineExists ? 'modified' : 'added'
     })
 
@@ -248,7 +314,9 @@ export class DiffService {
     relPath: string,
     hunkIndex: number,
     vcsKind?: VcsKind,
-    expectedDiskSha256?: string
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedHunkId?: string
   ): Promise<DiffMutationResult> {
     const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
@@ -258,8 +326,10 @@ export class DiffService {
       vcsKind,
       expectedDiskSha256
     )
+    this.verifyMutation(sessionId, projectRoot, normalized, before.view, expectedBaselineSha256)
 
     checkHunkIndex(before.view, hunkIndex)
+    if (expectedHunkId !== undefined && before.view.hunks[hunkIndex].id !== expectedHunkId) throw new Error('目标 Hunk 已改变，请先刷新 Diff 视图。')
     const undoId = crypto.randomUUID()
     const nextDisk = revertHunkOnDisk(
       before.view.baselineContent,
@@ -294,6 +364,7 @@ export class DiffService {
       }
     }
 
+    const afterBaselineBytes = before.baselineExists ? before.baselineBytes : null
     this.pushUndo(sessionId, normalized, {
       id: undoId,
       baselineExists: before.baselineExists,
@@ -301,6 +372,7 @@ export class DiffService {
       diskExists: before.diskExists,
       diskBytes: before.diskBytes,
       afterDiskSha256: sha256Buffer(afterBytes),
+      afterBaselineSha256: sha256Buffer(afterBaselineBytes),
       status: before.baselineExists ? 'modified' : 'added'
     })
 
@@ -317,7 +389,9 @@ export class DiffService {
     projectRoot: string,
     relPath: string,
     vcsKind?: VcsKind,
-    expectedDiskSha256?: string
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedHunkId?: string
   ): Promise<DiffMutationResult> {
     const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
@@ -327,12 +401,14 @@ export class DiffService {
       vcsKind,
       expectedDiskSha256
     )
+    this.verifyMutation(sessionId, projectRoot, normalized, before.view, expectedBaselineSha256, expectedHunkId)
 
     const undoId = crypto.randomUUID()
+    const afterBaselineBytes = before.diskExists ? before.diskBytes : null
     this.baselines.writeBaselineBytes(
       sessionId,
       normalized,
-      before.diskExists ? before.diskBytes : null,
+      afterBaselineBytes,
       'accepted'
     )
 
@@ -343,6 +419,7 @@ export class DiffService {
       diskExists: before.diskExists,
       diskBytes: before.diskBytes,
       afterDiskSha256: sha256Buffer(before.diskBytes),
+      afterBaselineSha256: sha256Buffer(afterBaselineBytes),
       status: before.baselineExists ? 'modified' : 'added'
     })
 
@@ -359,7 +436,9 @@ export class DiffService {
     projectRoot: string,
     relPath: string,
     vcsKind?: VcsKind,
-    expectedDiskSha256?: string
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedHunkId?: string
   ): Promise<DiffMutationResult> {
     const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const before = await this.requireMutableSessionBaseline(
@@ -369,6 +448,7 @@ export class DiffService {
       vcsKind,
       expectedDiskSha256
     )
+    this.verifyMutation(sessionId, projectRoot, normalized, before.view, expectedBaselineSha256, expectedHunkId)
 
     const undoId = crypto.randomUUID()
     const absPath = resolveSafeProjectPath(projectRoot, normalized)
@@ -400,6 +480,7 @@ export class DiffService {
       diskExists: before.diskExists,
       diskBytes: before.diskBytes,
       afterDiskSha256: sha256Buffer(afterBytes),
+      afterBaselineSha256: sha256Buffer(afterBytes),
       status: before.baselineExists ? 'modified' : 'added'
     })
 
@@ -416,7 +497,9 @@ export class DiffService {
     projectRoot: string,
     relPath: string,
     vcsKind?: VcsKind,
-    expectedDiskSha256?: string
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedUndoId?: string
   ): Promise<DiffMutationResult> {
     const { relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const key = this.stackKey(sessionId, normalized)
@@ -431,7 +514,11 @@ export class DiffService {
       return { view }
     }
 
-    // Verify disk STILL matches the exact state produced by this Undo entry (blocks Action->ExternalEdit->Refresh->Undo)
+    if (expectedUndoId !== undefined && top.id !== expectedUndoId) {
+      throw new Error('撤销栈已发生其他视图变更，已阻止 Undo 以防误撤其他操作；请先刷新视图。')
+    }
+
+    // Verify disk AND baseline STILL match the exact state produced by this Undo entry
     const absPath = resolveSafeProjectPath(projectRoot, normalized)
     const curBuf = fs.existsSync(absPath) && fs.statSync(absPath).isFile() ? fs.readFileSync(absPath) : null
     const curSha = sha256Buffer(curBuf)
@@ -442,23 +529,50 @@ export class DiffService {
       throw new Error('检测到外部程序改写了磁盘文件，已阻止 Undo 以防覆盖新改动；请先刷新视图。')
     }
 
-    stack!.pop()
-
-    if (top.diskExists && top.diskBytes !== null) {
-      fs.mkdirSync(path.dirname(absPath), { recursive: true })
-      fs.writeFileSync(absPath, top.diskBytes)
-      this.baselines.recordObservedDiskContent(sessionId, normalized, top.diskBytes)
-    } else if (fs.existsSync(absPath)) {
-      fs.unlinkSync(absPath)
-      this.baselines.recordObservedDiskContent(sessionId, normalized, null)
+    const curBaseSnap = this.baselines.readBaseline(sessionId, normalized)
+    const curBaseSha = sha256Buffer(curBaseSnap?.rawBytes ?? null)
+    if (curBaseSha !== top.afterBaselineSha256) {
+      throw new Error('检测到其他视图修改了基线状态，已阻止 Undo 以防误撤其他操作；请先刷新视图。')
+    }
+    if (expectedBaselineSha256 && curBaseSha !== expectedBaselineSha256) {
+      throw new Error('检测到其他视图修改了基线状态，已阻止 Undo 以防误撤其他操作；请先刷新视图。')
     }
 
-    this.baselines.writeBaselineBytes(
-      sessionId,
-      normalized,
-      top.baselineExists ? top.baselineBytes : null,
-      top.status
-    )
+    let diskMutated = false
+    try {
+      if (top.diskExists && top.diskBytes !== null) {
+        fs.mkdirSync(path.dirname(absPath), { recursive: true })
+        fs.writeFileSync(absPath, top.diskBytes)
+        diskMutated = true
+      } else if (fs.existsSync(absPath)) {
+        fs.unlinkSync(absPath)
+        diskMutated = true
+      }
+
+      this.baselines.writeBaselineBytes(
+        sessionId,
+        normalized,
+        top.baselineExists ? top.baselineBytes : null,
+        top.status
+      )
+    } catch (err) {
+      if (diskMutated) {
+        try {
+          if (curBuf !== null) {
+            fs.mkdirSync(path.dirname(absPath), { recursive: true })
+            fs.writeFileSync(absPath, curBuf)
+          } else if (fs.existsSync(absPath)) {
+            fs.unlinkSync(absPath)
+          }
+        } catch {
+          // Best-effort rollback if disk restore failed mid-way; keep undo entry on stack
+        }
+      }
+      throw err
+    }
+
+    this.baselines.recordObservedDiskContent(sessionId, normalized, top.diskExists ? top.diskBytes : null)
+    stack!.pop()
 
     const view = await this.getFileDiff(projectRoot, normalized, {
       sessionId,
@@ -466,6 +580,18 @@ export class DiffService {
       vcsKind
     })
     return { view, undoId: top.id }
+  }
+
+  private verifyMutation(sessionId: string, root: string, relPath: string, view: FileDiffView, expectedBaseline?: string, expectedHunkId?: string): void {
+    if (expectedHunkId !== undefined && !view.hunks.some(h => h.id === expectedHunkId)) throw new Error('目标 Hunk 已改变，请先刷新 Diff 视图。')
+    const disk = resolveSafeProjectPath(root, relPath)
+    const snapshot = this.baselines.readBaseline(sessionId, relPath)
+    if (!snapshot || snapshot.state !== view.baselineState ||
+        sha256Buffer(snapshot.rawBytes) !== (expectedBaseline ?? view.baselineSha256) ||
+        (expectedBaseline !== undefined && expectedBaseline !== view.baselineSha256) ||
+        sha256Buffer(fs.existsSync(disk) ? fs.readFileSync(disk) : null) !== view.diskSha256) {
+      throw new Error('磁盘或基线已改变，请先刷新 Diff 视图。')
+    }
   }
 
   private async requireMutableSessionBaseline(
@@ -504,7 +630,7 @@ export class DiffService {
       vcsKind
     })
     if (view.isBinary) {
-      throw new Error('二进制文件不支持文本逐块 Diff 写回操作。')
+      throw new Error('二进制或非 UTF-8 文件不支持文本逐块 Diff 写回操作。')
     }
 
     return {

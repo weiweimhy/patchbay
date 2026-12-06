@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type { ChatMessage, Session } from '@shared/types'
@@ -77,21 +78,27 @@ export class SessionMessageStore {
 
   readMessages(sessionId: string): ChatMessage[] {
     const filePath = this.paths.sessionMessagesPath(sessionId)
-    if (!fs.existsSync(filePath)) return []
     try {
-      const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(filePath, 'utf8')))
-      return Array.isArray(parsed) ? (parsed as ChatMessage[]) : []
-    } catch {
-      return []
+      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(filePath)))
+      if (!Array.isArray(parsed)) throw new Error('消息记录不是数组')
+      return parsed
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new Error(`无法读取历史消息，已保留原文件，请修复或从备份恢复：${filePath}`, { cause: error })
     }
   }
 
   saveMessages(sessionId: string, messages: ChatMessage[]): void {
     this.paths.ensureSessionDirs(sessionId)
     const filePath = this.paths.sessionMessagesPath(sessionId)
-    const tmpPath = `${filePath}.tmp`
-    fs.writeFileSync(tmpPath, JSON.stringify(messages, null, 2), 'utf8')
-    fs.renameSync(tmpPath, filePath)
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(messages, null, 2), { encoding: 'utf8', flag: 'wx' })
+      fs.renameSync(tmpPath, filePath)
+    } catch (err) {
+      try { fs.rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+      throw err
+    }
   }
 
   appendMessage(sessionId: string, message: ChatMessage): ChatMessage[] {

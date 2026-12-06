@@ -298,12 +298,22 @@ export interface FileDiffSummary {
   hunkCount: number
   addedLineCount: number
   removedLineCount: number
+  statsSkipped?: boolean
+  diskBytes?: number
   updatedAt: number
 }
 
 export type DiffBaselineState = 'snapshot' | 'confirmed-new' | 'unavailable'
 
 export interface FileDiffView {
+  baselineSha256?: string
+  latestUndoId?: string | null
+  contentOmitted?: boolean
+  baselineBytes?: number
+  diskBytes?: number
+  totalHunkCount?: number
+  totalAddedLines?: number
+  totalRemovedLines?: number
   relPath: string
   baselineSource: DiffBaselineSource
   baselineState: DiffBaselineState
@@ -328,6 +338,7 @@ export interface DiffMutationResult {
 }
 
 export interface VcsFileStatus {
+  discardBlocked?: boolean
   relPath: string
   status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted'
   staged?: boolean
@@ -360,6 +371,7 @@ export interface VcsBlameLine {
 }
 
 export interface VcsDiscardResult {
+  rollbackError?: string
   backupId?: string
   relPath: string
   trashPath: string | null

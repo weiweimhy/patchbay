@@ -1,3 +1,5 @@
+import { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
+export { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
 import type {
   PairExchangeResponse,
   RemoteDeviceKind,
@@ -101,29 +103,6 @@ function getDefaultStorage(): RemoteStorageLike | null {
   return null
 }
 
-export function normalizeGatewayBaseUrl(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    throw new Error('请输入主机网关地址')
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    throw new Error('主机网关地址格式无效，请包含 http:// 或 https://')
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`不支持的网关协议：${parsed.protocol}（仅支持 http:// 或 https://）`)
-  }
-  // Never keep query/hash/credentials in baseUrl (Security invariant T3)
-  parsed.username = ''
-  parsed.password = ''
-  parsed.search = ''
-  parsed.hash = ''
-  const normalizedPath = parsed.pathname.replace(/\/+$/, '')
-  return `${parsed.origin}${normalizedPath}`
-}
-
 export function normalizePairingCode(raw: string): string {
   return raw.replace(/[\s-]+/g, '').toUpperCase()
 }
@@ -190,7 +169,7 @@ export function parsePairingQrPayload(
   }
 }
 
-export async function exchangePairingCode(input: ExchangePairingInput): Promise<PairExchangeResponse> {
+export async function exchangePairingCode(input: ExchangePairingInput, desktopPair?: (base: string, code: string, name: string) => Promise<Response>): Promise<PairExchangeResponse> {
   const baseUrl = normalizeGatewayBaseUrl(input.baseUrl)
   const code = normalizePairingCode(input.code)
   const deviceName = input.deviceName.trim()
@@ -203,7 +182,9 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
     throw new Error('请输入 1–160 字符以内的设备名称')
   }
 
-  const doFetch = input.fetchImpl ?? globalThis.fetch
+  const doFetch: typeof fetch = input.fetchImpl ?? (desktopPair
+    ? () => desktopPair(baseUrl, code, deviceName)
+    : globalThis.fetch)
   if (typeof doFetch !== 'function') {
     throw new Error('当前环境缺少 fetch 实现，无法发起配对请求')
   }
@@ -213,6 +194,7 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
   try {
     response = await doFetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store'

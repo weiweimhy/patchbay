@@ -1,3 +1,4 @@
+import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { EventEnvelope, TerminalEvent } from '@shared/events'
 import {
@@ -17,6 +18,12 @@ const api = {
       throw new Error(resp.error || `IPC invoke failed: ${method}`)
     }
     return resp.data as T
+  },
+
+  onRemoteSocket(listener: (event: RemoteSocketEvent) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, data: RemoteSocketEvent) => listener(data)
+    ipcRenderer.on(REMOTE_SOCKET_EVENT, handler)
+    return () => ipcRenderer.removeListener(REMOTE_SOCKET_EVENT, handler)
   },
 
   onSessionEvent(listener: (envelope: EventEnvelope) => void): () => void {

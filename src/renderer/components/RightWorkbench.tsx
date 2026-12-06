@@ -703,6 +703,7 @@ export const RightWorkbench: React.FC = () => {
       const relPath = activeTab.relPath
       const guardOpts = {
         expectedProjectId: selectedProject.id,
+        expectedBaselineSha256: view.baselineSha256,
         expectedDiskSha256: view.diskSha256
       }
       return (
@@ -724,7 +725,7 @@ export const RightWorkbench: React.FC = () => {
           }}
           onAcceptHunk={async (hunkIndex) => {
             if (!tabSessionId) return
-            const res = await transport.acceptDiffHunk(tabSessionId, relPath, hunkIndex, guardOpts)
+            const res = await transport.acceptDiffHunk(tabSessionId, relPath, hunkIndex, { ...guardOpts, expectedHunkId: view.hunks[hunkIndex]?.id })
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
@@ -734,7 +735,7 @@ export const RightWorkbench: React.FC = () => {
           }}
           onRevertHunk={async (hunkIndex) => {
             if (!tabSessionId) return
-            const res = await transport.revertDiffHunk(tabSessionId, relPath, hunkIndex, guardOpts)
+            const res = await transport.revertDiffHunk(tabSessionId, relPath, hunkIndex, { ...guardOpts, expectedHunkId: view.hunks[hunkIndex]?.id })
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),
@@ -764,7 +765,10 @@ export const RightWorkbench: React.FC = () => {
           }}
           onUndo={async () => {
             if (!tabSessionId) return
-            const res = await transport.undoDiffAction(tabSessionId, relPath, guardOpts)
+            const res = await transport.undoDiffAction(tabSessionId, relPath, {
+              ...guardOpts,
+              expectedUndoId: view.latestUndoId ?? undefined
+            })
             updateDiffView(
               selectedProject.id,
               makeDiffViewKey(relPath, 'session', tabSessionId),

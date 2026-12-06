@@ -104,6 +104,7 @@ interface WorkspaceState {
   deleteSession(id: string): Promise<void>
 }
 
+let generation = 0
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectGroups: [],
   projects: [],
@@ -125,6 +126,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   error: null,
 
   reset() {
+    generation++
     set({
       projectGroups: [],
       projects: [],
@@ -148,6 +150,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async bootstrap() {
+    const request = ++generation
     set({ loading: true, error: null })
     try {
       const [ws, settings, probe] = await Promise.all([
@@ -155,6 +158,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         transport.getSettings(),
         transport.probeEnvironment()
       ])
+      if (request !== generation) return
       const firstProjectId = ws.projects[0]?.id ?? null
       const isLocalMode = getTransportMode() === 'local-ipc'
       const openOnboarding = isLocalMode && shouldShowOnboarding(settings, ws.projects.length)
@@ -166,18 +170,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           effectiveSettings = { ...settings, onboardingCompleted: true }
         }
       }
+      if (request !== generation) return
+      const selectedProjectId = ws.projects.some(p => p.id === get().selectedProjectId) ? get().selectedProjectId : firstProjectId
       set({
         projectGroups: ws.projectGroups,
         projects: ws.projects,
         sessionGroups: ws.sessionGroups,
         sessions: ws.sessions,
-        selectedProjectId: get().selectedProjectId ?? firstProjectId,
+        selectedProjectId,
+        activeSessionId: ws.sessions.some(s => s.id === get().activeSessionId && ws.projects.some(p => p.id === s.projectId)) ? get().activeSessionId : null,
         settings: effectiveSettings,
         probe,
         onboardingOpen: openOnboarding,
         loading: false
       })
     } catch (err) {
+      if (request !== generation) return
       set({
         loading: false,
         error: err instanceof Error ? err.message : String(err)
@@ -186,7 +194,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async refreshWorkspace() {
+    const request = generation
     const ws = await transport.getWorkspace()
+    if (request !== generation) return
     const currentProjectId = get().selectedProjectId
     const stillHasProject = ws.projects.some((p) => p.id === currentProjectId)
     const currentSessionId = get().activeSessionId

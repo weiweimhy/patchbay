@@ -7,6 +7,7 @@ import {
 import type { UnifiedMode, UnifiedUsage } from '@shared/events'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
+import type { ReviewDecision } from './generated/ReviewDecision'
 import type { AskForApproval } from './generated/v2/AskForApproval'
 import type { CommandExecutionRequestApprovalResponse } from './generated/v2/CommandExecutionRequestApprovalResponse'
 import type { FileChangeRequestApprovalResponse } from './generated/v2/FileChangeRequestApprovalResponse'
@@ -40,6 +41,8 @@ interface CodexSessionRuntime {
   threadId: string
   mode: UnifiedMode
   activeTurnId: string | null
+  startingTurnPromise?: Promise<void>
+  pendingDowngradeInterrupt?: boolean
   turnUsageByTurnId: Map<string, UnifiedUsage>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingCodexApproval>
@@ -98,10 +101,12 @@ function toNum(v: unknown): number {
 }
 
 export class CodexAppServerAdapter implements IAgentAdapter {
+  private readonly abortRequested = new Set<string>()
   public readonly engine = 'codex' as const
   private readonly sessions = new Map<string, CodexSessionRuntime>()
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
+  private readonly startingClients = new Map<string, JsonRpcStdioClient>()
   private readonly clients = new Set<JsonRpcStdioClient>()
 
   constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
@@ -138,6 +143,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       },
       onExit: (code, signal, info) => {
         this.clients.delete(client)
+        if (this.startingClients.get(params.sessionId) === client) this.startingClients.delete(params.sessionId)
         const rt = runtimeHolder.current
         const active = rt && (rt.activeTurnId !== null || !!rt.pendingTurnReject)
         const message = client.describeExit(code, signal)
@@ -155,6 +161,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
     client.start()
     this.clients.add(client)
+    this.startingClients.set(params.sessionId, client)
 
     try {
       // Invariant #4: Always pin capabilities.experimentalApi = false
@@ -230,6 +237,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
+      this.startingClients.delete(params.sessionId)
       callbacks.onExternalSessionId?.(params.sessionId, threadId)
       return threadId
     } catch (err) {
@@ -240,6 +248,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
+    this.abortRequested.delete(params.sessionId)
     await this.ensureSession(
       {
         sessionId: params.sessionId,
@@ -252,6 +261,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     )
     const runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('codex session runtime missing after initialization')
+    if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
     runtime.mode = params.mode
 
@@ -298,6 +308,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     try {
       // Register both rejection handlers before the start reply: the server can exit
       // (or complete a whole turn) before acknowledging turn/start.
+      runtime.pendingDowngradeInterrupt = false
       const start = runtime.client.request('turn/start', turnParams, 0).then((result) => {
         if (!runtime.pendingTurnResolve || runtime.activeTurnId) return
         const started = asRecord(result)
@@ -305,8 +316,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const turnId = typeof turnObj.id === 'string' ? turnObj.id
           : typeof started.turnId === 'string' ? started.turnId : crypto.randomUUID()
         runtime.activeTurnId = turnId
+        if (this.abortRequested.has(params.sessionId)) void this.abortTurn(params.sessionId)
         callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
       })
+      runtime.startingTurnPromise = start.catch(() => {})
       await Promise.all([start, turnPromise])
     } catch (err) {
       runtime.pendingTurnResolve = undefined
@@ -320,6 +333,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       throw err
     } finally {
+      runtime.startingTurnPromise = undefined
+      runtime.pendingDowngradeInterrupt = false
       runtime.activeTurnId = null
       runtime.client.stopHeartbeat()
     }
@@ -332,18 +347,24 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const isDowngrade =
       (prevMode === 'auto' && mode !== 'auto') ||
       (prevMode === 'approve-edits' && mode === 'read-only')
-    if (isDowngrade && runtime.activeTurnId) {
-      // Must confirm interrupt succeeded BEFORE persisting downgraded mode
-      await runtime.client.request('turn/interrupt', {
-        threadId: runtime.threadId,
-        turnId: runtime.activeTurnId
-      })
-      runtime.mode = mode
-      runtime.callbacks.onEvent(sessionId, {
-        type: 'warning',
-        message: `权限已降级为 ${mode}，已确认中止当前进行中的回合。`
-      })
-      return
+    if (isDowngrade) {
+      if (!runtime.activeTurnId && runtime.startingTurnPromise) {
+        runtime.pendingDowngradeInterrupt = true
+        await runtime.startingTurnPromise
+      }
+      if (runtime.activeTurnId) {
+        // Must confirm interrupt succeeded BEFORE persisting downgraded mode
+        await runtime.client.request('turn/interrupt', {
+          threadId: runtime.threadId,
+          turnId: runtime.activeTurnId
+        })
+        runtime.mode = mode
+        runtime.callbacks.onEvent(sessionId, {
+          type: 'warning',
+          message: `权限已降级为 ${mode}，已确认中止当前进行中的回合。`
+        })
+        return
+      }
     }
     runtime.mode = mode
   }
@@ -368,10 +389,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       })
     }
 
-    if (
-      pending.method === 'item/commandExecution/requestApproval' ||
-      pending.method === 'execCommandApproval'
-    ) {
+    if (pending.method === 'item/commandExecution/requestApproval') {
       const resp: CommandExecutionRequestApprovalResponse = {
         decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
       }
@@ -379,14 +397,20 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       return
     }
 
-    if (
-      pending.method === 'item/fileChange/requestApproval' ||
-      pending.method === 'applyPatchApproval'
-    ) {
+    if (pending.method === 'item/fileChange/requestApproval') {
       const resp: FileChangeRequestApprovalResponse = {
         decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
       }
       runtime.client.respond(pending.rpcId, resp)
+      return
+    }
+
+    if (pending.method === 'execCommandApproval' || pending.method === 'applyPatchApproval') {
+      const legacyDecision: ReviewDecision =
+        effectiveDecision === 'allow'
+          ? 'approved'
+          : { denied: { rejection: '审批已拒绝或处于只读模式锁' } }
+      runtime.client.respond(pending.rpcId, { decision: legacyDecision })
       return
     }
 
@@ -396,6 +420,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async abortTurn(sessionId: string): Promise<void> {
+    this.abortRequested.add(sessionId)
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning() || !runtime.activeTurnId) return
     try {
@@ -433,6 +458,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    const starting = this.startingClients.get(sessionId)
+    if (starting) {
+      this.startingClients.delete(sessionId)
+      await starting.kill()
+    }
+    this.abortRequested.delete(sessionId)
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     this.retireRuntime(runtime, '会话已关闭')
@@ -467,6 +498,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const turnId = typeof turn.id === 'string' ? turn.id : crypto.randomUUID()
         if (runtime.activeTurnId !== turnId) {
           runtime.activeTurnId = turnId
+          if (this.abortRequested.has(runtime.sessionId)) void this.abortTurn(runtime.sessionId)
           runtime.callbacks.onEvent(runtime.sessionId, { type: 'turn.started', turnId })
         }
         break
@@ -675,7 +707,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
       // Hard read-only mode lock: auto-decline write/command requests immediately
       if (runtime.mode === 'read-only') {
-        runtime.client.respond(rpcId, { decision: 'decline' })
+        const isLegacy = method === 'execCommandApproval' || method === 'applyPatchApproval'
+        const decision: ReviewDecision | 'decline' = isLegacy
+          ? { denied: { rejection: '只读模式锁已自动拦截 Codex 权限请求' } }
+          : 'decline'
+        runtime.client.respond(rpcId, { decision })
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'warning',
           message: `只读模式锁已自动拦截 Codex 权限请求：${summary}`

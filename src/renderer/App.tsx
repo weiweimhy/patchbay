@@ -104,12 +104,10 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       unsubSnapshot = null
       if (active instanceof WebSocketTransport) {
         unsubSnapshot = active.subscribeSnapshotSync((payload) => {
-          applySnapshotSync({
-            sessionId: payload.sessionId,
-            latestSeq: payload.latestSeq,
-            messages: payload.messages,
-            runtime: payload.runtime
-          })
+          applySnapshotSync(payload)
+          const workflows = useWorkflowStore.getState()
+          workflows.resetSessionCursor(payload.sessionId, payload.latestSeq, payload.hostEpochId)
+          void workflows.loadSessionWorkflows(payload.sessionId).catch(() => {})
           void refreshWorkspace()
         })
       }

@@ -283,8 +283,8 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
 
     core.updateSession(sessA.id, { title: '会话A-切换后', pinned: true })
     core.updateSession(sessB.id, { title: '会话B-切换后' })
-    core.deleteSession(sessB.id)
-    core.deleteProject(projB.id)
+    await core.deleteSession(sessB.id)
+    await core.deleteProject(projB.id)
     expect(core.getWorkspace().projects.map((p) => p.id)).toEqual([projA.id])
 
     const mountedAfterSwitch = getMountedWebviewEntries(

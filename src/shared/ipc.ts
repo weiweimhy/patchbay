@@ -12,3 +12,9 @@ export interface IpcInvokeResponse<T = unknown> {
   data?: T
   error?: string
 }
+
+export const REMOTE_SOCKET_EVENT = 'patchbay:remote-socket'
+export type RemoteSocketEvent =
+  | { id: string; type: 'open' | 'error' }
+  | { id: string; type: 'message'; data: string }
+  | { id: string; type: 'close'; code: number; reason: string }

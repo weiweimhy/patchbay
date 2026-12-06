@@ -248,10 +248,16 @@ describe('P4.1 host security boundaries', () => {
       svnPath: '[configured]', externalIde: { executablePath: '[configured]' }
     } })
     expect(core.getSettings().svnPath).toBe('C:\\host\\svn.exe')
-    const spy = vi.spyOn(core, 'sendPrompt').mockResolvedValue(undefined)
+    const spy = vi.spyOn(core, 'startPromptAsync').mockResolvedValue(undefined)
     for (const mode of ['auto', undefined, 'read-only']) {
       await mobile.rpc('sendPrompt', { sessionId: 's1', text: 'private prompt', mode })
       expect(spy.mock.lastCall?.[0].mode).toBe(mode === 'read-only' ? mode : 'approve-edits')
+    }
+    const project = core.createProject({ rootPath: temp() })
+    const readonly = core.createSession({ projectId: project.id, engine: 'agy', mode: 'read-only' })
+    for (const mode of [undefined, 'auto']) {
+      await mobile.rpc('sendPrompt', { sessionId: readonly.id, text: 'inherited', mode })
+      expect(spy.mock.lastCall?.[0].mode).toBe('read-only')
     }
     const denied: [string, ...unknown[]][] = [
       ['setSessionMode', 's1', 'auto'], ['updateSession', 's1', { neverExpire: true }],
@@ -372,7 +378,7 @@ describe('P4.1 host security boundaries', () => {
     const { code } = core.createPairingCode()
     const { token, deviceId } = JSON.parse((await exchange(port, code)).text) as PairExchangeResponse
     const remote = await login(port, token)
-    vi.spyOn(core, 'sendPrompt').mockResolvedValue(undefined)
+    vi.spyOn(core, 'startPromptAsync').mockResolvedValue(undefined)
     await remote.rpc('sendPrompt', { text: 'audit-private-prompt' })
     await remote.rpc('updateSettings')
     await remote.rpc('createPairingCode')

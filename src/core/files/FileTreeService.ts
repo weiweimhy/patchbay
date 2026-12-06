@@ -113,12 +113,15 @@ export function detectLineEnding(text: string): 'CRLF' | 'LF' {
   return crlf > lf ? 'CRLF' : 'LF'
 }
 
-function isLikelyBinary(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.length, 8000)
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true
+export function isLikelyBinary(buf: Buffer | null, truncated = false): boolean {
+  if (!buf) return false
+  if (buf.includes(0)) return true
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf, { stream: truncated })
+    return false
+  } catch {
+    return true
   }
-  return false
 }
 
 export interface ResolvedWorkspaceLink {
@@ -243,7 +246,7 @@ export class FileTreeService {
       fs.closeSync(fd)
     }
 
-    const binary = isLikelyBinary(buf)
+    const binary = isLikelyBinary(buf, truncated)
     if (binary) {
       return {
         relPath: normalizeRelPath(relPath),
@@ -339,11 +342,11 @@ export class FileTreeService {
       .basename(input.fileName, ext)
       .replace(/[\\/:*?"<>|]/g, '_')
       .slice(0, 60)
-    const safeName = `${Date.now()}-${base || 'paste'}${ext}`
+    const safeName = `${Date.now()}-${id.slice(0, 8)}-${base || 'paste'}${ext}`
     const absPath = path.join(tmpDir, safeName)
     const cleaned = input.base64Data.replace(/^data:[^;]+;base64,/, '')
     const buf = Buffer.from(cleaned, 'base64')
-    fs.writeFileSync(absPath, buf)
+    fs.writeFileSync(absPath, buf, { flag: 'wx' })
 
     return {
       id,

@@ -199,35 +199,35 @@ export interface IPatchbayTransport {
   getFileDiff(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource }
+    opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number }
   ): Promise<FileDiffView>
   captureBaseline(sessionId: string, relPath: string): Promise<void>
   acceptDiffHunk(
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult>
   revertDiffHunk(
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult>
   acceptAllDiff(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult>
   revertAllDiff(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
   ): Promise<DiffMutationResult>
   undoDiffAction(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string }
+    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
   ): Promise<DiffMutationResult>
 
   // Unified VCS (Git & SVN)
@@ -263,13 +263,14 @@ export interface IPatchbayTransport {
   listWorkflowTemplates(): Promise<WorkflowTemplate[]>
   reloadWorkflowTemplates(): Promise<WorkflowTemplate[]>
   startWorkflow(input: {
+    forceApproval?: boolean
     sessionId: string
     templateId: string
     taskPrompt: string
   }): Promise<WorkflowRunState>
   getWorkflowRun(runId: string): Promise<WorkflowRunState | null>
   listWorkflowRuns(sessionId: string): Promise<WorkflowRunState[]>
-  retryWorkflowStep(runId: string, stepId: string): Promise<WorkflowRunState>
+  retryWorkflowStep(runId: string, stepId: string, forceApproval?: boolean): Promise<WorkflowRunState>
   abortWorkflow(runId: string): Promise<WorkflowRunState>
   listSessionHandoffs(sessionId: string): Promise<HandoffFileMeta[]>
   readSessionHandoff(sessionId: string, fileName: string): Promise<HandoffFileContent>

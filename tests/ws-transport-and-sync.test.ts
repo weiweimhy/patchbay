@@ -29,6 +29,7 @@ interface Client extends IPatchbayTransport {
   subscribeSnapshotSync(fn: (s: WsSnapshotSyncPayload) => void): () => void
 }
 interface HeartbeatOptions {
+  rpcTimeoutMs?: number
   heartbeatIntervalMs?: number
   heartbeatTimeoutMs?: number
   maxMissedPongs?: number
@@ -113,14 +114,14 @@ function engine() {
   return { adapter, respondApproval, emit: (id: string, event: UnifiedEvent) => callbacks.onEvent(id, event) }
 }
 
-async function conversation() {
+async function conversation(options: HeartbeatOptions = {}) {
   const agent = engine()
   const core = host({ adapters: { agy: agent.adapter } })
   const project = core.createProject({ rootPath: tempDir() })
   const { id } = core.createSession({ projectId: project.id, engine: 'agy', mode: 'approve-edits' })
   await core.sendPrompt({ sessionId: id, text: 'persisted test message' })
   const { port } = await core.gateway.start({ port: 0 })
-  const { transport, wire } = link(core)
+  const { transport, wire } = link(core, options)
   const store = createChatStore({ transport, refreshWorkspace: async () => {} })
   const events: EventEnvelope[] = []
   transport.subscribeSessionEvents(e => { events.push(e); store.getState().handleEnvelope(e) })
@@ -299,6 +300,73 @@ describe('P4.2 WebSocketTransport over the loopback gateway', () => {
     await vi.waitFor(() => expect(store.getState().streamingBySession[id]?.text).toBe('new'), poll)
     expect(store.getState().lastSeqBySession[id]).toBe(1)
     expect(transport.getLastSeq(id)).toBe(1)
+  })
+
+  it('R1-15 retries a lost replay without delivering live events across the gap', async () => {
+    const { core, id, emitText, wire, transport, events } = await conversation({ rpcTimeoutMs: 150 })
+    emitText('first')
+    await vi.waitFor(() => expect(transport.getLastSeq(id)).toBe(1), poll)
+    transport.disconnect()
+    emitText('offline')
+    let replay = 0
+    let release: (() => void) | undefined
+    wire.receive = (frame, deliver) => {
+      if (frame.type !== 'replay.res') return deliver()
+      if (++replay === 2) release = deliver
+    }
+    await transport.connect()
+    await vi.waitFor(() => expect(replay).toBe(1), poll)
+    emitText('live')
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'), poll)
+    expect(transport.getLastSeq(id)).toBe(1)
+    release!()
+    await vi.waitFor(() => expect(transport.getLastSeq(id)).toBe(core.events.getLastSeq(id)), poll)
+    expect(events.map(e => e.seq)).toEqual([1, 2, 3])
+  })
+
+  it('R1-15/R1-18 does not publish partial snapshots and clears a stale sending flag on complete alignment', async () => {
+    const { core, id, emitText, transport, store } = await conversation({ rpcTimeoutMs: 150 })
+    emitText('first')
+    await vi.waitFor(() => expect(transport.getLastSeq(id)).toBe(1), poll)
+    transport.disconnect()
+    for (let i = 0; i < 501; i++) emitText('offline')
+    core.repo.updateSession(id, { status: 'idle' })
+    store.setState({ sendingBySession: { [id]: true } })
+    const get = core.getWorkspace.bind(core)
+    const workspace = vi.spyOn(core, 'getWorkspace').mockImplementation(() => { throw new Error('not ready') })
+    const snapshots: WsSnapshotSyncPayload[] = []
+    transport.subscribeSnapshotSync(s => snapshots.push(s))
+    await transport.connect()
+    await vi.waitFor(() => expect(workspace).toHaveBeenCalledTimes(3), poll)
+    expect([snapshots.length, transport.getLastSeq(id)]).toEqual([0, 1])
+    expect(store.getState().sendingBySession[id]).toBe(true)
+    workspace.mockImplementation(get)
+    transport.disconnect()
+    await transport.connect()
+    await vi.waitFor(() => expect(snapshots).toHaveLength(1), poll)
+    expect(transport.getLastSeq(id)).toBe(502)
+    expect(store.getState().sendingBySession[id]).toBe(false)
+  })
+
+  it('R1-16 accepts long prompts once and reports background failures by session events', async () => {
+    const agent = engine()
+    let fail!: (err: Error) => void
+    agent.adapter.sendPrompt = () => new Promise((_, reject) => { fail = reject })
+    const core = host({ adapters: { agy: agent.adapter } })
+    const project = core.createProject({ rootPath: tempDir() })
+    const { id } = core.createSession({ projectId: project.id, engine: 'agy' })
+    await core.gateway.start({ port: 0 })
+    const { transport } = link(core, { rpcTimeoutMs: 150 })
+    const store = createChatStore({ transport, refreshWorkspace: async () => {} })
+    transport.subscribeSessionEvents(e => store.getState().handleEnvelope(e))
+    await store.getState().sendPrompt({ sessionId: id, text: 'long' })
+    expect(core.getSessionMessages(id)).toHaveLength(1)
+    await new Promise(resolve => setTimeout(resolve, 180))
+    expect(store.getState().sendingBySession[id]).toBe(true)
+    fail(new Error('background start failed'))
+    await vi.waitFor(() => expect(store.getState().errorBySession[id]).toBe('background start failed'), poll)
+    expect(store.getState().sendingBySession[id]).toBe(false)
+    expect(core.repo.getSession(id)?.status).toBe('error')
   })
 
   it('forwards simultaneous approvals once, rejects a conflict and clears the chat request by broadcast', async () => {

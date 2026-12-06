@@ -11,6 +11,7 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
   COMMIT_LOG_PAGE_SIZE,
+  LARGE_DIFF_THRESHOLD_BYTES,
   evaluateCommitDiffDegradation,
   evaluateDiffDegradation,
   formatByteSize,
@@ -70,8 +71,9 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   const [commits, setCommits] = useState<VcsCommit[]>([])
   const [logOffset, setLogOffset] = useState(0)
   const [logHasMore, setLogHasMore] = useState(true)
-  const [logLoading, setLogLoading] = useState(false)
-  const [logLoadedOnce, setLogLoadedOnce] = useState(false)
+  const [logStatus, setLogStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle')
+  const logLoading = logStatus === 'loading'
+  const logReqCounter = useRef(0)
   const [logError, setLogError] = useState<string | null>(null)
 
   // On-demand commit diff preview
@@ -82,15 +84,19 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   const [commitDiffLoadingRev, setCommitDiffLoadingRev] = useState<string | null>(null)
 
   const diffReqCounter = useRef(0)
+  const metaReqCounter = useRef(0)
+  const commitDiffReqCounter = useRef(0)
 
   useEffect(() => {
     setDiffScope(scopedSessionId ? 'session' : 'vcs')
   }, [scopedSessionId])
 
   const loadDiffMetadata = useCallback(async () => {
+    const reqId = ++metaReqCounter.current
     if (!projectId) {
       setSessionDiffs([])
       setVcsStatus([])
+      setListLoading(false)
       return
     }
     setListLoading(true)
@@ -98,19 +104,25 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     try {
       if (diffScope === 'session' && scopedSessionId) {
         const items = await transport.listSessionDiffs(scopedSessionId)
+        if (metaReqCounter.current !== reqId) return
         setSessionDiffs(items)
       } else {
         const items = await transport.getVcsStatus(projectId)
+        if (metaReqCounter.current !== reqId) return
         setVcsStatus(items)
       }
     } catch (err) {
+      if (metaReqCounter.current !== reqId) return
       setListError(err instanceof Error ? err.message : String(err))
     } finally {
-      setListLoading(false)
+      if (metaReqCounter.current === reqId) {
+        setListLoading(false)
+      }
     }
   }, [projectId, diffScope, scopedSessionId])
 
   useEffect(() => {
+    diffReqCounter.current++
     setSelectedRelPath(null)
     setSelectedDiffView(null)
     setDiffError(null)
@@ -126,13 +138,15 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
       if (!projectId) return
       if (logLoading) return
       const offsetToFetch = reset ? 0 : logOffset
-      setLogLoading(true)
+      const request = ++logReqCounter.current
+      setLogStatus('loading')
       setLogError(null)
       try {
         const incoming = await transport.getVcsLog(projectId, {
           limit: COMMIT_LOG_PAGE_SIZE,
           offset: offsetToFetch
         })
+        if (request !== logReqCounter.current) return
         if (reset) {
           const merged = mergeCommitLogPage([], incoming, 0, COMMIT_LOG_PAGE_SIZE)
           setCommits(merged.items)
@@ -146,11 +160,11 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
             return merged.items
           })
         }
-        setLogLoadedOnce(true)
+        setLogStatus('loaded')
       } catch (err) {
+        if (request !== logReqCounter.current) return
+        setLogStatus('error')
         setLogError(err instanceof Error ? err.message : String(err))
-      } finally {
-        setLogLoading(false)
       }
     },
     [projectId, logLoading, logOffset]
@@ -160,20 +174,25 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     setCommits([])
     setLogOffset(0)
     setLogHasMore(true)
-    setLogLoadedOnce(false)
+    logReqCounter.current++
+    commitDiffReqCounter.current++
+    setLogError(null)
+    setLogStatus('idle')
     setExpandedCommitRev(null)
+    setCommitDiffLoadingRev(null)
     setCommitDiffsByRev({})
   }, [projectId])
 
   useEffect(() => {
-    if (subTab === 'log' && projectId && !logLoadedOnce && !logLoading) {
+    if (subTab === 'log' && projectId && logStatus === 'idle') {
       void loadCommitLogPage(true)
     }
-  }, [subTab, projectId, logLoadedOnce, logLoading, loadCommitLogPage])
+  }, [subTab, projectId, logStatus, loadCommitLogPage])
 
-  const handleSelectFile = async (relPath: string) => {
+  const handleSelectFile = async (relPath: string, full = false) => {
     if (!projectId) return
-    if (selectedRelPath === relPath) {
+    if (!full && selectedRelPath === relPath) {
+      diffReqCounter.current++
       setSelectedRelPath(null)
       setSelectedDiffView(null)
       setDiffError(null)
@@ -189,10 +208,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     try {
       const view = await transport.getFileDiff(projectId, relPath, {
         sessionId: diffScope === 'session' ? scopedSessionId : null,
+        maxFullBytes: full ? undefined : LARGE_DIFF_THRESHOLD_BYTES,
         source: diffScope
       })
       if (diffReqCounter.current === reqId) {
         setSelectedDiffView(view)
+        setExpandedLargeDiff(full)
       }
     } catch (err) {
       if (diffReqCounter.current === reqId) {
@@ -212,21 +233,27 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
       return
     }
     setExpandedCommitRev(rev)
-    if (commitDiffsByRev[rev]) return
+    const cacheKey = `${projectId}:${rev}`
+    if (commitDiffsByRev[cacheKey]) return
+    const reqId = ++commitDiffReqCounter.current
     setCommitDiffLoadingRev(rev)
     try {
       const rawDiffs = await transport.getVcsCommitDiff(projectId, rev)
+      if (commitDiffReqCounter.current !== reqId) return
       const evaluated = evaluateCommitDiffDegradation(rawDiffs, { dataSaverMode })
-      setCommitDiffsByRev((prev) => ({ ...prev, [rev]: evaluated }))
+      setCommitDiffsByRev((prev) => ({ ...prev, [cacheKey]: evaluated }))
     } catch (err) {
+      if (commitDiffReqCounter.current !== reqId) return
       setLogError(err instanceof Error ? err.message : String(err))
     } finally {
-      setCommitDiffLoadingRev((cur) => (cur === rev ? null : cur))
+      if (commitDiffReqCounter.current === reqId) {
+        setCommitDiffLoadingRev((cur) => (cur === rev ? null : cur))
+      }
     }
   }
 
   const handleLogScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    if (!logHasMore || logLoading || readOnlyDegraded) return
+    if (!logHasMore || logStatus !== 'loaded' || readOnlyDegraded) return
     const el = e.currentTarget
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
       void loadCommitLogPage(false)
@@ -358,12 +385,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                                 <span className="badge">
                                   体积 {formatByteSize(diffDegradation.maxFileBytes)}
                                 </span>
-                                <span className="badge">{diffDegradation.totalHunks} Hunk</span>
+                                <span className="badge">{selectedDiffView?.contentOmitted ? 'Hunk 待加载' : `${diffDegradation.totalHunks} Hunk`}</span>
                                 <span className="mobile-diff-stat-add">
-                                  +{diffDegradation.totalAddedLines}
+                                  {!selectedDiffView?.contentOmitted && `+${diffDegradation.totalAddedLines}`}
                                 </span>
                                 <span className="mobile-diff-stat-del">
-                                  -{diffDegradation.totalRemovedLines}
+                                  {!selectedDiffView?.contentOmitted && `-${diffDegradation.totalRemovedLines}`}
                                 </span>
                                 {item.externalConflict && (
                                   <span className="mobile-approval-pill">外部改写冲突</span>
@@ -377,12 +404,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                               {diffDegradation.defaultCollapsed &&
                                 !expandedLargeDiff &&
                                 !diffDegradation.isBinary &&
-                                diffDegradation.totalHunks > 0 && (
+                                (selectedDiffView?.contentOmitted || diffDegradation.totalHunks > 0) && (
                                   <button
                                     type="button"
-                                    onClick={() => setExpandedLargeDiff(true)}
+                                    onClick={() => selectedDiffView?.contentOmitted && selectedRelPath ? void handleSelectFile(selectedRelPath, true) : setExpandedLargeDiff(true)}
                                   >
-                                    按需展开只读 Hunk 预览（每批 6 个 Hunk）
+                                    展开完整内容（每批展示 6 个 Hunk）
                                   </button>
                                 )}
 
@@ -465,12 +492,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                               <span className="badge">
                                 体积 {formatByteSize(diffDegradation.maxFileBytes)}
                               </span>
-                              <span className="badge">{diffDegradation.totalHunks} Hunk</span>
+                              <span className="badge">{selectedDiffView?.contentOmitted ? 'Hunk 待加载' : `${diffDegradation.totalHunks} Hunk`}</span>
                               <span className="mobile-diff-stat-add">
-                                +{diffDegradation.totalAddedLines}
+                                {!selectedDiffView?.contentOmitted && `+${diffDegradation.totalAddedLines}`}
                               </span>
                               <span className="mobile-diff-stat-del">
-                                -{diffDegradation.totalRemovedLines}
+                                {!selectedDiffView?.contentOmitted && `-${diffDegradation.totalRemovedLines}`}
                               </span>
                             </div>
                             {diffDegradation.notice && (
@@ -479,12 +506,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                             {diffDegradation.defaultCollapsed &&
                               !expandedLargeDiff &&
                               !diffDegradation.isBinary &&
-                              diffDegradation.totalHunks > 0 && (
+                              (selectedDiffView?.contentOmitted || diffDegradation.totalHunks > 0) && (
                                 <button
                                   type="button"
-                                  onClick={() => setExpandedLargeDiff(true)}
+                                  onClick={() => selectedDiffView?.contentOmitted && selectedRelPath ? void handleSelectFile(selectedRelPath, true) : setExpandedLargeDiff(true)}
                                 >
-                                  按需展开只读 Hunk 预览（每批 6 个 Hunk）
+                                  展开完整内容（每批展示 6 个 Hunk）
                                 </button>
                               )}
                             {diffDegradation.visibleHunks.map((hunk) => (
@@ -538,7 +565,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
               disabled={logLoading || readOnlyDegraded}
               onClick={() => void loadCommitLogPage(true)}
             >
-              {logLoading ? '加载中…' : '刷新'}
+              {logLoading ? '加载中…' : logStatus === 'error' ? '重试' : '刷新'}
             </button>
           </div>
 
@@ -550,7 +577,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
             <div className="mobile-card-list">
               {commits.map((commit) => {
                 const isExpanded = expandedCommitRev === commit.rev
-                const previewItems = commitDiffsByRev[commit.rev]
+                const previewItems = projectId ? commitDiffsByRev[`${projectId}:${commit.rev}`] : undefined
                 return (
                   <div key={commit.rev} className="mobile-file-group">
                     <button

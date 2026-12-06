@@ -62,21 +62,40 @@ export function resolveTrustedExecutable(command: string): ResolvedExecutable {
       resolvedCache.set(trimmed.toLowerCase(), preferred)
       return buildSpawnSpec(preferred)
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('批处理')) throw err
     // Not found in PATH
   }
 
   throw new Error(`未在系统 PATH 中找到可信可执行文件：${trimmed}`)
 }
 
+function resolveShimEntry(dir: string, entry: string): string {
+  const file = path.resolve(dir, entry)
+  const rel = path.relative(dir, file)
+  if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep)) throw new Error('批处理入口不在启动器目录内')
+  return file
+}
+
 function buildSpawnSpec(resolvedPath: string): ResolvedExecutable {
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedPath)) {
-    const comspec = process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe'
-    return {
-      command: comspec,
-      argsPrefix: ['/d', '/s', '/c', resolvedPath],
-      resolvedPath
+    const native = resolvedPath.replace(/\.(cmd|bat)$/i, '.exe')
+    if (fs.statSync(native, { throwIfNoEntry: false })?.isFile()) {
+      return { command: native, argsPrefix: [], resolvedPath }
     }
+    if (!fs.statSync(resolvedPath, { throwIfNoEntry: false })?.isFile()) throw new Error(`找不到批处理启动器：${resolvedPath}`)
+    const shim = fs.readFileSync(resolvedPath, 'utf8')
+    const entry = shim.match(/(?:^|&)\s*@?(?:"(?:%_prog%|(?:%dp0%|%~dp0)[\\/]?node(?:\.exe)?|node(?:\.exe)?)"|node(?:\.exe)?)\s+"(?:%dp0%|%~dp0)[\\/]?([^"%<>|&\r\n]+?\.(?:cjs|mjs|js))"\s+%\*\s*$/im)
+    if (entry) {
+      const dir = path.dirname(resolvedPath)
+      const script = resolveShimEntry(dir, entry[1])
+      const localNode = path.join(dir, 'node.exe')
+      const nodeExe = fs.existsSync(localNode) ? localNode : resolveTrustedExecutable('node.exe').command
+      if (path.extname(nodeExe).toLowerCase() === '.exe' && fs.statSync(script, { throwIfNoEntry: false })?.isFile()) {
+        return { command: nodeExe, argsPrefix: [script], resolvedPath }
+      }
+    }
+    throw new Error(`无法安全解析批处理启动器，请指定原生 .exe：${resolvedPath}`)
   }
   return {
     command: resolvedPath,

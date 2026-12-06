@@ -72,10 +72,18 @@ export class HandoffStore {
     return { handoffDir, fileName: safeName, filePath: resolved }
   }
 
-  write(sessionId: string, fileName: string, content: string): HandoffFileMeta {
+  write(
+    sessionId: string,
+    fileName: string,
+    content: string,
+    opts?: { exclusive?: boolean }
+  ): HandoffFileMeta {
     this.paths.ensureSessionDirs(sessionId)
     const { fileName: safeName, filePath } = this.resolveSafePath(sessionId, fileName)
-    fs.writeFileSync(filePath, content, { encoding: 'utf8' })
+    fs.writeFileSync(filePath, content, {
+      encoding: 'utf8',
+      ...(opts?.exclusive ? { flag: 'wx' } : {})
+    })
     const stat = fs.statSync(filePath)
     return {
       sessionId,

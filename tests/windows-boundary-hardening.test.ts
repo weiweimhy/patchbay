@@ -182,7 +182,7 @@ describe('UTF-8 and line endings', () => {
   it.each([
     ['LF', 'a\nb\nc\n'], ['CRLF', 'a\r\nb\r\nc\r\n'],
     ['CRLF', 'a\r\nb\nc\r\n'], ['LF', 'a\nb\r\nc\n']
-  ] as const)('applies and reverts edits using the dominant %s ending (%j)', async (ending, old) => {
+  ] as const)('preserves exact original line endings with dominant %s (%j)', async (ending, old) => {
     const { root, id, baselines, diff } = fixture()
     const file = path.join(root, 'lines')
     fs.writeFileSync(file, old)
@@ -191,12 +191,11 @@ describe('UTF-8 and line endings', () => {
     fs.writeFileSync(file, edited)
     expect(detectLineEnding(edited)).toBe(ending)
     expect(computeDiffHunks(old, edited)).toMatchObject([{ removedLines: ['b'], addedLines: ['改'] }])
-    const sep = ending === 'CRLF' ? '\r\n' : '\n'
     await diff.acceptHunk(id, root, 'lines', 0)
-    expect(baselines.readBaseline(id, 'lines')?.content).toBe(['a', '改', 'c', ''].join(sep))
+    expect(baselines.readBaseline(id, 'lines')?.content).toBe(edited)
     await diff.undoAction(id, root, 'lines')
     await diff.revertHunk(id, root, 'lines', 0)
-    expect(fs.readFileSync(file, 'utf8')).toBe(['a', 'b', 'c', ''].join(sep))
+    expect(fs.readFileSync(file, 'utf8')).toBe(old)
   })
 
   it('reads BOM-prefixed settings, workflow, message history and session metadata', () => {

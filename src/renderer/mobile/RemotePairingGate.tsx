@@ -1,3 +1,4 @@
+import { resetAllWorkspaceStores } from '../stores/remoteHostStore'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { WsConnectionState } from '@shared/gateway'
 import { defaultLocalTransport, setActiveTransport } from '../transport/ElectronIpcTransport'
@@ -55,19 +56,30 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   const wsRef = useRef<WebSocketTransport | null>(null)
 
   const teardownTransport = useCallback((clearCreds: boolean, notice?: string) => {
-    const existing = wsRef.current
-    wsRef.current = null
-    if (existing) {
-      existing.dispose()
-    }
-    setActiveTransport(defaultLocalTransport, 'remote-ws')
-    setWsTransport(null)
-    setConnectionState(null)
-    setHasConnectedOnce(false)
     if (clearCreds) {
       clearStoredMobileCredential()
       setCredential(null)
     }
+    const existing = wsRef.current
+    wsRef.current = null
+    try {
+      existing?.dispose()
+    } catch {
+      // Ignore dispose errors during sign-out
+    }
+    try {
+      resetAllWorkspaceStores()
+    } catch {
+      // Ignore store reset errors during sign-out
+    }
+    try {
+      setActiveTransport(defaultLocalTransport, 'remote-ws')
+    } catch {
+      // Safe fallback if re-subscribing in non-Electron browser
+    }
+    setWsTransport(null)
+    setConnectionState(null)
+    setHasConnectedOnce(false)
     if (notice) {
       setGateNotice(notice)
     }

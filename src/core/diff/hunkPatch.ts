@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DiffHunk } from '@shared/types'
 import { stripUtf8Bom } from '../files/FileTreeService'
 
@@ -116,15 +117,14 @@ function computeLineOps(oldLines: string[], newLines: string[]): DiffOp[] {
   return ops
 }
 
+function exactLines(text: string): string[] {
+  return stripUtf8Bom(text).match(/[^\n]*\n|[^\n]+$/g) ?? []
+}
+
 export function computeDiffHunks(baselineText: string, diskText: string): DiffHunk[] {
-  const oldNorm = splitLinesNormalized(baselineText)
-  const newNorm = splitLinesNormalized(diskText)
-  const ops = computeLineOps(oldNorm.lines, newNorm.lines)
-  // An otherwise equal final line changes when its EOF newline changes.
-  const last = ops.at(-1)
-  if (last?.kind === 'equal' && oldNorm.trailingNewline !== newNorm.trailingNewline) {
-    ops.splice(-1, 1, { ...last, kind: 'delete' }, { ...last, kind: 'insert' })
-  }
+  const oldLines = exactLines(baselineText)
+  const newLines = exactLines(diskText)
+  const ops = computeLineOps(oldLines, newLines)
 
   const hunks: DiffHunk[] = []
   let i = 0
@@ -144,15 +144,19 @@ export function computeDiffHunks(baselineText: string, diskText: string): DiffHu
 
     while (i < ops.length && ops[i].kind !== 'equal') {
       if (ops[i].kind === 'delete') {
-        removedLines.push(ops[i].line)
+        removedLines.push(ops[i].line.replace(/\r?\n$/, ''))
       } else if (ops[i].kind === 'insert') {
-        addedLines.push(ops[i].line)
+        addedLines.push(ops[i].line.replace(/\r?\n$/, ''))
       }
       i++
     }
 
+    const digest = createHash('sha256').update(JSON.stringify([
+      oldLines.slice(oldStart - 1, oldStart - 1 + removedLines.length),
+      newLines.slice(newStart - 1, newStart - 1 + addedLines.length)
+    ])).digest('hex')
     hunks.push({
-      id: `hunk-${hunkIndex}-${oldStart}-${newStart}`,
+      id: `hunk-${hunkIndex}-${oldStart}-${newStart}-${digest}`,
       index: hunkIndex,
       oldStart,
       oldLines: removedLines.length,
@@ -180,16 +184,9 @@ export function applyHunkToBaseline(
   const target = hunks[hunkIndex]
   if (!target) return baselineText
 
-  const base = splitLinesNormalized(baselineText)
-  const disk = splitLinesNormalized(diskText)
-  const lines = [...base.lines]
-  const startIdx = Math.max(0, target.oldStart - 1)
-  lines.splice(startIdx, target.oldLines, ...target.addedLines)
-
-  const touchesEof = startIdx + target.oldLines === base.lines.length &&
-    target.newStart - 1 + target.newLines === disk.lines.length
-  const trailingNewline = touchesEof ? disk.trailingNewline : base.trailingNewline
-  return joinLinesWithEnding(lines, lineEnding, trailingNewline)
+  const lines = exactLines(baselineText)
+  const replacements = exactLines(diskText).slice(target.newStart - 1, target.newStart - 1 + target.newLines)
+  return lines.slice(0, target.oldStart - 1).concat(replacements, lines.slice(target.oldStart - 1 + target.oldLines)).join('')
 }
 
 /**
@@ -205,14 +202,7 @@ export function revertHunkOnDisk(
   const target = hunks[hunkIndex]
   if (!target) return diskText
 
-  const base = splitLinesNormalized(baselineText)
-  const disk = splitLinesNormalized(diskText)
-  const lines = [...disk.lines]
-  const startIdx = Math.max(0, target.newStart - 1)
-  lines.splice(startIdx, target.newLines, ...target.removedLines)
-
-  const touchesEof = startIdx + target.newLines === disk.lines.length &&
-    target.oldStart - 1 + target.oldLines === base.lines.length
-  const trailingNewline = touchesEof ? base.trailingNewline : disk.trailingNewline
-  return joinLinesWithEnding(lines, lineEnding, trailingNewline)
+  const lines = exactLines(diskText)
+  const replacements = exactLines(baselineText).slice(target.oldStart - 1, target.oldStart - 1 + target.oldLines)
+  return lines.slice(0, target.newStart - 1).concat(replacements, lines.slice(target.newStart - 1 + target.newLines)).join('')
 }

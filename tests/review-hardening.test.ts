@@ -115,7 +115,7 @@ describe('Cross-Review Hardening Regressions (P0 & P1)', () => {
       }
       return { stdout: Buffer.alloc(0), stderr: 'index.lock exists', exitCode: 128 }
     })
-    await expect(failingGit.revertFile(repoDir, 'important.ts')).rejects.toThrow(/git checkout HEAD 失败/)
+    await expect(failingGit.revertFile(repoDir, 'important.ts')).rejects.toThrow(/git restore HEAD 失败/)
     expect(fs.existsSync(targetFile)).toBe(true)
 
     // Mock SvnProvider where svn revert fails -> MUST throw and preserve disk file
@@ -170,7 +170,8 @@ describe('Cross-Review Hardening Regressions (P0 & P1)', () => {
           }
         }
         if (args[0] === 'cat') {
-          return { stdout: Buffer.from(`content@${args[2]}:${args[3]}`), stderr: '', exitCode: 0 }
+          const target = args[3] === '--' ? args[4] : args[3]
+          return { stdout: Buffer.from(`content@${args[2]}:${target}`), stderr: '', exitCode: 0 }
         }
         return { stdout: Buffer.alloc(0), stderr: '', exitCode: 1 }
       }

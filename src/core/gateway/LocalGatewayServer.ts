@@ -316,6 +316,7 @@ export class LocalGatewayServer {
     const start = Date.now()
     const rawInput = object(frame.args[0]) ? frame.args[0] : {}
     let inheritedMode
+    if (method === 'sendPrompt' && typeof rawInput.sessionId === 'string') inheritedMode = core.repo.getSession(rawInput.sessionId)?.mode
     if (rawInput.mode == null) {
       if (method === 'createSession') inheritedMode = core.getSettings().defaultMode
       if (method === 'switchSessionEngine' && typeof rawInput.sourceSessionId === 'string') {
@@ -353,7 +354,9 @@ export class LocalGatewayServer {
         }
         // Only methods explicitly admitted by the closed policy table reach dispatch.
         const invoke = core[method as keyof PatchbayCore] as (...params: unknown[]) => unknown
-        data = await invoke.apply(core, args)
+        data = method === 'sendPrompt'
+          ? await core.startPromptAsync(input as Parameters<PatchbayCore['sendPrompt']>[0])
+          : await invoke.apply(core, args)
       }
       result = { type: 'rpc.res', id, ok: true, data: data ?? null }
     } catch (err) {

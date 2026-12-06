@@ -42,6 +42,9 @@ export interface ChatState {
   applySnapshotSync(payload: {
     sessionId: string
     latestSeq: number
+    reason?: 'epoch-mismatch' | 'window-evicted' | 'seq-ahead'
+    hostEpochId?: string
+    workspace?: import('@shared/transport').WorkspaceSnapshot | null
     messages: ChatMessage[] | null
     runtime: SessionRuntimeState | null
   }): void
@@ -53,7 +56,7 @@ export interface ChatState {
     model?: string | null
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
-  }): Promise<void>
+  }): Promise<boolean>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
   abortTurn(sessionId: string): Promise<void>
@@ -79,6 +82,10 @@ export interface ChatStoreDeps {
 
 export function createChatStore(deps: ChatStoreDeps) {
   const { transport, refreshWorkspace } = deps
+  const epochs = new Map<string, string>()
+  const snapshotVersions = new Map<string, number>()
+  const approvalVersions = new Map<string, number>()
+  let generation = 0
   return create<ChatState>((set, get) => ({
     messagesBySession: {},
     streamingBySession: {},
@@ -94,6 +101,10 @@ export function createChatStore(deps: ChatStoreDeps) {
     recoverableErrorBySession: {},
 
     reset() {
+      generation++
+      epochs.clear()
+      snapshotVersions.clear()
+      approvalVersions.clear()
       set({
         messagesBySession: {},
         streamingBySession: {},
@@ -111,35 +122,50 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     async loadSession(sessionId) {
+      const request = generation
+      const version = snapshotVersions.get(sessionId)
+      const approvalVer = approvalVersions.get(sessionId) ?? 0
       const [messages, runtime, usageSummary] = await Promise.all([
         transport.getSessionMessages(sessionId),
         transport.getSessionRuntime(sessionId),
         transport.getSessionUsageSummary(sessionId)
       ])
       const recoverableError = runtime.recoverableError ?? null
-      set((state) => ({
-        messagesBySession: { ...state.messagesBySession, [sessionId]: messages },
-        modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
-        rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
-        approvalsBySession: { ...state.approvalsBySession, [sessionId]: runtime.pendingApprovals },
-        usageSummaryBySession: { ...state.usageSummaryBySession, [sessionId]: usageSummary },
-        recoverableErrorBySession: {
-          ...state.recoverableErrorBySession,
-          [sessionId]: recoverableError
-        },
-        errorBySession: recoverableError
-          ? {
-              ...state.errorBySession,
-              [sessionId]: state.errorBySession[sessionId] ?? recoverableError.message
-            }
-          : state.errorBySession
-      }))
+      if (request !== generation || version !== snapshotVersions.get(sessionId)) return
+      set((state) => {
+        const approvalsStale = (approvalVersions.get(sessionId) ?? 0) !== approvalVer
+        return {
+          messagesBySession: { ...state.messagesBySession, [sessionId]: messages },
+          modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
+          rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
+          approvalsBySession: approvalsStale
+            ? state.approvalsBySession
+            : { ...state.approvalsBySession, [sessionId]: runtime.pendingApprovals },
+          usageSummaryBySession: { ...state.usageSummaryBySession, [sessionId]: usageSummary },
+          recoverableErrorBySession: {
+            ...state.recoverableErrorBySession,
+            [sessionId]: recoverableError
+          },
+          errorBySession: recoverableError
+            ? {
+                ...state.errorBySession,
+                [sessionId]: state.errorBySession[sessionId] ?? recoverableError.message
+              }
+            : state.errorBySession
+        }
+      })
     },
 
-    applySnapshotSync({ sessionId, latestSeq, messages, runtime }) {
+    applySnapshotSync({ sessionId, latestSeq, messages, runtime, workspace, hostEpochId, reason }) {
+      if (!messages || !runtime || workspace === null) return
+      if (reason !== 'seq-ahead' && hostEpochId && epochs.get(sessionId) === hostEpochId && latestSeq < (get().lastSeqBySession[sessionId] ?? 0)) return
+      snapshotVersions.set(sessionId, (snapshotVersions.get(sessionId) ?? 0) + 1)
+      if (hostEpochId) epochs.set(sessionId, hostEpochId)
+      const status = workspace?.sessions.find(s => s.id === sessionId)?.status
       set((state) => {
         const recoverableError = runtime ? (runtime.recoverableError ?? null) : state.recoverableErrorBySession[sessionId] ?? null
         return {
+          sendingBySession: { ...state.sendingBySession, [sessionId]: status === 'running' || status === 'waiting-approval' },
           lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
           messagesBySession: messages
             ? { ...state.messagesBySession, [sessionId]: messages }
@@ -264,6 +290,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'approval.request': {
+            approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
             const existing = state.approvalsBySession[sessionId] ?? []
             const nextApproval: PendingApproval = {
               sessionId,
@@ -278,11 +305,14 @@ export function createChatStore(deps: ChatStoreDeps) {
               lastSeqBySession: nextLastSeq,
               approvalsBySession: {
                 ...state.approvalsBySession,
-                [sessionId]: [...existing, nextApproval]
+                [sessionId]: existing.some((a) => a.requestId === event.requestId)
+                  ? existing
+                  : [...existing, nextApproval]
               }
             }
           }
           case 'approval.resolved': {
+            approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
             const existing = state.approvalsBySession[sessionId] ?? []
             const filtered = existing.filter((a) => a.requestId !== event.requestId)
             void refreshWorkspace()
@@ -358,11 +388,11 @@ export function createChatStore(deps: ChatStoreDeps) {
         errorBySession: { ...state.errorBySession, [input.sessionId]: null },
         recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null }
       }))
+      const request = generation
       try {
         await transport.sendPrompt(input)
-        await get().loadSession(input.sessionId)
-        await refreshWorkspace()
       } catch (err) {
+        if (generation !== request) return false
         set((state) => ({
           sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },
           errorBySession: {
@@ -370,7 +400,10 @@ export function createChatStore(deps: ChatStoreDeps) {
             [input.sessionId]: err instanceof Error ? err.message : String(err)
           }
         }))
+        return false
       }
+      if (generation === request) await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
+      return true
     },
 
     async setMode(sessionId, mode) {
@@ -380,6 +413,7 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async respondApproval(sessionId, requestId, decision) {
       await transport.respondApproval({ sessionId, requestId, decision })
+      approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
       set((state) => ({
         approvalsBySession: {
           ...state.approvalsBySession,

@@ -91,6 +91,31 @@ function fixture(engine: 'agy' | 'codex', holdStart = false) {
 
 afterEach(() => vi.useRealTimers())
 
+it('R1-11 interrupts Codex when the delayed start acknowledgement first reveals its turn ID', async () => {
+  const { child, adapter, start } = fixture('codex', true)
+  const { outcome } = await start()
+  await adapter.abortTurn('s')
+  child.reply(await child.prompt.promise, { turn: { id: 'delayed' } })
+  await vi.waitFor(() => expect(child.requests).toContainEqual(expect.objectContaining({
+    method: 'turn/interrupt', params: { threadId: 'external-1', turnId: 'delayed' }
+  })))
+  child.send({ method: 'turn/completed', params: { turn: { id: 'delayed', status: 'interrupted' } } })
+  await outcome
+})
+
+it('R1-07 cancels allow when ACP offers only persistent authorization', async () => {
+  const { child, adapter, callbacks, events } = fixture('agy')
+  await adapter.ensureSession(params, callbacks)
+  child.send({ id: 245, method: 'session/request_permission', params: { toolCall: { title: 'permission' },
+    options: [{ kind: 'allow_always', optionId: 'allow_always' }, { kind: 'allow_once', optionId: 'allowAll' }] } })
+  const request = events.find(e => e.type === 'approval.request')
+  if (request?.type !== 'approval.request') throw new Error('missing approval')
+  expect(request.summary).toContain('一次性')
+  await adapter.respondApproval('s', request.requestId, 'allow')
+  expect(child.requests).toContainEqual(expect.objectContaining({ id: 245, result: { outcome: { outcome: 'cancelled' } } }))
+  expect(events.some(e => e.type === 'warning' && e.message.includes('已取消'))).toBe(true)
+})
+
 describe.each(['agy', 'codex'] as const)('%s RPC process lifecycle', (engine) => {
   it.each([[1, null], [null, engine === 'agy' ? 'SIGKILL' : 'SIGTERM'], [0, null]] as const)(
     'reports exit (%s, %s) exactly once during a turn', async (code, signal) => {

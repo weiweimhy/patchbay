@@ -256,7 +256,7 @@ describe('P2.1b Workflow Transport/Core Bridge & Renderer Event Stream', () => {
     const secondDone = await core.workflows.waitForRun(started.runId)
     expect(secondDone?.status).toBe('completed')
     expect(secondDone?.steps[1].status).toBe('completed')
-    expect(secondDone?.steps[1].outputFileName).toBe('step-02-review.md')
+    expect(secondDone?.steps[1].outputFileName).toBe(`step-02-review-${started.runId}-a2.md`)
 
     // 4. Verify listWorkflowRuns & Handoff reading + path traversal guard
     const runs = core.listWorkflowRuns(session.id)
@@ -265,10 +265,10 @@ describe('P2.1b Workflow Transport/Core Bridge & Renderer Event Stream', () => {
 
     const handoffs = core.listSessionHandoffs(session.id)
     expect(handoffs.map((h) => h.fileName).sort()).toEqual([
-      'step-01-implement.md',
-      'step-02-review.md'
+      `step-01-implement-${started.runId}-a1.md`,
+      `step-02-review-${started.runId}-a2.md`
     ])
-    const reviewDoc = core.readSessionHandoff(session.id, 'step-02-review.md')
+    const reviewDoc = core.readSessionHandoff(session.id, `step-02-review-${started.runId}-a2.md`)
     expect(reviewDoc.content).toContain('Codex 独立只读 Review 通过')
     expect(() => core.readSessionHandoff(session.id, '../secrets.md')).toThrow(/非法|穿越/)
 

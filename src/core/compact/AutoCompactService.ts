@@ -111,13 +111,10 @@ export class AutoCompactService {
   }): ChatCheckpointItem {
     this.paths.ensureSessionDirs(input.session.id)
     const dir = this.paths.sessionCheckpointsDir(input.session.id)
-    const existing = fs
-      .readdirSync(dir)
-      .filter((f) => /^ckpt-\d+\.md$/i.test(f))
-      .sort()
-    const nextNum = existing.length + 1
-    const checkpointId = `ckpt-${String(nextNum).padStart(3, '0')}`
-    const filePath = path.join(dir, `${checkpointId}.md`)
+    let nextNum = fs.readdirSync(dir).reduce((max, name) => {
+      const match = /^ckpt-(\d+)\.md$/i.exec(name)
+      return match && BigInt(match[1]) > max ? BigInt(match[1]) : max
+    }, 0n) + 1n
     const createdAt = Date.now()
 
     const recentMessages = input.messages
@@ -125,7 +122,7 @@ export class AutoCompactService {
       .slice(-8)
 
     const lines: string[] = [
-      `# Checkpoint ${checkpointId} — ${input.session.title}`,
+      '',
       '',
       `- **触发原因**：${input.triggerReason}`,
       `- **引擎 / 模型**：\`${input.session.engine}\` / \`${input.session.model ?? 'default'}\``,
@@ -152,8 +149,19 @@ export class AutoCompactService {
       }
     }
 
-    const summaryMarkdown = `${lines.join('\n')}\n`
-    fs.writeFileSync(filePath, summaryMarkdown, 'utf8')
+    let checkpointId: string, filePath: string, summaryMarkdown: string
+    while (true) {
+      checkpointId = `ckpt-${String(nextNum++).padStart(3, '0')}`
+      filePath = path.join(dir, `${checkpointId}.md`)
+      lines[0] = `# Checkpoint ${checkpointId} — ${input.session.title}`
+      summaryMarkdown = lines.join('\n') + '\n'
+      try {
+        fs.writeFileSync(filePath, summaryMarkdown, { encoding: 'utf8', flag: 'wx' })
+        break
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+      }
+    }
 
     return {
       checkpointId,

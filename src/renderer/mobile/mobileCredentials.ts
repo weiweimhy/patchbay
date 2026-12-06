@@ -1,3 +1,5 @@
+import { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
+export { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
 import type { PairExchangeResponse, RemoteDeviceKind } from '@shared/gateway'
 
 export const MOBILE_CREDENTIAL_STORAGE_KEY = 'patchbay.remote.mobileCredential.v1'
@@ -18,29 +20,6 @@ export interface ParsedPairingQrPayload {
 }
 
 const PAIRING_CODE_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}$/
-
-export function normalizeGatewayBaseUrl(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    throw new Error('请输入主机网关地址')
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    throw new Error('主机网关地址格式无效，请包含 http:// 或 https://')
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`不支持的网关协议：${parsed.protocol}（仅支持 http:// 或 https://）`)
-  }
-  // Never keep query/hash/credentials in baseUrl (Security invariant T3)
-  parsed.username = ''
-  parsed.password = ''
-  parsed.search = ''
-  parsed.hash = ''
-  const normalizedPath = parsed.pathname.replace(/\/+$/, '')
-  return `${parsed.origin}${normalizedPath}`
-}
 
 export function normalizePairingCode(raw: string): string {
   return raw.replace(/[\s-]+/g, '').toUpperCase()
@@ -208,6 +187,7 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
   try {
     response = await doFetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json'
       },

@@ -29,6 +29,7 @@ interface AgySessionRuntime {
   client: JsonRpcStdioClient
   externalSessionId: string
   mode: UnifiedMode
+  confirmedModel: string | null
   latestContextUsed?: number
   latestContextWindow?: number
   callbacks: AgentAdapterCallbacks
@@ -109,10 +110,14 @@ export function extractAgyRateLimitInfo(raw: unknown): RateLimitInfo | undefined
 }
 
 export class AgyAcpAdapter implements IAgentAdapter {
+  private readonly abortRequested = new Set<string>()
+  private readonly closedGenerations = new Map<string, number>()
+  private disposed = false
   public readonly engine = 'agy' as const
   private readonly sessions = new Map<string, AgySessionRuntime>()
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
+  private readonly startingClients = new Map<string, JsonRpcStdioClient>()
   private readonly clients = new Set<JsonRpcStdioClient>()
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
@@ -159,6 +164,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         },
         onExit: (code, signal, info) => {
           this.clients.delete(client)
+          if (this.startingClients.get(params.sessionId) === client) this.startingClients.delete(params.sessionId)
           const rt = runtimeHolder.current
           const active = rt?.hasActiveTurn
           const message = client.describeExit(code, signal)
@@ -179,6 +185,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
     client.start()
     this.clients.add(client)
+    this.startingClients.set(params.sessionId, client)
 
     try {
       const initResult = asRecord(
@@ -227,6 +234,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         client,
         externalSessionId,
         mode: params.mode,
+        confirmedModel: null,
         callbacks,
         terminalErrorEmitted: false,
         hasActiveTurn: false,
@@ -234,6 +242,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
+      this.startingClients.delete(params.sessionId)
       callbacks.onExternalSessionId?.(params.sessionId, externalSessionId)
 
       const models = this.extractAvailableModels(sessionResult)
@@ -261,14 +270,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       await this.applyMode(runtime, params.mode)
 
       if (params.model) {
-        try {
-          await client.request('session/set_model', {
-            sessionId: externalSessionId,
-            modelId: params.model
-          })
-        } catch {
-          // ignore if CLI uses config option instead
-        }
+        await this.applyModel(runtime, params.model)
       }
 
       return externalSessionId
@@ -280,6 +282,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
+    this.abortRequested.delete(params.sessionId)
     await this.ensureSession(
       {
         sessionId: params.sessionId,
@@ -292,12 +295,18 @@ export class AgyAcpAdapter implements IAgentAdapter {
     )
     const runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('agy session runtime missing after initialization')
+    if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
 
     if (runtime.mode !== params.mode) {
       await this.applyMode(runtime, params.mode)
     }
 
+    if (params.model && params.model !== runtime.confirmedModel) {
+      await this.applyModel(runtime, params.model)
+    }
+
+    if (this.abortRequested.has(params.sessionId)) return
     runtime.hasActiveTurn = true
     runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
       runtime.terminalErrorEmitted = true
@@ -400,6 +409,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
       })
     }
 
+    if (effectiveDecision === 'allow' && !pending.allowOptionId) {
+      runtime.callbacks.onEvent(sessionId, { type: 'warning', message: '未提供一次性放行选项，已取消请求。' })
+    }
     if (effectiveDecision === 'allow' && pending.allowOptionId) {
       runtime.client.respond(pending.rpcId, {
         outcome: { outcome: 'selected', optionId: pending.allowOptionId }
@@ -416,6 +428,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async abortTurn(sessionId: string): Promise<void> {
+    this.abortRequested.add(sessionId)
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning()) return
     runtime.client.notify('session/cancel', { sessionId: runtime.externalSessionId })
@@ -430,6 +443,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (!runtime || !runtime.client.isRunning()) {
       return { method: 'checkpoint-handoff-ready' }
     }
+    const startGen = this.closedGenerations.get(sessionId) ?? 0
     try {
       await runtime.client.request(
         'session/prompt',
@@ -440,12 +454,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
         60_000
       )
       return { method: 'agy:/compact' }
-    } catch {
+    } catch (err) {
+      // R2-07: Never respawn a continuation child process if the session was closed/deleted or adapter disposed
+      if (
+        this.disposed ||
+        (this.closedGenerations.get(sessionId) ?? 0) !== startGen ||
+        this.sessions.get(sessionId) !== runtime
+      ) {
+        throw err
+      }
       // Fallback: start clean continuation session and inject checkpoint summary BEFORE switching ID
       const cwd = runtime.cwd
       const mode = runtime.mode
+      const model = runtime.confirmedModel
       await this.closeSession(sessionId)
-      const newExtId = await this.ensureSession({ sessionId, cwd, mode }, callbacks)
+      if (this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== startGen + 1) {
+        throw err
+      }
+      const newExtId = await this.ensureSession({ sessionId, cwd, mode, model }, callbacks)
       const newRuntime = this.sessions.get(sessionId)
       if (!newRuntime) {
         throw new Error('Failed to initialize clean agy continuation session')
@@ -467,6 +493,23 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
   }
 
+  private async applyModel(runtime: AgySessionRuntime, modelId: string): Promise<void> {
+    try {
+      await runtime.client.request('session/set_model', {
+        sessionId: runtime.externalSessionId,
+        modelId
+      })
+      runtime.confirmedModel = modelId
+    } catch (err) {
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'warning',
+        message: `agy 切换模型至 ${modelId} 未获底层确认（继续沿用 ${runtime.confirmedModel ?? '默认模型'}）：${
+          err instanceof Error ? err.message : String(err)
+        }`
+      })
+    }
+  }
+
   private retireRuntime(runtime: AgySessionRuntime): void {
     runtime.client.stopHeartbeat()
     runtime.approvals.clear()
@@ -475,6 +518,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
+    const starting = this.startingClients.get(sessionId)
+    if (starting) {
+      this.startingClients.delete(sessionId)
+      await starting.kill()
+    }
+    this.abortRequested.delete(sessionId)
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     this.retireRuntime(runtime)
@@ -483,7 +533,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async disposeAll(): Promise<void> {
-    for (const rt of this.sessions.values()) this.retireRuntime(rt)
+    this.disposed = true
+    for (const rt of this.sessions.values()) {
+      this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
+      this.retireRuntime(rt)
+    }
     await Promise.all([...this.clients].map(async (client) => {
       await client.kill()
       this.clients.delete(client)
@@ -491,7 +545,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   disposeAllSync(): void {
-    for (const rt of this.sessions.values()) this.retireRuntime(rt)
+    this.disposed = true
+    for (const rt of this.sessions.values()) {
+      this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
+      this.retireRuntime(rt)
+    }
     for (const client of this.clients) client.killSync()
     this.clients.clear()
   }
@@ -629,14 +687,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
   ): void {
     const params = asRecord(rawParams)
     const options = Array.isArray(params.options) ? params.options.map(asRecord) : []
-    const allowOpt = options.find((o) => {
-      const k = String(o.kind ?? o.optionId ?? '').toLowerCase()
-      return k.includes('allow') || k.includes('approve')
-    })
-    const denyOpt = options.find((o) => {
-      const k = String(o.kind ?? o.optionId ?? '').toLowerCase()
-      return k.includes('reject') || k.includes('deny')
-    })
+    const once = (o: Record<string, unknown>, kind: RegExp): boolean => {
+      const semantics = [o.kind, o.optionId, o.name].join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+      return !/always|session|persist|remember|forever|(?:^|[^a-z])all(?:$|[^a-z])/.test(semantics) &&
+        [o.kind, o.optionId].some(value => kind.test(String(value)))
+    }
+    const allowOpt = options.find(o => once(o, /^(allow|approve)[_-]once$/i))
+    const denyOpt = options.find(o => once(o, /^(deny|reject)[_-]once$/i))
 
     const toolCall = asRecord(params.toolCall)
     const toolTitle = String(toolCall.title ?? toolCall.kind ?? '权限请求')
@@ -677,7 +734,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       type: 'approval.request',
       requestId,
       kind,
-      summary: toolTitle,
+      summary: allowOpt ? toolTitle : `${toolTitle}（未提供一次性允许选项，放行将取消请求）`,
       rawPayload: { kind, summary: toolTitle }
     })
   }

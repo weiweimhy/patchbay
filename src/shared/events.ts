@@ -49,6 +49,7 @@ export type WorkflowStepStatus =
   | 'skipped'
 
 export interface WorkflowStepRunState {
+  continueOnError?: boolean
   stepId: string
   name: string
   engine: EngineId
@@ -67,6 +68,7 @@ export interface WorkflowStepRunState {
 }
 
 export interface WorkflowRunState {
+  forceApproval?: boolean
   runId: string
   sessionId: string
   projectId: string

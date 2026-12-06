@@ -57,6 +57,7 @@ export interface WorkflowOrchestratorDeps {
 }
 
 export interface StartWorkflowInput {
+  forceApproval?: boolean
   sessionId: string
   templateId: string
   taskPrompt: string
@@ -226,6 +227,7 @@ export class WorkflowOrchestrator {
     const runId = crypto.randomUUID()
     const now = Date.now()
     const run: WorkflowRunState = {
+      forceApproval: input.forceApproval === true,
       runId,
       sessionId: session.id,
       projectId: project.id,
@@ -241,7 +243,8 @@ export class WorkflowOrchestrator {
         name: step.name,
         engine: step.engine,
         executor: resolveStepExecutor(step),
-        mode: step.mode,
+        mode: input.forceApproval && step.mode === 'auto' ? 'approve-edits' : step.mode,
+        continueOnError: step.continueOnError,
         parallelGroup: step.parallelGroup ?? null,
         status: 'pending',
         startedAt: null,
@@ -269,7 +272,7 @@ export class WorkflowOrchestrator {
     return cloneRunState(run)
   }
 
-  async retryStep(runId: string, stepId: string): Promise<WorkflowRunState> {
+  async retryStep(runId: string, stepId: string, forceApproval = false): Promise<WorkflowRunState> {
     const run = this.runs.get(runId)
     if (!run) {
       throw new Error(`Workflow run not found: ${runId}`)
@@ -288,6 +291,10 @@ export class WorkflowOrchestrator {
       throw new Error('当前会话已有正在执行的任务，无法重试编排步骤。')
     }
 
+    const session = this.deps.repo.getSession(run.sessionId)
+    if (!session || session.projectId !== run.projectId) {
+      throw new Error(`会话不存在或已删除，无法重试编排步骤：${run.sessionId}`)
+    }
     const project = this.deps.repo.getProject(run.projectId)
     if (!project) {
       throw new Error(`Project not found: ${run.projectId}`)
@@ -297,6 +304,10 @@ export class WorkflowOrchestrator {
     if (stepIndex < 0) {
       throw new Error(`Workflow step not found: ${stepId}`)
     }
+
+    const blocked = run.steps.slice(0, stepIndex).find(s => !s.continueOnError && s.status !== 'completed')
+    if (blocked) throw new Error(`请先从未完成的必需上游步骤 ${blocked.stepId} 重试。`)
+    if (forceApproval) run.forceApproval = true
 
     // Reset target step and all downstream steps while preserving completed upstream outputs
     const outputs = this.outputsByRunId.get(runId) ?? new Map<string, string>()
@@ -363,6 +374,19 @@ export class WorkflowOrchestrator {
     }
     await Promise.allSettled(cancelTasks)
     return control.completion
+  }
+
+  purgeSessionRuns(sessionId: string): void {
+    const runIds = this.runsBySession.get(sessionId) ?? []
+    for (const runId of runIds) {
+      this.runs.delete(runId)
+      this.templatesByRunId.delete(runId)
+      this.outputsByRunId.delete(runId)
+      for (const key of [...this.attemptsByRunStep.keys()]) {
+        if (key.startsWith(`${runId}:`)) this.attemptsByRunStep.delete(key)
+      }
+    }
+    this.runsBySession.delete(sessionId)
   }
 
   async dispose(): Promise<void> {
@@ -440,11 +464,21 @@ export class WorkflowOrchestrator {
       }))
       cursor += batch.length
 
-      const outcomes = await Promise.all(
+      const settled = await Promise.allSettled(
         indexedBatch.map(({ step, index }) =>
           this.executeSingleStep(run, template, project, step, index, control)
         )
       )
+      const outcomes: StepExecutionOutcome[] = settled.map((res, idx) => {
+        if (res.status === 'fulfilled') return res.value
+        const { step } = indexedBatch[idx]
+        return {
+          stepId: step.id,
+          status: control.aborted ? 'aborted' : 'failed',
+          continueOnError: Boolean(step.continueOnError),
+          error: res.reason instanceof Error ? res.reason.message : String(res.reason)
+        }
+      })
 
       if (control.aborted) {
         this.markRemainingSkipped(run, cursor)
@@ -466,9 +500,9 @@ export class WorkflowOrchestrator {
     if (control.aborted) {
       run.status = 'aborted'
       run.error = '编排执行已被用户中止'
-    } else if (haltedError) {
+    } else if (haltedError || run.steps.some(s => !s.continueOnError && s.status !== 'completed')) {
       run.status = 'failed'
-      run.error = haltedError
+      run.error = haltedError ?? '必需步骤未完成'
     } else {
       run.status = 'completed'
       run.error = null
@@ -497,30 +531,32 @@ export class WorkflowOrchestrator {
   ): string {
     const outputs = this.outputsByRunId.get(run.runId) ?? new Map<string, string>()
 
-    const replaced = step.promptTemplate
-      .replace(/\{\{\s*task\s*\}\}/g, run.taskPrompt)
-      .replace(/\{\{\s*projectName\s*\}\}/g, project.name)
-      .replace(STEP_REF_REGEX, (_full, refStepId: string) => {
-        const cached = outputs.get(refStepId)
+    // Single-pass callback replacement avoids JS `$&` expansion and prevents re-parsing placeholders in user text
+    return step.promptTemplate.replace(
+      /\{\{\s*(task|projectName|step:([a-zA-Z0-9_-]+))\s*\}\}/g,
+      (_full, token: string, refStepId?: string) => {
+        if (token === 'task') return run.taskPrompt
+        if (token === 'projectName') return project.name
+        const targetStepId = refStepId ?? ''
+        const cached = outputs.get(targetStepId)
         if (cached !== undefined) {
           return cached
         }
         // Fallback to HandoffStore if retrying a downstream step
-        const prevStepState = run.steps.find((s) => s.stepId === refStepId)
+        const prevStepState = run.steps.find((s) => s.stepId === targetStepId)
         if (prevStepState?.outputFileName) {
           try {
             const file = this.deps.handoffs.read(run.sessionId, prevStepState.outputFileName)
-            outputs.set(refStepId, file.content)
+            outputs.set(targetStepId, file.content)
             return file.content
           } catch {
             // fall through to missing warning
           }
         }
-        stepState.warnings.push(`前置步骤 ${refStepId} 尚无可用交接输出`)
-        return `[未找到前置步骤 ${refStepId} 的交接输出]`
-      })
-
-    return replaced
+        stepState.warnings.push(`前置步骤 ${targetStepId} 尚无可用交接输出`)
+        return `[未找到前置步骤 ${targetStepId} 的交接输出]`
+      }
+    )
   }
 
   private async executeSingleStep(
@@ -532,6 +568,8 @@ export class WorkflowOrchestrator {
     control: ActiveRunControl
   ): Promise<StepExecutionOutcome> {
     const stepState = run.steps[stepIndex]
+    if (run.forceApproval && step.mode === 'auto') step = { ...step, mode: 'approve-edits' }
+    stepState.mode = step.mode
     const executor = resolveStepExecutor(step)
     const attemptKey = `${run.runId}:${step.id}`
     const attempt = (this.attemptsByRunStep.get(attemptKey) ?? 0) + 1
@@ -546,7 +584,16 @@ export class WorkflowOrchestrator {
     this.emitWorkflowUpdated(run, step.id, 'running')
 
     const renderedPrompt = this.renderPrompt(run, project, step, stepState)
-    const outputFileName = resolveStepOutputFileName(step, stepIndex)
+    const stem = resolveStepOutputFileName(step, stepIndex).replace(/\.md$/i, '')
+    const fullSuffix = `-${run.runId}-a${attempt}.md`
+    let outputFileName: string
+    if (stem.length + fullSuffix.length <= 128) {
+      outputFileName = `${stem}${fullSuffix}`
+    } else {
+      const stepHash = crypto.createHash('sha1').update(`${stepIndex}:${step.id}`).digest('hex').slice(0, 6)
+      const compactSuffix = `-${stepHash}-${run.runId.slice(0, 8)}-a${attempt}.md`
+      outputFileName = stem.slice(0, Math.max(1, 128 - compactSuffix.length)) + compactSuffix
+    }
 
     let collectedText = ''
     let stepUsage: UnifiedUsage | undefined
@@ -561,6 +608,15 @@ export class WorkflowOrchestrator {
         const execKey = `${run.runId}:${step.id}:${attempt}`
         control.activeCodexExecKeys.add(execKey)
         try {
+          // Non-interactive exec cannot stop for individual tool approvals.
+          if (run.forceApproval && step.mode !== 'read-only') {
+            const decision = await this.deps.onApprovalRequest?.({
+              runId: run.runId, sessionId: run.sessionId, stepId: step.id,
+              engine: step.engine, requestId: crypto.randomUUID(), kind: 'command',
+              summary: `允许以可写模式运行整个非交互步骤「${step.name}」？`
+            })
+            if (decision !== 'allow' || control.aborted) throw new Error('非交互步骤未获审批，已停止执行。')
+          }
           const res = await this.deps.codexExec.execute(
             {
               runKey: execKey,
@@ -655,7 +711,7 @@ export class WorkflowOrchestrator {
                   void adapter.respondApproval(stepSessionId, event.requestId, 'deny')
                   break
                 }
-                if (step.mode === 'auto') {
+                if (!run.forceApproval && step.mode === 'auto') {
                   void adapter.respondApproval(stepSessionId, event.requestId, 'allow')
                   break
                 }
@@ -762,40 +818,66 @@ export class WorkflowOrchestrator {
     stepState.usage = stepUsage
     stepState.error = stepError ?? null
 
-    // Record step token usage into permanent SQLite usage_records ledger
+    // Record step token usage into permanent SQLite usage_records ledger (never abort sibling parallel steps)
     if (stepUsage) {
-      this.deps.repo.insertUsageRecord({
-        sessionId: run.sessionId,
-        projectId: run.projectId,
-        engine: step.engine,
-        model: step.model ?? null,
-        turnId: `wf:${run.runId}:${step.id}:${attempt}`,
-        inputTokens: stepUsage.inputTokens,
-        outputTokens: stepUsage.outputTokens,
-        cachedReadTokens: stepUsage.cachedReadTokens,
-        cachedWriteTokens: stepUsage.cachedWriteTokens,
-        reasoningTokens: stepUsage.reasoningTokens,
-        totalTokens: stepUsage.totalTokens,
-        contextUsed: stepUsage.contextUsed ?? null,
-        contextWindow: stepUsage.contextWindow ?? null,
-        durationMs
-      })
+      try {
+        this.deps.repo.insertUsageRecord({
+          sessionId: run.sessionId,
+          projectId: run.projectId,
+          engine: step.engine,
+          model: step.model ?? null,
+          turnId: `wf:${run.runId}:${step.id}:${attempt}`,
+          inputTokens: stepUsage.inputTokens,
+          outputTokens: stepUsage.outputTokens,
+          cachedReadTokens: stepUsage.cachedReadTokens,
+          cachedWriteTokens: stepUsage.cachedWriteTokens,
+          reasoningTokens: stepUsage.reasoningTokens,
+          totalTokens: stepUsage.totalTokens,
+          contextUsed: stepUsage.contextUsed ?? null,
+          contextWindow: stepUsage.contextWindow ?? null,
+          durationMs
+        })
+      } catch (err) {
+        stepStatus = 'failed'
+        stepError = `写入用量记录失败：${err instanceof Error ? err.message : String(err)}`
+        stepState.status = stepStatus
+        stepState.error = stepError
+      }
     }
 
     // Persist handoff Markdown solely inside isolated %APPDATA%\patchbay\sessions\<id>\handoff\
     if (stepStatus === 'completed' || (step.continueOnError && collectedText.length > 0)) {
-      const markdown = buildHandoffMarkdown({
-        template,
-        step,
-        runId: run.runId,
-        durationMs,
-        body: collectedText,
-        warnings: stepState.warnings
-      })
-      const meta = this.deps.handoffs.write(run.sessionId, outputFileName, markdown)
-      stepState.outputFileName = meta.fileName
-      stepState.outputPreview = makePreview(collectedText)
-      this.outputsByRunId.get(run.runId)?.set(step.id, collectedText || markdown)
+      try {
+        const markdown = buildHandoffMarkdown({
+          template,
+          step,
+          runId: run.runId,
+          durationMs,
+          body: collectedText,
+          warnings: stepState.warnings
+        })
+        let targetName = outputFileName
+        let meta
+        try {
+          meta = this.deps.handoffs.write(run.sessionId, targetName, markdown, { exclusive: true })
+        } catch (writeErr) {
+          if ((writeErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+            const uniqueSuffix = `-${crypto.randomUUID().slice(0, 6)}.md`
+            targetName = targetName.replace(/\.md$/i, '').slice(0, Math.max(1, 128 - uniqueSuffix.length)) + uniqueSuffix
+            meta = this.deps.handoffs.write(run.sessionId, targetName, markdown, { exclusive: true })
+          } else {
+            throw writeErr
+          }
+        }
+        stepState.outputFileName = meta.fileName
+        stepState.outputPreview = makePreview(collectedText)
+        this.outputsByRunId.get(run.runId)?.set(step.id, collectedText || markdown)
+      } catch (err) {
+        stepStatus = 'failed'
+        stepError = `写入交接文档失败：${err instanceof Error ? err.message : String(err)}`
+        stepState.status = stepStatus
+        stepState.error = stepError
+      }
     }
 
     this.emitWorkflowUpdated(run, step.id, stepStatus)

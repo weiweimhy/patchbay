@@ -115,10 +115,10 @@ export function evaluateDiffDegradation(
   view: FileDiffView,
   opts: DiffDegradationOptions = {}
 ): DiffDegradationResult {
-  const baselineBytes = utf8ByteLength(view.baselineContent)
-  const diskBytes = utf8ByteLength(view.diskContent)
+  const baselineBytes = view.baselineBytes ?? utf8ByteLength(view.baselineContent)
+  const diskBytes = view.diskBytes ?? utf8ByteLength(view.diskContent)
   const maxFileBytes = Math.max(baselineBytes, diskBytes)
-  const isLargeFile = maxFileBytes > LARGE_DIFF_THRESHOLD_BYTES
+  const isLargeFile = !!view.contentOmitted || maxFileBytes > LARGE_DIFF_THRESHOLD_BYTES
   const isBinary = Boolean(view.isBinary)
 
   let totalAddedLines = 0
@@ -128,7 +128,9 @@ export function evaluateDiffDegradation(
     totalRemovedLines += hunk.removedLines.length
   }
 
-  const totalHunks = view.hunks.length
+  totalAddedLines = view.totalAddedLines ?? totalAddedLines
+  totalRemovedLines = view.totalRemovedLines ?? totalRemovedLines
+  const totalHunks = view.totalHunkCount ?? view.hunks.length
   const dataSaverMode = Boolean(opts.dataSaverMode)
   const defaultCollapsed = isBinary || isLargeFile || dataSaverMode
   const expanded = Boolean(opts.expanded)
@@ -137,7 +139,9 @@ export function evaluateDiffDegradation(
   const maxLinesPerHunk = Math.max(10, opts.maxLinesPerHunk ?? DEFAULT_DIFF_LINES_PER_HUNK)
 
   let notice: string | null = null
-  if (isBinary) {
+  if (view.contentOmitted) {
+    notice = `文件体积 ${formatByteSize(maxFileBytes)}；正文和逐块统计将在展开后加载。`
+  } else if (isBinary) {
     notice = '当前为二进制文件，移动端仅展示只读状态摘要，请回到桌面端查看。'
   } else if (isLargeFile) {
     notice = `文件体积 ${formatByteSize(maxFileBytes)} 超过 200 KB 弱网阈值，已启用截断保护（共 ${totalHunks} 个 Hunk，+${totalAddedLines} / -${totalRemovedLines} 行）。`

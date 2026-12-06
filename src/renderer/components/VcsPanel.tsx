@@ -423,11 +423,16 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     try {
       const backups = await transport.vcsRevertFiles(projectId, targets, projectScopedSessionId)
       setLastDiscardBackups(projectId, backups)
+      if (backups.some(b => b.rollbackError)) {
+        setFeedback('部分文件未能自动还原，请使用 Undo')
+        throw new Error(backups.find(b => b.rollbackError)?.rollbackError)
+      }
       setSelectedFiles((prev) => prev.filter((p) => !targets.includes(p)))
       setFeedback(`已安全回撤 ${backups.length} 个文件（原内容已备份至私有 trash/，可一键 Undo）`)
       await refreshVcs(projectId)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      await refreshVcs(projectId)
     } finally {
       setBusy(false)
     }
@@ -438,16 +443,18 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     setBusy(true)
     setError(null)
     try {
+      const remaining = [...lastDiscardBackups]
       for (const b of lastDiscardBackups) {
-        if (b.trashPath) {
-          await transport.vcsRestoreTrash(projectId, b.relPath, b.trashPath)
-        }
+        if (!b.trashPath) throw new Error(`缺少备份，无法恢复：${b.relPath}`)
+        await transport.vcsRestoreTrash(projectId, b.relPath, b.trashPath)
+        remaining.shift()
+        setLastDiscardBackups(projectId, [...remaining])
       }
-      setLastDiscardBackups(projectId, [])
       setFeedback('已从私有 trash/ 还原最近回撤的文件')
       await refreshVcs(projectId)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      await refreshVcs(projectId)
     } finally {
       setBusy(false)
     }

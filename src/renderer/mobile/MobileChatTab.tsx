@@ -1,3 +1,5 @@
+import { useSessionComposer } from '../hooks/useSessionComposer'
+import { handleMarkdownLink } from '../hooks/markdownLink'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
@@ -125,9 +127,10 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     resumeSession
   } = useChatStore()
 
-  const [draft, setDraft] = useState('')
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
+  const { draft, setDraft, attachments, setAttachments, handlePaste } = useSessionComposer(activeSessionId, setLocalError)
+  const [linkLocation, setLinkLocation] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
   const activeSession = useMemo(
@@ -143,6 +146,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   useEffect(() => {
     if (!activeSessionId) return
     setLocalError(null)
+    setLinkLocation(null)
     void loadSession(activeSessionId).catch((err) => {
       setLocalError(err instanceof Error ? err.message : String(err))
     })
@@ -213,24 +217,37 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault()
-    const text = draft.trim()
+    const submittedRaw = draft
+    const text = submittedRaw.trim()
     if (!text || isSending || readOnlyDegraded) return
     setLocalError(null)
     const effectiveMode = allowedModes.includes(activeSession.mode)
       ? activeSession.mode
       : 'approve-edits'
-    setDraft('')
-    await sendPrompt({
+    const currentAttachments = [...attachments]
+    const submittedIds = new Set(currentAttachments.map((a) => a.id))
+    const ok = await sendPrompt({
       sessionId: activeSession.id,
       text,
+      attachments: currentAttachments.length ? currentAttachments : undefined,
       mode: effectiveMode
     })
+    if (ok) {
+      setDraft((prev) => (prev === submittedRaw ? '' : prev))
+      setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)))
+    }
   }
 
   const streamingHtml = streaming?.text ? renderSafeMarkdownHtml(streaming.text) : ''
 
   return (
-    <div className="mobile-chat-layout">
+    <div className="mobile-chat-layout" onClick={event => {
+      if (!(event.target as Element).closest('.md-body a')) return
+      void handleMarkdownLink(event, activeProject?.id, (rel, range) => {
+        setLinkLocation(`${activeProject?.name} / ${rel}${range.startLine ? ':' + range.startLine : ''}`)
+      }).catch(err => setLocalError(String(err)))
+    }}>
+      {linkLocation && <div role="status">{linkLocation}</div>}
       {/* Compact Session Header */}
       <div className="mobile-chat-header">
         <div className="mobile-chat-header-top">
@@ -387,8 +404,10 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
       {/* Quick Follow-Up Composer */}
       <form className="mobile-composer" onSubmit={(e) => void handleSend(e)}>
+        {attachments.map(a => <button type="button" key={a.id} onClick={() => setAttachments(prev => prev.filter(f => f.id !== a.id))}>{a.fileName} ×</button>)}
         <textarea
           rows={2}
+          onPaste={handlePaste}
           value={draft}
           disabled={readOnlyDegraded}
           onChange={(e) => setDraft(e.target.value)}

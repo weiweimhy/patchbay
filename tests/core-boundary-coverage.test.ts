@@ -67,6 +67,49 @@ describe('Baseline mutations and history', () => {
       expect(fs.readFileSync(file, 'utf8')).toBe(edited)
     })
 
+  it('R1-03/R1-04 rejects invalid UTF-8, stale baselines and mismatched hunk IDs without writing', async () => {
+    const { id, root, diff, baselines } = fixture()
+    const file = path.join(root, 'doc')
+    fs.writeFileSync(file, 'A\nkeep\nB')
+    diff.captureBaseline(id, root, 'doc')
+    fs.writeFileSync(file, 'a\nkeep\nb')
+    const view = await diff.getFileDiff(root, 'doc', { source: 'session', sessionId: id })
+    await expect(diff.revertHunk(id, root, 'doc', 0, undefined, view.diskSha256, view.baselineSha256, view.hunks[1].id)).rejects.toThrow(/刷新/)
+    await diff.acceptHunk(id, root, 'doc', 0)
+    await expect(diff.revertAll(id, root, 'doc', undefined, view.diskSha256, view.baselineSha256)).rejects.toThrow(/刷新/)
+    expect(fs.readFileSync(file, 'utf8')).toBe('a\nkeep\nb')
+    const gbk = Buffer.from([0xd6, 0xd0])
+    fs.writeFileSync(file, gbk)
+    await expect(diff.acceptAll(id, root, 'doc')).rejects.toThrow(/UTF-8/)
+    expect(fs.readFileSync(file)).toEqual(gbk)
+    baselines.writeBaselineBytes(id, 'doc', gbk, 'modified')
+    fs.writeFileSync(file, 'clean')
+    await expect(diff.revertAll(id, root, 'doc')).rejects.toThrow(/UTF-8/)
+    expect(fs.readFileSync(file, 'utf8')).toBe('clean')
+  })
+
+  it('R1-24/R1-25 distinguishes missing from empty and omits large baselines before reading bytes', async () => {
+    const { id, root, diff, baselines } = fixture()
+    const file = path.join(root, 'doc')
+    diff.captureBaseline(id, root, 'doc')
+    fs.writeFileSync(file, '')
+    const opts = { source: 'session' as const, sessionId: id }
+    expect(await diff.getFileDiff(root, 'doc', opts)).toMatchObject({ baselineExists: false, diskExists: true, hunks: [] })
+    await diff.revertAll(id, root, 'doc')
+    expect(fs.existsSync(file)).toBe(false)
+    fs.writeFileSync(file, '')
+    await diff.acceptAll(id, root, 'doc')
+    fs.unlinkSync(file)
+    await diff.revertAll(id, root, 'doc')
+    expect(fs.readFileSync(file).length).toBe(0)
+    baselines.writeBaselineBytes(id, 'doc', Buffer.alloc(256 * 1024, 65), 'modified')
+    const read = vi.spyOn(baselines, 'readBaseline')
+    const view = await diff.getFileDiff(root, 'doc', { ...opts, maxFullBytes: 204800 })
+    expect(view).toMatchObject({ baselineBytes: 262144, diskBytes: 0, contentOmitted: true, baselineContent: '', diskContent: '', canMutate: false })
+    expect(read).not.toHaveBeenCalled()
+    expect((await diff.getFileDiff(root, 'doc', opts)).baselineContent.length).toBe(262144)
+  })
+
   it('rejects invalid indices on both mutation paths before recording Undo or changing bytes', async () => {
     const { id, root, baselines, diff } = fixture()
     const file = path.join(root, 'x')
@@ -183,7 +226,7 @@ describe('VCS boundary outputs', () => {
       "<entry old-path='wrong' path='" + name + "'><wc-status item='" + item + "' props='" + props + "'/></entry>"
     const xml = ['ignored', 'external', 'none', 'normal'].map((s) => entry(s, s, 'none')).join('') +
       entry('&#x4e2d;&amp;lt;', 'normal', 'modified')
-    expect(parseSvnStatusXml(xml)).toEqual([{ relPath: '中&lt;', status: 'modified' }])
+    expect(parseSvnStatusXml(xml)).toEqual([{ relPath: '中&lt;', status: 'modified', discardBlocked: true }])
   })
 })
 

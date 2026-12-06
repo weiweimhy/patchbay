@@ -403,6 +403,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                     )}
                     <div className={isParallel ? 'wf-parallel-grid' : ''}>
                       {lane.map((step) => {
+                        const blockedUpstream = activeRun.steps.slice(0, activeRun.steps.indexOf(step))
+                          .find(s => !s.continueOnError && s.status !== 'completed')
                         const canRetry =
                           activeRun.status !== 'running' &&
                           !hasRunningWorkflow &&
@@ -472,7 +474,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                               {canRetry && (
                                 <button
                                   className="ghost"
-                                  title="保留上游已完成输出，从此步骤重新执行"
+                                  disabled={Boolean(blockedUpstream)}
+                                  title={blockedUpstream ? `请先重试上游步骤 ${blockedUpstream.name}` : "保留上游已完成输出，从此步骤重新执行"}
                                   onClick={() =>
                                     void retryWorkflowStep(
                                       sessionId,

@@ -121,6 +121,68 @@ export class GitProvider implements IVcsProvider {
     return items
   }
 
+  async head(repoPath: string): Promise<string | null> {
+    const result = await this.runner(repoPath, ['rev-parse', '--verify', 'HEAD'])
+    if (result.exitCode === 0) return result.stdout.toString().trim()
+    const symbolic = await this.runner(repoPath, ['symbolic-ref', '--quiet', 'HEAD'])
+    const ref = symbolic.stdout.toString().trim()
+    if (symbolic.exitCode !== 0 || !ref.startsWith('refs/heads/')) return null
+    const exists = await this.runner(repoPath, ['show-ref', '--verify', '--quiet', ref])
+    return exists.exitCode === 1 ? 'unborn:' + ref : null
+  }
+
+  async blobSize(root: string, rel: string, rev = 'HEAD'): Promise<number | null> {
+    const result = await this.runner(root, ['cat-file', '-s', `${rev}:./${rel}`])
+    return result.exitCode === 0 ? Number(result.stdout.toString().trim()) : null
+  }
+
+  async headEntryMode(root: string, file: string): Promise<string | null> {
+    const entry = await this.runner(root, ['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', file])
+    if (entry.exitCode !== 0 || !entry.stdout.length) return null
+    const match = /^([0-7]{6}) /.exec(entry.stdout.toString('utf8'))
+    return match ? match[1] : null
+  }
+
+  async readOrigin(root: string, file: string, rev: string): Promise<Buffer | null | undefined> {
+    if (rev.startsWith('unborn:')) return null
+    const entry = await this.runner(root, ['--literal-pathspecs', 'ls-tree', '-z', rev, '--', file])
+    if (entry.exitCode !== 0) return undefined
+    if (!entry.stdout.length) return null
+    if (!/^100(?:644|755) blob /.test(entry.stdout.toString())) return undefined
+    const filtered = await this.runner(root, ['cat-file', '--filters', `${rev}:./${normalizeRelPath(file)}`])
+    if (filtered.exitCode === 0) return filtered.stdout
+    return (await this.getFileBaseContent(root, file, rev)) ?? undefined
+  }
+
+  async indexSignature(root: string, rel: string): Promise<string> {
+    const index = await this.runner(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', rel])
+    if (index.exitCode !== 0) throw new Error('无法核验暂存区指纹')
+    return index.stdout.toString('utf8')
+  }
+
+  async backupIndex(root: string, rel: string, backup: string): Promise<string | null> {
+    const index = await this.indexSignature(root, rel)
+    if (!index) return null
+    const match = /^(100644|100755) ([0-9a-f]{40,64}) 0\t/.exec(index)
+    if (!match) throw new Error('特殊暂存区状态不支持无损回撤')
+    const blob = await this.runner(root, ['cat-file', 'blob', match[2]])
+    if (blob.exitCode !== 0) throw new Error('无法备份暂存区内容')
+    fs.writeFileSync(backup, blob.stdout, { flag: 'wx' })
+    return match[1]
+  }
+
+  async restoreIndex(root: string, rel: string, backup: string, mode: string | null): Promise<void> {
+    let args = ['--literal-pathspecs', 'update-index', '--force-remove', '--', rel]
+    if (mode !== null) {
+      if (!['100644', '100755'].includes(mode)) throw new Error('无效的暂存区备份')
+      const blob = await this.runner(root, ['hash-object', '-w', '--no-filters', '--', backup])
+      if (blob.exitCode !== 0) throw new Error('恢复暂存区对象失败')
+      args = ['update-index', '--add', '--cacheinfo', mode, blob.stdout.toString().trim(), rel]
+    }
+    const result = await this.runner(root, args)
+    if (result.exitCode !== 0) throw new Error('恢复暂存区失败：' + result.stderr)
+  }
+
   async getFileBaseContent(
     repoPath: string,
     relPath: string,
@@ -139,6 +201,7 @@ export class GitProvider implements IVcsProvider {
     const sep = '\x1f'
     const recSep = '\x1e'
     const args = [
+      '--literal-pathspecs',
       'log',
       `--max-count=${Math.max(1, opts.limit)}`,
       ...(opts.offset ? [`--skip=${opts.offset}`] : []),
@@ -217,7 +280,7 @@ export class GitProvider implements IVcsProvider {
 
   async getBlame(repoPath: string, relPath: string): Promise<VcsBlameLine[]> {
     const normalized = normalizeRelPath(relPath)
-    const res = await this.runner(repoPath, ['blame', '--line-porcelain', '--', normalized])
+    const res = await this.runner(repoPath, ['--literal-pathspecs', 'blame', '--line-porcelain', '--', normalized])
     if (res.exitCode !== 0) return []
 
     const lines = res.stdout.toString('utf8').split(/\r?\n/)
@@ -256,7 +319,7 @@ export class GitProvider implements IVcsProvider {
     return result
   }
 
-  async revertFile(repoPath: string, relPath: string): Promise<void> {
+  async revertFile(repoPath: string, relPath: string, opts?: { worktreeOnly?: boolean }): Promise<void> {
     const { absPath: abs, relPath: normalized } = resolveProjectFile(repoPath, relPath)
     const statuses = await this.getStatus(repoPath)
     const entry = statuses.find((s) => s.relPath === normalized)
@@ -264,49 +327,82 @@ export class GitProvider implements IVcsProvider {
       throw new Error(`无法确认文件 Git 状态，已停止 Discard：${normalized}`)
     }
 
-    if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false })
+    if (stat && stat.isDirectory()) {
       throw new Error(`为防止误删目录，暂不支持对目录执行安全 Discard：${normalized}`)
     }
 
     if (entry.status === 'untracked') {
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      if (stat && stat.isFile()) {
         fs.unlinkSync(abs)
       }
       return
     }
 
     if (entry.status === 'added' && entry.staged) {
-      const resetRes = await this.runner(repoPath, ['rm', '-f', '--cached', '--', normalized])
+      const resetRes = await this.runner(repoPath, ['--literal-pathspecs', 'rm', '-f', '--cached', '--', normalized])
       if (resetRes.exitCode !== 0) {
         throw new Error(`git rm --cached 失败，已停止 Discard：${resetRes.stderr.trim()}`)
       }
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      if (stat && stat.isFile()) {
         fs.unlinkSync(abs)
       }
       return
     }
 
     // Tracked modified/deleted/renamed file: restore strictly via git; NEVER delete on git failure
-    const restore = await this.runner(repoPath, ['checkout', 'HEAD', '--', normalized])
+    const restoreArgs = opts?.worktreeOnly
+      ? ['--literal-pathspecs', 'restore', '--source=HEAD', '--worktree', '--', normalized]
+      : ['--literal-pathspecs', 'restore', '--source=HEAD', '--staged', '--worktree', '--', normalized]
+    const restore = await this.runner(repoPath, restoreArgs)
     if (restore.exitCode !== 0) {
-      throw new Error(`git checkout HEAD 失败，已停止 Discard（未删任何文件）：${restore.stderr.trim()}`)
+      throw new Error(`git restore HEAD 失败，已停止 Discard（未删任何文件）：${restore.stderr.trim()}`)
     }
   }
 
   async commit(repoPath: string, files: string[], message: string): Promise<string> {
     if (!message.trim()) throw new Error('Commit message cannot be empty')
     if (files.length === 0) throw new Error('No files selected for commit')
-    const normalized = files.map(normalizeRelPath)
-    const addRes = await this.runner(repoPath, ['add', '--', ...normalized])
-    if (addRes.exitCode !== 0) {
-      throw new Error(`git add failed: ${addRes.stderr.trim()}`)
+    const requested = [...new Set(files.map(normalizeRelPath))]
+    const statuses = await this.getStatus(repoPath).catch(() => [] as VcsFileStatus[])
+    const addPaths: string[] = []
+    const commitPaths: string[] = []
+    const seenCommit = new Set<string>()
+    const seenAdd = new Set<string>()
+    for (const rel of requested) {
+      const entry = statuses.find((s) => s.relPath === rel)
+      if (entry?.origPath && !seenCommit.has(entry.origPath)) {
+        seenCommit.add(entry.origPath)
+        commitPaths.push(entry.origPath)
+        // Only stage origPath if it still exists on disk; already-staged rename deletions are already in the index
+        const origAbs = resolveProjectFile(repoPath, entry.origPath).absPath
+        if (fs.existsSync(origAbs) && !seenAdd.has(entry.origPath)) {
+          seenAdd.add(entry.origPath)
+          addPaths.push(entry.origPath)
+        }
+      }
+      if (!seenCommit.has(rel)) {
+        seenCommit.add(rel)
+        commitPaths.push(rel)
+      }
+      if (!seenAdd.has(rel)) {
+        seenAdd.add(rel)
+        addPaths.push(rel)
+      }
+    }
+    if (addPaths.length > 0) {
+      const addRes = await this.runner(repoPath, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths])
+      if (addRes.exitCode !== 0) {
+        throw new Error(`git add failed: ${addRes.stderr.trim()}`)
+      }
     }
     const commitRes = await this.runner(repoPath, [
+      '--literal-pathspecs',
       'commit',
       '-m',
       message.trim(),
       '--',
-      ...normalized
+      ...commitPaths
     ])
     if (commitRes.exitCode !== 0) {
       throw new Error(`git commit failed: ${commitRes.stderr.trim()}`)

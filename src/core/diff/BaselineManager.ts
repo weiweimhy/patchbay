@@ -102,6 +102,21 @@ export class BaselineManager {
     })
   }
 
+  hasRecord(sessionId: string, rel: string): boolean {
+    return !!this.repo.getDiffBaseline(sessionId, normalizeRelPath(rel))
+  }
+
+  baselineInfo(sessionId: string, rel: string): { size: number; state: DiffBaselineState } {
+    const record = this.repo.getDiffBaseline(sessionId, rel)
+    if (record?.baselineBlobPath) {
+      const stat = fs.statSync(record.baselineBlobPath, { throwIfNoEntry: false })
+      if (stat?.isFile()) return { size: stat.size, state: 'snapshot' }
+    } else if (record && ['added', 'reverted', 'accepted'].includes(record.status)) {
+      return { size: 0, state: 'confirmed-new' }
+    }
+    return { size: 0, state: 'unavailable' }
+  }
+
   readBaseline(sessionId: string, relPath: string): BaselineSnapshot | null {
     const normalized = normalizeRelPath(relPath)
     const record = this.repo.getDiffBaseline(sessionId, normalized)
@@ -128,7 +143,7 @@ export class BaselineManager {
       }
     }
 
-    if (record.status === 'added' || record.status === 'reverted') {
+    if (['added', 'reverted', 'accepted'].includes(record.status)) {
       return {
         record,
         state: 'confirmed-new',

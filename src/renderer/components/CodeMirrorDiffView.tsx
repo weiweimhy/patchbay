@@ -159,6 +159,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     }
   }
 
+  const hasFileDiff = view.hunks.length > 0 || view.baselineExists !== view.diskExists ||
+    view.baselineContent !== view.diskContent || (view.baselineSha256 !== undefined && view.baselineSha256 !== view.diskSha256)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       {/* Diff Toolbar */}
@@ -215,14 +217,14 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
             <>
               <button
                 className="primary"
-                disabled={busy || view.hunks.length === 0}
+                disabled={busy || !hasFileDiff}
                 onClick={() => void runAction(onAcceptAll)}
               >
                 ✓ 全部接受
               </button>
               <button
                 className="danger"
-                disabled={busy || view.hunks.length === 0 || !allowRevert}
+                disabled={busy || !hasFileDiff || !allowRevert}
                 title={
                   allowRevert
                     ? '将整个文件回撤至 Session Baseline（自动备份至 trash/）'

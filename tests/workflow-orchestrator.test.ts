@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildCodexExecArgs,
   CodexExecAdapter,
@@ -591,9 +591,9 @@ describe('P2.1a WorkflowOrchestrator state machine', () => {
     expect(finalRun.status).toBe('completed')
     expect(finalRun.steps).toHaveLength(2)
     expect(finalRun.steps[0].status).toBe('completed')
-    expect(finalRun.steps[0].outputFileName).toBe('step-01-implement.md')
+    expect(finalRun.steps[0].outputFileName).toBe(`step-01-implement-${finalRun.runId}-a1.md`)
     expect(finalRun.steps[1].status).toBe('completed')
-    expect(finalRun.steps[1].outputFileName).toBe('step-02-review.md')
+    expect(finalRun.steps[1].outputFileName).toBe(`step-02-review-${finalRun.runId}-a1.md`)
 
     // Codex review step received upstream step-01 output and strict read-only sandbox flag
     expect(codexPromptReceived).toContain('已完成核心改动：新增了状态机与边界单测。')
@@ -607,13 +607,12 @@ describe('P2.1a WorkflowOrchestrator state machine', () => {
     // Handoff files exist in isolated HandoffStore
     const handoffList = handoffs.list(session.id)
     expect(handoffList.map((f) => f.fileName).sort()).toEqual([
-      'step-01-implement.md',
-      'step-02-review.md'
+      `step-01-implement-${finalRun.runId}-a1.md`,
+      `step-02-review-${finalRun.runId}-a1.md`
     ])
-    expect(handoffs.read(session.id, 'step-02-review.md').content).toContain(
+    expect(handoffs.read(session.id, `step-02-review-${finalRun.runId}-a1.md`).content).toContain(
       '只读审查通过：未发现 P0/P1 问题。'
     )
-
     // Usage records persisted for BOTH steps into SQLite
     const records = repo.listUsageRecords(session.id)
     expect(records).toHaveLength(2)
@@ -628,6 +627,12 @@ describe('P2.1a WorkflowOrchestrator state machine', () => {
 
     // Invariant #1: ZERO temporary/handoff files written to business repository!
     expect(fs.readdirSync(projectDir)).toEqual(['README.md'])
+
+    const firstDoc = handoffs.read(session.id, finalRun.steps[0].outputFileName!).content
+    const second = await orchestrator.startWorkflow({ sessionId: session.id, templateId: finalRun.templateId, taskPrompt: 'second' })
+    const rerun = (await orchestrator.waitForRun(second.runId))!
+    expect(rerun.steps[0].outputFileName).not.toBe(finalRun.steps[0].outputFileName)
+    expect(handoffs.read(session.id, finalRun.steps[0].outputFileName!).content).toBe(firstDoc)
 
     await orchestrator.dispose()
     db.close()
@@ -708,6 +713,55 @@ describe('P2.1a WorkflowOrchestrator state machine', () => {
 
     await orchestrator.dispose()
     db.close()
+  })
+
+  it('R1-06 persists forced approval through local retries of remote auto steps', async () => {
+    const { paths, db, repo, handoffs, templateLoader, session } = setupCoreFixtures()
+    fs.writeFileSync(path.join(paths.workflowsDir, 'auto.json'), JSON.stringify({
+      id: 'force-test', name: 'auto', version: 1, steps: [{ id: 'edit', name: 'edit', engine: 'agy', mode: 'auto', promptTemplate: '{{task}}' }]
+    }))
+    templateLoader.reload()
+    const agent = createScriptedAdapter('agy', async (params, cb) => {
+      expect(params.mode).toBe('approve-edits')
+      cb.onEvent(params.sessionId, { type: 'approval.request', kind: 'file', requestId: 'ask', summary: 'approve?', rawPayload: {} })
+      cb.onEvent(params.sessionId, { type: 'turn.completed', stopReason: 'ok', turnId: 'turn' })
+    })
+    const approval = vi.fn(() => 'deny' as const)
+    const orchestrator = new WorkflowOrchestrator({ repo, handoffs, templateLoader, emitEvent: () => {},
+      adapters: { agy: agent.adapter, codex: createScriptedAdapter('codex', async () => {}).adapter },
+      codexExec: new CodexExecAdapter(), onApprovalRequest: approval })
+    try {
+      const run = await orchestrator.startWorkflow({ sessionId: session.id, taskPrompt: 'work', templateId: 'force-test', forceApproval: true })
+      expect((await orchestrator.waitForRun(run.runId))?.status).toBe('completed')
+      await orchestrator.retryStep(run.runId, 'edit')
+      expect((await orchestrator.waitForRun(run.runId))?.forceApproval).toBe(true)
+      expect(approval).toHaveBeenCalledTimes(2)
+      expect(agent.approvalDecisions.map(d => d.decision)).toEqual(['deny', 'deny'])
+      expect(agent.recordedModes.every(m => m.mode === 'approve-edits')).toBe(true)
+    } finally { await orchestrator.dispose(); db.close() }
+  })
+
+  it('R1-06 does not launch a writable noninteractive exec without explicit approval', async () => {
+    const { paths, db, repo, handoffs, templateLoader, session } = setupCoreFixtures()
+    fs.writeFileSync(path.join(paths.workflowsDir, 'exec.json'), JSON.stringify({
+      id: 'forced-exec', name: 'exec', version: 1, steps: [{ id: 'edit', name: 'edit', engine: 'codex',
+        executor: 'codex-exec', mode: 'auto', promptTemplate: '{{task}}' }]
+    }))
+    templateLoader.reload()
+    const codexExec = new CodexExecAdapter()
+    const execute = vi.spyOn(codexExec, 'execute').mockResolvedValue({ text: 'done', thinking: '', warnings: [], threadId: null, turnId: 'fixture', exitCode: 0 })
+    const approval = vi.fn<() => 'allow' | 'deny'>().mockReturnValueOnce('deny').mockReturnValueOnce('allow')
+    const orchestrator = new WorkflowOrchestrator({ repo, handoffs, templateLoader, emitEvent: () => {},
+      adapters: { agy: createScriptedAdapter('agy', async () => {}).adapter, codex: createScriptedAdapter('codex', async () => {}).adapter },
+      codexExec, onApprovalRequest: approval })
+    try {
+      const run = await orchestrator.startWorkflow({ sessionId: session.id, taskPrompt: 'work', templateId: 'forced-exec', forceApproval: true })
+      expect((await orchestrator.waitForRun(run.runId))?.status).toBe('failed')
+      expect(execute).not.toHaveBeenCalled()
+      await orchestrator.retryStep(run.runId, 'edit')
+      expect((await orchestrator.waitForRun(run.runId))?.status).toBe('completed')
+      expect(execute.mock.calls[0][0].mode).toBe('approve-edits')
+    } finally { await orchestrator.dispose(); db.close() }
   })
 
   it('hard-enforces read-only mode lock at both adapter and approval interception layers', async () => {
@@ -887,6 +941,8 @@ describe('P2.1a WorkflowOrchestrator state machine', () => {
     expect(finalRun.steps[0].status).toBe('failed')
     expect(finalRun.steps[1].status).toBe('skipped')
     expect(codexCalled).toBe(false)
+    await expect(orchestrator.retryStep(initial.runId, 'review')).rejects.toThrow(/先从.*implement/)
+    expect(orchestrator.getRun(initial.runId)?.status).toBe('failed')
 
     await orchestrator.dispose()
     db.close()

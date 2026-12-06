@@ -151,7 +151,7 @@ export function resolveTrendBucket(
 
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return ''
-  const str = String(value)
+  const str = typeof value === 'string' && /^\s*[=+\-@]/.test(value) ? "'" + value : String(value)
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`
   }

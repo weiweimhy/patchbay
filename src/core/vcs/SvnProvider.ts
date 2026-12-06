@@ -115,7 +115,10 @@ export function parseSvnStatusXml(xml: string): VcsFileStatus[] {
         status = 'modified'
         break
     }
-    items.push({ relPath, status })
+    const props = getAttr(wcStatusMatch[1], 'props')
+    const unsafe = !['modified', 'missing', 'unversioned'].includes(itemStatus) ||
+      (!!props && !['normal', 'none'].includes(props)) || getAttr(wcStatusMatch[1], 'tree-conflicted') === 'true'
+    items.push({ relPath, status, ...(unsafe ? { discardBlocked: true } : {}) })
   }
   return items
 }
@@ -188,17 +191,43 @@ export class SvnProvider implements IVcsProvider {
     return parseSvnStatusXml(res.stdout.toString('utf8'))
   }
 
+  private localTarget(relPath: string): string {
+    const normalized = normalizeRelPath(relPath)
+    return normalized.includes('@') ? `${normalized}@` : normalized
+  }
+
+  async baseSize(root: string, rel: string): Promise<number | null> {
+    const target = this.localTarget(rel)
+    const executable = this.getSvnExecutable()
+    const info = await this.runner(executable, root, ['info', '--xml', '--', target])
+    if (info.exitCode !== 0) return null
+    const xml = info.stdout.toString('utf8')
+    const wcRoot = getTagText(xml, 'wcroot-abspath')
+    const checksum = getTagText(xml, 'checksum')
+    if (wcRoot && /^[a-f0-9]{40}$/.test(checksum)) {
+      const pristine = path.join(wcRoot, '.svn', 'pristine', checksum.slice(0, 2), checksum + '.svn-base')
+      const stat = fs.statSync(pristine, { throwIfNoEntry: false })
+      if (stat?.isFile()) return stat.size
+    }
+    // Newer working copies can omit pristine blobs; request repository metadata, not svn cat.
+    const size = await this.runner(executable, root, ['info', '-r', 'BASE', '--show-item', 'repos-size', '--', target])
+    const value = size.stdout.toString().trim()
+    if (size.exitCode === 0 && /^\d+$/.test(value)) return Number(value)
+    return null
+  }
+
   async getFileBaseContent(
     repoPath: string,
     relPath: string,
     rev = 'BASE'
   ): Promise<Buffer | null> {
-    const normalized = normalizeRelPath(relPath)
+    const target = this.localTarget(relPath)
     const res = await this.runner(this.getSvnExecutable(), repoPath, [
       'cat',
       '-r',
       rev,
-      normalized
+      '--',
+      target
     ])
     if (res.exitCode !== 0) return null
     return res.stdout
@@ -212,7 +241,7 @@ export class SvnProvider implements IVcsProvider {
     const limit = Math.max(1, opts.limit)
     const args = ['log', '--xml', '-v', '-l', String(offset + limit)]
     if (opts.filePath) {
-      args.push(normalizeRelPath(opts.filePath))
+      args.push('--', this.localTarget(opts.filePath))
     }
     const res = await this.runner(this.getSvnExecutable(), repoPath, args)
     if (res.exitCode !== 0) return []
@@ -286,11 +315,12 @@ export class SvnProvider implements IVcsProvider {
   }
 
   async getBlame(repoPath: string, relPath: string): Promise<VcsBlameLine[]> {
-    const normalized = normalizeRelPath(relPath)
+    const target = this.localTarget(relPath)
     const res = await this.runner(this.getSvnExecutable(), repoPath, [
       'blame',
       '--xml',
-      normalized
+      '--',
+      target
     ])
     if (res.exitCode !== 0) return []
     const abs = resolveSafeProjectPath(repoPath, relPath)
@@ -317,8 +347,10 @@ export class SvnProvider implements IVcsProvider {
       return
     }
 
+    if (entry.discardBlocked) throw new Error('SVN 调度或属性改动无法无损恢复，已停止 Discard')
+
     // Versioned file: strictly run svn revert and NEVER delete on non-zero exit
-    const res = await this.runner(this.getSvnExecutable(), repoPath, ['revert', normalized])
+    const res = await this.runner(this.getSvnExecutable(), repoPath, ['revert', '--', this.localTarget(normalized)])
     if (res.exitCode !== 0) {
       throw new Error(`svn revert 失败，已停止 Discard（未删任何文件）：${res.stderr.trim()}`)
     }
@@ -327,12 +359,13 @@ export class SvnProvider implements IVcsProvider {
   async commit(repoPath: string, files: string[], message: string): Promise<string> {
     if (!message.trim()) throw new Error('Commit message cannot be empty')
     if (files.length === 0) throw new Error('No files selected for commit')
-    const normalized = files.map(normalizeRelPath)
+    const targets = files.map((f) => this.localTarget(f))
     const res = await this.runner(this.getSvnExecutable(), repoPath, [
       'commit',
       '-m',
       message.trim(),
-      ...normalized
+      '--',
+      ...targets
     ])
     if (res.exitCode !== 0) {
       throw new Error(`svn commit failed: ${res.stderr.trim()}`)

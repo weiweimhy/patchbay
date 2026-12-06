@@ -2,11 +2,14 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { parseWorkspaceLink } from '@core/files/FileTreeService'
 import { createPatchbayPaths } from '@core/paths'
 import { parseSvnBlameXml, parseSvnLogXml, parseSvnStatusXml } from '@core/vcs/SvnProvider'
+import { PatchbayCore } from '@core/services/PatchbayCore'
+import type { IAgentAdapter } from '@core/adapters/types'
+import { GitProvider } from '@core/vcs/GitProvider'
 import { VcsService } from '@core/vcs/VcsService'
 
 const tempDirs: string[] = []
@@ -85,6 +88,37 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     expect(blame).toHaveLength(2)
     expect(blame[0]?.content).toBe('# 标题')
 
+    // R1-05: a clean tracked file and absent file have different provable preimages.
+    const adapter: IAgentAdapter = {
+      engine: 'agy', ensureSession: async () => 'test', setMode: async () => {}, closeSession: async () => {},
+      abortTurn: async () => {}, disposeAll: async () => {}, respondApproval: async () => {},
+      compactSession: async () => ({ method: 'mock' }),
+      sendPrompt: async (params, cb) => {
+        fs.writeFileSync(chineseAbs, 'first ordinary turn edit')
+        fs.writeFileSync(path.join(repoDir, 'new-empty'), '')
+        if (params.text === 'head moved') fs.writeFileSync(path.join(repoDir, 'unknown-origin'), 'postimage')
+        cb.onEvent(params.sessionId, { type: 'turn.completed', turnId: 'turn', stopReason: 'done' })
+      }
+    }
+    const core = new PatchbayCore({ dataRoot: makeTempDir('pb-turn-data-'), adapters: { agy: adapter } })
+    try {
+      const project = core.createProject({ rootPath: repoDir })
+      const { id } = core.createSession({ projectId: project.id, engine: 'agy' })
+      const dirtyFiles = Array.from({ length: 65 }, (_, i) => 'dirty-' + i)
+      for (const rel of dirtyFiles) fs.writeFileSync(path.join(repoDir, rel), rel)
+      await core.sendPrompt({ sessionId: id, text: 'edit' })
+      for (const rel of dirtyFiles) expect(core.baselines.readBaseline(id, rel)?.content).toBe(rel)
+      expect(core.baselines.readBaseline(id, chineseRel)?.rawBytes).toEqual(Buffer.from('# 标题\n第一行内容\n'))
+      expect(core.baselines.readBaseline(id, 'new-empty')?.state).toBe('confirmed-new')
+      const record = core.repo.getDiffBaseline(id, chineseRel)!
+      fs.unlinkSync(record.baselineBlobPath!)
+      await core.sendPrompt({ sessionId: id, text: 'next' })
+      expect(core.baselines.readBaseline(id, chineseRel)?.state).toBe('unavailable')
+      vi.spyOn(core.vcs, 'gitHead').mockResolvedValueOnce('old-head').mockResolvedValue('different-head')
+      await core.sendPrompt({ sessionId: id, text: 'head moved' })
+      expect(core.baselines.readBaseline(id, 'unknown-origin')?.state).toBe('unavailable')
+    } finally { await core.dispose() }
+
     // Modify file and run Safe Discard (must back up to trash/ before reverting!)
     fs.writeFileSync(chineseAbs, '# 被修改的标题\n临时内容\n', 'utf8')
     const discardRes = await vcs.safeRevertFiles(repoDir, [chineseRel], null, 'git')
@@ -94,6 +128,55 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     // Restore from trash/ Undo
     vcs.restoreFromTrash(repoDir, chineseRel, discardRes[0]!.trashPath!)
     expect(fs.readFileSync(chineseAbs, 'utf8')).toBe('# 被修改的标题\n临时内容\n')
+
+    // R1-01: worktree and index contain independent edits; ABA on disk must not overwrite newer work.
+    fs.writeFileSync(chineseAbs, 'index version')
+    execFileSync('git', ['add', '--', chineseRel], { cwd: repoDir })
+    fs.writeFileSync(chineseAbs, 'worktree version')
+    const [staged] = await vcs.safeRevertFiles(repoDir, [chineseRel])
+    fs.writeFileSync(chineseAbs, 'external')
+    expect(() => vcs.restoreFromTrash(repoDir, chineseRel, staged.trashPath!)).toThrow(/外部编辑/)
+    expect(fs.readFileSync(chineseAbs, 'utf8')).toBe('external')
+    fs.writeFileSync(chineseAbs, '# 标题\n第一行内容\n')
+    fs.writeFileSync(chineseAbs, 'new staged edit')
+    execFileSync('git', ['add', '--', chineseRel], { cwd: repoDir })
+    fs.writeFileSync(chineseAbs, '# 标题\n第一行内容\n')
+    await expect(vcs.restoreFromTrash(repoDir, chineseRel, staged.trashPath!)).rejects.toThrow(/暂存区已改变/)
+    expect(execFileSync('git', ['show', ':' + chineseRel], { cwd: repoDir }).toString()).toBe('new staged edit')
+    execFileSync('git', ['add', '--', chineseRel], { cwd: repoDir })
+    await vcs.restoreFromTrash(repoDir, chineseRel, staged.trashPath!)
+    expect(fs.readFileSync(chineseAbs, 'utf8')).toBe('worktree version')
+    expect(execFileSync('git', ['show', ':' + chineseRel], { cwd: repoDir }).toString()).toBe('index version')
+
+    fs.unlinkSync(chineseAbs)
+    const [deleted] = await vcs.safeRevertFiles(repoDir, [chineseRel])
+    expect(fs.existsSync(chineseAbs)).toBe(true)
+    await vcs.restoreFromTrash(repoDir, chineseRel, deleted.trashPath!)
+    expect(fs.existsSync(chineseAbs)).toBe(false)
+    expect(execFileSync('git', ['show', ':' + chineseRel], { cwd: repoDir }).toString()).toBe('index version')
+  })
+
+  it('R1-02 validates the whole batch and restores the applied prefix on failure', async () => {
+    const dir = makeTempDir('pb-batch-')
+    const paths = createPatchbayPaths(makeTempDir('pb-trash-'))
+    const git = new GitProvider()
+    vi.spyOn(git, 'getStatus').mockResolvedValue(['a', 'b'].map(relPath => ({ relPath, status: 'untracked' })))
+    const revert = vi.spyOn(git, 'revertFile').mockImplementation(async (_, rel) => {
+      if (rel === 'b') throw new Error('second failed')
+      fs.unlinkSync(path.join(dir, rel))
+    })
+    const vcs = new VcsService(paths, new SettingsStore(paths), git)
+    for (const rel of ['a', 'b']) fs.writeFileSync(path.join(dir, rel), rel)
+    await expect(vcs.safeRevertFiles(dir, ['a', '../escape'], null, 'git')).rejects.toThrow()
+    await expect(vcs.safeRevertFiles(dir, ['a', 'unknown'], null, 'git')).rejects.toThrow()
+    expect(revert).not.toHaveBeenCalled()
+    await expect(vcs.safeRevertFiles(dir, ['a', 'b'], null, 'git')).rejects.toThrow(/second failed.*已全部回滚/)
+    expect(fs.readFileSync(path.join(dir, 'a'), 'utf8')).toBe('a')
+    expect(fs.readFileSync(path.join(dir, 'b'), 'utf8')).toBe('b')
+    vi.spyOn(vcs, 'restoreFromTrash').mockImplementationOnce(() => { throw new Error('locked') })
+    await expect(vcs.safeRevertFiles(dir, ['a', 'b'], null, 'git')).rejects.toMatchObject({
+      backups: [expect.objectContaining({ relPath: 'b', trashPath: expect.any(String) })]
+    })
   })
 
   it('parses SVN --xml status, log and blame fixtures with Chinese paths & XML entities cleanly', () => {

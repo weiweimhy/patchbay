@@ -1,3 +1,5 @@
+import { useSessionComposer } from '../hooks/useSessionComposer'
+import { handleMarkdownLink } from '../hooks/markdownLink'
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
@@ -270,8 +272,6 @@ export const ChatPane: React.FC = () => {
     [projects, activeSession, selectedProjectId]
   )
 
-  const [promptText, setPromptText] = useState('')
-  const [attachments, setAttachments] = useState<StagedAttachment[]>([])
   const [atQuery, setAtQuery] = useState<string | null>(null)
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
   const [tagDraft, setTagDraft] = useState('')
@@ -283,6 +283,8 @@ export const ChatPane: React.FC = () => {
   })
   const [exportNotice, setExportNotice] = useState<string | null>(null)
   const [resumeNotice, setResumeNotice] = useState<string | null>(null)
+  const { draft: promptText, setDraft: setPromptText, attachments, setAttachments, handlePaste } =
+    useSessionComposer(activeSessionId, setResumeNotice)
   const [workflowOpen, setWorkflowOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
@@ -295,7 +297,6 @@ export const ChatPane: React.FC = () => {
       void loadSessionWorkflows(activeSessionId)
       closeHandoffDrawer()
       setSwitchModalOpen(false)
-      setAttachments([])
     }
   }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer])
 
@@ -431,24 +432,9 @@ export const ChatPane: React.FC = () => {
 
   // Unified Markdown Link Interceptor (Invariant #7: UTF-8 decode + open in Right Workbench, NEVER external browser for workspace files)
   const handleMarkdownClick = async (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = (e.target as HTMLElement).closest('a')
-    if (!target) return
-    const href = target.getAttribute('href')
-    if (!href) return
-    e.preventDefault()
-
-    if (!activeProject) return
-    const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
-    if (resolved.isWorkspaceFile && resolved.relPath) {
-      await openFilePreview(activeProject.id, resolved.relPath, {
-        startLine: resolved.startLine,
-        endLine: resolved.endLine
-      })
-      return
-    }
-    if (resolved.externalUrl && /^https?:\/\//i.test(resolved.externalUrl)) {
-      window.open(resolved.externalUrl, '_blank', 'noopener,noreferrer')
-    }
+    try {
+      await handleMarkdownLink(e, activeProject?.id, (rel, range) => openFilePreview(activeProject!.id, rel, range))
+    } catch (err) { setResumeNotice(String(err)) }
   }
 
   const handleMarkdownContextMenu = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -559,44 +545,24 @@ export const ChatPane: React.FC = () => {
     setAtMatches([])
   }
 
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!activeSession) return
-    const items = [...e.clipboardData.items]
-    const imageItem = items.find((item) => item.type.startsWith('image/'))
-    if (!imageItem) return
-    const file = imageItem.getAsFile()
-    if (!file) return
-    e.preventDefault()
-
-    const reader = new FileReader()
-    reader.onload = async () => {
-      const dataUrl = String(reader.result ?? '')
-      if (!dataUrl) return
-      const staged = await transport.stageImageAttachment({
-        sessionId: activeSession.id,
-        fileName: file.name || `paste-${Date.now()}.png`,
-        mimeType: file.type || 'image/png',
-        base64Data: dataUrl
-      })
-      setAttachments((prev) => [...prev, staged])
-    }
-    reader.readAsDataURL(file)
-  }
-
   const handleSend = async () => {
     if (!activeSession || !promptText.trim() || isSending || runningWorkflow) return
-    const text = promptText.trim()
+    const submittedRaw = promptText
+    const text = submittedRaw.trim()
     const currentAttachments = [...attachments]
-    setPromptText('')
-    setAttachments([])
-    setAtQuery(null)
-    await sendPrompt({
+    const submittedIds = new Set(currentAttachments.map((a) => a.id))
+    const ok = await sendPrompt({
       sessionId: activeSession.id,
       text,
       mode: activeSession.mode,
       model: activeSession.model,
       attachments: currentAttachments.length > 0 ? currentAttachments : undefined
     })
+    if (ok) {
+      setPromptText((prev) => (prev === submittedRaw ? '' : prev))
+      setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)))
+      setAtQuery(null)
+    }
   }
 
   const handleModeChange = async (mode: UnifiedMode) => {
@@ -643,7 +609,7 @@ export const ChatPane: React.FC = () => {
         model: result.newSession.model
       })
     } else if (opts.initialPrompt) {
-      setPromptText(opts.initialPrompt)
+      setPromptText(opts.initialPrompt, result.newSession.id)
     }
   }
 

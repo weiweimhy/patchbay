@@ -148,36 +148,51 @@ const shutdownCoordinator = new ShutdownCoordinator({
   timeoutMs: 5000
 })
 
-app.whenReady().then(() => {
-  core = new PatchbayCore({
-    gatewayStaticDir: path.join(__dirname, '../renderer'),
-    appVersion: app.getVersion()
-  })
-  unregisterIpc = registerIpcBridge(core, () => mainWindow)
-  createMainWindow()
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
 
-  // Auto-start loopback-only gateway if explicitly enabled in settings (never blocks startup)
-  if (core.getSettings().remoteGateway?.enabled) {
-    void core.startGateway().catch(() => {
-      // Failure is recorded in gateway.getStatus().lastError
-    })
-  }
-
-  // Startup idle-time tiered TTL cleanup (never touches pinned/neverExpire or usage_records)
-  idleTtlTimer = setTimeout(() => {
-    try {
-      core?.runTtlCleanup()
-    } catch {
-      // ignore non-critical background GC error
-    }
-  }, 8000)
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+if (!hasSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    } else if (BrowserWindow.getAllWindows().length === 0 && core) {
       createMainWindow()
     }
   })
-})
+
+  app.whenReady().then(() => {
+    core = new PatchbayCore({
+      gatewayStaticDir: path.join(__dirname, '../renderer'),
+      appVersion: app.getVersion()
+    })
+    unregisterIpc = registerIpcBridge(core, () => mainWindow)
+    createMainWindow()
+
+    // Auto-start loopback-only gateway if explicitly enabled in settings (never blocks startup)
+    if (core.getSettings().remoteGateway?.enabled) {
+      void core.startGateway().catch(() => {
+        // Failure is recorded in gateway.getStatus().lastError
+      })
+    }
+
+    // Startup idle-time tiered TTL cleanup (never touches pinned/neverExpire or usage_records)
+    idleTtlTimer = setTimeout(() => {
+      try {
+        core?.runTtlCleanup()
+      } catch {
+        // ignore non-critical background GC error
+      }
+    }, 8000)
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow()
+      }
+    })
+  })
+}
 
 app.on('before-quit', (event) => {
   shutdownCoordinator.handleBeforeQuit(event)
