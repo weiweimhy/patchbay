@@ -960,6 +960,7 @@ export class PatchbayCore {
           toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
           warnings: warnings.length > 0 ? warnings : undefined,
           usage,
+          durationMs: durationMs ?? undefined,
           createdAt: Date.now()
         })
       }

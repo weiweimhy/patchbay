@@ -33,6 +33,7 @@ export interface ChatState {
   approvalsBySession: Record<string, PendingApproval[]>
   lastSeqBySession: Record<string, number>
   sendingBySession: Record<string, boolean>
+  turnStartedAtBySession: Record<string, number | undefined>
   resumingBySession: Record<string, boolean>
   errorBySession: Record<string, string | null>
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
@@ -96,6 +97,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     approvalsBySession: {},
     lastSeqBySession: {},
     sendingBySession: {},
+    turnStartedAtBySession: {},
     resumingBySession: {},
     errorBySession: {},
     recoverableErrorBySession: {},
@@ -115,6 +117,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         approvalsBySession: {},
         lastSeqBySession: {},
         sendingBySession: {},
+        turnStartedAtBySession: {},
         resumingBySession: {},
         errorBySession: {},
         recoverableErrorBySession: {}
@@ -166,6 +169,13 @@ export function createChatStore(deps: ChatStoreDeps) {
         const recoverableError = runtime ? (runtime.recoverableError ?? null) : state.recoverableErrorBySession[sessionId] ?? null
         return {
           sendingBySession: { ...state.sendingBySession, [sessionId]: status === 'running' || status === 'waiting-approval' },
+          turnStartedAtBySession: {
+            ...state.turnStartedAtBySession,
+            [sessionId]:
+              status === 'running' || status === 'waiting-approval'
+                ? state.turnStartedAtBySession[sessionId] ?? Date.now()
+                : undefined
+          },
           lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
           messagesBySession: messages
             ? { ...state.messagesBySession, [sessionId]: messages }
@@ -224,6 +234,10 @@ export function createChatStore(deps: ChatStoreDeps) {
             return {
               lastSeqBySession: nextLastSeq,
               sendingBySession: { ...state.sendingBySession, [sessionId]: true },
+              turnStartedAtBySession: {
+                ...state.turnStartedAtBySession,
+                [sessionId]: state.turnStartedAtBySession[sessionId] ?? Date.now()
+              },
               errorBySession: { ...state.errorBySession, [sessionId]: null },
               recoverableErrorBySession: { ...state.recoverableErrorBySession, [sessionId]: null },
               streamingBySession: {
@@ -339,6 +353,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             return {
               lastSeqBySession: nextLastSeq,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
+              turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
               liveUsageBySession: event.usage
                 ? { ...state.liveUsageBySession, [sessionId]: event.usage }
@@ -356,6 +371,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             return {
               lastSeqBySession: nextLastSeq,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
+              turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               streamingBySession: isRecoverableCrash
                 ? { ...state.streamingBySession, [sessionId]: undefined }
                 : state.streamingBySession,
@@ -383,8 +399,22 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     async sendPrompt(input) {
+      const optimisticId = `optimistic-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const optimisticMsg: ChatMessage = {
+        id: optimisticId,
+        sessionId: input.sessionId,
+        role: 'user',
+        content: input.text,
+        attachments: input.attachments,
+        createdAt: Date.now()
+      }
       set((state) => ({
+        messagesBySession: {
+          ...state.messagesBySession,
+          [input.sessionId]: [...(state.messagesBySession[input.sessionId] ?? []), optimisticMsg]
+        },
         sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
+        turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: Date.now() },
         errorBySession: { ...state.errorBySession, [input.sessionId]: null },
         recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null }
       }))
@@ -394,7 +424,14 @@ export function createChatStore(deps: ChatStoreDeps) {
       } catch (err) {
         if (generation !== request) return false
         set((state) => ({
+          messagesBySession: {
+            ...state.messagesBySession,
+            [input.sessionId]: (state.messagesBySession[input.sessionId] ?? []).filter(
+              (m) => m.id !== optimisticId
+            )
+          },
           sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },
+          turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: undefined },
           errorBySession: {
             ...state.errorBySession,
             [input.sessionId]: err instanceof Error ? err.message : String(err)
@@ -428,7 +465,8 @@ export function createChatStore(deps: ChatStoreDeps) {
     async abortTurn(sessionId) {
       await transport.abortTurn(sessionId)
       set((state) => ({
-        sendingBySession: { ...state.sendingBySession, [sessionId]: false }
+        sendingBySession: { ...state.sendingBySession, [sessionId]: false },
+        turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined }
       }))
       await refreshWorkspace()
     },
@@ -443,6 +481,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         set((state) => ({
           resumingBySession: { ...state.resumingBySession, [sessionId]: false },
           sendingBySession: { ...state.sendingBySession, [sessionId]: false },
+          turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
           streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },

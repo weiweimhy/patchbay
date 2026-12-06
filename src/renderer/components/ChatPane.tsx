@@ -50,6 +50,8 @@ import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import {
   extractThinkingPreview,
   formatCompactCharCount,
+  formatElapsedDuration,
+  resolveStreamingPhaseLabel,
   summarizeToolBatch,
   summarizeToolCall
 } from '../utils/chatProcessSummary'
@@ -231,15 +233,13 @@ const ToolCallItemView: React.FC<{ tc: ChatToolCallItem; defaultExpanded?: boole
 
 interface ThinkingFoldProps {
   thinking: string
-  isStreaming?: boolean
   isActivelyThinking?: boolean
-  elapsedSeconds?: number | null
   open?: boolean
   onToggle?: () => void
 }
 
 const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
-  ({ thinking, isStreaming = false, isActivelyThinking = false, elapsedSeconds = null, open, onToggle }) => {
+  ({ thinking, isActivelyThinking = false, open, onToggle }) => {
     const [localOpen, setLocalOpen] = useState(false)
     const isControlled = open !== undefined && onToggle !== undefined
     const isOpen = isControlled ? open : localOpen
@@ -249,7 +249,7 @@ const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
     const label = isActivelyThinking ? '正在思考…' : '思考过程'
 
     return (
-      <div className={`fold-box thinking-fold${isOpen ? ' is-open' : ''}`}>
+      <div className={`fold-box thinking-fold${isActivelyThinking ? ' is-active' : ''}${isOpen ? ' is-open' : ''}`}>
         <button
           type="button"
           className="fold-trigger"
@@ -257,18 +257,13 @@ const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
           onClick={handleToggle}
         >
           <ChevronRight size={12} className={`fold-chevron${isOpen ? ' open' : ''}`} />
-          {isActivelyThinking ? (
-            <Loader2 size={12} className="spin" style={{ color: '#c4b5fd', flexShrink: 0 }} />
-          ) : (
-            <Brain size={13} style={{ color: '#c4b5fd', flexShrink: 0 }} />
-          )}
+          <Brain
+            size={13}
+            style={{ color: isActivelyThinking ? '#c4b5fd' : '#a78bfa', flexShrink: 0 }}
+          />
           <span className="fold-title">{label}</span>
           {!isOpen && preview && <span className="fold-preview ellipsis">{preview}</span>}
-          <span className="fold-meta">
-            {isStreaming && isActivelyThinking && elapsedSeconds !== null && elapsedSeconds > 0
-              ? `${elapsedSeconds}s`
-              : formatCompactCharCount(thinking.length)}
-          </span>
+          <span className="fold-meta">{formatCompactCharCount(thinking.length)}</span>
         </button>
         {isOpen && <pre className="thinking-pre">{thinking}</pre>}
       </div>
@@ -292,14 +287,11 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
 
     const batch = useMemo(() => summarizeToolBatch(toolCalls), [toolCalls])
     const isRunning = isStreaming && batch.runningCount > 0
-    const title = isRunning
-      ? `工具执行中 · ${batch.doneCount}/${batch.total}`
-      : isStreaming
-        ? `工具调用 · ${batch.total} 步`
-        : `工具调用 · ${batch.total} 步`
+    const title = isRunning ? '工具执行中' : '工具调用'
+    const metaLabel = isRunning ? `${batch.doneCount}/${batch.total}` : `${batch.total} 步`
 
     return (
-      <div className={`fold-box tool-fold${isOpen ? ' is-open' : ''}`}>
+      <div className={`fold-box tool-fold${isRunning ? ' is-active' : ''}${isOpen ? ' is-open' : ''}`}>
         <button
           type="button"
           className="fold-trigger"
@@ -307,18 +299,18 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
           onClick={handleToggle}
         >
           <ChevronRight size={12} className={`fold-chevron${isOpen ? ' open' : ''}`} />
-          {isRunning ? (
-            <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
-          ) : (
-            <Wrench size={12} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
-          )}
+          <Wrench
+            size={12}
+            style={{ color: isRunning ? 'var(--accent)' : 'var(--text-2)', flexShrink: 0 }}
+          />
           <span className="fold-title">{title}</span>
-          {batch.errorCount > 0 && (
-            <span className="fold-error-pill">{batch.errorCount} 失败</span>
-          )}
           {!isOpen && batch.activeLabel && (
             <span className="fold-preview ellipsis">{batch.activeLabel}</span>
           )}
+          {batch.errorCount > 0 && (
+            <span className="fold-error-pill">{batch.errorCount} 失败</span>
+          )}
+          <span className="fold-meta">{metaLabel}</span>
         </button>
 
         {!isOpen && isStreaming && batch.errorTools.length > 0 && (
@@ -477,6 +469,11 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(({ msg, engine, onR
               {engine === 'agy' ? 'Antigravity' : 'Codex'}
             </strong>
             <span>{timeLabel}</span>
+            {typeof msg.durationMs === 'number' && msg.durationMs > 0 && (
+              <span className="msg-duration-meta">
+                · {formatElapsedDuration(Math.max(1, Math.round(msg.durationMs / 1000)))}
+              </span>
+            )}
           </div>
           <div className="msg-actions">
             <button type="button" className="icon-btn icon-btn-sm" title="复制 Markdown" onClick={handleCopy}>
@@ -541,6 +538,7 @@ export const ChatPane: React.FC = () => {
     modelsBySession,
     approvalsBySession,
     sendingBySession,
+    turnStartedAtBySession,
     resumingBySession,
     errorBySession,
     recoverableErrorBySession,
@@ -677,15 +675,18 @@ export const ChatPane: React.FC = () => {
     [activeSessionId, messagesBySession]
   )
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
+  const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
+  const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
+  const isTurnActive = Boolean(streaming || isSending)
   const streamTurnKey = streaming ? `${activeSessionId ?? ''}:${streaming.turnId || 'active'}` : null
   const [streamFoldState, setStreamFoldState] = useState<{
     turnKey: string | null
     thinkingOpen: boolean
     toolsOpen: boolean
   }>({ turnKey: null, thinkingOpen: false, toolsOpen: false })
-  const [thinkingElapsedSec, setThinkingElapsedSec] = useState<number | null>(null)
-  const thinkingStartRef = useRef<{ turnKey: string | null; startedAt: number | null }>({
-    turnKey: null,
+  const [turnElapsedSec, setTurnElapsedSec] = useState<number | null>(null)
+  const fallbackTurnStartRef = useRef<{ sessionId: string | null; startedAt: number | null }>({
+    sessionId: null,
     startedAt: null
   })
 
@@ -701,24 +702,30 @@ export const ChatPane: React.FC = () => {
   )
 
   useEffect(() => {
-    if (!streamTurnKey || !streaming?.thinking) {
-      thinkingStartRef.current = { turnKey: null, startedAt: null }
-      setThinkingElapsedSec(null)
+    if (!isTurnActive || !activeSessionId) {
+      fallbackTurnStartRef.current = { sessionId: null, startedAt: null }
+      setTurnElapsedSec(null)
       return
     }
-    if (thinkingStartRef.current.turnKey !== streamTurnKey || thinkingStartRef.current.startedAt === null) {
-      thinkingStartRef.current = { turnKey: streamTurnKey, startedAt: Date.now() }
-      setThinkingElapsedSec(0)
-    }
-    if (!isActivelyThinking) return
-    const timer = window.setInterval(() => {
-      const startedAt = thinkingStartRef.current.startedAt
-      if (startedAt !== null) {
-        setThinkingElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)))
+    let startedAt = turnStartedAt
+    if (startedAt === undefined) {
+      if (
+        fallbackTurnStartRef.current.sessionId !== activeSessionId ||
+        fallbackTurnStartRef.current.startedAt === null
+      ) {
+        fallbackTurnStartRef.current = { sessionId: activeSessionId, startedAt: Date.now() }
       }
-    }, 1000)
+      startedAt = fallbackTurnStartRef.current.startedAt!
+    } else {
+      fallbackTurnStartRef.current = { sessionId: activeSessionId, startedAt }
+    }
+    const updateElapsed = () => {
+      setTurnElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt!) / 1000)))
+    }
+    updateElapsed()
+    const timer = window.setInterval(updateElapsed, 1000)
     return () => window.clearInterval(timer)
-  }, [streamTurnKey, Boolean(streaming?.thinking), isActivelyThinking])
+  }, [isTurnActive, activeSessionId, turnStartedAt])
 
   const toggleStreamThinking = useCallback(() => {
     setStreamFoldState((prev) => ({
@@ -742,7 +749,6 @@ export const ChatPane: React.FC = () => {
     [activeSessionId, modelsBySession]
   )
   const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
-  const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
   const recoverableError = activeSessionId ? recoverableErrorBySession[activeSessionId] ?? null : null
@@ -814,6 +820,7 @@ export const ChatPane: React.FC = () => {
   }, [
     activeSessionId,
     messages.length,
+    isSending,
     streaming?.text.length,
     streaming?.toolCalls.length,
     Boolean(streaming?.thinking),
@@ -963,21 +970,33 @@ export const ChatPane: React.FC = () => {
 
   const handleSend = async () => {
     if (!activeSession || !promptText.trim() || isSending || runningWorkflow) return
+    const sessionId = activeSession.id
     const submittedRaw = promptText
     const text = submittedRaw.trim()
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
-    pushHistory(text, activeSession.id)
+    isNearBottomRef.current = true
+    pushHistory(text, sessionId)
+    setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+    setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
     const ok = await sendPrompt({
-      sessionId: activeSession.id,
+      sessionId,
       text,
       mode: activeSession.mode,
       model: activeSession.model,
       attachments: currentAttachments.length > 0 ? currentAttachments : undefined
     })
-    if (ok) {
-      setPromptText((prev) => (prev === submittedRaw ? '' : prev))
-      setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)))
+    if (!ok) {
+      setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
+      if (currentAttachments.length > 0) {
+        setAttachments(
+          (prev) => [
+            ...currentAttachments.filter((a) => !prev.some((existing) => existing.id === a.id)),
+            ...prev
+          ],
+          sessionId
+        )
+      }
     }
   }
 
@@ -1630,7 +1649,7 @@ export const ChatPane: React.FC = () => {
           onClick={handleMarkdownClick}
           onContextMenu={(e) => void handleMarkdownContextMenu(e)}
         >
-          {messages.length === 0 && !streaming && !displayErrorText ? (
+          {messages.length === 0 && !streaming && !isSending && !displayErrorText ? (
             <div className="chat-empty-state" style={{ paddingTop: 40 }}>
               <div className="chat-empty-hero">
                 <div className="chat-empty-icon">
@@ -1700,7 +1719,14 @@ export const ChatPane: React.FC = () => {
                         <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
                           {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
                         </strong>
-                        <span style={{ color: '#93c5fd' }}>正在生成…</span>
+                        <span style={{ color: '#93c5fd' }}>
+                          {resolveStreamingPhaseLabel(streaming)}
+                        </span>
+                        {turnElapsedSec !== null && (
+                          <span className="turn-elapsed-badge">
+                            {formatElapsedDuration(turnElapsedSec)}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1718,9 +1744,7 @@ export const ChatPane: React.FC = () => {
                     {streaming.thinking && (
                       <ThinkingFold
                         thinking={streaming.thinking}
-                        isStreaming
                         isActivelyThinking={isActivelyThinking}
-                        elapsedSeconds={thinkingElapsedSec}
                         open={streamThinkingOpen}
                         onToggle={toggleStreamThinking}
                       />
@@ -1735,12 +1759,38 @@ export const ChatPane: React.FC = () => {
                       />
                     )}
 
-                    <div
-                      className="md-body"
-                      dangerouslySetInnerHTML={{
-                        __html: renderMarkdownHtml(streaming.text || '_正在等待模型响应…_')
-                      }}
-                    />
+                    {streaming.text.length > 0 && (
+                      <div
+                        className="md-body"
+                        dangerouslySetInnerHTML={{
+                          __html: renderMarkdownHtml(streaming.text)
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Pending Turn Indicator before first turn.started event */}
+              {!streaming && isSending && (
+                <div className="msg-row assistant">
+                  <div className="msg-article-assistant streaming">
+                    <div className="msg-header">
+                      <div className="msg-header-left">
+                        <span className={`msg-avatar ${activeSession.engine}`}>
+                          <Loader2 size={12} className="spin" />
+                        </span>
+                        <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
+                          {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
+                        </strong>
+                        <span style={{ color: '#93c5fd' }}>正在启动…</span>
+                        {turnElapsedSec !== null && (
+                          <span className="turn-elapsed-badge">
+                            {formatElapsedDuration(turnElapsedSec)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}

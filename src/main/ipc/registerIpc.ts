@@ -309,7 +309,10 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
           return { ok: false, error: `Method not callable on core: ${method}` }
         }
 
-        const data = await fn.apply(core, Array.isArray(args) ? args : [])
+        const data =
+          method === 'sendPrompt'
+            ? await core.startPromptAsync(args[0] as Parameters<PatchbayCore['sendPrompt']>[0])
+            : await fn.apply(core, Array.isArray(args) ? args : [])
         return { ok: true, data }
       } catch (err) {
         return {

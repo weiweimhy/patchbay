@@ -181,6 +181,7 @@ export interface ChatMessage {
   warnings?: string[]
   attachments?: StagedAttachment[]
   usage?: UnifiedUsage
+  durationMs?: number
   checkpoint?: ChatCheckpointItem
   createdAt: number
 }

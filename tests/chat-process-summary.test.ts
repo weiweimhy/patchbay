@@ -5,6 +5,8 @@ import type { ChatToolCallItem } from '@shared/types'
 import {
   extractThinkingPreview,
   formatCompactCharCount,
+  formatElapsedDuration,
+  resolveStreamingPhaseLabel,
   shortenToolPath,
   summarizeToolBatch,
   summarizeToolCall
@@ -108,9 +110,35 @@ describe('chatProcessSummary', () => {
     expect(settledBatch.activeLabel).toBe('npm run typecheck')
   })
 
-  it('formats compact char counts cleanly', () => {
+  it('formats compact char counts and elapsed turn durations cleanly', () => {
     expect(formatCompactCharCount(420)).toBe('420 字')
     expect(formatCompactCharCount(1520)).toBe('1.5k 字')
+    expect(formatElapsedDuration(0)).toBe('0s')
+    expect(formatElapsedDuration(45)).toBe('45s')
+    expect(formatElapsedDuration(93)).toBe('1m 33s')
+    expect(formatElapsedDuration(125)).toBe('2m 05s')
+    expect(formatElapsedDuration(3665)).toBe('1h 01m')
+  })
+
+  it('resolves dynamic streaming phase labels across starting, thinking, tool, and text phases', () => {
+    expect(resolveStreamingPhaseLabel({ text: '', thinking: '', toolCalls: [] })).toBe('正在启动…')
+    expect(resolveStreamingPhaseLabel({ text: '', thinking: 'analyzing', toolCalls: [] })).toBe(
+      '正在思考…'
+    )
+    expect(
+      resolveStreamingPhaseLabel({
+        text: '',
+        thinking: 'analyzing',
+        toolCalls: [{ status: 'done' }, { status: 'running' }]
+      })
+    ).toBe('正在执行工具…')
+    expect(
+      resolveStreamingPhaseLabel({
+        text: 'Done!',
+        thinking: 'analyzing',
+        toolCalls: [{ status: 'running' }]
+      })
+    ).toBe('正在输出…')
   })
 
   it('does not hardcode open <details> blocks in streaming ChatPane rendering', () => {
@@ -119,7 +147,89 @@ describe('chatProcessSummary', () => {
       'utf8'
     )
     expect(chatPaneSrc).not.toMatch(/<details\s+className="fold-box[^"]*"\s+open\b/)
+    expect(chatPaneSrc).not.toContain('正在等待模型响应')
     expect(chatPaneSrc).toContain('ThinkingFold')
     expect(chatPaneSrc).toContain('ToolCallsFold')
+  })
+
+  it('dispatches desktop IPC sendPrompt via core.startPromptAsync so UI updates immediately', async () => {
+    const ipcSrc = readFileSync(
+      resolve(__dirname, '../src/main/ipc/registerIpc.ts'),
+      'utf8'
+    )
+    expect(ipcSrc).toMatch(/method === 'sendPrompt'[\s\S]*core\.startPromptAsync/)
+
+    const chatStoreModule = '@renderer/utils/chatStoreFactory'
+    const { createChatStore } = await import(chatStoreModule)
+    const persisted: Array<{ id: string; sessionId: string; role: 'user'; content: string; createdAt: number }> = []
+    let resolveSend!: () => void
+    let rejectNext = false
+    const store = createChatStore({
+      transport: {
+        getSessionMessages: async () => [...persisted],
+        getSessionRuntime: async () => ({
+          models: [],
+          pendingApprovals: [],
+          recoverableError: null
+        }),
+        getSessionUsageSummary: async () => ({
+          sessionId: 's1',
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          totalCachedTokens: 0,
+          latestContextUsed: null,
+          latestContextWindow: null,
+          turnCount: 0
+        }),
+        sendPrompt: async (input: { sessionId: string; text: string }) => {
+          if (rejectNext) {
+            throw new Error('session busy')
+          }
+          await new Promise<void>((resolve) => {
+            resolveSend = resolve
+          })
+          persisted.push({
+            id: 'm1',
+            sessionId: input.sessionId,
+            role: 'user',
+            content: input.text,
+            createdAt: Date.now()
+          })
+        },
+        setSessionMode: async () => {},
+        respondApproval: async () => {},
+        abortTurn: async () => {},
+        resumeSession: async () => ({
+          models: [],
+          pendingApprovals: [],
+          recoverableError: null
+        }),
+        triggerCompact: async () => {}
+      },
+      refreshWorkspace: async () => {}
+    })
+
+    const sendPromise = store.getState().sendPrompt({ sessionId: 's1', text: 'hello immediately' })
+    // Optimistic message is visible synchronously BEFORE transport.sendPrompt resolves
+    expect(store.getState().sendingBySession['s1']).toBe(true)
+    expect(typeof store.getState().turnStartedAtBySession['s1']).toBe('number')
+    expect(store.getState().messagesBySession['s1']).toHaveLength(1)
+    expect(store.getState().messagesBySession['s1'][0]?.content).toBe('hello immediately')
+
+    resolveSend()
+    const ok = await sendPromise
+    expect(ok).toBe(true)
+    expect(store.getState().messagesBySession['s1']).toHaveLength(1)
+    expect(store.getState().messagesBySession['s1'][0]?.id).toBe('m1')
+
+    // Rejected send rolls back optimistic message without deleting prior persisted messages
+    rejectNext = true
+    const failed = await store.getState().sendPrompt({ sessionId: 's1', text: 'should rollback' })
+    expect(failed).toBe(false)
+    expect(store.getState().sendingBySession['s1']).toBe(false)
+    expect(store.getState().turnStartedAtBySession['s1']).toBeUndefined()
+    expect(store.getState().messagesBySession['s1']).toHaveLength(1)
+    expect(store.getState().messagesBySession['s1'][0]?.id).toBe('m1')
+    expect(store.getState().errorBySession['s1']).toBe('session busy')
   })
 })

@@ -236,3 +236,33 @@ export function formatCompactCharCount(chars: number): string {
   if (chars < 1000) return `${chars} 字`
   return `${(chars / 1000).toFixed(1)}k 字`
 }
+
+/**
+ * Formats an elapsed turn duration in seconds into a compact fixed-width-friendly label.
+ */
+export function formatElapsedDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds))
+  if (safe < 60) return `${safe}s`
+  const hours = Math.floor(safe / 3600)
+  const minutes = Math.floor((safe % 3600) / 60)
+  const seconds = safe % 60
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, '0')}m`
+  }
+  return `${minutes}m ${String(seconds).padStart(2, '0')}s`
+}
+
+/**
+ * Resolves a concise phase label for the live streaming header so the user
+ * immediately knows whether the model is starting, thinking, running tools, or writing.
+ */
+export function resolveStreamingPhaseLabel(streaming: {
+  text: string
+  thinking: string
+  toolCalls: Pick<ChatToolCallItem, 'status'>[]
+}): string {
+  if (streaming.text.trim().length > 0) return '正在输出…'
+  if (streaming.toolCalls.some((tc) => tc.status === 'running')) return '正在执行工具…'
+  if (streaming.thinking.trim().length > 0) return '正在思考…'
+  return '正在启动…'
+}
