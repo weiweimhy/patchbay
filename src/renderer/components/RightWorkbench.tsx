@@ -1765,15 +1765,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   if (!selectedProject) {
     return (
       <section className="panel right-workbench right-workbench-empty">
-        <div className="workbench-empty-card">
-          <div className="workbench-empty-icon">
-            <FolderTree size={20} />
-          </div>
-          <h4 className="workbench-empty-title">选择项目后使用工作台</h4>
-          <p className="workbench-empty-desc">
-            可独立查看文件树、代码预览、全文内联 Diff、Git/SVN 视图与持久化终端。
-          </p>
-        </div>
+        <div className="workbench-empty-watermark">选择或添加项目后显示文件树、Diff、Git/SVN 与终端</div>
       </section>
     )
   }

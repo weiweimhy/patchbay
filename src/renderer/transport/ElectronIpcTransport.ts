@@ -14,6 +14,12 @@ export function hasLocalIpcBridge(): boolean {
   return typeof window !== 'undefined' && typeof window.patchbayApi !== 'undefined'
 }
 
+export function getLocalPathForFile(file: File): string | null {
+  if (typeof window === 'undefined') return null
+  const p = window.patchbayApi?.getPathForFile?.(file)
+  return typeof p === 'string' && p.trim() ? p.trim() : null
+}
+
 type UnwrapPromise<T> = T extends Promise<infer U> ? U : T
 
 function invoke<T>(method: string, ...args: unknown[]): Promise<UnwrapPromise<T>> {

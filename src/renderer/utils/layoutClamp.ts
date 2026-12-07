@@ -16,6 +16,24 @@ export const PLUGIN_DOCK_BORDER_WIDTH = 1
 export const RESIZER_KEY_STEP = 16
 export const RESIZER_KEY_SHIFT_STEP = 48
 
+/**
+ * Progressive disclosure for the right independent workbench:
+ * - When there are 0 projects, keep the right workbench collapsed by default
+ *   unless the user explicitly toggles it open for the current empty state.
+ * - Once at least one project exists, honor the persisted rightCollapsed preference
+ *   (defaulting to expanded so the workbench glides in automatically on first project).
+ */
+export function resolveEffectiveRightCollapsed(
+  hasProjects: boolean,
+  persistedRightCollapsed: boolean,
+  zeroProjectRightExpanded: boolean
+): boolean {
+  if (!hasProjects) {
+    return !zeroProjectRightExpanded
+  }
+  return persistedRightCollapsed
+}
+
 export interface EffectivePaneWidthsInput {
   viewportWidth: number
   leftWidth: number
@@ -26,6 +44,8 @@ export interface EffectivePaneWidthsInput {
   pluginDockWidth: number
   /** When false (e.g. remote-restricted dock), the 5px plugin resizer is not rendered. Defaults to true. */
   hasPluginDockResizer?: boolean
+  /** When false (0 configured plugins and dock collapsed), the 46px icon rail is hidden completely. Defaults to true. */
+  pluginRailVisible?: boolean
 }
 
 export interface EffectivePaneWidthsResult {
@@ -69,10 +89,11 @@ export function computeEffectivePaneWidths(
   const desiredPlugin = input.pluginDockExpanded ? sanitizePositive(input.pluginDockWidth) : 0
 
   const hasPluginResizer = input.pluginDockExpanded && input.hasPluginDockResizer !== false
-  const railWidth = PLUGIN_DOCK_RAIL_WIDTH
+  const showPluginRail = input.pluginDockExpanded || input.pluginRailVisible !== false
+  const railWidth = showPluginRail ? PLUGIN_DOCK_RAIL_WIDTH : 0
   const chromeWidth =
     railWidth +
-    PLUGIN_DOCK_BORDER_WIDTH +
+    (showPluginRail ? PLUGIN_DOCK_BORDER_WIDTH : 0) +
     (input.leftCollapsed ? 0 : PANE_RESIZER_WIDTH) +
     (input.rightCollapsed ? 0 : PANE_RESIZER_WIDTH) +
     (hasPluginResizer ? PLUGIN_DOCK_RESIZER_WIDTH : 0)

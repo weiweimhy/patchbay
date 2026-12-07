@@ -158,6 +158,8 @@ export const LeftSidebar: React.FC = () => {
   const [showGroupInput, setShowGroupInput] = useState(false)
   const [manualPathInput, setManualPathInput] = useState('')
   const [showManualPath, setShowManualPath] = useState(false)
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const addMenuRef = useRef<HTMLDivElement | null>(null)
   const [newSessionForProject, setNewSessionForProject] = useState<string | null>(null)
   const [newSessionGroupId, setNewSessionGroupId] = useState<string>('')
   const [newSessionEngine, setNewSessionEngine] = useState<EngineId>(
@@ -192,6 +194,32 @@ export const LeftSidebar: React.FC = () => {
       setDismissedWorkspaceError(null)
     }
   }, [workspaceError])
+
+  useEffect(() => {
+    if (sessions.length === 0 && batchMode) {
+      setBatchMode(false)
+    }
+  }, [sessions.length, batchMode, setBatchMode])
+
+  useEffect(() => {
+    if (!addMenuOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (addMenuRef.current?.contains(e.target as Node)) return
+      setAddMenuOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setAddMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [addMenuOpen])
 
   useEffect(() => {
     if (settings?.defaultMode && newSessionForProject === null) {
@@ -2355,40 +2383,46 @@ export const LeftSidebar: React.FC = () => {
           )}
         </div>
 
-        <button
-          type="button"
-          className={`icon-btn ${batchMode ? 'is-active' : ''}`}
-          title="批量整理会话"
-          aria-label="批量整理会话"
-          aria-pressed={batchMode}
-          onClick={() => setBatchMode(!batchMode)}
-        >
-          <CheckSquare size={14} />
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${showArchived ? 'is-active' : ''}`}
-          title={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
-          aria-label={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
-          aria-pressed={showArchived}
-          onClick={() => setShowArchived(!showArchived)}
-        >
-          <Archive size={14} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          title={
-            caps.canModifyHostSettings
-              ? '导入本机 CLI 历史会话（agy / codex）'
-              : caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
-          }
-          aria-label="导入 CLI 历史"
-          disabled={!caps.canModifyHostSettings}
-          onClick={() => setCliHistoryImportOpen(true)}
-        >
-          <History size={14} />
-        </button>
+        {sessions.length > 0 && (
+          <>
+            <button
+              type="button"
+              className={`icon-btn ${batchMode ? 'is-active' : ''}`}
+              title="批量整理会话"
+              aria-label="批量整理会话"
+              aria-pressed={batchMode}
+              onClick={() => setBatchMode(!batchMode)}
+            >
+              <CheckSquare size={14} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${showArchived ? 'is-active' : ''}`}
+              title={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
+              aria-label={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
+              aria-pressed={showArchived}
+              onClick={() => setShowArchived(!showArchived)}
+            >
+              <Archive size={14} />
+            </button>
+          </>
+        )}
+        {projects.length > 0 && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={
+              caps.canModifyHostSettings
+                ? '导入本机 CLI 历史会话（agy / codex）'
+                : caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
+            }
+            aria-label="导入 CLI 历史"
+            disabled={!caps.canModifyHostSettings}
+            onClick={() => setCliHistoryImportOpen(true)}
+          >
+            <History size={14} />
+          </button>
+        )}
       </div>
 
       {/* Dismissible Workspace / Action Error Banner */}
@@ -2661,7 +2695,8 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* Cross-Project Flat Active / Pinned Board (Pain point #3) */}
+      {/* Cross-Project Flat Active / Pinned Board (hidden during zero-data cold start) */}
+      {(crossProjectBoard.length > 0 || (projects.length > 0 && sessions.length > 0)) && (
       <div className={`sidebar-board ${boardCollapsed ? 'is-collapsed' : ''}`}>
         <button
           type="button"
@@ -2802,26 +2837,69 @@ export const LeftSidebar: React.FC = () => {
             })
           ))}
       </div>
+      )}
 
       {/* Fixed Custom Order Project Tree (Single-Layer Project Groups) */}
-      <div className="scroll-area sidebar-tree-scroll">
-        <div className="section-title sidebar-tree-header">
-          <span className="sidebar-tree-label">
-            <Layers size={11} />
-            工作区项目
-          </span>
-          <span className="sidebar-tree-header-badges">
-            {filterVisibility.filterActive && (
-              <span
-                className="badge sidebar-filter-ratio-badge"
-                title={`当前筛选命中 ${filteredSessions.length} / ${totalScopedSessionsCount} 个会话`}
-              >
-                {filteredSessions.length}/{totalScopedSessionsCount}
-              </span>
-            )}
-            <span className="badge sidebar-count-badge">{projects.length}</span>
-          </span>
-        </div>
+      <div
+        className="scroll-area sidebar-tree-scroll"
+        onContextMenu={(e) => {
+          if (e.target !== e.currentTarget) return
+          e.preventDefault()
+          openMenu({
+            x: e.clientX,
+            y: e.clientY,
+            title: '工作区操作',
+            items: [
+              {
+                id: 'sidebar-blank-add-project',
+                label: '打开项目目录…',
+                disabled: !caps.canManageHostProjects,
+                onSelect: () =>
+                  void addProjectViaDialog().catch((err) =>
+                    reportActionError('选择项目目录失败', err)
+                  )
+              },
+              {
+                id: 'sidebar-blank-manual-path',
+                label: '手动输入路径…',
+                disabled: !caps.canManageHostProjects,
+                onSelect: () => {
+                  setShowManualPath(true)
+                  setShowGroupInput(false)
+                }
+              },
+              {
+                id: 'sidebar-blank-new-group',
+                label: '新建项目分组',
+                dividerBefore: true,
+                onSelect: () => {
+                  setShowGroupInput(true)
+                  setShowManualPath(false)
+                }
+              }
+            ]
+          })
+        }}
+      >
+        {(projects.length > 0 || loading || Boolean(bannerError)) && (
+          <div className="section-title sidebar-tree-header">
+            <span className="sidebar-tree-label">
+              <Layers size={11} />
+              工作区项目
+            </span>
+            <span className="sidebar-tree-header-badges">
+              {filterVisibility.filterActive && (
+                <span
+                  className="badge sidebar-filter-ratio-badge"
+                  title={`当前筛选命中 ${filteredSessions.length} / ${totalScopedSessionsCount} 个会话`}
+                >
+                  {filteredSessions.length}/{totalScopedSessionsCount}
+                </span>
+              )}
+              <span className="badge sidebar-count-badge">{projects.length}</span>
+            </span>
+          </div>
+        )}
 
         {loading && projects.length === 0 ? (
           <div className="sidebar-empty-card">
@@ -2849,11 +2927,7 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
         ) : projects.length === 0 ? (
-          <div className="sidebar-empty-minimal">
-            <FolderPlus size={18} className="sidebar-empty-icon" />
-            <div className="sidebar-empty-title">暂无工作区项目</div>
-            <div className="sidebar-empty-desc">添加本地 Git / SVN 或工作目录后开始使用</div>
-          </div>
+          <div className="sidebar-empty-whisper">暂无工作区项目</div>
         ) : filterVisibility.filterActive && !filterVisibility.hasAnyMatch ? (
           <div className="sidebar-empty-card">
             <Search size={18} className="sidebar-empty-icon" />
@@ -3163,44 +3237,108 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
         <div className="sidebar-footer-buttons">
-          <button
-            type="button"
-            className={`${projects.length > 0 ? 'primary ' : ''}sidebar-add-project-btn`}
-            disabled={!caps.canManageHostProjects}
-            title={caps.canManageHostProjects ? undefined : caps.hostProjectsReason ?? undefined}
-            onClick={() =>
-              void addProjectViaDialog().catch((err) => reportActionError('选择项目目录失败', err))
-            }
-          >
-            <Plus size={13} />
-            添加项目
-          </button>
-          <button
-            type="button"
-            title="新建项目分组（单层）"
-            aria-label="新建项目分组"
-            onClick={() => {
-              setShowGroupInput(!showGroupInput)
-              setShowManualPath(false)
-            }}
-          >
-            <FolderPlus size={13} />
-          </button>
-          <button
-            type="button"
-            disabled={!caps.canManageHostProjects}
-            title={
-              caps.canManageHostProjects
-                ? '手输目录路径添加项目'
-                : caps.hostProjectsReason ?? '远程模式下禁止新增主机项目'
-            }
-            onClick={() => {
-              setShowManualPath(!showManualPath)
-              setShowGroupInput(false)
-            }}
-          >
-            路径
-          </button>
+          <div className="sidebar-split-add" ref={addMenuRef}>
+            <button
+              type="button"
+              className="sidebar-add-project-btn"
+              disabled={!caps.canManageHostProjects}
+              title={caps.canManageHostProjects ? '选择本地文件夹添加项目' : caps.hostProjectsReason ?? undefined}
+              onClick={() => {
+                setAddMenuOpen(false)
+                void addProjectViaDialog().catch((err) => reportActionError('选择项目目录失败', err))
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                setAddMenuOpen((v) => !v)
+              }}
+            >
+              <Plus size={13} />
+              添加项目
+            </button>
+            <button
+              type="button"
+              className={`sidebar-add-caret-btn ${addMenuOpen ? 'is-open' : ''}`}
+              aria-label="更多添加项目选项"
+              aria-haspopup="menu"
+              aria-expanded={addMenuOpen}
+              title="手动输入路径或更多操作"
+              onClick={() => setAddMenuOpen((v) => !v)}
+            >
+              <ChevronDown size={12} />
+            </button>
+
+            {addMenuOpen && (
+              <div className="sidebar-add-popover" role="menu" aria-label="添加项目菜单">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!caps.canManageHostProjects}
+                  onClick={() => {
+                    setAddMenuOpen(false)
+                    void addProjectViaDialog().catch((err) =>
+                      reportActionError('选择项目目录失败', err)
+                    )
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  <span>打开本地文件夹…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!caps.canManageHostProjects}
+                  onClick={() => {
+                    setAddMenuOpen(false)
+                    setShowManualPath(true)
+                    setShowGroupInput(false)
+                  }}
+                >
+                  <CornerDownRight size={13} />
+                  <span>手动输入路径…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAddMenuOpen(false)
+                    setShowGroupInput(true)
+                    setShowManualPath(false)
+                  }}
+                >
+                  <FolderPlus size={13} />
+                  <span>新建项目分组</span>
+                </button>
+                {caps.canModifyHostSettings && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAddMenuOpen(false)
+                      setCliHistoryImportOpen(true)
+                    }}
+                  >
+                    <History size={13} />
+                    <span>导入本机 CLI 历史…</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {projects.length >= 2 && (
+            <button
+              type="button"
+              title="新建项目分组（单层）"
+              aria-label="新建项目分组"
+              onClick={() => {
+                setAddMenuOpen(false)
+                setShowGroupInput(!showGroupInput)
+                setShowManualPath(false)
+              }}
+            >
+              <FolderPlus size={13} />
+            </button>
+          )}
         </div>
       </div>
     </aside>

@@ -30,11 +30,13 @@ import { useDialogStore } from './stores/dialogStore'
 import {
   LEFT_MAX_WIDTH,
   LEFT_MIN_WIDTH,
+  resolveEffectiveRightCollapsed,
   RIGHT_MAX_WIDTH,
   RIGHT_MIN_WIDTH,
   useLayoutStore
 } from './stores/layoutStore'
 import { usePluginDockStore } from './stores/pluginDockStore'
+import { shouldShowPluginDockRail } from './utils/pluginDockHelpers'
 import { useRemoteCapabilities, useRemoteHostStore } from './stores/remoteHostStore'
 import { useWorkbenchStore } from './stores/workbenchStore'
 import { useWorkflowStore } from './stores/workflowStore'
@@ -116,6 +118,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 }) => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
+  const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
   const handleWorkflowEnvelope = useWorkflowStore((s) => s.handleEnvelope)
@@ -127,12 +130,14 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
   const pluginDockCollapsed = usePluginDockStore((s) => s.dockSettings.collapsed)
   const pluginDockWidth = usePluginDockStore((s) => s.dockSettings.width)
+  const pluginCount = usePluginDockStore((s) => s.plugins.length)
 
   const {
     leftWidth,
     rightWidth,
     leftCollapsed,
     rightCollapsed,
+    zeroProjectRightExpanded,
     isResizing,
     remotePluginDockExpanded,
     setLeftWidth,
@@ -145,6 +150,12 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     setResizing,
     setRemotePluginDockExpanded
   } = useLayoutStore()
+
+  const effectiveRightCollapsed = resolveEffectiveRightCollapsed(
+    hasProjects,
+    rightCollapsed,
+    zeroProjectRightExpanded
+  )
 
   const [resizingPane, setResizingPane] = useState<'left' | 'right' | null>(null)
   const dragStateRef = useRef<{
@@ -185,6 +196,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const pluginDockExpanded = isRemotePluginRestricted
     ? remotePluginDockExpanded
     : !pluginDockCollapsed
+  const pluginRailVisible = shouldShowPluginDockRail(pluginCount, pluginDockExpanded)
 
   const useMobileLayout = isSecondaryWindow
     ? false
@@ -250,13 +262,20 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       if (action === 'toggle-left') {
         toggleLeftCollapsed()
       } else if (action === 'toggle-right') {
+        const wsHasProjects = useWorkspaceStore.getState().projects.length > 0
         if (e.key === '`') {
           const projectId = resolveTargetProjectId()
           const activeTabId = projectId
             ? useWorkbenchStore.getState().byProject[projectId]?.activeTabId ?? 'builtin:files'
             : null
+          const layoutState = useLayoutStore.getState()
+          const currentRightCollapsed = resolveEffectiveRightCollapsed(
+            wsHasProjects,
+            layoutState.rightCollapsed,
+            layoutState.zeroProjectRightExpanded
+          )
           const transition = resolveTerminalToggleTransition({
-            rightCollapsed: useLayoutStore.getState().rightCollapsed,
+            rightCollapsed: currentRightCollapsed,
             activeTabId,
             hasProject: Boolean(projectId)
           })
@@ -266,10 +285,10 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           } else if (transition === 'expand-right') {
             ensureRightVisible()
           } else {
-            toggleRightCollapsed()
+            toggleRightCollapsed(wsHasProjects)
           }
         } else {
-          toggleRightCollapsed()
+          toggleRightCollapsed(wsHasProjects)
         }
       } else if (action === 'open-settings') {
         useWorkspaceStore.getState().setSettingsOpen(true)
@@ -394,20 +413,22 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         leftWidth,
         rightWidth,
         leftCollapsed,
-        rightCollapsed,
+        rightCollapsed: effectiveRightCollapsed,
         pluginDockExpanded,
         pluginDockWidth,
-        hasPluginDockResizer: !isRemotePluginRestricted
+        hasPluginDockResizer: !isRemotePluginRestricted,
+        pluginRailVisible
       }),
     [
       viewportWidth,
       leftWidth,
       rightWidth,
       leftCollapsed,
-      rightCollapsed,
+      effectiveRightCollapsed,
       pluginDockExpanded,
       pluginDockWidth,
-      isRemotePluginRestricted
+      isRemotePluginRestricted,
+      pluginRailVisible
     ]
   )
 
@@ -419,10 +440,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         leftWidth,
         rightWidth,
         leftCollapsed,
-        rightCollapsed,
+        rightCollapsed: effectiveRightCollapsed,
         pluginDockExpanded,
         pluginDockWidth,
         hasPluginDockResizer: !isRemotePluginRestricted,
+        pluginRailVisible,
         minWidth: LEFT_MIN_WIDTH,
         maxWidth: LEFT_MAX_WIDTH
       }),
@@ -431,10 +453,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       leftWidth,
       rightWidth,
       leftCollapsed,
-      rightCollapsed,
+      effectiveRightCollapsed,
       pluginDockExpanded,
       pluginDockWidth,
-      isRemotePluginRestricted
+      isRemotePluginRestricted,
+      pluginRailVisible
     ]
   )
 
@@ -446,10 +469,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         leftWidth,
         rightWidth,
         leftCollapsed,
-        rightCollapsed,
+        rightCollapsed: effectiveRightCollapsed,
         pluginDockExpanded,
         pluginDockWidth,
         hasPluginDockResizer: !isRemotePluginRestricted,
+        pluginRailVisible,
         minWidth: RIGHT_MIN_WIDTH,
         maxWidth: RIGHT_MAX_WIDTH
       }),
@@ -458,10 +482,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       leftWidth,
       rightWidth,
       leftCollapsed,
-      rightCollapsed,
+      effectiveRightCollapsed,
       pluginDockExpanded,
       pluginDockWidth,
-      isRemotePluginRestricted
+      isRemotePluginRestricted,
+      pluginRailVisible
     ]
   )
 
@@ -674,7 +699,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
   const shellStyle = {
     '--left-pane-w': leftCollapsed ? '0px' : `${effectiveLayout.leftWidth}px`,
-    '--right-pane-w': rightCollapsed ? '0px' : `${effectiveLayout.rightWidth}px`,
+    '--right-pane-w': effectiveRightCollapsed ? '0px' : `${effectiveLayout.rightWidth}px`,
     '--plugin-dock-w': `${effectiveLayout.pluginDockWidth}px`
   } as React.CSSProperties
 
@@ -691,7 +716,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         />
       )}
       <main
-        className={`app-shell ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}
+        className={`app-shell ${leftCollapsed ? 'left-collapsed' : ''} ${effectiveRightCollapsed ? 'right-collapsed' : ''}`}
         style={shellStyle}
       >
         <div className="pane-slot pane-slot-left">
@@ -716,7 +741,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         <div className="pane-slot pane-slot-center">
           <ChatPane />
         </div>
-        {!rightCollapsed && (
+        {!effectiveRightCollapsed && (
           <div
             className={`pane-resizer ${resizingPane === 'right' ? 'resizing' : ''}`}
             role="separator"

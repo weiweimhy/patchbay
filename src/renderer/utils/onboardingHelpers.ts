@@ -31,16 +31,21 @@ export interface CliInstallHint {
 
 /**
  * Determines whether the first-launch onboarding wizard should open automatically.
- * Existing users who already have configured projects are treated as onboarded
- * so upgrades never interrupt established workspaces.
+ * - Existing users who already have configured projects are treated as onboarded
+ *   so upgrades never interrupt established workspaces.
+ * - When environment probe results are supplied and at least one Agent CLI (agy / codex)
+ *   is already available, skip the blocking modal so users land directly on the clean
+ *   Welcome Hero (the hero still displays live CLI status pills and a 1-click wizard link).
  */
 export function shouldShowOnboarding(
   settings: Pick<PatchbaySettings, 'onboardingCompleted'> | null | undefined,
-  projectCount: number
+  projectCount: number,
+  probe?: EnvironmentProbeResult | null
 ): boolean {
   if (!settings) return false
   if (settings.onboardingCompleted === true) return false
   if (projectCount > 0) return false
+  if (probe && summarizeProbeReadiness(probe).hasAnyAgent) return false
   return true
 }
 

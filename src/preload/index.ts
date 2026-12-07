@@ -1,5 +1,5 @@
 import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { EventEnvelope, TerminalEvent } from '@shared/events'
 import {
   IPC_DESKTOP_EVENT_CHANNEL,
@@ -55,6 +55,14 @@ const api = {
     ipcRenderer.on(IPC_DESKTOP_EVENT_CHANNEL, handler)
     return () => {
       ipcRenderer.removeListener(IPC_DESKTOP_EVENT_CHANNEL, handler)
+    }
+  },
+
+  getPathForFile(file: File): string {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
     }
   }
 }

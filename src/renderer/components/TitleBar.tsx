@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import {
   ArrowUpLeft,
+  BarChart3,
   Bell,
   BellOff,
   ChevronRight,
@@ -10,12 +11,12 @@ import {
   Plug,
   Radio,
   Settings,
-  ShieldAlert,
-  Sparkles
+  ShieldAlert
 } from 'lucide-react'
 import { parseWindowLaunchParams } from '@shared/windowParams'
+import { BrandMark } from './BrandMark'
 import { useChatStore } from '../stores/chatStore'
-import { useLayoutStore } from '../stores/layoutStore'
+import { resolveEffectiveRightCollapsed, useLayoutStore } from '../stores/layoutStore'
 import { usePluginDockStore } from '../stores/pluginDockStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
@@ -37,6 +38,7 @@ export const TitleBar: React.FC = () => {
     settings,
     selectSession,
     setSettingsOpen,
+    openSettingsTab,
     updateSettings
   } = useWorkspaceStore()
   const [togglingDnd, setTogglingDnd] = useState(false)
@@ -44,11 +46,18 @@ export const TitleBar: React.FC = () => {
   const {
     leftCollapsed,
     rightCollapsed,
+    zeroProjectRightExpanded,
     remotePluginDockExpanded,
     toggleLeftCollapsed,
     toggleRightCollapsed,
     setRemotePluginDockExpanded
   } = useLayoutStore()
+  const hasProjects = projects.length > 0
+  const effectiveRightCollapsed = resolveEffectiveRightCollapsed(
+    hasProjects,
+    rightCollapsed,
+    zeroProjectRightExpanded
+  )
   const pluginDockCollapsed = usePluginDockStore((s) => s.dockSettings.collapsed)
   const setPluginDockCollapsed = usePluginDockStore((s) => s.setCollapsed)
   const caps = useRemoteCapabilities()
@@ -206,7 +215,7 @@ export const TitleBar: React.FC = () => {
   const leftToggleLabel = leftCollapsed
     ? `展开左侧项目栏 (${leftShortcut})`
     : `收起左侧项目栏 (${leftShortcut})`
-  const rightToggleLabel = rightCollapsed
+  const rightToggleLabel = effectiveRightCollapsed
     ? `展开右侧工作台 (${rightShortcut})`
     : `收起右侧工作台 (${rightShortcut})`
   const pluginToggleLabel = pluginDockExpanded
@@ -217,9 +226,7 @@ export const TitleBar: React.FC = () => {
     <header className={`app-titlebar platform-${platformMode}`}>
       <div className="titlebar-left">
         <div className="titlebar-brand" title="Patchbay — 跨 Agent 编排与审阅工作台">
-          <span className="brand-mark" aria-hidden="true">
-            <Sparkles size={13} strokeWidth={2.1} />
-          </span>
+          <BrandMark size={20} className="brand-mark-svg" />
           <span className="brand-name">Patchbay</span>
         </div>
 
@@ -316,24 +323,43 @@ export const TitleBar: React.FC = () => {
           </button>
         )}
 
-        {isLocalElectron && (
+        {isLocalElectron &&
+          (caps.isRemote ? (
+            <button
+              type="button"
+              className="titlebar-pill-btn remote-active"
+              title="管理远程主机连接或切回本地工作台"
+              aria-label="管理远程主机连接"
+              onClick={openConnectView}
+            >
+              <Radio size={13} strokeWidth={1.9} />
+              <span>远程已连</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn titlebar-btn"
+              title="连接远程主机（作为副机连接远程主力机）"
+              aria-label="连接远程主机"
+              onClick={openConnectView}
+            >
+              <Radio size={15} strokeWidth={1.75} />
+            </button>
+          ))}
+
+        {sessions.length > 0 && (
           <button
             type="button"
-            className={`titlebar-pill-btn ${caps.isRemote ? 'remote-active' : ''}`}
-            title={
-              caps.isRemote
-                ? '管理远程主机连接或切回本地工作台'
-                : '作为副机连接远程主力机（Remote Host 模式）'
-            }
-            aria-label={caps.isRemote ? '管理远程主机连接' : '连接远程主机'}
-            onClick={openConnectView}
+            className="icon-btn titlebar-btn"
+            title="全局 Token 用量账本与统计报表"
+            aria-label="打开 Token 用量账本"
+            onClick={() => openSettingsTab('usage')}
           >
-            <Radio size={13} strokeWidth={1.9} />
-            <span>{caps.isRemote ? '远程已连' : '远程主机'}</span>
+            <BarChart3 size={15} strokeWidth={1.75} />
           </button>
         )}
 
-        {isDesktopLocalMode && (
+        {isDesktopLocalMode && (dndEnabled || sessions.length > 0) && (
           <button
             type="button"
             className={`icon-btn titlebar-btn titlebar-dnd-btn ${dndEnabled ? 'is-dnd' : ''}`}
@@ -369,11 +395,11 @@ export const TitleBar: React.FC = () => {
 
         <button
           type="button"
-          className={`icon-btn titlebar-btn ${!rightCollapsed ? 'is-active' : ''}`}
+          className={`icon-btn titlebar-btn ${!effectiveRightCollapsed ? 'is-active' : ''}`}
           title={rightToggleLabel}
           aria-label={rightToggleLabel}
-          aria-pressed={!rightCollapsed}
-          onClick={toggleRightCollapsed}
+          aria-pressed={!effectiveRightCollapsed}
+          onClick={() => toggleRightCollapsed(hasProjects)}
         >
           <PanelRight size={15} strokeWidth={1.75} />
         </button>

@@ -108,7 +108,11 @@ import {
 } from '../approval/ApprovalRuleEngine'
 import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
 import { DataBackupService } from '../backup/DataBackupService'
-import { DEFAULT_WATCHDOG_SETTINGS, SettingsStore } from '../config/SettingsStore'
+import {
+  DEFAULT_WATCHDOG_SETTINGS,
+  SettingsStore,
+  upsertRecentProjectEntry
+} from '../config/SettingsStore'
 import { PatchbayDatabase } from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
@@ -526,6 +530,17 @@ export class PatchbayCore {
     this.repo.reorderProjectGroups(orderedIds)
   }
 
+  private recordRecentProject(project: Pick<Project, 'name' | 'rootPath' | 'vcsType'>): void {
+    const current = this.settings.get().recentProjects
+    const next = upsertRecentProjectEntry(current, {
+      name: project.name,
+      rootPath: project.rootPath,
+      vcsType: project.vcsType,
+      lastOpenedAt: Date.now()
+    })
+    this.updateSettings({ recentProjects: next })
+  }
+
   createProject(input: {
     name?: string
     rootPath: string
@@ -537,37 +552,60 @@ export class PatchbayCore {
       throw new Error(`Project directory does not exist: ${resolved}`)
     }
     const existing = this.repo.getProjectByRootPath(resolved)
-    if (existing) return existing
+    if (existing) {
+      this.recordRecentProject(existing)
+      return existing
+    }
     const vcsType = this.vcs.detectKind(resolved)
     const name = input.name?.trim() || path.basename(resolved) || resolved
-    return this.repo.createProject({
+    const created = this.repo.createProject({
       name,
       rootPath: resolved,
       vcsType,
       groupId: input.groupId ?? null,
       defaultEngine: input.defaultEngine ?? this.settings.get().defaultEngine
     })
+    this.recordRecentProject(created)
+    return created
   }
 
   updateProject(
     id: string,
     patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
   ): Project {
-    return this.repo.updateProject(id, patch)
+    const updated = this.repo.updateProject(id, patch)
+    if (patch.name !== undefined) {
+      this.recordRecentProject(updated)
+    }
+    return updated
   }
 
   async deleteProject(id: string): Promise<void> {
     if (this.deletingProjects.has(id)) throw new Error('项目正在删除')
     this.deletingProjects.add(id)
     try {
+      const targetProject = this.repo.getProject(id)
       for (const session of this.repo.listSessions(id)) await this.deleteSession(session.id)
       for (const term of this.terminals.listByProject(id)) this.terminals.close(term.terminalId)
       this.repo.deleteProject(id)
-      const existingRules = this.settings.get().approvalRulesByProject ?? {}
+      const currentSettings = this.settings.get()
+      const settingsPatch: Partial<PatchbaySettings> = {}
+      if (targetProject) {
+        settingsPatch.recentProjects = upsertRecentProjectEntry(currentSettings.recentProjects, {
+          name: targetProject.name,
+          rootPath: targetProject.rootPath,
+          vcsType: targetProject.vcsType,
+          lastOpenedAt: Date.now()
+        })
+      }
+      const existingRules = currentSettings.approvalRulesByProject ?? {}
       if (id in existingRules) {
         const nextRules = { ...existingRules }
         delete nextRules[id]
-        this.updateSettings({ approvalRulesByProject: nextRules })
+        settingsPatch.approvalRulesByProject = nextRules
+      }
+      if (Object.keys(settingsPatch).length > 0) {
+        this.updateSettings(settingsPatch)
       }
     } finally {
       this.deletingProjects.delete(id)

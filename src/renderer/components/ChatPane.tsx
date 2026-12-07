@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeftRight,
-  ArrowUp,
   Bot,
   Brain,
   Check,
@@ -20,14 +19,12 @@ import {
   FileSearch,
   FileText,
   GitBranch,
-  Hand,
   ListOrdered,
   Loader2,
   Minimize2,
   Paperclip,
   RotateCcw,
   Search,
-  Shield,
   ShieldAlert,
   Sparkles,
   Square,
@@ -35,8 +32,7 @@ import {
   Terminal,
   Wrench,
   X,
-  XCircle,
-  Zap
+  XCircle
 } from 'lucide-react'
 import {
   deriveQuickApprovalRuleDraft,
@@ -109,7 +105,6 @@ import {
   type RenderSafeMarkdownOptions
 } from '../utils/safeMarkdown'
 import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
-import { COMPOSER_MODES, getComposerModeMeta } from '../utils/composerPickerHelpers'
 import {
   createFollowUpDrainController,
   MAX_QUEUED_PROMPTS_PER_SESSION,
@@ -120,6 +115,7 @@ import {
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
 import { buildTurnOutline, type TurnOutlineItem } from '../utils/turnOutline'
 import { HandoffDrawer } from './HandoffDrawer'
+import { HomeStage } from './HomeStage'
 import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { TurnOutlinePopover } from './TurnOutlinePopover'
@@ -1132,7 +1128,6 @@ export const ChatPane: React.FC = () => {
     loading: workspaceLoading,
     selectSession,
     createSession,
-    addProjectViaDialog,
     refreshWorkspace,
     updateSession,
     openSettingsTab
@@ -1250,30 +1245,6 @@ export const ChatPane: React.FC = () => {
       }
     }
   }, [])
-
-  // Quick Launcher state when no session is selected
-  const [quickPrompt, setQuickPrompt] = useState('')
-  const [quickEngine, setQuickEngine] = useState<EngineId>(settings?.defaultEngine ?? 'agy')
-  const [quickMode, setQuickMode] = useState<UnifiedMode>(settings?.defaultMode ?? 'approve-edits')
-  const [quickModeOpen, setQuickModeOpen] = useState(false)
-  const [quickLaunching, setQuickLaunching] = useState(false)
-  const quickComposingRef = useRef(false)
-  const quickCardRef = useRef<HTMLDivElement | null>(null)
-  const quickTextareaRef = useRef<HTMLTextAreaElement | null>(null)
-
-  useEffect(() => {
-    if (!quickModeOpen) return
-    const onPointerDown = (e: MouseEvent) => {
-      if (quickCardRef.current && quickCardRef.current.contains(e.target as Node)) return
-      setQuickModeOpen(false)
-    }
-    const popEsc = pushModalEscape(() => setQuickModeOpen(false))
-    window.addEventListener('mousedown', onPointerDown, true)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true)
-      popEsc()
-    }
-  }, [quickModeOpen])
 
   useEffect(() => {
     if (!tagsOpen && !exportOpen && !outlineOpen) return
@@ -1467,22 +1438,6 @@ export const ChatPane: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const searchComposingRef = useRef(false)
   const searchPulseTimerRef = useRef<number | null>(null)
-
-  const activeProjectId = activeProject?.id ?? null
-  const activeProjectDefaultEngine = activeProject?.defaultEngine
-  useEffect(() => {
-    if (activeProjectId && activeProjectDefaultEngine) {
-      setQuickEngine(activeProjectDefaultEngine)
-    }
-    // Narrowed to project ID so background workspace refreshes never reset manual Quick Launcher engine choice
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProjectId])
-
-  useEffect(() => {
-    if (!caps.canUseAutoMode && quickMode === 'auto') {
-      setQuickMode('approve-edits')
-    }
-  }, [caps.canUseAutoMode, quickMode])
 
   useEffect(() => {
     clearChatNotice()
@@ -3002,271 +2957,13 @@ export const ChatPane: React.FC = () => {
     [applyPromptWithDraftConfirm]
   )
 
-  const handleQuickStartSession = async (overridePrompt?: string) => {
-    if (!activeProject || quickLaunching) return
-    const isBlankSession = overridePrompt === ''
-    const text = (overridePrompt ?? quickPrompt).trim()
-    setQuickLaunching(true)
-    try {
-      const created = await createSession({
-        projectId: activeProject.id,
-        engine: quickEngine,
-        mode: !caps.canUseAutoMode && quickMode === 'auto' ? 'approve-edits' : quickMode
-      })
-      if (!isBlankSession && overridePrompt === undefined) {
-        setQuickPrompt('')
-      }
-      if (text) {
-        const ok = await sendPrompt({
-          sessionId: created.id,
-          text,
-          mode: created.mode,
-          model: created.model
-        })
-        if (!ok) {
-          setPromptText(text, created.id)
-        }
-      }
-    } catch (err) {
-      pushToast({
-        tone: 'error',
-        message: `创建会话失败：${err instanceof Error ? err.message : String(err)}`
-      })
-    } finally {
-      setQuickLaunching(false)
-    }
-  }
-
-  // Empty state: No active session selected — Cursor/Codex-style instant launcher
+  // Empty state: No active session selected — unified progressive HomeStage (Hero + Quick Launcher)
   if (!activeSession) {
     return (
-      <section className="panel chat-pane">
-        <div className="chat-empty-scroll">
-          <div className="chat-empty-state">
-            <div className="chat-empty-hero">
-              <div className="chat-empty-icon">
-                <Sparkles size={22} strokeWidth={1.9} />
-              </div>
-              <h2>
-                {activeProject ? `在「${activeProject.name}」开始新对话` : '欢迎使用 Patchbay'}
-              </h2>
-              <p>
-                {activeProject
-                  ? '直接输入指令即可创建会话并开聊，支持 Antigravity 与 Codex 双引擎协同；右侧文件树、Diff、Git/SVN 与终端已独立就绪。'
-                  : '添加本地项目目录后，即可启动 Antigravity 或 Codex 会话，并使用全文内联 Diff、Git/SVN 审阅与 Token 统计。'}
-              </p>
-            </div>
-
-            {activeProject ? (
-              <>
-                <div className="quick-launcher-card" ref={quickCardRef}>
-                  {quickModeOpen && (
-                    <div
-                      className="composer-picker-popover composer-mode-popover"
-                      role="listbox"
-                      aria-label="选择新建会话权限模式"
-                    >
-                      <div className="composer-picker-list">
-                        {COMPOSER_MODES.map((item) => {
-                          const disabled = item.id === 'auto' && !caps.canUseAutoMode
-                          const selected = quickMode === item.id
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              role="option"
-                              aria-selected={selected}
-                              disabled={disabled}
-                              className={`composer-picker-option composer-mode-option tone-${item.tone}${
-                                selected ? ' is-selected' : ''
-                              }`}
-                              onClick={() => {
-                                if (disabled) return
-                                setQuickMode(item.id)
-                                setQuickModeOpen(false)
-                              }}
-                            >
-                              <span className={`composer-mode-option-icon tone-${item.tone}`}>
-                                {item.id === 'read-only' ? (
-                                  <Shield size={13} />
-                                ) : item.id === 'approve-edits' ? (
-                                  <Hand size={13} />
-                                ) : (
-                                  <Zap size={13} />
-                                )}
-                              </span>
-                              <div className="composer-picker-option-main">
-                                <div className="composer-picker-option-title">
-                                  <span>{item.label}</span>
-                                </div>
-                                <span className="composer-picker-option-desc ellipsis">
-                                  {disabled
-                                    ? caps.autoModeReason ?? '远端策略已禁用'
-                                    : item.shortDescription}
-                                </span>
-                              </div>
-                              {selected && <Check size={13} className="composer-picker-check" />}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  <textarea
-                    ref={quickTextareaRef}
-                    rows={3}
-                    className="composer-textarea"
-                    style={{ minHeight: 64, padding: '4px 4px 0' }}
-                    placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述你想在 ${activeProject.name} 中完成的任务… (Enter 立即创建并发送)`}
-                    value={quickPrompt}
-                    disabled={quickLaunching}
-                    onChange={(e) => setQuickPrompt(e.target.value)}
-                    onCompositionStart={() => {
-                      quickComposingRef.current = true
-                    }}
-                    onCompositionEnd={() => {
-                      quickComposingRef.current = false
-                    }}
-                    onKeyDown={(e) => {
-                      if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
-                        return
-                      }
-                      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-                        e.preventDefault()
-                        if (quickPrompt.trim()) void handleQuickStartSession()
-                      }
-                    }}
-                  />
-                  <div className="composer-toolbar" style={{ padding: '4px 0 0' }}>
-                    <div className="composer-toolbar-left">
-                      <div className="mode-lock">
-                        <button
-                          type="button"
-                          className={quickEngine === 'agy' ? 'active' : ''}
-                          onClick={() => setQuickEngine('agy')}
-                        >
-                          Antigravity
-                        </button>
-                        <button
-                          type="button"
-                          className={quickEngine === 'codex' ? 'active auto' : ''}
-                          onClick={() => setQuickEngine('codex')}
-                        >
-                          Codex
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="composer-toolbar-right">
-                      {(() => {
-                        const qMeta = getComposerModeMeta(quickMode)
-                        return (
-                          <button
-                            type="button"
-                            className={`composer-picker-trigger composer-mode-trigger tone-${qMeta.tone}${
-                              quickModeOpen ? ' open' : ''
-                            }`}
-                            aria-haspopup="listbox"
-                            aria-expanded={quickModeOpen}
-                            title={`权限模式：${qMeta.label}（点击切换）`}
-                            onClick={() => setQuickModeOpen((v) => !v)}
-                          >
-                            {quickMode === 'read-only' ? (
-                              <Shield size={13} />
-                            ) : quickMode === 'approve-edits' ? (
-                              <Hand size={13} />
-                            ) : (
-                              <Zap size={13} />
-                            )}
-                            <span className="composer-picker-primary">{qMeta.label}</span>
-                            <ChevronDown
-                              size={11}
-                              className={`composer-picker-chevron${quickModeOpen ? ' open' : ''}`}
-                            />
-                          </button>
-                        )
-                      })()}
-                      <button
-                        type="button"
-                        className="ghost"
-                        disabled={quickLaunching}
-                        title="创建空白会话并保留当前草稿"
-                        onClick={() => void handleQuickStartSession('')}
-                      >
-                        仅建空白会话
-                      </button>
-                      <button
-                        type="button"
-                        className="composer-send-btn"
-                        disabled={quickLaunching || !quickPrompt.trim()}
-                        title="创建会话并发送"
-                        onClick={() => void handleQuickStartSession()}
-                      >
-                        {quickLaunching ? (
-                          <Loader2 size={14} className="spin" />
-                        ) : (
-                          <ArrowUp size={16} strokeWidth={2.4} />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="starter-grid">
-                  {STARTER_PROMPTS.map((item) => {
-                    const Icon = item.icon
-                    return (
-                      <button
-                        key={item.title}
-                        type="button"
-                        className="starter-card"
-                        disabled={quickLaunching}
-                        onClick={async () => {
-                          const current = quickPrompt.trim()
-                          if (current && current !== item.prompt.trim()) {
-                            const confirmed = await confirmAction({
-                              title: '替换当前草稿？',
-                              message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
-                              confirmLabel: '替换草稿',
-                              cancelLabel: '保留当前草稿',
-                              tone: 'primary'
-                            })
-                            if (!confirmed) return
-                          }
-                          setQuickPrompt(item.prompt)
-                          window.requestAnimationFrame(() => {
-                            const ta = quickTextareaRef.current
-                            if (!ta) return
-                            ta.focus()
-                            const len = ta.value.length
-                            ta.setSelectionRange(len, len)
-                          })
-                        }}
-                      >
-                        <span className="starter-card-title">
-                          <Icon size={13} style={{ color: 'var(--tone-info-text)' }} />
-                          {item.title}
-                        </span>
-                        <span className="starter-card-desc">{item.desc}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="primary"
-                style={{ padding: '8px 16px', fontSize: 13 }}
-                disabled={!caps.canManageHostProjects}
-                onClick={() => void addProjectViaDialog()}
-              >
-                添加本地项目目录
-              </button>
-            )}
-          </div>
-        </div>
-      </section>
+      <HomeStage
+        activeProject={activeProject}
+        onRestoreDraft={(text, sessionId) => setPromptText(text, sessionId)}
+      />
     )
   }
 

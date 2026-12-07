@@ -7,6 +7,7 @@ export interface PatchbayPreloadApi {
   onSessionEvent(listener: (envelope: EventEnvelope) => void): () => void
   onTerminalEvent(listener: (event: TerminalEvent) => void): () => void
   onDesktopEvent(listener: (event: DesktopHostEvent) => void): () => void
+  getPathForFile?(file: File): string
 }
 
 declare global {

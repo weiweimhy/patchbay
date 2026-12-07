@@ -233,10 +233,19 @@ export function getUnpinnedEnabledPlugins(plugins: readonly GlobalPlugin[]): Glo
 }
 
 export const DEFAULT_PLUGIN_DOCK_SETTINGS: PluginDockSettings = {
-  collapsed: false,
+  collapsed: true,
   width: PLUGIN_DOCK_DEFAULT_WIDTH,
   activePluginId: null,
   autoHibernateMinutes: null
+}
+
+/**
+ * Progressive disclosure: hides the far-right 46px plugin icon rail entirely when
+ * no global plugins are configured and the panel is collapsed, leaving only the
+ * TitleBar entry icon until the user opens the dock or adds their first plugin.
+ */
+export function shouldShowPluginDockRail(pluginCount: number, isExpanded: boolean): boolean {
+  return pluginCount > 0 || isExpanded
 }
 
 export interface MountedPluginWebviewEntry {

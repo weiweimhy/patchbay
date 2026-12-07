@@ -361,6 +361,13 @@ export interface RestoreBackupResult {
   message: string
 }
 
+export interface RecentProjectEntry {
+  name: string
+  rootPath: string
+  vcsType?: VcsKind
+  lastOpenedAt: number
+}
+
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
@@ -375,6 +382,7 @@ export interface PatchbaySettings {
   watchdog?: TurnWatchdogSettings
   approvalRulesByProject?: Record<string, ApprovalRule[]>
   backup?: BackupSettings
+  recentProjects?: RecentProjectEntry[]
 }
 
 export interface FileTreeEntry {

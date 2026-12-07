@@ -60,6 +60,7 @@ import {
   pruneWebviewStatusMap,
   reorderPluginIds,
   shouldCloseUnpinnedMenu,
+  shouldShowPluginDockRail,
   validatePluginEntryInput,
   type PluginRailIndicator
 } from '../utils/pluginDockHelpers'
@@ -1328,9 +1329,14 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     }
   }
 
+  const railVisible = shouldShowPluginDockRail(plugins.length, isExpanded)
+
   return (
     <>
-      <aside className="plugin-dock" aria-label="全局插件栏">
+      <aside
+        className={`plugin-dock ${railVisible ? '' : 'is-rail-hidden'}`}
+        aria-label="全局插件栏"
+      >
         {/* Left drag-to-resize handle (visible only when expanded) */}
         {isExpanded && !isRemoteRestricted && (
           <div
@@ -1575,7 +1581,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                         固定在最右侧的工具面板跨项目、跨会话永久常驻，支持 <code>https://</code>、
                         <code>http://localhost</code> 与本机 <code>.html</code>，运行在硬沙箱隔离进程中。
                       </div>
-                      <button type="button" className="primary" onClick={() => openManageModal(null)}>
+                      <button type="button" onClick={() => openManageModal(null)}>
                         <Plus size={14} />
                         {plugins.length === 0 ? '添加第一个插件' : '管理全局插件'}
                       </button>

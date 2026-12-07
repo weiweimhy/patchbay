@@ -500,6 +500,10 @@ describe('P6.3 structural wiring regressions', () => {
     path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
     'utf8'
   )
+  const homeStageSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/HomeStage.tsx'),
+    'utf8'
+  )
   const virtualHookSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/hooks/useVirtualList.ts'),
     'utf8'
@@ -517,8 +521,9 @@ describe('P6.3 structural wiring regressions', () => {
     expect(chatPaneBody).toContain('useThrottledStreamingText')
     expect(chatPaneBody).toContain('shouldCaptureChatSearchShortcut')
     expect(chatPaneBody).toContain('pushModalEscape(() => closeSearch())')
-    expect(chatPaneBody).toContain('setPromptText(text, created.id)')
-    expect(chatPaneBody).toContain('}, [activeProjectId])')
+    expect(chatPaneBody).toContain('setPromptText(text, sessionId)')
+    expect(homeStageSrc).toContain('onRestoreDraft?.(text, created.id)')
+    expect(homeStageSrc).toContain('prevProjectIdRef.current !== nextProjectId')
 
     expect(virtualHookSrc).toContain('resetScrollTop()')
     expect(virtualHookSrc).toContain('syncScrollNow()')

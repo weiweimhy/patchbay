@@ -228,7 +228,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         const openOnboarding =
           !options?.suppressOnboarding &&
           isLocalMode &&
-          shouldShowOnboarding(settings, ws.projects.length)
+          shouldShowOnboarding(settings, ws.projects.length, probe)
         let effectiveSettings = settings
         if (isLocalMode && ws.projects.length > 0 && !settings.onboardingCompleted) {
           try {

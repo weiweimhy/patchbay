@@ -11,8 +11,10 @@ import type {
   ExternalIdePresetId,
   PatchbaySettings,
   PluginDockSettings,
+  RecentProjectEntry,
   TtlPolicyConfig,
-  TurnWatchdogSettings
+  TurnWatchdogSettings,
+  VcsKind
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 import type { RemoteGatewayConfig } from '@shared/gateway'
@@ -71,7 +73,7 @@ export const PLUGIN_DOCK_MIN_WIDTH = 240
 export const PLUGIN_DOCK_MAX_WIDTH = 720
 
 export const DEFAULT_PLUGIN_DOCK: PluginDockSettings = {
-  collapsed: false,
+  collapsed: true,
   width: 360,
   activePluginId: null,
   autoHibernateMinutes: null
@@ -124,6 +126,59 @@ export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
   intervalHours: 24
 }
 
+export const MAX_RECENT_PROJECTS = 8
+
+function normalizeRecentPathKey(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
+function isVcsKind(value: unknown): value is VcsKind {
+  return value === 'git' || value === 'svn' || value === 'none'
+}
+
+export function sanitizeRecentProjects(raw: unknown): RecentProjectEntry[] {
+  if (!Array.isArray(raw)) return []
+  const byKey = new Map<string, RecentProjectEntry>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as Partial<RecentProjectEntry>
+    const rootPath = typeof candidate.rootPath === 'string' ? candidate.rootPath.trim() : ''
+    if (!rootPath || rootPath.includes('\0')) continue
+    const key = normalizeRecentPathKey(rootPath)
+    if (!key) continue
+    const fallbackName = rootPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || rootPath
+    const name =
+      typeof candidate.name === 'string' && candidate.name.trim()
+        ? candidate.name.trim()
+        : fallbackName
+    const lastOpenedAt =
+      typeof candidate.lastOpenedAt === 'number' && Number.isFinite(candidate.lastOpenedAt)
+        ? Math.max(0, Math.floor(candidate.lastOpenedAt))
+        : 0
+    const entry: RecentProjectEntry = {
+      name,
+      rootPath,
+      ...(isVcsKind(candidate.vcsType) ? { vcsType: candidate.vcsType } : {}),
+      lastOpenedAt
+    }
+    const existing = byKey.get(key)
+    if (!existing || entry.lastOpenedAt >= existing.lastOpenedAt) {
+      byKey.set(key, entry)
+    }
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt || a.name.localeCompare(b.name))
+    .slice(0, MAX_RECENT_PROJECTS)
+}
+
+export function upsertRecentProjectEntry(
+  current: readonly RecentProjectEntry[] | undefined,
+  entry: RecentProjectEntry
+): RecentProjectEntry[] {
+  return sanitizeRecentProjects([entry, ...(current ?? [])])
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
@@ -137,7 +192,8 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   desktop: DEFAULT_DESKTOP_GUARD,
   watchdog: DEFAULT_WATCHDOG_SETTINGS,
   approvalRulesByProject: {},
-  backup: DEFAULT_BACKUP_SETTINGS
+  backup: DEFAULT_BACKUP_SETTINGS,
+  recentProjects: []
 }
 
 export function sanitizeBackupSettings(raw?: Partial<BackupSettings> | null): BackupSettings {
@@ -352,7 +408,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     desktop: sanitizeDesktopGuardSettings(input.desktop),
     watchdog: sanitizeWatchdogSettings(input.watchdog),
     approvalRulesByProject: sanitizeApprovalRulesByProject(input.approvalRulesByProject),
-    backup: sanitizeBackupSettings(input.backup)
+    backup: sanitizeBackupSettings(input.backup),
+    recentProjects: sanitizeRecentProjects(input.recentProjects)
   }
 }
 
@@ -449,7 +506,9 @@ export class SettingsStore {
             ...(current.backup ?? DEFAULT_BACKUP_SETTINGS),
             ...patch.backup
           }
-        : current.backup ?? DEFAULT_BACKUP_SETTINGS
+        : current.backup ?? DEFAULT_BACKUP_SETTINGS,
+      recentProjects:
+        patch.recentProjects !== undefined ? patch.recentProjects : current.recentProjects ?? []
     })
     this.writeAtomic(next)
     this.cached = next

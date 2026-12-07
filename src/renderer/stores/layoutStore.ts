@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+export { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
 
 const LEFT_WIDTH_KEY = 'patchbay.layout.leftWidth'
 const RIGHT_WIDTH_KEY = 'patchbay.layout.rightWidth'
@@ -51,6 +52,7 @@ interface LayoutState {
   rightWidth: number
   leftCollapsed: boolean
   rightCollapsed: boolean
+  zeroProjectRightExpanded: boolean
   isResizing: boolean
   remotePluginDockExpanded: boolean
   setLeftWidth: (w: number, persist?: boolean) => void
@@ -58,7 +60,7 @@ interface LayoutState {
   resetLeftWidth: () => void
   resetRightWidth: () => void
   toggleLeftCollapsed: () => void
-  toggleRightCollapsed: () => void
+  toggleRightCollapsed: (hasProjects?: boolean) => void
   ensureRightVisible: () => void
   setResizing: (resizing: boolean) => void
   setRemotePluginDockExpanded: (expanded: boolean) => void
@@ -69,6 +71,7 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   rightWidth: readStoredNumber(RIGHT_WIDTH_KEY, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, RIGHT_MAX_WIDTH),
   leftCollapsed: readStoredBool(LEFT_COLLAPSED_KEY, false),
   rightCollapsed: readStoredBool(RIGHT_COLLAPSED_KEY, false),
+  zeroProjectRightExpanded: false,
   isResizing: false,
   remotePluginDockExpanded: false,
 
@@ -101,8 +104,11 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       return { leftCollapsed: next }
     }),
 
-  toggleRightCollapsed: () =>
+  toggleRightCollapsed: (hasProjects = true) =>
     set((s) => {
+      if (!hasProjects) {
+        return { zeroProjectRightExpanded: !s.zeroProjectRightExpanded }
+      }
       const next = !s.rightCollapsed
       writeStorage(RIGHT_COLLAPSED_KEY, next ? '1' : '0')
       return { rightCollapsed: next }
@@ -110,9 +116,9 @@ export const useLayoutStore = create<LayoutState>((set) => ({
 
   ensureRightVisible: () =>
     set((s) => {
-      if (!s.rightCollapsed) return s
+      if (!s.rightCollapsed && s.zeroProjectRightExpanded) return s
       writeStorage(RIGHT_COLLAPSED_KEY, '0')
-      return { rightCollapsed: false }
+      return { rightCollapsed: false, zeroProjectRightExpanded: true }
     }),
 
   setResizing: (resizing) => set({ isResizing: resizing }),
