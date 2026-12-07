@@ -319,5 +319,7 @@ describe('Settings overhaul: end-to-end renderer & CSS wiring invariants', () =>
     expect(css).toContain('.settings-search-box')
     expect(css).toContain('.settings-swatch-grid')
     expect(css).toContain('.settings-ttl-grid')
+    expect(css).toMatch(/\.settings-nav-item\s*\{[\s\S]*justify-content:\s*flex-start;/)
+    expect(css).toMatch(/\.settings-swatch-card\s*\{[\s\S]*justify-content:\s*flex-start;/)
   })
 })

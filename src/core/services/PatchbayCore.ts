@@ -8,6 +8,7 @@ import {
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../utils/OutputRingBuffer'
+import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from '../utils/sessionTitle'
 import type {
   EngineId,
   EventEnvelope,
@@ -1072,6 +1073,16 @@ export class PatchbayCore {
         attachments: input.attachments,
         createdAt: Date.now()
       })
+
+      // Auto-derive a concise local title from the first user prompt when the session still uses the default placeholder
+      const derivedTitle = isDefaultSessionTitle(session.title)
+        ? deriveSessionTitleFromPrompt(input.text)
+        : null
+      if (derivedTitle) {
+        const titledSession = this.repo.updateSession(session.id, { title: derivedTitle })
+        this.messageStore.writeMeta(titledSession)
+        this.emitSessionEvent(session.id, { type: 'session.meta', title: derivedTitle })
+      }
 
       if (onAccepted) {
         this.repo.updateSession(session.id, { status: 'running', unread: false, lastActiveAt: Date.now() })
@@ -2428,8 +2439,18 @@ export class PatchbayCore {
         }
         if (event.title && this.repo.getSession(sessionId)) {
           const cur = this.repo.getSession(sessionId)!
-          if (cur.title === '新会话' || cur.title.startsWith('新会话')) {
-            this.repo.updateSession(sessionId, { title: event.title })
+          if (isDefaultSessionTitle(cur.title)) {
+            const titled = this.repo.updateSession(sessionId, { title: event.title })
+            this.messageStore.writeMeta(titled)
+          } else {
+            if (event.models || event.rateLimit) {
+              this.emitSessionEvent(sessionId, {
+                type: 'session.meta',
+                models: event.models,
+                rateLimit: event.rateLimit
+              })
+            }
+            return
           }
         }
         break
