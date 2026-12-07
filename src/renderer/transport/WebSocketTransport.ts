@@ -1400,4 +1400,6 @@ export class WebSocketTransport implements IPatchbayTransport {
       'listRemoteAuditLogs',
       limit
     )
+
+  subscribeDesktopEvents = () => () => {}
 }

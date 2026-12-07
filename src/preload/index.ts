@@ -2,9 +2,11 @@ import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { EventEnvelope, TerminalEvent } from '@shared/events'
 import {
+  IPC_DESKTOP_EVENT_CHANNEL,
   IPC_INVOKE_CHANNEL,
   IPC_SESSION_EVENT_CHANNEL,
   IPC_TERMINAL_EVENT_CHANNEL,
+  type DesktopHostEvent,
   type IpcInvokeResponse
 } from '@shared/ipc'
 
@@ -43,6 +45,16 @@ const api = {
     ipcRenderer.on(IPC_TERMINAL_EVENT_CHANNEL, handler)
     return () => {
       ipcRenderer.removeListener(IPC_TERMINAL_EVENT_CHANNEL, handler)
+    }
+  },
+
+  onDesktopEvent(listener: (event: DesktopHostEvent) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, desktopEvent: DesktopHostEvent): void => {
+      listener(desktopEvent)
+    }
+    ipcRenderer.on(IPC_DESKTOP_EVENT_CHANNEL, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_DESKTOP_EVENT_CHANNEL, handler)
     }
   }
 }

@@ -4,9 +4,11 @@ import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import {
+  IPC_DESKTOP_EVENT_CHANNEL,
   IPC_INVOKE_CHANNEL,
   IPC_SESSION_EVENT_CHANNEL,
   IPC_TERMINAL_EVENT_CHANNEL,
+  type DesktopHostEvent,
   type IpcInvokePayload,
   type IpcInvokeResponse
 } from '@shared/ipc'
@@ -131,6 +133,17 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
       win.webContents.send(IPC_TERMINAL_EVENT_CHANNEL, event)
     }
   })
+
+  const unsubSettings =
+    typeof core.subscribeSettingsChanged === 'function'
+      ? core.subscribeSettingsChanged((settings) => {
+          const win = getWindow()
+          if (win && !win.isDestroyed()) {
+            const payload: DesktopHostEvent = { type: 'settings.changed', settings }
+            win.webContents.send(IPC_DESKTOP_EVENT_CHANNEL, payload)
+          }
+        })
+      : () => {}
 
   ipcMain.handle(
     IPC_INVOKE_CHANNEL,
@@ -327,6 +340,7 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
     unsubSession()
     closeSockets()
     unsubTerminal()
+    unsubSettings()
     ipcMain.removeHandler(IPC_INVOKE_CHANNEL)
   }
 }

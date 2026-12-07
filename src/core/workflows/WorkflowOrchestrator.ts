@@ -177,6 +177,14 @@ export class WorkflowOrchestrator {
     return this.activeRunBySession.has(sessionId)
   }
 
+  getActiveRunCount(): number {
+    return this.activeControls.size
+  }
+
+  listActiveSessionIds(): string[] {
+    return [...this.activeRunBySession.keys()]
+  }
+
   getRun(runId: string): WorkflowRunState | null {
     const run = this.runs.get(runId)
     return run ? cloneRunState(run) : null

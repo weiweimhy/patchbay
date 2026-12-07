@@ -233,6 +233,23 @@ export interface TtlPolicyConfig {
   maxDiskBytes: number
 }
 
+export type DesktopCloseBehavior = 'ask' | 'tray' | 'quit'
+
+export interface DesktopNotificationSettings {
+  enabled: boolean
+  onApproval: boolean
+  onCompleted: boolean
+  onError: boolean
+  soundEnabled: boolean
+  dnd: boolean
+}
+
+export interface DesktopGuardSettings {
+  closeBehavior: DesktopCloseBehavior
+  trayEnabled: boolean
+  notifications: DesktopNotificationSettings
+}
+
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
@@ -243,6 +260,7 @@ export interface PatchbaySettings {
   externalIde: ExternalIdeConfig
   onboardingCompleted?: boolean
   remoteGateway?: RemoteGatewayConfig
+  desktop?: DesktopGuardSettings
 }
 
 export interface FileTreeEntry {

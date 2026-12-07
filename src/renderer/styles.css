@@ -10939,3 +10939,66 @@ input[type='checkbox'] {
 .remote-strip-policies::-webkit-scrollbar {
   display: none;
 }
+
+/* ============================================================================
+   P7.1 Close Guard, System Tray & Desktop Notification / DND Controls
+   ============================================================================ */
+
+.titlebar-dnd-btn.is-dnd {
+  background: var(--tone-warn-bg);
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
+}
+
+.titlebar-dnd-btn.is-dnd:hover:not(:disabled) {
+  background: var(--tone-warn-bg);
+  border-color: var(--amber);
+  color: var(--tone-warn-text);
+}
+
+.desktop-guard-box {
+  gap: 10px;
+}
+
+.desktop-guard-subrow {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.desktop-guard-notif-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.desktop-guard-checkbox-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.desktop-guard-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-1);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.desktop-guard-check-row.is-muted {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.desktop-guard-sound-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

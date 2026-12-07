@@ -5,6 +5,7 @@ import type {
   UnifiedMode,
   WorkflowRunState
 } from './events'
+import type { DesktopHostEvent } from './ipc'
 import type {
   PairedDeviceInfo,
   PairingTicketView,
@@ -319,4 +320,7 @@ export interface IPatchbayTransport {
   revokePairedDevice(deviceId: string): Promise<void>
   probeTunnels(): Promise<TunnelProbeResult>
   listRemoteAuditLogs(limit?: number): Promise<RemoteAuditEntry[]>
+
+  // Local Desktop Host One-Way Events (P7.1 - Notification click / sound / Tray DND sync)
+  subscribeDesktopEvents?(listener: (event: DesktopHostEvent) => void): () => void
 }

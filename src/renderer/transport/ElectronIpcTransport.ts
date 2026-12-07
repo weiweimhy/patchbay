@@ -323,6 +323,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   probeTunnels = () => invoke<ReturnType<IPatchbayTransport['probeTunnels']>>('probeTunnels')
   listRemoteAuditLogs = (limit?: number) =>
     invoke<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>('listRemoteAuditLogs', limit)
+
+  subscribeDesktopEvents = (
+    listener: Parameters<NonNullable<IPatchbayTransport['subscribeDesktopEvents']>>[0]
+  ) =>
+    hasLocalIpcBridge() && typeof window.patchbayApi.onDesktopEvent === 'function'
+      ? window.patchbayApi.onDesktopEvent(listener)
+      : () => {}
 }
 
 export const defaultLocalTransport: IPatchbayTransport = new ElectronIpcTransport()

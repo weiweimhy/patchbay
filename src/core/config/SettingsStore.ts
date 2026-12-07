@@ -2,6 +2,9 @@ import fs from 'node:fs'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
   AutoCompactConfig,
+  DesktopCloseBehavior,
+  DesktopGuardSettings,
+  DesktopNotificationSettings,
   ExternalIdeConfig,
   ExternalIdePresetId,
   PatchbaySettings,
@@ -84,6 +87,21 @@ export const DEFAULT_EXTERNAL_IDE: ExternalIdeConfig = {
   argsTemplate: [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET.vscode]
 }
 
+export const DEFAULT_DESKTOP_NOTIFICATIONS: DesktopNotificationSettings = {
+  enabled: true,
+  onApproval: true,
+  onCompleted: true,
+  onError: true,
+  soundEnabled: false,
+  dnd: false
+}
+
+export const DEFAULT_DESKTOP_GUARD: DesktopGuardSettings = {
+  closeBehavior: 'ask',
+  trayEnabled: true,
+  notifications: DEFAULT_DESKTOP_NOTIFICATIONS
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
@@ -93,7 +111,57 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   ttl: DEFAULT_TTL_POLICY,
   pluginDock: DEFAULT_PLUGIN_DOCK,
   externalIde: DEFAULT_EXTERNAL_IDE,
-  onboardingCompleted: false
+  onboardingCompleted: false,
+  desktop: DEFAULT_DESKTOP_GUARD
+}
+
+function isDesktopCloseBehavior(value: unknown): value is DesktopCloseBehavior {
+  return value === 'ask' || value === 'tray' || value === 'quit'
+}
+
+export function sanitizeDesktopGuardSettings(
+  raw?: Partial<DesktopGuardSettings> | null
+): DesktopGuardSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  const rawNotif =
+    input.notifications && typeof input.notifications === 'object'
+      ? input.notifications
+      : ({} as Partial<DesktopNotificationSettings>)
+  return {
+    closeBehavior: isDesktopCloseBehavior(input.closeBehavior)
+      ? input.closeBehavior
+      : DEFAULT_DESKTOP_GUARD.closeBehavior,
+    trayEnabled:
+      typeof input.trayEnabled === 'boolean'
+        ? input.trayEnabled
+        : DEFAULT_DESKTOP_GUARD.trayEnabled,
+    notifications: {
+      enabled:
+        typeof rawNotif.enabled === 'boolean'
+          ? rawNotif.enabled
+          : DEFAULT_DESKTOP_NOTIFICATIONS.enabled,
+      onApproval:
+        typeof rawNotif.onApproval === 'boolean'
+          ? rawNotif.onApproval
+          : DEFAULT_DESKTOP_NOTIFICATIONS.onApproval,
+      onCompleted:
+        typeof rawNotif.onCompleted === 'boolean'
+          ? rawNotif.onCompleted
+          : DEFAULT_DESKTOP_NOTIFICATIONS.onCompleted,
+      onError:
+        typeof rawNotif.onError === 'boolean'
+          ? rawNotif.onError
+          : DEFAULT_DESKTOP_NOTIFICATIONS.onError,
+      soundEnabled:
+        typeof rawNotif.soundEnabled === 'boolean'
+          ? rawNotif.soundEnabled
+          : DEFAULT_DESKTOP_NOTIFICATIONS.soundEnabled,
+      dnd:
+        typeof rawNotif.dnd === 'boolean'
+          ? rawNotif.dnd
+          : DEFAULT_DESKTOP_NOTIFICATIONS.dnd
+    }
+  }
 }
 
 function isExternalIdePresetId(value: unknown): value is ExternalIdePresetId {
@@ -213,7 +281,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
       }
     })(),
     onboardingCompleted:
-      typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false
+      typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false,
+    desktop: sanitizeDesktopGuardSettings(input.desktop)
   }
 }
 
@@ -284,7 +353,17 @@ export class SettingsStore {
                 ? [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET[patch.externalIde.preset]]
                 : [...current.externalIde.argsTemplate]
           }
-        : current.externalIde
+        : current.externalIde,
+      desktop: patch.desktop
+        ? {
+            ...(current.desktop ?? DEFAULT_DESKTOP_GUARD),
+            ...patch.desktop,
+            notifications: {
+              ...(current.desktop?.notifications ?? DEFAULT_DESKTOP_NOTIFICATIONS),
+              ...(patch.desktop.notifications ?? {})
+            }
+          }
+        : current.desktop ?? DEFAULT_DESKTOP_GUARD
     })
     this.writeAtomic(next)
     this.cached = next

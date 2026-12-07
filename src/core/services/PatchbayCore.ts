@@ -187,6 +187,7 @@ export class PatchbayCore {
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
+  private readonly settingsListeners = new Set<(settings: PatchbaySettings) => void>()
   private readonly modelsBySession = new Map<string, ModelOption[]>()
   private readonly modelsByEngine = new Map<EngineId, ModelOption[]>()
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
@@ -302,6 +303,58 @@ export class PatchbayCore {
     }
   }
 
+  subscribeSettingsChanged(listener: (settings: PatchbaySettings) => void): () => void {
+    this.settingsListeners.add(listener)
+    return () => {
+      this.settingsListeners.delete(listener)
+    }
+  }
+
+  getActiveTaskSummary(): {
+    runningCount: number
+    waitingApprovalCount: number
+    activeWorkflowCount: number
+    totalActiveCount: number
+  } {
+    const waitingSessionIds = new Set<string>()
+    for (const [sessionId, pendingMap] of this.approvalsBySession.entries()) {
+      if (pendingMap.size > 0) {
+        waitingSessionIds.add(sessionId)
+      }
+    }
+    for (const wfApproval of this.pendingWorkflowApprovals.values()) {
+      waitingSessionIds.add(wfApproval.sessionId)
+    }
+
+    const runningSessionIds = new Set<string>()
+    for (const sessionId of this.activeTurns.keys()) {
+      if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
+    }
+    for (const sessionId of this.compactingSessions.keys()) {
+      if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
+    }
+    for (const sessionId of this.workflows.listActiveSessionIds()) {
+      if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
+    }
+
+    const runningCount = runningSessionIds.size
+    const waitingApprovalCount = waitingSessionIds.size
+    const activeWorkflowCount = this.workflows.getActiveRunCount()
+    const totalActiveCount =
+      runningCount +
+      waitingApprovalCount +
+      (activeWorkflowCount > 0 && runningCount === 0 && waitingApprovalCount === 0
+        ? activeWorkflowCount
+        : 0)
+
+    return {
+      runningCount,
+      waitingApprovalCount,
+      activeWorkflowCount,
+      totalActiveCount
+    }
+  }
+
   replaySessionEvents(sessionId: string, afterSeq: number): EventEnvelope[] {
     return this.events.replayAfter(sessionId, afterSeq)
   }
@@ -369,7 +422,15 @@ export class PatchbayCore {
   }
 
   updateSettings(patch: Partial<PatchbaySettings>): PatchbaySettings {
-    return this.settings.update(patch)
+    const updated = this.settings.update(patch)
+    for (const listener of this.settingsListeners) {
+      try {
+        listener(structuredClone(updated))
+      } catch {
+        // Ignore subscriber errors during settings broadcast
+      }
+    }
+    return updated
   }
 
   // ---------------- Projects & Single-Layer Groups ----------------

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BarChart3,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -18,11 +19,13 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Volume2,
   X
 } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
   CacheStats,
+  DesktopCloseBehavior,
   ExternalIdePresetId,
   ExternalIdePresetInfo,
   OpenInExternalIdeResult,
@@ -38,6 +41,7 @@ import {
   formatArgsTemplateLines,
   parseArgsTemplateLines
 } from '../utils/externalIdeHelpers'
+import { playDesktopNotificationSound } from '../utils/desktopSound'
 import {
   CACHE_CATEGORY_META,
   MAX_AUTO_COMPACT_RATIO_PCT,
@@ -109,6 +113,14 @@ export const SettingsModal: React.FC = () => {
 
   const [defaultEngine, setDefaultEngine] = useState<EngineId>('agy')
   const [defaultMode, setDefaultMode] = useState<UnifiedMode>('approve-edits')
+  const [closeBehavior, setCloseBehavior] = useState<DesktopCloseBehavior>('ask')
+  const [trayEnabled, setTrayEnabled] = useState(true)
+  const [notifEnabled, setNotifEnabled] = useState(true)
+  const [notifOnApproval, setNotifOnApproval] = useState(true)
+  const [notifOnCompleted, setNotifOnCompleted] = useState(true)
+  const [notifOnError, setNotifOnError] = useState(true)
+  const [notifSoundEnabled, setNotifSoundEnabled] = useState(false)
+  const [notifDnd, setNotifDnd] = useState(false)
   const [svnPath, setSvnPath] = useState('')
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -158,6 +170,14 @@ export const SettingsModal: React.FC = () => {
     const draft = buildSettingsDraftFromSettings(src)
     setDefaultEngine(draft.defaultEngine)
     setDefaultMode(draft.defaultMode)
+    setCloseBehavior(draft.closeBehavior)
+    setTrayEnabled(draft.trayEnabled)
+    setNotifEnabled(draft.notifEnabled)
+    setNotifOnApproval(draft.notifOnApproval)
+    setNotifOnCompleted(draft.notifOnCompleted)
+    setNotifOnError(draft.notifOnError)
+    setNotifSoundEnabled(draft.notifSoundEnabled)
+    setNotifDnd(draft.notifDnd)
     setSvnPath(draft.svnPath)
     setIdePreset(draft.idePreset)
     setIdeExecutablePath(draft.ideExecutablePath)
@@ -253,7 +273,15 @@ export const SettingsModal: React.FC = () => {
       compactEnabled,
       maxTokens,
       contextRatio,
-      overridesText: effectiveOverridesText
+      overridesText: effectiveOverridesText,
+      closeBehavior,
+      trayEnabled,
+      notifEnabled,
+      notifOnApproval,
+      notifOnCompleted,
+      notifOnError,
+      notifSoundEnabled,
+      notifDnd
     }),
     [
       defaultEngine,
@@ -265,7 +293,15 @@ export const SettingsModal: React.FC = () => {
       compactEnabled,
       maxTokens,
       contextRatio,
-      effectiveOverridesText
+      effectiveOverridesText,
+      closeBehavior,
+      trayEnabled,
+      notifEnabled,
+      notifOnApproval,
+      notifOnCompleted,
+      notifOnError,
+      notifSoundEnabled,
+      notifDnd
     ]
   )
 
@@ -515,6 +551,18 @@ export const SettingsModal: React.FC = () => {
         defaultEngine,
         defaultMode,
         svnPath: svnPath.trim() || null,
+        desktop: {
+          closeBehavior,
+          trayEnabled,
+          notifications: {
+            enabled: notifEnabled,
+            onApproval: notifOnApproval,
+            onCompleted: notifOnCompleted,
+            onError: notifOnError,
+            soundEnabled: notifSoundEnabled,
+            dnd: notifDnd
+          }
+        },
         externalIde: {
           preset: idePreset,
           executablePath: ideExecutablePath.trim() || null,
@@ -989,6 +1037,143 @@ export const SettingsModal: React.FC = () => {
                       <span>{svnVerifyNotice.text}</span>
                     </div>
                   )}
+
+                  <div className="settings-divider" />
+
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">关闭行为、系统托盘与桌面通知</h3>
+                      <p className="settings-section-desc">
+                        防止关闭主窗口时误杀运行中任务，并在窗口失焦或隐藏至托盘时按事件类型推送原生桌面通知。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="ide-settings-box desktop-guard-box">
+                    <div className="settings-two-col">
+                      <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>主窗口关闭行为</span>
+                        <select
+                          aria-label="主窗口关闭行为"
+                          value={closeBehavior}
+                          onChange={(e) => {
+                            const next = e.target.value as DesktopCloseBehavior
+                            setCloseBehavior(next)
+                            if (next === 'tray' && !trayEnabled) {
+                              setTrayEnabled(true)
+                            }
+                          }}
+                        >
+                          <option value="ask">存在活跃任务时询问（推荐）</option>
+                          <option value="tray">直接最小化到系统托盘</option>
+                          <option value="quit">直接停止任务并退出</option>
+                        </select>
+                      </label>
+
+                      <div className="desktop-guard-subrow">
+                        <label className="desktop-guard-check-row">
+                          <input
+                            type="checkbox"
+                            checked={trayEnabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked
+                              setTrayEnabled(checked)
+                              if (!checked && closeBehavior === 'tray') {
+                                setCloseBehavior('ask')
+                              }
+                            }}
+                          />
+                          <span>启用系统托盘驻留（状态摘要、一键恢复与安全退出）</span>
+                        </label>
+                        <label className="desktop-guard-check-row">
+                          <input
+                            type="checkbox"
+                            checked={notifDnd}
+                            onChange={(e) => setNotifDnd(e.target.checked)}
+                          />
+                          <span>免打扰模式（DND · 临时静默全部桌面通知与提示音）</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="settings-divider" />
+
+                    <div className="desktop-guard-notif-head">
+                      <label className="desktop-guard-check-row">
+                        <input
+                          type="checkbox"
+                          checked={notifEnabled}
+                          onChange={(e) => setNotifEnabled(e.target.checked)}
+                        />
+                        <Bell size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                        <span style={{ color: 'var(--text-0)', fontWeight: 550 }}>
+                          启用窗口失焦原生桌面通知（同会话同类型 3 秒自动防抖去重）
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="desktop-guard-checkbox-grid">
+                      <label
+                        className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!notifEnabled}
+                          checked={notifOnApproval}
+                          onChange={(e) => setNotifOnApproval(e.target.checked)}
+                        />
+                        <span>等待审批请求时通知</span>
+                      </label>
+                      <label
+                        className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!notifEnabled}
+                          checked={notifOnCompleted}
+                          onChange={(e) => setNotifOnCompleted(e.target.checked)}
+                        />
+                        <span>任务回合完成时通知</span>
+                      </label>
+                      <label
+                        className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!notifEnabled}
+                          checked={notifOnError}
+                          onChange={(e) => setNotifOnError(e.target.checked)}
+                        />
+                        <span>任务致命报错时通知</span>
+                      </label>
+                      <div className="desktop-guard-sound-row">
+                        <label
+                          className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!notifEnabled}
+                            checked={notifSoundEnabled}
+                            onChange={(e) => setNotifSoundEnabled(e.target.checked)}
+                          />
+                          <span>通知时播放轻量提示音</span>
+                        </label>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ fontSize: 11, padding: '2px 7px' }}
+                          disabled={!notifEnabled}
+                          title="试听 Web Audio 轻量提示音"
+                          onClick={() => {
+                            playDesktopNotificationSound('completed')
+                          }}
+                        >
+                          <Volume2 size={12} />
+                          试听
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </fieldset>
               </>
             )}

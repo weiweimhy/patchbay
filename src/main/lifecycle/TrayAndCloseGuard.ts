@@ -1,0 +1,343 @@
+import {
+  DEFAULT_DESKTOP_GUARD,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  sanitizeDesktopGuardSettings
+} from '@core/config/SettingsStore'
+import type { DesktopGuardSettings, PatchbaySettings } from '@shared/types'
+
+export interface PreventableCloseEvent {
+  preventDefault(): void
+}
+
+export interface ActiveTaskSummary {
+  runningCount: number
+  waitingApprovalCount: number
+  activeWorkflowCount: number
+  totalActiveCount: number
+}
+
+export type ClosePromptAction = 'tray' | 'quit' | 'cancel'
+
+export interface ClosePromptResult {
+  action: ClosePromptAction
+  remember: boolean
+}
+
+export interface TrayMenuItemSpec {
+  id?: string
+  label?: string
+  type?: 'normal' | 'separator' | 'checkbox'
+  enabled?: boolean
+  checked?: boolean
+  click?: () => void
+}
+
+export interface TrayLike {
+  setToolTip(toolTip: string): void
+  setContextMenu(menu: unknown): void
+  on(event: 'click' | 'double-click', listener: () => void): void
+  removeListener?(event: 'click' | 'double-click', listener: () => void): void
+  isDestroyed?(): boolean
+  destroy(): void
+}
+
+export interface TrayAndCloseGuardDeps {
+  hasActiveTasks: () => boolean
+  getActiveTaskSummary?: () => ActiveTaskSummary
+  getSettings: () => PatchbaySettings
+  updateSettings: (patch: Partial<PatchbaySettings>) => PatchbaySettings | Promise<PatchbaySettings>
+  showClosePrompt: (summary: ActiveTaskSummary) => Promise<ClosePromptResult>
+  hideMainWindow: () => void
+  showMainWindow: () => void
+  quitApp: () => void
+  isMainWindowHidden?: () => boolean
+  createTray?: () => TrayLike | null
+  buildContextMenu?: (template: TrayMenuItemSpec[]) => unknown
+  onSettingsUpdated?: (settings: PatchbaySettings) => void
+}
+
+export function formatTrayStatusSummary(summary: ActiveTaskSummary): string {
+  const running = Math.max(0, summary.runningCount)
+  const waiting = Math.max(0, summary.waitingApprovalCount)
+  return `运行中 ${running} · 待审批 ${waiting}`
+}
+
+/**
+ * Coordinates main-window close protection when Agent turns/approvals/workflows are active,
+ * manages the system tray lifecycle & status menu, and triggers safe quit through ShutdownCoordinator.
+ * Designed with pure dependency injection so full lifecycle tests run without real Electron GUI.
+ */
+export class TrayAndCloseGuard {
+  private tray: TrayLike | null = null
+  private isQuitting = false
+  private promptInFlight = false
+  private hiddenToTray = false
+  private lastMenuTemplate: TrayMenuItemSpec[] = []
+  private readonly onTrayActivate = (): void => {
+    this.restoreMainWindow()
+  }
+
+  constructor(private readonly deps: TrayAndCloseGuardDeps) {}
+
+  getIsQuitting(): boolean {
+    return this.isQuitting
+  }
+
+  hasTray(): boolean {
+    return this.tray !== null && !this.tray.isDestroyed?.()
+  }
+
+  getLastMenuTemplate(): TrayMenuItemSpec[] {
+    return this.lastMenuTemplate
+  }
+
+  getDesktopSettings(): DesktopGuardSettings {
+    return sanitizeDesktopGuardSettings(this.deps.getSettings().desktop ?? DEFAULT_DESKTOP_GUARD)
+  }
+
+  getActiveSummary(): ActiveTaskSummary {
+    if (this.deps.getActiveTaskSummary) {
+      return this.deps.getActiveTaskSummary()
+    }
+    const active = this.deps.hasActiveTasks()
+    return {
+      runningCount: active ? 1 : 0,
+      waitingApprovalCount: 0,
+      activeWorkflowCount: 0,
+      totalActiveCount: active ? 1 : 0
+    }
+  }
+
+  syncWithSettings(): void {
+    if (this.isQuitting) {
+      this.destroyTray()
+      return
+    }
+    const desktop = this.getDesktopSettings()
+    if (desktop.trayEnabled) {
+      this.ensureTray(false)
+      this.refreshTrayMenu()
+      return
+    }
+    // Never leave the main window orphaned in hidden state if tray is disabled
+    if (this.hiddenToTray || this.deps.isMainWindowHidden?.()) {
+      this.restoreMainWindow()
+    }
+    this.destroyTray()
+  }
+
+  ensureTray(force = false): boolean {
+    if (this.isQuitting) return false
+    if (this.tray && !this.tray.isDestroyed?.()) {
+      return true
+    }
+    const desktop = this.getDesktopSettings()
+    if (!force && !desktop.trayEnabled) {
+      return false
+    }
+    if (!this.deps.createTray) {
+      return false
+    }
+    const created = this.deps.createTray()
+    if (!created) return false
+    this.tray = created
+    this.tray.on('click', this.onTrayActivate)
+    this.tray.on('double-click', this.onTrayActivate)
+    this.refreshTrayMenu()
+    return true
+  }
+
+  refreshTrayMenu(): void {
+    if (!this.tray || this.tray.isDestroyed?.()) return
+    const summary = this.getActiveSummary()
+    const desktop = this.getDesktopSettings()
+    const statusText = formatTrayStatusSummary(summary)
+    const dnd = desktop.notifications.dnd
+
+    this.tray.setToolTip(
+      summary.totalActiveCount > 0 ? `Patchbay — ${statusText}` : 'Patchbay — 空闲'
+    )
+
+    const template: TrayMenuItemSpec[] = [
+      {
+        id: 'status',
+        label: `状态：${statusText}`,
+        enabled: false
+      },
+      { type: 'separator' },
+      {
+        id: 'show',
+        label: '显示主窗口',
+        click: () => this.restoreMainWindow()
+      },
+      {
+        id: 'dnd',
+        label: '免打扰（静默桌面通知）',
+        type: 'checkbox',
+        checked: dnd,
+        click: () => {
+          void this.toggleDnd()
+        }
+      },
+      { type: 'separator' },
+      {
+        id: 'quit',
+        label: '安全退出 Patchbay',
+        click: () => this.requestSafeQuit()
+      }
+    ]
+
+    this.lastMenuTemplate = template
+    if (this.deps.buildContextMenu) {
+      this.tray.setContextMenu(this.deps.buildContextMenu(template))
+    }
+  }
+
+  async toggleDnd(): Promise<PatchbaySettings> {
+    const desktop = this.getDesktopSettings()
+    const nextDesktop: DesktopGuardSettings = {
+      ...desktop,
+      notifications: {
+        ...DEFAULT_DESKTOP_NOTIFICATIONS,
+        ...desktop.notifications,
+        dnd: !desktop.notifications.dnd
+      }
+    }
+    const updated = await this.deps.updateSettings({ desktop: nextDesktop })
+    this.deps.onSettingsUpdated?.(updated)
+    this.refreshTrayMenu()
+    return updated
+  }
+
+  restoreMainWindow(): void {
+    this.hiddenToTray = false
+    this.deps.showMainWindow()
+  }
+
+  hideToTray(forceTray = false): void {
+    this.ensureTray(forceTray)
+    this.refreshTrayMenu()
+    this.hiddenToTray = true
+    this.deps.hideMainWindow()
+  }
+
+  /**
+   * Intercepts BrowserWindow 'close' event before window destruction.
+   * Returns a Promise when an asynchronous user confirmation prompt is triggered (useful for testing).
+   */
+  handleWindowClose(event: PreventableCloseEvent): Promise<void> | void {
+    if (this.isQuitting) {
+      return
+    }
+
+    const desktop = this.getDesktopSettings()
+
+    if (desktop.closeBehavior === 'tray' && desktop.trayEnabled) {
+      event.preventDefault()
+      this.hideToTray(false)
+      return
+    }
+
+    if (desktop.closeBehavior === 'quit') {
+      this.isQuitting = true
+      this.destroyTray()
+      return
+    }
+
+    // closeBehavior === 'ask'
+    const summary = this.getActiveSummary()
+    const hasActive = summary.totalActiveCount > 0 || this.deps.hasActiveTasks()
+    if (!hasActive) {
+      this.isQuitting = true
+      this.destroyTray()
+      return
+    }
+
+    event.preventDefault()
+    if (this.promptInFlight) {
+      return
+    }
+
+    this.promptInFlight = true
+    return this.resolveClosePrompt(summary, desktop).finally(() => {
+      this.promptInFlight = false
+    })
+  }
+
+  private async resolveClosePrompt(
+    summary: ActiveTaskSummary,
+    desktop: DesktopGuardSettings
+  ): Promise<void> {
+    let result: ClosePromptResult
+    try {
+      result = await this.deps.showClosePrompt(summary)
+    } catch {
+      return
+    }
+
+    if (result.action === 'cancel') {
+      return
+    }
+
+    if (result.action === 'tray') {
+      if (result.remember) {
+        const updated = await this.deps.updateSettings({
+          desktop: {
+            ...desktop,
+            closeBehavior: 'tray',
+            trayEnabled: true
+          }
+        })
+        this.deps.onSettingsUpdated?.(updated)
+      }
+      this.hideToTray(true)
+      return
+    }
+
+    if (result.action === 'quit') {
+      if (result.remember) {
+        const updated = await this.deps.updateSettings({
+          desktop: {
+            ...desktop,
+            closeBehavior: 'quit'
+          }
+        })
+        this.deps.onSettingsUpdated?.(updated)
+      }
+      this.requestSafeQuit()
+    }
+  }
+
+  requestSafeQuit(): void {
+    this.isQuitting = true
+    this.hiddenToTray = false
+    this.destroyTray()
+    this.deps.quitApp()
+  }
+
+  markQuitting(): void {
+    this.isQuitting = true
+    this.hiddenToTray = false
+    this.destroyTray()
+  }
+
+  destroyTray(): void {
+    if (!this.tray) return
+    const instance = this.tray
+    this.tray = null
+    this.lastMenuTemplate = []
+    try {
+      instance.removeListener?.('click', this.onTrayActivate)
+      instance.removeListener?.('double-click', this.onTrayActivate)
+      if (!instance.isDestroyed?.()) {
+        instance.destroy()
+      }
+    } catch {
+      // Never throw during shutdown
+    }
+  }
+
+  dispose(): void {
+    this.markQuitting()
+  }
+}

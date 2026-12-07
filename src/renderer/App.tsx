@@ -50,6 +50,7 @@ import {
   resolveGlobalShortcut,
   resolveTerminalToggleTransition
 } from './utils/layoutClamp'
+import { playDesktopNotificationSound } from './utils/desktopSound'
 import { getModalEscapeStackSize } from './utils/modalEscapeStack'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
 
@@ -511,6 +512,34 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       }
     }
   }, [applySnapshotSync, handleEnvelope, handleWorkflowEnvelope, refreshWorkspace])
+
+  useEffect(() => {
+    if (!isLocalElectron) return
+    const unsub = transport.subscribeDesktopEvents?.((evt) => {
+      if (evt.type === 'notification.sound') {
+        playDesktopNotificationSound(evt.kind)
+        return
+      }
+      if (evt.type === 'settings.changed') {
+        useWorkspaceStore.setState({ settings: evt.settings })
+        return
+      }
+      if (evt.type === 'notification.clicked') {
+        void (async () => {
+          const ws = useWorkspaceStore.getState()
+          if (!ws.sessions.some((s) => s.id === evt.sessionId)) {
+            await ws.refreshWorkspace()
+          }
+          await useWorkspaceStore.getState().selectSession(evt.sessionId)
+        })().catch(() => {
+          // Ignore stale notification clicks for deleted sessions
+        })
+      }
+    })
+    return () => {
+      unsub?.()
+    }
+  }, [isLocalElectron])
 
   const shouldSubscribeTerminal =
     !useMobileLayout &&

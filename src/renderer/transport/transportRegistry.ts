@@ -1,5 +1,6 @@
 import type { EventEnvelope, TerminalEvent } from '@shared/events'
 import type { TransportMode } from '@shared/gateway'
+import type { DesktopHostEvent } from '@shared/ipc'
 import type { IPatchbayTransport } from '@shared/transport'
 
 export interface TransportChangeInfo {
@@ -9,6 +10,7 @@ export interface TransportChangeInfo {
 
 type SessionListener = (envelope: EventEnvelope) => void
 type TerminalListener = (event: TerminalEvent) => void
+type DesktopListener = (event: DesktopHostEvent) => void
 type TransportChangeListener = (info: TransportChangeInfo) => void
 
 let currentTransport: IPatchbayTransport | null = null
@@ -16,16 +18,20 @@ let currentMode: TransportMode = 'local-ipc'
 
 const sessionListeners = new Set<SessionListener>()
 const terminalListeners = new Set<TerminalListener>()
+const desktopListeners = new Set<DesktopListener>()
 const changeListeners = new Set<TransportChangeListener>()
 
 let unsubActiveSession: (() => void) | null = null
 let unsubActiveTerminal: (() => void) | null = null
+let unsubActiveDesktop: (() => void) | null = null
 
 function bindEventMultiplexers(target: IPatchbayTransport): void {
   unsubActiveSession?.()
   unsubActiveSession = null
   unsubActiveTerminal?.()
   unsubActiveTerminal = null
+  unsubActiveDesktop?.()
+  unsubActiveDesktop = null
 
   if (sessionListeners.size > 0) {
     unsubActiveSession = target.subscribeSessionEvents((envelope) => {
@@ -37,6 +43,13 @@ function bindEventMultiplexers(target: IPatchbayTransport): void {
   if (terminalListeners.size > 0) {
     unsubActiveTerminal = target.subscribeTerminalEvents((event) => {
       for (const listener of terminalListeners) {
+        listener(event)
+      }
+    })
+  }
+  if (desktopListeners.size > 0 && target.subscribeDesktopEvents) {
+    unsubActiveDesktop = target.subscribeDesktopEvents((event) => {
+      for (const listener of desktopListeners) {
         listener(event)
       }
     })
@@ -109,6 +122,25 @@ function subscribeTerminalEventsProxied(listener: TerminalListener): () => void 
   }
 }
 
+function subscribeDesktopEventsProxied(listener: DesktopListener): () => void {
+  const wasEmpty = desktopListeners.size === 0
+  desktopListeners.add(listener)
+  if (wasEmpty && currentTransport?.subscribeDesktopEvents && !unsubActiveDesktop) {
+    unsubActiveDesktop = currentTransport.subscribeDesktopEvents((event) => {
+      for (const fn of desktopListeners) {
+        fn(event)
+      }
+    })
+  }
+  return () => {
+    desktopListeners.delete(listener)
+    if (desktopListeners.size === 0) {
+      unsubActiveDesktop?.()
+      unsubActiveDesktop = null
+    }
+  }
+}
+
 /**
  * Thin dynamic proxy implementing IPatchbayTransport so all 15+ existing renderer modules
  * keep importing `transport` unchanged while supporting hot-swapping between ElectronIpcTransport
@@ -123,6 +155,9 @@ export function createTransportProxy(): IPatchbayTransport {
       }
       if (prop === 'subscribeTerminalEvents') {
         return subscribeTerminalEventsProxied
+      }
+      if (prop === 'subscribeDesktopEvents') {
+        return subscribeDesktopEventsProxied
       }
       const active = getActiveTransport()
       const value = active[prop as keyof IPatchbayTransport]

@@ -4,6 +4,7 @@ import type {
   AutoCompactOverride,
   CacheCategoryUsage,
   CacheStats,
+  DesktopCloseBehavior,
   ExternalIdePresetId,
   PatchbaySettings,
   TtlPolicyConfig
@@ -28,6 +29,14 @@ export interface SettingsDraftSnapshot {
   maxTokens: string
   contextRatio: string
   overridesText: string
+  closeBehavior: DesktopCloseBehavior
+  trayEnabled: boolean
+  notifEnabled: boolean
+  notifOnApproval: boolean
+  notifOnCompleted: boolean
+  notifOnError: boolean
+  notifSoundEnabled: boolean
+  notifDnd: boolean
 }
 
 export interface DirtySettingsAreas {
@@ -118,6 +127,8 @@ export const CACHE_CATEGORY_META: Record<CacheCategoryUsage['category'], CacheCa
 }
 
 export function buildSettingsDraftFromSettings(settings: PatchbaySettings): SettingsDraftSnapshot {
+  const desktop = settings.desktop
+  const notif = desktop?.notifications
   return {
     defaultEngine: settings.defaultEngine,
     defaultMode: settings.defaultMode,
@@ -130,7 +141,15 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     contextRatio: settings.autoCompact.contextRatio
       ? String(Math.round(settings.autoCompact.contextRatio * 100))
       : '',
-    overridesText: JSON.stringify(settings.autoCompact.overrides ?? {}, null, 2)
+    overridesText: JSON.stringify(settings.autoCompact.overrides ?? {}, null, 2),
+    closeBehavior: desktop?.closeBehavior ?? 'ask',
+    trayEnabled: desktop?.trayEnabled ?? true,
+    notifEnabled: notif?.enabled ?? true,
+    notifOnApproval: notif?.onApproval ?? true,
+    notifOnCompleted: notif?.onCompleted ?? true,
+    notifOnError: notif?.onError ?? true,
+    notifSoundEnabled: notif?.soundEnabled ?? false,
+    notifDnd: notif?.dnd ?? false
   }
 }
 
@@ -164,7 +183,16 @@ export function getDirtySettingsAreas(
   current: SettingsDraftSnapshot
 ): DirtySettingsAreas {
   const defaultsChanged =
-    baseline.defaultEngine !== current.defaultEngine || baseline.defaultMode !== current.defaultMode
+    baseline.defaultEngine !== current.defaultEngine ||
+    baseline.defaultMode !== current.defaultMode ||
+    baseline.closeBehavior !== current.closeBehavior ||
+    baseline.trayEnabled !== current.trayEnabled ||
+    baseline.notifEnabled !== current.notifEnabled ||
+    baseline.notifOnApproval !== current.notifOnApproval ||
+    baseline.notifOnCompleted !== current.notifOnCompleted ||
+    baseline.notifOnError !== current.notifOnError ||
+    baseline.notifSoundEnabled !== current.notifSoundEnabled ||
+    baseline.notifDnd !== current.notifDnd
   const svnChanged = baseline.svnPath.trim() !== current.svnPath.trim()
   const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
   const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))

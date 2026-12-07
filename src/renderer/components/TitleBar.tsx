@@ -1,5 +1,7 @@
-import React, { useCallback, useMemo } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import {
+  Bell,
+  BellOff,
   ChevronRight,
   GitBranch,
   PanelLeft,
@@ -25,8 +27,17 @@ import {
 } from '../utils/layoutClamp'
 
 export const TitleBar: React.FC = () => {
-  const { projects, sessions, selectedProjectId, activeSessionId, selectSession, setSettingsOpen } =
-    useWorkspaceStore()
+  const {
+    projects,
+    sessions,
+    selectedProjectId,
+    activeSessionId,
+    settings,
+    selectSession,
+    setSettingsOpen,
+    updateSettings
+  } = useWorkspaceStore()
+  const [togglingDnd, setTogglingDnd] = useState(false)
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
   const {
     leftCollapsed,
@@ -128,6 +139,55 @@ export const TitleBar: React.FC = () => {
       })
     }
   }, [activeProject])
+
+  const isDesktopLocalMode = isLocalElectron && !caps.isRemote
+  const dndEnabled = settings?.desktop?.notifications?.dnd === true
+
+  const handleToggleDnd = useCallback(async () => {
+    if (!isDesktopLocalMode || togglingDnd) return
+    const currentDesktop = settings?.desktop ?? {
+      closeBehavior: 'ask' as const,
+      trayEnabled: true,
+      notifications: {
+        enabled: true,
+        onApproval: true,
+        onCompleted: true,
+        onError: true,
+        soundEnabled: false,
+        dnd: false
+      }
+    }
+    const nextDnd = !currentDesktop.notifications.dnd
+    setTogglingDnd(true)
+    try {
+      await updateSettings({
+        desktop: {
+          ...currentDesktop,
+          notifications: {
+            ...currentDesktop.notifications,
+            dnd: nextDnd
+          }
+        }
+      })
+      pushToast({
+        id: 'titlebar-dnd-toggle',
+        tone: nextDnd ? 'warn' : 'info',
+        message: nextDnd
+          ? '已开启免打扰：窗口失焦时静默桌面通知与提示音'
+          : '已关闭免打扰：恢复桌面通知推送',
+        durationMs: 2200
+      })
+    } catch (err) {
+      pushToast({
+        id: 'titlebar-dnd-toggle',
+        tone: 'error',
+        message: `切换免打扰失败：${err instanceof Error ? err.message : String(err)}`,
+        durationMs: 3000
+      })
+    } finally {
+      setTogglingDnd(false)
+    }
+  }, [isDesktopLocalMode, togglingDnd, settings, updateSettings])
 
   const leftShortcut = formatPrimaryShortcut('B', platformHint)
   const rightShortcut = formatPrimaryShortcut('J', platformHint)
@@ -239,6 +299,28 @@ export const TitleBar: React.FC = () => {
           >
             <Radio size={13} strokeWidth={1.9} />
             <span>{caps.isRemote ? '远程已连' : '远程主机'}</span>
+          </button>
+        )}
+
+        {isDesktopLocalMode && (
+          <button
+            type="button"
+            className={`icon-btn titlebar-btn titlebar-dnd-btn ${dndEnabled ? 'is-dnd' : ''}`}
+            disabled={togglingDnd}
+            title={
+              dndEnabled
+                ? '免打扰已开启（点击恢复失焦桌面通知与提示音）'
+                : '免打扰已关闭（点击静默窗口失焦桌面通知与提示音）'
+            }
+            aria-label={dndEnabled ? '关闭桌面通知免打扰' : '开启桌面通知免打扰'}
+            aria-pressed={dndEnabled}
+            onClick={() => void handleToggleDnd()}
+          >
+            {dndEnabled ? (
+              <BellOff size={15} strokeWidth={1.85} />
+            ) : (
+              <Bell size={15} strokeWidth={1.75} />
+            )}
           </button>
         )}
 

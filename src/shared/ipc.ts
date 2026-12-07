@@ -1,6 +1,26 @@
 export const IPC_INVOKE_CHANNEL = 'patchbay:invoke' as const
 export const IPC_SESSION_EVENT_CHANNEL = 'patchbay:session-event' as const
 export const IPC_TERMINAL_EVENT_CHANNEL = 'patchbay:terminal-event' as const
+export const IPC_DESKTOP_EVENT_CHANNEL = 'patchbay:desktop-event' as const
+
+export type DesktopNotificationKind = 'approval' | 'completed' | 'error'
+
+export type DesktopHostEvent =
+  | {
+      type: 'notification.clicked'
+      sessionId: string
+      projectId?: string | null
+      kind: DesktopNotificationKind
+    }
+  | {
+      type: 'notification.sound'
+      sessionId: string
+      kind: DesktopNotificationKind
+    }
+  | {
+      type: 'settings.changed'
+      settings: import('./types').PatchbaySettings
+    }
 
 export interface IpcInvokePayload {
   method: string
