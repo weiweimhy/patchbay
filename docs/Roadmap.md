@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P6.9 [CHECKPOINT] 已完成（移动端 PWA 与 RemotePairingGate 全面加固及 P6 全工作台回归收口），待人工实机核验 M-P6.1 / M-P6.2`
-- **最新交接**：[handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md](handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md)（P6 逐面板深度审计与施工图见 [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md)）
-- **下一步直接执行**：当前 P0–P6 自动阶段队列已全部闭环并通过全量 `typecheck` / `test:run` / `build` 回归；请按下方人工核验清单开展桌面端与移动端真机核验（`M-P5.1`/`M-P5.2`/`M-P6.1`/`M-P6.2`），或启动下一里程碑规划。
+- **当前阶段**：`P7 已定稿施工图，待自动推进 P7.1–P7.8（防事故守护、长程运行效率与多窗审阅闭环）`
+- **最新交接**：[handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md](handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md)（P7 施工图见 [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md)）
+- **下一步直接执行**：启动 `P7.1`（运行中关窗保护、系统托盘驻留与桌面原生通知 / 免打扰），连续推进至 `P7.8 [CHECKPOINT]` 后开展人工实机核验（`M-P7.1` / `M-P7.2`）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -28,6 +28,8 @@
 | `M-P5.2` | P5.9 | P5 移动端真机验收：iOS/Android 真机配对 8 位格式化与连通测试、`16px` 防缩放与相册选图、退出二次确认、固定审批浮层二段防误点与 Diff 行号横滚高亮 | 待真机实测 |
 | `M-P6.1` | P6.9 | P6 桌面端全链路核验：折右栏自动展开与 ``Ctrl+` `` 终端直达、左栏行级拖拽与分组排序、中栏会话内搜索/流式长代码实时可见/回到底部稳固吸底、右栏会话变更总览/文件内搜索与跳行/折叠未改行/切 Tab 保滚、300px 窄宽 Blame 与终端 `Ctrl+F`/字号持久、设置与报表防呆 | 待手测 |
 | `M-P6.2` | P6.9 | P6 移动端真机核验：配对页软键盘完整可滚与零草稿残留退出、横屏看 Diff 锁定移动态、二段确认琥珀色不丢高亮、切 Tab 保活待发图片与滚动位、输入直点发送无漂移及审批浮层折叠 | 待真机实测 |
+| `M-P7.1` | P7.8 | P7 运行守护实机核验：运行中关窗保护弹窗与托盘最小化/恢复、窗口失焦 OS 原生通知点击直达与 DND 静默、追问队列连续发送与异常暂停、看门狗告警与 Workflow 预算熔断、长会话轮次大纲跳转与项目审批白名单放行/高危拦截 | 待手测 |
+| `M-P7.2` | P7.8 | P7 数据与多窗实机核验：`.patchbay-backup.json.gz` 导出与安全还原往返、扫描导入本机真实 `codex`/`agy` 历史且零脏文本泄漏、右键新窗口打开项目与独立弹出审阅窗双屏并行互不干扰 | 待手测 |
 
 ---
 
@@ -43,6 +45,7 @@
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 5 / 5 *(待 M-P4.3b)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 | **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 10 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 | **P6** | 深度体验升级与状态稳定性治理 | 按需连续推进 | 9 / 9 *(待 M-P6.1/6.2)* | 根除全仓并发竞态/卸载丢状态/焦点穿透与窄宽截断；补齐会话内与文件/终端内搜索、桌面端会话变更总览、CM6 折叠未改行、左栏分组排序、Workflow 实时耗时、设置/报表防呆与移动端保活零残留（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有 42 套与 P6 新增单测零回归、完成桌面与移动真机核验 | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
+| **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 按需连续推进 | 0 / 8 *(待启动)* | 基于主流 AI 客户端社区痛点补齐关窗保护与系统托盘、OS 原生通知/DND、运行中追问队列、Thinking 假死看门狗与 Workflow 预算熔断、长会话轮次大纲与外部手改回撤强护栏、项目/会话级审批白名单与高危硬拦截、本地轮转备份与安全还原、本机 CLI 历史干净导入及多窗口/独立审阅窗（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有全部静态与功能单测零回归、完成 P7 实机核验 `M-P7.1`/`M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 
 ### 推进原则
 
@@ -129,6 +132,17 @@
 - [x] **P6.7** `VcsPanel` 与 `TerminalPanel` 窄宽/状态保活与高频操作升级（修复 325px Blame 遮死正文、VCS 状态上移防切 Diff 丢草稿与锁死 History、SVN 未跟踪拦截与不可逆提交确认、过滤可见全选与智能批量 Discard；修复 `TerminalPanel` 闭包失效与清屏防复活、字号持久与重置、自动聚焦、标签重命名/重启保位、零依赖 `Ctrl+F` 输出搜索与单处重启） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P6.7-vcs-and-terminal-upgrade.md](handoff/P6.7-vcs-and-terminal-upgrade.md)
 - [x] **P6.8** `GlobalPluginDock`、配置/向导、用量报表与远程连接弹窗全链路加固（五大弹窗初始焦点；插件栏状态清理/防 `Esc` 劫持/拖拽预算与键盘 ARIA；向导防重测洗白与固定底栏；设置 SVN 验测防落盘/接入远程脏保护/补默认引擎模式与非法覆写拦截；网关发码防并发与审计全字段；报表竞态/分页越界/Blob 导出与上下文列；远程换票即清废码与协议补全） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P6.8-dock-settings-usage-remote-hardening.md](handoff/P6.8-dock-settings-usage-remote-hardening.md)
 - [x] **P6.9** [CHECKPOINT] 移动端 PWA 与 `RemotePairingGate` 全面加固及 P6 全工作台回归收口（配对页溢出可滚/去 `maxLength` 防截断/12s 超时/零草稿残留退出、修复全局 hover 冲掉移动端二段确认高亮、Tab 隐藏保活与横屏锁移动态、Chat 防失焦漂移/弱网防串草稿/显附件/审批折叠、Changes 重试保完整与动态省流缓存、Board 状态同步） *(收口暂停见 `M-P6.1` / `M-P6.2`)* | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P6.9-mobile-pwa-hardening-and-p6-closure.md](handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md)
+
+### P7：防事故守护、长程运行效率与多窗审阅闭环 *(零新增依赖 / 零 Schema 变更)*
+
+- [ ] **P7.1** 运行中关窗保护、系统托盘驻留与桌面原生通知 / 免打扰（`TrayAndCloseGuard` 活跃任务拦截与记住选择、系统托盘状态摘要与安全退出、`DesktopNotificationService` 失焦分事件防抖推送点击直达、Web Audio 轻量提示音、TitleBar DND 开关与设置页集成） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P7.2** 运行中追问队列（Follow-up Queue）全链路闭环（按会话隔离 `followUpQueueStore` 持久化、`PromptComposer` 运行态入队/编辑/调序/删改/插队、`ChatPane` 仅在正常完成且无待审批无报错时单次安全出队与异常/主动中止自动暂停防死锁） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [ ] **P7.3** Thinking 假死看门狗与 Workflow 预算/轮次熔断守卫（`TurnWatchdog` 流式心跳检测与审批态暂停、中栏非阻塞告警条与中止/一键 Resume、`WorkflowOrchestrator` `maxTotalTokens`/`maxStepsExecuted` 累计熔断跳过后续步及 `WorkflowCanvas`/`SettingsModal` 配置入口） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P7.4** 长会话轮次大纲（Turn Outline）与外部手改回撤强护栏（`turnOutline` 聚合与 `TurnOutlinePopover` 快筛/键盘跳转虚拟滚动脉冲定位、`CodeMirrorDiffView` 外部冲突态全部回撤高危强警告与「采纳当前磁盘为新基线」安全操作） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [ ] **P7.5** 项目与会话级审批白名单规则与高危命令硬拦截（`ApprovalRuleEngine` 不可绕过高危命令/凭证路径硬拦截、远端强制禁自动放行、`PatchbayCore` 自动放行与审计落盘、审批卡片快捷加白与 `SettingsModal` 规则管理及 `RemotePolicyGuard` 门禁） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P7.6** 本地数据自动轮转备份、SQLite 完整性自检与一键导出/还原（`PRAGMA quick_check`、`better-sqlite3` 热备轮转至私有 `backups/`、`.patchbay-backup.json.gz` 脱敏剔除 `remote_devices` 与 SHA256 校验、还原前拍 `pre-restore` 应急备份与 `SettingsModal` 管理卡片及远端禁止） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P7.7** 本机 CLI（`agy` / `codex`）历史会话只读扫描与干净导入（`CliHistoryImportService` 只读扫描与凭据黑名单跳过、剥离 `<system-reminder>`/`<environment_context>`/compaction 脏块、去重落库为只读参考会话及 `CliHistoryImportModal` 批量导入向导） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P7.8** [CHECKPOINT] 多窗口 / 独立弹出审阅窗口与 P7 全工作台回归收口（`WindowRegistry` 共享单一 `PatchbayCore` 多窗与安全事件广播、右键「在新窗口打开项目」与右栏「独立审阅窗」弹出、辅窗关闭不触发主窗退出及全量回归收口） *(收口暂停见 `M-P7.1` / `M-P7.2`)* | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 
 ---
 

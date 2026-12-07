@@ -68,4 +68,5 @@
 | 规划或执行 P4 远程访问与多端协同 | [docs/specs/07-P4远程访问与多端施工图.md](docs/specs/07-P4远程访问与多端施工图.md) |
 | 规划或执行 P5 全工作台面板体验精修 | [docs/specs/08-P5全工作台面板体验精修施工图.md](docs/specs/08-P5全工作台面板体验精修施工图.md) |
 | 规划或执行 P6 深度体验升级与状态稳定性治理 | [docs/specs/09-P6深度体验升级与状态稳定性施工图.md](docs/specs/09-P6深度体验升级与状态稳定性施工图.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/P5.9-mobile-pwa-and-pairing-gate.md](docs/handoff/P5.9-mobile-pwa-and-pairing-gate.md) |
+| 规划或执行 P7 防事故守护、长程运行效率与多窗审阅闭环 | [docs/specs/10-P7防事故守护与长程运行效率施工图.md](docs/specs/10-P7防事故守护与长程运行效率施工图.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md](docs/handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md) |
