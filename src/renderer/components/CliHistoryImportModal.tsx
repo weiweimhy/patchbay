@@ -584,6 +584,10 @@ export const CliHistoryImportModal: React.FC = () => {
             <div className="cli-import-list" role="list" aria-label="可导入的 CLI 历史会话列表">
               {scanning && !scanResult ? (
                 <div className="cli-import-empty">正在只读扫描本机 CLI 历史目录…</div>
+              ) : scanError && !scanResult ? (
+                <div className="cli-import-empty">
+                  扫描失败，请查看上方错误信息后重试。
+                </div>
               ) : visibleCandidates.length === 0 ? (
                 <div className="cli-import-empty">
                   {scanResult && scanResult.candidates.length > 0

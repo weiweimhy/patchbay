@@ -576,6 +576,54 @@ function inferEngineFromPath(sourcePath: string): EngineId | null {
   return null
 }
 
+function inferExternalSessionIdFromPath(sourcePath: string): string | null {
+  const norm = sourcePath.replace(/\\/g, '/')
+  const brainMatch = norm.match(
+    /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/i
+  )
+  if (brainMatch?.[1]) {
+    return brainMatch[1].trim() || null
+  }
+  return null
+}
+
+function unwrapMaybeJsonString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(trimmed)
+      if (typeof decoded === 'string' && decoded.trim()) {
+        return decoded.trim()
+      }
+    } catch {
+      // Fall through to raw trimmed text
+    }
+  }
+  return trimmed
+}
+
+function extractAgyToolCallSummary(toolCalls: unknown): string {
+  if (!Array.isArray(toolCalls)) return ''
+  const parts: string[] = []
+  for (const item of toolCalls) {
+    const tc = asRecord(item)
+    if (!tc) continue
+    const name = typeof tc.name === 'string' ? tc.name.trim().toLowerCase() : ''
+    const args = asRecord(tc.args)
+    if (!args) continue
+    if (name === 'notify_user') {
+      const msg = unwrapMaybeJsonString(args.Message ?? args.message)
+      if (msg) parts.push(msg)
+    } else if (name === 'finish') {
+      const summary = unwrapMaybeJsonString(args.summary)
+      if (summary) parts.push(summary)
+    }
+  }
+  return parts.join('\n\n')
+}
+
 export function parseCliHistoryJsonlContent(params: {
   content: string
   sourcePath: string
@@ -792,7 +840,39 @@ export function parseCliHistoryJsonlContent(params: {
       continue
     }
 
-    // ---- Format B / C: Antigravity transcript or Generic JSONL ----
+    // ---- Format B: Antigravity step-log transcript (USER_INPUT / PLANNER_RESPONSE) ----
+    if (topType === 'user_input') {
+      detectedFormat = 'agy-transcript'
+      detectedEngine = detectedEngine ?? 'agy'
+      const extracted = extractTextFromContentValue(obj.content ?? obj.text ?? obj.message)
+      pushCleanMessage(genericMessages, 'user', extracted.text, undefined, lineTs)
+      continue
+    }
+    if (topType === 'planner_response') {
+      detectedFormat = 'agy-transcript'
+      detectedEngine = detectedEngine ?? 'agy'
+      const extracted = extractTextFromContentValue(obj.content ?? obj.response ?? obj.text)
+      const fallbackToolSummary = extracted.text ? '' : extractAgyToolCallSummary(obj.tool_calls)
+      const assistantText = extracted.text || fallbackToolSummary
+      const explicitThinking = pickString(obj, ['thinking', 'reasoning']) ?? extracted.thinking
+      if (assistantText) {
+        pushCleanMessage(genericMessages, 'assistant', assistantText, explicitThinking, lineTs)
+      } else {
+        stats.droppedNoiseRecords += 1
+      }
+      continue
+    }
+    if (
+      (topType === 'generic' || topType === 'error_message' || topType === 'system_message') &&
+      ('step_index' in obj || typeof obj.source === 'string')
+    ) {
+      detectedFormat = detectedFormat ?? 'agy-transcript'
+      detectedEngine = detectedEngine ?? 'agy'
+      stats.droppedNoiseRecords += 1
+      continue
+    }
+
+    // ---- Format B2 / C: Antigravity role transcript or Generic JSONL ----
     if (
       topType === 'session_start' ||
       topType === 'metadata' ||
@@ -871,8 +951,10 @@ export function parseCliHistoryJsonlContent(params: {
   const fileName = path.basename(params.sourcePath)
   const resolvedStartedAt = Number.isFinite(startedAt) ? startedAt : params.fileMtimeMs
   const resolvedUpdatedAt = updatedAt > 0 ? updatedAt : params.fileMtimeMs
+  const resolvedExternalSessionId =
+    externalSessionId ?? inferExternalSessionIdFromPath(params.sourcePath)
   const importSourceHash = computeImportSourceHash({
-    externalSessionId,
+    externalSessionId: resolvedExternalSessionId,
     rawContentSha256
   })
 
@@ -883,7 +965,7 @@ export function parseCliHistoryJsonlContent(params: {
     sourcePath: path.resolve(params.sourcePath),
     fileName,
     fileSizeBytes: params.fileSizeBytes,
-    externalSessionId,
+    externalSessionId: resolvedExternalSessionId,
     title: deriveTitle(explicitTitle, messages, fileName),
     previewText: derivePreview(messages),
     cwd,
@@ -1048,6 +1130,7 @@ export class CliHistoryImportService {
 
     const entryNames = new Set(entries.map((e) => e.name.toLowerCase()))
     const hasCompactTranscript = entryNames.has('transcript.jsonl')
+    const hasTranscriptLog = hasCompactTranscript || entryNames.has('transcript_full.jsonl')
 
     for (const entry of entries) {
       if (collected.length >= this.maxScanFiles) break
@@ -1065,6 +1148,9 @@ export class CliHistoryImportService {
 
       if (entry.isDirectory()) {
         if (lowerName === 'node_modules' || lowerName === '.git' || lowerName === '.svn') {
+          continue
+        }
+        if (hasTranscriptLog && lowerName === 'chunks') {
           continue
         }
         this.collectFilesFromRoot(

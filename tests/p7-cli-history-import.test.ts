@@ -456,6 +456,179 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     ])
   })
 
+  it('parses real Antigravity step-log transcripts (USER_INPUT / PLANNER_RESPONSE), skips chunks/, and extracts UUID from brain path', () => {
+    const fakeHome = makeTempDir('patchbay-p77-agy-steplog-')
+    const convUuidA = '091f6e5e-3b4a-4a3d-a3ec-24a106470e28'
+    const convUuidB = '1037f671-c37a-407e-84b9-ebcf9eda3f2c'
+
+    // Session A: standard USER_INPUT + intermediate tool-call PLANNER_RESPONSE + GENERIC + final PLANNER_RESPONSE content
+    const logsDirA = path.join(
+      fakeHome,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      convUuidA,
+      '.system_generated',
+      'logs'
+    )
+    const chunksDirA = path.join(logsDirA, 'chunks', 'transcript')
+    fs.mkdirSync(chunksDirA, { recursive: true })
+
+    const transcriptA = [
+      JSON.stringify({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: '2026-12-05T08:13:11Z',
+        content: '<USER_REQUEST>\n分析实时行情解码层的兼容问题\n</USER_REQUEST>'
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-05T08:13:12Z',
+        model: 'gemini-4-neon-high',
+        thinking: '先读取 reader.go 确认解码路径',
+        tool_calls: [{ name: 'read_file', args: { Path: '"internal/realtime/reader.go"' } }]
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-12-05T08:13:15Z',
+        content: 'Created At: 2026-12-05T16:13:15+08:00\nCompleted At: 2026-12-05T16:13:15+08:00'
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: 'SYSTEM',
+        type: 'ERROR_MESSAGE',
+        status: 'DONE',
+        created_at: '2026-12-05T08:13:16Z',
+        error: 'transient warning'
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-05T08:13:20Z',
+        model: 'gemini-4-neon-high',
+        thinking: '已定位到字段映射缺失',
+        content: '已完成排查：遗留东财字段在合并时被覆盖，建议按优先级去重。'
+      })
+    ].join('\n')
+
+    const transcriptAPath = path.join(logsDirA, 'transcript.jsonl')
+    fs.writeFileSync(transcriptAPath, transcriptA, 'utf8')
+    fs.writeFileSync(path.join(logsDirA, 'transcript_full.jsonl'), transcriptA, 'utf8')
+    fs.writeFileSync(path.join(chunksDirA, 'chunk_0001.jsonl'), transcriptA, 'utf8')
+
+    // Session B: worker session ending with finish tool_call summary (no plain PLANNER_RESPONSE.content)
+    const logsDirB = path.join(
+      fakeHome,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      convUuidB,
+      '.system_generated',
+      'logs'
+    )
+    fs.mkdirSync(logsDirB, { recursive: true })
+    const transcriptB = [
+      JSON.stringify({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: '2026-12-06T09:00:00Z',
+        content: '<USER_REQUEST>执行 M6-1.1 阶段迁移</USER_REQUEST>'
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-06T09:10:00Z',
+        model: 'gemini-4-neon-high',
+        thinking: '所有验证通过，调用 finish 收尾',
+        tool_calls: [
+          {
+            name: 'finish',
+            args: {
+              stage_id: '"M6-1.1"',
+              summary: '"已完成多源实时读取迁移并通过全部单测。"'
+            }
+          }
+        ]
+      })
+    ].join('\n')
+    fs.writeFileSync(path.join(logsDirB, 'transcript.jsonl'), transcriptB, 'utf8')
+
+    const core = makeCore({ homeDir: fakeHome })
+    const proj = core.createProject({ name: 'Repo', rootPath: makeTempDir('patchbay-p77-agy-repo-') })
+
+    const scanRes = core.scanCliHistory()
+    // Exactly 2 sessions; transcript_full.jsonl and chunks/ must be skipped cleanly
+    expect(scanRes.candidates).toHaveLength(2)
+    expect(scanRes.skipped).toHaveLength(0)
+
+    const candA = scanRes.candidates.find((c) => c.externalSessionId === convUuidA)!
+    const candB = scanRes.candidates.find((c) => c.externalSessionId === convUuidB)!
+    expect(candA).toBeTruthy()
+    expect(candB).toBeTruthy()
+
+    expect(candA.engine).toBe('agy')
+    expect(candA.sourceFormat).toBe('agy-transcript')
+    expect(candA.model).toBe('gemini-4-neon-high')
+    expect(candA.messageCount).toBe(2)
+    expect(candA.title).toContain('分析实时行情解码层的兼容问题')
+    expect(candA.cleanupStats.droppedNoiseRecords).toBeGreaterThanOrEqual(3)
+
+    expect(candB.engine).toBe('agy')
+    expect(candB.messageCount).toBe(2)
+
+    const imp = core.importCliHistory({
+      items: [
+        { sourcePath: candA.sourcePath, projectId: proj.id },
+        { sourcePath: candB.sourcePath, projectId: proj.id }
+      ]
+    })
+    expect(imp.importedCount).toBe(2)
+    const msgsA = core.getSessionMessages(imp.results[0].sessionId!)
+    expect(msgsA.map((m) => [m.role, m.content])).toEqual([
+      ['user', '分析实时行情解码层的兼容问题'],
+      ['assistant', '已完成排查：遗留东财字段在合并时被覆盖，建议按优先级去重。']
+    ])
+    expect(msgsA[1].thinking).toBe('已定位到字段映射缺失')
+
+    const msgsB = core.getSessionMessages(imp.results[1].sessionId!)
+    expect(msgsB.map((m) => [m.role, m.content])).toEqual([
+      ['user', '执行 M6-1.1 阶段迁移'],
+      ['assistant', '已完成多源实时读取迁移并通过全部单测。']
+    ])
+
+    // Appending a new turn to Session A keeps the same UUID-based importSourceHash (dedup remains stable)
+    fs.appendFileSync(
+      transcriptAPath,
+      `\n${JSON.stringify({
+        step_index: 5,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: '2026-12-05T08:15:00Z',
+        content: '继续补充压测'
+      })}`,
+      'utf8'
+    )
+    const rescan = core.scanCliHistory()
+    const candAAfter = rescan.candidates.find((c) => c.externalSessionId === convUuidA)!
+    expect(candAAfter.importSourceHash).toBe(candA.importSourceHash)
+    expect(candAAfter.alreadyImported).toBe(true)
+  })
+
   it('denies all CLI history import RPCs remotely in RemotePolicyGuard (L3 host-only) and verifies UI wiring', () => {
     const paths = createPatchbayPaths(makeTempDir('patchbay-p77-policy-'))
     paths.ensureBaseDirs()
