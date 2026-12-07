@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Laptop, RefreshCw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { confirmAction } from '../stores/dialogStore'
@@ -6,6 +6,7 @@ import { useRemoteHostStore } from '../stores/remoteHostStore'
 import { getActiveTransport } from '../transport/ElectronIpcTransport'
 import { WebSocketTransport } from '../transport/WebSocketTransport'
 import {
+  completeRemoteHostBaseUrl,
   deriveHostConnectionBanner,
   detectDefaultDesktopDeviceName,
   formatPairingCodeDisplay,
@@ -58,9 +59,20 @@ export const RemoteHostConnectView: React.FC = () => {
   const [localErr, setLocalErr] = useState<string | null>(null)
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null)
   const [editingAliasDraft, setEditingAliasDraft] = useState('')
+  const baseUrlInputRef = useRef<HTMLInputElement | null>(null)
 
   const codeValidation = useMemo(() => getPairingCodeValidationState(codeInput), [codeInput])
   const pairingCodeReady = isValidPairingCode(codeInput)
+
+  // Reset transient feedback, QR paste drawer, and inline rename draft on open/close
+  useEffect(() => {
+    setLocalMsg(null)
+    setLocalErr(null)
+    setEditingAliasId(null)
+    setEditingAliasDraft('')
+    setShowQrPaste(false)
+    setQrPasteInput('')
+  }, [connectViewOpen])
 
   if (!connectViewOpen) return null
 
@@ -86,15 +98,30 @@ export const RemoteHostConnectView: React.FC = () => {
     setLocalErr(null)
     setLocalMsg(null)
     clearError()
+    const completedUrl = completeRemoteHostBaseUrl(baseUrlInput)
+    if (!completedUrl) {
+      setLocalErr('请输入主机隧道地址（如 my-pc.tailnet.ts.net 或 https://...）。')
+      return
+    }
+    if (completedUrl !== baseUrlInput) {
+      setBaseUrlInput(completedUrl)
+    }
     if (!pairingCodeReady) {
       setLocalErr('请输入有效的 8 位一次性配对码（不含易混淆字符 0/1/I/L/O）。')
       return
     }
+    if (!deviceNameInput.trim()) {
+      setLocalErr('请输入本副机设备名称（用于主机设备列表与审计溯源）。')
+      return
+    }
     const created = await pairAndConnect({
       alias: aliasInput,
-      baseUrl: baseUrlInput,
+      baseUrl: completedUrl,
       code: codeInput,
-      deviceName: deviceNameInput
+      deviceName: deviceNameInput.trim(),
+      onPaired: () => {
+        setCodeInput('')
+      }
     })
     if (created) {
       setAliasInput('')
@@ -150,6 +177,7 @@ export const RemoteHostConnectView: React.FC = () => {
       busy={busy}
       ariaLabel="连接远程主机（Remote Host 模式）"
       cardClassName="remote-host-modal"
+      initialFocusRef={baseUrlInputRef}
     >
       <div className="panel-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
@@ -390,12 +418,20 @@ export const RemoteHostConnectView: React.FC = () => {
 
           <div className="remote-host-form-grid">
             <label className="gateway-field">
-              <span>主机隧道地址（必填，http:// 或 https://）</span>
+              <span>主机隧道地址（必填，裸域名失焦自动补全 https://）</span>
               <input
-                type="url"
+                ref={baseUrlInputRef}
+                type="text"
+                inputMode="url"
                 value={baseUrlInput}
                 onChange={(e) => setBaseUrlInput(e.target.value)}
-                placeholder="https://my-pc.tailnet.ts.net 或 http://127.0.0.1:39281"
+                onBlur={() => {
+                  const completed = completeRemoteHostBaseUrl(baseUrlInput)
+                  if (completed && completed !== baseUrlInput) {
+                    setBaseUrlInput(completed)
+                  }
+                }}
+                placeholder="my-pc.tailnet.ts.net 或 http://127.0.0.1:39281"
                 disabled={busy}
                 required
               />
@@ -424,7 +460,6 @@ export const RemoteHostConnectView: React.FC = () => {
               <input
                 type="text"
                 spellCheck={false}
-                maxLength={9}
                 className={`remote-host-code-input ${
                   codeValidation.status === 'valid'
                     ? 'valid'
@@ -484,6 +519,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
     mode,
     profiles,
     activeProfileId,
+    busy,
     syncFeedback,
     openConnectView,
     retryReconnectNow,
@@ -558,6 +594,12 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
         ? 'var(--red)'
         : 'var(--amber)'
 
+  const policySummaryTooltip = useMemo(
+    () => policyBadges.map((b) => `${b.label}：${b.title}`).join('\n'),
+    [policyBadges]
+  )
+  const actionsDisabled = busy || reconnectingManual
+
   return (
     <div className="remote-host-chrome" role="region" aria-label="远程主机连接状态栏">
       <div className="remote-desktop-strip">
@@ -569,7 +611,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
           <span className="badge remote-strip-host-badge ellipsis" title={hostTooltip}>
             {hostLabel}
           </span>
-          <div className="remote-strip-policies">
+          <div className="remote-strip-policies" title={policySummaryTooltip}>
             {policyBadges.map((b) => (
               <span
                 key={b.label}
@@ -585,12 +627,13 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
         <div className="remote-strip-actions">
           {isLocalElectron ? (
             <>
-              <button type="button" onClick={openConnectView}>
+              <button type="button" disabled={actionsDisabled} onClick={openConnectView}>
                 切换远程主机
               </button>
               <button
                 type="button"
                 className="primary"
+                disabled={actionsDisabled}
                 onClick={() => void switchToLocal('已切回本地工作台。')}
               >
                 切回本地工作台
@@ -599,12 +642,17 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
           ) : (
             <>
               {onSwitchToMobile && (
-                <button type="button" onClick={onSwitchToMobile}>
+                <button type="button" disabled={actionsDisabled} onClick={onSwitchToMobile}>
                   切换手机轻量视图
                 </button>
               )}
               {onBrowserSignOut && (
-                <button type="button" className="danger" onClick={onBrowserSignOut}>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={actionsDisabled}
+                  onClick={onBrowserSignOut}
+                >
                   退出远程连接
                 </button>
               )}
@@ -627,7 +675,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
               <button
                 type="button"
                 className="primary"
-                disabled={reconnectingManual}
+                disabled={actionsDisabled}
                 onClick={() => void handleManualReconnect()}
               >
                 <RefreshCw size={12} className={reconnectingManual ? 'spin' : undefined} />
@@ -635,20 +683,21 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
               </button>
             )}
             {banner.showRepairAction && isLocalElectron && (
-              <button type="button" onClick={openConnectView}>
+              <button type="button" disabled={actionsDisabled} onClick={openConnectView}>
                 重新配对主机
               </button>
             )}
             {!isLocalElectron &&
               onBrowserSignOut &&
               (banner.showRepairAction || banner.showReconnectNow || banner.tone === 'danger') && (
-                <button type="button" onClick={onBrowserSignOut}>
+                <button type="button" disabled={actionsDisabled} onClick={onBrowserSignOut}>
                   返回配对页
                 </button>
               )}
             {banner.showSwitchLocal && isLocalElectron && (
               <button
                 type="button"
+                disabled={actionsDisabled}
                 onClick={() => void switchToLocal('主机暂不可达，已切回本地工作台。')}
               >
                 切回本地工作台

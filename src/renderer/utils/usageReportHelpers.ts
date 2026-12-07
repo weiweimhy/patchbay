@@ -1,5 +1,11 @@
 import type { EngineId } from '@shared/events'
-import type { UsageTotals, UsageTrendBucket } from '@shared/types'
+import type {
+  Project,
+  UsageProjectBreakdown,
+  UsageTimeGranularity,
+  UsageTotals,
+  UsageTrendBucket
+} from '@shared/types'
 
 export type UsageDatePreset = 'all' | 'today' | '7d' | '30d' | 'custom'
 
@@ -224,6 +230,13 @@ export function buildTrendChartModel(trend: ReadonlyArray<UsageTrendBucket>): Tr
   const scaleMax = Math.max(1, maxTokens)
   const midTokens = Math.round(maxTokens / 2)
 
+  const years = new Set<string>()
+  for (const b of trend) {
+    const ym = /^(\d{4})-/.exec(b.bucketKey)
+    if (ym) years.add(ym[1])
+  }
+  const spansMultipleYears = years.size > 1
+
   const bars: TrendBarMetric[] = trend.map((bucket) => {
     const safeTotal = Math.max(0, bucket.totalTokens)
     const safeCached = Math.max(0, bucket.cachedReadTokens)
@@ -234,8 +247,12 @@ export function buildTrendChartModel(trend: ReadonlyArray<UsageTrendBucket>): Tr
       : Math.round(Math.max(4, Math.min(100, rawTotalPct)) * 10) / 10
     const cachedRatio = safeTotal > 0 ? Math.max(0, Math.min(1, safeCached / safeTotal)) : 0
     const cachedHeightPct = Math.round(cachedRatio * 1000) / 10
-    const shortLabel =
-      bucket.bucketKey.length > 7 ? bucket.bucketKey.slice(5) : bucket.bucketKey
+    let shortLabel: string
+    if (spansMultipleYears && /^\d{4}-/.test(bucket.bucketKey)) {
+      shortLabel = bucket.bucketKey.slice(2)
+    } else {
+      shortLabel = bucket.bucketKey.length > 7 ? bucket.bucketKey.slice(5) : bucket.bucketKey
+    }
 
     return {
       bucket,
@@ -314,4 +331,167 @@ export function getPaginationInfo(
     hasPrev: safePage > 1,
     hasNext: safePage < totalPages
   }
+}
+
+export function clampPageToTotal(page: number, pageSize: number, totalRecords: number): number {
+  const safeSize = Math.max(1, Math.floor(pageSize))
+  const safeTotal = Math.max(0, Math.floor(totalRecords))
+  const totalPages = Math.max(1, Math.ceil(safeTotal / safeSize))
+  return Math.min(totalPages, Math.max(1, Math.floor(page)))
+}
+
+export interface ProjectSelectOption {
+  id: string
+  label: string
+  deleted: boolean
+}
+
+export function resolveProjectFilterOptions(
+  projects: ReadonlyArray<Pick<Project, 'id' | 'name'>>,
+  reportByProject: ReadonlyArray<Pick<UsageProjectBreakdown, 'projectId' | 'projectName'>>,
+  selectedProjectId: string
+): { options: ProjectSelectOption[]; selectedDeletedLabel: string | null } {
+  const options: ProjectSelectOption[] = projects.map((p) => ({
+    id: p.id,
+    label: p.name,
+    deleted: false
+  }))
+  const trimmedId = selectedProjectId.trim()
+  if (!trimmedId || projects.some((p) => p.id === trimmedId)) {
+    return { options, selectedDeletedLabel: null }
+  }
+  const historical = reportByProject.find((p) => p.projectId === trimmedId)
+  const baseName = historical?.projectName?.trim() || trimmedId.slice(0, 8)
+  const label = `${baseName}（已删除）`
+  options.unshift({ id: trimmedId, label, deleted: true })
+  return { options, selectedDeletedLabel: label }
+}
+
+function formatLocalDate(ts: number): string {
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+export function resolveBucketDrillDateRange(
+  bucket: Pick<UsageTrendBucket, 'bucketKey' | 'bucketStartTs'>,
+  granularity: UsageTimeGranularity
+): { fromDate: string; toDate: string } | null {
+  if (granularity === 'day') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(bucket.bucketKey.trim())) {
+      const dateStr = bucket.bucketKey.trim()
+      return { fromDate: dateStr, toDate: dateStr }
+    }
+    if (Number.isFinite(bucket.bucketStartTs) && bucket.bucketStartTs > 0) {
+      const dateStr = formatLocalDate(bucket.bucketStartTs)
+      return { fromDate: dateStr, toDate: dateStr }
+    }
+    return null
+  }
+  if (!Number.isFinite(bucket.bucketStartTs) || bucket.bucketStartTs <= 0) {
+    return null
+  }
+  const start = new Date(bucket.bucketStartTs)
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6)
+  return {
+    fromDate: formatLocalDate(start.getTime()),
+    toDate: formatLocalDate(end.getTime())
+  }
+}
+
+export function formatContextUsageCell(
+  contextUsed: number | null | undefined,
+  contextWindow: number | null | undefined
+): string {
+  const hasUsed = typeof contextUsed === 'number' && Number.isFinite(contextUsed) && contextUsed >= 0
+  const hasWindow =
+    typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
+  if (!hasUsed && !hasWindow) return '—'
+  if (hasUsed && hasWindow) {
+    const pct = Math.min(100, Math.round((contextUsed / contextWindow) * 100))
+    return `${formatTokenCompact(contextUsed)} / ${formatTokenCompact(contextWindow)} (${pct}%)`
+  }
+  if (hasUsed) return formatTokenCompact(contextUsed)
+  return `— / ${formatTokenCompact(contextWindow)}`
+}
+
+interface DownloadAnchorLike {
+  href: string
+  download: string
+  style: Record<string, string>
+  click: () => void
+}
+
+interface DownloadDocumentLike {
+  body?: {
+    appendChild: (node: DownloadAnchorLike) => void
+    removeChild: (node: DownloadAnchorLike) => void
+  } | null
+  createElement?: (tag: string) => DownloadAnchorLike
+}
+
+export function triggerBrowserBlobDownload(
+  fileName: string,
+  content: string,
+  mimeType: string
+): boolean {
+  const doc = (globalThis as { document?: DownloadDocumentLike }).document
+  if (
+    typeof Blob === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function' ||
+    !doc ||
+    typeof doc.createElement !== 'function' ||
+    !doc.body
+  ) {
+    return false
+  }
+  let objectUrl: string | null = null
+  try {
+    const blob = new Blob([content], { type: mimeType })
+    objectUrl = URL.createObjectURL(blob)
+    const link = doc.createElement('a')
+    link.href = objectUrl
+    link.download = fileName
+    link.style.display = 'none'
+    doc.body.appendChild(link)
+    link.click()
+    doc.body.removeChild(link)
+    return true
+  } catch {
+    return false
+  } finally {
+    if (objectUrl && typeof URL.revokeObjectURL === 'function') {
+      const urlToRevoke = objectUrl
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(urlToRevoke)
+        } catch {
+          // ignore
+        }
+      }, 1000)
+    }
+  }
+}
+
+export type SortDirection = 'asc' | 'desc'
+
+export function sortUsageRows<T>(
+  rows: ReadonlyArray<T>,
+  getValue: (row: T) => string | number | null | undefined,
+  direction: SortDirection
+): T[] {
+  const factor = direction === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    const va = getValue(a)
+    const vb = getValue(b)
+    const aNull = va === null || va === undefined || va === ''
+    const bNull = vb === null || vb === undefined || vb === ''
+    if (aNull && bNull) return 0
+    if (aNull) return 1
+    if (bNull) return -1
+    if (typeof va === 'number' && typeof vb === 'number') {
+      return (va - vb) * factor
+    }
+    return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * factor
+  })
 }

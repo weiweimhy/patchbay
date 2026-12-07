@@ -12,6 +12,7 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { PRESET_DEFAULT_ARGS } from '../utils/externalIdeHelpers'
+import { copyToClipboard } from '../utils/clipboard'
 import {
   getCliInstallHint,
   pickRecommendedIdePreset,
@@ -44,6 +45,7 @@ export const OnboardingWizardModal: React.FC = () => {
 
   const [step, setStep] = useState<WizardStep>(1)
   const [probing, setProbing] = useState(false)
+  const [probingIde, setProbingIde] = useState(false)
   const [saving, setSaving] = useState(false)
   const [svnPath, setSvnPath] = useState('')
   const [svnFeedback, setSvnFeedback] = useState<SvnProbeFeedback | null>(null)
@@ -59,6 +61,8 @@ export const OnboardingWizardModal: React.FC = () => {
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const wasOpenRef = useRef(false)
+  const step1TabRef = useRef<HTMLButtonElement | null>(null)
 
   const readiness = useMemo(() => summarizeProbeReadiness(probe), [probe])
 
@@ -71,6 +75,7 @@ export const OnboardingWizardModal: React.FC = () => {
   }, [])
 
   const loadIdePresets = async (fallbackPreset: ExternalIdePresetId, hasExplicitExe: boolean) => {
+    setProbingIde(true)
     try {
       const list = await transport.listExternalIdePresets()
       setIdePresets(list)
@@ -79,24 +84,32 @@ export const OnboardingWizardModal: React.FC = () => {
       }
     } catch {
       // Ignore IDE probe failure in restricted environments
+    } finally {
+      setProbingIde(false)
     }
   }
 
   useEffect(() => {
-    if (!onboardingOpen || !settings) return
-    setStep(1)
-    setError(null)
-    setSvnFeedback(null)
-    setIdeTestResult(null)
-    setAddedProject(null)
-    setEngineTouched(false)
-    setSvnPath(settings.svnPath ?? '')
-    setDefaultEngine(resolveOnboardingDefaultEngine(probe, settings.defaultEngine))
-    setDefaultMode(settings.defaultMode)
-    setIdePreset(settings.externalIde.preset)
-    setIdeExecutablePath(settings.externalIde.executablePath ?? '')
-    void loadIdePresets(settings.externalIde.preset, Boolean(settings.externalIde.executablePath))
-  }, [onboardingOpen, settings])
+    if (!onboardingOpen || !settings) {
+      wasOpenRef.current = false
+      return
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true
+      setStep(1)
+      setError(null)
+      setSvnFeedback(null)
+      setIdeTestResult(null)
+      setAddedProject(null)
+      setEngineTouched(false)
+      setSvnPath(settings.svnPath ?? '')
+      setDefaultEngine(resolveOnboardingDefaultEngine(probe, settings.defaultEngine))
+      setDefaultMode(settings.defaultMode)
+      setIdePreset(settings.externalIde.preset)
+      setIdeExecutablePath(settings.externalIde.executablePath ?? '')
+      void loadIdePresets(settings.externalIde.preset, Boolean(settings.externalIde.executablePath))
+    }
+  }, [onboardingOpen, settings, probe])
 
   // Dynamically sync recommended default engine after re-probing if the user hasn't manually chosen one
   useEffect(() => {
@@ -131,8 +144,8 @@ export const OnboardingWizardModal: React.FC = () => {
     defaultEngine === 'agy' ? Boolean(probe?.agy.available) : Boolean(probe?.codex.available)
 
   const handleCopyCommand = async (command: string) => {
-    try {
-      await navigator.clipboard.writeText(command)
+    const ok = await copyToClipboard(command)
+    if (ok) {
       setCopiedCommand(command)
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current)
@@ -142,7 +155,7 @@ export const OnboardingWizardModal: React.FC = () => {
         copyTimerRef.current = null
       }, 1800)
       pushToast({ message: `已复制命令：${command}`, tone: 'success', durationMs: 2200 })
-    } catch {
+    } else {
       setError('复制命令失败，请手动选中复制。')
     }
   }
@@ -292,8 +305,8 @@ export const OnboardingWizardModal: React.FC = () => {
     setSettingsOpen(true)
   }
 
-  const handleSwitchToRemoteHost = async () => {
-    await handleSkip()
+  const handleSwitchToRemoteHost = () => {
+    setOnboardingOpen(false)
     openConnectView()
   }
 
@@ -304,6 +317,7 @@ export const OnboardingWizardModal: React.FC = () => {
       busy={saving}
       ariaLabel="欢迎使用 Patchbay · 环境首启向导"
       cardClassName="onboarding-modal"
+      initialFocusRef={step1TabRef}
     >
       <div className="panel-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -326,6 +340,7 @@ export const OnboardingWizardModal: React.FC = () => {
       {/* Visual Two-Step Progress Stepper */}
       <div className="onboarding-stepper" role="tablist" aria-label="向导步骤">
         <button
+          ref={step1TabRef}
           type="button"
           role="tab"
           aria-selected={step === 1}
@@ -411,6 +426,12 @@ export const OnboardingWizardModal: React.FC = () => {
                       </span>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-1)' }}>{item.message}</div>
+                    <div
+                      className="settings-probe-exe ellipsis"
+                      title={item.executablePath ?? '未检测到可执行路径'}
+                    >
+                      {item.executablePath ?? '路径：未检测到'}
+                    </div>
                     {!item.available && (
                       <>
                         <div style={{ fontSize: 11.5, color: 'var(--text-2)', lineHeight: 1.45 }}>
@@ -464,6 +485,19 @@ export const OnboardingWizardModal: React.FC = () => {
                 <button type="button" onClick={() => void handleBrowseSvn()}>
                   浏览...
                 </button>
+                {svnPath.trim().length > 0 && (
+                  <button
+                    type="button"
+                    disabled={probing}
+                    title="清空自定义路径，改由系统 PATH 查找 svn.exe"
+                    onClick={() => {
+                      setSvnPath('')
+                      setSvnFeedback(null)
+                    }}
+                  >
+                    清空走 PATH
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={probing}
@@ -532,11 +566,13 @@ export const OnboardingWizardModal: React.FC = () => {
                 <span>外部 IDE 一键定位快捷设置（深度改代码直达 file:line）</span>
                 <button
                   type="button"
+                  disabled={probingIde}
                   onClick={() =>
                     void loadIdePresets(idePreset, Boolean(ideExecutablePath.trim()))
                   }
                 >
-                  重新探测
+                  <RefreshCw size={12} className={probingIde ? 'spin' : undefined} />
+                  {probingIde ? '探测中...' : '重新探测'}
                 </button>
               </div>
 
@@ -593,6 +629,17 @@ export const OnboardingWizardModal: React.FC = () => {
                 <button type="button" onClick={() => void handleBrowseIde()}>
                   浏览...
                 </button>
+                {ideExecutablePath.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIdeExecutablePath('')
+                      setIdeTestResult(null)
+                    }}
+                  >
+                    自动探测
+                  </button>
+                )}
                 <button type="button" disabled={ideTesting} onClick={() => void handleTestIde()}>
                   {ideTesting ? '测试中...' : '测试唤起'}
                 </button>
@@ -654,53 +701,53 @@ export const OnboardingWizardModal: React.FC = () => {
             {error}
           </div>
         )}
+      </div>
 
-        <div className="onboarding-footer">
-          <div className="onboarding-footer-group">
-            <button type="button" className="ghost" disabled={saving} onClick={() => void handleSkip()}>
-              稍后配置
-            </button>
+      <div className="onboarding-footer">
+        <div className="onboarding-footer-group">
+          <button type="button" className="ghost" disabled={saving} onClick={() => void handleSkip()}>
+            稍后配置
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={saving}
+            onClick={() => void handleOpenFullSettings()}
+          >
+            打开完整设置中心
+          </button>
+          {isLocalElectron && (
             <button
               type="button"
               className="ghost"
               disabled={saving}
-              onClick={() => void handleOpenFullSettings()}
+              title="本机作为副机免配本地 CLI，经私网隧道直连主力机完整工作台"
+              onClick={handleSwitchToRemoteHost}
             >
-              打开完整设置中心
+              连接远程主机 (Remote Host)
             </button>
-            {isLocalElectron && (
-              <button
-                type="button"
-                className="ghost"
-                disabled={saving}
-                title="本机作为副机免配本地 CLI，经私网隧道直连主力机完整工作台"
-                onClick={() => void handleSwitchToRemoteHost()}
-              >
-                连接远程主机 (Remote Host)
-              </button>
-            )}
-          </div>
-          <div className="onboarding-footer-group">
-            {step === 2 && (
-              <button type="button" disabled={saving} onClick={() => setStep(1)}>
-                上一步
-              </button>
-            )}
-            {step === 1 ? (
-              <button type="button" className="primary" onClick={() => setStep(2)}>
-                下一步：偏好与外部 IDE
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="primary"
-                disabled={saving}
-                onClick={() => void handleFinish()}
-              >
-                {saving ? '保存中...' : '完成并进入 Patchbay'}
-              </button>
-            )}
-          </div>
+          )}
+        </div>
+        <div className="onboarding-footer-group">
+          {step === 2 && (
+            <button type="button" disabled={saving} onClick={() => setStep(1)}>
+              上一步
+            </button>
+          )}
+          {step === 1 ? (
+            <button type="button" className="primary" onClick={() => setStep(2)}>
+              下一步：偏好与外部 IDE
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              disabled={saving}
+              onClick={() => void handleFinish()}
+            >
+              {saving ? '保存中...' : '完成并进入 Patchbay'}
+            </button>
+          )}
         </div>
       </div>
     </ModalShell>

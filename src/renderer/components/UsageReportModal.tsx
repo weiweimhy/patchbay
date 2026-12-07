@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BarChart3, RefreshCw, X } from 'lucide-react'
 import type { EngineId, RateLimitWindow } from '@shared/events'
 import type {
@@ -12,10 +12,13 @@ import type {
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { copyToClipboard } from '../utils/clipboard'
 import {
   buildStackedBarSegments,
   buildTokenBreakdownSegments,
   buildTrendChartModel,
+  clampPageToTotal,
+  formatContextUsageCell,
   formatDurationMs,
   formatPercent,
   formatQuotaWindowPercentages,
@@ -25,16 +28,26 @@ import {
   formatTokenExact,
   formatWindowDurationMins,
   getPaginationInfo,
+  resolveBucketDrillDateRange,
   resolveDateRange,
   resolveModelsForEngine,
+  resolveProjectFilterOptions,
   shouldClearModelOnEngineChange,
+  sortUsageRows,
+  triggerBrowserBlobDownload,
   validateCustomDateRange,
   type EngineModelPair,
+  type SortDirection,
   type UsageDatePreset
 } from '../utils/usageReportHelpers'
 import { ModalShell } from './ModalShell'
 
 type ReportTab = 'projects' | 'models' | 'sessions' | 'records'
+
+interface TableSortState {
+  key: string
+  dir: SortDirection
+}
 
 const DATE_PRESETS: Array<{ id: UsageDatePreset; label: string }> = [
   { id: 'all', label: '全部' },
@@ -69,12 +82,14 @@ export interface UsageAnalyticsContentProps {
   active: boolean
   embedded?: boolean
   onClose?: () => void
+  firstFilterBtnRef?: React.RefObject<HTMLButtonElement | null>
 }
 
 export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   active,
   embedded = false,
-  onClose
+  onClose,
+  firstFilterBtnRef
 }) => {
   const { projects, sessions } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
@@ -91,6 +106,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [pageSize, setPageSize] = useState(20)
   const [activeTab, setActiveTab] = useState<ReportTab>('projects')
   const [hoveredBucket, setHoveredBucket] = useState<UsageTrendBucket | null>(null)
+  const [tableSortByTab, setTableSortByTab] = useState<Record<ReportTab, TableSortState>>({
+    projects: { key: 'totalTokens', dir: 'desc' },
+    models: { key: 'totalTokens', dir: 'desc' },
+    sessions: { key: 'totalTokens', dir: 'desc' },
+    records: { key: 'createdAt', dir: 'desc' }
+  })
 
   const [report, setReport] = useState<UsageReportResult | null>(null)
   const [knownEngineModels, setKnownEngineModels] = useState<EngineModelPair[]>([])
@@ -99,6 +120,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [exporting, setExporting] = useState<UsageExportFormat | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const requestSeqRef = useRef(0)
 
   const projectNameById = useMemo(
     () => new Map(projects.map((p) => [p.id, p.name])),
@@ -134,6 +157,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       setError(dateRangeError)
       return
     }
+    const reqSeq = ++requestSeqRef.current
     setLoading(true)
     setError(null)
     try {
@@ -141,6 +165,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
         transport.getUsageReport(activeQuery),
         transport.getEngineQuotas()
       ])
+      if (reqSeq !== requestSeqRef.current) return
+      const clampedPage = clampPageToTotal(page, pageSize, nextReport.totalRecordCount)
+      if (nextReport.totalRecordCount > 0 && page > clampedPage) {
+        setPage(clampedPage)
+        return
+      }
       setReport(nextReport)
       setKnownEngineModels((prev) => {
         const merged = new Map<string, EngineModelPair>()
@@ -156,14 +186,20 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       })
       setQuotas(nextQuotas)
     } catch (err) {
+      if (reqSeq !== requestSeqRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (reqSeq === requestSeqRef.current) {
+        setLoading(false)
+      }
     }
-  }, [activeQuery, dateRangeError])
+  }, [activeQuery, dateRangeError, page, pageSize])
 
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      requestSeqRef.current += 1
+      return
+    }
     void loadData()
   }, [active, loadData])
 
@@ -184,6 +220,162 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     () => resolveModelsForEngine(mergedEngineModels, engine, model),
     [mergedEngineModels, engine, model]
   )
+
+  const projectFilterMeta = useMemo(
+    () => resolveProjectFilterOptions(projects, report?.byProject ?? [], projectId),
+    [projects, report?.byProject, projectId]
+  )
+
+  const toggleTabSort = (tab: ReportTab, key: string) => {
+    setTableSortByTab((prev) => {
+      const cur = prev[tab]
+      const nextDir: SortDirection = cur.key === key && cur.dir === 'desc' ? 'asc' : 'desc'
+      return { ...prev, [tab]: { key, dir: nextDir } }
+    })
+  }
+
+  const renderSortHeader = (tab: ReportTab, key: string, label: string) => {
+    const cur = tableSortByTab[tab]
+    const activeSort = cur.key === key
+    return (
+      <th aria-sort={activeSort ? (cur.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+        <button
+          type="button"
+          className={`ghost usage-sort-btn ${activeSort ? 'active' : ''}`}
+          onClick={() => toggleTabSort(tab, key)}
+        >
+          <span>{label}</span>
+          <span className="usage-sort-arrow" aria-hidden="true">
+            {activeSort ? (cur.dir === 'asc' ? '▲' : '▼') : '⇅'}
+          </span>
+        </button>
+      </th>
+    )
+  }
+
+  const sortedByProject = useMemo(() => {
+    const rows = report?.byProject ?? []
+    const sort = tableSortByTab.projects
+    return sortUsageRows(
+      rows,
+      (row) => {
+        switch (sort.key) {
+          case 'projectName':
+            return row.projectName
+          case 'turnCount':
+            return row.turnCount
+          case 'inputTokens':
+            return row.inputTokens
+          case 'outputTokens':
+            return row.outputTokens
+          case 'cachedReadTokens':
+            return row.cachedReadTokens
+          case 'reasoningTokens':
+            return row.reasoningTokens
+          case 'cacheHitRate':
+            return row.cacheHitRate
+          case 'avgDurationMs':
+            return row.avgDurationMs
+          default:
+            return row.totalTokens
+        }
+      },
+      sort.dir
+    )
+  }, [report?.byProject, tableSortByTab.projects])
+
+  const sortedByEngineModel = useMemo(() => {
+    const rows = report?.byEngineModel ?? []
+    const sort = tableSortByTab.models
+    return sortUsageRows(
+      rows,
+      (row) => {
+        switch (sort.key) {
+          case 'engine':
+            return row.engine
+          case 'model':
+            return row.model
+          case 'turnCount':
+            return row.turnCount
+          case 'inputTokens':
+            return row.inputTokens
+          case 'outputTokens':
+            return row.outputTokens
+          case 'cachedReadTokens':
+            return row.cachedReadTokens
+          case 'reasoningTokens':
+            return row.reasoningTokens
+          case 'cacheHitRate':
+            return row.cacheHitRate
+          case 'avgDurationMs':
+            return row.avgDurationMs
+          default:
+            return row.totalTokens
+        }
+      },
+      sort.dir
+    )
+  }, [report?.byEngineModel, tableSortByTab.models])
+
+  const sortedBySession = useMemo(() => {
+    const rows = report?.bySession ?? []
+    const sort = tableSortByTab.sessions
+    return sortUsageRows(
+      rows,
+      (row) => {
+        switch (sort.key) {
+          case 'sessionTitle':
+            return row.sessionTitle
+          case 'projectName':
+            return projectNameById.get(row.projectId) ?? row.projectId
+          case 'model':
+            return `${row.engine}:${row.model ?? 'default'}`
+          case 'turnCount':
+            return row.turnCount
+          case 'cacheHitRate':
+            return row.cacheHitRate
+          case 'lastUsedAt':
+            return row.lastUsedAt
+          default:
+            return row.totalTokens
+        }
+      },
+      sort.dir
+    )
+  }, [report?.bySession, tableSortByTab.sessions, projectNameById])
+
+  const sortedRecords = useMemo(() => {
+    const rows = report?.records ?? []
+    const sort = tableSortByTab.records
+    return sortUsageRows(
+      rows,
+      (rec) => {
+        switch (sort.key) {
+          case 'project':
+            return projectNameById.get(rec.projectId) ?? rec.projectId
+          case 'model':
+            return `${rec.engine}:${rec.model ?? 'default'}`
+          case 'inputTokens':
+            return rec.inputTokens
+          case 'outputTokens':
+            return rec.outputTokens
+          case 'cachedReadTokens':
+            return rec.cachedReadTokens
+          case 'reasoningTokens':
+            return rec.reasoningTokens
+          case 'contextUsed':
+            return rec.contextUsed
+          case 'totalTokens':
+            return rec.totalTokens
+          case 'durationMs':
+            return rec.durationMs
+          default:
+            return rec.createdAt
+        }
+      },
+      sort.dir
+    )
+  }, [report?.records, tableSortByTab.records, projectNameById])
 
   const hasActiveFilters =
     datePreset !== 'all' ||
@@ -225,8 +417,23 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       const saveToDisk = caps.canSaveExportToHostDisk
       const res = await transport.exportUsageReport(activeQuery, format, saveToDisk)
       if (!saveToDisk) {
-        await navigator.clipboard.writeText(res.content)
-        setNotice(`已复制 ${res.rowCount} 条 ${format.toUpperCase()} 账单记录到剪贴板（远端模式禁写主机磁盘）`)
+        const mimeType =
+          format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
+        const downloaded = triggerBrowserBlobDownload(res.fileName, res.content, mimeType)
+        if (downloaded) {
+          setNotice(
+            `已下载 ${res.rowCount} 条 ${format.toUpperCase()} 账单文件（${res.fileName}，远端模式禁写主机磁盘）`
+          )
+        } else {
+          const copied = await copyToClipboard(res.content)
+          if (copied) {
+            setNotice(
+              `已复制 ${res.rowCount} 条 ${format.toUpperCase()} 账单记录到剪贴板（浏览器下载不可用时的降级方案）`
+            )
+          } else {
+            setError('远端导出失败：当前环境不支持浏览器 Blob 下载且剪贴板写入受限。')
+          }
+        }
       } else if (res.savedPath) {
         setNotice(`已导出 ${res.rowCount} 条记录到 ${res.savedPath}`)
       } else {
@@ -237,6 +444,15 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     } finally {
       setExporting(null)
     }
+  }
+
+  const handleDrillTrendBucket = (bucket: UsageTrendBucket) => {
+    const range = resolveBucketDrillDateRange(bucket, granularity)
+    if (!range) return
+    setDatePreset('custom')
+    setCustomFromDate(range.fromDate)
+    setCustomToDate(range.toDate)
+    setPage(1)
   }
 
   const resetFilters = () => {
@@ -277,7 +493,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
         title={
           caps.canSaveExportToHostDisk
             ? '按当前筛选导出 UTF-8 BOM CSV（兼容 Excel 中文）'
-            : '远端模式下复制 CSV 到剪贴板（不写主机磁盘）'
+            : '远端模式下通过浏览器下载 CSV 文件（失败时降级复制剪贴板，不写主机磁盘）'
         }
         onClick={() => void handleExport('csv')}
       >
@@ -285,7 +501,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           ? '导出中...'
           : caps.canSaveExportToHostDisk
             ? '导出 CSV'
-            : '复制 CSV'}
+            : '下载 CSV'}
       </button>
       <button
         type="button"
@@ -293,7 +509,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
         title={
           caps.canSaveExportToHostDisk
             ? '按当前筛选导出完整 JSON 账单'
-            : '远端模式下复制 JSON 到剪贴板（不写主机磁盘）'
+            : '远端模式下通过浏览器下载 JSON 文件（失败时降级复制剪贴板，不写主机磁盘）'
         }
         onClick={() => void handleExport('json')}
       >
@@ -301,7 +517,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           ? '导出中...'
           : caps.canSaveExportToHostDisk
             ? '导出 JSON'
-            : '复制 JSON'}
+            : '下载 JSON'}
       </button>
       {!embedded && onClose && (
         <button
@@ -351,9 +567,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           {/* Filter Toolbar */}
           <div className="usage-filter-bar">
             <div className="usage-filter-group">
-              {DATE_PRESETS.map((preset) => (
+              {DATE_PRESETS.map((preset, idx) => (
                 <button
                   key={preset.id}
+                  ref={idx === 0 ? firstFilterBtnRef : undefined}
+                  type="button"
                   className={datePreset === preset.id ? 'primary' : ''}
                   onClick={() => {
                     setDatePreset(preset.id)
@@ -388,6 +606,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             )}
 
             <select
+              aria-label="按项目筛选"
               value={projectId}
               onChange={(e) => {
                 setProjectId(e.target.value)
@@ -396,9 +615,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               }}
             >
               <option value="">全部项目</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
+              {projectFilterMeta.options.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -450,22 +669,41 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             </div>
           </div>
 
-          {selectedSessionLabel && (
+          {(projectFilterMeta.selectedDeletedLabel || selectedSessionLabel) && (
             <div className="usage-drill-row">
-              <span className="badge usage-session-drill-badge">
-                当前下钻会话：{selectedSessionLabel}
-                <button
-                  type="button"
-                  className="ghost usage-inline-dismiss"
-                  aria-label="清除下钻会话筛选"
-                  onClick={() => {
-                    setSessionId('')
-                    setPage(1)
-                  }}
-                >
-                  ×
-                </button>
-              </span>
+              {projectFilterMeta.selectedDeletedLabel && (
+                <span className="badge usage-session-drill-badge">
+                  已选历史项目：{projectFilterMeta.selectedDeletedLabel}
+                  <button
+                    type="button"
+                    className="ghost usage-inline-dismiss"
+                    aria-label="清除已删除项目筛选"
+                    onClick={() => {
+                      setProjectId('')
+                      setSessionId('')
+                      setPage(1)
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+              {selectedSessionLabel && (
+                <span className="badge usage-session-drill-badge">
+                  当前下钻会话：{selectedSessionLabel}
+                  <button
+                    type="button"
+                    className="ghost usage-inline-dismiss"
+                    aria-label="清除下钻会话筛选"
+                    onClick={() => {
+                      setSessionId('')
+                      setPage(1)
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
             </div>
           )}
 
@@ -645,6 +883,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 </span>
               ))}
             </div>
+            <div className="usage-breakdown-note">
+              口径说明：Total 汇总输入、输出与推理 Tokens，其中 Cache Read 为输入中的缓存命中子集；占比条将输入拆分为「未命中输入 + 缓存读取」以避免重复计入。
+            </div>
           </div>
 
           {/* Pure CSS Flexbox Trend Bar Chart (Zero SVG Text Stretch) */}
@@ -670,12 +911,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 title={
                   hoveredBucket
                     ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存读取 ${formatTokenExact(hoveredBucket.cachedReadTokens)} (${formatPercent(hoveredBucket.cacheHitRate, 1)})`
-                    : `共 ${trend.length} 个时间桶（悬停或聚焦柱状查看明细）`
+                    : `共 ${trend.length} 个时间桶（悬停查看明细，点击柱子下钻对应日期）`
                 }
               >
                 {hoveredBucket
                   ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存命中 ${formatPercent(hoveredBucket.cacheHitRate, 1)}`
-                  : `共 ${trend.length} 个时间桶（悬停或聚焦柱状查看明细）`}
+                  : `共 ${trend.length} 个时间桶（悬停或聚焦查看明细，点击柱子按${granularity === 'week' ? '周' : '日'}下钻）`}
               </span>
             </div>
             {trendChart.bars.length === 0 ? (
@@ -708,12 +949,21 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                           <div
                             key={bar.bucket.bucketKey}
                             className={`usage-bar-col ${isActive ? 'active' : ''}`}
+                            role="button"
                             tabIndex={0}
+                            aria-label={`${bar.bucket.bucketKey} 总计 ${formatTokenExact(bar.bucket.totalTokens)} Tokens，点击下钻筛选`}
+                            onClick={() => handleDrillTrendBucket(bar.bucket)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                handleDrillTrendBucket(bar.bucket)
+                              }
+                            }}
                             onMouseEnter={() => setHoveredBucket(bar.bucket)}
                             onMouseLeave={() => setHoveredBucket(null)}
                             onFocus={() => setHoveredBucket(bar.bucket)}
                             onBlur={() => setHoveredBucket(null)}
-                            title={`${bar.bucket.bucketKey}\n回合: ${bar.bucket.turnCount}\n总计: ${formatTokenExact(bar.bucket.totalTokens)}\n缓存读取: ${formatTokenExact(bar.bucket.cachedReadTokens)} (${formatPercent(bar.bucket.cacheHitRate, 1)})`}
+                            title={`${bar.bucket.bucketKey}（点击下钻筛选）\n回合: ${bar.bucket.turnCount}\n总计: ${formatTokenExact(bar.bucket.totalTokens)}\n缓存读取: ${formatTokenExact(bar.bucket.cachedReadTokens)} (${formatPercent(bar.bucket.cacheHitRate, 1)})`}
                           >
                             <div className="usage-bar-track">
                               {!bar.isZero && (
@@ -775,19 +1025,19 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 <table className="usage-table">
                   <thead>
                     <tr>
-                      <th>项目</th>
-                      <th>回合</th>
-                      <th>输入</th>
-                      <th>输出</th>
-                      <th>缓存读取</th>
-                      <th>推理</th>
-                      <th>总计</th>
-                      <th>缓存命中率</th>
-                      <th>平均耗时</th>
+                      {renderSortHeader('projects', 'projectName', '项目')}
+                      {renderSortHeader('projects', 'turnCount', '回合')}
+                      {renderSortHeader('projects', 'inputTokens', '输入')}
+                      {renderSortHeader('projects', 'outputTokens', '输出')}
+                      {renderSortHeader('projects', 'cachedReadTokens', '缓存读取')}
+                      {renderSortHeader('projects', 'reasoningTokens', '推理')}
+                      {renderSortHeader('projects', 'totalTokens', '总计')}
+                      {renderSortHeader('projects', 'cacheHitRate', '缓存命中率')}
+                      {renderSortHeader('projects', 'avgDurationMs', '平均耗时')}
                     </tr>
                   </thead>
                   <tbody>
-                    {(report?.byProject ?? []).length === 0 ? (
+                    {sortedByProject.length === 0 ? (
                       <tr>
                         <td colSpan={9} className="usage-empty-cell">
                           <div className="usage-empty-inline">
@@ -801,7 +1051,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      (report?.byProject ?? []).map((row) => (
+                      sortedByProject.map((row) => (
                         <tr
                           key={row.projectId}
                           className="usage-clickable-row"
@@ -834,20 +1084,20 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 <table className="usage-table">
                   <thead>
                     <tr>
-                      <th>引擎</th>
-                      <th>模型</th>
-                      <th>回合</th>
-                      <th>输入</th>
-                      <th>输出</th>
-                      <th>缓存读取</th>
-                      <th>推理</th>
-                      <th>总计</th>
-                      <th>缓存命中率</th>
-                      <th>平均耗时</th>
+                      {renderSortHeader('models', 'engine', '引擎')}
+                      {renderSortHeader('models', 'model', '模型')}
+                      {renderSortHeader('models', 'turnCount', '回合')}
+                      {renderSortHeader('models', 'inputTokens', '输入')}
+                      {renderSortHeader('models', 'outputTokens', '输出')}
+                      {renderSortHeader('models', 'cachedReadTokens', '缓存读取')}
+                      {renderSortHeader('models', 'reasoningTokens', '推理')}
+                      {renderSortHeader('models', 'totalTokens', '总计')}
+                      {renderSortHeader('models', 'cacheHitRate', '缓存命中率')}
+                      {renderSortHeader('models', 'avgDurationMs', '平均耗时')}
                     </tr>
                   </thead>
                   <tbody>
-                    {(report?.byEngineModel ?? []).length === 0 ? (
+                    {sortedByEngineModel.length === 0 ? (
                       <tr>
                         <td colSpan={10} className="usage-empty-cell">
                           <div className="usage-empty-inline">
@@ -861,7 +1111,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      (report?.byEngineModel ?? []).map((row) => (
+                      sortedByEngineModel.map((row) => (
                         <tr
                           key={`${row.engine}:${row.model}`}
                           className="usage-clickable-row"
@@ -899,17 +1149,17 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 <table className="usage-table">
                   <thead>
                     <tr>
-                      <th>会话</th>
-                      <th>项目</th>
-                      <th>引擎 / 模型</th>
-                      <th>回合</th>
-                      <th>总计</th>
-                      <th>缓存命中率</th>
-                      <th>最近活跃</th>
+                      {renderSortHeader('sessions', 'sessionTitle', '会话')}
+                      {renderSortHeader('sessions', 'projectName', '项目')}
+                      {renderSortHeader('sessions', 'model', '引擎 / 模型')}
+                      {renderSortHeader('sessions', 'turnCount', '回合')}
+                      {renderSortHeader('sessions', 'totalTokens', '总计')}
+                      {renderSortHeader('sessions', 'cacheHitRate', '缓存命中率')}
+                      {renderSortHeader('sessions', 'lastUsedAt', '最近活跃')}
                     </tr>
                   </thead>
                   <tbody>
-                    {(report?.bySession ?? []).length === 0 ? (
+                    {sortedBySession.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="usage-empty-cell">
                           <div className="usage-empty-inline">
@@ -923,7 +1173,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      (report?.bySession ?? []).map((row) => (
+                      sortedBySession.map((row) => (
                         <tr
                           key={row.sessionId}
                           className="usage-clickable-row"
@@ -960,21 +1210,22 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>时间</th>
-                        <th>项目 / 会话</th>
-                        <th>引擎 / 模型</th>
-                        <th>输入</th>
-                        <th>输出</th>
-                        <th>缓存读/写</th>
-                        <th>推理</th>
-                        <th>总计</th>
-                        <th>耗时</th>
+                        {renderSortHeader('records', 'createdAt', '时间')}
+                        {renderSortHeader('records', 'project', '项目 / 会话')}
+                        {renderSortHeader('records', 'model', '引擎 / 模型')}
+                        {renderSortHeader('records', 'inputTokens', '输入')}
+                        {renderSortHeader('records', 'outputTokens', '输出')}
+                        {renderSortHeader('records', 'cachedReadTokens', '缓存读/写')}
+                        {renderSortHeader('records', 'reasoningTokens', '推理')}
+                        {renderSortHeader('records', 'contextUsed', '上下文占用')}
+                        {renderSortHeader('records', 'totalTokens', '总计')}
+                        {renderSortHeader('records', 'durationMs', '耗时')}
                       </tr>
                     </thead>
                     <tbody>
-                      {(report?.records ?? []).length === 0 ? (
+                      {sortedRecords.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="usage-empty-cell">
+                          <td colSpan={10} className="usage-empty-cell">
                             <div className="usage-empty-inline">
                               <span>暂无单轮明细记录</span>
                               {hasActiveFilters && (
@@ -986,7 +1237,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                           </td>
                         </tr>
                       ) : (
-                        (report?.records ?? []).map((rec) => (
+                        sortedRecords.map((rec) => (
                           <tr key={rec.id}>
                             <td className="usage-mono">{formatTimestampShort(rec.createdAt)}</td>
                             <td>
@@ -1008,6 +1259,16 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                               {formatTokenExact(rec.cachedWriteTokens)}
                             </td>
                             <td>{formatTokenExact(rec.reasoningTokens)}</td>
+                            <td
+                              className="usage-mono"
+                              title={
+                                rec.contextUsed !== null && rec.contextWindow !== null
+                                  ? `${formatTokenExact(rec.contextUsed)} / ${formatTokenExact(rec.contextWindow)}`
+                                  : undefined
+                              }
+                            >
+                              {formatContextUsageCell(rec.contextUsed, rec.contextWindow)}
+                            </td>
                             <td>
                               <strong>{formatTokenExact(rec.totalTokens)}</strong>
                             </td>
@@ -1062,6 +1323,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 
 export const UsageReportModal: React.FC = () => {
   const { usageReportOpen, setUsageReportOpen } = useWorkspaceStore()
+  const firstFilterBtnRef = useRef<HTMLButtonElement | null>(null)
 
   return (
     <ModalShell
@@ -1069,10 +1331,12 @@ export const UsageReportModal: React.FC = () => {
       onClose={() => setUsageReportOpen(false)}
       ariaLabel="多维 Token 账本与配额观测报表"
       cardClassName="usage-modal-card"
+      initialFocusRef={firstFilterBtnRef}
     >
       <UsageAnalyticsContent
         active={usageReportOpen}
         onClose={() => setUsageReportOpen(false)}
+        firstFilterBtnRef={firstFilterBtnRef}
       />
     </ModalShell>
   )

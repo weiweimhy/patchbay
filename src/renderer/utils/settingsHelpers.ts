@@ -1,4 +1,5 @@
-import type { RemoteAuditEntry } from '@shared/gateway'
+import type { EngineId, UnifiedMode } from '@shared/events'
+import type { RemoteAuditEntry, RemoteGatewayConfig } from '@shared/gateway'
 import type {
   AutoCompactOverride,
   CacheCategoryUsage,
@@ -17,6 +18,8 @@ export const MIN_GATEWAY_PORT = 1024
 export const MAX_GATEWAY_PORT = 65535
 
 export interface SettingsDraftSnapshot {
+  defaultEngine: EngineId
+  defaultMode: UnifiedMode
   svnPath: string
   idePreset: ExternalIdePresetId
   ideExecutablePath: string
@@ -25,6 +28,22 @@ export interface SettingsDraftSnapshot {
   maxTokens: string
   contextRatio: string
   overridesText: string
+}
+
+export interface DirtySettingsAreas {
+  defaultsChanged: boolean
+  svnChanged: boolean
+  ideChanged: boolean
+  contextChanged: boolean
+}
+
+export interface GatewayDraftSnapshot {
+  portInput: string
+  publicBaseUrlInput: string
+  forceApproval: boolean
+  allowDiscard: boolean
+  allowTerminal: boolean
+  allowIde: boolean
 }
 
 export interface ContextOverrideRow {
@@ -100,6 +119,8 @@ export const CACHE_CATEGORY_META: Record<CacheCategoryUsage['category'], CacheCa
 
 export function buildSettingsDraftFromSettings(settings: PatchbaySettings): SettingsDraftSnapshot {
   return {
+    defaultEngine: settings.defaultEngine,
+    defaultMode: settings.defaultMode,
     svnPath: settings.svnPath ?? '',
     idePreset: settings.externalIde.preset,
     ideExecutablePath: settings.externalIde.executablePath ?? '',
@@ -138,23 +159,57 @@ function sortKeysDeep(value: unknown): unknown {
   return value
 }
 
+export function getDirtySettingsAreas(
+  baseline: SettingsDraftSnapshot,
+  current: SettingsDraftSnapshot
+): DirtySettingsAreas {
+  const defaultsChanged =
+    baseline.defaultEngine !== current.defaultEngine || baseline.defaultMode !== current.defaultMode
+  const svnChanged = baseline.svnPath.trim() !== current.svnPath.trim()
+  const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
+  const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
+  const ideChanged =
+    baseline.idePreset !== current.idePreset ||
+    baseline.ideExecutablePath.trim() !== current.ideExecutablePath.trim() ||
+    baseArgs !== curArgs
+  const contextChanged =
+    baseline.compactEnabled !== current.compactEnabled ||
+    baseline.maxTokens.trim() !== current.maxTokens.trim() ||
+    baseline.contextRatio.trim() !== current.contextRatio.trim() ||
+    canonicalizeJsonString(baseline.overridesText) !== canonicalizeJsonString(current.overridesText)
+
+  return { defaultsChanged, svnChanged, ideChanged, contextChanged }
+}
+
 export function isSettingsDraftDirty(
   baseline: SettingsDraftSnapshot,
   current: SettingsDraftSnapshot
 ): boolean {
-  if (baseline.svnPath.trim() !== current.svnPath.trim()) return true
-  if (baseline.idePreset !== current.idePreset) return true
-  if (baseline.ideExecutablePath.trim() !== current.ideExecutablePath.trim()) return true
-  const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
-  const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
-  if (baseArgs !== curArgs) return true
-  if (baseline.compactEnabled !== current.compactEnabled) return true
-  if (baseline.maxTokens.trim() !== current.maxTokens.trim()) return true
-  if (baseline.contextRatio.trim() !== current.contextRatio.trim()) return true
-  if (canonicalizeJsonString(baseline.overridesText) !== canonicalizeJsonString(current.overridesText)) {
-    return true
+  const areas = getDirtySettingsAreas(baseline, current)
+  return areas.defaultsChanged || areas.svnChanged || areas.ideChanged || areas.contextChanged
+}
+
+export function canSwitchOverrideMode(
+  nextMode: 'visual' | 'json',
+  visualResult: { ok: true; overrides: Record<string, AutoCompactOverride> } | { ok: false; error: string },
+  jsonResult: { ok: true; overrides: Record<string, AutoCompactOverride> } | { ok: false; error: string }
+): { ok: true; overrides: Record<string, AutoCompactOverride> } | { ok: false; error: string } {
+  if (nextMode === 'json') {
+    if (!visualResult.ok) {
+      return {
+        ok: false,
+        error: `无法切换至高级 JSON 模式：${visualResult.error}（请先修正或删除无效行，以免丢失草稿）`
+      }
+    }
+    return visualResult
   }
-  return false
+  if (!jsonResult.ok) {
+    return {
+      ok: false,
+      error: `无法切回可视化模式：${jsonResult.error}`
+    }
+  }
+  return jsonResult
 }
 
 export function validateAutoCompactMaxTokens(raw: string): {
@@ -496,4 +551,52 @@ export function filterAuditLogs(
   if (filter === 'allow') return logs.filter((entry) => entry.allowed)
   if (filter === 'deny') return logs.filter((entry) => !entry.allowed)
   return [...logs]
+}
+
+export function isGatewayDraftDirty(
+  baseline: RemoteGatewayConfig,
+  draft: GatewayDraftSnapshot
+): boolean {
+  if (draft.portInput.trim() !== String(baseline.port)) return true
+  const baseUrl = (baseline.publicBaseUrl ?? '').trim().replace(/\/+$/, '')
+  const curUrl = draft.publicBaseUrlInput.trim().replace(/\/+$/, '')
+  if (baseUrl !== curUrl) return true
+  if (draft.forceApproval !== baseline.forceApprovalForRemote) return true
+  if (draft.allowDiscard !== baseline.allowRemoteDiscard) return true
+  if (draft.allowTerminal !== baseline.allowRemoteTerminal) return true
+  if (draft.allowIde !== baseline.allowRemoteExternalIde) return true
+  return false
+}
+
+export function isLoopbackUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    const host = parsed.hostname.toLowerCase()
+    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1'
+  } catch {
+    return false
+  }
+}
+
+export function rewriteTunnelCommandPort(
+  command: string,
+  fromPort: number,
+  toPort: number
+): string {
+  if (
+    !command ||
+    !Number.isInteger(fromPort) ||
+    !Number.isInteger(toPort) ||
+    fromPort === toPort ||
+    toPort < MIN_GATEWAY_PORT ||
+    toPort > MAX_GATEWAY_PORT
+  ) {
+    return command
+  }
+  const fromStr = String(fromPort)
+  return command
+    .replace(new RegExp(`(127\\.0\\.0\\.1|localhost):${fromStr}(?=\\b|\\/|$)`, 'g'), `$1:${toPort}`)
+    .replace(new RegExp(`(--local-port\\s+)${fromStr}(?=\\b|$)`, 'g'), `$1${toPort}`)
 }

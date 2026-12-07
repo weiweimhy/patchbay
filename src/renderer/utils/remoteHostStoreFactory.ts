@@ -7,6 +7,7 @@ import type {
 } from '@shared/gateway'
 import type { IPatchbayTransport } from '@shared/transport'
 import {
+  completeRemoteHostBaseUrl,
   detectDefaultDesktopDeviceName,
   exchangePairingCode,
   formatSnapshotSyncReason,
@@ -57,6 +58,8 @@ export interface PairAndConnectInput {
   baseUrl: string
   code: string
   deviceName?: string
+  /** Invoked immediately after pairing exchange succeeds & profile is saved (before WS handshake). */
+  onPaired?: (profile: SavedRemoteHostProfile) => void
 }
 
 export interface RemoteHostStoreState {
@@ -216,7 +219,8 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
       async pairAndConnect(input) {
         set({ busy: true, error: null, lastNotice: null })
         try {
-          const normalizedUrl = normalizeGatewayBaseUrl(input.baseUrl)
+          const completedUrl = completeRemoteHostBaseUrl(input.baseUrl)
+          const normalizedUrl = normalizeGatewayBaseUrl(completedUrl)
           const deviceName = (input.deviceName?.trim() || detectDefaultDesktopDeviceName()).slice(
             0,
             160
@@ -240,9 +244,15 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           }
           const nextProfiles = upsertRemoteHostProfile(get().profiles, profile)
           persistProfiles(nextProfiles)
+          input.onPaired?.(profile)
 
           set({ busy: false })
           const connected = await get().connectToProfile(profile.id)
+          if (!connected && get().profiles.some((p) => p.id === profile.id)) {
+            set({
+              lastNotice: `已完成换票并保存远程主机「${profile.alias}」，一次性配对码已核销作废。请直接从上方列表点击「连接主机」重连，无需重新输入配对码。`
+            })
+          }
           return connected ? profile : null
         } catch (err) {
           set({

@@ -14,6 +14,29 @@ export const MAX_SAVED_REMOTE_HOSTS = 12
 
 const PAIRING_CODE_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}$/
 const PAIRING_CODE_ALLOWED_CHARS_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]*$/
+const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//
+const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?(?:\/.*)?$/i
+
+/**
+ * Smartly completes missing protocol for user-entered host addresses:
+ * - Loopback hosts (localhost / 127.0.0.1 / [::1]) default to `http://`
+ * - Remote hosts default to `https://`
+ * - Explicit schemes are preserved untouched.
+ */
+export function completeRemoteHostBaseUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (EXPLICIT_SCHEME_RE.test(trimmed)) {
+    return trimmed
+  }
+  const cleanHost = trimmed.replace(/^\/+/, '')
+  if (!cleanHost) return ''
+  if (LOOPBACK_HOST_RE.test(cleanHost)) {
+    const normalizedIpv6 = cleanHost.startsWith('::1') ? `[::1]${cleanHost.slice(3)}` : cleanHost
+    return `http://${normalizedIpv6}`
+  }
+  return `https://${cleanHost}`
+}
 
 export interface PairingCodeValidationState {
   normalized: string

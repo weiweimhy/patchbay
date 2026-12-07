@@ -6953,11 +6953,11 @@ input[type='checkbox'] {
   color: var(--text-1);
   font-family: var(--mono);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  margin-left: auto;
+  width: 100%;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.4;
+  text-align: left;
 }
 
 .usage-chart-wrap {
@@ -7792,8 +7792,10 @@ input[type='checkbox'] {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding-top: 8px;
+  padding: 10px 14px;
+  background: var(--bg-0);
   border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .onboarding-footer-group {
@@ -8198,7 +8200,9 @@ input[type='checkbox'] {
   gap: 4px;
   flex-wrap: nowrap;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 
 .remote-strip-policy-badge {
@@ -10857,4 +10861,81 @@ input[type='checkbox'] {
   .onboarding-step-line {
     display: none;
   }
+}
+
+/* ============================================================================
+   P6.8 GlobalPluginDock, Settings, Gateway, Usage & RemoteHost Hardening
+   ============================================================================ */
+
+.plugin-dock-panel.is-ultra-narrow .plugin-nav-secondary {
+  display: none;
+}
+
+.settings-cache-placeholder {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.gateway-pairing-card.expired {
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+}
+
+.gateway-qr-expired-wrap {
+  opacity: 0.32;
+  filter: grayscale(0.9);
+  pointer-events: none;
+}
+
+.gateway-loopback-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--tone-warn-border);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.gateway-device-row.revoked {
+  opacity: 0.78;
+}
+
+.usage-breakdown-note {
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.45;
+  padding-top: 2px;
+}
+
+.usage-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.usage-sort-btn:hover:not(:disabled),
+.usage-sort-btn.active {
+  color: var(--text-0);
+}
+
+.usage-sort-arrow {
+  font-size: 9.5px;
+  opacity: 0.7;
+}
+
+.remote-strip-policies::-webkit-scrollbar {
+  display: none;
 }

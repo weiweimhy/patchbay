@@ -5,6 +5,7 @@ export const PLUGIN_DOCK_MAX_WIDTH = 720
 export const PLUGIN_DOCK_DEFAULT_WIDTH = 360
 export const PLUGIN_DOCK_RAIL_WIDTH = 46
 export const PLUGIN_DOCK_NARROW_THRESHOLD = 300
+export const PLUGIN_DOCK_ULTRA_NARROW_THRESHOLD = 220
 
 const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/
 const WINDOWS_ABS_PATH_REGEX = /^[a-zA-Z]:[\\/]/
@@ -31,6 +32,86 @@ export interface PluginWebviewIndicatorInput {
 
 export function isNarrowPluginDrawer(width: number): boolean {
   return Number.isFinite(width) && width > 0 && width < PLUGIN_DOCK_NARROW_THRESHOLD
+}
+
+export function isUltraNarrowPluginDrawer(width: number): boolean {
+  return Number.isFinite(width) && width > 0 && width < PLUGIN_DOCK_ULTRA_NARROW_THRESHOLD
+}
+
+export function shouldCloseUnpinnedMenu(
+  menuOpen: boolean,
+  unpinnedCount: number,
+  isRemoteRestricted: boolean
+): boolean {
+  return menuOpen && (isRemoteRestricted || unpinnedCount === 0)
+}
+
+/**
+ * Prunes stale webview status entries for hibernated, disabled, removed, or URL-changed plugins
+ * so outdated crash/load-error indicators never linger on the icon rail or manage modal.
+ */
+export function pruneWebviewStatusMap<T>(
+  statusById: Readonly<Record<string, T>>,
+  mountedEntries: ReadonlyArray<MountedPluginWebviewEntry>,
+  prevUrlById?: Readonly<Record<string, string>>
+): Record<string, T> {
+  const mountedUrlById = new Map<string, string>()
+  for (const entry of mountedEntries) {
+    mountedUrlById.set(entry.plugin.id, entry.state.resolvedEntryUrl)
+  }
+
+  let changed = false
+  const next: Record<string, T> = {}
+  for (const [id, info] of Object.entries(statusById)) {
+    const activeUrl = mountedUrlById.get(id)
+    if (activeUrl === undefined) {
+      changed = true
+      continue
+    }
+    if (prevUrlById && prevUrlById[id] !== undefined && prevUrlById[id] !== activeUrl) {
+      changed = true
+      continue
+    }
+    next[id] = info
+  }
+
+  return changed ? next : (statusById as Record<string, T>)
+}
+
+export interface PluginManageFormDraft {
+  name: string
+  icon: string
+  entryUrlOrPath: string
+  enabled: boolean
+  pinned: boolean
+  idleInput: string
+}
+
+export function isPluginManageFormDirty(
+  mode: 'create' | 'edit',
+  draft: PluginManageFormDraft,
+  editingTarget: GlobalPlugin | null,
+  autoHibernateMinutes: number | null
+): boolean {
+  const baselineIdle = autoHibernateMinutes ? String(autoHibernateMinutes) : ''
+  if (draft.idleInput.trim() !== baselineIdle) return true
+
+  if (mode === 'edit' && editingTarget) {
+    if (draft.name.trim() !== editingTarget.name.trim()) return true
+    if ((draft.icon.trim() || 'plug') !== (editingTarget.icon.trim() || 'plug')) return true
+    if (draft.entryUrlOrPath.trim() !== editingTarget.entryUrlOrPath.trim()) return true
+    if (draft.enabled !== editingTarget.enabled) return true
+    if (draft.pinned !== editingTarget.pinned) return true
+    return false
+  }
+
+  return (
+    draft.name.trim().length > 0 ||
+    draft.entryUrlOrPath.trim().length > 0 ||
+    (draft.icon.trim() || 'plug') !== 'plug' ||
+    !draft.enabled ||
+    !draft.pinned
+  )
 }
 
 /**

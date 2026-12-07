@@ -20,6 +20,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
+import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
   CacheStats,
   ExternalIdePresetId,
@@ -28,6 +29,7 @@ import type {
   TtlCleanupResult
 } from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
+import { useLayoutStore } from '../stores/layoutStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore, type SettingsTabId } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
@@ -43,9 +45,11 @@ import {
   MIN_AUTO_COMPACT_RATIO_PCT,
   MIN_AUTO_COMPACT_TOKENS,
   buildSettingsDraftFromSettings,
+  canSwitchOverrideMode,
   computeCacheBarSegments,
   createEmptyOverrideRow,
   formatAutoCompactRulePreview,
+  getDirtySettingsAreas,
   isSettingsDraftDirty,
   overridesRecordToRows,
   parseOverridesJsonText,
@@ -90,17 +94,21 @@ export const SettingsModal: React.FC = () => {
   const {
     settings,
     probe,
+    sessions,
     settingsOpen,
     settingsTab,
     setSettingsOpen,
     setSettingsTab,
     setOnboardingOpen,
     updateSettings,
-    refreshProbe
+    refreshProbe,
+    selectSession
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
   const isReadOnlyRemote = !caps.canModifyHostSettings
 
+  const [defaultEngine, setDefaultEngine] = useState<EngineId>('agy')
+  const [defaultMode, setDefaultMode] = useState<UnifiedMode>('approve-edits')
   const [svnPath, setSvnPath] = useState('')
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -122,15 +130,19 @@ export const SettingsModal: React.FC = () => {
   const [overridesText, setOverridesText] = useState('{}')
 
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
+  const [cacheLoading, setCacheLoading] = useState(false)
+  const [cacheError, setCacheError] = useState<string | null>(null)
   const [cleaning, setCleaning] = useState(false)
   const [cleanupResult, setCleanupResult] = useState<TtlCleanupResult | null>(null)
   const [pendingWarningsOpen, setPendingWarningsOpen] = useState(true)
 
+  const [remoteGatewayDirty, setRemoteGatewayDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const wasOpenRef = useRef(false)
+  const activeNavRef = useRef<HTMLButtonElement | null>(null)
   const saveMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -144,6 +156,8 @@ export const SettingsModal: React.FC = () => {
 
   const hydrateFromSettings = useCallback((src: NonNullable<typeof settings>) => {
     const draft = buildSettingsDraftFromSettings(src)
+    setDefaultEngine(draft.defaultEngine)
+    setDefaultMode(draft.defaultMode)
     setSvnPath(draft.svnPath)
     setIdePreset(draft.idePreset)
     setIdeExecutablePath(draft.ideExecutablePath)
@@ -157,6 +171,19 @@ export const SettingsModal: React.FC = () => {
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
     setError(null)
+  }, [])
+
+  const loadCacheStats = useCallback(async () => {
+    setCacheLoading(true)
+    setCacheError(null)
+    try {
+      const stats = await transport.getCacheStats()
+      setCacheStats(stats)
+    } catch (err) {
+      setCacheError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCacheLoading(false)
+    }
   }, [])
 
   const refreshIdePresets = useCallback(async () => {
@@ -183,17 +210,19 @@ export const SettingsModal: React.FC = () => {
   useEffect(() => {
     if (!settingsOpen || !settings) {
       wasOpenRef.current = false
+      setRemoteGatewayDirty(false)
       return
     }
     if (!wasOpenRef.current) {
       wasOpenRef.current = true
       hydrateFromSettings(settings)
+      setRemoteGatewayDirty(false)
       setSaveMessage(null)
       setCleanupResult(null)
-      void transport.getCacheStats().then(setCacheStats).catch(() => {})
+      void loadCacheStats()
       void refreshIdePresets()
     }
-  }, [settingsOpen, settings, hydrateFromSettings, refreshIdePresets])
+  }, [settingsOpen, settings, hydrateFromSettings, loadCacheStats, refreshIdePresets])
 
   // Keep overridesText in sync when editing in visual mode
   const visualRowsValidation = useMemo(() => rowsToOverridesRecord(overrideRows), [overrideRows])
@@ -215,6 +244,8 @@ export const SettingsModal: React.FC = () => {
 
   const currentDraft = useMemo<SettingsDraftSnapshot>(
     () => ({
+      defaultEngine,
+      defaultMode,
       svnPath,
       idePreset,
       ideExecutablePath,
@@ -225,6 +256,8 @@ export const SettingsModal: React.FC = () => {
       overridesText: effectiveOverridesText
     }),
     [
+      defaultEngine,
+      defaultMode,
       svnPath,
       idePreset,
       ideExecutablePath,
@@ -240,6 +273,8 @@ export const SettingsModal: React.FC = () => {
     if (!baselineDraft || isReadOnlyRemote) return false
     return isSettingsDraftDirty(baselineDraft, currentDraft)
   }, [baselineDraft, currentDraft, isReadOnlyRemote])
+
+  const hasAnyDirty = isDirty || (!isReadOnlyRemote && remoteGatewayDirty)
 
   const maxTokensCheck = useMemo(() => validateAutoCompactMaxTokens(maxTokens), [maxTokens])
   const contextRatioCheck = useMemo(() => validateAutoCompactRatioPct(contextRatio), [contextRatio])
@@ -260,23 +295,26 @@ export const SettingsModal: React.FC = () => {
 
   const handleRequestClose = useCallback(async () => {
     if (saving) return
-    if (isDirty && !isReadOnlyRemote) {
+    if (hasAnyDirty && !isReadOnlyRemote) {
       const discard = await confirmAction({
         title: '放弃未保存的设置更改？',
-        message: '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。',
+        message: remoteGatewayDirty && !isDirty
+          ? '远程访问网关配置有尚未保存的修改，关闭后将丢失这些更改。'
+          : '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。',
         confirmLabel: '放弃并关闭',
         cancelLabel: '继续编辑',
         tone: 'danger'
       })
       if (!discard) return
     }
+    setRemoteGatewayDirty(false)
     setSettingsOpen(false)
-  }, [saving, isDirty, isReadOnlyRemote, setSettingsOpen])
+  }, [saving, hasAnyDirty, isDirty, remoteGatewayDirty, isReadOnlyRemote, setSettingsOpen])
 
   if (!settingsOpen || !settings) return null
 
   const currentPresetInfo = idePresets.find((p) => p.id === idePreset) ?? null
-  const showSaveFooter = settingsTab === 'general' || settingsTab === 'context'
+  const showSaveFooter = settingsTab === 'general' || settingsTab === 'context' || isDirty
 
   const idePresetCards = FALLBACK_IDE_PRESETS.map((fallback) => {
     const detected = idePresets.find((p) => p.id === fallback.id)
@@ -290,15 +328,26 @@ export const SettingsModal: React.FC = () => {
     }
   })
 
-  const handleSelectTab = (tab: SettingsTabId) => {
+  const handleSelectTab = async (tab: SettingsTabId) => {
     if (tab === settingsTab) return
+    if (settingsTab === 'remote' && remoteGatewayDirty && !isReadOnlyRemote) {
+      const discard = await confirmAction({
+        title: '放弃未保存的远程网关更改？',
+        message: '远程访问网关配置有尚未保存的修改，切换分类后将丢失这些更改。',
+        confirmLabel: '放弃并切换',
+        cancelLabel: '留在远程访问',
+        tone: 'danger'
+      })
+      if (!discard) return
+      setRemoteGatewayDirty(false)
+    }
     setSaveMessage(null)
     setError(null)
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
     setSettingsTab(tab)
     if (tab === 'cache') {
-      void transport.getCacheStats().then(setCacheStats).catch(() => {})
+      void loadCacheStats()
     }
   }
 
@@ -358,16 +407,27 @@ export const SettingsModal: React.FC = () => {
     if (isReadOnlyRemote || svnVerifying) return
     setSvnVerifying(true)
     setSvnVerifyNotice(null)
+    const prevSvnPath = settings.svnPath ?? null
+    const candidateSvnPath = svnPath.trim() || null
+    const temporarilySwapped = candidateSvnPath !== prevSvnPath
     try {
-      await updateSettings({ svnPath: svnPath.trim() || null })
-      await refreshProbe()
+      if (temporarilySwapped) {
+        await transport.updateSettings({ svnPath: candidateSvnPath })
+      }
+      try {
+        await refreshProbe()
+      } finally {
+        if (temporarilySwapped) {
+          await transport.updateSettings({ svnPath: prevSvnPath })
+        }
+      }
       const latestSvn = useWorkspaceStore.getState().probe?.svn
       if (latestSvn?.available) {
         setSvnVerifyNotice({
           ok: true,
           text: `SVN 可用${latestSvn.version ? ` (${latestSvn.version})` : ''} · ${
             latestSvn.executablePath ?? latestSvn.message
-          }`
+          }${temporarilySwapped ? '（仅探测未落盘，点击「保存设置」生效）' : ''}`
         })
       } else {
         setSvnVerifyNotice({
@@ -388,18 +448,16 @@ export const SettingsModal: React.FC = () => {
   const handleToggleOverrideMode = (nextMode: 'visual' | 'json') => {
     if (nextMode === overrideMode) return
     setError(null)
+    const check = canSwitchOverrideMode(nextMode, visualRowsValidation, jsonTextValidation)
+    if (!check.ok) {
+      setError(check.error)
+      return
+    }
     if (nextMode === 'json') {
-      if (visualRowsValidation.ok) {
-        setOverridesText(JSON.stringify(visualRowsValidation.overrides, null, 2))
-      }
+      setOverridesText(JSON.stringify(check.overrides, null, 2))
       setOverrideMode('json')
     } else {
-      const parsed = parseOverridesJsonText(overridesText)
-      if (!parsed.ok) {
-        setError(`无法切回可视化模式：${parsed.error}`)
-        return
-      }
-      setOverrideRows(overridesRecordToRows(parsed.overrides))
+      setOverrideRows(overridesRecordToRows(check.overrides))
       setOverrideMode('visual')
     }
   }
@@ -447,9 +505,15 @@ export const SettingsModal: React.FC = () => {
       return
     }
 
+    const dirtyAreas = baselineDraft
+      ? getDirtySettingsAreas(baselineDraft, currentDraft)
+      : { defaultsChanged: true, svnChanged: true, ideChanged: true, contextChanged: true }
+
     setSaving(true)
     try {
       await updateSettings({
+        defaultEngine,
+        defaultMode,
         svnPath: svnPath.trim() || null,
         externalIde: {
           preset: idePreset,
@@ -465,7 +529,12 @@ export const SettingsModal: React.FC = () => {
       })
       setOverridesText(JSON.stringify(overridesRes.overrides, null, 2))
       setOverrideRows(overridesRecordToRows(overridesRes.overrides))
-      await Promise.all([handleRefreshCliProbe(), refreshIdePresets()])
+      const probesToRun: Array<Promise<void>> = []
+      if (dirtyAreas.svnChanged) probesToRun.push(handleRefreshCliProbe())
+      if (dirtyAreas.ideChanged) probesToRun.push(refreshIdePresets())
+      if (probesToRun.length > 0) {
+        await Promise.all(probesToRun)
+      }
       if (saveMsgTimerRef.current) clearTimeout(saveMsgTimerRef.current)
       setSaveMessage('设置已保存并生效')
       saveMsgTimerRef.current = setTimeout(() => {
@@ -519,6 +588,23 @@ export const SettingsModal: React.FC = () => {
     }
   }
 
+  const handleJumpPendingSession = async (sessionId: string) => {
+    if (hasAnyDirty && !isReadOnlyRemote) {
+      const discard = await confirmAction({
+        title: '放弃未保存的设置并前往审阅？',
+        message: '设置中心存在尚未保存的更改，跳转会话将关闭设置弹窗并放弃这些修改。',
+        confirmLabel: '放弃并前往审阅',
+        cancelLabel: '留在设置',
+        tone: 'danger'
+      })
+      if (!discard) return
+    }
+    setRemoteGatewayDirty(false)
+    setSettingsOpen(false)
+    await selectSession(sessionId)
+    useLayoutStore.getState().ensureRightVisible()
+  }
+
   return (
     <ModalShell
       open={settingsOpen}
@@ -526,12 +612,13 @@ export const SettingsModal: React.FC = () => {
       busy={saving}
       ariaLabel="Patchbay 设置中心"
       cardClassName="settings-modal-card"
+      initialFocusRef={activeNavRef}
     >
       <div className="panel-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <SlidersHorizontal size={14} style={{ color: 'var(--accent)' }} />
           <strong>设置中心</strong>
-          {isDirty && <span className="badge settings-dirty-badge">未保存</span>}
+          {hasAnyDirty && <span className="badge settings-dirty-badge">未保存</span>}
         </div>
         <button
           type="button"
@@ -553,9 +640,10 @@ export const SettingsModal: React.FC = () => {
             return (
               <button
                 key={item.id}
+                ref={isActive ? activeNavRef : undefined}
                 type="button"
                 className={`settings-nav-item ${isActive ? 'active' : ''}`}
-                onClick={() => handleSelectTab(item.id)}
+                onClick={() => void handleSelectTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.8} />
                 <span className="settings-nav-copy">
@@ -656,6 +744,43 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+                  <div className="ide-settings-box">
+                    <div className="section-title" style={{ marginBottom: 0 }}>
+                      <span>新建会话默认引擎与权限模式锁</span>
+                    </div>
+                    <div className="settings-two-col">
+                      <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>默认 Agent 引擎</span>
+                        <select
+                          aria-label="新建会话默认 Agent 引擎"
+                          value={defaultEngine}
+                          onChange={(e) => setDefaultEngine(e.target.value as EngineId)}
+                        >
+                          <option value="agy">
+                            Antigravity (agy) {probe?.agy.available ? '· 已就绪' : '· 未检测到'}
+                          </option>
+                          <option value="codex">
+                            OpenAI Codex (codex) {probe?.codex.available ? '· 已就绪' : '· 未检测到'}
+                          </option>
+                        </select>
+                      </label>
+                      <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>默认权限安全档位</span>
+                        <select
+                          aria-label="新建会话默认权限安全档位"
+                          value={defaultMode}
+                          onChange={(e) => setDefaultMode(e.target.value as UnifiedMode)}
+                        >
+                          <option value="read-only">只读模式（严禁写文件与执行变更）</option>
+                          <option value="approve-edits">审批模式（推荐 · 写操作需人工确认）</option>
+                          <option value="auto">自动模式（信任工作区自动执行）</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-divider" />
+
                   <div className="ide-settings-box">
                     <div className="ide-preset-head-row">
                       <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
@@ -1099,7 +1224,36 @@ export const SettingsModal: React.FC = () => {
                       所有临时附件、Diff 基线与软删回收区均隔离在 Patchbay 私有目录；Pinned 会话免清理，SQLite Token 账本永久保留。
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    disabled={cacheLoading}
+                    onClick={() => void loadCacheStats()}
+                  >
+                    <RefreshCw size={12} className={cacheLoading ? 'spin' : undefined} />
+                    {cacheLoading ? '统计中...' : '刷新统计'}
+                  </button>
                 </div>
+                {cacheLoading && !cacheStats && (
+                  <div className="settings-card settings-cache-placeholder">
+                    <RefreshCw size={14} className="spin" />
+                    <span>正在扫描私有数据目录缓存占用…</span>
+                  </div>
+                )}
+                {cacheError && !cacheStats && (
+                  <div className="settings-inline-notice error" role="alert">
+                    <AlertTriangle size={14} />
+                    <span style={{ flex: 1 }}>加载缓存统计失败：{cacheError}</span>
+                    <button type="button" onClick={() => void loadCacheStats()}>
+                      重试
+                    </button>
+                  </div>
+                )}
+                {cacheError && cacheStats && (
+                  <div className="settings-inline-notice error" role="alert">
+                    <AlertTriangle size={13} />
+                    <span>刷新缓存统计失败：{cacheError}</span>
+                  </div>
+                )}
                 {cacheStats && cacheBarSummary && (
                   <div className="settings-card">
                     <div className="cache-summary-top">
@@ -1206,7 +1360,7 @@ export const SettingsModal: React.FC = () => {
                             已清理 <strong>{cleanupResult.removedFiles}</strong> 个文件，释放{' '}
                             <strong>{formatBytes(cleanupResult.freedBytes)}</strong>
                             {cleanupResult.lruEvictedBytes > 0
-                              ? `（其中触发 2GB LRU 兜底回收 ${formatBytes(cleanupResult.lruEvictedBytes)}）`
+                              ? `（其中触发 ${formatBytes(cacheStats.maxDiskBytes)} LRU 兜底回收 ${formatBytes(cleanupResult.lruEvictedBytes)}）`
                               : '（未触发 LRU 兜底回收）'}
                             ；跳过 {cleanupResult.skippedSessions} 个 Pinned/豁免会话，
                             <code>usage_records</code> 永久账本零改动。
@@ -1233,15 +1387,32 @@ export const SettingsModal: React.FC = () => {
                             </button>
                             {pendingWarningsOpen && (
                               <div className="cache-pending-list">
-                                {cleanupResult.pendingBaselineWarnings.map((w) => (
-                                  <div key={w.sessionId} className="cache-pending-row">
-                                    <strong className="ellipsis">{w.title}</strong>
-                                    <code>{w.sessionId.slice(0, 8)}</code>
-                                    <span className="badge">
-                                      已滞留 {Math.floor(w.ageDays)} 天
-                                    </span>
-                                  </div>
-                                ))}
+                                {cleanupResult.pendingBaselineWarnings.map((w) => {
+                                  const sessionExists = sessions.some((s) => s.id === w.sessionId)
+                                  return (
+                                    <div key={w.sessionId} className="cache-pending-row">
+                                      <strong className="ellipsis">{w.title}</strong>
+                                      <code>{w.sessionId.slice(0, 8)}</code>
+                                      <span className="badge">
+                                        已滞留 {Math.floor(w.ageDays)} 天
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="ghost"
+                                        style={{ marginLeft: 'auto', fontSize: 11, padding: '2px 7px' }}
+                                        disabled={!sessionExists}
+                                        title={
+                                          sessionExists
+                                            ? '关闭设置并跳转至该会话右侧工作台审阅 Diff'
+                                            : '该会话已被删除'
+                                        }
+                                        onClick={() => void handleJumpPendingSession(w.sessionId)}
+                                      >
+                                        {sessionExists ? '前往审阅' : '会话已删'}
+                                      </button>
+                                    </div>
+                                  )
+                                })}
                               </div>
                             )}
                           </div>
@@ -1254,7 +1425,9 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {/* Tab 5: Remote Access Gateway & Zero-Trust Tunnel Wizard */}
-            {settingsTab === 'remote' && <RemoteGatewaySettings />}
+            {settingsTab === 'remote' && (
+              <RemoteGatewaySettings onDirtyChange={setRemoteGatewayDirty} />
+            )}
           </div>
 
           {showSaveFooter && (

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -20,11 +21,15 @@ import type {
 import { confirmAction } from '../stores/dialogStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { getTransportMode, transport } from '../transport/ElectronIpcTransport'
+import { copyToClipboard } from '../utils/clipboard'
 import { encodeQrMatrix } from '../utils/qrSvg'
 import {
   filterAuditLogs,
+  isGatewayDraftDirty,
+  isLoopbackUrl,
   MAX_GATEWAY_PORT,
   MIN_GATEWAY_PORT,
+  rewriteTunnelCommandPort,
   validateGatewayPortInput,
   validateGatewayPublicUrlInput,
   type AuditLogFilter
@@ -122,7 +127,11 @@ const PairingQrGraphic: React.FC<{ payload: string; size?: number }> = ({ payloa
   )
 }
 
-export const RemoteGatewaySettings: React.FC = () => {
+export interface RemoteGatewaySettingsProps {
+  onDirtyChange?: (dirty: boolean) => void
+}
+
+export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ onDirtyChange }) => {
   const { settings, updateSettings } = useWorkspaceStore()
   const isRemoteMode = getTransportMode() === 'remote-ws'
 
@@ -131,6 +140,7 @@ export const RemoteGatewaySettings: React.FC = () => {
   const [status, setStatus] = useState<RemoteGatewayStatus | null>(null)
   const [tunnels, setTunnels] = useState<TunnelProbeResult | null>(null)
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([])
+  const [showRevokedDevices, setShowRevokedDevices] = useState(false)
   const [auditLogs, setAuditLogs] = useState<RemoteAuditEntry[]>([])
   const [auditFilter, setAuditFilter] = useState<AuditLogFilter>('all')
   const [refreshingAudit, setRefreshingAudit] = useState(false)
@@ -138,6 +148,8 @@ export const RemoteGatewaySettings: React.FC = () => {
   const [ticket, setTicket] = useState<PairingTicketView | null>(null)
   const [remainingSec, setRemainingSec] = useState(0)
   const [expandedTunnelCmds, setExpandedTunnelCmds] = useState<Record<string, boolean>>({})
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [portInput, setPortInput] = useState(String(currentCfg.port))
   const [publicBaseUrlInput, setPublicBaseUrlInput] = useState(currentCfg.publicBaseUrl ?? '')
@@ -150,6 +162,16 @@ export const RemoteGatewaySettings: React.FC = () => {
   const [probingTunnels, setProbingTunnels] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+      onDirtyChange?.(false)
+    }
+  }, [onDirtyChange])
 
   useEffect(() => {
     setPortInput(String(currentCfg.port))
@@ -172,6 +194,31 @@ export const RemoteGatewaySettings: React.FC = () => {
     () => validateGatewayPublicUrlInput(publicBaseUrlInput),
     [publicBaseUrlInput]
   )
+
+  const isGatewayDirty = useMemo(() => {
+    if (isRemoteMode) return false
+    return isGatewayDraftDirty(currentCfg, {
+      portInput,
+      publicBaseUrlInput,
+      forceApproval,
+      allowDiscard,
+      allowTerminal,
+      allowIde
+    })
+  }, [
+    isRemoteMode,
+    currentCfg,
+    portInput,
+    publicBaseUrlInput,
+    forceApproval,
+    allowDiscard,
+    allowTerminal,
+    allowIde
+  ])
+
+  useEffect(() => {
+    onDirtyChange?.(isGatewayDirty)
+  }, [isGatewayDirty, onDirtyChange])
 
   const refreshAll = useCallback(async () => {
     if (isRemoteMode) return
@@ -233,9 +280,6 @@ export const RemoteGatewaySettings: React.FC = () => {
     const tick = () => {
       const left = Math.max(0, Math.ceil((ticket.expiresAt - Date.now()) / 1000))
       setRemainingSec(left)
-      if (left <= 0) {
-        setTicket(null)
-      }
     }
     tick()
     const timer = setInterval(tick, 1000)
@@ -329,11 +373,21 @@ export const RemoteGatewaySettings: React.FC = () => {
         setTicket(null)
         setFeedback('本地安全网关已停止')
       } else {
-        const saved = await persistGatewayConfig({ enabled: true })
+        const saved = await persistGatewayConfig({ enabled: false })
         if (!saved) return
         const started = await transport.startGateway()
         setStatus(started)
-        setFeedback(`本地安全网关已监听 ${started.baseUrl ?? 'http://127.0.0.1'}`)
+        if (started.running) {
+          await updateSettings({
+            remoteGateway: {
+              ...saved,
+              enabled: true
+            }
+          })
+          setFeedback(`本地安全网关已监听 ${started.baseUrl ?? 'http://127.0.0.1'}`)
+        } else {
+          setError(started.lastError ?? '本地安全网关未能启动，请检查端口占用后重试。')
+        }
       }
       await refreshAll()
     } catch (err) {
@@ -344,6 +398,7 @@ export const RemoteGatewaySettings: React.FC = () => {
   }
 
   const handleSaveGatewayPolicy = async () => {
+    if (busy) return
     setBusy(true)
     setError(null)
     setFeedback(null)
@@ -361,20 +416,38 @@ export const RemoteGatewaySettings: React.FC = () => {
   }
 
   const handleCreatePairingCode = async () => {
+    if (busy) return
+    setBusy(true)
     setError(null)
     setFeedback(null)
     try {
       if (!status?.running) {
-        const saved = await persistGatewayConfig({ enabled: true })
+        const saved = await persistGatewayConfig({ enabled: false })
         if (!saved) return
         const started = await transport.startGateway()
         setStatus(started)
+        if (!started.running) {
+          setError(started.lastError ?? '本地安全网关启动失败，无法生成配对码。')
+          return
+        }
+        await updateSettings({
+          remoteGateway: {
+            ...saved,
+            enabled: true
+          }
+        })
+      } else if (isGatewayDirty) {
+        const saved = await persistGatewayConfig()
+        if (!saved) return
       }
       const nextTicket = await transport.createPairingCode()
       setTicket(nextTicket)
+      await refreshAll()
       if (showAudit) void refreshAudit()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -405,21 +478,29 @@ export const RemoteGatewaySettings: React.FC = () => {
     }
   }
 
-  const handleCopyText = async (value: string, label: string) => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value)
-        setFeedback(`已复制${label}`)
-        return
-      }
-      setFeedback(`当前环境不支持剪贴板 API，请手动复制${label}`)
-    } catch {
+  const handleCopyText = async (value: string, label: string, key: string) => {
+    const ok = await copyToClipboard(value)
+    if (ok) {
+      setCopiedKey(key)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        setCopiedKey(null)
+      }, 1800)
+      setFeedback(`已复制${label}`)
+    } else {
       setFeedback(`剪贴板写入受限，请手动复制${label}`)
     }
   }
 
   const activeDevices = devices.filter((d) => d.revokedAt === null)
   const revokedDevices = devices.filter((d) => d.revokedAt !== null)
+  const isTicketExpired = Boolean(ticket && remainingSec <= 0)
+  const ticketIsLoopback = Boolean(ticket && isLoopbackUrl(ticket.baseUrl))
+  const previewPort =
+    portValidation.valid && portValidation.port !== null
+      ? portValidation.port
+      : tunnels?.gatewayPort ?? currentCfg.port
 
   return (
     <div className="gateway-settings-box">
@@ -580,45 +661,78 @@ export const RemoteGatewaySettings: React.FC = () => {
           disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
           onClick={() => void handleCreatePairingCode()}
         >
-          生成一次性配对码与二维码（120s）
+          {busy ? '处理中...' : '生成一次性配对码与二维码（120s）'}
         </button>
+        {isGatewayDirty && (
+          <span className="badge settings-dirty-badge">网关配置有未保存修改</span>
+        )}
       </div>
 
       {/* Pairing Ticket + Zero-Dependency QR SVG */}
       {ticket && (
-        <div className="gateway-pairing-card">
-          <PairingQrGraphic payload={ticket.qrPayload} />
+        <div className={`gateway-pairing-card ${isTicketExpired ? 'expired' : ''}`}>
+          <div className={isTicketExpired ? 'gateway-qr-expired-wrap' : undefined}>
+            <PairingQrGraphic payload={ticket.qrPayload} />
+          </div>
           <div className="gateway-pairing-meta">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span className="gateway-pairing-code">{formatCode(ticket.code)}</span>
-              <span
-                className="badge"
-                style={{
-                  color:
-                    remainingSec <= 20 ? 'var(--tone-danger-text)' : 'var(--tone-success-text)'
-                }}
-              >
-                剩余 {remainingSec}s
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleCopyText(ticket.code, '配对码')}
-              >
-                <Copy size={12} />
-                复制配对码
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyText(ticket.qrPayload, '配对 JSON')}
-                title="复制完整配对 JSON（可直接粘贴到副机或手机配对页）"
-              >
-                <Copy size={12} />
-                复制配对 JSON
-              </button>
+              {isTicketExpired ? (
+                <span className="badge" style={{ color: 'var(--tone-danger-text)' }}>
+                  已过期
+                </span>
+              ) : (
+                <span
+                  className="badge"
+                  style={{
+                    color:
+                      remainingSec <= 20 ? 'var(--tone-danger-text)' : 'var(--tone-success-text)'
+                  }}
+                >
+                  剩余 {remainingSec}s
+                </span>
+              )}
+              {isTicketExpired ? (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
+                  onClick={() => void handleCreatePairingCode()}
+                >
+                  <RefreshCw size={12} className={busy ? 'spin' : undefined} />
+                  重新生成
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(ticket.code, '配对码', 'pair-code')}
+                  >
+                    {copiedKey === 'pair-code' ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedKey === 'pair-code' ? '已复制' : '复制配对码'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(ticket.qrPayload, '配对 JSON', 'pair-json')}
+                    title="复制完整配对 JSON（可直接粘贴到副机或手机配对页）"
+                  >
+                    {copiedKey === 'pair-json' ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedKey === 'pair-json' ? '已复制 JSON' : '复制配对 JSON'}
+                  </button>
+                </>
+              )}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-1)' }}>
               入口地址：<code>{ticket.baseUrl}</code>
             </div>
+            {ticketIsLoopback && (
+              <div className="gateway-loopback-warn" role="status">
+                <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                <span>
+                  当前入口为本机回环地址，仅限本机测试；若需手机或副机跨设备访问，请先在上方填写零信任隧道入口地址（如 Tailscale HTTPS / Cloudflare Tunnel）并重新生成配对码。
+                </span>
+              </div>
+            )}
             <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
               一次性有效（单次兑换或 5 次输错立即作废）；二维码与配对 JSON 仅包含入口地址与短时配对码，绝不含长期 Token。
             </div>
@@ -635,6 +749,12 @@ export const RemoteGatewaySettings: React.FC = () => {
           {(tunnels?.providers ?? []).map((provider) => {
             const badge = providerStatusLabel(provider)
             const cmdExpanded = Boolean(expandedTunnelCmds[provider.id])
+            const displayCommand = rewriteTunnelCommandPort(
+              provider.suggestedCommand,
+              tunnels?.gatewayPort ?? currentCfg.port,
+              previewPort
+            )
+            const cmdCopyKey = `tunnel-cmd-${provider.id}`
             return (
               <div key={provider.id} className="gateway-tunnel-card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -660,8 +780,8 @@ export const RemoteGatewaySettings: React.FC = () => {
                   </div>
                 )}
                 <div className={`gateway-cmd-row ${cmdExpanded ? 'expanded' : ''}`}>
-                  <code className="gateway-cmd-code" title={provider.suggestedCommand}>
-                    {provider.suggestedCommand}
+                  <code className="gateway-cmd-code" title={displayCommand}>
+                    {displayCommand}
                   </code>
                   <div className="gateway-cmd-actions">
                     <button
@@ -684,10 +804,11 @@ export const RemoteGatewaySettings: React.FC = () => {
                       className="ghost"
                       style={{ fontSize: 11, flexShrink: 0 }}
                       onClick={() =>
-                        void handleCopyText(provider.suggestedCommand, `${provider.label} 启动命令`)
+                        void handleCopyText(displayCommand, `${provider.label} 启动命令`, cmdCopyKey)
                       }
                     >
-                      复制命令
+                      {copiedKey === cmdCopyKey ? <Check size={12} /> : null}
+                      {copiedKey === cmdCopyKey ? '已复制' : '复制命令'}
                     </button>
                   </div>
                 </div>
@@ -735,8 +856,39 @@ export const RemoteGatewaySettings: React.FC = () => {
           </div>
         )}
         {revokedDevices.length > 0 && (
-          <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 6 }}>
-            已吊销历史记录：{revokedDevices.length} 台（保留用于审计溯源）
+          <div style={{ marginTop: 6 }}>
+            <button
+              type="button"
+              className="ghost"
+              style={{ fontSize: 11.5, padding: '2px 4px', color: 'var(--text-2)' }}
+              onClick={() => setShowRevokedDevices((v) => !v)}
+            >
+              {showRevokedDevices ? '▾ 收起' : '▸ 查看'}已吊销历史设备（{revokedDevices.length}{' '}
+              台 · 保留用于审计溯源）
+            </button>
+            {showRevokedDevices && (
+              <div className="gateway-device-list" style={{ marginTop: 6 }}>
+                {revokedDevices.map((dev) => (
+                  <div key={dev.id} className="gateway-device-row revoked">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <strong>{dev.name}</strong>
+                        <span className="badge">{dev.deviceKind}</span>
+                        <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
+                          {dev.tokenPrefix}…
+                        </span>
+                        <span className="badge" style={{ color: 'var(--tone-danger-text)' }}>
+                          已吊销
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                        吊销时间：{formatTime(dev.revokedAt)} · 最近来源：{dev.lastRemoteAddr ?? '未知'}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -810,6 +962,19 @@ export const RemoteGatewaySettings: React.FC = () => {
                   <code>{entry.event}</code>
                   {entry.method && <code>{entry.method}</code>}
                   {entry.level && <span className="badge">{entry.level}</span>}
+                  {(entry.deviceName || entry.deviceId) && (
+                    <span className="badge" title={entry.deviceId ?? undefined}>
+                      {entry.deviceName ?? entry.deviceId?.slice(0, 8)}
+                    </span>
+                  )}
+                  {entry.remoteAddr && (
+                    <code style={{ color: 'var(--text-2)' }}>{entry.remoteAddr}</code>
+                  )}
+                  {typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && (
+                    <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
+                      {Math.round(entry.durationMs)}ms
+                    </span>
+                  )}
                   {entry.reason && <span style={{ color: 'var(--text-2)' }}>{entry.reason}</span>}
                   <span style={{ marginLeft: 'auto', color: 'var(--text-2)' }}>
                     {formatTime(entry.ts)}

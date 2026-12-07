@@ -51,11 +51,15 @@ import {
   getUnpinnedEnabledPlugins,
   getVisibleRailPlugins,
   isNarrowPluginDrawer,
+  isPluginManageFormDirty,
+  isUltraNarrowPluginDrawer,
   matchIconPresetKey,
   PLUGIN_DOCK_DEFAULT_WIDTH,
   PLUGIN_DOCK_MAX_WIDTH,
   PLUGIN_DOCK_MIN_WIDTH,
+  pruneWebviewStatusMap,
   reorderPluginIds,
+  shouldCloseUnpinnedMenu,
   validatePluginEntryInput,
   type PluginRailIndicator
 } from '../utils/pluginDockHelpers'
@@ -334,6 +338,7 @@ interface PluginManageModalProps {
   editingPluginId: string | null
   plugins: GlobalPlugin[]
   runtimeStates: Record<string, GlobalPluginState>
+  webviewStatusById: Readonly<Record<string, WebviewStatusInfo>>
   autoHibernateMinutes: number | null
   dockWidth: number
   onClose: () => void
@@ -344,6 +349,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   editingPluginId,
   plugins,
   runtimeStates,
+  webviewStatusById,
   autoHibernateMinutes,
   dockWidth,
   onClose
@@ -451,6 +457,65 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   }, [entryUrlOrPath])
 
   const matchedPresetKey = useMemo(() => matchIconPresetKey(icon, ICON_PRESET_KEYS), [icon])
+
+  const editingTarget = useMemo(
+    () => (formMode === 'edit' && formTargetId ? plugins.find((p) => p.id === formTargetId) ?? null : null),
+    [formMode, formTargetId, plugins]
+  )
+
+  // Sync external removal or row-button pin/enable toggles for the plugin currently being edited
+  const prevEditingTargetRef = useRef<GlobalPlugin | null>(null)
+  useEffect(() => {
+    if (!open || formMode !== 'edit' || !formTargetId) {
+      prevEditingTargetRef.current = null
+      return
+    }
+    if (!editingTarget) {
+      prevEditingTargetRef.current = null
+      startCreate()
+      return
+    }
+    const prev = prevEditingTargetRef.current
+    if (prev && prev.id === editingTarget.id) {
+      if (prev.enabled !== editingTarget.enabled) setEnabled(editingTarget.enabled)
+      if (prev.pinned !== editingTarget.pinned) setPinned(editingTarget.pinned)
+      if (prev.name !== editingTarget.name && name === prev.name) setName(editingTarget.name)
+      if (prev.icon !== editingTarget.icon && icon === prev.icon) setIcon(editingTarget.icon || 'plug')
+      if (
+        prev.entryUrlOrPath !== editingTarget.entryUrlOrPath &&
+        entryUrlOrPath === prev.entryUrlOrPath
+      ) {
+        setEntryUrlOrPath(editingTarget.entryUrlOrPath)
+      }
+    }
+    prevEditingTargetRef.current = editingTarget
+  }, [open, formMode, formTargetId, editingTarget, startCreate, name, icon, entryUrlOrPath])
+
+  const isFormDirty = useMemo(
+    () =>
+      isPluginManageFormDirty(
+        formMode,
+        { name, icon, entryUrlOrPath, enabled, pinned, idleInput },
+        editingTarget,
+        autoHibernateMinutes
+      ),
+    [formMode, name, icon, entryUrlOrPath, enabled, pinned, idleInput, editingTarget, autoHibernateMinutes]
+  )
+
+  const handleRequestClose = useCallback(async () => {
+    if (submitting) return
+    if (isFormDirty) {
+      const discard = await confirmAction({
+        title: '放弃未保存的插件更改？',
+        message: '当前插件管理弹窗中有尚未保存的编辑内容或休眠策略更改，关闭后将丢失。',
+        confirmLabel: '放弃并关闭',
+        cancelLabel: '继续编辑',
+        tone: 'danger'
+      })
+      if (!discard) return
+    }
+    onClose()
+  }, [submitting, isFormDirty, onClose])
 
   if (!open) return null
 
@@ -573,10 +638,11 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   return (
     <ModalShell
       open={open}
-      onClose={onClose}
+      onClose={() => void handleRequestClose()}
       busy={submitting}
       ariaLabel="全局插件栏管理"
       cardClassName="plugin-manage-modal"
+      initialFocusRef={nameInputRef}
     >
       <div className="panel-header">
         <div className="plugin-manage-header-title">
@@ -590,7 +656,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
           title="关闭 (Esc)"
           aria-label="关闭全局插件管理"
           disabled={submitting}
-          onClick={onClose}
+          onClick={() => void handleRequestClose()}
         >
           <X size={15} />
         </button>
@@ -617,6 +683,8 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
             <div className="plugin-manage-list">
               {sortedPlugins.map((plugin, idx) => {
                 const st = runtimeStates[plugin.id]
+                const wvStatus = webviewStatusById[plugin.id]
+                const liveIndicator = derivePluginRailIndicator(st?.status, wvStatus)
                 const isEditing = formMode === 'edit' && formTargetId === plugin.id
                 return (
                   <div
@@ -651,8 +719,11 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                     <div className="plugin-manage-meta">
                       <div className="plugin-manage-meta-head">
                         <strong>{plugin.name}</strong>
-                        <span className={`badge plugin-status-${st?.status ?? 'hibernated'}`}>
-                          {formatStatusLabel(st?.status)}
+                        <span
+                          className={`badge plugin-status-${liveIndicator}`}
+                          title={wvStatus?.loadError ?? formatStatusLabel(st?.status)}
+                        >
+                          {wvStatus?.crashed ? '沙箱崩溃' : formatIndicatorLabel(liveIndicator)}
                         </span>
                         {!plugin.pinned && <span className="badge">未固定</span>}
                       </div>
@@ -743,6 +814,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
               <span>插件名称</span>
               <input
                 ref={nameInputRef}
+                maxLength={64}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如：API 调试台 / 文档速查 / 内部工单"
@@ -756,6 +828,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                   {renderPluginIcon(icon, 16)}
                 </span>
                 <input
+                  maxLength={16}
                   value={icon}
                   onChange={(e) => setIcon(e.target.value)}
                   placeholder="plug / globe / 🔌"
@@ -961,6 +1034,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
   const runIdleHibernationCheck = usePluginDockStore((s) => s.runIdleHibernationCheck)
 
   const webviewRefs = useRef<Map<string, ElectronWebviewElement>>(new Map())
+  const mountedUrlByIdRef = useRef<Record<string, string>>({})
   const [webviewStatusById, setWebviewStatusById] = useState<Record<string, WebviewStatusInfo>>({})
   const [remountSignalById, setRemountSignalById] = useState<Record<string, number>>({})
   const [draggingId, setDraggingId] = useState<string | null>(null)
@@ -1010,9 +1084,11 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     return () => ro.disconnect()
   }, [dockSettings.width])
 
+  const unpinnedPlugins = useMemo(() => getUnpinnedEnabledPlugins(plugins), [plugins])
+
   // Close unpinned quick menu on Escape or click outside
   useEffect(() => {
-    if (!unpinnedMenuOpen) return
+    if (!unpinnedMenuOpen || isRemoteRestricted || unpinnedPlugins.length === 0) return
     const popEsc = pushModalEscape(() => setUnpinnedMenuOpen(false))
     const onMouseDown = (evt: MouseEvent) => {
       const target = evt.target as Node | null
@@ -1026,7 +1102,14 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
       popEsc()
       window.removeEventListener('mousedown', onMouseDown)
     }
-  }, [unpinnedMenuOpen])
+  }, [unpinnedMenuOpen, isRemoteRestricted, unpinnedPlugins.length])
+
+  // Force-close unpinned quick menu when last unpinned item is pinned or remote mode restricts dock
+  useEffect(() => {
+    if (shouldCloseUnpinnedMenu(unpinnedMenuOpen, unpinnedPlugins.length, isRemoteRestricted)) {
+      setUnpinnedMenuOpen(false)
+    }
+  }, [unpinnedMenuOpen, unpinnedPlugins.length, isRemoteRestricted])
 
   // Periodic background idle auto-hibernation sweep (local Electron host only)
   useEffect(() => {
@@ -1069,12 +1152,21 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     [plugins, runtimeStates, dockSettings.activePluginId]
   )
 
-  const unpinnedPlugins = useMemo(() => getUnpinnedEnabledPlugins(plugins), [plugins])
-
   const mountedEntries = useMemo(
     () => getMountedWebviewEntries(plugins, runtimeStates),
     [plugins, runtimeStates]
   )
+
+  // Prune stale webview crash/error status whenever a plugin hibernates, is removed, or changes URL
+  useEffect(() => {
+    const prevUrls = mountedUrlByIdRef.current
+    setWebviewStatusById((prev) => pruneWebviewStatusMap(prev, mountedEntries, prevUrls))
+    const nextUrls: Record<string, string> = {}
+    for (const entry of mountedEntries) {
+      nextUrls[entry.plugin.id] = entry.state.resolvedEntryUrl
+    }
+    mountedUrlByIdRef.current = nextUrls
+  }, [mountedEntries])
 
   const activePlugin = useMemo(
     () => plugins.find((p) => p.id === dockSettings.activePluginId) ?? null,
@@ -1088,7 +1180,9 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     : 'hibernated'
   const activeCount = isRemoteRestricted ? 0 : mountedEntries.length
   const isExpanded = isRemoteRestricted ? remoteExpanded : !dockSettings.collapsed
-  const isNarrowDrawer = isExpanded && isNarrowPluginDrawer(renderedDrawerWidth || dockSettings.width)
+  const effectiveDrawerWidth = renderedDrawerWidth || dockSettings.width
+  const isNarrowDrawer = isExpanded && isNarrowPluginDrawer(effectiveDrawerWidth)
+  const isUltraNarrowDrawer = isExpanded && isUltraNarrowPluginDrawer(effectiveDrawerWidth)
 
   const getMaxPluginDragWidth = useCallback((): number => {
     const layout = useLayoutStore.getState()
@@ -1124,9 +1218,10 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
       let finished = false
       const onMouseMove = (moveEvt: MouseEvent) => {
         const delta = startX - moveEvt.clientX
-        const nextWidth = Math.min(maxBudgetWidth, clampPluginDockWidth(startWidth + delta))
+        const clampedMax = Math.max(PLUGIN_DOCK_MIN_WIDTH, maxBudgetWidth)
+        const nextWidth = Math.min(clampedMax, clampPluginDockWidth(startWidth + delta))
         liveWidthRef.current = nextWidth
-        void setWidth(nextWidth, false)
+        panelRef.current?.style.setProperty('--plugin-dock-w', `${nextWidth}px`)
       }
 
       const finishResize = (persist: boolean) => {
@@ -1136,10 +1231,13 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
         window.removeEventListener('mouseup', onMouseUp)
         window.removeEventListener('blur', onBlur)
         resizeCleanupRef.current = null
+        panelRef.current?.style.removeProperty('--plugin-dock-w')
         setResizing(false)
         setGlobalResizing(false)
         if (persist) {
-          void setWidth(Math.min(maxBudgetWidth, liveWidthRef.current), true)
+          const finalBudget = Math.max(PLUGIN_DOCK_MIN_WIDTH, getMaxPluginDragWidth())
+          const finalWidth = Math.min(finalBudget, clampPluginDockWidth(liveWidthRef.current))
+          void setWidth(finalWidth, true)
         }
       }
 
@@ -1256,7 +1354,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
           ref={panelRef}
           className={`plugin-dock-panel ${isExpanded ? 'expanded' : 'collapsed'} ${
             isNarrowDrawer ? 'is-narrow' : ''
-          }`}
+          } ${isUltraNarrowDrawer ? 'is-ultra-narrow' : ''}`}
           style={{ width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : 0 }}
           aria-hidden={!isExpanded}
         >
@@ -1268,7 +1366,12 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
           >
             <div className="panel-header plugin-panel-header">
               <div className="plugin-panel-title">
-                {activePlugin ? (
+                {isRemoteRestricted ? (
+                  <>
+                    <Plug size={15} />
+                    <strong className="ellipsis">全局插件栏（远程只读）</strong>
+                  </>
+                ) : activePlugin ? (
                   <>
                     <span className="plugin-header-icon">{renderPluginIcon(activePlugin.icon, 15)}</span>
                     <strong className="ellipsis" title={activePlugin.name}>
@@ -1306,7 +1409,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                   <>
                     <button
                       type="button"
-                      className="ghost"
+                      className="ghost plugin-nav-secondary"
                       title={activeWebviewStatus?.canGoBack ? '后退' : '无上一页历史'}
                       disabled={!activeWebviewStatus?.canGoBack}
                       onClick={() => handleWebviewAction('back')}
@@ -1315,7 +1418,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                     </button>
                     <button
                       type="button"
-                      className="ghost"
+                      className="ghost plugin-nav-secondary"
                       title={activeWebviewStatus?.canGoForward ? '前进' : '无下一页历史'}
                       disabled={!activeWebviewStatus?.canGoForward}
                       onClick={() => handleWebviewAction('forward')}
@@ -1324,7 +1427,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                     </button>
                     <button
                       type="button"
-                      className="ghost"
+                      className="ghost plugin-nav-secondary"
                       title={activeWebviewStatus?.crashed ? '重建崩溃沙箱并重载' : '刷新插件'}
                       onClick={() => handleWebviewAction('reload')}
                     >
@@ -1541,9 +1644,13 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
             {railPlugins.map((plugin) => {
               const st = runtimeStates[plugin.id]
               const wvStatus = webviewStatusById[plugin.id]
-              const indicator = derivePluginRailIndicator(st?.status, wvStatus)
-              const isSelected = isExpanded && dockSettings.activePluginId === plugin.id
-              const isActive = st?.status === 'active'
+              const indicator: PluginRailIndicator = isRemoteRestricted
+                ? plugin.enabled
+                  ? 'hibernated'
+                  : 'disabled'
+                : derivePluginRailIndicator(st?.status, wvStatus)
+              const isSelected = !isRemoteRestricted && isExpanded && dockSettings.activePluginId === plugin.id
+              const isActive = !isRemoteRestricted && st?.status === 'active'
               const isDropBefore =
                 dropIndicator?.targetId === plugin.id && dropIndicator.position === 'before'
               const isDropAfter =
@@ -1727,6 +1834,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
           editingPluginId={editingPluginId}
           plugins={plugins}
           runtimeStates={runtimeStates}
+          webviewStatusById={webviewStatusById}
           autoHibernateMinutes={dockSettings.autoHibernateMinutes}
           dockWidth={dockSettings.width}
           onClose={closeManageModal}
