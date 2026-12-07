@@ -180,10 +180,13 @@ export class JsonRpcStdioClient {
     return `${this.command} 进程退出 (code=${code}, signal=${signal})${tail.length ? '：' + tail.join(' | ') : ''}`
   }
 
-  // Only armed during a turn. Sending the approval reply starts a fresh activity window.
+  // Only armed during a turn when an explicit positive heartbeatTimeoutMs is configured.
+  // Interactive turns rely on PatchbayCore's non-blocking TurnWatchdog (stall banner +
+  // Continue / Abort / Resume) instead of silently force-killing long thinking or tool runs.
+  // Sending the approval reply starts a fresh activity window.
   watchTurn(options: StdioAdapterOptions, awaitingApproval: () => boolean, onTimeout: (message: string) => void): void {
     this.stopHeartbeat()
-    const timeout = options.heartbeatTimeoutMs ?? 120_000
+    const timeout = options.heartbeatTimeoutMs ?? 0
     if (timeout <= 0) return
     const interval = options.heartbeatCheckIntervalMs ?? Math.min(5000, Math.max(20, Math.floor(timeout / 4)))
     this.heartbeat = setInterval(() => {

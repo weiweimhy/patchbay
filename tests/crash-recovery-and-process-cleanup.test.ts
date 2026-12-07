@@ -31,7 +31,7 @@ class RpcPeer extends EventEmitter implements JsonRpcStdioChildProcess {
   readonly requests: JsonRpcMessage[] = []
   readonly prompt = deferred<JsonRpcMessage>()
 
-  constructor(holdStart = false, failResume = false) {
+  constructor(holdStart = false, failResume = false, holdInterrupt = false) {
     super()
     this.stdin.on('data', (data: Buffer) => {
       const msg = JSON.parse(data.toString()) as JsonRpcMessage
@@ -39,6 +39,8 @@ class RpcPeer extends EventEmitter implements JsonRpcStdioChildProcess {
       if (msg.method === 'turn/start' || msg.method === 'session/prompt') {
         this.prompt.resolve(msg)
         if (msg.method === 'turn/start' && !holdStart) this.reply(msg, { turn: { id: 'turn' } })
+      } else if (holdInterrupt && msg.method === 'turn/interrupt') {
+        return
       } else if (failResume && (msg.method === 'session/load' || msg.method === 'thread/resume')) {
         this.send({ id: msg.id, error: { message: 'resume refused' } })
       } else if (msg.id !== undefined && msg.method) {
@@ -192,6 +194,34 @@ describe.each(['agy', 'codex'] as const)('%s RPC process lifecycle', (engine) =>
     expect(errors().map((event) => event.code)).toEqual(['heartbeat-timeout'])
   })
 
+  it('does not force-kill long silent turns by default when heartbeatTimeoutMs is unset', async () => {
+    vi.useFakeTimers()
+    const child = new RpcPeer()
+    const kill = vi.fn(async (_pid, fallback) => { fallback() })
+    const killSync = vi.fn((_pid, fallback) => { fallback() })
+    const options = {
+      clientOptions: { spawnFn: () => child, killProcessTree: kill, killProcessTreeSync: killSync }
+    }
+    const adapter = engine === 'agy' ? new AgyAcpAdapter(options) : new CodexAppServerAdapter(options)
+    onTestFinished(() => adapter.disposeAll())
+    const events: UnifiedEvent[] = []
+    const callbacks = { onEvent: (_sid: string, event: UnifiedEvent) => { events.push(event) } }
+
+    const outcome = adapter.sendPrompt(params, callbacks).then(() => 'completed', (err: Error) => err)
+    const promptReq = await child.prompt.promise
+    await vi.advanceTimersByTimeAsync(600_000)
+
+    expect(kill).not.toHaveBeenCalled()
+    expect(events.filter((event) => event.type === 'error')).toEqual([])
+
+    if (engine === 'agy') {
+      child.reply(promptReq, { stopReason: 'end_turn' })
+    } else {
+      child.send({ method: 'turn/completed', params: { turn: { id: 'turn', status: 'completed' } } })
+    }
+    expect(await outcome).toBe('completed')
+  })
+
   it('emergency cleanup retires the session and kills its PID synchronously', async () => {
     const { adapter, child, start, errors, killSync } = fixture(engine)
     const { outcome } = await start()
@@ -202,6 +232,33 @@ describe.each(['agy', 'codex'] as const)('%s RPC process lifecycle', (engine) =>
     expect(await outcome).toBeInstanceOf(Error)
     expect(errors()).toEqual([])
   })
+})
+
+it('bounds Codex turn/interrupt RPC timeout when the child is unresponsive', async () => {
+  vi.useFakeTimers()
+  const child = new RpcPeer(false, false, true)
+  const adapter = new CodexAppServerAdapter({
+    clientOptions: {
+      spawnFn: () => child,
+      killProcessTree: async (_pid, fallback) => { fallback?.() },
+      killProcessTreeSync: (_pid, fallback) => { fallback?.() }
+    }
+  })
+  onTestFinished(() => adapter.disposeAll())
+  const callbacks = { onEvent: () => {} }
+  const turnOutcome = adapter.sendPrompt(params, callbacks).then(() => 'completed', (err: Error) => err)
+  await child.prompt.promise
+
+  let abortSettled = false
+  const abortPromise = adapter.abortTurn(params.sessionId).then(() => {
+    abortSettled = true
+  })
+  await vi.advanceTimersByTimeAsync(5_000)
+  await abortPromise
+  expect(abortSettled).toBe(true)
+
+  child.send({ method: 'turn/completed', params: { turn: { id: 'turn', status: 'interrupted' } } })
+  expect(await turnOutcome).toBe('completed')
 })
 
 function createCore(options: ConstructorParameters<typeof PatchbayCore>[0] = {}) {

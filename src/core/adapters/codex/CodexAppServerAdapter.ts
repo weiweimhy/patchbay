@@ -480,10 +480,14 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning() || !runtime.activeTurnId) return
     try {
-      await runtime.client.request('turn/interrupt', {
-        threadId: runtime.threadId,
-        turnId: runtime.activeTurnId
-      })
+      await runtime.client.request(
+        'turn/interrupt',
+        {
+          threadId: runtime.threadId,
+          turnId: runtime.activeTurnId
+        },
+        5_000
+      )
     } catch {
       // ignore
     }
