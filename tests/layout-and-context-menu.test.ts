@@ -278,6 +278,8 @@ describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', (
       expect(appShellIdx).toBeGreaterThan(remoteBarIdx)
       expect(appSrc).not.toContain('remote-desktop-wrapper')
       expect(appSrc).toContain('<GlobalPluginDock />')
+      const statusBarIdx = appSrc.indexOf('<StatusBar />')
+      expect(statusBarIdx).toBeGreaterThan(appShellIdx)
     })
 
     it('wires global isResizing, window blur fallback, webview pointer-events protection & resizer accessibility', () => {
@@ -311,6 +313,54 @@ describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', (
       expect(contextMenuSrc).toContain("window.addEventListener('scroll', onScroll, true)")
       expect(contextMenuSrc).toContain('context-submenu')
       expect(contextMenuSrc).toContain('pushModalEscape')
+    })
+
+    it('declutters TitleBar to layout controls and delegates execution context & global utilities to PromptComposer cap, ChatHeader overflow menu & StatusBar', () => {
+      const statusBarSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/StatusBar.tsx'),
+        'utf8'
+      )
+      const chatPaneSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
+        'utf8'
+      )
+      const composerSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
+        'utf8'
+      )
+
+      expect(titleBarSrc).not.toContain('BarChart3')
+      expect(titleBarSrc).not.toContain('BellOff')
+      expect(titleBarSrc).not.toContain('setSettingsOpen')
+      expect(titleBarSrc).toContain('PanelRight')
+      expect(titleBarSrc).toContain('Plug')
+
+      expect(statusBarSrc).toContain('app-statusbar')
+      expect(statusBarSrc).toContain('openConnectView')
+      expect(statusBarSrc).toContain("openSettingsTab('usage')")
+      expect(statusBarSrc).toContain('statusbar-dnd-btn')
+      expect(statusBarSrc).toContain('setSettingsOpen(true)')
+
+      expect(chatPaneSrc).toContain('chat-more-menu')
+      expect(chatPaneSrc).toContain('MoreHorizontal')
+      expect(composerSrc).toContain('composer-context-cap')
+      expect(composerSrc).toContain('composer-frame')
+    })
+
+    it('declares all ChatPane hooks before the empty-session early return to avoid hook-order crash on creating/switching sessions', () => {
+      const chatPaneSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
+        'utf8'
+      )
+      const earlyReturnMarker = 'if (!activeSession) {\n    return (\n      <HomeStage'
+      const earlyReturnIdx = chatPaneSrc.replace(/\r\n/g, '\n').indexOf(earlyReturnMarker)
+      expect(earlyReturnIdx).toBeGreaterThan(-1)
+
+      const afterEarlyReturn = chatPaneSrc.replace(/\r\n/g, '\n').slice(earlyReturnIdx)
+      const hookCallMatches = afterEarlyReturn.match(
+        /\buse(?:State|Effect|LayoutEffect|Memo|Callback|Ref|Context|Reducer|Id|Transition|DeferredValue|SyncExternalStore)\s*\(/g
+      )
+      expect(hookCallMatches).toBeNull()
     })
   })
 })

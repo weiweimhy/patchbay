@@ -22,6 +22,7 @@ import {
   ListOrdered,
   Loader2,
   Minimize2,
+  MoreHorizontal,
   Paperclip,
   RotateCcw,
   Search,
@@ -54,12 +55,13 @@ import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { confirmAction } from '../stores/dialogStore'
-import { useRemoteCapabilities } from '../stores/remoteHostStore'
+import { useLayoutStore } from '../stores/layoutStore'
+import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { transport } from '../transport/ElectronIpcTransport'
+import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import {
@@ -1159,9 +1161,16 @@ export const ChatPane: React.FC = () => {
     resumeSession,
     triggerCompact
   } = useChatStore()
-  const { openFilePreview, openDiffTab } = useWorkbenchStore()
+  const { openFilePreview, openDiffTab, setActiveTab: setWorkbenchActiveTab } = useWorkbenchStore()
+  const workbenchByProject = useWorkbenchStore((s) => s.byProject)
+  const ensureRightVisible = useLayoutStore((s) => s.ensureRightVisible)
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const caps = useRemoteCapabilities()
+  const remoteProfiles = useRemoteHostStore((s) => s.profiles)
+  const activeRemoteProfileId = useRemoteHostStore((s) => s.activeProfileId)
+  const remoteConnectionState = useRemoteHostStore((s) => s.connectionState)
+  const openRemoteConnectView = useRemoteHostStore((s) => s.openConnectView)
+  const isLocalElectron = hasLocalIpcBridge()
   const {
     runsBySession,
     handoffsBySession,
@@ -1187,6 +1196,7 @@ export const ChatPane: React.FC = () => {
   const [tagSubmitting, setTagSubmitting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [outlineOpen, setOutlineOpen] = useState(false)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
   const [exportOpts, setExportOpts] = useState({
     includeThinking: false,
@@ -1250,7 +1260,7 @@ export const ChatPane: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    if (!tagsOpen && !exportOpen && !outlineOpen) return
+    if (!tagsOpen && !exportOpen && !outlineOpen && !moreMenuOpen) return
     const onPointerDown = (e: MouseEvent) => {
       if (headerPopoverRootRef.current && headerPopoverRootRef.current.contains(e.target as Node)) {
         return
@@ -1258,20 +1268,22 @@ export const ChatPane: React.FC = () => {
       setTagsOpen(false)
       setExportOpen(false)
       setOutlineOpen(false)
+      setMoreMenuOpen(false)
     }
     window.addEventListener('mousedown', onPointerDown, true)
     return () => {
       window.removeEventListener('mousedown', onPointerDown, true)
     }
-  }, [tagsOpen, exportOpen, outlineOpen])
+  }, [tagsOpen, exportOpen, outlineOpen, moreMenuOpen])
 
   useEffect(() => {
-    if (!tagsOpen && !exportOpen) return
+    if (!tagsOpen && !exportOpen && !moreMenuOpen) return
     return pushModalEscape(() => {
       setTagsOpen(false)
       setExportOpen(false)
+      setMoreMenuOpen(false)
     })
-  }, [tagsOpen, exportOpen])
+  }, [tagsOpen, exportOpen, moreMenuOpen])
 
   const handleComposerError = useCallback(
     (msg: string) => {
@@ -1452,6 +1464,7 @@ export const ChatPane: React.FC = () => {
     setActiveSearchIndex(-1)
     setSearchPulse(null)
     setOutlineOpen(false)
+    setMoreMenuOpen(false)
     setActiveOutlineMessageId(null)
     setInterruptingQueueItemId(null)
     setRestartingStalled(false)
@@ -2206,6 +2219,7 @@ export const ChatPane: React.FC = () => {
     setTagsOpen(false)
     setExportOpen(false)
     setOutlineOpen(false)
+    setMoreMenuOpen(false)
     setSearchOpen(true)
     window.requestAnimationFrame(() => {
       searchInputRef.current?.focus()
@@ -2997,6 +3011,51 @@ export const ChatPane: React.FC = () => {
     [applyPromptWithDraftConfirm]
   )
 
+  const activeProjectVcsDirtyCount = activeProject
+    ? workbenchByProject[activeProject.id]?.vcsStatus?.length ?? 0
+    : 0
+
+  const composerHostContext = useMemo(() => {
+    if (!caps.isRemote) {
+      return {
+        label: '本机',
+        isRemote: false,
+        tone: 'local' as const
+      }
+    }
+    const profile = remoteProfiles.find((p) => p.id === activeRemoteProfileId)
+    const status = remoteConnectionState?.status
+    const tone: 'connected' | 'warn' | 'error' =
+      status === 'connected'
+        ? 'connected'
+        : status === 'connecting' || status === 'reconnecting'
+          ? 'warn'
+          : 'error'
+    return {
+      label: profile?.alias || remoteConnectionState?.deviceName || '远程主机',
+      isRemote: true,
+      tone
+    }
+  }, [caps.isRemote, remoteProfiles, activeRemoteProfileId, remoteConnectionState])
+
+  const handleCopyActiveProjectPath = useCallback(async () => {
+    if (!activeProject?.rootPath) return
+    const targetPath = activeProject.rootPath
+    const ok = await copyToClipboard(targetPath)
+    pushToast({
+      id: 'composer-copy-project-path',
+      tone: ok ? 'success' : 'error',
+      message: ok ? `已复制项目路径：${targetPath}` : '复制项目路径失败，请检查剪贴板权限',
+      durationMs: ok ? 2200 : 3000
+    })
+  }, [activeProject])
+
+  const handleOpenActiveProjectVcs = useCallback(() => {
+    if (!activeProject) return
+    ensureRightVisible()
+    setWorkbenchActiveTab(activeProject.id, 'builtin:vcs')
+  }, [activeProject, ensureRightVisible, setWorkbenchActiveTab])
+
   // Empty state: No active session selected — unified progressive HomeStage (Hero + Quick Launcher)
   if (!activeSession) {
     return (
@@ -3065,10 +3124,6 @@ export const ChatPane: React.FC = () => {
       <div className="chat-header-group" ref={headerPopoverRootRef}>
         <div className="chat-header">
           <div className="chat-header-left">
-            <span className={`badge ${activeSession.engine}`}>
-              {activeSession.engine === 'agy' ? 'AGY' : 'Codex'}
-            </span>
-
             {editingTitle ? (
               <input
                 className="chat-title-input"
@@ -3110,7 +3165,19 @@ export const ChatPane: React.FC = () => {
             )}
 
             {activeSession.tags.length > 0 && (
-              <div className="chat-header-tags">
+              <button
+                type="button"
+                className="chat-header-tags"
+                title="点击管理会话标签"
+                aria-label="管理会话标签"
+                onClick={() => {
+                  setTagsOpen((v) => !v)
+                  setExportOpen(false)
+                  setSearchOpen(false)
+                  setOutlineOpen(false)
+                  setMoreMenuOpen(false)
+                }}
+              >
                 {activeSession.tags.slice(0, 2).map((tag) => (
                   <span key={tag} className="badge chat-header-tag-pill" title={`#${tag}`}>
                     #{tag}
@@ -3121,102 +3188,138 @@ export const ChatPane: React.FC = () => {
                     +{activeSession.tags.length - 2}
                   </span>
                 )}
-              </div>
+              </button>
             )}
           </div>
 
           <div className="chat-header-right">
+            {turnOutlineItems.length > 0 && (
+              <button
+                type="button"
+                className={`ghost chat-outline-toggle ${outlineOpen ? 'is-active' : ''}`}
+                title={`长会话轮次大纲（共 ${turnOutlineItems.length} 轮，支持快筛与键盘跳转）`}
+                aria-label={`大纲（${turnOutlineItems.length}）`}
+                aria-haspopup="listbox"
+                aria-expanded={outlineOpen}
+                onClick={() => {
+                  const nextOpen = !outlineOpen
+                  setOutlineOpen(nextOpen)
+                  setTagsOpen(false)
+                  setExportOpen(false)
+                  setMoreMenuOpen(false)
+                  if (nextOpen) {
+                    setSearchOpen(false)
+                  }
+                }}
+              >
+                <ListOrdered size={13} />
+                <span>大纲（{turnOutlineItems.length}）</span>
+              </button>
+            )}
+
+            {(messages.length > 0 || searchOpen) && (
+              <button
+                type="button"
+                className={`icon-btn ${searchOpen ? 'is-active' : ''}`}
+                title="搜索当前会话消息 (Ctrl+F)"
+                aria-label="搜索当前会话消息"
+                aria-expanded={searchOpen}
+                onClick={() => {
+                  if (searchOpen) {
+                    closeSearch()
+                  } else {
+                    openSearch()
+                  }
+                }}
+              >
+                <Search size={14} />
+              </button>
+            )}
+
             <button
               type="button"
-              className={`ghost chat-outline-toggle ${outlineOpen ? 'is-active' : ''}`}
-              disabled={turnOutlineItems.length === 0}
-              title={
-                turnOutlineItems.length === 0
-                  ? '当前会话暂无可跳转轮次'
-                  : `长会话轮次大纲（共 ${turnOutlineItems.length} 轮，支持快筛与键盘跳转）`
-              }
-              aria-label={`大纲（${turnOutlineItems.length}）`}
-              aria-haspopup="listbox"
-              aria-expanded={outlineOpen}
+              className={`icon-btn chat-more-toggle ${moreMenuOpen || tagsOpen || exportOpen ? 'is-active' : ''}`}
+              title="更多会话操作（标签 / 切换引擎 / 导出）"
+              aria-label="更多会话操作"
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
               onClick={() => {
-                if (turnOutlineItems.length === 0) return
-                const nextOpen = !outlineOpen
-                setOutlineOpen(nextOpen)
-                setTagsOpen(false)
-                setExportOpen(false)
+                const nextOpen = !moreMenuOpen
+                setMoreMenuOpen(nextOpen)
                 if (nextOpen) {
-                  setSearchOpen(false)
+                  setOutlineOpen(false)
+                  setTagsOpen(false)
+                  setExportOpen(false)
                 }
               }}
             >
-              <ListOrdered size={13} />
-              <span>大纲（{turnOutlineItems.length}）</span>
+              <MoreHorizontal size={15} />
             </button>
+          </div>
+        </div>
 
+        {/* Overflow Session Actions Menu */}
+        {moreMenuOpen && (
+          <div className="chat-more-menu" role="menu" aria-label="更多会话操作">
             <button
               type="button"
-              className={`icon-btn ${searchOpen ? 'is-active' : ''}`}
-              title="搜索当前会话消息 (Ctrl+F)"
-              aria-label="搜索当前会话消息"
-              aria-expanded={searchOpen}
+              role="menuitem"
+              className="chat-more-menu-item"
               onClick={() => {
-                if (searchOpen) {
-                  closeSearch()
-                } else {
-                  openSearch()
-                }
-              }}
-            >
-              <Search size={14} />
-            </button>
-
-            <button
-              type="button"
-              className={`icon-btn ${tagsOpen ? 'is-active' : ''}`}
-              title="管理会话标签"
-              aria-expanded={tagsOpen}
-              onClick={() => {
-                setTagsOpen((v) => !v)
+                setMoreMenuOpen(false)
+                setTagsOpen(true)
                 setExportOpen(false)
                 setSearchOpen(false)
                 setOutlineOpen(false)
               }}
             >
-              <Tag size={14} />
+              <Tag size={13} />
+              <span>管理会话标签</span>
+              {activeSession.tags.length > 0 && (
+                <span className="chat-more-menu-meta">{activeSession.tags.length}</span>
+              )}
             </button>
 
             <button
               type="button"
-              className="icon-btn"
-              title="切换引擎继续（生成跨引擎交接包，原会话保持独立）"
+              role="menuitem"
+              className="chat-more-menu-item"
               disabled={Boolean(runningWorkflow) || isSending}
-              onClick={() => setSwitchModalOpen(true)}
+              title="生成跨引擎交接包并切换引擎继续（原会话保持独立）"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setSwitchModalOpen(true)
+              }}
             >
-              <ArrowLeftRight size={14} />
+              <ArrowLeftRight size={13} />
+              <span>切换引擎继续…</span>
             </button>
 
             <button
               type="button"
-              className={`icon-btn ${exportOpen ? 'is-active' : ''}`}
+              role="menuitem"
+              className="chat-more-menu-item"
               disabled={messages.length === 0}
               title={
                 messages.length === 0
                   ? '暂无可导出的已落盘消息'
                   : '导出干净 GFM Markdown (/export)'
               }
-              aria-expanded={exportOpen}
               onClick={() => {
                 if (messages.length === 0) return
-                setExportOpen((v) => !v)
+                setMoreMenuOpen(false)
+                setExportOpen(true)
                 setTagsOpen(false)
                 setSearchOpen(false)
                 setOutlineOpen(false)
               }}
             >
-              <Download size={14} />
+              <Download size={13} />
+              <span>导出 Markdown</span>
+              <span className="chat-more-menu-meta">/export</span>
             </button>
           </div>
-        </div>
+        )}
 
         {/* Long-Session Turn Outline Popover (P7.4) */}
         <TurnOutlinePopover
@@ -3969,6 +4072,16 @@ export const ChatPane: React.FC = () => {
       <PromptComposer
         session={activeSession}
         projectId={activeProject?.id ?? null}
+        project={activeProject}
+        vcsDirtyCount={activeProjectVcsDirtyCount}
+        hostContext={composerHostContext}
+        onOpenRemoteHost={isLocalElectron ? openRemoteConnectView : undefined}
+        onCopyProjectPath={activeProject ? handleCopyActiveProjectPath : undefined}
+        onOpenVcsPanel={
+          activeProject && activeProject.vcsType !== 'none'
+            ? handleOpenActiveProjectVcs
+            : undefined
+        }
         value={promptText}
         onChange={setPromptText}
         attachments={attachments}

@@ -675,10 +675,10 @@ describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => 
     })
   })
 
-  it('wires TitleBar DND toggle, SettingsModal desktop section inside remote-protected fieldset, App desktop event handler & main lifecycle', () => {
+  it('wires StatusBar DND toggle, SettingsModal desktop section inside remote-protected fieldset, App desktop event handler & main lifecycle', () => {
     const repoRoot = path.resolve(__dirname, '..')
-    const titleBarSrc = fs.readFileSync(
-      path.join(repoRoot, 'src/renderer/components/TitleBar.tsx'),
+    const statusBarSrc = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/StatusBar.tsx'),
       'utf8'
     )
     const settingsSrc = fs.readFileSync(
@@ -688,9 +688,10 @@ describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => 
     const appSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/App.tsx'), 'utf8')
     const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/index.ts'), 'utf8')
 
-    expect(titleBarSrc).toContain('titlebar-dnd-btn')
-    expect(titleBarSrc).toContain('BellOff')
-    expect(titleBarSrc).toContain('isDesktopLocalMode')
+    expect(statusBarSrc).toContain('statusbar-dnd-btn')
+    expect(statusBarSrc).toContain('BellOff')
+    expect(statusBarSrc).toContain('isDesktopLocalMode')
+    expect(appSrc).toContain('<StatusBar />')
 
     const fieldsetStart = settingsSrc.indexOf('<fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>')
     const fieldsetEnd = settingsSrc.indexOf('</fieldset>', fieldsetStart)

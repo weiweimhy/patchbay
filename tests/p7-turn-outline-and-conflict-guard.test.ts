@@ -321,7 +321,7 @@ describe('P7.4 static wiring & zero-regression guards', () => {
     expect(chatPaneBody).not.toContain('setInterval')
     expect(chatPaneBody).toContain('buildTurnOutline(messages)')
     expect(chatPaneBody).toContain('大纲（{turnOutlineItems.length}）')
-    expect(chatPaneBody).toContain('disabled={turnOutlineItems.length === 0}')
+    expect(chatPaneBody).toContain('turnOutlineItems.length > 0 &&')
     expect(chatPaneBody).toContain('<TurnOutlinePopover')
     expect(chatPaneBody).toContain('scrollToMessageIndex(')
     expect(chatPaneBody).toContain('triggerSearchPulse(')

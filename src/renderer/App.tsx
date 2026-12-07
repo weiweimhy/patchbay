@@ -12,6 +12,7 @@ import { OnboardingWizardModal } from './components/OnboardingWizardModal'
 import { RemoteHostConnectView, RemoteHostStatusBar } from './components/RemoteHostConnectView'
 import { RightWorkbench } from './components/RightWorkbench'
 import { SettingsModal } from './components/SettingsModal'
+import { StatusBar } from './components/StatusBar'
 import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './components/TerminalPanel'
 import { TitleBar } from './components/TitleBar'
 import { ToastHost } from './components/ToastHost'
@@ -762,6 +763,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         </div>
         <GlobalPluginDock />
       </main>
+      <StatusBar />
       <OnboardingWizardModal />
       <SettingsModal />
       <UsageReportModal />

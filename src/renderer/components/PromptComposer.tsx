@@ -13,6 +13,8 @@ import {
   CornerDownLeft,
   Download,
   FileCode2,
+  Folder,
+  GitBranch,
   GitFork,
   Hand,
   ImagePlus,
@@ -20,10 +22,12 @@ import {
   Loader2,
   Lock,
   Minimize2,
+  Monitor,
   Paperclip,
   Pencil,
   Play,
   Plus,
+  Radio,
   Search,
   Shield,
   SlidersHorizontal,
@@ -38,6 +42,7 @@ import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import type {
   AutoCompactConfig,
   FileSearchMatch,
+  Project,
   Session,
   SessionUsageSummary,
   StagedAttachment
@@ -160,9 +165,21 @@ export interface SessionContextMetrics {
   autoCompact?: AutoCompactConfig | null
 }
 
+export interface ComposerHostContext {
+  label: string
+  isRemote: boolean
+  tone: 'local' | 'connected' | 'warn' | 'error'
+}
+
 export interface PromptComposerProps {
   session: Session
   projectId: string | null
+  project?: Project | null
+  vcsDirtyCount?: number
+  hostContext?: ComposerHostContext | null
+  onOpenRemoteHost?: () => void
+  onCopyProjectPath?: () => void | Promise<void>
+  onOpenVcsPanel?: () => void
   value: string
   onChange: (next: string) => void
   attachments: StagedAttachment[]
@@ -211,6 +228,12 @@ export interface PromptComposerProps {
 export const PromptComposer: React.FC<PromptComposerProps> = ({
   session,
   projectId,
+  project = null,
+  vcsDirtyCount = 0,
+  hostContext = null,
+  onOpenRemoteHost,
+  onCopyProjectPath,
+  onOpenVcsPanel,
   value,
   onChange,
   attachments,
@@ -1880,13 +1903,99 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           </div>
         )}
 
-        {/* Main Floating Composer Card */}
-        <div
-          className={`composer-card ${isDragging ? 'is-dragging' : ''}`}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-        >
+        {/* Antigravity-style Frame: Attached Execution Context Cap + Floating Composer Card */}
+        <div className={`composer-frame${hostContext || project ? ' has-context-cap' : ''}`}>
+          {(hostContext || project) && (
+            <div className="composer-context-cap" aria-label="当前执行上下文">
+              {hostContext &&
+                (onOpenRemoteHost ? (
+                  <button
+                    type="button"
+                    className={`composer-cap-item composer-cap-host tone-${hostContext.tone}`}
+                    title={
+                      hostContext.isRemote
+                        ? `当前已连接远程主机：${hostContext.label}（点击切换或管理远程连接）`
+                        : '当前运行在本机（点击连接远程主机）'
+                    }
+                    aria-label={
+                      hostContext.isRemote
+                        ? `当前执行主机：${hostContext.label}，点击切换`
+                        : '当前执行主机：本机，点击连接远程主机'
+                    }
+                    onClick={onOpenRemoteHost}
+                  >
+                    {hostContext.isRemote ? (
+                      <>
+                        <span className={`statusbar-dot tone-${hostContext.tone}`} aria-hidden="true" />
+                        <Radio size={11} strokeWidth={2} />
+                      </>
+                    ) : (
+                      <Monitor size={12} strokeWidth={1.85} />
+                    )}
+                    <span className="ellipsis">{hostContext.label}</span>
+                    <ChevronDown size={11} className="composer-cap-chevron" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span
+                    className={`composer-cap-item composer-cap-host is-static tone-${hostContext.tone}`}
+                    title={`当前执行主机：${hostContext.label}`}
+                  >
+                    {hostContext.isRemote ? (
+                      <>
+                        <span className={`statusbar-dot tone-${hostContext.tone}`} aria-hidden="true" />
+                        <Radio size={11} strokeWidth={2} />
+                      </>
+                    ) : (
+                      <Monitor size={12} strokeWidth={1.85} />
+                    )}
+                    <span className="ellipsis">{hostContext.label}</span>
+                  </span>
+                ))}
+
+              {project && (
+                <button
+                  type="button"
+                  className="composer-cap-item composer-cap-project"
+                  title={`点击复制项目路径：${project.rootPath}`}
+                  aria-label={`复制项目路径：${project.name}`}
+                  onClick={() => void onCopyProjectPath?.()}
+                >
+                  <Folder size={12} strokeWidth={1.85} />
+                  <span className="ellipsis">{project.name}</span>
+                </button>
+              )}
+
+              {project && project.vcsType !== 'none' && (
+                <button
+                  type="button"
+                  className={`composer-cap-item composer-cap-vcs vcs-${project.vcsType}${
+                    vcsDirtyCount > 0 ? ' is-dirty' : ''
+                  }`}
+                  title={
+                    vcsDirtyCount > 0
+                      ? `${project.vcsType.toUpperCase()} · ${vcsDirtyCount} 项未提交变更（点击在右侧工作台查看）`
+                      : `${project.vcsType.toUpperCase()} 版本控制（点击在右侧工作台打开）`
+                  }
+                  aria-label={`打开 ${project.vcsType.toUpperCase()} 变更面板`}
+                  onClick={() => onOpenVcsPanel?.()}
+                >
+                  <GitBranch size={11} strokeWidth={2} />
+                  <span>{project.vcsType.toUpperCase()}</span>
+                  {vcsDirtyCount > 0 && (
+                    <span className="composer-cap-dirty-count">{vcsDirtyCount}</span>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Main Floating Composer Card */}
+          <div
+            className={`composer-card ${isDragging ? 'is-dragging' : ''}`}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+          >
           {isDragging && (
             <div className="composer-drop-overlay">
               <Upload size={16} />
@@ -2131,9 +2240,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   aria-hidden="true"
                 />
                 <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
-                {modelDisplay.secondary && (
-                  <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
-                )}
+                {modelDisplay.secondary &&
+                  !((canSwitchEngineDirectly || onOpenSwitchEngine) && modelDisplay.isDefault) && (
+                    <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
+                  )}
                 <ChevronDown
                   size={12}
                   className={`composer-picker-chevron${modelPopoverOpen ? ' open' : ''}`}
@@ -2317,6 +2427,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               )}
             </div>
           </div>
+        </div>
         </div>
       </div>
 
