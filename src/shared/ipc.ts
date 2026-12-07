@@ -2,6 +2,7 @@ export const IPC_INVOKE_CHANNEL = 'patchbay:invoke' as const
 export const IPC_SESSION_EVENT_CHANNEL = 'patchbay:session-event' as const
 export const IPC_TERMINAL_EVENT_CHANNEL = 'patchbay:terminal-event' as const
 export const IPC_DESKTOP_EVENT_CHANNEL = 'patchbay:desktop-event' as const
+export const IPC_WINDOW_ACTIVE_SESSION_CHANNEL = 'patchbay:window-active-session' as const
 
 export type DesktopNotificationKind = 'approval' | 'completed' | 'error'
 

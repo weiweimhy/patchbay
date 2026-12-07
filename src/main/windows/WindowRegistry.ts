@@ -31,6 +31,7 @@ export interface RegisteredWindowEntry<TWindow extends ManagedWindowLike = Manag
   readonly window: TWindow
   readonly projectId: string | null
   readonly sessionId: string | null
+  activeSessionId: string | null
   readonly tab: DetachedWindowTab | null
   readonly relPath: string | null
   readonly createdAt: number
@@ -83,6 +84,7 @@ export class WindowRegistry<TWindow extends ManagedWindowLike = ManagedWindowLik
       window,
       projectId: null,
       sessionId: null,
+      activeSessionId: null,
       tab: null,
       relPath: null,
       createdAt: Date.now(),
@@ -104,6 +106,7 @@ export class WindowRegistry<TWindow extends ManagedWindowLike = ManagedWindowLik
       window,
       projectId: meta.projectId,
       sessionId: meta.sessionId ?? null,
+      activeSessionId: meta.role === 'workbench' ? null : (meta.sessionId ?? null),
       tab: meta.tab ?? null,
       relPath: meta.relPath ?? null,
       createdAt: Date.now(),
@@ -231,12 +234,36 @@ export class WindowRegistry<TWindow extends ManagedWindowLike = ManagedWindowLik
     }
   }
 
+  setWindowActiveSession(windowOrId: TWindow | number, sessionId: string | null): boolean {
+    const id = typeof windowOrId === 'number' ? windowOrId : windowOrId.id
+    const entry = this.entries.get(id)
+    if (!entry || entry.role === 'workbench') return false
+    entry.activeSessionId = sessionId && sessionId.trim() ? sessionId.trim() : null
+    return true
+  }
+
   isAnyWindowFocused(): boolean {
     return this.listAliveWindows().some((win) => {
       try {
         const visible = win.isVisible ? win.isVisible() : true
         const minimized = win.isMinimized ? win.isMinimized() : false
         const focused = win.isFocused ? win.isFocused() : false
+        return visible && !minimized && focused
+      } catch {
+        return false
+      }
+    })
+  }
+
+  isSessionFocused(sessionId: string): boolean {
+    if (!sessionId) return false
+    return this.listEntries().some((entry) => {
+      if (entry.role === 'workbench') return false
+      if (entry.activeSessionId !== sessionId) return false
+      try {
+        const visible = entry.window.isVisible ? entry.window.isVisible() : true
+        const minimized = entry.window.isMinimized ? entry.window.isMinimized() : false
+        const focused = entry.window.isFocused ? entry.window.isFocused() : false
         return visible && !minimized && focused
       } catch {
         return false

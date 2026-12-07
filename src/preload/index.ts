@@ -6,6 +6,7 @@ import {
   IPC_INVOKE_CHANNEL,
   IPC_SESSION_EVENT_CHANNEL,
   IPC_TERMINAL_EVENT_CHANNEL,
+  IPC_WINDOW_ACTIVE_SESSION_CHANNEL,
   type DesktopHostEvent,
   type IpcInvokeResponse
 } from '@shared/ipc'
@@ -56,6 +57,10 @@ const api = {
     return () => {
       ipcRenderer.removeListener(IPC_DESKTOP_EVENT_CHANNEL, handler)
     }
+  },
+
+  reportActiveSession(sessionId: string | null): void {
+    ipcRenderer.send(IPC_WINDOW_ACTIVE_SESSION_CHANNEL, sessionId)
   },
 
   getPathForFile(file: File): string {

@@ -13,8 +13,24 @@ import {
   TrayAndCloseGuard,
   type TrayMenuItemSpec
 } from './lifecycle/TrayAndCloseGuard'
+import {
+  APP_DISPLAY_NAME,
+  ensureWindowsToastIdentity,
+  WINDOWS_APP_USER_MODEL_ID
+} from './lifecycle/WindowsAppIdentity'
 import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
 import { WindowRegistry } from './windows/WindowRegistry'
+
+// Bind desktop brand identity & Windows AUMID before window/notification creation
+// while keeping existing userData directory unchanged across platforms.
+const initialUserDataDir = app.getPath('userData')
+app.setName(APP_DISPLAY_NAME)
+if (app.getPath('userData') !== initialUserDataDir) {
+  app.setPath('userData', initialUserDataDir)
+}
+if (process.platform === 'win32') {
+  app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID)
+}
 
 const MAX_SECONDARY_WINDOWS = 8
 
@@ -67,8 +83,21 @@ function hideMainWindow(): void {
   }
 }
 
+function createNotificationIcon(iconPath: string | undefined): Electron.NativeImage | string | undefined {
+  if (!iconPath) return undefined
+  if (process.platform === 'win32') {
+    return iconPath
+  }
+  const loaded = nativeImage.createFromPath(iconPath)
+  return loaded.isEmpty() ? undefined : loaded
+}
+
 function isAppFocused(): boolean {
   return windowRegistry.isAnyWindowFocused()
+}
+
+function isSessionFocused(sessionId: string): boolean {
+  return windowRegistry.isSessionFocused(sessionId)
 }
 
 function buildElectronTrayMenu(template: TrayMenuItemSpec[]): Electron.Menu {
@@ -439,9 +468,18 @@ if (!hasSingleInstanceLock) {
       buildContextMenu: buildElectronTrayMenu
     })
 
+    const toastIdentity = ensureWindowsToastIdentity({
+      appUserModelId: WINDOWS_APP_USER_MODEL_ID,
+      displayName: APP_DISPLAY_NAME,
+      sourceIconPath: resolveWindowIconPath(),
+      targetIconPath: path.join(app.getPath('appData'), 'patchbay', 'app-icon.png')
+    })
+    const notificationIcon = createNotificationIcon(toastIdentity.iconPath)
+
     desktopNotificationService = new DesktopNotificationService({
       getSettings: () => core!.getSettings(),
       isAppFocused,
+      isSessionFocused,
       getSessionContext: (sessionId) => {
         if (!core) return null
         const session = core.repo.getSession(sessionId)
@@ -456,9 +494,11 @@ if (!hasSingleInstanceLock) {
       isNotificationSupported: () => Notification.isSupported(),
       createNotification: (options) =>
         new Notification({
+          ...(options.id ? { id: options.id } : {}),
           title: options.title,
           body: options.body,
-          silent: options.silent
+          silent: options.silent,
+          ...(notificationIcon ? { icon: notificationIcon } : {})
         }),
       onNotificationClicked: (payload) => {
         showMainWindow()

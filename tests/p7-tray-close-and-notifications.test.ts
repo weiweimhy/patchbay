@@ -27,6 +27,13 @@ import {
   type NotificationLike
 } from '../src/main/lifecycle/DesktopNotificationService'
 import {
+  APP_DISPLAY_NAME,
+  ensureWindowsToastIdentity,
+  materializeNotificationIcon,
+  WINDOWS_APP_USER_MODEL_ID
+} from '../src/main/lifecycle/WindowsAppIdentity'
+import { WindowRegistry, type ManagedWindowLike } from '../src/main/windows/WindowRegistry'
+import {
   formatTrayStatusSummary,
   TrayAndCloseGuard,
   type ActiveTaskSummary,
@@ -450,19 +457,33 @@ describe('P7.1 DesktopNotificationService: focus gating, DND, per-event toggles,
   function setupNotifications(opts?: {
     desktop?: Partial<DesktopGuardSettings>
     focused?: boolean
+    focusedSessionId?: string | null
+    useSessionFocus?: boolean
     supported?: boolean
   }) {
     let settings = createSettingsFixture(opts?.desktop)
     let focused = opts?.focused ?? false
+    let focusedSessionId = opts?.focusedSessionId ?? null
     let nowMs = 10_000
 
-    const shown: Array<{ options: DesktopNotificationOptions; clickHandlers: Array<() => void> }> = []
+    const shown: Array<{
+      options: DesktopNotificationOptions
+      clickHandlers: Array<() => void>
+      closeHandlers: Array<() => void>
+      closed: boolean
+      close: ReturnType<typeof vi.fn>
+    }> = []
     const onNotificationClicked = vi.fn()
     const onPlaySound = vi.fn()
 
     const service = new DesktopNotificationService({
       getSettings: () => settings,
       isAppFocused: () => focused,
+      ...(opts?.useSessionFocus
+        ? {
+            isSessionFocused: (sessionId: string) => focused && focusedSessionId === sessionId
+          }
+        : {}),
       getSessionContext: (sessionId) => ({
         sessionTitle: `会话-${sessionId}`,
         projectId: 'proj-1',
@@ -470,13 +491,25 @@ describe('P7.1 DesktopNotificationService: focus gating, DND, per-event toggles,
       }),
       isNotificationSupported: () => opts?.supported ?? true,
       createNotification: (options): NotificationLike => {
-        const entry = { options, clickHandlers: [] as Array<() => void> }
+        const close = vi.fn(() => {
+          entry.closed = true
+          for (const cb of entry.closeHandlers) cb()
+        })
+        const entry = {
+          options,
+          clickHandlers: [] as Array<() => void>,
+          closeHandlers: [] as Array<() => void>,
+          closed: false,
+          close
+        }
         shown.push(entry)
         return {
-          on(_event, listener) {
-            entry.clickHandlers.push(listener)
+          on(event, listener) {
+            if (event === 'click') entry.clickHandlers.push(listener)
+            if (event === 'close') entry.closeHandlers.push(listener)
           },
-          show: vi.fn()
+          show: vi.fn(),
+          close
         }
       },
       onNotificationClicked,
@@ -492,6 +525,9 @@ describe('P7.1 DesktopNotificationService: focus gating, DND, per-event toggles,
       onPlaySound,
       setFocused: (v: boolean) => {
         focused = v
+      },
+      setFocusedSessionId: (sid: string | null) => {
+        focusedSessionId = sid
       },
       setSettings: (desktopPatch: Partial<DesktopGuardSettings>) => {
         settings = createSettingsFixture(desktopPatch)
@@ -621,6 +657,192 @@ describe('P7.1 DesktopNotificationService: focus gating, DND, per-event toggles,
     expect(ctx.service.handleEnvelope(errEnvA)).toBe(true)
     expect(ctx.shown).toHaveLength(4)
   })
+
+  it('notifies every distinct approval requestId even within 3s, deduplicates identical requestId, and dismisses on approval.resolved', () => {
+    const ctx = setupNotifications({ focused: false })
+    const req1 = makeEnvelope('sess-a', {
+      type: 'approval.request',
+      requestId: 'req-1',
+      kind: 'file',
+      summary: '编辑 src/a.ts',
+      rawPayload: {}
+    })
+    const req2 = makeEnvelope('sess-a', {
+      type: 'approval.request',
+      requestId: 'req-2',
+      kind: 'command',
+      summary: '运行 npm test',
+      rawPayload: {}
+    })
+    const req3 = makeEnvelope('sess-a', {
+      type: 'approval.request',
+      requestId: 'req-3',
+      kind: 'file',
+      summary: '编辑 src/b.ts',
+      rawPayload: {}
+    })
+
+    // Three back-to-back approvals in the same session within < 500ms must ALL notify
+    expect(ctx.service.handleEnvelope(req1)).toBe(true)
+    ctx.advanceMs(100)
+    expect(ctx.service.handleEnvelope(req2)).toBe(true)
+    ctx.advanceMs(100)
+    expect(ctx.service.handleEnvelope(req3)).toBe(true)
+    // Re-emitting exact same requestId is deduplicated
+    expect(ctx.service.handleEnvelope(req2)).toBe(false)
+
+    expect(ctx.shown).toHaveLength(3)
+    const ids = ctx.shown.map((item) => item.options.id)
+    expect(ids.every((id) => typeof id === 'string' && id.startsWith('pb-apr-') && id.length <= 64)).toBe(true)
+    expect(new Set(ids).size).toBe(3)
+
+    // Resolving req-2 closes only req-2's active notification
+    expect(
+      ctx.service.handleEnvelope(
+        makeEnvelope('sess-a', {
+          type: 'approval.resolved',
+          requestId: 'req-2',
+          decision: 'allow',
+          resolvedBy: 'local',
+          resolvedAt: Date.now()
+        })
+      )
+    ).toBe(false)
+    expect(ctx.shown[0]!.close).not.toHaveBeenCalled()
+    expect(ctx.shown[1]!.close).toHaveBeenCalledTimes(1)
+    expect(ctx.shown[2]!.close).not.toHaveBeenCalled()
+  })
+
+  it('notifies background sessions when another session is focused, and suppresses only the actively viewed session', () => {
+    const ctx = setupNotifications({
+      focused: true,
+      focusedSessionId: 'sess-active',
+      useSessionFocus: true
+    })
+
+    // Same session currently focused -> suppressed
+    expect(
+      ctx.service.handleEnvelope(
+        makeEnvelope('sess-active', {
+          type: 'approval.request',
+          requestId: 'req-active',
+          kind: 'command',
+          summary: 'git status',
+          rawPayload: {}
+        })
+      )
+    ).toBe(false)
+
+    // Different session running in background -> must still notify!
+    expect(
+      ctx.service.handleEnvelope(
+        makeEnvelope('sess-bg', {
+          type: 'approval.request',
+          requestId: 'req-bg',
+          kind: 'command',
+          summary: 'npm run build',
+          rawPayload: {}
+        })
+      )
+    ).toBe(true)
+    expect(ctx.shown).toHaveLength(1)
+    expect(ctx.shown[0]!.options.title).toContain('会话-sess-bg')
+  })
+})
+
+describe('Windows toast identity & session-level focus tracking', () => {
+  it('materializes icon idempotently and registers HKCU AppUserModelId DisplayName & IconUri on win32', () => {
+    const tmpDir = makeTempDir('patchbay-win-identity-')
+    const srcIcon = path.join(tmpDir, 'resources', 'icon.png')
+    const targetIcon = path.join(tmpDir, 'appdata', 'app-icon.png')
+    fs.mkdirSync(path.dirname(srcIcon), { recursive: true })
+    fs.writeFileSync(srcIcon, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]))
+
+    expect(materializeNotificationIcon(srcIcon, targetIcon)).toBe(targetIcon)
+    expect(fs.readFileSync(targetIcon).equals(fs.readFileSync(srcIcon))).toBe(true)
+
+    const regCalls: string[][] = []
+    let stored = ''
+    const runReg = vi.fn((args: string[]) => {
+      regCalls.push(args)
+      if (args[0] === 'query') {
+        if (!stored) throw new Error('ERROR: The system was unable to find the specified registry key')
+        return stored
+      }
+      if (args[0] === 'add') {
+        const vIdx = args.indexOf('/v')
+        const dIdx = args.indexOf('/d')
+        stored += `    ${args[vIdx + 1]}    REG_SZ    ${args[dIdx + 1]}\r\n`
+      }
+      return ''
+    })
+
+    const first = ensureWindowsToastIdentity({
+      platform: 'win32',
+      sourceIconPath: srcIcon,
+      targetIconPath: targetIcon,
+      runReg
+    })
+    expect(first.appUserModelId).toBe(WINDOWS_APP_USER_MODEL_ID)
+    expect(first.displayName).toBe(APP_DISPLAY_NAME)
+    expect(first.iconPath).toBe(targetIcon)
+    expect(first.registryUpdated).toBe(true)
+    expect(regCalls.some((c) => c.includes('DisplayName') && c.includes(APP_DISPLAY_NAME))).toBe(true)
+    expect(regCalls.some((c) => c.includes('IconUri') && c.includes(targetIcon))).toBe(true)
+
+    // Second run with matching registry values performs zero reg add writes
+    regCalls.length = 0
+    const second = ensureWindowsToastIdentity({
+      platform: 'win32',
+      sourceIconPath: srcIcon,
+      targetIconPath: targetIcon,
+      runReg
+    })
+    expect(second.registryUpdated).toBe(false)
+    expect(regCalls.filter((c) => c[0] === 'add')).toHaveLength(0)
+
+    // Non-win32 platforms never invoke reg.exe
+    regCalls.length = 0
+    const darwin = ensureWindowsToastIdentity({
+      platform: 'darwin',
+      sourceIconPath: srcIcon,
+      targetIconPath: targetIcon,
+      runReg
+    })
+    expect(darwin.registryUpdated).toBe(false)
+    expect(regCalls).toHaveLength(0)
+  })
+
+  it('tracks activeSessionId per window in WindowRegistry and ignores detached workbench windows for session focus', () => {
+    const makeWin = (id: number, focused: boolean): ManagedWindowLike => ({
+      id,
+      webContents: { mainFrame: {}, isDestroyed: () => false, send: vi.fn() },
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isFocused: () => focused,
+      on: vi.fn()
+    })
+
+    const registry = new WindowRegistry<ManagedWindowLike>()
+    const primary = makeWin(1, true)
+    const workbench = makeWin(2, true)
+    registry.registerPrimary(primary)
+    registry.registerSecondary(workbench, {
+      role: 'workbench',
+      projectId: 'proj-1',
+      sessionId: 'sess-wb'
+    })
+
+    expect(registry.isSessionFocused('sess-1')).toBe(false)
+    expect(registry.isSessionFocused('sess-wb')).toBe(false)
+
+    expect(registry.setWindowActiveSession(primary, 'sess-1')).toBe(true)
+    expect(registry.setWindowActiveSession(workbench, 'sess-wb')).toBe(false)
+    expect(registry.isSessionFocused('sess-1')).toBe(true)
+    expect(registry.isSessionFocused('sess-2')).toBe(false)
+    expect(registry.isSessionFocused('sess-wb')).toBe(false)
+  })
 })
 
 describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => {
@@ -706,6 +928,10 @@ describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => 
 
     expect(mainSrc).toContain('new TrayAndCloseGuard')
     expect(mainSrc).toContain('new DesktopNotificationService')
+    expect(mainSrc).toContain('app.setName(APP_DISPLAY_NAME)')
+    expect(mainSrc).toContain('app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID)')
+    expect(mainSrc).toContain('ensureWindowsToastIdentity')
+    expect(mainSrc).toContain('isSessionFocused')
     expect(mainSrc).toContain("mainWindow.on('close'")
     expect(mainSrc).toContain('trayAndCloseGuard?.markQuitting()')
   })

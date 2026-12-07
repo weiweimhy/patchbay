@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import {
   DEFAULT_DESKTOP_GUARD,
   sanitizeDesktopGuardSettings
@@ -13,19 +14,26 @@ export interface NotificationSessionContext {
 }
 
 export interface DesktopNotificationOptions {
+  id?: string
   title: string
   body: string
   silent: boolean
 }
 
 export interface NotificationLike {
-  on(event: 'click', listener: () => void): void
+  on(event: 'click' | 'close' | 'failed', listener: () => void): void
   show(): void
+  close?(): void
 }
 
 export interface DesktopNotificationServiceDeps {
   getSettings: () => PatchbaySettings
   isAppFocused: () => boolean
+  /**
+   * Optional fine-grained focus check: returns true only when a visible, focused window
+   * is actively displaying the target session. Falls back to `isAppFocused()` when omitted.
+   */
+  isSessionFocused?: (sessionId: string) => boolean
   getSessionContext: (sessionId: string) => NotificationSessionContext | null
   isNotificationSupported: () => boolean
   createNotification: (options: DesktopNotificationOptions) => NotificationLike
@@ -41,6 +49,7 @@ export interface DesktopNotificationServiceDeps {
 
 const DEFAULT_DEBOUNCE_MS = 3000
 const MAX_BODY_CHARS = 140
+const MAX_SEEN_APPROVAL_IDS = 512
 const ABORTED_STOP_REASONS = new Set(['aborted', 'cancelled', 'canceled', 'interrupted'])
 
 function truncateBody(raw: string): string {
@@ -60,13 +69,32 @@ function formatContextPrefix(ctx: NotificationSessionContext | null): string {
 }
 
 /**
- * Filters PatchbayCore session events into debounced native OS desktop notifications
- * only when the desktop app is unfocused/hidden and notification preferences allow.
+ * Builds a deterministic, Windows-safe Toast Tag (<= 64 ASCII chars) per approval request
+ * so concurrent approvals never collide or overwrite each other in Action Center.
+ */
+function buildApprovalNotificationTag(sessionId: string, requestId: string): string {
+  const hash = crypto
+    .createHash('sha1')
+    .update(`${sessionId}:${requestId}`)
+    .digest('hex')
+    .slice(0, 24)
+  return `pb-apr-${hash}`
+}
+
+/**
+ * Filters PatchbayCore session events into native OS desktop notifications:
+ * - Every distinct `approval.request` (by requestId) notifies independently (never throttled by 3s debounce).
+ * - `turn.completed` and fatal `error` keep per-(sessionId, kind) 3s debounce to avoid flooding.
+ * - Notifications are suppressed only when the user is actively focused on the target session
+ *   (or focused anywhere in the app if `isSessionFocused` is not supplied).
  */
 export class DesktopNotificationService {
   private readonly debounceMs: number
   private readonly now: () => number
   private readonly lastSentByKey = new Map<string, number>()
+  private readonly seenApprovalKeys = new Map<string, number>()
+  private readonly activeNotifications = new Set<NotificationLike>()
+  private readonly activeApprovalNotifications = new Map<string, NotificationLike>()
 
   constructor(private readonly deps: DesktopNotificationServiceDeps) {
     this.debounceMs = Math.max(0, deps.debounceMs ?? DEFAULT_DEBOUNCE_MS)
@@ -79,6 +107,11 @@ export class DesktopNotificationService {
   }
 
   handleEnvelope(envelope: EventEnvelope): boolean {
+    if (envelope.event.type === 'approval.resolved') {
+      this.dismissApprovalNotification(envelope.sessionId, envelope.event.requestId)
+      return false
+    }
+
     const resolved = this.classifyEvent(envelope)
     if (!resolved) return false
 
@@ -89,18 +122,35 @@ export class DesktopNotificationService {
     if (resolved.kind === 'completed' && !cfg.onCompleted) return false
     if (resolved.kind === 'error' && !cfg.onError) return false
 
-    if (this.deps.isAppFocused()) {
+    const focusedOnTarget = this.deps.isSessionFocused
+      ? this.deps.isSessionFocused(envelope.sessionId)
+      : this.deps.isAppFocused()
+    if (focusedOnTarget) {
       return false
     }
 
-    const dedupeKey = `${envelope.sessionId}:${resolved.kind}`
     const currentNow = this.now()
-    const prevSentAt = this.lastSentByKey.get(dedupeKey)
-    if (prevSentAt !== undefined && currentNow - prevSentAt < this.debounceMs) {
-      return false
+    const approvalKey =
+      resolved.kind === 'approval' && resolved.approvalRequestId
+        ? `${envelope.sessionId}:${resolved.approvalRequestId}`
+        : null
+
+    if (approvalKey) {
+      // Deduplicate only the exact same approval requestId; never drop distinct approvals in a 3s window
+      if (this.seenApprovalKeys.has(approvalKey)) {
+        return false
+      }
+      this.seenApprovalKeys.set(approvalKey, currentNow)
+      this.pruneSeenApprovalsIfNeeded()
+    } else {
+      const dedupeKey = `${envelope.sessionId}:${resolved.kind}`
+      const prevSentAt = this.lastSentByKey.get(dedupeKey)
+      if (prevSentAt !== undefined && currentNow - prevSentAt < this.debounceMs) {
+        return false
+      }
+      this.lastSentByKey.set(dedupeKey, currentNow)
+      this.pruneHistoryIfNeeded(currentNow)
     }
-    this.lastSentByKey.set(dedupeKey, currentNow)
-    this.pruneHistoryIfNeeded(currentNow)
 
     const ctx = this.deps.getSessionContext(envelope.sessionId)
     const prefix = formatContextPrefix(ctx)
@@ -121,18 +171,40 @@ export class DesktopNotificationService {
     }
 
     if (this.deps.isNotificationSupported()) {
-      const notification = this.deps.createNotification({
+      const notificationOptions: DesktopNotificationOptions = {
         title,
         body,
         silent: true
-      })
+      }
+      if (resolved.kind === 'approval' && resolved.approvalRequestId) {
+        notificationOptions.id = buildApprovalNotificationTag(
+          envelope.sessionId,
+          resolved.approvalRequestId
+        )
+      }
+      const notification = this.deps.createNotification(notificationOptions)
+      this.activeNotifications.add(notification)
+      if (approvalKey) {
+        this.activeApprovalNotifications.set(approvalKey, notification)
+      }
+
+      const release = (): void => {
+        this.activeNotifications.delete(notification)
+        if (approvalKey && this.activeApprovalNotifications.get(approvalKey) === notification) {
+          this.activeApprovalNotifications.delete(approvalKey)
+        }
+      }
+
       notification.on('click', () => {
+        release()
         this.deps.onNotificationClicked({
           sessionId: envelope.sessionId,
           projectId: ctx?.projectId ?? null,
           kind: resolved.kind
         })
       })
+      notification.on('close', release)
+      notification.on('failed', release)
       notification.show()
     }
 
@@ -141,20 +213,45 @@ export class DesktopNotificationService {
 
   clearDebounceHistory(): void {
     this.lastSentByKey.clear()
+    this.seenApprovalKeys.clear()
   }
 
   dispose(): void {
+    for (const notification of [...this.activeNotifications]) {
+      try {
+        notification.close?.()
+      } catch {
+        // ignore
+      }
+    }
+    this.activeNotifications.clear()
+    this.activeApprovalNotifications.clear()
     this.lastSentByKey.clear()
+    this.seenApprovalKeys.clear()
+  }
+
+  private dismissApprovalNotification(sessionId: string, requestId: string): void {
+    const key = `${sessionId}:${requestId}`
+    const active = this.activeApprovalNotifications.get(key)
+    if (!active) return
+    this.activeApprovalNotifications.delete(key)
+    this.activeNotifications.delete(active)
+    try {
+      active.close?.()
+    } catch {
+      // ignore close errors on already dismissed native notifications
+    }
   }
 
   private classifyEvent(
     envelope: EventEnvelope
-  ): { kind: DesktopNotificationKind; body: string } | null {
+  ): { kind: DesktopNotificationKind; body: string; approvalRequestId?: string } | null {
     const ev = envelope.event
     if (ev.type === 'approval.request') {
       return {
         kind: 'approval',
-        body: ev.summary || '有新的权限审批请求等待处理'
+        body: ev.summary || '有新的权限审批请求等待处理',
+        approvalRequestId: ev.requestId
       }
     }
     if (ev.type === 'turn.completed') {
@@ -183,6 +280,14 @@ export class DesktopNotificationService {
       if (ts < cutoff) {
         this.lastSentByKey.delete(key)
       }
+    }
+  }
+
+  private pruneSeenApprovalsIfNeeded(): void {
+    while (this.seenApprovalKeys.size > MAX_SEEN_APPROVAL_IDS) {
+      const oldestKey = this.seenApprovalKeys.keys().next().value
+      if (!oldestKey) break
+      this.seenApprovalKeys.delete(oldestKey)
     }
   }
 }
