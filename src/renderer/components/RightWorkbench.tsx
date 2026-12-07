@@ -14,16 +14,24 @@ import {
   FolderTree,
   GitBranch,
   History,
+  List,
   Loader2,
   RefreshCw,
   Search,
   Terminal,
+  WrapText,
   X
 } from 'lucide-react'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { oneDark } from '@codemirror/theme-one-dark'
-import type { FileContentResult, FileSearchMatch, FileTreeEntry, VcsFileStatus } from '@shared/types'
+import type {
+  FileContentResult,
+  FileDiffSummary,
+  FileSearchMatch,
+  FileTreeEntry,
+  VcsFileStatus
+} from '@shared/types'
 import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
@@ -31,29 +39,39 @@ import { pushToast } from '../stores/toastStore'
 import {
   makeCommitDiffViewKey,
   makeDiffViewKey,
-  resolveDiffTabCacheKey,
   useWorkbenchStore,
   type WorkbenchTab
 } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
+  findTextMatchesInDoc,
+  getFirstVisibleLineNumber,
   languageExtensionFor,
   normalizeDocNewlines,
-  obsidianEditorTheme
+  obsidianEditorTheme,
+  parseLineJumpInput,
+  readOnlySearchHighlightField,
+  setReadOnlySearchHighlightsEffect,
+  stepMatchIndex
 } from '../utils/codeMirrorShared'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
+import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
   buildFileTreeDisplayRows,
   buildVcsStatusMaps,
   computeMinimalTextChange,
-  getFileExtensionTone
+  disambiguateTabLabels,
+  getFileExtensionTone,
+  resolveEffectiveDiffBinding
 } from '../utils/workbenchHelpers'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
+import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 import { TerminalPanel } from './TerminalPanel'
 import { VcsPanel } from './VcsPanel'
 
 const FILE_TREE_ROW_HEIGHT = 28
+const DEEP_SEARCH_LIMIT = 40
 
 type OpenFileMenuFn = (
   e: React.MouseEvent,
@@ -113,21 +131,27 @@ interface VirtualizedFileTreeProps {
   loadingDirs: Record<string, boolean>
   dirErrors: Record<string, string>
   vcsStatus: VcsFileStatus[]
+  hasScopedSession: boolean
+  sessionDiffs: readonly FileDiffSummary[]
   activeFileRelPath: string | null
   revealRequest: { relPath: string; nonce: number } | null
   onRevealConsumed: () => void
+  onRevealNotFound: (relPath: string) => void
   onOpenRootMenu: (e: React.MouseEvent) => void
   onOpenFileMenu: OpenFileMenuFn
   onOpenRootInIde: () => void
   canOpenExternalIde: boolean
   externalIdeReason: string | null
   onRefreshTree: () => Promise<void>
+  onRefreshDir: (relDir: string) => void
+  onCollapseDir: (relDir: string) => void
   onCollapseAll: () => void
   onToggleDir: (relPath: string) => void
   onRetryDir: (relPath: string) => void
   onOpenPreview: (relPath: string) => void
   onOpenDiff: (relPath: string) => void
   onOpenBlame: (relPath: string) => void
+  onRevealFile: (relPath: string) => void
 }
 
 const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
@@ -139,29 +163,52 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   loadingDirs,
   dirErrors,
   vcsStatus,
+  hasScopedSession,
+  sessionDiffs,
   activeFileRelPath,
   revealRequest,
   onRevealConsumed,
+  onRevealNotFound,
   onOpenRootMenu,
   onOpenFileMenu,
   onOpenRootInIde,
   canOpenExternalIde,
   externalIdeReason,
   onRefreshTree,
+  onRefreshDir,
+  onCollapseDir,
   onCollapseAll,
   onToggleDir,
   onRetryDir,
   onOpenPreview,
   onOpenDiff,
-  onOpenBlame
+  onOpenBlame,
+  onRevealFile
 }) => {
   const [searchQuery, setSearchQuery] = useState('')
+  const [changedFilesOnly, setChangedFilesOnly] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [deepMatches, setDeepMatches] = useState<FileSearchMatch[]>([])
   const [deepSearching, setDeepSearching] = useState(false)
   const [revealedPath, setRevealedPath] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const revealTimerRef = useRef<number | null>(null)
+
+  // Reset changed-files-only filter immediately when there is no active session for this project
+  useEffect(() => {
+    if (!hasScopedSession && changedFilesOnly) {
+      setChangedFilesOnly(false)
+    }
+  }, [hasScopedSession, changedFilesOnly])
+
+  const effectiveChangedOnly = hasScopedSession && changedFilesOnly
+
+  const filteredSessionDiffs = useMemo(() => {
+    if (!effectiveChangedOnly) return []
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return sessionDiffs
+    return sessionDiffs.filter((item) => item.relPath.toLowerCase().includes(q))
+  }, [effectiveChangedOnly, sessionDiffs, searchQuery])
 
   const displayRows = useMemo(
     () =>
@@ -193,7 +240,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   // Debounced workspace-wide file search to surface matches in unloaded subdirectories
   useEffect(() => {
     const trimmed = searchQuery.trim()
-    if (!trimmed) {
+    if (!trimmed || effectiveChangedOnly) {
       setDeepMatches([])
       setDeepSearching(false)
       return
@@ -202,7 +249,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
     setDeepSearching(true)
     const timer = window.setTimeout(() => {
       void transport
-        .searchProjectFiles(projectId, trimmed, 40)
+        .searchProjectFiles(projectId, trimmed, DEEP_SEARCH_LIMIT)
         .then((matches) => {
           if (!cancelled) {
             setDeepMatches(matches)
@@ -223,12 +270,14 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [projectId, searchQuery])
+  }, [projectId, searchQuery, effectiveChangedOnly])
 
   const extraDeepMatches = useMemo(() => {
-    if (!searchQuery.trim()) return []
+    if (!searchQuery.trim() || effectiveChangedOnly) return []
     return deepMatches.filter((m) => !loadedVisiblePaths.has(m.relPath))
-  }, [deepMatches, loadedVisiblePaths, searchQuery])
+  }, [deepMatches, loadedVisiblePaths, searchQuery, effectiveChangedOnly])
+
+  const deepMatchesTruncated = deepMatches.length >= DEEP_SEARCH_LIMIT
 
   const { scrollRef, range, onScroll, scrollToIndex } = useFixedVirtualList({
     itemCount: displayRows.length,
@@ -239,6 +288,10 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   // Handle "Reveal in File Tree" jump & pulse highlight
   useEffect(() => {
     if (!revealRequest) return
+    if (changedFilesOnly) {
+      setChangedFilesOnly(false)
+      return
+    }
     if (searchQuery.trim()) {
       setSearchQuery('')
       return
@@ -256,9 +309,19 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
         revealTimerRef.current = null
         setRevealedPath(null)
       }, 1400)
+    } else {
+      onRevealNotFound(revealRequest.relPath)
     }
     onRevealConsumed()
-  }, [revealRequest, displayRows, searchQuery, scrollToIndex, onRevealConsumed])
+  }, [
+    revealRequest,
+    displayRows,
+    searchQuery,
+    changedFilesOnly,
+    scrollToIndex,
+    onRevealConsumed,
+    onRevealNotFound
+  ])
 
   useEffect(() => {
     return () => {
@@ -281,6 +344,43 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
     })
   }
 
+  const openFileRowContextMenu = (
+    e: React.MouseEvent,
+    relPath: string,
+    opts?: { includeReveal?: boolean }
+  ) => {
+    onOpenFileMenu(e, relPath, {
+      line: 1,
+      isDirectory: false,
+      extraItems: [
+        {
+          id: 'preview-file',
+          label: '打开只读预览',
+          onSelect: () => onOpenPreview(relPath)
+        },
+        {
+          id: 'diff-file',
+          label: '打开内联 Diff',
+          onSelect: () => onOpenDiff(relPath)
+        },
+        {
+          id: 'blame-file',
+          label: '查看单文件历史 / Blame',
+          onSelect: () => onOpenBlame(relPath)
+        },
+        ...(opts?.includeReveal
+          ? [
+              {
+                id: 'reveal-in-tree',
+                label: '在文件树中定位',
+                onSelect: () => onRevealFile(relPath)
+              }
+            ]
+          : [])
+      ]
+    })
+  }
+
   return (
     <div className="file-tree-pane">
       <div className="workbench-subbar" onContextMenu={onOpenRootMenu}>
@@ -290,7 +390,9 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
           title={projectRootPath}
         >
           {projectName}{' '}
-          <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>({displayRows.length})</span>
+          <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>
+            ({effectiveChangedOnly ? filteredSessionDiffs.length : displayRows.length})
+          </span>
         </span>
         <div className="workbench-subbar-actions">
           <button
@@ -330,14 +432,14 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
         </div>
       </div>
 
-      {/* Compact File Tree Filter Search Box */}
+      {/* Compact File Tree Filter Search Box + Session Changed-Only Toggle */}
       <div className="file-tree-search-bar">
         <Search size={12} className="file-tree-search-icon" />
         <input
           ref={searchInputRef}
           type="text"
           className="file-tree-search-input"
-          placeholder="过滤文件名或路径..."
+          placeholder={effectiveChangedOnly ? '过滤当前会话变更文件...' : '过滤文件名或路径...'}
           aria-label="过滤文件树"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
@@ -362,9 +464,22 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
             <X size={11} />
           </button>
         )}
+        {hasScopedSession && (
+          <button
+            type="button"
+            className={`ghost file-tree-changed-toggle ${effectiveChangedOnly ? 'is-active' : ''}`}
+            aria-pressed={effectiveChangedOnly}
+            title="仅查看当前会话变更文件总览"
+            onClick={() => setChangedFilesOnly((v) => !v)}
+          >
+            <FileDiff size={11} />
+            <span>变更</span>
+            <span className="file-tree-changed-count">{sessionDiffs.length}</span>
+          </button>
+        )}
       </div>
 
-      {rootError && (
+      {rootError && !effectiveChangedOnly && (
         <div className="file-tree-error-banner">
           <span className="ellipsis">加载根目录失败：{rootError}</span>
           <button type="button" onClick={handleRefresh}>
@@ -378,7 +493,93 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
         className="scroll-area file-tree-scroll"
         onScroll={onScroll}
       >
-        {rootLoading ? (
+        {effectiveChangedOnly ? (
+          filteredSessionDiffs.length === 0 ? (
+            <div className="file-tree-empty-hint">
+              <span>
+                {searchQuery.trim()
+                  ? `未找到匹配「${searchQuery.trim()}」的会话变更文件`
+                  : '当前会话暂无已记录的变更文件'}
+              </span>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setSearchQuery('')
+                  setChangedFilesOnly(false)
+                }}
+              >
+                返回完整文件树
+              </button>
+            </div>
+          ) : (
+            <div className="file-tree-changed-list">
+              <div className="file-tree-deep-header">
+                当前会话变更文件总览 ({filteredSessionDiffs.length})
+              </div>
+              {filteredSessionDiffs.map((item) => {
+                const fileName = item.relPath.split('/').pop() ?? item.relPath
+                const extTone = getFileExtensionTone(fileName)
+                const isActiveFile = activeFileRelPath === item.relPath
+                return (
+                  <div
+                    key={`session-diff:${item.relPath}`}
+                    className={`tree-row ${isActiveFile ? 'active' : ''}`}
+                    style={{ height: FILE_TREE_ROW_HEIGHT, paddingLeft: 10 }}
+                    title={`${item.relPath}（点击打开内联 Diff）`}
+                    onContextMenu={(e) =>
+                      openFileRowContextMenu(e, item.relPath, { includeReveal: true })
+                    }
+                    onClick={() => onOpenDiff(item.relPath)}
+                  >
+                    <FileCode2 size={13} className={`file-icon-tone file-icon-tone--${extTone}`} />
+                    <span className="ellipsis file-tree-name">{item.relPath}</span>
+                    <span className="file-tree-changed-stats">
+                      {item.statsSkipped ? (
+                        <span className="badge">大文件</span>
+                      ) : (
+                        <>
+                          {item.addedLineCount > 0 && (
+                            <span className="diff-stat-add">+{item.addedLineCount}</span>
+                          )}
+                          {item.removedLineCount > 0 && (
+                            <span className="diff-stat-del">-{item.removedLineCount}</span>
+                          )}
+                        </>
+                      )}
+                    </span>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{ fontSize: 11, padding: '2px 5px' }}
+                        title="打开只读预览"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onOpenPreview(item.relPath)
+                        }}
+                      >
+                        预览
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{ fontSize: 11, padding: '2px 5px' }}
+                        title="在文件树中定位"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onRevealFile(item.relPath)
+                        }}
+                      >
+                        定位
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        ) : rootLoading ? (
           <div className="file-tree-empty-hint">
             <Loader2 size={14} className="spin" />
             <span>正在加载目录...</span>
@@ -472,29 +673,27 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                   }}
                   title={entry.relPath}
                   onContextMenu={(e) => {
-                    onOpenFileMenu(e, entry.relPath, {
-                      line: 1,
-                      isDirectory: entry.isDirectory,
-                      extraItems: entry.isDirectory
-                        ? undefined
-                        : [
-                            {
-                              id: 'preview-file',
-                              label: '打开只读预览',
-                              onSelect: () => onOpenPreview(entry.relPath)
-                            },
-                            {
-                              id: 'diff-file',
-                              label: '打开内联 Diff',
-                              onSelect: () => onOpenDiff(entry.relPath)
-                            },
-                            {
-                              id: 'blame-file',
-                              label: '查看单文件历史 / Blame',
-                              onSelect: () => onOpenBlame(entry.relPath)
-                            }
-                          ]
-                    })
+                    if (entry.isDirectory) {
+                      onOpenFileMenu(e, entry.relPath, {
+                        line: 1,
+                        isDirectory: true,
+                        extraItems: [
+                          {
+                            id: 'refresh-dir',
+                            label: '刷新此目录',
+                            onSelect: () => onRefreshDir(entry.relPath)
+                          },
+                          {
+                            id: 'collapse-dir',
+                            label: '折叠此目录',
+                            disabled: !expanded,
+                            onSelect: () => onCollapseDir(entry.relPath)
+                          }
+                        ]
+                      })
+                    } else {
+                      openFileRowContextMenu(e, entry.relPath)
+                    }
                   }}
                   onClick={() => {
                     if (entry.isDirectory) {
@@ -571,7 +770,8 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
             {extraDeepMatches.length > 0 && (
               <div className="file-tree-deep-section">
                 <div className="file-tree-deep-header">
-                  未展开子目录匹配 ({extraDeepMatches.length})
+                  未展开子目录匹配 ({extraDeepMatches.length}
+                  {deepMatchesTruncated ? '+' : ''})
                 </div>
                 {extraDeepMatches.map((match) => {
                   const extTone = getFileExtensionTone(match.name)
@@ -582,6 +782,9 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                       className={`tree-row ${activeFileRelPath === match.relPath ? 'active' : ''}`}
                       style={{ height: FILE_TREE_ROW_HEIGHT, paddingLeft: 10 }}
                       title={match.relPath}
+                      onContextMenu={(e) =>
+                        openFileRowContextMenu(e, match.relPath, { includeReveal: true })
+                      }
                       onClick={() => onOpenPreview(match.relPath)}
                     >
                       <FileCode2 size={13} className={`file-icon-tone file-icon-tone--${extTone}`} />
@@ -592,9 +795,52 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                           title={`VCS 状态：${vcsTone}`}
                         />
                       )}
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ fontSize: 11, padding: '2px 5px' }}
+                          title="打开内联 Diff"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onOpenDiff(match.relPath)
+                          }}
+                        >
+                          Diff
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ fontSize: 11, padding: '2px 5px' }}
+                          title="单文件历史 & Blame"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onOpenBlame(match.relPath)
+                          }}
+                        >
+                          Blame
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ fontSize: 11, padding: '2px 5px' }}
+                          title="在文件树中定位"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onRevealFile(match.relPath)
+                          }}
+                        >
+                          定位
+                        </button>
+                      </div>
                     </div>
                   )
                 })}
+                {deepMatchesTruncated && (
+                  <div className="file-tree-deep-truncated-hint">
+                    已达单次搜索上限（{DEEP_SEARCH_LIMIT} 条），请输入更精确关键词缩小范围。
+                  </div>
+                )}
               </div>
             )}
           </>
@@ -607,6 +853,9 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
 interface ReadOnlyCodePreviewProps {
   file: FileContentResult
   tab: WorkbenchTab
+  lineWrap: boolean
+  onToggleLineWrap: () => void
+  onRefresh: () => Promise<void>
   initialScrollTop: number
   initialScrollLeft: number
   onScrollChange: (scrollTop: number, scrollLeft: number) => void
@@ -623,6 +872,9 @@ interface ReadOnlyCodePreviewProps {
 const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   file,
   tab,
+  lineWrap,
+  onToggleLineWrap,
+  onRefresh,
   initialScrollTop,
   initialScrollLeft,
   onScrollChange,
@@ -635,19 +887,71 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   onOpenDiff,
   onOpenBlame
 }) => {
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
   const languageCompartmentRef = useRef<Compartment>(new Compartment())
+  const wrapCompartmentRef = useRef<Compartment>(new Compartment())
   const mountedRelPathRef = useRef<string>(file.relPath)
-  const initialContentRef = useRef({ relPath: file.relPath, content: file.content })
-  initialContentRef.current = { relPath: file.relPath, content: file.content }
+  const initialContentRef = useRef({
+    relPath: file.relPath,
+    content: file.content,
+    lineWrap,
+    hasPendingJump:
+      tab.startLine !== undefined &&
+      tab.startLine > 0 &&
+      tab.jumpNonce !== undefined &&
+      tab.jumpNonce !== tab.jumpConsumedNonce
+  })
+  initialContentRef.current = {
+    relPath: file.relPath,
+    content: file.content,
+    lineWrap,
+    hasPendingJump:
+      tab.startLine !== undefined &&
+      tab.startLine > 0 &&
+      tab.jumpNonce !== undefined &&
+      tab.jumpNonce !== tab.jumpConsumedNonce
+  }
 
   const onScrollChangeRef = useRef(onScrollChange)
   onScrollChangeRef.current = onScrollChange
   const onOpenFileMenuRef = useRef(onOpenFileMenu)
   onOpenFileMenuRef.current = onOpenFileMenu
+  const onConsumeJumpRef = useRef(onConsumeJump)
+  onConsumeJumpRef.current = onConsumeJump
+  const jumpConsumedNonceRef = useRef<number | undefined>(tab.jumpConsumedNonce)
+  if (tab.jumpConsumedNonce !== undefined) {
+    jumpConsumedNonceRef.current = tab.jumpConsumedNonce
+  }
   const latestScrollRef = useRef({ scrollTop: initialScrollTop, scrollLeft: initialScrollLeft })
   const pulseTimerRef = useRef<number | null>(null)
+
+  const [refreshing, setRefreshing] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findFocusNonce, setFindFocusNonce] = useState(0)
+  const [findMode, setFindMode] = useState<CodeMirrorFindMode>('find')
+  const [findQuery, setFindQuery] = useState('')
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false)
+  const [findActiveIndex, setFindActiveIndex] = useState(-1)
+
+  const normalizedText = useMemo(() => normalizeDocNewlines(file.content), [file.content])
+  const totalDocLines = useMemo(() => {
+    if (!normalizedText) return 1
+    let count = 1
+    for (let i = 0; i < normalizedText.length; i++) {
+      if (normalizedText.charCodeAt(i) === 10) count++
+    }
+    return count
+  }, [normalizedText])
+
+  const findMatches = useMemo(() => {
+    if (!findOpen) return []
+    if (parseLineJumpInput(findQuery, totalDocLines, findMode === 'goto') !== null) return []
+    return findTextMatchesInDoc(normalizedText, findQuery, {
+      caseSensitive: findCaseSensitive
+    })
+  }, [findOpen, findQuery, findMode, findCaseSensitive, normalizedText, totalDocLines])
 
   // Mount read-only syntax-highlighted CM6 EditorView once per preview tab
   useEffect(() => {
@@ -656,7 +960,9 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
 
     const initial = initialContentRef.current
     const langCompartment = new Compartment()
+    const wrapCompartment = new Compartment()
     languageCompartmentRef.current = langCompartment
+    wrapCompartmentRef.current = wrapCompartment
     mountedRelPathRef.current = initial.relPath
 
     const state = EditorState.create({
@@ -666,7 +972,9 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         oneDark,
         obsidianEditorTheme,
         langCompartment.of(languageExtensionFor(initial.relPath)),
+        wrapCompartment.of(initial.lineWrap ? EditorView.lineWrapping : []),
         previewHighlightField,
+        readOnlySearchHighlightField,
         EditorState.readOnly.of(true),
         EditorView.editable.of(false)
       ]
@@ -684,11 +992,17 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         scrollDom.scrollLeft = latestScrollRef.current.scrollLeft
       }
     }
-    restoreScroll()
-    const restoreRaf = window.requestAnimationFrame(restoreScroll)
+
+    // Skip mount scroll restoration when an unconsumed jump-to-line target is pending
+    let restoreRaf: number | null = null
+    if (!initial.hasPendingJump) {
+      restoreScroll()
+      restoreRaf = window.requestAnimationFrame(restoreScroll)
+    }
 
     let scrollRaf: number | null = null
     const handleScroll = () => {
+      if (!scrollDom.isConnected) return
       latestScrollRef.current = {
         scrollTop: scrollDom.scrollTop,
         scrollLeft: scrollDom.scrollLeft
@@ -705,7 +1019,9 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     scrollDom.addEventListener('scroll', handleScroll, { passive: true })
 
     return () => {
-      window.cancelAnimationFrame(restoreRaf)
+      if (restoreRaf !== null) {
+        window.cancelAnimationFrame(restoreRaf)
+      }
       if (scrollRaf !== null) {
         window.cancelAnimationFrame(scrollRaf)
         scrollRaf = null
@@ -714,11 +1030,11 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         window.clearTimeout(pulseTimerRef.current)
         pulseTimerRef.current = null
       }
-      latestScrollRef.current = {
-        scrollTop: scrollDom.scrollTop,
-        scrollLeft: scrollDom.scrollLeft
-      }
-      onScrollChangeRef.current(scrollDom.scrollTop, scrollDom.scrollLeft)
+      // Flush cached scroll ref rather than reading scrollTop from a detached DOM node
+      onScrollChangeRef.current(
+        latestScrollRef.current.scrollTop,
+        latestScrollRef.current.scrollLeft
+      )
       scrollDom.removeEventListener('scroll', handleScroll)
       editorView.destroy()
       if (editorViewRef.current === editorView) {
@@ -726,6 +1042,15 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       }
     }
   }, [tab.id])
+
+  // Dynamically reconfigure lineWrapping without remounting EditorView
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView) return
+    editorView.dispatch({
+      effects: wrapCompartmentRef.current.reconfigure(lineWrap ? EditorView.lineWrapping : [])
+    })
+  }, [lineWrap])
 
   // Incremental content/language update without destroying EditorView
   useEffect(() => {
@@ -749,7 +1074,8 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     })
   }, [file.relPath, file.content])
 
-  // Apply line highlight & one-shot jump with 1.2s pulse without overwriting user scroll on tab return
+  // Apply line highlight & one-shot jump with 1.2s pulse; consume jumpNonce INSIDE rAF after scrolling
+  // and exclude tab.jumpConsumedNonce from deps so same-frame cleanup never cancels rAF or pulse.
   useEffect(() => {
     const editorView = editorViewRef.current
     if (!editorView) return
@@ -758,7 +1084,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       tab.startLine !== undefined &&
       tab.startLine > 0 &&
       tab.jumpNonce !== undefined &&
-      tab.jumpNonce !== tab.jumpConsumedNonce
+      tab.jumpNonce !== jumpConsumedNonceRef.current
 
     editorView.dispatch({
       effects: setPreviewHighlightEffect.of({
@@ -772,15 +1098,19 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       return
     }
 
-    const clampedLine = Math.min(Math.max(1, tab.startLine), Math.max(1, editorView.state.doc.lines))
+    const nonce = tab.jumpNonce
+    const targetStartLine = tab.startLine
+    const targetEndLine = tab.endLine
+    const clampedLine = Math.min(Math.max(1, targetStartLine), Math.max(1, editorView.state.doc.lines))
     const lineObj = editorView.state.doc.line(clampedLine)
     const rafId = window.requestAnimationFrame(() => {
       if (editorViewRef.current !== editorView) return
       editorView.dispatch({
         effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' })
       })
+      jumpConsumedNonceRef.current = nonce
+      onConsumeJumpRef.current(nonce)
     })
-    onConsumeJump(tab.jumpNonce)
 
     if (pulseTimerRef.current !== null) {
       window.clearTimeout(pulseTimerRef.current)
@@ -790,8 +1120,8 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       if (editorViewRef.current === editorView) {
         editorView.dispatch({
           effects: setPreviewHighlightEffect.of({
-            startLine: tab.startLine,
-            endLine: tab.endLine,
+            startLine: targetStartLine,
+            endLine: targetEndLine,
             pulsing: false
           })
         })
@@ -801,7 +1131,125 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     return () => {
       window.cancelAnimationFrame(rafId)
     }
-  }, [tab.id, tab.startLine, tab.endLine, tab.jumpNonce, tab.jumpConsumedNonce, onConsumeJump])
+  }, [tab.id, tab.startLine, tab.endLine, tab.jumpNonce])
+
+  // Sync read-only search highlight decorations in CM6
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView) return
+    if (!findOpen || findMatches.length === 0) {
+      setFindActiveIndex(-1)
+      editorView.dispatch({
+        effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
+      })
+      return
+    }
+    setFindActiveIndex((prev) => {
+      const nextIdx = prev >= 0 && prev < findMatches.length ? prev : 0
+      editorView.dispatch({
+        effects: setReadOnlySearchHighlightsEffect.of({
+          matches: findMatches,
+          activeIndex: nextIdx
+        })
+      })
+      return nextIdx
+    })
+  }, [findOpen, findMatches])
+
+  const openFindBar = useCallback((mode: CodeMirrorFindMode) => {
+    setFindMode(mode)
+    if (mode === 'goto') {
+      setFindQuery((prev) => (prev.trim().startsWith(':') ? prev : ':'))
+    }
+    setFindOpen(true)
+    setFindFocusNonce((n) => n + 1)
+  }, [])
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false)
+    const editorView = editorViewRef.current
+    if (editorView) {
+      editorView.dispatch({
+        effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
+      })
+      editorView.focus()
+    }
+  }, [])
+
+  const handleStepFindMatch = useCallback(
+    (direction: 'prev' | 'next') => {
+      const editorView = editorViewRef.current
+      if (!editorView) return
+      const nextIdx = stepMatchIndex(findActiveIndex, findMatches.length, direction)
+      if (nextIdx < 0) return
+      const target = findMatches[nextIdx]
+      setFindActiveIndex(nextIdx)
+      editorView.dispatch({
+        effects: [
+          setReadOnlySearchHighlightsEffect.of({ matches: findMatches, activeIndex: nextIdx }),
+          EditorView.scrollIntoView(target.from, { y: 'center' })
+        ]
+      })
+    },
+    [findActiveIndex, findMatches]
+  )
+
+  const handleJumpToLine = useCallback((lineNumber: number) => {
+    const editorView = editorViewRef.current
+    if (!editorView || editorView.state.doc.lines === 0) return
+    const clampedLine = Math.min(Math.max(1, lineNumber), editorView.state.doc.lines)
+    const lineObj = editorView.state.doc.line(clampedLine)
+    editorView.dispatch({
+      effects: [
+        setPreviewHighlightEffect.of({
+          startLine: clampedLine,
+          endLine: clampedLine,
+          pulsing: true
+        }),
+        EditorView.scrollIntoView(lineObj.from, { y: 'center' })
+      ]
+    })
+    if (pulseTimerRef.current !== null) {
+      window.clearTimeout(pulseTimerRef.current)
+    }
+    pulseTimerRef.current = window.setTimeout(() => {
+      pulseTimerRef.current = null
+      if (editorViewRef.current === editorView) {
+        editorView.dispatch({
+          effects: setPreviewHighlightEffect.of({
+            startLine: clampedLine,
+            endLine: clampedLine,
+            pulsing: false
+          })
+        })
+      }
+    }, 1200)
+  }, [])
+
+  // Keyboard shortcuts inside preview pane: Ctrl+F (find) & Ctrl+G (goto line)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
+      const lower = e.key.toLowerCase()
+      if (lower !== 'f' && lower !== 'g') return
+      if (
+        document.querySelector('[aria-modal="true"], .modal-backdrop') ||
+        getModalEscapeStackSize() > (findOpen ? 1 : 0)
+      ) {
+        return
+      }
+      const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
+        | HTMLElement
+        | null
+      if (!targetEl || !rootRef.current?.contains(targetEl)) return
+      e.preventDefault()
+      e.stopPropagation()
+      openFindBar(lower === 'g' ? 'goto' : 'find')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [findOpen, openFindBar])
 
   const handleCopyRelPath = () => {
     void navigator.clipboard
@@ -814,11 +1262,28 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       })
   }
 
+  const handleManualRefresh = () => {
+    if (refreshing) return
+    setRefreshing(true)
+    void onRefresh()
+      .catch((err) => {
+        pushToast({
+          message: `刷新文件失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 2800
+        })
+      })
+      .finally(() => setRefreshing(false))
+  }
+
+  const resolveIdeTargetLine = (): number =>
+    tab.startLine ?? getFirstVisibleLineNumber(editorViewRef.current)
+
   return (
-    <div className="preview-pane-root">
+    <div ref={rootRef} className="preview-pane-root" data-diff-view="1" tabIndex={-1}>
       <div
         className="workbench-subbar"
-        onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: tab.startLine ?? 1 })}
+        onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: resolveIdeTargetLine() })}
       >
         <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }} title={file.relPath}>
           {file.relPath}{' '}
@@ -827,6 +1292,36 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           </span>
         </span>
         <div className="workbench-subbar-actions">
+          <button
+            type="button"
+            className={`icon-btn icon-btn-sm ${findOpen ? 'is-active' : ''}`}
+            title="文件内只读查找 (Ctrl+F) / 跳行 (Ctrl+G)"
+            aria-label="文件内查找"
+            aria-pressed={findOpen}
+            onClick={() => (findOpen ? closeFindBar() : openFindBar('find'))}
+          >
+            <Search size={13} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn icon-btn-sm ${lineWrap ? 'is-active' : ''}`}
+            title={lineWrap ? '关闭自动换行' : '开启自动换行'}
+            aria-label="切换自动换行"
+            aria-pressed={lineWrap}
+            onClick={onToggleLineWrap}
+          >
+            <WrapText size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title="刷新文件内容"
+            aria-label="刷新文件内容"
+            disabled={refreshing}
+            onClick={handleManualRefresh}
+          >
+            <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
+          </button>
           <button
             type="button"
             className="icon-btn icon-btn-sm"
@@ -851,10 +1346,10 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
             disabled={!canOpenExternalIde}
             title={
               canOpenExternalIde
-                ? `在外部 IDE 打开 ${file.relPath}:${tab.startLine ?? 1}`
+                ? `在外部 IDE 打开 ${file.relPath}`
                 : externalIdeReason ?? '远端策略已禁用外部 IDE'
             }
-            onClick={() => onOpenInIde(tab.startLine ?? 1)}
+            onClick={() => onOpenInIde(resolveIdeTargetLine())}
           >
             <ExternalLink size={12} />
             IDE
@@ -870,11 +1365,27 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         </div>
       </div>
 
+      <CodeMirrorFindBar
+        open={findOpen}
+        focusNonce={findFocusNonce}
+        mode={findMode}
+        query={findQuery}
+        caseSensitive={findCaseSensitive}
+        matches={findMatches}
+        activeIndex={findActiveIndex}
+        totalLines={totalDocLines}
+        onQueryChange={setFindQuery}
+        onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
+        onStepMatch={handleStepFindMatch}
+        onJumpToLine={handleJumpToLine}
+        onClose={closeFindBar}
+      />
+
       {file.truncated && (
         <div className="preview-truncated-banner">
           <span className="preview-truncated-text">
             <AlertTriangle size={13} />
-            文件体积超出预览上限，当前仅展示前部内容（共 {file.lineCount} 行）。
+            文件体积超出预览上限，已截断至前部内容（当前显示 {file.lineCount} 行）。
           </span>
           <button
             type="button"
@@ -885,7 +1396,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
                 ? `在外部 IDE 打开完整文件 ${file.relPath}`
                 : externalIdeReason ?? '远端策略已禁用外部 IDE'
             }
-            onClick={() => onOpenInIde(tab.startLine ?? 1)}
+            onClick={() => onOpenInIde(resolveIdeTargetLine())}
           >
             <ExternalLink size={12} />
             在外部 IDE 查看完整文件
@@ -898,7 +1409,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         className="preview-cm-host"
         onContextMenu={(e) => {
           const editorView = editorViewRef.current
-          let lineNo = tab.startLine ?? 1
+          let lineNo = resolveIdeTargetLine()
           if (editorView) {
             const pos = editorView.posAtCoords({ x: e.clientX, y: e.clientY })
             if (pos !== null) {
@@ -918,6 +1429,10 @@ export const RightWorkbench: React.FC = () => {
   const caps = useRemoteCapabilities()
   const {
     byProject,
+    editorLineWrap,
+    diffCollapseUnchanged,
+    toggleEditorLineWrap,
+    toggleDiffCollapseUnchanged,
     ensureProject,
     setActiveTab,
     closeTab,
@@ -929,10 +1444,12 @@ export const RightWorkbench: React.FC = () => {
     loadDirectory,
     refreshDirectoryTree,
     toggleDirectory,
+    collapseDirectory,
     collapseAllDirectories,
     revealFileInTree,
     clearRevealRequest,
     openFilePreview,
+    refreshFilePreview,
     rehydratePreviewTab,
     openDiffTab,
     refreshDiffTab,
@@ -945,19 +1462,123 @@ export const RightWorkbench: React.FC = () => {
   const [rehydrateError, setRehydrateError] = useState<string | null>(null)
   const [rehydrateNonce, setRehydrateNonce] = useState(0)
   const [mountedTerminalProjectIds, setMountedTerminalProjectIds] = useState<string[]>([])
-  const tabBarRef = useRef<HTMLDivElement | null>(null)
+  const [sessionDiffs, setSessionDiffs] = useState<FileDiffSummary[]>([])
+  const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false)
+
+  const tabScrollRef = useRef<HTMLDivElement | null>(null)
   const activeTabElRef = useRef<HTMLDivElement | null>(null)
+  const allTabsWrapRef = useRef<HTMLDivElement | null>(null)
+  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const vcsInitLoadedRef = useRef<Set<string>>(new Set())
+  const sessionDiffsSeqRef = useRef(0)
+  const notifiedDowngradeTabsRef = useRef<Set<string>>(new Set())
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null
   // Only bind a session to this project's Diff when that session ACTUALLY belongs to selectedProject!
   const projectScopedSessionId =
     sessions.find((s) => s.id === activeSessionId && s.projectId === selectedProjectId)?.id ?? null
 
+  const validProjectSessionIds = useMemo(() => {
+    const set = new Set<string>()
+    if (!selectedProject) return set
+    for (const s of sessions) {
+      if (s.projectId === selectedProject.id) set.add(s.id)
+    }
+    return set
+  }, [sessions, selectedProject])
+
   const projectState = selectedProject ? byProject[selectedProject.id] : undefined
   const tabs = projectState?.tabs ?? []
   const activeTabId = projectState?.activeTabId ?? 'builtin:files'
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+
+  const disambigLabels = useMemo(() => disambiguateTabLabels(tabs), [tabs])
+  const builtinTabs = useMemo(() => tabs.filter((t) => t.id.startsWith('builtin:')), [tabs])
+  const closableTabs = useMemo(() => tabs.filter((t) => !t.id.startsWith('builtin:')), [tabs])
+
+  // Fetch current session changed-files overview strictly when projectScopedSessionId !== null
+  const refreshSessionDiffs = useCallback((sessionId: string | null) => {
+    const seq = ++sessionDiffsSeqRef.current
+    if (!sessionId) {
+      setSessionDiffs([])
+      return
+    }
+    void transport
+      .listSessionDiffs(sessionId)
+      .then((list) => {
+        if (sessionDiffsSeqRef.current === seq) {
+          setSessionDiffs(list)
+        }
+      })
+      .catch(() => {
+        if (sessionDiffsSeqRef.current === seq) {
+          setSessionDiffs([])
+        }
+      })
+  }, [])
+
+  useEffect(() => {
+    refreshSessionDiffs(projectScopedSessionId)
+  }, [projectScopedSessionId, refreshSessionDiffs])
+
+  // Auto-refresh session changed-files overview when a turn completes for the active project session
+  useEffect(() => {
+    if (!projectScopedSessionId) return
+    return transport.subscribeSessionEvents((envelope) => {
+      if (
+        envelope.sessionId === projectScopedSessionId &&
+        envelope.event.type === 'turn.completed'
+      ) {
+        refreshSessionDiffs(projectScopedSessionId)
+      }
+    })
+  }, [projectScopedSessionId, refreshSessionDiffs])
+
+  // Close "All Tabs" dropdown on Escape or outside click
+  useEffect(() => {
+    if (!allTabsMenuOpen) return
+    const popEscape = pushModalEscape(() => setAllTabsMenuOpen(false))
+    const onPointerDown = (e: MouseEvent) => {
+      if (!allTabsWrapRef.current?.contains(e.target as Node)) {
+        setAllTabsMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => {
+      popEscape()
+      window.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [allTabsMenuOpen])
+
+  // Close "All Tabs" menu when switching projects
+  useEffect(() => {
+    setAllTabsMenuOpen(false)
+  }, [selectedProjectId])
+
+  // Alt+W: close current active closable tab (guarded against modals, IME & terminal)
+  useEffect(() => {
+    if (!selectedProject || !activeTab || activeTab.id.startsWith('builtin:')) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      if (e.key.toLowerCase() !== 'w') return
+      const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
+        | HTMLElement
+        | null
+      if (targetEl?.closest('.xterm, .terminal-panel')) return
+      if (
+        document.querySelector('[aria-modal="true"], .modal-backdrop') ||
+        getModalEscapeStackSize() > 0
+      ) {
+        return
+      }
+      e.preventDefault()
+      e.stopPropagation()
+      closeTab(selectedProject.id, activeTab.id)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedProject, activeTab, closeTab])
 
   // Keep visited project TerminalPanels mounted across tab/project switches; dispose only on project removal
   useEffect(() => {
@@ -988,11 +1609,18 @@ export const RightWorkbench: React.FC = () => {
 
   useEffect(() => {
     if (!selectedProjectId) return
-    ensureProject(selectedProjectId)
-    void loadDirectory(selectedProjectId, '').catch(() => {
-      // Error surfaced inside VirtualizedFileTree via dirErrors['']
-    })
-  }, [selectedProjectId, ensureProject, loadDirectory])
+    const ensured = ensureProject(selectedProjectId)
+    const hasRestoredExpandedDirs = Object.values(ensured.expandedDirs).some(Boolean)
+    if (hasRestoredExpandedDirs) {
+      void refreshDirectoryTree(selectedProjectId).catch(() => {
+        // Errors surfaced inside VirtualizedFileTree via dirErrors
+      })
+    } else {
+      void loadDirectory(selectedProjectId, '').catch(() => {
+        // Error surfaced inside VirtualizedFileTree via dirErrors['']
+      })
+    }
+  }, [selectedProjectId, ensureProject, loadDirectory, refreshDirectoryTree])
 
   // Lazily warm VCS status once per VCS project so file tree dots appear immediately
   useEffect(() => {
@@ -1002,7 +1630,7 @@ export const RightWorkbench: React.FC = () => {
     void refreshVcs(selectedProject.id)
   }, [selectedProject, refreshVcs])
 
-  // Auto-scroll active tab into view when activeTabId changes
+  // Auto-scroll active closable tab into view when activeTabId changes
   useEffect(() => {
     const el = activeTabElRef.current
     if (el && typeof el.scrollIntoView === 'function') {
@@ -1010,7 +1638,7 @@ export const RightWorkbench: React.FC = () => {
     }
   }, [activeTabId, selectedProjectId])
 
-  // Lazy rehydration when switching back to an LRU-evicted Diff or Preview tab
+  // Lazy rehydration when switching back to an LRU-evicted or restored Diff / Preview tab
   useEffect(() => {
     if (!selectedProject || !activeTab) return
     setRehydrateError(null)
@@ -1031,28 +1659,46 @@ export const RightWorkbench: React.FC = () => {
     }
 
     if (activeTab.kind === 'diff' && activeTab.relPath) {
-      const key = activeTab.commitRev
-        ? makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath)
-        : (() => {
-            const tabSessionId =
-              activeTab.baselineSessionId &&
-              sessions.some(
-                (s) => s.id === activeTab.baselineSessionId && s.projectId === selectedProject.id
-              )
-                ? activeTab.baselineSessionId
-                : projectScopedSessionId
-            const source = activeTab.baselineSource ?? (tabSessionId ? 'session' : 'vcs')
-            return makeDiffViewKey(activeTab.relPath, source, tabSessionId)
-          })()
-      if (!projectState?.diffViewByKey[key]) {
-        let cancelled = false
-        void rehydrateDiffTab(selectedProject.id, activeTab.id, projectScopedSessionId).catch(
-          (err) => {
-            if (!cancelled) {
-              setRehydrateError(err instanceof Error ? err.message : String(err))
-            }
-          }
+      let key: string
+      let downgradedToVcs = false
+      if (activeTab.commitRev) {
+        key = makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath)
+      } else {
+        const binding = resolveEffectiveDiffBinding({
+          baselineSource: activeTab.baselineSource,
+          baselineSessionId: activeTab.baselineSessionId,
+          validSessionIds: validProjectSessionIds,
+          fallbackSessionId: projectScopedSessionId
+        })
+        downgradedToVcs = binding.downgradedToVcs
+        key = makeDiffViewKey(
+          activeTab.relPath,
+          binding.effectiveSource,
+          binding.effectiveSessionId
         )
+      }
+
+      if (downgradedToVcs) {
+        const noticeKey = `${selectedProject.id}:${activeTab.id}:${activeTab.baselineSessionId ?? 'none'}`
+        if (!notifiedDowngradeTabsRef.current.has(noticeKey)) {
+          notifiedDowngradeTabsRef.current.add(noticeKey)
+          pushToast({
+            message: '原归属会话已删除，已自动降级为 VCS HEAD/BASE 对比',
+            tone: 'info',
+            durationMs: 3200
+          })
+        }
+      }
+
+      if (!projectState?.diffViewByKey[key] || downgradedToVcs) {
+        let cancelled = false
+        void rehydrateDiffTab(selectedProject.id, activeTab.id, projectScopedSessionId, {
+          validSessionIds: validProjectSessionIds
+        }).catch((err) => {
+          if (!cancelled) {
+            setRehydrateError(err instanceof Error ? err.message : String(err))
+          }
+        })
         return () => {
           cancelled = true
         }
@@ -1064,7 +1710,7 @@ export const RightWorkbench: React.FC = () => {
     projectState?.fileContentByPath,
     projectState?.diffViewByKey,
     projectScopedSessionId,
-    sessions,
+    validProjectSessionIds,
     rehydratePreviewTab,
     rehydrateDiffTab,
     rehydrateNonce
@@ -1087,6 +1733,26 @@ export const RightWorkbench: React.FC = () => {
     if (!selectedProject) return
     clearRevealRequest(selectedProject.id)
   }, [selectedProject, clearRevealRequest])
+
+  const handleRevealNotFound = useCallback((relPath: string) => {
+    pushToast({
+      message: `文件树中未找到：${relPath}（可能已被删除或被目录过滤忽略）`,
+      tone: 'warn',
+      durationMs: 3000
+    })
+  }, [])
+
+  const handleRevealFile = useCallback(
+    (relPath: string) => {
+      if (!selectedProject) return
+      void revealFileInTree(selectedProject.id, relPath).then((found) => {
+        if (!found) {
+          handleRevealNotFound(relPath)
+        }
+      })
+    },
+    [selectedProject, revealFileInTree, handleRevealNotFound]
+  )
 
   if (!selectedProject) {
     return (
@@ -1151,12 +1817,25 @@ export const RightWorkbench: React.FC = () => {
     })
   }
 
+  const resolveTabDiffCacheKey = (tab: WorkbenchTab): string | null => {
+    if (tab.kind !== 'diff' || !tab.relPath) return null
+    if (tab.commitRev) {
+      return makeCommitDiffViewKey(tab.commitRev, tab.relPath)
+    }
+    const binding = resolveEffectiveDiffBinding({
+      baselineSource: tab.baselineSource,
+      baselineSessionId: tab.baselineSessionId,
+      validSessionIds: validProjectSessionIds,
+      fallbackSessionId: projectScopedSessionId
+    })
+    return makeDiffViewKey(tab.relPath, binding.effectiveSource, binding.effectiveSessionId)
+  }
+
   const handleTabContextMenu = (e: React.MouseEvent, tab: WorkbenchTab) => {
     e.preventDefault()
     e.stopPropagation()
 
     const tabIndex = tabs.findIndex((t) => t.id === tab.id)
-    const closableTabs = tabs.filter((t) => !t.id.startsWith('builtin:'))
     const hasOtherClosable = closableTabs.some((t) => t.id !== tab.id)
     const hasRightClosable =
       tabIndex >= 0 && tabs.slice(tabIndex + 1).some((t) => !t.id.startsWith('builtin:'))
@@ -1168,6 +1847,7 @@ export const RightWorkbench: React.FC = () => {
             {
               id: 'close-tab',
               label: '关闭标签页',
+              hint: 'Alt+W',
               dividerBefore: Boolean(tab.relPath),
               onSelect: () => closeTab(selectedProject.id, tab.id)
             }
@@ -1207,20 +1887,8 @@ export const RightWorkbench: React.FC = () => {
     const relPath = tab.relPath
     let targetLine = tab.startLine ?? 1
     if (tab.kind === 'diff') {
-      const key = tab.commitRev
-        ? makeCommitDiffViewKey(tab.commitRev, relPath)
-        : (() => {
-            const tabSessionId =
-              tab.baselineSessionId &&
-              sessions.some(
-                (s) => s.id === tab.baselineSessionId && s.projectId === selectedProject.id
-              )
-                ? tab.baselineSessionId
-                : projectScopedSessionId
-            const source = tab.baselineSource ?? (tabSessionId ? 'session' : 'vcs')
-            return makeDiffViewKey(relPath, source, tabSessionId)
-          })()
-      const view = projectState?.diffViewByKey[key]
+      const key = resolveTabDiffCacheKey(tab)
+      const view = key ? projectState?.diffViewByKey[key] : undefined
       if (view?.hunks[0]?.newStart) {
         targetLine = view.hunks[0].newStart
       }
@@ -1254,10 +1922,32 @@ export const RightWorkbench: React.FC = () => {
         {
           id: 'reveal-in-tree',
           label: '在文件树中定位',
-          onSelect: () => void revealFileInTree(selectedProject.id, relPath)
+          onSelect: () => handleRevealFile(relPath)
         },
         ...batchCloseItems
       ]
+    })
+  }
+
+  const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (tabs.length === 0) return
+    const key = e.key
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
+    e.preventDefault()
+    const currentIdx = Math.max(
+      0,
+      tabs.findIndex((t) => t.id === activeTabId)
+    )
+    let nextIdx = currentIdx
+    if (key === 'ArrowRight') nextIdx = (currentIdx + 1) % tabs.length
+    else if (key === 'ArrowLeft') nextIdx = (currentIdx - 1 + tabs.length) % tabs.length
+    else if (key === 'Home') nextIdx = 0
+    else if (key === 'End') nextIdx = tabs.length - 1
+    const nextTab = tabs[nextIdx]
+    if (!nextTab) return
+    setActiveTab(selectedProject.id, nextTab.id)
+    window.requestAnimationFrame(() => {
+      tabButtonRefs.current[nextTab.id]?.focus()
     })
   }
 
@@ -1269,16 +1959,18 @@ export const RightWorkbench: React.FC = () => {
   const renderDiffRehydrateSkeleton = (relPath: string, errorMessage: string | null) => (
     <div className="diff-view-root">
       <div className="diff-toolbar diff-toolbar--skeleton">
-        <div className="diff-toolbar-left">
-          <span className="ellipsis diff-toolbar-path" title={relPath}>
-            {relPath}
-          </span>
-          <span className="diff-skeleton-pill" />
-          <span className="diff-skeleton-pill" />
-        </div>
-        <div className="diff-toolbar-right">
-          <span className="diff-skeleton-btn" />
-          <span className="diff-skeleton-btn" />
+        <div className="diff-toolbar-row diff-toolbar-row--primary">
+          <div className="diff-toolbar-left">
+            <span className="ellipsis diff-toolbar-path" title={relPath}>
+              {relPath}
+            </span>
+            <span className="diff-skeleton-pill" />
+            <span className="diff-skeleton-pill" />
+          </div>
+          <div className="diff-toolbar-right">
+            <span className="diff-skeleton-btn" />
+            <span className="diff-skeleton-btn" />
+          </div>
         </div>
       </div>
       <div className="workbench-rehydrate-state">
@@ -1316,9 +2008,12 @@ export const RightWorkbench: React.FC = () => {
           loadingDirs={projectState?.loadingDirs ?? {}}
           dirErrors={projectState?.dirErrors ?? {}}
           vcsStatus={projectState?.vcsStatus ?? []}
+          hasScopedSession={projectScopedSessionId !== null}
+          sessionDiffs={sessionDiffs}
           activeFileRelPath={activeFileRelPath}
           revealRequest={projectState?.revealRequest ?? null}
           onRevealConsumed={handleRevealConsumed}
+          onRevealNotFound={handleRevealNotFound}
           onOpenRootMenu={(e) => {
             e.preventDefault()
             openMenu({
@@ -1351,7 +2046,12 @@ export const RightWorkbench: React.FC = () => {
             if (selectedProject.vcsType !== 'none') {
               void refreshVcs(selectedProject.id)
             }
+            if (projectScopedSessionId) {
+              refreshSessionDiffs(projectScopedSessionId)
+            }
           }}
+          onRefreshDir={(relDir) => void loadDirectory(selectedProject.id, relDir).catch(() => {})}
+          onCollapseDir={(relDir) => collapseDirectory(selectedProject.id, relDir)}
           onCollapseAll={() => collapseAllDirectories(selectedProject.id)}
           onToggleDir={(relPath) => void toggleDirectory(selectedProject.id, relPath)}
           onRetryDir={(relPath) => void loadDirectory(selectedProject.id, relPath).catch(() => {})}
@@ -1363,6 +2063,7 @@ export const RightWorkbench: React.FC = () => {
             })
           }
           onOpenBlame={(relPath) => void loadFileHistoryAndBlame(selectedProject.id, relPath)}
+          onRevealFile={handleRevealFile}
         />
       )
     }
@@ -1414,6 +2115,9 @@ export const RightWorkbench: React.FC = () => {
           key={activeTab.id}
           file={file}
           tab={activeTab}
+          lineWrap={editorLineWrap}
+          onToggleLineWrap={toggleEditorLineWrap}
+          onRefresh={() => refreshFilePreview(selectedProject.id, file.relPath)}
           initialScrollTop={scrollSnap?.scrollTop ?? 0}
           initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
           onScrollChange={(top, left) => setTabScroll(selectedProject.id, activeTab.id, top, left)}
@@ -1428,7 +2132,7 @@ export const RightWorkbench: React.FC = () => {
               column: 1
             })
           }}
-          onRevealInTree={() => void revealFileInTree(selectedProject.id, file.relPath)}
+          onRevealInTree={() => handleRevealFile(file.relPath)}
           canOpenExternalIde={caps.canOpenExternalIde}
           externalIdeReason={caps.externalIdeReason}
           onOpenDiff={() =>
@@ -1458,6 +2162,10 @@ export const RightWorkbench: React.FC = () => {
             relPath={activeTab.relPath}
             view={view}
             readOnlyCommitDiff
+            lineWrap={editorLineWrap}
+            onToggleLineWrap={toggleEditorLineWrap}
+            collapseUnchanged={diffCollapseUnchanged}
+            onToggleCollapseUnchanged={toggleDiffCollapseUnchanged}
             initialScrollTop={scrollSnap?.scrollTop ?? 0}
             initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
             onScrollChange={(top, left) =>
@@ -1471,7 +2179,7 @@ export const RightWorkbench: React.FC = () => {
                 column: 1
               })
             }
-            onRevealInTree={() => void revealFileInTree(selectedProject.id, activeTab.relPath!)}
+            onRevealInTree={() => handleRevealFile(activeTab.relPath!)}
             onHeaderContextMenu={(e, line) =>
               openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1 })
             }
@@ -1481,19 +2189,21 @@ export const RightWorkbench: React.FC = () => {
         )
       }
 
-      // Case B: Working tree / Session Baseline live Diff (strictly bound to tab's owned session)
-      const tabSessionId =
-        activeTab.baselineSessionId &&
-        sessions.some(
-          (s) => s.id === activeTab.baselineSessionId && s.projectId === selectedProject.id
-        )
-          ? activeTab.baselineSessionId
-          : projectScopedSessionId
+      // Case B: Working tree / Session Baseline live Diff (canonical binding shared with rehydrateDiffTab)
+      const binding = resolveEffectiveDiffBinding({
+        baselineSource: activeTab.baselineSource,
+        baselineSessionId: activeTab.baselineSessionId,
+        validSessionIds: validProjectSessionIds,
+        fallbackSessionId: projectScopedSessionId
+      })
+      const effectiveSessionId = binding.effectiveSessionId
+      const source = binding.effectiveSource
+      const switchableSessionId = effectiveSessionId ?? projectScopedSessionId
       const tabSessionTitle =
-        sessions.find((s) => s.id === tabSessionId && s.projectId === selectedProject.id)?.title ??
-        null
-      const source = activeTab.baselineSource ?? (tabSessionId ? 'session' : 'vcs')
-      const key = makeDiffViewKey(activeTab.relPath, source, tabSessionId)
+        sessions.find(
+          (s) => s.id === (effectiveSessionId ?? switchableSessionId) && s.projectId === selectedProject.id
+        )?.title ?? null
+      const key = makeDiffViewKey(activeTab.relPath, source, effectiveSessionId)
       const view = projectState?.diffViewByKey[key]
       if (!view) {
         return renderDiffRehydrateSkeleton(activeTab.relPath, rehydrateError)
@@ -1510,8 +2220,22 @@ export const RightWorkbench: React.FC = () => {
           key={activeTab.id}
           relPath={relPath}
           view={view}
-          sessionId={tabSessionId}
+          sessionId={switchableSessionId}
           sessionTitle={tabSessionTitle}
+          sessionChangedFiles={projectScopedSessionId ? sessionDiffs : undefined}
+          onSelectChangedFile={
+            projectScopedSessionId
+              ? (nextRelPath) =>
+                  void openDiffTab(selectedProject.id, nextRelPath, {
+                    sessionId: projectScopedSessionId,
+                    source: 'session'
+                  })
+              : undefined
+          }
+          lineWrap={editorLineWrap}
+          onToggleLineWrap={toggleEditorLineWrap}
+          collapseUnchanged={diffCollapseUnchanged}
+          onToggleCollapseUnchanged={toggleDiffCollapseUnchanged}
           initialScrollTop={scrollSnap?.scrollTop ?? 0}
           initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
           onScrollChange={(top, left) =>
@@ -1519,75 +2243,81 @@ export const RightWorkbench: React.FC = () => {
           }
           onChangeBaselineSource={(nextSource) =>
             refreshDiffTab(selectedProject.id, relPath, {
-              sessionId: tabSessionId,
+              sessionId: nextSource === 'session' ? switchableSessionId : null,
               source: nextSource
             })
           }
           onAcceptHunk={async (hunkIndex) => {
-            if (!tabSessionId) return
-            const res = await transport.acceptDiffHunk(tabSessionId, relPath, hunkIndex, {
+            if (!effectiveSessionId) return
+            const res = await transport.acceptDiffHunk(effectiveSessionId, relPath, hunkIndex, {
               ...guardOpts,
               expectedHunkId: view.hunks[hunkIndex]?.id
             })
             updateDiffView(
               selectedProject.id,
-              makeDiffViewKey(relPath, 'session', tabSessionId),
+              makeDiffViewKey(relPath, 'session', effectiveSessionId),
               res.view,
               activeTab.id
             )
+            refreshSessionDiffs(projectScopedSessionId)
           }}
           onRevertHunk={async (hunkIndex) => {
-            if (!tabSessionId) return
-            const res = await transport.revertDiffHunk(tabSessionId, relPath, hunkIndex, {
+            if (!effectiveSessionId) return
+            const res = await transport.revertDiffHunk(effectiveSessionId, relPath, hunkIndex, {
               ...guardOpts,
               expectedHunkId: view.hunks[hunkIndex]?.id
             })
             updateDiffView(
               selectedProject.id,
-              makeDiffViewKey(relPath, 'session', tabSessionId),
+              makeDiffViewKey(relPath, 'session', effectiveSessionId),
               res.view,
               activeTab.id
             )
+            refreshSessionDiffs(projectScopedSessionId)
           }}
           onAcceptAll={async () => {
-            if (!tabSessionId) return
-            const res = await transport.acceptAllDiff(tabSessionId, relPath, guardOpts)
+            if (!effectiveSessionId) return
+            const res = await transport.acceptAllDiff(effectiveSessionId, relPath, guardOpts)
             updateDiffView(
               selectedProject.id,
-              makeDiffViewKey(relPath, 'session', tabSessionId),
+              makeDiffViewKey(relPath, 'session', effectiveSessionId),
               res.view,
               activeTab.id
             )
+            refreshSessionDiffs(projectScopedSessionId)
           }}
           onRevertAll={async () => {
-            if (!tabSessionId) return
-            const res = await transport.revertAllDiff(tabSessionId, relPath, guardOpts)
+            if (!effectiveSessionId) return
+            const res = await transport.revertAllDiff(effectiveSessionId, relPath, guardOpts)
             updateDiffView(
               selectedProject.id,
-              makeDiffViewKey(relPath, 'session', tabSessionId),
+              makeDiffViewKey(relPath, 'session', effectiveSessionId),
               res.view,
               activeTab.id
             )
+            refreshSessionDiffs(projectScopedSessionId)
           }}
           onUndo={async () => {
-            if (!tabSessionId) return
-            const res = await transport.undoDiffAction(tabSessionId, relPath, {
+            if (!effectiveSessionId) return
+            const res = await transport.undoDiffAction(effectiveSessionId, relPath, {
               ...guardOpts,
               expectedUndoId: view.latestUndoId ?? undefined
             })
             updateDiffView(
               selectedProject.id,
-              makeDiffViewKey(relPath, 'session', tabSessionId),
+              makeDiffViewKey(relPath, 'session', effectiveSessionId),
               res.view,
               activeTab.id
             )
+            refreshSessionDiffs(projectScopedSessionId)
           }}
-          onRefresh={() =>
-            refreshDiffTab(selectedProject.id, relPath, {
-              sessionId: tabSessionId,
+          onRefresh={async () => {
+            await refreshDiffTab(selectedProject.id, relPath, {
+              sessionId: effectiveSessionId,
               source
             })
-          }
+            refreshSessionDiffs(projectScopedSessionId)
+          }}
           onOpenInExternalIde={(line) =>
             void launchExternalIde({
               projectId: selectedProject.id,
@@ -1596,7 +2326,7 @@ export const RightWorkbench: React.FC = () => {
               column: 1
             })
           }
-          onRevealInTree={() => void revealFileInTree(selectedProject.id, relPath)}
+          onRevealInTree={() => handleRevealFile(relPath)}
           onHeaderContextMenu={(e, line) =>
             openFileIdeContextMenu(e, relPath, { line: line ?? 1 })
           }
@@ -1611,112 +2341,212 @@ export const RightWorkbench: React.FC = () => {
     return null
   }
 
-  return (
-    <section className="panel right-workbench">
-      {/* Multi-Tab Bar (bound to selectedProjectId, completely independent of sessions) */}
+  const renderTabItem = (tab: WorkbenchTab, isPinned: boolean) => {
+    const isActive = tab.id === activeTabId
+    const isBuiltin = tab.id.startsWith('builtin:')
+    const disambig = disambigLabels[tab.id]?.disambiguator
+    const icon =
+      tab.kind === 'files' ? (
+        <FolderTree size={13} />
+      ) : tab.kind === 'vcs' ? (
+        <GitBranch size={13} />
+      ) : tab.kind === 'terminal' ? (
+        <Terminal size={13} />
+      ) : tab.kind === 'diff' ? (
+        <FileDiff size={13} style={{ color: 'var(--amber)' }} />
+      ) : (
+        <FileCode2 size={13} style={{ color: 'var(--tone-info-text)' }} />
+      )
+
+    let diffBadge: React.ReactNode = null
+    if (tab.kind === 'diff') {
+      const cacheKey = resolveTabDiffCacheKey(tab)
+      const loadedView = cacheKey ? projectState?.diffViewByKey[cacheKey] : undefined
+      const meta = projectState?.diffMetaByTabId[tab.id]
+      const conflict = loadedView?.externalConflict ?? meta?.externalConflict ?? false
+      const hunks =
+        loadedView !== undefined
+          ? loadedView.totalHunkCount ?? loadedView.hunks.length
+          : meta?.hunkCount ?? 0
+      if (conflict) {
+        diffBadge = (
+          <span className="tab-diff-badge tab-diff-badge--conflict" title="检测到外部磁盘冲突">
+            !
+          </span>
+        )
+      } else if (hunks > 0) {
+        diffBadge = (
+          <span className="tab-diff-badge" title={`${hunks} 处改动块`}>
+            {hunks > 99 ? '99+' : hunks}
+          </span>
+        )
+      }
+    }
+
+    return (
       <div
-        ref={tabBarRef}
-        className="tab-bar"
-        role="tablist"
-        aria-label="右侧工作台标签栏"
-        onWheel={(e) => {
-          const el = tabBarRef.current
-          if (!el || el.scrollWidth <= el.clientWidth) return
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-            el.scrollLeft += e.deltaY
+        key={tab.id}
+        ref={!isPinned && isActive ? activeTabElRef : undefined}
+        role="tab"
+        aria-selected={isActive}
+        className={`tab-btn ${isActive ? 'active' : ''} ${isPinned ? 'tab-btn--builtin' : ''}`}
+        onContextMenu={(e) => handleTabContextMenu(e, tab)}
+        onMouseDown={(e) => {
+          if (e.button === 1 && !isBuiltin) {
             e.preventDefault()
           }
         }}
-      >
-        {tabs.map((tab) => {
-          const isActive = tab.id === activeTabId
-          const isBuiltin = tab.id.startsWith('builtin:')
-          const icon =
-            tab.kind === 'files' ? (
-              <FolderTree size={13} />
-            ) : tab.kind === 'vcs' ? (
-              <GitBranch size={13} />
-            ) : tab.kind === 'terminal' ? (
-              <Terminal size={13} />
-            ) : tab.kind === 'diff' ? (
-              <FileDiff size={13} style={{ color: 'var(--amber)' }} />
-            ) : (
-              <FileCode2 size={13} style={{ color: 'var(--tone-info-text)' }} />
-            )
-
-          let diffBadge: React.ReactNode = null
-          if (tab.kind === 'diff') {
-            const cacheKey = resolveDiffTabCacheKey(tab, projectScopedSessionId)
-            const loadedView = cacheKey ? projectState?.diffViewByKey[cacheKey] : undefined
-            const meta = projectState?.diffMetaByTabId[tab.id]
-            const conflict = loadedView?.externalConflict ?? meta?.externalConflict ?? false
-            const hunks =
-              loadedView !== undefined
-                ? loadedView.totalHunkCount ?? loadedView.hunks.length
-                : meta?.hunkCount ?? 0
-            if (conflict) {
-              diffBadge = (
-                <span className="tab-diff-badge tab-diff-badge--conflict" title="检测到外部磁盘冲突">
-                  !
-                </span>
-              )
-            } else if (hunks > 0) {
-              diffBadge = (
-                <span className="tab-diff-badge" title={`${hunks} 处改动块`}>
-                  {hunks > 99 ? '99+' : hunks}
-                </span>
-              )
-            }
+        onAuxClick={(e) => {
+          if (e.button === 1 && !isBuiltin) {
+            e.preventDefault()
+            closeTab(selectedProject.id, tab.id)
           }
+        }}
+      >
+        <button
+          ref={(el) => {
+            tabButtonRefs.current[tab.id] = el
+          }}
+          type="button"
+          className="tab-btn-main"
+          tabIndex={isActive ? 0 : -1}
+          title={
+            tab.relPath
+              ? `${tab.relPath}（中键关闭 · Alt+W 关闭当前 · 右键更多操作）`
+              : `${tab.title}（右键批量关闭标签）`
+          }
+          onClick={() => setActiveTab(selectedProject.id, tab.id)}
+        >
+          {icon}
+          <span className="tab-btn-title">{tab.title}</span>
+          {disambig && (
+            <span className="tab-btn-disambig" title={tab.relPath}>
+              {disambig}
+            </span>
+          )}
+          {diffBadge}
+        </button>
+        {!isBuiltin && (
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm tab-btn-close"
+            title="关闭标签页 (Alt+W)"
+            aria-label={`关闭 ${tab.title}`}
+            onClick={() => closeTab(selectedProject.id, tab.id)}
+          >
+            <X size={11} />
+          </button>
+        )}
+      </div>
+    )
+  }
 
-          return (
-            <div
-              key={tab.id}
-              ref={isActive ? activeTabElRef : undefined}
-              role="tab"
-              aria-selected={isActive}
-              className={`tab-btn ${isActive ? 'active' : ''}`}
-              onContextMenu={(e) => handleTabContextMenu(e, tab)}
-              onMouseDown={(e) => {
-                if (e.button === 1 && !isBuiltin) {
-                  e.preventDefault()
-                }
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && !isBuiltin) {
-                  e.preventDefault()
-                  closeTab(selectedProject.id, tab.id)
-                }
-              }}
-            >
-              <button
-                type="button"
-                className="tab-btn-main"
-                title={
-                  tab.relPath
-                    ? `${tab.relPath}（中键关闭 · 右键更多操作）`
-                    : `${tab.title}（右键批量关闭标签）`
-                }
-                onClick={() => setActiveTab(selectedProject.id, tab.id)}
-              >
-                {icon}
-                <span className="tab-btn-title">{tab.title}</span>
-                {diffBadge}
-              </button>
-              {!isBuiltin && (
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm tab-btn-close"
-                  title="关闭标签页"
-                  aria-label={`关闭 ${tab.title}`}
-                  onClick={() => closeTab(selectedProject.id, tab.id)}
-                >
-                  <X size={11} />
-                </button>
-              )}
+  return (
+    <section className="panel right-workbench">
+      {/* Multi-Tab Bar: pinned built-in tabs on left + scrollable file/diff tabs + All Tabs dropdown */}
+      <div
+        className="tab-bar"
+        role="tablist"
+        aria-label="右侧工作台标签栏"
+        onKeyDown={handleTabListKeyDown}
+      >
+        <div className="tab-bar-pinned">
+          {builtinTabs.map((tab) => renderTabItem(tab, true))}
+        </div>
+
+        <div
+          ref={tabScrollRef}
+          className="tab-bar-scroll"
+          onWheel={(e) => {
+            const el = tabScrollRef.current
+            if (!el || el.scrollWidth <= el.clientWidth) return
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY
+              e.preventDefault()
+            }
+          }}
+        >
+          {closableTabs.map((tab) => renderTabItem(tab, false))}
+        </div>
+
+        <div ref={allTabsWrapRef} className="tab-bar-overflow">
+          <button
+            type="button"
+            className={`icon-btn icon-btn-sm tab-bar-overflow-btn ${allTabsMenuOpen ? 'is-active' : ''}`}
+            aria-haspopup="menu"
+            aria-expanded={allTabsMenuOpen}
+            aria-label={`全部标签页（共 ${tabs.length} 个）`}
+            title={`全部标签页（共 ${tabs.length} 个）`}
+            onClick={() => setAllTabsMenuOpen((v) => !v)}
+          >
+            <List size={12} />
+            {closableTabs.length > 0 && (
+              <span className="tab-bar-overflow-count">{closableTabs.length}</span>
+            )}
+          </button>
+
+          {allTabsMenuOpen && (
+            <div className="tab-bar-all-menu" role="menu" aria-label="全部工作台标签页">
+              <div className="tab-bar-all-menu-header">
+                <span>全部标签页 ({tabs.length})</span>
+                {closableTabs.length > 0 && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ fontSize: 11, padding: '1px 6px' }}
+                    onClick={() => {
+                      closeAllClosableTabs(selectedProject.id)
+                      setAllTabsMenuOpen(false)
+                    }}
+                  >
+                    关闭全部文件
+                  </button>
+                )}
+              </div>
+              <div className="tab-bar-all-menu-list">
+                {tabs.map((tab) => {
+                  const isActive = tab.id === activeTabId
+                  const isBuiltin = tab.id.startsWith('builtin:')
+                  const disambig = disambigLabels[tab.id]?.disambiguator
+                  return (
+                    <div
+                      key={`all-tab:${tab.id}`}
+                      className={`tab-bar-all-menu-item ${isActive ? 'active' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="tab-bar-all-menu-select"
+                        title={tab.relPath ?? tab.title}
+                        onClick={() => {
+                          setActiveTab(selectedProject.id, tab.id)
+                          setAllTabsMenuOpen(false)
+                        }}
+                      >
+                        <span className="ellipsis">{tab.title}</span>
+                        {disambig && <span className="tab-btn-disambig">{disambig}</span>}
+                      </button>
+                      {!isBuiltin && (
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-sm"
+                          title="关闭标签页"
+                          aria-label={`关闭 ${tab.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            closeTab(selectedProject.id, tab.id)
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
             </div>
-          )
-        })}
+          )}
+        </div>
       </div>
 
       <div className="right-workbench-body">

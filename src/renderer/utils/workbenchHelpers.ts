@@ -1,4 +1,13 @@
-import type { FileTreeEntry, VcsFileStatus } from '@shared/types'
+import type {
+  DiffBaselineSource,
+  DiffHunk,
+  FileDiffSummary,
+  FileDiffView,
+  FileTreeEntry,
+  VcsFileDiff,
+  VcsFileStatus
+} from '@shared/types'
+import { stripBomAndNormalizeNewlines } from './codeMirrorShared'
 
 export type FileIconTone =
   | 'ts'
@@ -330,5 +339,502 @@ export function computeMinimalTextChange(
     from: prefix,
     to: prevLen - suffix,
     insert: next.slice(prefix, nextLen - suffix)
+  }
+}
+
+export interface LineEndingOrBomDiffInfo {
+  isOnlyLineEndingOrBom: boolean
+  hasLineEndingDiff: boolean
+  hasBomDiff: boolean
+}
+
+/**
+ * Detects when a text file diff has raw differences (CRLF <-> LF or UTF-8 BOM),
+ * while the normalized visible text content is identical (causing CM6 unifiedMergeView to render 0 hunks).
+ */
+export function detectLineEndingOrBomOnlyDiff(
+  view: Pick<
+    FileDiffView,
+    | 'baselineContent'
+    | 'diskContent'
+    | 'baselineExists'
+    | 'diskExists'
+    | 'isBinary'
+    | 'contentOmitted'
+    | 'hunks'
+    | 'totalHunkCount'
+    | 'baselineSha256'
+    | 'diskSha256'
+  >
+): LineEndingOrBomDiffInfo {
+  if (view.isBinary || view.contentOmitted || !view.baselineExists || !view.diskExists) {
+    return { isOnlyLineEndingOrBom: false, hasLineEndingDiff: false, hasBomDiff: false }
+  }
+
+  const hasRawDiff =
+    view.hunks.length > 0 ||
+    (view.totalHunkCount !== undefined && view.totalHunkCount > 0) ||
+    view.baselineContent !== view.diskContent ||
+    (view.baselineSha256 !== undefined && view.baselineSha256 !== view.diskSha256)
+
+  if (!hasRawDiff) {
+    return { isOnlyLineEndingOrBom: false, hasLineEndingDiff: false, hasBomDiff: false }
+  }
+
+  const normalizedBaseline = stripBomAndNormalizeNewlines(view.baselineContent)
+  const normalizedDisk = stripBomAndNormalizeNewlines(view.diskContent)
+  if (normalizedBaseline !== normalizedDisk) {
+    return { isOnlyLineEndingOrBom: false, hasLineEndingDiff: false, hasBomDiff: false }
+  }
+
+  const baseBom = view.baselineContent.startsWith('\uFEFF')
+  const diskBom = view.diskContent.startsWith('\uFEFF')
+  const hasBomDiff = baseBom !== diskBom
+  const baseNoBom = baseBom ? view.baselineContent.slice(1) : view.baselineContent
+  const diskNoBom = diskBom ? view.diskContent.slice(1) : view.diskContent
+  const hasLineEndingDiff = baseNoBom !== diskNoBom
+
+  return {
+    isOnlyLineEndingOrBom: true,
+    hasLineEndingDiff,
+    hasBomDiff
+  }
+}
+
+export interface ResolvedDiffBinding {
+  effectiveSessionId: string | null
+  effectiveSource: DiffBaselineSource
+  downgradedToVcs: boolean
+}
+
+/**
+ * Resolves the canonical `(effectiveSource, effectiveSessionId)` for a live Diff tab
+ * against the currently existing sessions in the project, preventing cache-key divergence
+ * when the original owning session has been deleted.
+ */
+export function resolveEffectiveDiffBinding(input: {
+  baselineSource?: DiffBaselineSource
+  baselineSessionId?: string | null
+  validSessionIds: ReadonlySet<string>
+  fallbackSessionId?: string | null
+}): ResolvedDiffBinding {
+  const { baselineSource, baselineSessionId, validSessionIds, fallbackSessionId } = input
+  const validFallback =
+    fallbackSessionId && validSessionIds.has(fallbackSessionId) ? fallbackSessionId : null
+
+  if (baselineSessionId) {
+    if (validSessionIds.has(baselineSessionId)) {
+      return {
+        effectiveSessionId: baselineSessionId,
+        effectiveSource: baselineSource ?? 'session',
+        downgradedToVcs: false
+      }
+    }
+    // Original session no longer exists: downgrade cleanly to VCS HEAD/BASE
+    return {
+      effectiveSessionId: null,
+      effectiveSource: 'vcs',
+      downgradedToVcs: baselineSource !== 'vcs'
+    }
+  }
+
+  if (baselineSource === 'vcs') {
+    return {
+      effectiveSessionId: null,
+      effectiveSource: 'vcs',
+      downgradedToVcs: false
+    }
+  }
+
+  if (baselineSource === 'session') {
+    if (validFallback) {
+      return {
+        effectiveSessionId: validFallback,
+        effectiveSource: 'session',
+        downgradedToVcs: false
+      }
+    }
+    return {
+      effectiveSessionId: null,
+      effectiveSource: 'vcs',
+      downgradedToVcs: true
+    }
+  }
+
+  if (validFallback) {
+    return {
+      effectiveSessionId: validFallback,
+      effectiveSource: 'session',
+      downgradedToVcs: false
+    }
+  }
+
+  return {
+    effectiveSessionId: null,
+    effectiveSource: 'vcs',
+    downgradedToVcs: false
+  }
+}
+
+/**
+ * Calibrates the 1-based anchor line in the disk document for scrolling to a DiffHunk,
+ * handling pure-deletion blocks at BOF, middle, or EOF cleanly.
+ */
+export function resolveHunkAnchorLine(
+  hunk: Pick<DiffHunk, 'newStart' | 'newLines' | 'oldLines'>,
+  docLines: number
+): number {
+  const safeDocLines = Math.max(1, Math.floor(docLines || 1))
+  const rawStart = Number.isFinite(hunk.newStart) ? Math.floor(hunk.newStart) : 1
+
+  if (hunk.newLines === 0 && hunk.oldLines > 0) {
+    if (rawStart <= 0) return 1
+    if (rawStart > safeDocLines) return safeDocLines
+    return rawStart
+  }
+
+  return Math.min(Math.max(1, rawStart || 1), safeDocLines)
+}
+
+/**
+ * Resolves the previous or next changed file in the current session's diff list.
+ */
+export function resolveAdjacentDiffFile(
+  files: readonly FileDiffSummary[],
+  currentRelPath: string,
+  direction: 'prev' | 'next'
+): FileDiffSummary | null {
+  if (files.length === 0) return null
+  const normalizedCurrent = currentRelPath.replace(/\\/g, '/').replace(/^\/+/, '')
+  const currentIdx = files.findIndex(
+    (f) => f.relPath.replace(/\\/g, '/').replace(/^\/+/, '') === normalizedCurrent
+  )
+  if (currentIdx < 0) {
+    return direction === 'next' ? files[0] : files[files.length - 1]
+  }
+  if (files.length === 1) return null
+  const nextIdx =
+    direction === 'next'
+      ? (currentIdx + 1) % files.length
+      : (currentIdx - 1 + files.length) % files.length
+  return files[nextIdx] ?? null
+}
+
+export interface TabDisambiguationItem {
+  id: string
+  kind: 'files' | 'vcs' | 'terminal' | 'preview' | 'diff'
+  title: string
+  relPath?: string
+}
+
+export interface DisambiguatedTabLabel {
+  displayTitle: string
+  disambiguator?: string
+}
+
+/**
+ * Appends the shortest unique trailing parent-directory suffix for tabs that share
+ * the same visible title (e.g. `src/a/index.ts` and `src/b/index.ts` -> `a` / `b`).
+ */
+export function disambiguateTabLabels(
+  tabs: readonly TabDisambiguationItem[]
+): Record<string, DisambiguatedTabLabel> {
+  const result: Record<string, DisambiguatedTabLabel> = {}
+  const groups = new Map<string, TabDisambiguationItem[]>()
+
+  for (const tab of tabs) {
+    result[tab.id] = { displayTitle: tab.title }
+    if (!tab.relPath || tab.id.startsWith('builtin:')) continue
+    const groupKey = `${tab.kind}::${tab.title}`
+    const list = groups.get(groupKey)
+    if (list) {
+      list.push(tab)
+    } else {
+      groups.set(groupKey, [tab])
+    }
+  }
+
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+
+    const parentSegmentsById = new Map<string, string[]>()
+    let maxDepth = 0
+    for (const tab of group) {
+      const normalized = (tab.relPath ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      const parts = normalized.split('/').filter(Boolean)
+      const parents = parts.length > 1 ? parts.slice(0, -1) : []
+      parentSegmentsById.set(tab.id, parents)
+      if (parents.length > maxDepth) maxDepth = parents.length
+    }
+
+    const suffixFor = (parents: string[], depth: number): string => {
+      if (parents.length === 0) return '.'
+      return parents.slice(Math.max(0, parents.length - depth)).join('/')
+    }
+
+    // Resolve minimum distinguishing depth per tab while keeping siblings concise
+    const assignedDepth = new Map<string, number>()
+    for (const tab of group) {
+      assignedDepth.set(tab.id, 1)
+    }
+
+    for (let depth = 1; depth <= Math.max(1, maxDepth); depth++) {
+      const counts = new Map<string, string[]>()
+      for (const tab of group) {
+        const curDepth = assignedDepth.get(tab.id) ?? 1
+        const label = suffixFor(parentSegmentsById.get(tab.id) ?? [], curDepth)
+        const ids = counts.get(label)
+        if (ids) {
+          ids.push(tab.id)
+        } else {
+          counts.set(label, [tab.id])
+        }
+      }
+
+      let hasCollision = false
+      for (const ids of counts.values()) {
+        if (ids.length <= 1) continue
+        for (const id of ids) {
+          const parents = parentSegmentsById.get(id) ?? []
+          const curDepth = assignedDepth.get(id) ?? 1
+          if (curDepth < parents.length) {
+            assignedDepth.set(id, curDepth + 1)
+            hasCollision = true
+          }
+        }
+      }
+      if (!hasCollision) break
+    }
+
+    for (const tab of group) {
+      const parents = parentSegmentsById.get(tab.id) ?? []
+      const depth = assignedDepth.get(tab.id) ?? 1
+      const disambiguator = suffixFor(parents, depth)
+      result[tab.id] = {
+        displayTitle: tab.title,
+        disambiguator
+      }
+    }
+  }
+
+  return result
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem?(key: string): void
+}
+
+export interface PersistedWorkbenchTabMeta {
+  id: string
+  kind: 'files' | 'vcs' | 'terminal' | 'preview' | 'diff'
+  title: string
+  relPath?: string
+  startLine?: number
+  endLine?: number
+  baselineSource?: DiffBaselineSource
+  baselineSessionId?: string | null
+  commitRev?: string
+  commitStatus?: VcsFileDiff['status']
+}
+
+export interface PersistedTabScrollMeta {
+  scrollTop: number
+  scrollLeft: number
+  updatedAt: number
+}
+
+export interface PersistedProjectWorkbenchMeta {
+  tabs: PersistedWorkbenchTabMeta[]
+  activeTabId: string
+  expandedDirs: Record<string, boolean>
+  tabScrollById: Record<string, PersistedTabScrollMeta>
+  updatedAt: number
+}
+
+export interface WorkbenchEditorPrefs {
+  editorLineWrap: boolean
+  diffCollapseUnchanged: boolean
+}
+
+export const WORKBENCH_PERSIST_STORAGE_KEY = 'patchbay.workbench.meta.v1'
+export const WORKBENCH_PREFS_STORAGE_KEY = 'patchbay.workbench.editorPrefs.v1'
+export const MAX_PERSISTED_WORKBENCH_PROJECTS = 50
+export const MAX_PERSISTED_CLOSABLE_TABS = 30
+export const MAX_PERSISTED_EXPANDED_DIRS = 120
+export const MAX_PERSISTED_SCROLL_ENTRIES = 50
+
+const VALID_TAB_KINDS = new Set(['files', 'vcs', 'terminal', 'preview', 'diff'])
+
+/**
+ * Extracts strictly lightweight per-project metadata (no file content / diff text)
+ * bounded to safe entry counts for localStorage persistence.
+ */
+export function serializeProjectWorkbenchMeta(input: {
+  tabs: readonly PersistedWorkbenchTabMeta[]
+  activeTabId: string
+  expandedDirs: Readonly<Record<string, boolean>>
+  tabScrollById: Readonly<Record<string, PersistedTabScrollMeta>>
+  now?: number
+}): PersistedProjectWorkbenchMeta {
+  const builtins: PersistedWorkbenchTabMeta[] = []
+  const closables: PersistedWorkbenchTabMeta[] = []
+
+  for (const tab of input.tabs) {
+    if (!tab || typeof tab.id !== 'string' || !VALID_TAB_KINDS.has(tab.kind)) continue
+    const clean: PersistedWorkbenchTabMeta = {
+      id: tab.id,
+      kind: tab.kind,
+      title: tab.title,
+      ...(tab.relPath ? { relPath: tab.relPath } : {}),
+      ...(tab.startLine !== undefined ? { startLine: tab.startLine } : {}),
+      ...(tab.endLine !== undefined ? { endLine: tab.endLine } : {}),
+      ...(tab.baselineSource ? { baselineSource: tab.baselineSource } : {}),
+      ...(tab.baselineSessionId !== undefined ? { baselineSessionId: tab.baselineSessionId } : {}),
+      ...(tab.commitRev ? { commitRev: tab.commitRev } : {}),
+      ...(tab.commitStatus ? { commitStatus: tab.commitStatus } : {})
+    }
+    if (tab.id.startsWith('builtin:')) {
+      builtins.push(clean)
+    } else {
+      closables.push(clean)
+    }
+  }
+
+  const trimmedClosables =
+    closables.length > MAX_PERSISTED_CLOSABLE_TABS
+      ? closables.slice(-MAX_PERSISTED_CLOSABLE_TABS)
+      : closables
+  const keptTabs = [...builtins, ...trimmedClosables]
+  const keptIds = new Set(keptTabs.map((t) => t.id))
+
+  const expandedDirs: Record<string, boolean> = {}
+  let dirCount = 0
+  for (const [dir, expanded] of Object.entries(input.expandedDirs)) {
+    if (!expanded || !dir) continue
+    if (dirCount >= MAX_PERSISTED_EXPANDED_DIRS) break
+    expandedDirs[dir] = true
+    dirCount++
+  }
+
+  const scrollEntries = Object.entries(input.tabScrollById)
+    .filter(([tabId, snap]) => keptIds.has(tabId) && snap && Number.isFinite(snap.scrollTop))
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+    .slice(0, MAX_PERSISTED_SCROLL_ENTRIES)
+
+  const tabScrollById: Record<string, PersistedTabScrollMeta> = {}
+  for (const [tabId, snap] of scrollEntries) {
+    tabScrollById[tabId] = {
+      scrollTop: Math.max(0, Number(snap.scrollTop) || 0),
+      scrollLeft: Math.max(0, Number(snap.scrollLeft) || 0),
+      updatedAt: Number.isFinite(snap.updatedAt) ? snap.updatedAt : Date.now()
+    }
+  }
+
+  const activeTabId = keptIds.has(input.activeTabId) ? input.activeTabId : 'builtin:files'
+
+  return {
+    tabs: keptTabs,
+    activeTabId,
+    expandedDirs,
+    tabScrollById,
+    updatedAt: input.now ?? Date.now()
+  }
+}
+
+export function prunePersistedWorkbenchMap(
+  map: Readonly<Record<string, PersistedProjectWorkbenchMeta>>,
+  maxProjects = MAX_PERSISTED_WORKBENCH_PROJECTS
+): Record<string, PersistedProjectWorkbenchMeta> {
+  const safeMax = Math.max(1, Math.floor(maxProjects))
+  const entries = Object.entries(map).sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
+  const next: Record<string, PersistedProjectWorkbenchMeta> = {}
+  for (const [projectId, meta] of entries.slice(0, safeMax)) {
+    if (meta && Array.isArray(meta.tabs)) {
+      next[projectId] = meta
+    }
+  }
+  return next
+}
+
+function readPersistedWorkbenchMap(
+  storage: StorageLike | null | undefined
+): Record<string, PersistedProjectWorkbenchMeta> {
+  if (!storage) return {}
+  try {
+    const raw = storage.getItem(WORKBENCH_PERSIST_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, PersistedProjectWorkbenchMeta>
+    if (!parsed || typeof parsed !== 'object') return {}
+    return parsed
+  } catch {
+    return {}
+  }
+}
+
+export function loadPersistedWorkbenchMeta(
+  storage: StorageLike | null | undefined,
+  projectId: string
+): PersistedProjectWorkbenchMeta | null {
+  if (!storage || !projectId) return null
+  const map = readPersistedWorkbenchMap(storage)
+  const entry = map[projectId]
+  if (!entry || !Array.isArray(entry.tabs)) return null
+  return serializeProjectWorkbenchMeta({
+    tabs: entry.tabs,
+    activeTabId: entry.activeTabId,
+    expandedDirs: entry.expandedDirs ?? {},
+    tabScrollById: entry.tabScrollById ?? {},
+    now: entry.updatedAt
+  })
+}
+
+export function savePersistedWorkbenchMeta(
+  storage: StorageLike | null | undefined,
+  projectId: string,
+  meta: PersistedProjectWorkbenchMeta,
+  maxProjects = MAX_PERSISTED_WORKBENCH_PROJECTS
+): void {
+  if (!storage || !projectId) return
+  try {
+    const existing = readPersistedWorkbenchMap(storage)
+    const next = prunePersistedWorkbenchMap({ ...existing, [projectId]: meta }, maxProjects)
+    storage.setItem(WORKBENCH_PERSIST_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function loadWorkbenchEditorPrefs(
+  storage: StorageLike | null | undefined
+): WorkbenchEditorPrefs {
+  const defaults: WorkbenchEditorPrefs = {
+    editorLineWrap: false,
+    diffCollapseUnchanged: false
+  }
+  if (!storage) return defaults
+  try {
+    const raw = storage.getItem(WORKBENCH_PREFS_STORAGE_KEY)
+    if (!raw) return defaults
+    const parsed = JSON.parse(raw) as Partial<WorkbenchEditorPrefs>
+    return {
+      editorLineWrap: Boolean(parsed?.editorLineWrap),
+      diffCollapseUnchanged: Boolean(parsed?.diffCollapseUnchanged)
+    }
+  } catch {
+    return defaults
+  }
+}
+
+export function saveWorkbenchEditorPrefs(
+  storage: StorageLike | null | undefined,
+  prefs: WorkbenchEditorPrefs
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(WORKBENCH_PREFS_STORAGE_KEY, JSON.stringify(prefs))
+  } catch {
+    // Ignore storage quota errors
   }
 }

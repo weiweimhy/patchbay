@@ -4,33 +4,56 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Copy,
   ExternalLink,
   FileWarning,
+  FoldVertical,
   FolderSearch,
+  Info,
   RefreshCw,
   RotateCcw,
+  Search,
   Undo2,
+  WrapText,
   X
 } from 'lucide-react'
-import { ChangeSet, Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
+import {
+  ChangeSet,
+  Compartment,
+  EditorState,
+  type Extension,
+  StateEffect,
+  StateField
+} from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { getOriginalDoc, originalDocChangeEffect, unifiedMergeView } from '@codemirror/merge'
 import { oneDark } from '@codemirror/theme-one-dark'
-import type { DiffBaselineSource, FileDiffView } from '@shared/types'
+import type { DiffBaselineSource, FileDiffSummary, FileDiffView } from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
 import { pushToast } from '../stores/toastStore'
 import {
+  findTextMatchesInDoc,
   languageExtensionFor,
   normalizeDocNewlines,
-  obsidianEditorTheme
+  obsidianEditorTheme,
+  parseLineJumpInput,
+  readOnlySearchHighlightField,
+  setReadOnlySearchHighlightsEffect,
+  stepMatchIndex
 } from '../utils/codeMirrorShared'
+import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
   computeMinimalTextChange,
+  detectLineEndingOrBomOnlyDiff,
   formatByteSize,
+  resolveAdjacentDiffFile,
+  resolveHunkAnchorLine,
   stepHunkIndex
 } from '../utils/workbenchHelpers'
+import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 
 const setFocusLineEffect = StateEffect.define<number | null>()
 
@@ -58,12 +81,34 @@ const hunkFocusLineField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field)
 })
 
+function buildUnifiedMergeExtension(originalText: string, collapseUnchanged: boolean): Extension {
+  return unifiedMergeView({
+    original: originalText,
+    mergeControls: false,
+    highlightChanges: true,
+    gutter: true,
+    ...(collapseUnchanged ? { collapseUnchanged: { margin: 3, minSize: 4 } } : {})
+  })
+}
+
+function hasBlockingModalOverlay(ownEscapeLayerCount: number): boolean {
+  if (typeof document === 'undefined') return false
+  if (document.querySelector('[aria-modal="true"], .modal-backdrop')) return true
+  return getModalEscapeStackSize() > ownEscapeLayerCount
+}
+
 interface CodeMirrorDiffViewProps {
   relPath: string
   view: FileDiffView
   readOnlyCommitDiff?: boolean
   sessionId?: string | null
   sessionTitle?: string | null
+  sessionChangedFiles?: readonly FileDiffSummary[]
+  onSelectChangedFile?: (relPath: string) => void
+  lineWrap?: boolean
+  onToggleLineWrap?: () => void
+  collapseUnchanged?: boolean
+  onToggleCollapseUnchanged?: () => void
   initialScrollTop?: number
   initialScrollLeft?: number
   onScrollChange?: (scrollTop: number, scrollLeft: number) => void
@@ -96,6 +141,12 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   readOnlyCommitDiff = false,
   sessionId,
   sessionTitle = null,
+  sessionChangedFiles,
+  onSelectChangedFile,
+  lineWrap = false,
+  onToggleLineWrap,
+  collapseUnchanged = false,
+  onToggleCollapseUnchanged,
   initialScrollTop = 0,
   initialScrollLeft = 0,
   onScrollChange,
@@ -114,19 +165,31 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   allowExternalIde = true,
   externalIdeDisabledReason = null
 }) => {
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
   const languageCompartmentRef = useRef<Compartment>(new Compartment())
+  const wrapCompartmentRef = useRef<Compartment>(new Compartment())
+  const mergeCompartmentRef = useRef<Compartment>(new Compartment())
   const mountedRelPathRef = useRef<string>(relPath)
+  const mountedCollapseRef = useRef<boolean>(collapseUnchanged)
+  const hunkStripRef = useRef<HTMLDivElement | null>(null)
+  const fileSwitcherRef = useRef<HTMLDivElement | null>(null)
+  const pendingAdvanceHunkRef = useRef<number | null>(null)
+
   const initialContentRef = useRef({
     relPath,
     baselineContent: view.baselineContent,
-    diskContent: view.diskContent
+    diskContent: view.diskContent,
+    lineWrap,
+    collapseUnchanged
   })
   initialContentRef.current = {
     relPath,
     baselineContent: view.baselineContent,
-    diskContent: view.diskContent
+    diskContent: view.diskContent,
+    lineWrap,
+    collapseUnchanged
   }
 
   const onScrollChangeRef = useRef(onScrollChange)
@@ -139,10 +202,37 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [activeHunkIndex, setActiveHunkIndex] = useState<number>(-1)
+  const [fileMenuOpen, setFileMenuOpen] = useState(false)
+
+  // Read-only in-file search (Ctrl+F) & goto-line (Ctrl+G) state
+  const [findOpen, setFindOpen] = useState(false)
+  const [findFocusNonce, setFindFocusNonce] = useState(0)
+  const [findMode, setFindMode] = useState<CodeMirrorFindMode>('find')
+  const [findQuery, setFindQuery] = useState('')
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false)
+  const [findActiveIndex, setFindActiveIndex] = useState(-1)
 
   const isContentOmitted = Boolean(view.contentOmitted)
+  const isBinary = Boolean(view.isBinary)
+  const shouldSkipEditor = isContentOmitted || isBinary
   const hunkCount = view.hunks.length
   const displayHunkCount = view.totalHunkCount ?? hunkCount
+
+  const normalizedDiskText = useMemo(
+    () => (shouldSkipEditor ? '' : normalizeDocNewlines(view.diskContent)),
+    [view.diskContent, shouldSkipEditor]
+  )
+  const totalDocLines = useMemo(() => {
+    if (shouldSkipEditor) return 1
+    if (!normalizedDiskText) return 1
+    let count = 1
+    for (let i = 0; i < normalizedDiskText.length; i++) {
+      if (normalizedDiskText.charCodeAt(i) === 10) count++
+    }
+    return count
+  }, [normalizedDiskText, shouldSkipEditor])
+
+  const eolBomInfo = useMemo(() => detectLineEndingOrBomOnlyDiff(view), [view])
 
   const { totalAdded, totalRemoved } = useMemo(() => {
     const added =
@@ -151,6 +241,20 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       view.totalRemovedLines ?? view.hunks.reduce((sum, h) => sum + (h.oldLines || 0), 0)
     return { totalAdded: added, totalRemoved: removed }
   }, [view.hunks, view.totalAddedLines, view.totalRemovedLines])
+
+  const findMatches = useMemo(() => {
+    if (!findOpen || shouldSkipEditor) return []
+    if (parseLineJumpInput(findQuery, totalDocLines, findMode === 'goto') !== null) return []
+    return findTextMatchesInDoc(normalizedDiskText, findQuery, {
+      caseSensitive: findCaseSensitive
+    })
+  }, [findOpen, shouldSkipEditor, findQuery, findMode, findCaseSensitive, normalizedDiskText, totalDocLines])
+
+  // Reset active hunk index when file or baseline source changes
+  useEffect(() => {
+    setActiveHunkIndex(-1)
+    pendingAdvanceHunkRef.current = null
+  }, [relPath, view.baselineSource])
 
   // Clamp activeHunkIndex whenever hunk list shrinks or empties
   useEffect(() => {
@@ -161,9 +265,25 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     })
   }, [hunkCount])
 
-  // Mount CodeMirror EditorView once per tab (only remount if contentOmitted toggles)
+  // Close changed-file switcher dropdown on Escape or outside click
   useEffect(() => {
-    if (isContentOmitted) {
+    if (!fileMenuOpen) return
+    const popEscape = pushModalEscape(() => setFileMenuOpen(false))
+    const onPointerDown = (e: MouseEvent) => {
+      if (!fileSwitcherRef.current?.contains(e.target as Node)) {
+        setFileMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => {
+      popEscape()
+      window.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [fileMenuOpen])
+
+  // Mount CodeMirror EditorView once per tab (only remount if shouldSkipEditor toggles)
+  useEffect(() => {
+    if (shouldSkipEditor) {
       editorViewRef.current = null
       return
     }
@@ -172,8 +292,13 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
     const initial = initialContentRef.current
     const langCompartment = new Compartment()
+    const wrapCompartment = new Compartment()
+    const mergeCompartment = new Compartment()
     languageCompartmentRef.current = langCompartment
+    wrapCompartmentRef.current = wrapCompartment
+    mergeCompartmentRef.current = mergeCompartment
     mountedRelPathRef.current = initial.relPath
+    mountedCollapseRef.current = initial.collapseUnchanged
 
     const state = EditorState.create({
       doc: normalizeDocNewlines(initial.diskContent),
@@ -182,15 +307,17 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         oneDark,
         obsidianEditorTheme,
         langCompartment.of(languageExtensionFor(initial.relPath)),
+        wrapCompartment.of(initial.lineWrap ? EditorView.lineWrapping : []),
         hunkFocusLineField,
+        readOnlySearchHighlightField,
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
-        unifiedMergeView({
-          original: normalizeDocNewlines(initial.baselineContent),
-          mergeControls: false,
-          highlightChanges: true,
-          gutter: true
-        })
+        mergeCompartment.of(
+          buildUnifiedMergeExtension(
+            normalizeDocNewlines(initial.baselineContent),
+            initial.collapseUnchanged
+          )
+        )
       ]
     })
 
@@ -209,6 +336,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
     let scrollRaf: number | null = null
     const handleScroll = () => {
+      if (!scrollDom.isConnected) return
       latestScrollRef.current = {
         scrollTop: scrollDom.scrollTop,
         scrollLeft: scrollDom.scrollLeft
@@ -234,22 +362,55 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         window.clearTimeout(focusTimerRef.current)
         focusTimerRef.current = null
       }
-      latestScrollRef.current = {
-        scrollTop: scrollDom.scrollTop,
-        scrollLeft: scrollDom.scrollLeft
-      }
-      onScrollChangeRef.current?.(scrollDom.scrollTop, scrollDom.scrollLeft)
+      // Flush cached scroll ref rather than reading scrollTop from a detached DOM node
+      onScrollChangeRef.current?.(
+        latestScrollRef.current.scrollTop,
+        latestScrollRef.current.scrollLeft
+      )
       scrollDom.removeEventListener('scroll', handleScroll)
       editorView.destroy()
       if (editorViewRef.current === editorView) {
         editorViewRef.current = null
       }
     }
-  }, [isContentOmitted])
+  }, [shouldSkipEditor])
+
+  // Dynamically reconfigure lineWrapping without remounting EditorView
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView || shouldSkipEditor) return
+    editorView.dispatch({
+      effects: wrapCompartmentRef.current.reconfigure(lineWrap ? EditorView.lineWrapping : [])
+    })
+  }, [lineWrap, shouldSkipEditor])
+
+  // Dynamically reconfigure unifiedMergeView collapseUnchanged via Compartment
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView || shouldSkipEditor) return
+    if (mountedCollapseRef.current === collapseUnchanged) return
+    mountedCollapseRef.current = collapseUnchanged
+    const scrollDom = editorView.scrollDOM
+    const savedTop = scrollDom.scrollTop
+    const savedLeft = scrollDom.scrollLeft
+    editorView.dispatch({
+      effects: mergeCompartmentRef.current.reconfigure(
+        buildUnifiedMergeExtension(normalizeDocNewlines(view.baselineContent), collapseUnchanged)
+      )
+    })
+    const rafId = window.requestAnimationFrame(() => {
+      if (editorViewRef.current !== editorView) return
+      const maxTop = Math.max(0, scrollDom.scrollHeight - scrollDom.clientHeight)
+      const maxLeft = Math.max(0, scrollDom.scrollWidth - scrollDom.clientWidth)
+      scrollDom.scrollTop = Math.min(savedTop, maxTop)
+      scrollDom.scrollLeft = Math.min(savedLeft, maxLeft)
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [collapseUnchanged, shouldSkipEditor, view.baselineContent])
 
   // Incremental CM6 update on Hunk Accept/Revert/Refresh/Baseline change without destroying EditorView
   useEffect(() => {
-    if (isContentOmitted) return
+    if (shouldSkipEditor) return
     const editorView = editorViewRef.current
     if (!editorView) return
 
@@ -293,7 +454,101 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       scrollDom.scrollLeft = Math.min(savedLeft, maxLeft)
     })
     return () => window.cancelAnimationFrame(rafId)
-  }, [relPath, view.baselineContent, view.diskContent, isContentOmitted])
+  }, [relPath, view.baselineContent, view.diskContent, shouldSkipEditor])
+
+  // Sync read-only search highlight decorations in CM6
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView || shouldSkipEditor) return
+    if (!findOpen || findMatches.length === 0) {
+      setFindActiveIndex(-1)
+      editorView.dispatch({
+        effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
+      })
+      return
+    }
+    setFindActiveIndex((prev) => {
+      const nextIdx = prev >= 0 && prev < findMatches.length ? prev : 0
+      editorView.dispatch({
+        effects: setReadOnlySearchHighlightsEffect.of({
+          matches: findMatches,
+          activeIndex: nextIdx
+        })
+      })
+      return nextIdx
+    })
+  }, [findOpen, findMatches, shouldSkipEditor])
+
+  const scrollToDocLine = useCallback((lineNumber: number, highlight = true) => {
+    const editorView = editorViewRef.current
+    if (!editorView || editorView.state.doc.lines === 0) return
+    const clampedLine = Math.min(Math.max(1, lineNumber), editorView.state.doc.lines)
+    const lineObj = editorView.state.doc.line(clampedLine)
+    editorView.dispatch({
+      effects: [
+        ...(highlight ? [setFocusLineEffect.of(clampedLine)] : []),
+        EditorView.scrollIntoView(lineObj.from, { y: 'center' })
+      ]
+    })
+    if (highlight) {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current)
+      }
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null
+        if (editorViewRef.current === editorView) {
+          editorView.dispatch({ effects: setFocusLineEffect.of(null) })
+        }
+      }, 1400)
+    }
+  }, [])
+
+  const scrollToSearchMatch = useCallback(
+    (index: number) => {
+      const editorView = editorViewRef.current
+      if (!editorView || index < 0 || index >= findMatches.length) return
+      const target = findMatches[index]
+      setFindActiveIndex(index)
+      editorView.dispatch({
+        effects: [
+          setReadOnlySearchHighlightsEffect.of({ matches: findMatches, activeIndex: index }),
+          EditorView.scrollIntoView(target.from, { y: 'center' })
+        ]
+      })
+    },
+    [findMatches]
+  )
+
+  const handleStepFindMatch = useCallback(
+    (direction: 'prev' | 'next') => {
+      const nextIdx = stepMatchIndex(findActiveIndex, findMatches.length, direction)
+      if (nextIdx >= 0) {
+        scrollToSearchMatch(nextIdx)
+      }
+    },
+    [findActiveIndex, findMatches.length, scrollToSearchMatch]
+  )
+
+  const openFindBar = useCallback((mode: CodeMirrorFindMode) => {
+    if (shouldSkipEditor) return
+    setFindMode(mode)
+    if (mode === 'goto') {
+      setFindQuery((prev) => (prev.trim().startsWith(':') ? prev : ':'))
+    }
+    setFindOpen(true)
+    setFindFocusNonce((n) => n + 1)
+  }, [shouldSkipEditor])
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false)
+    const editorView = editorViewRef.current
+    if (editorView) {
+      editorView.dispatch({
+        effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
+      })
+      editorView.focus()
+    }
+  }, [])
 
   const scrollToHunk = useCallback(
     (index: number) => {
@@ -303,8 +558,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       const editorView = editorViewRef.current
       if (!editorView) return
 
-      const clampedLine = Math.min(Math.max(1, hunk.newStart || 1), editorView.state.doc.lines)
+      const clampedLine = resolveHunkAnchorLine(hunk, editorView.state.doc.lines)
       const lineObj = editorView.state.doc.line(clampedLine)
+      const isPureDeletion = hunk.newLines === 0 && hunk.oldLines > 0
 
       editorView.dispatch({
         effects: setFocusLineEffect.of(clampedLine)
@@ -312,7 +568,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
       try {
         const block = editorView.lineBlockAt(lineObj.from)
-        const targetTop = Math.max(0, block.top - editorView.scrollDOM.clientHeight * 0.35)
+        const viewportRatio = isPureDeletion ? 0.45 : 0.35
+        const targetTop = Math.max(0, block.top - editorView.scrollDOM.clientHeight * viewportRatio)
         if (typeof editorView.scrollDOM.scrollTo === 'function') {
           editorView.scrollDOM.scrollTo({ top: targetTop, behavior: 'smooth' })
         } else {
@@ -337,6 +594,30 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     [view.hunks]
   )
 
+  // Horizontally scroll the active hunk chip into view inside `.diff-hunk-strip`
+  useEffect(() => {
+    if (activeHunkIndex < 0) return
+    const strip = hunkStripRef.current
+    if (!strip) return
+    const activeChip = strip.querySelector<HTMLElement>('.diff-hunk-chip.active')
+    if (activeChip && typeof activeChip.scrollIntoView === 'function') {
+      activeChip.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+    }
+  }, [activeHunkIndex, view.hunks.length])
+
+  // Auto-advance to the next remaining hunk after keyboard Alt+Enter / Alt+Backspace review
+  useEffect(() => {
+    const pendingIdx = pendingAdvanceHunkRef.current
+    if (pendingIdx === null) return
+    pendingAdvanceHunkRef.current = null
+    if (view.hunks.length === 0) {
+      setActiveHunkIndex(-1)
+      return
+    }
+    const nextIdx = Math.min(Math.max(0, pendingIdx), view.hunks.length - 1)
+    scrollToHunk(nextIdx)
+  }, [view.hunks, scrollToHunk])
+
   const navigateHunk = useCallback(
     (direction: 'prev' | 'next') => {
       const nextIdx = stepHunkIndex(activeHunkIndex, view.hunks.length, direction)
@@ -347,10 +628,89 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     [activeHunkIndex, view.hunks.length, scrollToHunk]
   )
 
-  // Keyboard navigation: F7 (next hunk) / Shift+F7 (prev hunk)
+  const canMutateSession =
+    !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionId) && view.canMutate
+
+  const runAction = useCallback(
+    async (fn?: () => Promise<void> | void) => {
+      if (!fn || busy) return
+      setBusy(true)
+      setActionError(null)
+      try {
+        await fn()
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [busy]
+  )
+
+  // Keyboard navigation: F7/Shift+F7 (hunk nav), Ctrl+F/Ctrl+G (read-only find/goto), Alt+Enter/Alt+Backspace (review)
   useEffect(() => {
-    if (view.hunks.length === 0 || isContentOmitted) return
+    if (shouldSkipEditor) return
+    const ownLayers = (findOpen ? 1 : 0) + (fileMenuOpen ? 1 : 0)
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (hasBlockingModalOverlay(ownLayers)) return
+
+      const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
+        | HTMLElement
+        | null
+      const inDiffRoot = Boolean(targetEl && rootRef.current?.contains(targetEl))
+
+      // Read-only in-file search (Ctrl+F) & goto-line (Ctrl+G) when focused inside diff view
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && inDiffRoot) {
+        const lower = e.key.toLowerCase()
+        if (lower === 'f') {
+          e.preventDefault()
+          e.stopPropagation()
+          openFindBar('find')
+          return
+        }
+        if (lower === 'g') {
+          e.preventDefault()
+          e.stopPropagation()
+          openFindBar('goto')
+          return
+        }
+      }
+
+      // Focused Diff hunk review shortcuts: Alt+Enter (accept), Alt+Backspace (revert, allowRevert-guarded)
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        inDiffRoot &&
+        !isEditableKeyboardTarget(e.target) &&
+        canMutateSession &&
+        view.hunks.length > 0 &&
+        !busy
+      ) {
+        const targetIdx = activeHunkIndex >= 0 ? activeHunkIndex : 0
+        const targetHunk = view.hunks[targetIdx]
+        if (!targetHunk) return
+        if (e.key === 'Enter' && onAcceptHunk) {
+          e.preventDefault()
+          e.stopPropagation()
+          pendingAdvanceHunkRef.current = targetIdx
+          void runAction(() => onAcceptHunk(targetHunk.index))
+          return
+        }
+        if (e.key === 'Backspace' && onRevertHunk) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!allowRevert) return
+          pendingAdvanceHunkRef.current = targetIdx
+          void runAction(() => onRevertHunk(targetHunk.index))
+          return
+        }
+      }
+
+      if (view.hunks.length === 0) return
       if (e.key !== 'F7' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
       if (isEditableKeyboardTarget(e.target)) return
       e.preventDefault()
@@ -358,23 +718,21 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [view.hunks.length, isContentOmitted, navigateHunk])
-
-  const canMutateSession =
-    !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionId) && view.canMutate
-
-  const runAction = async (fn?: () => Promise<void> | void) => {
-    if (!fn || busy) return
-    setBusy(true)
-    setActionError(null)
-    try {
-      await fn()
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
-  }
+  }, [
+    shouldSkipEditor,
+    findOpen,
+    fileMenuOpen,
+    openFindBar,
+    canMutateSession,
+    view.hunks,
+    busy,
+    activeHunkIndex,
+    onAcceptHunk,
+    onRevertHunk,
+    allowRevert,
+    runAction,
+    navigateHunk
+  ])
 
   const handleCopyRelPath = () => {
     void navigator.clipboard
@@ -399,9 +757,27 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     view.hunks[0]?.newStart ??
     1
 
+  const changedFiles = !readOnlyCommitDiff && sessionChangedFiles ? sessionChangedFiles : []
+  const currentChangedIdx = useMemo(() => {
+    if (changedFiles.length === 0) return -1
+    const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+    return changedFiles.findIndex(
+      (item) => item.relPath.replace(/\\/g, '/').replace(/^\/+/, '') === norm
+    )
+  }, [changedFiles, relPath])
+
+  const handleStepChangedFile = (direction: 'prev' | 'next') => {
+    if (!onSelectChangedFile) return
+    const target = resolveAdjacentDiffFile(changedFiles, relPath, direction)
+    if (target) {
+      setFileMenuOpen(false)
+      onSelectChangedFile(target.relPath)
+    }
+  }
+
   return (
-    <div className="diff-view-root">
-      {/* Diff Toolbar */}
+    <div ref={rootRef} className="diff-view-root" data-diff-view="1" tabIndex={-1}>
+      {/* Compact Two-Row Diff Toolbar for narrow-pane readability */}
       <div
         className="diff-toolbar"
         onContextMenu={(e) => {
@@ -409,212 +785,375 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           onHeaderContextMenu(e, targetIdeLine)
         }}
       >
-        <div className="diff-toolbar-left">
-          <span className="ellipsis diff-toolbar-path" title={relPath}>
-            {relPath}
-          </span>
-          <span className="badge">{view.lineEnding}</span>
-          <span className="badge">{displayHunkCount} Hunks</span>
-          {(totalAdded > 0 || totalRemoved > 0) && (
-            <span className="diff-stats-pill" title={`新增 ${totalAdded} 行，删除 ${totalRemoved} 行`}>
-              <span className="diff-stat-add">+{totalAdded}</span>
-              <span className="diff-stat-del">-{totalRemoved}</span>
+        {/* Row 1: Path, badges, session changed-file switcher & utility icons */}
+        <div className="diff-toolbar-row diff-toolbar-row--primary">
+          <div className="diff-toolbar-left">
+            <span className="ellipsis diff-toolbar-path" title={relPath}>
+              {relPath}
             </span>
-          )}
-
-          {!readOnlyCommitDiff && onChangeBaselineSource && (
-            <div className="mode-lock diff-baseline-switch">
-              <button
-                type="button"
-                className={view.baselineSource === 'session' ? 'active' : ''}
-                disabled={busy || !sessionId}
-                title={
-                  sessionId
-                    ? sessionTitle
-                      ? `对比归属会话「${sessionTitle}」的 Session Baseline`
-                      : '对比本会话 Baseline'
-                    : '需选中会话才能使用 Session Baseline'
-                }
-                onClick={() => {
-                  if (busy || !sessionId || view.baselineSource === 'session') return
-                  void runAction(() => onChangeBaselineSource('session'))
-                }}
+            <span className="badge">{view.lineEnding}</span>
+            <span className="badge">{displayHunkCount} Hunks</span>
+            {eolBomInfo.isOnlyLineEndingOrBom && (
+              <span
+                className="badge diff-eol-badge"
+                title="仅换行符（CRLF ↔ LF）或 UTF-8 BOM 变更"
               >
-                Session Baseline
-              </button>
-              <button
-                type="button"
-                className={view.baselineSource === 'vcs' ? 'active' : ''}
-                disabled={busy}
-                title="对比 VCS HEAD / BASE"
-                onClick={() => {
-                  if (busy || view.baselineSource === 'vcs') return
-                  void runAction(() => onChangeBaselineSource('vcs'))
-                }}
-              >
-                VCS HEAD/BASE
-              </button>
-            </div>
-          )}
-
-          {!readOnlyCommitDiff && view.baselineSource === 'session' && sessionTitle && (
-            <span className="diff-session-hint ellipsis" title={`归属会话：${sessionTitle}`}>
-              会话：{sessionTitle}
-            </span>
-          )}
-        </div>
-
-        <div className="diff-toolbar-right">
-          {!isContentOmitted && hunkCount > 0 && (
-            <div className="diff-hunk-nav" role="group" aria-label="Hunk 块导航">
-              <button
-                type="button"
-                className="icon-btn icon-btn-sm"
-                title="上一块改动 (Shift+F7)"
-                aria-label="上一块改动"
-                onClick={() => navigateHunk('prev')}
-              >
-                <ChevronUp size={13} />
-              </button>
-              <span className="diff-hunk-nav-label">
-                第 {activeHunkIndex >= 0 ? activeHunkIndex + 1 : 1}/{hunkCount} 块
+                仅换行/BOM
               </span>
+            )}
+            {(totalAdded > 0 || totalRemoved > 0) && (
+              <span className="diff-stats-pill" title={`新增 ${totalAdded} 行，删除 ${totalRemoved} 行`}>
+                <span className="diff-stat-add">+{totalAdded}</span>
+                <span className="diff-stat-del">-{totalRemoved}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="diff-toolbar-right">
+            {changedFiles.length > 0 && onSelectChangedFile && (
+              <div ref={fileSwitcherRef} className="diff-file-switcher">
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  disabled={changedFiles.length <= 1}
+                  title="上一个会话变更文件"
+                  aria-label="上一个会话变更文件"
+                  onClick={() => handleStepChangedFile('prev')}
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`ghost diff-file-switcher-trigger ${fileMenuOpen ? 'is-active' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={fileMenuOpen}
+                  title="查看并切换当前会话变更文件"
+                  onClick={() => setFileMenuOpen((v) => !v)}
+                >
+                  <span>
+                    变更{' '}
+                    {currentChangedIdx >= 0
+                      ? `${currentChangedIdx + 1}/${changedFiles.length}`
+                      : `(${changedFiles.length})`}
+                  </span>
+                  <ChevronDown size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  disabled={changedFiles.length <= 1}
+                  title="下一个会话变更文件"
+                  aria-label="下一个会话变更文件"
+                  onClick={() => handleStepChangedFile('next')}
+                >
+                  <ChevronRight size={13} />
+                </button>
+
+                {fileMenuOpen && (
+                  <div className="diff-file-switcher-menu" role="menu" aria-label="当前会话变更文件列表">
+                    <div className="diff-file-switcher-menu-header">
+                      当前会话变更文件 ({changedFiles.length})
+                    </div>
+                    <div className="diff-file-switcher-menu-list">
+                      {changedFiles.map((item) => {
+                        const isCurrent = item.relPath === relPath
+                        return (
+                          <button
+                            key={item.relPath}
+                            type="button"
+                            role="menuitem"
+                            className={`diff-file-switcher-item ${isCurrent ? 'active' : ''}`}
+                            title={item.relPath}
+                            onClick={() => {
+                              setFileMenuOpen(false)
+                              onSelectChangedFile(item.relPath)
+                            }}
+                          >
+                            <span className="ellipsis diff-file-switcher-path">{item.relPath}</span>
+                            <span className="diff-file-switcher-stats">
+                              {item.statsSkipped ? (
+                                <span className="badge">大文件</span>
+                              ) : (
+                                <>
+                                  <span className="diff-stat-add">+{item.addedLineCount}</span>
+                                  <span className="diff-stat-del">-{item.removedLineCount}</span>
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!shouldSkipEditor && (
+              <>
+                <button
+                  type="button"
+                  className={`icon-btn icon-btn-sm ${findOpen ? 'is-active' : ''}`}
+                  title="文件内只读查找 (Ctrl+F) / 跳行 (Ctrl+G)"
+                  aria-label="文件内查找"
+                  aria-pressed={findOpen}
+                  onClick={() => (findOpen ? closeFindBar() : openFindBar('find'))}
+                >
+                  <Search size={13} />
+                </button>
+                {onToggleCollapseUnchanged && (
+                  <button
+                    type="button"
+                    className={`icon-btn icon-btn-sm ${collapseUnchanged ? 'is-active' : ''}`}
+                    title={collapseUnchanged ? '展开全部未改动行' : '折叠未改动行'}
+                    aria-label="折叠未改动行"
+                    aria-pressed={collapseUnchanged}
+                    onClick={onToggleCollapseUnchanged}
+                  >
+                    <FoldVertical size={13} />
+                  </button>
+                )}
+                {onToggleLineWrap && (
+                  <button
+                    type="button"
+                    className={`icon-btn icon-btn-sm ${lineWrap ? 'is-active' : ''}`}
+                    title={lineWrap ? '关闭自动换行' : '开启自动换行'}
+                    aria-label="切换自动换行"
+                    aria-pressed={lineWrap}
+                    onClick={onToggleLineWrap}
+                  >
+                    <WrapText size={13} />
+                  </button>
+                )}
+              </>
+            )}
+
+            {onRevealInTree && (
               <button
                 type="button"
                 className="icon-btn icon-btn-sm"
-                title="下一块改动 (F7)"
-                aria-label="下一块改动"
-                onClick={() => navigateHunk('next')}
+                title="在文件树中定位此文件"
+                aria-label="在文件树中定位此文件"
+                onClick={onRevealInTree}
               >
-                <ChevronDown size={13} />
+                <FolderSearch size={13} />
               </button>
-            </div>
-          )}
+            )}
 
-          {canMutateSession && (
-            <>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="复制相对路径"
+              aria-label="复制相对路径"
+              onClick={handleCopyRelPath}
+            >
+              <Copy size={13} />
+            </button>
+
+            {onOpenInExternalIde && (
               <button
                 type="button"
-                className="primary"
-                disabled={busy || !hasFileDiff}
-                onClick={() => void runAction(onAcceptAll)}
-              >
-                <Check size={12} />
-                全部接受
-              </button>
-              <button
-                type="button"
-                className="danger"
-                disabled={busy || !hasFileDiff || !allowRevert}
+                className="ghost"
+                disabled={busy || !allowExternalIde}
                 title={
-                  allowRevert
-                    ? '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
-                    : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+                  allowExternalIde
+                    ? `在外部 IDE 打开 ${relPath}:${targetIdeLine}`
+                    : externalIdeDisabledReason ?? '主机远端策略已禁用外部 IDE'
                 }
                 onClick={() => {
-                  if (!allowRevert) return
-                  void (async () => {
-                    const confirmed = await confirmAction({
-                      title: '确认全部回撤（安全护栏）',
-                      message: `即将把 ${relPath} 全部回撤到 Session Baseline。回撤前会自动将当前磁盘版本备份至私有 trash/ 目录，随后可点击 Undo 一键恢复。`,
-                      details: [relPath],
-                      confirmLabel: '确认全部回撤',
-                      cancelLabel: '取消',
-                      tone: 'danger'
-                    })
-                    if (!confirmed) return
-                    await runAction(onRevertAll)
-                  })()
+                  if (!allowExternalIde) return
+                  onOpenInExternalIde(targetIdeLine)
                 }}
               >
-                <RotateCcw size={12} />
-                全部回撤
+                <ExternalLink size={12} />
+                IDE
               </button>
+            )}
+            {onRefresh && (
               <button
                 type="button"
-                disabled={busy || !view.canUndo}
-                onClick={() => void runAction(onUndo)}
+                className="icon-btn icon-btn-sm"
+                title="刷新 Diff"
+                aria-label="刷新 Diff"
+                disabled={busy}
+                onClick={() => void runAction(onRefresh)}
               >
-                <Undo2 size={12} />
-                Undo
+                <RefreshCw size={13} className={busy ? 'spin' : undefined} />
               </button>
-            </>
-          )}
-
-          {onRevealInTree && (
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              title="在文件树中定位此文件"
-              aria-label="在文件树中定位此文件"
-              onClick={onRevealInTree}
-            >
-              <FolderSearch size={13} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            title="复制相对路径"
-            aria-label="复制相对路径"
-            onClick={handleCopyRelPath}
-          >
-            <Copy size={13} />
-          </button>
-
-          {onOpenInExternalIde && (
-            <button
-              type="button"
-              className="ghost"
-              disabled={busy || !allowExternalIde}
-              title={
-                allowExternalIde
-                  ? `在外部 IDE 打开 ${relPath}:${targetIdeLine}`
-                  : externalIdeDisabledReason ?? '主机远端策略已禁用外部 IDE'
-              }
-              onClick={() => {
-                if (!allowExternalIde) return
-                onOpenInExternalIde(targetIdeLine)
-              }}
-            >
-              <ExternalLink size={12} />
-              IDE
-            </button>
-          )}
-          {onRefresh && (
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              title="刷新 Diff"
-              aria-label="刷新 Diff"
-              disabled={busy}
-              onClick={() => void runAction(onRefresh)}
-            >
-              <RefreshCw size={13} className={busy ? 'spin' : undefined} />
-            </button>
-          )}
+            )}
+          </div>
         </div>
+
+        {/* Row 2: Baseline switcher, Hunk navigation & Session review actions */}
+        {((!readOnlyCommitDiff && onChangeBaselineSource) ||
+          (!shouldSkipEditor && hunkCount > 0) ||
+          canMutateSession) && (
+          <div className="diff-toolbar-row diff-toolbar-row--secondary">
+            <div className="diff-toolbar-left">
+              {!readOnlyCommitDiff && onChangeBaselineSource && (
+                <div className="mode-lock diff-baseline-switch">
+                  <button
+                    type="button"
+                    className={view.baselineSource === 'session' ? 'active' : ''}
+                    disabled={busy || !sessionId}
+                    title={
+                      sessionId
+                        ? sessionTitle
+                          ? `对比归属会话「${sessionTitle}」的 Session Baseline`
+                          : '对比本会话 Baseline'
+                        : '需选中会话才能使用 Session Baseline'
+                    }
+                    onClick={() => {
+                      if (busy || !sessionId || view.baselineSource === 'session') return
+                      void runAction(() => onChangeBaselineSource('session'))
+                    }}
+                  >
+                    Session Baseline
+                  </button>
+                  <button
+                    type="button"
+                    className={view.baselineSource === 'vcs' ? 'active' : ''}
+                    disabled={busy}
+                    title="对比 VCS HEAD / BASE"
+                    onClick={() => {
+                      if (busy || view.baselineSource === 'vcs') return
+                      void runAction(() => onChangeBaselineSource('vcs'))
+                    }}
+                  >
+                    VCS HEAD/BASE
+                  </button>
+                </div>
+              )}
+
+              {!readOnlyCommitDiff && view.baselineSource === 'session' && sessionTitle && (
+                <span className="diff-session-hint ellipsis" title={`归属会话：${sessionTitle}`}>
+                  会话：{sessionTitle}
+                </span>
+              )}
+            </div>
+
+            <div className="diff-toolbar-right">
+              {!shouldSkipEditor && hunkCount > 0 && (
+                <div className="diff-hunk-nav" role="group" aria-label="Hunk 块导航">
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    title="上一块改动 (Shift+F7)"
+                    aria-label="上一块改动"
+                    onClick={() => navigateHunk('prev')}
+                  >
+                    <ChevronUp size={13} />
+                  </button>
+                  <span className="diff-hunk-nav-label">
+                    第 {activeHunkIndex >= 0 ? activeHunkIndex + 1 : '—'}/{hunkCount} 块
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    title="下一块改动 (F7)"
+                    aria-label="下一块改动"
+                    onClick={() => navigateHunk('next')}
+                  >
+                    <ChevronDown size={13} />
+                  </button>
+                </div>
+              )}
+
+              {canMutateSession && (
+                <>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || !hasFileDiff}
+                    onClick={() => void runAction(onAcceptAll)}
+                  >
+                    <Check size={12} />
+                    全部接受
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={busy || !hasFileDiff || !allowRevert}
+                    title={
+                      allowRevert
+                        ? '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
+                        : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+                    }
+                    onClick={() => {
+                      if (!allowRevert) return
+                      void (async () => {
+                        const confirmed = await confirmAction({
+                          title: '确认全部回撤（安全护栏）',
+                          message: `即将把 ${relPath} 全部回撤到 Session Baseline。回撤前会自动将当前磁盘版本备份至私有 trash/ 目录，随后可点击 Undo 一键恢复。`,
+                          details: [relPath],
+                          confirmLabel: '确认全部回撤',
+                          cancelLabel: '取消',
+                          tone: 'danger'
+                        })
+                        if (!confirmed) return
+                        await runAction(onRevertAll)
+                      })()
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                    全部回撤
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !view.canUndo}
+                    onClick={() => void runAction(onUndo)}
+                  >
+                    <Undo2 size={12} />
+                    Undo
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
+      {/* Zero-dependency Read-Only Find (Ctrl+F) / Goto Line (Ctrl+G) Bar */}
+      {!shouldSkipEditor && (
+        <CodeMirrorFindBar
+          open={findOpen}
+          focusNonce={findFocusNonce}
+          mode={findMode}
+          query={findQuery}
+          caseSensitive={findCaseSensitive}
+          matches={findMatches}
+          activeIndex={findActiveIndex}
+          totalLines={totalDocLines}
+          onQueryChange={setFindQuery}
+          onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
+          onStepMatch={handleStepFindMatch}
+          onJumpToLine={(lineNo) => scrollToDocLine(lineNo, true)}
+          onClose={closeFindBar}
+        />
+      )}
+
       {/* Review Completed Banner */}
-      {!hasFileDiff && !isContentOmitted && !view.isBinary && (
+      {!hasFileDiff && !shouldSkipEditor && (
         <div className="diff-notice-banner diff-notice-success">
           <CheckCircle2 size={13} />
           <span>当前文件无未决改动（审阅已完成）。</span>
         </div>
       )}
 
-      {/* Baseline unavailable / binary / action error notices */}
+      {/* Pure CRLF/LF or UTF-8 BOM Difference Notice */}
+      {eolBomInfo.isOnlyLineEndingOrBom && (
+        <div className="diff-notice-banner diff-notice-info">
+          <Info size={13} />
+          <span>
+            仅换行符（CRLF ↔ LF）或 UTF-8 BOM 变更，文本正文内容完全一致（编辑器中无可视行差异）。
+          </span>
+        </div>
+      )}
+
+      {/* Baseline unavailable / action error notices */}
       {!readOnlyCommitDiff && view.baselineSource === 'session' && view.baselineState === 'unavailable' && (
         <div className="diff-notice-banner diff-notice-muted">
           当前文件缺少可靠的 Session Baseline 快照（未捕获或已过期），已自动禁用写回/回撤以防误删。
-        </div>
-      )}
-      {view.isBinary && (
-        <div className="diff-notice-banner diff-notice-warn">
-          <AlertTriangle size={13} />
-          <span>检测到二进制文件，不支持文本内联 Diff 或逐块写回。</span>
         </div>
       )}
       {actionError && (
@@ -647,9 +1186,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       )}
 
       {/* Per-Hunk Control Strip (clickable for smooth navigation; accept/revert when mutable) */}
-      {!isContentOmitted && view.hunks.length > 0 && (
-        <div className="diff-hunk-strip">
-          <span className="diff-hunk-strip-label">
+      {!shouldSkipEditor && view.hunks.length > 0 && (
+        <div ref={hunkStripRef} className="diff-hunk-strip">
+          <span
+            className="diff-hunk-strip-label"
+            title={
+              canMutateSession
+                ? '聚焦 Diff 时可用 F7/Shift+F7 切块，Alt+Enter 接受当前块，Alt+Backspace 回撤当前块'
+                : 'F7/Shift+F7 切换改动块'
+            }
+          >
             {canMutateSession ? '逐块审阅：' : '改动块：'}
           </span>
           {view.hunks.map((h, idx) => (
@@ -675,7 +1221,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                     type="button"
                     className="ghost diff-hunk-accept-btn"
                     disabled={busy}
-                    title="接受此 Hunk（合并进 Baseline）"
+                    title="接受此 Hunk（合并进 Baseline · Alt+Enter）"
                     onClick={() => void runAction(() => onAcceptHunk!(h.index))}
                   >
                     ✓
@@ -686,7 +1232,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                     disabled={busy || !allowRevert}
                     title={
                       allowRevert
-                        ? '回撤此 Hunk（反向写回磁盘，可 Undo）'
+                        ? '回撤此 Hunk（反向写回磁盘，可 Undo · Alt+Backspace）'
                         : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
                     }
                     onClick={() => {
@@ -703,8 +1249,59 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         </div>
       )}
 
-      {/* Large-File Content Omitted Card OR Full-File Inline Diff Surface */}
-      {isContentOmitted ? (
+      {/* Binary File Card OR Large-File Content Omitted Card OR Full-File Inline Diff Surface */}
+      {isBinary ? (
+        <div className="diff-omitted-wrap">
+          <div className="diff-omitted-card">
+            <div className="diff-omitted-icon">
+              <FileWarning size={26} />
+            </div>
+            <h4 className="diff-omitted-title">二进制文件不支持文本内联 Diff</h4>
+            <p className="diff-omitted-desc">
+              检测到二进制文件，不支持文本内联 Diff 或逐块写回，可前往外部 IDE 或对应工具中查看。
+            </p>
+            <div className="diff-omitted-meta">
+              <div className="diff-omitted-metric">
+                <span className="diff-omitted-metric-label">磁盘体积</span>
+                <strong>{formatByteSize(view.diskBytes)}</strong>
+              </div>
+              {view.baselineBytes !== undefined && (
+                <div className="diff-omitted-metric">
+                  <span className="diff-omitted-metric-label">基线体积</span>
+                  <strong>{formatByteSize(view.baselineBytes)}</strong>
+                </div>
+              )}
+            </div>
+            <div className="diff-omitted-actions">
+              {onOpenInExternalIde && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || !allowExternalIde}
+                  title={
+                    allowExternalIde
+                      ? `在外部 IDE 打开 ${relPath}`
+                      : externalIdeDisabledReason ?? '主机远端策略已禁用外部 IDE'
+                  }
+                  onClick={() => {
+                    if (!allowExternalIde) return
+                    onOpenInExternalIde(1)
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  在外部 IDE 中打开
+                </button>
+              )}
+              {onRefresh && (
+                <button type="button" disabled={busy} onClick={() => void runAction(onRefresh)}>
+                  <RefreshCw size={13} />
+                  重新检测
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : isContentOmitted ? (
         <div className="diff-omitted-wrap">
           <div className="diff-omitted-card">
             <div className="diff-omitted-icon">

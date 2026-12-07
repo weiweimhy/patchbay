@@ -1,5 +1,5 @@
-import type { Extension } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { StateEffect, StateField, type Extension } from '@codemirror/state'
+import { Decoration, type DecorationSet, EditorView } from '@codemirror/view'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { markdown } from '@codemirror/lang-markdown'
@@ -10,6 +10,154 @@ import { python } from '@codemirror/lang-python'
 export function normalizeDocNewlines(text: string): string {
   return text.replace(/\r\n/g, '\n')
 }
+
+export function stripBomAndNormalizeNewlines(text: string): string {
+  const withoutBom = text.startsWith('\uFEFF') ? text.slice(1) : text
+  return withoutBom.replace(/\r\n/g, '\n')
+}
+
+export interface TextSearchMatch {
+  from: number
+  to: number
+  line: number
+}
+
+export interface ReadOnlySearchDecorationsPayload {
+  matches: readonly TextSearchMatch[]
+  activeIndex: number
+}
+
+export const MAX_READONLY_SEARCH_MATCHES = 5000
+
+/**
+ * Parses `:line` jump syntax (or bare integer when `allowBareNumber` is true).
+ * Returns a 1-based line number clamped to `[1, Math.max(1, totalLines)]`, or `null` if not a line jump.
+ */
+export function parseLineJumpInput(
+  rawInput: string,
+  totalLines: number,
+  allowBareNumber = false
+): number | null {
+  const trimmed = rawInput.trim()
+  if (!trimmed) return null
+  const pattern = allowBareNumber ? /^:?\s*(\d+)$/ : /^:\s*(\d+)$/
+  const matched = pattern.exec(trimmed)
+  if (!matched) return null
+  const parsed = Number.parseInt(matched[1], 10)
+  if (!Number.isFinite(parsed)) return null
+  const safeTotal = Math.max(1, Math.floor(totalLines || 1))
+  return Math.min(Math.max(1, parsed), safeTotal)
+}
+
+/**
+ * Finds non-overlapping literal occurrences of `query` in `docText` with 1-based line numbers.
+ */
+export function findTextMatchesInDoc(
+  docText: string,
+  query: string,
+  opts?: { caseSensitive?: boolean; maxMatches?: number }
+): TextSearchMatch[] {
+  if (!query || !docText) return []
+  const caseSensitive = Boolean(opts?.caseSensitive)
+  const maxMatches = Math.max(1, Math.floor(opts?.maxMatches ?? MAX_READONLY_SEARCH_MATCHES))
+  const haystack = caseSensitive ? docText : docText.toLowerCase()
+  const needle = caseSensitive ? query : query.toLowerCase()
+  const needleLen = needle.length
+  if (needleLen === 0) return []
+
+  const matches: TextSearchMatch[] = []
+  let searchFrom = 0
+  let currentLine = 1
+  let lineScanPos = 0
+
+  while (searchFrom <= haystack.length - needleLen && matches.length < maxMatches) {
+    const idx = haystack.indexOf(needle, searchFrom)
+    if (idx === -1) break
+    while (lineScanPos < idx) {
+      if (docText.charCodeAt(lineScanPos) === 10) {
+        currentLine++
+      }
+      lineScanPos++
+    }
+    matches.push({
+      from: idx,
+      to: idx + needleLen,
+      line: currentLine
+    })
+    searchFrom = idx + needleLen
+  }
+
+  return matches
+}
+
+/**
+ * Circularly advances match index for Enter (next) / Shift+Enter (prev).
+ */
+export function stepMatchIndex(
+  currentIndex: number,
+  totalMatches: number,
+  direction: 'prev' | 'next'
+): number {
+  const count = Math.floor(totalMatches)
+  if (!Number.isFinite(count) || count <= 0) return -1
+  if (direction === 'next') {
+    if (currentIndex < 0 || currentIndex >= count - 1) return 0
+    return currentIndex + 1
+  }
+  if (currentIndex <= 0 || currentIndex >= count) return count - 1
+  return currentIndex - 1
+}
+
+/**
+ * Returns the 1-based line number of the first visible line in a CodeMirror 6 EditorView.
+ */
+export function getFirstVisibleLineNumber(view: EditorView | null): number {
+  if (!view || view.state.doc.lines === 0) return 1
+  try {
+    const scrollTop = Math.max(0, view.scrollDOM.scrollTop)
+    const block = view.lineBlockAtHeight(scrollTop)
+    return Math.max(1, view.state.doc.lineAt(block.from).number)
+  } catch {
+    return 1
+  }
+}
+
+export const setReadOnlySearchHighlightsEffect =
+  StateEffect.define<ReadOnlySearchDecorationsPayload>()
+
+export const readOnlySearchHighlightField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decorations, tr) {
+    let next = decorations.map(tr.changes)
+    for (const effect of tr.effects) {
+      if (effect.is(setReadOnlySearchHighlightsEffect)) {
+        const { matches, activeIndex } = effect.value
+        const docLen = tr.state.doc.length
+        if (!matches.length || docLen === 0) {
+          next = Decoration.none
+        } else {
+          const ranges = []
+          for (let i = 0; i < matches.length; i++) {
+            const m = matches[i]
+            const from = Math.max(0, Math.min(m.from, docLen))
+            const to = Math.max(from, Math.min(m.to, docLen))
+            if (to <= from) continue
+            const cls =
+              i === activeIndex
+                ? 'cm-ro-find-match cm-ro-find-match-active'
+                : 'cm-ro-find-match'
+            ranges.push(Decoration.mark({ class: cls }).range(from, to))
+          }
+          next = ranges.length > 0 ? Decoration.set(ranges, true) : Decoration.none
+        }
+      }
+    }
+    return next
+  },
+  provide: (field) => EditorView.decorations.from(field)
+})
 
 export function languageExtensionFor(relPath: string): Extension {
   const lower = relPath.toLowerCase()
@@ -112,6 +260,24 @@ export const obsidianEditorTheme: Extension = EditorView.theme(
     },
     '.cm-line.cm-preview-pulse': {
       animation: 'previewLinePulse 1.2s ease-out'
+    },
+    '.cm-ro-find-match': {
+      backgroundColor: 'rgba(245, 184, 77, 0.26)',
+      borderRadius: '2px'
+    },
+    '.cm-ro-find-match-active': {
+      backgroundColor: 'rgba(79, 140, 255, 0.45)',
+      outline: '1px solid var(--accent)',
+      borderRadius: '2px'
+    },
+    '.cm-collapsedLines': {
+      backgroundColor: 'var(--bg-0)',
+      color: 'var(--text-2)',
+      borderTop: '1px dashed var(--border)',
+      borderBottom: '1px dashed var(--border)',
+      padding: '2px 12px',
+      fontSize: '11px',
+      cursor: 'pointer'
     }
   },
   { dark: true }

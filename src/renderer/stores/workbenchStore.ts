@@ -14,7 +14,16 @@ import type {
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
 import { useLayoutStore } from './layoutStore'
-import { getAncestorDirs } from '../utils/workbenchHelpers'
+import {
+  getAncestorDirs,
+  loadPersistedWorkbenchMeta,
+  loadWorkbenchEditorPrefs,
+  resolveEffectiveDiffBinding,
+  savePersistedWorkbenchMeta,
+  saveWorkbenchEditorPrefs,
+  serializeProjectWorkbenchMeta,
+  type StorageLike
+} from '../utils/workbenchHelpers'
 import {
   DEFAULT_MAX_DIFF_CACHE_ENTRIES,
   DEFAULT_MAX_PREVIEW_CACHE_ENTRIES,
@@ -98,15 +107,24 @@ export interface WorkbenchStoreOptions {
   maxPreviewCacheEntries?: number
   /** Invoked when a user explicitly opens a file preview, diff, commit diff, or file history/blame tab. */
   onRevealWorkbench?: () => void
+  /** Optional lightweight metadata storage (defaults to localStorage on singleton, null in isolated test stores). */
+  storage?: StorageLike | null
+  /** Throttle window in ms for persisting lightweight tab/tree metadata. Defaults to 350ms. */
+  persistThrottleMs?: number
 }
 
-function defaultProjectState(): ProjectWorkbenchState {
-  return {
-    tabs: [
-      { id: 'builtin:files', kind: 'files', title: '文件树' },
-      { id: 'builtin:vcs', kind: 'vcs', title: 'VCS' },
-      { id: 'builtin:terminal', kind: 'terminal', title: '终端' }
-    ],
+const DEFAULT_BUILTIN_TABS: readonly WorkbenchTab[] = [
+  { id: 'builtin:files', kind: 'files', title: '文件树' },
+  { id: 'builtin:vcs', kind: 'vcs', title: 'VCS' },
+  { id: 'builtin:terminal', kind: 'terminal', title: '终端' }
+]
+
+function defaultProjectState(
+  storage?: StorageLike | null,
+  projectId?: string
+): ProjectWorkbenchState {
+  const base: ProjectWorkbenchState = {
+    tabs: DEFAULT_BUILTIN_TABS.map((t) => ({ ...t })),
     activeTabId: 'builtin:files',
     treeByDir: {},
     expandedDirs: {},
@@ -129,6 +147,45 @@ function defaultProjectState(): ProjectWorkbenchState {
     terminals: [],
     activeTerminalId: null
   }
+
+  if (!storage || !projectId) return base
+  const persisted = loadPersistedWorkbenchMeta(storage, projectId)
+  if (!persisted) return base
+
+  const seenIds = new Set(DEFAULT_BUILTIN_TABS.map((t) => t.id))
+  const restoredClosables: WorkbenchTab[] = []
+  const restoredDiffMeta: Record<string, DiffTabMetaSnapshot> = {}
+
+  for (const tab of persisted.tabs) {
+    if (tab.id.startsWith('builtin:') || seenIds.has(tab.id)) continue
+    seenIds.add(tab.id)
+    restoredClosables.push({ ...tab })
+    if (tab.kind === 'diff' && tab.relPath) {
+      restoredDiffMeta[tab.id] = {
+        tabId: tab.id,
+        relPath: tab.relPath,
+        baselineSource: tab.commitRev ? 'vcs' : tab.baselineSource ?? (tab.baselineSessionId ? 'session' : 'vcs'),
+        baselineSessionId: tab.commitRev ? null : tab.baselineSessionId ?? null,
+        canUndo: false,
+        commitRev: tab.commitRev,
+        commitStatus: tab.commitStatus
+      }
+    }
+  }
+
+  const tabs = [...base.tabs, ...restoredClosables]
+  const activeTabId = tabs.some((t) => t.id === persisted.activeTabId)
+    ? persisted.activeTabId
+    : 'builtin:files'
+
+  return {
+    ...base,
+    tabs,
+    activeTabId,
+    expandedDirs: { ...persisted.expandedDirs },
+    tabScrollById: { ...persisted.tabScrollById },
+    diffMetaByTabId: restoredDiffMeta
+  }
 }
 
 export function resolveDiffTabCacheKey(
@@ -150,6 +207,10 @@ export interface WorkbenchStoreState {
    * completely decoupled from activeSessionId so it works with ZERO sessions open.
    */
   byProject: Record<string, ProjectWorkbenchState>
+  editorLineWrap: boolean
+  diffCollapseUnchanged: boolean
+  toggleEditorLineWrap(): void
+  toggleDiffCollapseUnchanged(): void
   reset(): void
   ensureProject(projectId: string): ProjectWorkbenchState
   setActiveTab(projectId: string, tabId: string): void
@@ -163,14 +224,16 @@ export interface WorkbenchStoreState {
   loadDirectory(projectId: string, relDir?: string): Promise<void>
   refreshDirectoryTree(projectId: string): Promise<void>
   toggleDirectory(projectId: string, relDir: string): Promise<void>
+  collapseDirectory(projectId: string, relDir: string): void
   collapseAllDirectories(projectId: string): void
-  revealFileInTree(projectId: string, relPath: string): Promise<void>
+  revealFileInTree(projectId: string, relPath: string): Promise<boolean>
   clearRevealRequest(projectId: string): void
   openFilePreview(
     projectId: string,
     relPath: string,
     opts?: { startLine?: number; endLine?: number }
   ): Promise<void>
+  refreshFilePreview(projectId: string, relPath: string): Promise<void>
   rehydratePreviewTab(projectId: string, tabId: string): Promise<void>
   openDiffTab(
     projectId: string,
@@ -186,7 +249,8 @@ export interface WorkbenchStoreState {
   rehydrateDiffTab(
     projectId: string,
     tabId: string,
-    fallbackSessionId?: string | null
+    fallbackSessionId?: string | null,
+    opts?: { validSessionIds?: ReadonlySet<string> }
   ): Promise<FileDiffView | null>
   updateDiffView(projectId: string, key: string, view: FileDiffView, tabId?: string): void
 
@@ -214,6 +278,11 @@ export function createWorkbenchStore(
     1,
     Math.floor(options?.maxPreviewCacheEntries ?? DEFAULT_MAX_PREVIEW_CACHE_ENTRIES)
   )
+
+  const storage = options?.storage ?? null
+  const persistThrottleMs = Math.max(0, Math.floor(options?.persistThrottleMs ?? 350))
+  const initialEditorPrefs = loadWorkbenchEditorPrefs(storage)
+  const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   let nextNonce = 1
   const allocateNonce = (): number => nextNonce++
@@ -290,19 +359,75 @@ export function createWorkbenchStore(
   }
 
   return create<WorkbenchStoreState>((set, get) => {
+    const flushProjectPersist = (projectId: string): void => {
+      if (!storage) return
+      const existingTimer = pendingPersistTimers.get(projectId)
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer)
+        pendingPersistTimers.delete(projectId)
+      }
+      const proj = get().byProject[projectId]
+      if (!proj) return
+      const meta = serializeProjectWorkbenchMeta({
+        tabs: proj.tabs,
+        activeTabId: proj.activeTabId,
+        expandedDirs: proj.expandedDirs,
+        tabScrollById: proj.tabScrollById
+      })
+      savePersistedWorkbenchMeta(storage, projectId, meta)
+    }
+
+    const scheduleProjectPersist = (projectId: string): void => {
+      if (!storage) return
+      if (persistThrottleMs === 0) {
+        flushProjectPersist(projectId)
+        return
+      }
+      if (pendingPersistTimers.has(projectId)) return
+      const timer = setTimeout(() => {
+        pendingPersistTimers.delete(projectId)
+        flushProjectPersist(projectId)
+      }, persistThrottleMs)
+      pendingPersistTimers.set(projectId, timer)
+    }
+
+    if (storage && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', () => {
+        for (const projectId of [...pendingPersistTimers.keys()]) {
+          flushProjectPersist(projectId)
+        }
+      })
+    }
+
     const updateProjectState = (
       projectId: string,
       updater: (prev: ProjectWorkbenchState) => ProjectWorkbenchState
     ): void => {
+      let shouldPersist = false
       set((state) => {
-        const prev = state.byProject[projectId] ?? defaultProjectState()
+        const prev = state.byProject[projectId] ?? defaultProjectState(storage, projectId)
+        const next = updater(prev)
+        if (next === prev && state.byProject[projectId]) {
+          return state
+        }
+        if (
+          next.tabs !== prev.tabs ||
+          next.activeTabId !== prev.activeTabId ||
+          next.expandedDirs !== prev.expandedDirs ||
+          next.tabScrollById !== prev.tabScrollById
+        ) {
+          shouldPersist = true
+        }
         return {
           byProject: {
             ...state.byProject,
-            [projectId]: updater(prev)
+            [projectId]: next
           }
         }
       })
+      if (shouldPersist) {
+        scheduleProjectPersist(projectId)
+      }
     }
 
     const activePinnedDiffKeys = (prev: ProjectWorkbenchState): Set<string> => {
@@ -326,15 +451,43 @@ export function createWorkbenchStore(
 
     return {
       byProject: {},
+      editorLineWrap: initialEditorPrefs.editorLineWrap,
+      diffCollapseUnchanged: initialEditorPrefs.diffCollapseUnchanged,
+
+      toggleEditorLineWrap() {
+        set((state) => {
+          const nextWrap = !state.editorLineWrap
+          saveWorkbenchEditorPrefs(storage, {
+            editorLineWrap: nextWrap,
+            diffCollapseUnchanged: state.diffCollapseUnchanged
+          })
+          return { editorLineWrap: nextWrap }
+        })
+      },
+
+      toggleDiffCollapseUnchanged() {
+        set((state) => {
+          const nextCollapse = !state.diffCollapseUnchanged
+          saveWorkbenchEditorPrefs(storage, {
+            editorLineWrap: state.editorLineWrap,
+            diffCollapseUnchanged: nextCollapse
+          })
+          return { diffCollapseUnchanged: nextCollapse }
+        })
+      },
 
       reset() {
+        for (const timer of pendingPersistTimers.values()) {
+          clearTimeout(timer)
+        }
+        pendingPersistTimers.clear()
         set({ byProject: {} })
       },
 
       ensureProject(projectId) {
         const existing = get().byProject[projectId]
         if (existing) return existing
-        const created = defaultProjectState()
+        const created = defaultProjectState(storage, projectId)
         set((state) => ({ byProject: { ...state.byProject, [projectId]: created } }))
         return created
       },
@@ -564,6 +717,15 @@ export function createWorkbenchStore(
         }
       },
 
+      collapseDirectory(projectId, relDir) {
+        updateProjectState(projectId, (prev) => {
+          if (!prev.expandedDirs[relDir]) return prev
+          const nextExpanded = { ...prev.expandedDirs }
+          delete nextExpanded[relDir]
+          return { ...prev, expandedDirs: nextExpanded }
+        })
+      },
+
       collapseAllDirectories(projectId) {
         updateProjectState(projectId, (prev) => ({
           ...prev,
@@ -573,13 +735,37 @@ export function createWorkbenchStore(
 
       async revealFileInTree(projectId, relPath) {
         const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
-        if (!normalized) return
+        if (!normalized) return false
         const state = get().ensureProject(projectId)
         const ancestors = getAncestorDirs(normalized)
+        const parentDir = ancestors[ancestors.length - 1] ?? ''
         const missing = ancestors.filter((dir) => !state.treeByDir[dir])
 
         if (missing.length > 0) {
           await Promise.allSettled(missing.map((dir) => get().loadDirectory(projectId, dir)))
+        }
+
+        const hasTargetInParent = (): boolean => {
+          const latest = get().byProject[projectId]
+          const entries = latest?.treeByDir[parentDir]
+          return Boolean(entries?.some((entry) => entry.relPath === normalized))
+        }
+
+        // Force-refresh parent (and missing chain) if target isn't in cached entries
+        if (!hasTargetInParent()) {
+          const dirsToRefresh = missing.includes(parentDir)
+            ? ancestors.filter((dir) => dir !== parentDir)
+            : [...ancestors]
+          if (dirsToRefresh.length > 0) {
+            await Promise.allSettled(dirsToRefresh.map((dir) => get().loadDirectory(projectId, dir)))
+          }
+          if (!hasTargetInParent() && !dirsToRefresh.includes(parentDir)) {
+            await Promise.allSettled([get().loadDirectory(projectId, parentDir)])
+          }
+        }
+
+        if (!hasTargetInParent()) {
+          return false
         }
 
         const nonce = allocateNonce()
@@ -595,6 +781,7 @@ export function createWorkbenchStore(
             revealRequest: { relPath: normalized, nonce }
           }
         })
+        return true
       },
 
       clearRevealRequest(projectId) {
@@ -646,6 +833,27 @@ export function createWorkbenchStore(
           }
         })
         options?.onRevealWorkbench?.()
+      },
+
+      async refreshFilePreview(projectId, relPath) {
+        const content = await deps.readProjectFile(projectId, relPath)
+        updateProjectState(projectId, (prev) => {
+          const pinned = activePinnedPreviewPaths(prev)
+          pinned.add(relPath)
+          const lru = lruPut(
+            prev.fileContentByPath,
+            prev.previewCacheOrder,
+            relPath,
+            content,
+            maxPreviewCache,
+            pinned
+          )
+          return {
+            ...prev,
+            fileContentByPath: lru.cache,
+            previewCacheOrder: lru.order
+          }
+        })
       },
 
       async rehydratePreviewTab(projectId, tabId) {
@@ -816,7 +1024,7 @@ export function createWorkbenchStore(
         })
       },
 
-      async rehydrateDiffTab(projectId, tabId, fallbackSessionId) {
+      async rehydrateDiffTab(projectId, tabId, fallbackSessionId, opts) {
         const state = get().byProject[projectId]
         const tab = state?.tabs.find((t) => t.id === tabId)
         if (!tab || tab.kind !== 'diff' || !tab.relPath) return null
@@ -835,7 +1043,9 @@ export function createWorkbenchStore(
 
           const diffs = await deps.getVcsCommitDiff(projectId, rev)
           const matched = diffs.find((d) => d.relPath === relPath)
-          if (!matched) return null
+          if (!matched) {
+            throw new Error(`提交 ${rev.slice(0, 7)} 中未找到文件：${relPath}`)
+          }
           const syntheticView = toSyntheticCommitDiffView(matched)
           updateProjectState(projectId, (prev) => {
             if (!prev.tabs.some((t) => t.id === tabId)) return prev
@@ -859,16 +1069,53 @@ export function createWorkbenchStore(
         }
 
         const meta = state.diffMetaByTabId[tabId]
-        const sessionId = tab.baselineSessionId ?? meta?.baselineSessionId ?? fallbackSessionId ?? null
-        const source: DiffBaselineSource =
-          tab.baselineSource ?? meta?.baselineSource ?? (sessionId ? 'session' : 'vcs')
+        let sessionId: string | null
+        let source: DiffBaselineSource
+        if (opts?.validSessionIds) {
+          const resolved = resolveEffectiveDiffBinding({
+            baselineSource: tab.baselineSource ?? meta?.baselineSource,
+            baselineSessionId: tab.baselineSessionId ?? meta?.baselineSessionId ?? null,
+            validSessionIds: opts.validSessionIds,
+            fallbackSessionId
+          })
+          sessionId = resolved.effectiveSessionId
+          source = resolved.effectiveSource
+        } else {
+          sessionId = tab.baselineSessionId ?? meta?.baselineSessionId ?? fallbackSessionId ?? null
+          source = tab.baselineSource ?? meta?.baselineSource ?? (sessionId ? 'session' : 'vcs')
+        }
         const key = makeDiffViewKey(relPath, source, sessionId)
 
         if (state.diffViewByKey[key]) {
-          updateProjectState(projectId, (prev) => ({
-            ...prev,
-            diffCacheOrder: lruTouch(prev.diffCacheOrder, key)
-          }))
+          updateProjectState(projectId, (prev) => {
+            const tabChanged =
+              tab.baselineSource !== source || (tab.baselineSessionId ?? null) !== sessionId
+            return {
+              ...prev,
+              tabs: tabChanged
+                ? prev.tabs.map((t) =>
+                    t.id === tabId
+                      ? { ...t, baselineSource: source, baselineSessionId: sessionId }
+                      : t
+                  )
+                : prev.tabs,
+              diffCacheOrder: lruTouch(prev.diffCacheOrder, key),
+              diffMetaByTabId: tabChanged
+                ? {
+                    ...prev.diffMetaByTabId,
+                    [tabId]: {
+                      ...(prev.diffMetaByTabId[tabId] ?? {
+                        tabId,
+                        relPath,
+                        canUndo: state.diffViewByKey[key].canUndo
+                      }),
+                      baselineSource: source,
+                      baselineSessionId: sessionId
+                    }
+                  }
+                : prev.diffMetaByTabId
+            }
+          })
           return state.diffViewByKey[key]
         }
 
@@ -885,8 +1132,17 @@ export function createWorkbenchStore(
             maxDiffCache,
             pinned
           )
+          const tabChanged =
+            tab.baselineSource !== source || (tab.baselineSessionId ?? null) !== sessionId
           return {
             ...prev,
+            tabs: tabChanged
+              ? prev.tabs.map((t) =>
+                  t.id === tabId
+                    ? { ...t, baselineSource: source, baselineSessionId: sessionId }
+                    : t
+                )
+              : prev.tabs,
             diffViewByKey: lru.cache,
             diffCacheOrder: lru.order,
             diffMetaByTabId: {
@@ -1084,5 +1340,6 @@ export function createWorkbenchStore(
 }
 
 export const useWorkbenchStore = createWorkbenchStore(transport, {
-  onRevealWorkbench: () => useLayoutStore.getState().ensureRightVisible()
+  onRevealWorkbench: () => useLayoutStore.getState().ensureRightVisible(),
+  storage: typeof window !== 'undefined' ? window.localStorage : null
 })
