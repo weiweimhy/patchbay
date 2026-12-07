@@ -16,12 +16,13 @@ export const ConfirmDialogHost: React.FC = () => {
     <ModalShell
       open={Boolean(active)}
       onClose={() => resolveActive(false)}
-      role="dialog"
+      role={isDanger ? 'alertdialog' : 'dialog'}
       zIndexVar="confirm"
       ariaLabelledBy="confirm-dialog-title"
       ariaDescribedBy="confirm-dialog-message"
       cardClassName="confirm-dialog-card"
       initialFocusRef={isDanger ? cancelBtnRef : confirmBtnRef}
+      focusResetKey={active?.id}
     >
       {active && (
         <>
@@ -53,7 +54,11 @@ export const ConfirmDialogHost: React.FC = () => {
               {active.message}
             </p>
             {active.details.length > 0 && (
-              <div className="confirm-dialog-details">
+              <div
+                className="confirm-dialog-details"
+                tabIndex={0}
+                aria-label="操作影响详情列表"
+              >
                 {active.details.map((line, index) => (
                   <div key={`${active.id}-detail-${index}`} className="confirm-dialog-detail-line">
                     {line}

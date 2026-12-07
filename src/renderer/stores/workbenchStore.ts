@@ -13,6 +13,7 @@ import type {
   VcsKind
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import { useLayoutStore } from './layoutStore'
 import { getAncestorDirs } from '../utils/workbenchHelpers'
 import {
   DEFAULT_MAX_DIFF_CACHE_ENTRIES,
@@ -95,6 +96,8 @@ export interface WorkbenchTransportDeps {
 export interface WorkbenchStoreOptions {
   maxDiffCacheEntries?: number
   maxPreviewCacheEntries?: number
+  /** Invoked when a user explicitly opens a file preview, diff, commit diff, or file history/blame tab. */
+  onRevealWorkbench?: () => void
 }
 
 function defaultProjectState(): ProjectWorkbenchState {
@@ -642,6 +645,7 @@ export function createWorkbenchStore(
             previewCacheOrder: lru.order
           }
         })
+        options?.onRevealWorkbench?.()
       },
 
       async rehydratePreviewTab(projectId, tabId) {
@@ -718,6 +722,7 @@ export function createWorkbenchStore(
             }
           }
         })
+        options?.onRevealWorkbench?.()
       },
 
       openCommitFileDiffTab(projectId, rev, diff) {
@@ -768,6 +773,7 @@ export function createWorkbenchStore(
             }
           }
         })
+        options?.onRevealWorkbench?.()
       },
 
       async refreshDiffTab(projectId, relPath, opts) {
@@ -1005,6 +1011,7 @@ export function createWorkbenchStore(
           activeTabId: 'builtin:vcs',
           vcsFileHistory: { relPath, commits, blame }
         }))
+        options?.onRevealWorkbench?.()
       },
 
       setLastDiscardBackups(projectId, backups) {
@@ -1076,4 +1083,6 @@ export function createWorkbenchStore(
   })
 }
 
-export const useWorkbenchStore = createWorkbenchStore(transport)
+export const useWorkbenchStore = createWorkbenchStore(transport, {
+  onRevealWorkbench: () => useLayoutStore.getState().ensureRightVisible()
+})

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronRight } from 'lucide-react'
 import { useContextMenuStore, type ContextMenuItem } from '../stores/contextMenuStore'
 import {
@@ -18,6 +18,7 @@ export const ContextMenuHost: React.FC = () => {
   const menu = useContextMenuStore((s) => s.menu)
   const closeMenu = useContextMenuStore((s) => s.closeMenu)
 
+  const menuIdPrefix = useId()
   const menuRef = useRef<HTMLDivElement | null>(null)
   const submenuRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
@@ -137,6 +138,7 @@ export const ContextMenuHost: React.FC = () => {
       const target = e.target as Node | null
       if (target && menuRef.current?.contains(target)) return
       if (target && submenuRef.current?.contains(target)) return
+      skipFocusRestoreRef.current = true
       closeMenu()
     }
 
@@ -144,10 +146,14 @@ export const ContextMenuHost: React.FC = () => {
       const target = e.target as Node | null
       if (target && menuRef.current?.contains(target)) return
       if (target && submenuRef.current?.contains(target)) return
+      skipFocusRestoreRef.current = true
       closeMenu()
     }
 
-    const onDismiss = () => closeMenu()
+    const onDismiss = () => {
+      skipFocusRestoreRef.current = true
+      closeMenu()
+    }
 
     const popEscape = pushModalEscape(() => {
       if (openSubmenuIndexRef.current !== null) {
@@ -178,6 +184,12 @@ export const ContextMenuHost: React.FC = () => {
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!menu || e.nativeEvent.isComposing) return
+
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
 
     const inSubmenu = Boolean(submenuItems && submenuItems.length > 0 && subActiveIndex >= 0)
 
@@ -273,6 +285,15 @@ export const ContextMenuHost: React.FC = () => {
     submenuItems?.some((item) => item.icon !== undefined || item.checked !== undefined)
   )
 
+  const activeRootItemId =
+    activeIndex >= 0 && openSubmenuIndex === null
+      ? `${menuIdPrefix}-item-${activeIndex}`
+      : undefined
+  const activeSubItemId =
+    subActiveIndex >= 0 && submenuItems && submenuItems.length > 0
+      ? `${menuIdPrefix}-sub-${subActiveIndex}`
+      : undefined
+
   return (
     <>
       <div
@@ -281,6 +302,7 @@ export const ContextMenuHost: React.FC = () => {
         role="menu"
         tabIndex={-1}
         aria-label={menu.title || '上下文菜单'}
+        aria-activedescendant={activeRootItemId}
         style={{ left: pos.left, top: pos.top }}
         onContextMenu={(e) => e.preventDefault()}
         onKeyDown={handleKeyDown}
@@ -294,12 +316,13 @@ export const ContextMenuHost: React.FC = () => {
           const itemHasSubmenu = Boolean(item.children && item.children.length > 0)
           const isActive = activeIndex === idx
           const isSubOpen = openSubmenuIndex === idx
-          const tooltip = item.disabled && item.disabledReason ? item.disabledReason : item.disabledReason
+          const tooltip = item.disabledReason
 
           return (
             <React.Fragment key={item.id}>
               {item.dividerBefore && <div className="context-menu-divider" role="separator" />}
               <button
+                id={`${menuIdPrefix}-item-${idx}`}
                 ref={(el) => {
                   itemRefs.current[idx] = el
                 }}
@@ -362,21 +385,20 @@ export const ContextMenuHost: React.FC = () => {
           role="menu"
           tabIndex={-1}
           aria-label={menu.items[openSubmenuIndex]?.label || '子菜单'}
+          aria-activedescendant={activeSubItemId}
           style={{ left: subPos.left, top: subPos.top }}
           onContextMenu={(e) => e.preventDefault()}
           onKeyDown={handleKeyDown}
         >
           {submenuItems.map((subItem, subIdx) => {
             const isSubActive = subActiveIndex === subIdx
-            const subTooltip =
-              subItem.disabled && subItem.disabledReason
-                ? subItem.disabledReason
-                : subItem.disabledReason
+            const subTooltip = subItem.disabledReason
 
             return (
               <React.Fragment key={subItem.id}>
                 {subItem.dividerBefore && <div className="context-menu-divider" role="separator" />}
                 <button
+                  id={`${menuIdPrefix}-sub-${subIdx}`}
                   ref={(el) => {
                     subItemRefs.current[subIdx] = el
                   }}

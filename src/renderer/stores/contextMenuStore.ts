@@ -29,7 +29,6 @@ export interface ContextMenuState {
 }
 
 export interface IdeLaunchToast {
-  id: number
   ok: boolean
   message: string
   showSettingsAction?: boolean
@@ -37,21 +36,17 @@ export interface IdeLaunchToast {
 
 interface ContextMenuStoreState {
   menu: ContextMenuState | null
-  ideToast: IdeLaunchToast | null
   openMenu(opts: { x: number; y: number; title?: string; items: ContextMenuItem[] }): void
   closeMenu(): void
   launchExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult>
-  showIdeToast(toast: Omit<IdeLaunchToast, 'id'>): void
+  showIdeToast(toast: IdeLaunchToast): void
   dismissIdeToast(): void
 }
 
 const IDE_TOAST_ID = 'ide-launch-toast'
-let toastSeq = 0
-let toastTimer: ReturnType<typeof setTimeout> | null = null
 
 export const useContextMenuStore = create<ContextMenuStoreState>((set, get) => ({
   menu: null,
-  ideToast: null,
 
   openMenu(opts) {
     if (opts.items.length === 0) return
@@ -71,21 +66,7 @@ export const useContextMenuStore = create<ContextMenuStoreState>((set, get) => (
   },
 
   showIdeToast(toast) {
-    if (toastTimer) {
-      clearTimeout(toastTimer)
-      toastTimer = null
-    }
-    const id = ++toastSeq
     const durationMs = toast.ok ? 2800 : 6500
-
-    set({
-      ideToast: {
-        id,
-        ok: toast.ok,
-        message: toast.message,
-        showSettingsAction: toast.showSettingsAction
-      }
-    })
 
     pushToast({
       id: IDE_TOAST_ID,
@@ -102,11 +83,6 @@ export const useContextMenuStore = create<ContextMenuStoreState>((set, get) => (
           }
         : undefined
     })
-
-    toastTimer = setTimeout(() => {
-      toastTimer = null
-      set((state) => (state.ideToast?.id === id ? { ideToast: null } : state))
-    }, durationMs)
   },
 
   async launchExternalIde(input) {
@@ -148,11 +124,6 @@ export const useContextMenuStore = create<ContextMenuStoreState>((set, get) => (
   },
 
   dismissIdeToast() {
-    if (toastTimer) {
-      clearTimeout(toastTimer)
-      toastTimer = null
-    }
     dismissToast(IDE_TOAST_ID)
-    set({ ideToast: null })
   }
 }))

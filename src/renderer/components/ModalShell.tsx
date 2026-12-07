@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 
 const FOCUSABLE_SELECTOR = [
@@ -10,9 +11,25 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])'
 ].join(', ')
 
+export function isElementVisibleForFocus(el: HTMLElement): boolean {
+  if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') {
+    return false
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el)
+    if (style.visibility === 'hidden' || style.display === 'none') {
+      return false
+    }
+  }
+  if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) {
+    return false
+  }
+  return true
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true'
+    isElementVisibleForFocus
   )
 }
 
@@ -30,6 +47,11 @@ export interface ModalShellProps {
   cardClassName?: string
   zIndexVar?: 'modal' | 'confirm'
   initialFocusRef?: React.RefObject<HTMLElement | null>
+  /**
+   * Optional key that re-runs initial focus placement without resetting or restoring
+   * the captured pre-modal focus target (e.g. queued confirmation dialogs switching active item).
+   */
+  focusResetKey?: string | number
   children: React.ReactNode
 }
 
@@ -47,6 +69,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   cardClassName,
   zIndexVar = 'modal',
   initialFocusRef,
+  focusResetKey,
   children
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -54,9 +77,11 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   const mouseDownOnBackdropRef = useRef(false)
   const onCloseRef = useRef(onClose)
   const busyRef = useRef(busy)
+  const initialFocusRefRef = useRef(initialFocusRef)
 
   onCloseRef.current = onClose
   busyRef.current = busy
+  initialFocusRefRef.current = initialFocusRef
 
   // Register on the shared LIFO Escape stack while open (order remains stable across re-renders)
   useEffect(() => {
@@ -68,15 +93,32 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     })
   }, [open, closeOnEscape])
 
-  // Focus entry on open & focus restoration on close/unmount
+  // Effect 1: Capture pre-modal focus strictly on open and restore strictly on close/unmount
   useEffect(() => {
     if (!open) return
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
 
+    return () => {
+      const prev = previousFocusRef.current
+      previousFocusRef.current = null
+      if (prev && prev.isConnected) {
+        try {
+          prev.focus()
+        } catch {
+          // ignore focus errors
+        }
+      }
+    }
+  }, [open])
+
+  // Effect 2: Place initial focus on open or when focusResetKey advances (e.g. queued dialogs)
+  useEffect(() => {
+    if (!open) return
+
     const frame = window.requestAnimationFrame(() => {
-      const target = initialFocusRef?.current
-      if (target && target.isConnected) {
+      const target = initialFocusRefRef.current?.current
+      if (target && target.isConnected && isElementVisibleForFocus(target)) {
         target.focus()
         return
       }
@@ -92,13 +134,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
     return () => {
       window.cancelAnimationFrame(frame)
-      const prev = previousFocusRef.current
-      previousFocusRef.current = null
-      if (prev && prev.isConnected) {
-        prev.focus()
-      }
     }
-  }, [open, initialFocusRef])
+  }, [open, focusResetKey])
 
   if (!open) return null
 
@@ -148,7 +185,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   const cardClasses = ['modal-card', cardClassName ?? ''].filter(Boolean).join(' ')
 
-  return (
+  const modalNode = (
     <div
       className={backdropClasses}
       onMouseDown={handleBackdropMouseDown}
@@ -170,4 +207,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       </div>
     </div>
   )
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body)
+  }
+
+  return modalNode
 }

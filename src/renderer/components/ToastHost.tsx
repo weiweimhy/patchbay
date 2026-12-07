@@ -21,8 +21,6 @@ export const ToastHost: React.FC = () => {
   const pauseToast = useToastStore((s) => s.pauseToast)
   const resumeToast = useToastStore((s) => s.resumeToast)
 
-  if (toasts.length === 0) return null
-
   return (
     <div className="toast-host" aria-live="polite" aria-relevant="additions text">
       {toasts.map((toast) => (
@@ -30,10 +28,14 @@ export const ToastHost: React.FC = () => {
           key={toast.id}
           className={`toast-item toast-item--${toast.tone}`}
           role={toast.tone === 'error' ? 'alert' : 'status'}
-          onMouseEnter={() => pauseToast(toast.id)}
-          onMouseLeave={() => resumeToast(toast.id)}
-          onFocus={() => pauseToast(toast.id)}
-          onBlur={() => resumeToast(toast.id)}
+          onMouseEnter={() => pauseToast(toast.id, 'hover')}
+          onMouseLeave={() => resumeToast(toast.id, 'hover')}
+          onFocus={() => pauseToast(toast.id, 'focus')}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              resumeToast(toast.id, 'focus')
+            }
+          }}
         >
           <span className="toast-icon" aria-hidden="true">
             {renderToneIcon(toast.tone)}

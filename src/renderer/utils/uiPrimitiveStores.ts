@@ -107,6 +107,7 @@ export function createDialogStore() {
    ============================================================================ */
 
 export type ToastTone = 'info' | 'success' | 'warn' | 'error'
+export type ToastPauseSource = 'hover' | 'focus'
 
 export interface ToastAction {
   label: string
@@ -130,6 +131,8 @@ export interface ToastItem {
   durationMs: number
   remainingMs: number
   paused: boolean
+  hoverPaused: boolean
+  focusPaused: boolean
   startedAt: number | null
   createdAt: number
   action?: ToastAction
@@ -139,12 +142,36 @@ export interface ToastStoreState {
   toasts: ToastItem[]
   pushToast(input: ToastInput): string
   dismissToast(id: string): void
-  pauseToast(id: string): void
-  resumeToast(id: string): void
+  pauseToast(id: string, source?: ToastPauseSource): void
+  resumeToast(id: string, source?: ToastPauseSource): void
   clearToasts(): void
 }
 
 export const MAX_TOAST_COUNT = 4
+
+export function getToastRetentionPriority(item: Pick<ToastItem, 'tone' | 'action'>): number {
+  const hasAction = Boolean(item.action)
+  if (!hasAction && (item.tone === 'info' || item.tone === 'success')) return 0
+  if (!hasAction && item.tone === 'warn') return 1
+  if (hasAction && (item.tone === 'info' || item.tone === 'success')) return 2
+  if (!hasAction && item.tone === 'error') return 3
+  if (hasAction && item.tone === 'warn') return 4
+  return 5
+}
+
+function pickToastEvictionIndex(list: ToastItem[]): number {
+  const searchEnd = Math.max(1, list.length - 1)
+  let bestIndex = 0
+  let bestPriority = getToastRetentionPriority(list[0])
+  for (let i = 1; i < searchEnd; i++) {
+    const prio = getToastRetentionPriority(list[i])
+    if (prio < bestPriority) {
+      bestPriority = prio
+      bestIndex = i
+    }
+  }
+  return bestIndex
+}
 
 function defaultDurationForTone(tone: ToastTone): number {
   if (tone === 'error') return 6500
@@ -199,6 +226,8 @@ export function createToastStore() {
         durationMs,
         remainingMs: autoClose ? durationMs : 0,
         paused: false,
+        hoverPaused: false,
+        focusPaused: false,
         startedAt: autoClose ? now : null,
         createdAt: now,
         action: input.action
@@ -208,12 +237,10 @@ export function createToastStore() {
       set((state) => {
         const withoutDup = state.toasts.filter((t) => t.id !== id)
         const next = [...withoutDup, item]
-        if (next.length > MAX_TOAST_COUNT) {
-          const overflow = next.length - MAX_TOAST_COUNT
-          for (let i = 0; i < overflow; i++) {
-            evictedIds.push(next[i].id)
-          }
-          return { toasts: next.slice(overflow) }
+        while (next.length > MAX_TOAST_COUNT) {
+          const evictIdx = pickToastEvictionIndex(next)
+          const [removed] = next.splice(evictIdx, 1)
+          if (removed) evictedIds.push(removed.id)
         }
         return { toasts: next }
       })
@@ -237,27 +264,86 @@ export function createToastStore() {
       })
     },
 
-    pauseToast(id) {
+    pauseToast(id, source) {
       const target = get().toasts.find((t) => t.id === id)
-      if (!target || target.paused) return
+      if (!target) return
       if (target.durationMs <= 0 || !Number.isFinite(target.durationMs)) return
 
-      clearTimer(id)
-      const now = Date.now()
-      const elapsed = target.startedAt !== null ? Math.max(0, now - target.startedAt) : 0
-      const remainingMs = Math.max(0, target.remainingMs - elapsed)
+      const nextHoverPaused = source === 'focus' ? target.hoverPaused : true
+      const nextFocusPaused = source === 'focus' ? true : target.focusPaused
+      if (
+        target.paused &&
+        nextHoverPaused === target.hoverPaused &&
+        nextFocusPaused === target.focusPaused
+      ) {
+        return
+      }
+
+      if (!target.paused) {
+        clearTimer(id)
+        const now = Date.now()
+        const elapsed = target.startedAt !== null ? Math.max(0, now - target.startedAt) : 0
+        const remainingMs = Math.max(0, target.remainingMs - elapsed)
+
+        set((state) => ({
+          toasts: state.toasts.map((t) =>
+            t.id === id
+              ? {
+                  ...t,
+                  paused: true,
+                  hoverPaused: nextHoverPaused,
+                  focusPaused: nextFocusPaused,
+                  remainingMs,
+                  startedAt: null
+                }
+              : t
+          )
+        }))
+        return
+      }
 
       set((state) => ({
         toasts: state.toasts.map((t) =>
-          t.id === id ? { ...t, paused: true, remainingMs, startedAt: null } : t
+          t.id === id
+            ? {
+                ...t,
+                hoverPaused: nextHoverPaused,
+                focusPaused: nextFocusPaused
+              }
+            : t
         )
       }))
     },
 
-    resumeToast(id) {
+    resumeToast(id, source) {
       const target = get().toasts.find((t) => t.id === id)
       if (!target || !target.paused) return
       if (target.durationMs <= 0 || !Number.isFinite(target.durationMs)) return
+
+      const nextHoverPaused = source === 'focus' ? target.hoverPaused : false
+      const nextFocusPaused = source === 'hover' ? target.focusPaused : false
+      const stillPaused = nextHoverPaused || nextFocusPaused
+
+      if (stillPaused) {
+        if (
+          nextHoverPaused === target.hoverPaused &&
+          nextFocusPaused === target.focusPaused
+        ) {
+          return
+        }
+        set((state) => ({
+          toasts: state.toasts.map((t) =>
+            t.id === id
+              ? {
+                  ...t,
+                  hoverPaused: nextHoverPaused,
+                  focusPaused: nextFocusPaused
+                }
+              : t
+          )
+        }))
+        return
+      }
 
       if (target.remainingMs <= 0) {
         get().dismissToast(id)
@@ -267,7 +353,15 @@ export function createToastStore() {
       const now = Date.now()
       set((state) => ({
         toasts: state.toasts.map((t) =>
-          t.id === id ? { ...t, paused: false, startedAt: now } : t
+          t.id === id
+            ? {
+                ...t,
+                paused: false,
+                hoverPaused: false,
+                focusPaused: false,
+                startedAt: now
+              }
+            : t
         )
       }))
       scheduleAutoDismiss(id, target.remainingMs, (targetId) => get().dismissToast(targetId))

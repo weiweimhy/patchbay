@@ -1332,6 +1332,8 @@ export const ChatPane: React.FC = () => {
             void openFilePreview(activeProject.id, relPath, {
               startLine: resolved.startLine,
               endLine: resolved.endLine
+            }).catch((err) => {
+              showChatNotice('error', err instanceof Error ? err.message : String(err))
             })
           }
         },
@@ -1342,6 +1344,8 @@ export const ChatPane: React.FC = () => {
             void openDiffTab(activeProject.id, relPath, {
               sessionId: projectScopedSessionId,
               source: projectScopedSessionId ? 'session' : 'vcs'
+            }).catch((err) => {
+              showChatNotice('error', err instanceof Error ? err.message : String(err))
             })
           }
         },
@@ -2456,7 +2460,10 @@ export const ChatPane: React.FC = () => {
         onOpenGlobalUsage={() => openSettingsTab('usage')}
         onOpenFilePreview={
           activeProject
-            ? (relPath) => void openFilePreview(activeProject.id, relPath)
+            ? (relPath) =>
+                void openFilePreview(activeProject.id, relPath).catch((err) => {
+                  showChatNotice('error', err instanceof Error ? err.message : String(err))
+                })
             : undefined
         }
         onSlashCommand={handleSlashCommand}

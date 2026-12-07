@@ -147,6 +147,49 @@ export function computeEffectivePaneWidths(
   }
 }
 
+export function isMacPlatformHint(platformOrUa?: string | null): boolean {
+  const raw = (platformOrUa ?? '').toLowerCase()
+  return raw.includes('mac') || raw.includes('darwin')
+}
+
+export function formatPrimaryShortcut(keyLabel: string, platformOrUa?: string | null): string {
+  return isMacPlatformHint(platformOrUa) ? `⌘${keyLabel}` : `Ctrl+${keyLabel}`
+}
+
+export function formatAltShortcut(keyLabel: string, platformOrUa?: string | null): string {
+  return isMacPlatformHint(platformOrUa) ? `⌥${keyLabel}` : `Alt+${keyLabel}`
+}
+
+export interface DraggablePaneBudgetInput extends EffectivePaneWidthsInput {
+  pane: 'left' | 'right' | 'plugin'
+  minWidth: number
+  maxWidth: number
+}
+
+/**
+ * Computes the maximum width a pane may be dragged/resized to under the current viewport
+ * without persisting an unreachable oversized width on narrow screens.
+ */
+export function computeMaxDraggablePaneWidth(input: DraggablePaneBudgetInput): number {
+  const eff = computeEffectivePaneWidths(input)
+  const viewportWidth = sanitizePositive(input.viewportWidth)
+  const maxSideBudget = Math.max(0, viewportWidth - eff.chromeWidth - CENTER_MIN_WIDTH)
+
+  let otherFloor = 0
+  if (input.pane !== 'left' && !input.leftCollapsed) {
+    otherFloor += Math.min(eff.leftWidth, LEFT_SOFT_MIN_WIDTH)
+  }
+  if (input.pane !== 'right' && !input.rightCollapsed) {
+    otherFloor += Math.min(eff.rightWidth, RIGHT_SOFT_MIN_WIDTH)
+  }
+  if (input.pane !== 'plugin' && input.pluginDockExpanded) {
+    otherFloor += Math.min(eff.pluginDockWidth, PLUGIN_DOCK_SOFT_MIN_WIDTH)
+  }
+
+  const availableForPane = Math.max(0, maxSideBudget - otherFloor)
+  return Math.max(input.minWidth, Math.min(input.maxWidth, availableForPane))
+}
+
 export type TitleBarPlatformMode = 'win-overlay' | 'mac-inset' | 'standard'
 
 /**
@@ -170,6 +213,10 @@ export type GlobalShortcutAction =
   | 'toggle-right'
   | 'focus-sidebar-search'
   | 'open-settings'
+  | 'toggle-plugin-dock'
+  | 'focus-workbench-files'
+  | 'focus-workbench-vcs'
+  | 'focus-workbench-terminal'
   | null
 
 export interface GlobalShortcutKeyInput {
@@ -181,17 +228,34 @@ export interface GlobalShortcutKeyInput {
   isComposing?: boolean
   repeat?: boolean
   inTerminal?: boolean
+  /** True when an aria-modal dialog, confirmation sheet, or escape-stacked layer is active. */
+  modalBlocked?: boolean
 }
 
 /**
- * Pure global shortcut resolver with IME composition, key-repeat, and xterm terminal protection.
+ * Pure global shortcut resolver with IME composition, key-repeat, modal-blocking,
+ * and xterm terminal protection.
  */
 export function resolveGlobalShortcut(input: GlobalShortcutKeyInput): GlobalShortcutAction {
-  if (input.isComposing || input.repeat || input.key === 'Process') return null
+  if (input.modalBlocked || input.isComposing || input.repeat || input.key === 'Process') {
+    return null
+  }
+
+  const key = input.key.toLowerCase()
+
+  // Alt-only panel navigation shortcuts (disabled while typing inside xterm)
+  if (input.altKey && !input.ctrlKey && !input.metaKey && !input.shiftKey) {
+    if (input.inTerminal) return null
+    if (key === 'p') return 'toggle-plugin-dock'
+    if (key === '1') return 'focus-workbench-files'
+    if (key === '2') return 'focus-workbench-vcs'
+    if (key === '3') return 'focus-workbench-terminal'
+    return null
+  }
+
   const mod = input.ctrlKey || input.metaKey
   if (!mod || input.altKey || input.shiftKey) return null
 
-  const key = input.key.toLowerCase()
   if (key === ',') {
     return 'open-settings'
   }
@@ -208,6 +272,89 @@ export function resolveGlobalShortcut(input: GlobalShortcutKeyInput): GlobalShor
     return 'focus-sidebar-search'
   }
   return null
+}
+
+export type TerminalToggleTransition = 'open-terminal' | 'expand-right' | 'collapse-right'
+
+/**
+ * Pure state machine for Ctrl+` / ⌘`:
+ * - When right workbench is collapsed or not currently on builtin:terminal, expand and jump directly to terminal.
+ * - When right workbench is already open on builtin:terminal, collapse the right workbench.
+ */
+export function resolveTerminalToggleTransition(state: {
+  rightCollapsed: boolean
+  activeTabId: string | null
+  hasProject: boolean
+}): TerminalToggleTransition {
+  if (!state.hasProject) {
+    return state.rightCollapsed ? 'expand-right' : 'collapse-right'
+  }
+  if (state.rightCollapsed || state.activeTabId !== 'builtin:terminal') {
+    return 'open-terminal'
+  }
+  return 'collapse-right'
+}
+
+export interface PendingApprovalSessionSummary {
+  id: string
+  projectId: string
+  title: string
+  status: string
+  archived?: boolean
+}
+
+export interface TitleBarPendingApprovalState {
+  visible: boolean
+  totalCount: number
+  targetSessionId: string | null
+  targetSessionTitle: string | null
+  targetProjectId: string | null
+}
+
+/**
+ * Computes whether TitleBar should show the compact "N 待审批" jump pill:
+ * shown whenever there is a pending approval in a non-active session, or when
+ * the left sidebar is collapsed so the user still has peripheral awareness.
+ */
+export function selectTitleBarPendingApprovals(input: {
+  sessions: PendingApprovalSessionSummary[]
+  approvalsBySession: Record<string, readonly unknown[] | undefined>
+  activeSessionId: string | null
+  leftCollapsed: boolean
+}): TitleBarPendingApprovalState {
+  const pending: Array<{ session: PendingApprovalSessionSummary; count: number }> = []
+
+  for (const session of input.sessions) {
+    if (session.archived) continue
+    const liveCount = input.approvalsBySession[session.id]?.length ?? 0
+    const count = liveCount > 0 ? liveCount : session.status === 'waiting-approval' ? 1 : 0
+    if (count > 0) {
+      pending.push({ session, count })
+    }
+  }
+
+  if (pending.length === 0) {
+    return {
+      visible: false,
+      totalCount: 0,
+      targetSessionId: null,
+      targetSessionTitle: null,
+      targetProjectId: null
+    }
+  }
+
+  const backgroundPending = pending.find((entry) => entry.session.id !== input.activeSessionId)
+  const visible = Boolean(backgroundPending) || input.leftCollapsed
+  const target = backgroundPending ?? pending[0]
+  const totalCount = pending.reduce((sum, entry) => sum + entry.count, 0)
+
+  return {
+    visible,
+    totalCount,
+    targetSessionId: target.session.id,
+    targetSessionTitle: target.session.title,
+    targetProjectId: target.session.projectId
+  }
 }
 
 export type ResizerKeyResult = { type: 'delta'; delta: number } | { type: 'reset' } | null

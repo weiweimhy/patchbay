@@ -21,6 +21,7 @@ import {
 } from './mobile/mobileViewport'
 import { RemotePairingGate } from './mobile/RemotePairingGate'
 import { useChatStore } from './stores/chatStore'
+import { useDialogStore } from './stores/dialogStore'
 import {
   LEFT_MAX_WIDTH,
   LEFT_MIN_WIDTH,
@@ -30,6 +31,7 @@ import {
 } from './stores/layoutStore'
 import { usePluginDockStore } from './stores/pluginDockStore'
 import { useRemoteCapabilities, useRemoteHostStore } from './stores/remoteHostStore'
+import { useWorkbenchStore } from './stores/workbenchStore'
 import { useWorkflowStore } from './stores/workflowStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
 import {
@@ -41,10 +43,25 @@ import {
 import { WebSocketTransport } from './transport/WebSocketTransport'
 import {
   computeEffectivePaneWidths,
+  computeMaxDraggablePaneWidth,
   computeResizerKeyAction,
-  resolveGlobalShortcut
+  resolveGlobalShortcut,
+  resolveTerminalToggleTransition
 } from './utils/layoutClamp'
+import { getModalEscapeStackSize } from './utils/modalEscapeStack'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
+
+function hasBlockingModalOpen(): boolean {
+  if (getModalEscapeStackSize() > 0) return true
+  if (useDialogStore.getState().active) return true
+  const ws = useWorkspaceStore.getState()
+  if (ws.settingsOpen || ws.usageReportOpen) return true
+  if (useRemoteHostStore.getState().connectViewOpen) return true
+  if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) {
+    return true
+  }
+  return false
+}
 
 function readViewportWidth(): number {
   if (typeof window === 'undefined') return 1280
@@ -96,7 +113,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     resetRightWidth,
     toggleLeftCollapsed,
     toggleRightCollapsed,
-    setResizing
+    ensureRightVisible,
+    setResizing,
+    setRemotePluginDockExpanded
   } = useLayoutStore()
 
   const [resizingPane, setResizingPane] = useState<'left' | 'right' | null>(null)
@@ -105,11 +124,37 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     startX: number
     startWidth: number
     lastWidth: number
+    maxWidth: number
   } | null>(null)
 
-  // Global IDE-grade keyboard shortcuts with IME, repeat, and xterm terminal protection
+  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth)
+  const [manualOverride, setManualOverride] = useState<ViewportViewOverride>(null)
+  const [mobileSyncNotice, setMobileSyncNotice] = useState<string | null>(null)
+  const mobileSyncTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => setViewportWidth(readViewportWidth())
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const isRemotePluginRestricted = !caps.canUseLocalPluginWebview
+  const pluginDockExpanded = isRemotePluginRestricted
+    ? remotePluginDockExpanded
+    : !pluginDockCollapsed
+
+  const useMobileLayout = shouldUseMobileView({
+    hasLocalIpc: isLocalElectron,
+    viewportWidth,
+    search: readLocationSearch(),
+    manualOverride
+  })
+
+  // Global IDE-grade keyboard shortcuts with IME, repeat, modal-stack, and xterm terminal protection
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (useMobileLayout) return
       const target =
         (e.target as HTMLElement | null) ??
         (typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null)
@@ -122,15 +167,43 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         shiftKey: e.shiftKey,
         isComposing: e.isComposing,
         repeat: e.repeat,
-        inTerminal
+        inTerminal,
+        modalBlocked: hasBlockingModalOpen()
       })
       if (!action) return
 
       e.preventDefault()
+
+      const resolveTargetProjectId = (): string | null => {
+        const ws = useWorkspaceStore.getState()
+        const activeSession = ws.sessions.find((s) => s.id === ws.activeSessionId) ?? null
+        return activeSession?.projectId ?? ws.selectedProjectId ?? null
+      }
+
       if (action === 'toggle-left') {
         toggleLeftCollapsed()
       } else if (action === 'toggle-right') {
-        toggleRightCollapsed()
+        if (e.key === '`') {
+          const projectId = resolveTargetProjectId()
+          const activeTabId = projectId
+            ? useWorkbenchStore.getState().byProject[projectId]?.activeTabId ?? 'builtin:files'
+            : null
+          const transition = resolveTerminalToggleTransition({
+            rightCollapsed: useLayoutStore.getState().rightCollapsed,
+            activeTabId,
+            hasProject: Boolean(projectId)
+          })
+          if (transition === 'open-terminal' && projectId) {
+            ensureRightVisible()
+            useWorkbenchStore.getState().setActiveTab(projectId, 'builtin:terminal')
+          } else if (transition === 'expand-right') {
+            ensureRightVisible()
+          } else {
+            toggleRightCollapsed()
+          }
+        } else {
+          toggleRightCollapsed()
+        }
       } else if (action === 'open-settings') {
         useWorkspaceStore.getState().setSettingsOpen(true)
       } else if (action === 'focus-sidebar-search') {
@@ -142,21 +215,56 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           searchEl?.focus()
           searchEl?.select()
         })
+      } else if (action === 'toggle-plugin-dock') {
+        if (isRemotePluginRestricted) {
+          setRemotePluginDockExpanded(!useLayoutStore.getState().remotePluginDockExpanded)
+        } else {
+          const dock = usePluginDockStore.getState()
+          void dock.setCollapsed(!dock.dockSettings.collapsed)
+        }
+      } else if (
+        action === 'focus-workbench-files' ||
+        action === 'focus-workbench-vcs' ||
+        action === 'focus-workbench-terminal'
+      ) {
+        ensureRightVisible()
+        const projectId = resolveTargetProjectId()
+        if (projectId) {
+          const tabId =
+            action === 'focus-workbench-files'
+              ? 'builtin:files'
+              : action === 'focus-workbench-vcs'
+                ? 'builtin:vcs'
+                : 'builtin:terminal'
+          useWorkbenchStore.getState().setActiveTab(projectId, tabId)
+        }
       }
     }
     window.addEventListener('keydown', onGlobalKeyDown)
     return () => window.removeEventListener('keydown', onGlobalKeyDown)
-  }, [toggleLeftCollapsed, toggleRightCollapsed])
+  }, [
+    useMobileLayout,
+    isRemotePluginRestricted,
+    toggleLeftCollapsed,
+    toggleRightCollapsed,
+    ensureRightVisible,
+    setRemotePluginDockExpanded
+  ])
 
   useEffect(() => {
     if (!resizingPane) return
+    const clampDragWidth = (drag: NonNullable<typeof dragStateRef.current>, raw: number): number => {
+      const minW = drag.pane === 'left' ? LEFT_MIN_WIDTH : RIGHT_MIN_WIDTH
+      return Math.min(drag.maxWidth, Math.max(minW, Math.round(raw)))
+    }
     const onMove = (e: MouseEvent) => {
       const drag = dragStateRef.current
       if (!drag) return
-      const next =
+      const rawNext =
         drag.pane === 'left'
           ? drag.startWidth + (e.clientX - drag.startX)
           : drag.startWidth + (drag.startX - e.clientX)
+      const next = clampDragWidth(drag, rawNext)
       drag.lastWidth = next
       if (drag.pane === 'left') {
         setLeftWidth(next, false)
@@ -167,12 +275,13 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     const finishDrag = (clientX?: number) => {
       const drag = dragStateRef.current
       if (drag) {
-        const finalWidth =
+        const rawFinal =
           typeof clientX === 'number'
             ? drag.pane === 'left'
               ? drag.startWidth + (clientX - drag.startX)
               : drag.startWidth + (drag.startX - clientX)
             : drag.lastWidth
+        const finalWidth = clampDragWidth(drag, rawFinal)
         if (drag.pane === 'left') {
           setLeftWidth(finalWidth, true)
         } else {
@@ -209,23 +318,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     ? desktopConnectionState
     : browserConnectionState
 
-  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth)
-  const [manualOverride, setManualOverride] = useState<ViewportViewOverride>(null)
-  const [mobileSyncNotice, setMobileSyncNotice] = useState<string | null>(null)
-  const mobileSyncTimerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onResize = () => setViewportWidth(readViewportWidth())
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-
-  const isRemotePluginRestricted = !caps.canUseLocalPluginWebview
-  const pluginDockExpanded = isRemotePluginRestricted
-    ? remotePluginDockExpanded
-    : !pluginDockCollapsed
-
   const effectiveLayout = useMemo(
     () =>
       computeEffectivePaneWidths({
@@ -250,14 +342,70 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     ]
   )
 
+  const maxLeftDraggableWidth = useMemo(
+    () =>
+      computeMaxDraggablePaneWidth({
+        pane: 'left',
+        viewportWidth,
+        leftWidth,
+        rightWidth,
+        leftCollapsed,
+        rightCollapsed,
+        pluginDockExpanded,
+        pluginDockWidth,
+        hasPluginDockResizer: !isRemotePluginRestricted,
+        minWidth: LEFT_MIN_WIDTH,
+        maxWidth: LEFT_MAX_WIDTH
+      }),
+    [
+      viewportWidth,
+      leftWidth,
+      rightWidth,
+      leftCollapsed,
+      rightCollapsed,
+      pluginDockExpanded,
+      pluginDockWidth,
+      isRemotePluginRestricted
+    ]
+  )
+
+  const maxRightDraggableWidth = useMemo(
+    () =>
+      computeMaxDraggablePaneWidth({
+        pane: 'right',
+        viewportWidth,
+        leftWidth,
+        rightWidth,
+        leftCollapsed,
+        rightCollapsed,
+        pluginDockExpanded,
+        pluginDockWidth,
+        hasPluginDockResizer: !isRemotePluginRestricted,
+        minWidth: RIGHT_MIN_WIDTH,
+        maxWidth: RIGHT_MAX_WIDTH
+      }),
+    [
+      viewportWidth,
+      leftWidth,
+      rightWidth,
+      leftCollapsed,
+      rightCollapsed,
+      pluginDockExpanded,
+      pluginDockWidth,
+      isRemotePluginRestricted
+    ]
+  )
+
   const startResize = (pane: 'left' | 'right', e: React.MouseEvent) => {
     e.preventDefault()
     const currentWidth = pane === 'left' ? effectiveLayout.leftWidth : effectiveLayout.rightWidth
+    const maxWidth = pane === 'left' ? maxLeftDraggableWidth : maxRightDraggableWidth
     dragStateRef.current = {
       pane,
       startX: e.clientX,
       startWidth: currentWidth,
-      lastWidth: currentWidth
+      lastWidth: currentWidth,
+      maxWidth
     }
     setResizingPane(pane)
     setResizing(true)
@@ -273,18 +421,13 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       return
     }
     if (pane === 'left') {
-      setLeftWidth(effectiveLayout.leftWidth + action.delta, true)
+      const next = Math.min(maxLeftDraggableWidth, effectiveLayout.leftWidth + action.delta)
+      setLeftWidth(next, true)
     } else {
-      setRightWidth(effectiveLayout.rightWidth + action.delta, true)
+      const next = Math.min(maxRightDraggableWidth, effectiveLayout.rightWidth + action.delta)
+      setRightWidth(next, true)
     }
   }
-
-  const useMobileLayout = shouldUseMobileView({
-    hasLocalIpc: isLocalElectron,
-    viewportWidth,
-    search: readLocationSearch(),
-    manualOverride
-  })
 
   useEffect(() => {
     void bootstrap()
@@ -350,19 +493,30 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     })
   }, [shouldSubscribeTerminal])
 
+  const sharedGlobalHosts = (
+    <>
+      <ContextMenuHost />
+      <ConfirmDialogHost />
+      <ToastHost />
+    </>
+  )
+
   if (useMobileLayout) {
     const canSwitchToDesktop = isLocalElectron || viewportWidth >= MOBILE_BREAKPOINT_PX
     return (
-      <MobilePwaShell
-        connectionState={effectiveConnectionState}
-        isRemoteMode={!isLocalElectron}
-        canSwitchToDesktop={canSwitchToDesktop}
-        onSwitchToDesktop={() => setManualOverride('desktop')}
-        onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
-        onSignOut={onSignOut}
-        syncNotice={mobileSyncNotice}
-        onDismissSyncNotice={() => setMobileSyncNotice(null)}
-      />
+      <>
+        <MobilePwaShell
+          connectionState={effectiveConnectionState}
+          isRemoteMode={!isLocalElectron}
+          canSwitchToDesktop={canSwitchToDesktop}
+          onSwitchToDesktop={() => setManualOverride('desktop')}
+          onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
+          onSignOut={onSignOut}
+          syncNotice={mobileSyncNotice}
+          onDismissSyncNotice={() => setMobileSyncNotice(null)}
+        />
+        {sharedGlobalHosts}
+      </>
     )
   }
 
@@ -400,7 +554,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
             aria-label="调整左侧项目栏宽度（双击或按 Home 复位）"
             aria-valuenow={effectiveLayout.leftWidth}
             aria-valuemin={LEFT_MIN_WIDTH}
-            aria-valuemax={LEFT_MAX_WIDTH}
+            aria-valuemax={maxLeftDraggableWidth}
             title="拖拽调整左侧栏宽度（双击或按 Home 复位默认宽度）"
             onMouseDown={(e) => startResize('left', e)}
             onDoubleClick={resetLeftWidth}
@@ -419,7 +573,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
             aria-label="调整右侧工作台宽度（双击或按 Home 复位）"
             aria-valuenow={effectiveLayout.rightWidth}
             aria-valuemin={RIGHT_MIN_WIDTH}
-            aria-valuemax={RIGHT_MAX_WIDTH}
+            aria-valuemax={maxRightDraggableWidth}
             title="拖拽调整右侧工作台宽度（双击或按 Home 复位默认宽度）"
             onMouseDown={(e) => startResize('right', e)}
             onDoubleClick={resetRightWidth}
@@ -434,10 +588,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <OnboardingWizardModal />
       <SettingsModal />
       <UsageReportModal />
-      <ContextMenuHost />
-      <ConfirmDialogHost />
-      <ToastHost />
       {isLocalElectron && <RemoteHostConnectView />}
+      {sharedGlobalHosts}
     </div>
   )
 

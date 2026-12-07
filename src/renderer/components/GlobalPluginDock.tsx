@@ -43,6 +43,7 @@ import { usePluginDockStore } from '../stores/pluginDockStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import type { ElectronWebviewElement, WebviewDidFailLoadEvent } from '../types/webview'
 import { pushModalEscape } from '../utils/modalEscapeStack'
+import { computeMaxDraggablePaneWidth, computeResizerKeyAction } from '../utils/layoutClamp'
 import {
   clampPluginDockWidth,
   derivePluginRailIndicator,
@@ -52,6 +53,8 @@ import {
   isNarrowPluginDrawer,
   matchIconPresetKey,
   PLUGIN_DOCK_DEFAULT_WIDTH,
+  PLUGIN_DOCK_MAX_WIDTH,
+  PLUGIN_DOCK_MIN_WIDTH,
   reorderPluginIds,
   validatePluginEntryInput,
   type PluginRailIndicator
@@ -1087,6 +1090,24 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
   const isExpanded = isRemoteRestricted ? remoteExpanded : !dockSettings.collapsed
   const isNarrowDrawer = isExpanded && isNarrowPluginDrawer(renderedDrawerWidth || dockSettings.width)
 
+  const getMaxPluginDragWidth = useCallback((): number => {
+    const layout = useLayoutStore.getState()
+    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280
+    return computeMaxDraggablePaneWidth({
+      pane: 'plugin',
+      viewportWidth,
+      leftWidth: layout.leftWidth,
+      rightWidth: layout.rightWidth,
+      leftCollapsed: layout.leftCollapsed,
+      rightCollapsed: layout.rightCollapsed,
+      pluginDockExpanded: true,
+      pluginDockWidth: liveWidthRef.current,
+      hasPluginDockResizer: true,
+      minWidth: PLUGIN_DOCK_MIN_WIDTH,
+      maxWidth: PLUGIN_DOCK_MAX_WIDTH
+    })
+  }, [])
+
   const handleStartResize = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault()
@@ -1095,6 +1116,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
       const renderedWidth = panelRef.current?.offsetWidth
       const startWidth =
         renderedWidth && renderedWidth > 0 ? renderedWidth : liveWidthRef.current
+      const maxBudgetWidth = getMaxPluginDragWidth()
       liveWidthRef.current = startWidth
       setResizing(true)
       setGlobalResizing(true)
@@ -1102,7 +1124,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
       let finished = false
       const onMouseMove = (moveEvt: MouseEvent) => {
         const delta = startX - moveEvt.clientX
-        const nextWidth = clampPluginDockWidth(startWidth + delta)
+        const nextWidth = Math.min(maxBudgetWidth, clampPluginDockWidth(startWidth + delta))
         liveWidthRef.current = nextWidth
         void setWidth(nextWidth, false)
       }
@@ -1117,7 +1139,7 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
         setResizing(false)
         setGlobalResizing(false)
         if (persist) {
-          void setWidth(liveWidthRef.current, true)
+          void setWidth(Math.min(maxBudgetWidth, liveWidthRef.current), true)
         }
       }
 
@@ -1129,7 +1151,27 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
       window.addEventListener('mouseup', onMouseUp)
       window.addEventListener('blur', onBlur)
     },
-    [setWidth, setGlobalResizing]
+    [setWidth, setGlobalResizing, getMaxPluginDragWidth]
+  )
+
+  const handlePluginResizerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const action = computeResizerKeyAction('right', e.key, e.shiftKey)
+      if (!action) return
+      e.preventDefault()
+      if (action.type === 'reset') {
+        void setWidth(PLUGIN_DOCK_DEFAULT_WIDTH, true)
+        return
+      }
+      const maxBudgetWidth = getMaxPluginDragWidth()
+      const baseWidth =
+        panelRef.current && panelRef.current.offsetWidth > 0
+          ? panelRef.current.offsetWidth
+          : dockSettings.width
+      const nextWidth = Math.min(maxBudgetWidth, clampPluginDockWidth(baseWidth + action.delta))
+      void setWidth(nextWidth, true)
+    },
+    [dockSettings.width, setWidth, getMaxPluginDragWidth]
   )
 
   const handleRailDrop = async (targetId: string, position: 'before' | 'after') => {
@@ -1195,9 +1237,17 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
         {isExpanded && !isRemoteRestricted && (
           <div
             className={`plugin-dock-resizer ${resizing ? 'resizing' : ''}`}
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="调整全局插件栏宽度（双击或按 Home 复位）"
+            aria-valuenow={Math.round(renderedDrawerWidth || dockSettings.width)}
+            aria-valuemin={PLUGIN_DOCK_MIN_WIDTH}
+            aria-valuemax={PLUGIN_DOCK_MAX_WIDTH}
             onMouseDown={handleStartResize}
             onDoubleClick={() => void setWidth(PLUGIN_DOCK_DEFAULT_WIDTH, true)}
-            title={`左右拖拽调整全局插件栏宽度（240–720px），双击复位 ${PLUGIN_DOCK_DEFAULT_WIDTH}px`}
+            onKeyDown={handlePluginResizerKeyDown}
+            title={`左右拖拽调整全局插件栏宽度（${PLUGIN_DOCK_MIN_WIDTH}–${PLUGIN_DOCK_MAX_WIDTH}px），双击或按 Home 复位 ${PLUGIN_DOCK_DEFAULT_WIDTH}px`}
           />
         )}
 

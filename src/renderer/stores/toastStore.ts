@@ -1,15 +1,17 @@
 import {
   createToastStore,
+  getToastRetentionPriority,
   MAX_TOAST_COUNT,
   type ToastAction,
   type ToastInput,
   type ToastItem,
+  type ToastPauseSource,
   type ToastStoreState,
   type ToastTone
 } from '../utils/uiPrimitiveStores'
 
-export { MAX_TOAST_COUNT }
-export type { ToastAction, ToastInput, ToastItem, ToastStoreState, ToastTone }
+export { getToastRetentionPriority, MAX_TOAST_COUNT }
+export type { ToastAction, ToastInput, ToastItem, ToastPauseSource, ToastStoreState, ToastTone }
 
 export const useToastStore = createToastStore()
 
