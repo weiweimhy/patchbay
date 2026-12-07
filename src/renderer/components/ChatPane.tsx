@@ -102,6 +102,13 @@ import {
 } from '../utils/safeMarkdown'
 import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
 import { COMPOSER_MODES, getComposerModeMeta } from '../utils/composerPickerHelpers'
+import {
+  createFollowUpDrainController,
+  MAX_QUEUED_PROMPTS_PER_SESSION,
+  useFollowUpQueueStore,
+  type FollowUpDrainControllerDeps,
+  type QueuedPromptItem
+} from '../utils/followUpQueueStore'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
 import { HandoffDrawer } from './HandoffDrawer'
 import { PromptComposer } from './PromptComposer'
@@ -1043,6 +1050,7 @@ export const ChatPane: React.FC = () => {
     activeSessionId,
     selectedProjectId,
     settings,
+    loading: workspaceLoading,
     selectSession,
     createSession,
     addProjectViaDialog,
@@ -1231,6 +1239,103 @@ export const ChatPane: React.FC = () => {
     pushHistory
   } = useSessionComposer(activeSessionId, handleComposerError, seededPromptHistory)
 
+  // Per-session Follow-up Queue state & safe drain controller (P7.2)
+  const queuedItemsBySession = useFollowUpQueueStore((s) => s.itemsBySession)
+  const queuePausedBySession = useFollowUpQueueStore((s) => s.pausedBySession)
+  const activeQueuedItems = useMemo(
+    () => (activeSessionId ? queuedItemsBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, queuedItemsBySession]
+  )
+  const activeQueuePaused = activeSessionId ? queuePausedBySession[activeSessionId] ?? null : null
+  const [interruptingQueueItemId, setInterruptingQueueItemId] = useState<string | null>(null)
+  const activeSessionIdRef = useRef<string | null>(activeSessionId)
+  activeSessionIdRef.current = activeSessionId
+  const pushHistoryRef = useRef(pushHistory)
+  pushHistoryRef.current = pushHistory
+  const drainControllerRef = useRef<ReturnType<typeof createFollowUpDrainController> | null>(null)
+
+  if (!drainControllerRef.current) {
+    const controllerDeps: FollowUpDrainControllerDeps = {
+      store: useFollowUpQueueStore,
+      isSessionSending: (sid) => Boolean(useChatStore.getState().sendingBySession[sid]),
+      getPendingApprovalCount: (sid) => useChatStore.getState().approvalsBySession[sid]?.length ?? 0,
+      hasBlockingError: (sid) => {
+        const cs = useChatStore.getState()
+        const sess = useWorkspaceStore.getState().sessions.find((s) => s.id === sid)
+        return Boolean(
+          cs.recoverableErrorBySession[sid] || cs.errorBySession[sid] || sess?.status === 'error'
+        )
+      },
+      isWorkflowRunning: (sid) =>
+        (useWorkflowStore.getState().runsBySession[sid] ?? []).some((r) => r.status === 'running'),
+      isCompacting: (sid) => Boolean(useChatStore.getState().compactingBySession[sid]),
+      hasSession: (sid) => useWorkspaceStore.getState().sessions.some((s) => s.id === sid),
+      sendQueuedPrompt: async (sid, item: QueuedPromptItem) => {
+        const session = useWorkspaceStore.getState().sessions.find((s) => s.id === sid)
+        if (!session) return false
+        const textToSend = item.text.trim() || (item.attachments?.length ? '请查看附带的图片' : '')
+        if (!textToSend) return false
+        if (sid === activeSessionIdRef.current) {
+          isNearBottomRef.current = true
+        }
+        pushHistoryRef.current(textToSend, sid)
+        return useChatStore.getState().sendPrompt({
+          sessionId: sid,
+          text: textToSend,
+          mode: session.mode,
+          model: session.model,
+          attachments: item.attachments && item.attachments.length > 0 ? item.attachments : undefined
+        })
+      },
+      abortTurn: (sid) => useChatStore.getState().abortTurn(sid),
+      onDrained: (sid, _item, mode) => {
+        if (sid === activeSessionIdRef.current) {
+          isNearBottomRef.current = true
+        }
+        if (mode === 'auto') {
+          pushToast({
+            id: `followup-drained-${sid}`,
+            tone: 'info',
+            message: '已自动发送队列中的下一条追问',
+            durationMs: 2200
+          })
+        }
+      },
+      onPaused: (sid, reason) => {
+        if (sid === activeSessionIdRef.current) {
+          pushToast({
+            id: `followup-paused-${sid}`,
+            tone: 'warn',
+            message: reason,
+            durationMs: 3600
+          })
+        }
+      }
+    }
+    drainControllerRef.current = createFollowUpDrainController(controllerDeps)
+  }
+
+  // Subscribe to session envelopes so background & active sessions drain safely on clean turn.completed
+  useEffect(() => {
+    const controller = drainControllerRef.current
+    if (!controller) return
+    return transport.subscribeSessionEvents((env) => {
+      controller.handleSessionEnvelope(env)
+    })
+  }, [])
+
+  // Keep drain controller synced with already-running sessions (e.g. across reconnects or remounts)
+  useEffect(() => {
+    drainControllerRef.current?.syncRunningSessions(sendingBySession)
+  }, [sendingBySession])
+
+  // Synchronously prune persisted follow-up queues when sessions are deleted
+  useEffect(() => {
+    if (!settings || workspaceLoading) return
+    const validIds = new Set(sessions.map((s) => s.id))
+    useFollowUpQueueStore.getState().pruneSessions(validIds)
+  }, [settings, workspaceLoading, sessions])
+
   const [workflowOpen, setWorkflowOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
@@ -1281,6 +1386,7 @@ export const ChatPane: React.FC = () => {
     setSearchQuery('')
     setActiveSearchIndex(-1)
     setSearchPulse(null)
+    setInterruptingQueueItemId(null)
     if (activeSessionId) {
       void loadSession(activeSessionId)
       void loadSessionWorkflows(activeSessionId)
@@ -1538,6 +1644,29 @@ export const ChatPane: React.FC = () => {
       setDismissedErrorKey(null)
     }
   }, [isSending, displayErrorText])
+
+  // Pause follow-up queue if active session has hydrated approvals or errors (non-envelope paths)
+  useEffect(() => {
+    if (!activeSessionId || activeQueuedItems.length === 0 || activeQueuePaused) return
+    if (approvals.length > 0) {
+      drainControllerRef.current?.pauseIfBlocked(
+        activeSessionId,
+        '当前轮出现待审批操作，待发队列已自动暂停'
+      )
+    } else if (recoverableError || sessionError) {
+      drainControllerRef.current?.pauseIfBlocked(
+        activeSessionId,
+        '上一轮执行报错，待发队列已自动暂停'
+      )
+    }
+  }, [
+    activeSessionId,
+    activeQueuedItems.length,
+    activeQueuePaused,
+    approvals.length,
+    recoverableError,
+    sessionError
+  ])
 
   const errorKindLabel =
     recoverableError?.code === 'process-exited'
@@ -2313,6 +2442,7 @@ export const ChatPane: React.FC = () => {
     }
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
     setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
+    drainControllerRef.current?.markSessionRunning(sessionId)
     const ok = await sendPrompt({
       sessionId,
       text,
@@ -2329,6 +2459,119 @@ export const ChatPane: React.FC = () => {
       releaseSubmittingAttachments(submittedIds)
     }
   }
+
+  const handleEnqueueFollowUp = useCallback(() => {
+    if (!activeSession || !isSending || runningWorkflow || isCompacting || stagingCount > 0) {
+      return
+    }
+    const sessionId = activeSession.id
+    const submittedRaw = promptText
+    const text = submittedRaw.trim()
+    const currentAttachments = [...attachments]
+    if (!text && currentAttachments.length === 0) return
+
+    const { item, trimmedCount } = useFollowUpQueueStore.getState().enqueue(sessionId, {
+      text,
+      attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+    })
+    if (!item) return
+
+    setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+    if (currentAttachments.length > 0) {
+      const queuedIds = new Set(currentAttachments.map((a) => a.id))
+      setAttachments((prev) => prev.filter((a) => !queuedIds.has(a.id)), sessionId)
+    }
+    pushToast({
+      id: `followup-enqueue-${sessionId}`,
+      tone: trimmedCount > 0 ? 'warn' : 'info',
+      message:
+        trimmedCount > 0
+          ? `已加入待发队列（超出 ${MAX_QUEUED_PROMPTS_PER_SESSION} 条上限，已裁剪最早 ${trimmedCount} 条）`
+          : '已加入待发队列，当前轮正常完成后将自动发送',
+      durationMs: 2400
+    })
+  }, [
+    activeSession,
+    isSending,
+    runningWorkflow,
+    isCompacting,
+    stagingCount,
+    promptText,
+    attachments,
+    setPromptText,
+    setAttachments
+  ])
+
+  const handleAbortTurn = useCallback(async () => {
+    if (!activeSession) return
+    const sessionId = activeSession.id
+    drainControllerRef.current?.markManualAbort(sessionId)
+    await abortTurn(sessionId)
+  }, [activeSession, abortTurn])
+
+  const handleUpdateQueueItem = useCallback(
+    (itemId: string, nextText: string) => {
+      if (!activeSession) return
+      useFollowUpQueueStore.getState().updateItem(activeSession.id, itemId, nextText)
+    },
+    [activeSession]
+  )
+
+  const handleRemoveQueueItem = useCallback(
+    (itemId: string) => {
+      if (!activeSession) return
+      useFollowUpQueueStore.getState().removeItem(activeSession.id, itemId)
+    },
+    [activeSession]
+  )
+
+  const handleMoveQueueItem = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (!activeSession) return
+      useFollowUpQueueStore.getState().moveItem(activeSession.id, fromIndex, toIndex)
+    },
+    [activeSession]
+  )
+
+  const handleClearQueue = useCallback(() => {
+    if (!activeSession) return
+    useFollowUpQueueStore.getState().clearSession(activeSession.id)
+  }, [activeSession])
+
+  const handleResumeQueue = useCallback(async () => {
+    if (!activeSession) return
+    const sessionId = activeSession.id
+    const outcome = await drainControllerRef.current?.resumeAndMaybeDrain(sessionId)
+    if (outcome === 'blocked') {
+      pushToast({
+        id: `followup-resume-blocked-${sessionId}`,
+        tone: 'warn',
+        message: '已解除暂停；请先处理待审批或恢复会话异常后再发送',
+        durationMs: 3000
+      })
+    } else if (outcome === 'resumed-waiting') {
+      pushToast({
+        id: `followup-resume-${sessionId}`,
+        tone: 'info',
+        message: '已恢复自动发送，当前轮正常完成后将自动出队',
+        durationMs: 2400
+      })
+    }
+  }, [activeSession])
+
+  const handleInterruptAndSendQueueItem = useCallback(
+    async (itemId: string) => {
+      if (!activeSession || interruptingQueueItemId !== null) return
+      const sessionId = activeSession.id
+      setInterruptingQueueItemId(itemId)
+      try {
+        await drainControllerRef.current?.interruptAndSendItem(sessionId, itemId)
+      } finally {
+        setInterruptingQueueItemId((cur) => (cur === itemId ? null : cur))
+      }
+    },
+    [activeSession, interruptingQueueItemId]
+  )
 
   const handleModeChange = async (mode: UnifiedMode) => {
     if (!activeSession) return
@@ -3656,7 +3899,17 @@ export const ChatPane: React.FC = () => {
         canUseAutoMode={caps.canUseAutoMode}
         autoModeReason={caps.autoModeReason}
         onSend={handleSend}
-        onAbort={() => abortTurn(activeSession.id)}
+        onAbort={handleAbortTurn}
+        onEnqueue={handleEnqueueFollowUp}
+        queuedItems={activeQueuedItems}
+        queuePaused={activeQueuePaused}
+        interruptingQueueItemId={interruptingQueueItemId}
+        onUpdateQueueItem={handleUpdateQueueItem}
+        onRemoveQueueItem={handleRemoveQueueItem}
+        onMoveQueueItem={handleMoveQueueItem}
+        onClearQueue={handleClearQueue}
+        onResumeQueue={handleResumeQueue}
+        onInterruptAndSendQueueItem={handleInterruptAndSendQueueItem}
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
         onToggleWorkflow={() => setWorkflowOpen((v) => !v)}

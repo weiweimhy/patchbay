@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P7 自动推进中（已完成 P7.1，待执行 P7.2–P7.8）`
-- **最新交接**：[handoff/P7.1-tray-close-guard-and-notifications.md](handoff/P7.1-tray-close-guard-and-notifications.md)（P7 施工图见 [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md)）
-- **下一步直接执行**：启动 `P7.2`（运行中追问队列全链路闭环），连续推进至 `P7.8 [CHECKPOINT]` 后开展人工实机核验（`M-P7.1` / `M-P7.2`）。
+- **当前阶段**：`P7 自动推进中（已完成 P7.1–P7.2，待执行 P7.3–P7.8）`
+- **最新交接**：[handoff/P7.2-followup-queue.md](handoff/P7.2-followup-queue.md)（P7 施工图见 [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md)）
+- **下一步直接执行**：启动 `P7.3`（Thinking 假死看门狗与 Workflow 预算/轮次熔断守卫），连续推进至 `P7.8 [CHECKPOINT]` 后开展人工实机核验（`M-P7.1` / `M-P7.2`）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -45,7 +45,7 @@
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 5 / 5 *(待 M-P4.3b)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 | **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 10 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 | **P6** | 深度体验升级与状态稳定性治理 | 按需连续推进 | 9 / 9 *(待 M-P6.1/6.2)* | 根除全仓并发竞态/卸载丢状态/焦点穿透与窄宽截断；补齐会话内与文件/终端内搜索、桌面端会话变更总览、CM6 折叠未改行、左栏分组排序、Workflow 实时耗时、设置/报表防呆与移动端保活零残留（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有 42 套与 P6 新增单测零回归、完成桌面与移动真机核验 | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
-| **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 按需连续推进 | 1 / 8 *(进行中)* | 基于主流 AI 客户端社区痛点补齐关窗保护与系统托盘、OS 原生通知/DND、运行中追问队列、Thinking 假死看门狗与 Workflow 预算熔断、长会话轮次大纲与外部手改回撤强护栏、项目/会话级审批白名单与高危硬拦截、本地轮转备份与安全还原、本机 CLI 历史干净导入及多窗口/独立审阅窗（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有全部静态与功能单测零回归、完成 P7 实机核验 `M-P7.1`/`M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
+| **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 按需连续推进 | 2 / 8 *(进行中)* | 基于主流 AI 客户端社区痛点补齐关窗保护与系统托盘、OS 原生通知/DND、运行中追问队列、Thinking 假死看门狗与 Workflow 预算熔断、长会话轮次大纲与外部手改回撤强护栏、项目/会话级审批白名单与高危硬拦截、本地轮转备份与安全还原、本机 CLI 历史干净导入及多窗口/独立审阅窗（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有全部静态与功能单测零回归、完成 P7 实机核验 `M-P7.1`/`M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 
 ### 推进原则
 
@@ -136,7 +136,7 @@
 ### P7：防事故守护、长程运行效率与多窗审阅闭环 *(零新增依赖 / 零 Schema 变更)*
 
 - [x] **P7.1** 运行中关窗保护、系统托盘驻留与桌面原生通知 / 免打扰（`TrayAndCloseGuard` 活跃任务拦截与记住选择、系统托盘状态摘要与安全退出、`DesktopNotificationService` 失焦分事件防抖推送点击直达、Web Audio 轻量提示音、TitleBar DND 开关与设置页集成） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P7.1-tray-close-guard-and-notifications.md](handoff/P7.1-tray-close-guard-and-notifications.md)
-- [ ] **P7.2** 运行中追问队列（Follow-up Queue）全链路闭环（按会话隔离 `followUpQueueStore` 持久化、`PromptComposer` 运行态入队/编辑/调序/删改/插队、`ChatPane` 仅在正常完成且无待审批无报错时单次安全出队与异常/主动中止自动暂停防死锁） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [x] **P7.2** 运行中追问队列（Follow-up Queue）全链路闭环（按会话隔离 `followUpQueueStore` 持久化、`PromptComposer` 运行态入队/编辑/调序/删改/插队、`ChatPane` 仅在正常完成且无待审批无报错时单次安全出队与异常/主动中止自动暂停防死锁） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run` | 交接: [P7.2-followup-queue.md](handoff/P7.2-followup-queue.md)
 - [ ] **P7.3** Thinking 假死看门狗与 Workflow 预算/轮次熔断守卫（`TurnWatchdog` 流式心跳检测与审批态暂停、中栏非阻塞告警条与中止/一键 Resume、`WorkflowOrchestrator` `maxTotalTokens`/`maxStepsExecuted` 累计熔断跳过后续步及 `WorkflowCanvas`/`SettingsModal` 配置入口） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P7.4** 长会话轮次大纲（Turn Outline）与外部手改回撤强护栏（`turnOutline` 聚合与 `TurnOutlinePopover` 快筛/键盘跳转虚拟滚动脉冲定位、`CodeMirrorDiffView` 外部冲突态全部回撤高危强警告与「采纳当前磁盘为新基线」安全操作） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P7.5** 项目与会话级审批白名单规则与高危命令硬拦截（`ApprovalRuleEngine` 不可绕过高危命令/凭证路径硬拦截、远端强制禁自动放行、`PatchbayCore` 自动放行与审计落盘、审批卡片快捷加白与 `SettingsModal` 规则管理及 `RemotePolicyGuard` 门禁） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
