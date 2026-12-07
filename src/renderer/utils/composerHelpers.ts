@@ -170,6 +170,58 @@ export type PersistedDraftMap = Record<string, PersistedDraftEntry>
 export interface StorageLike {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
+  removeItem?(key: string): void
+}
+
+let draftStorageEpoch = 0
+const draftClearListeners = new Set<() => void>()
+
+export function getDraftStorageEpoch(): number {
+  return draftStorageEpoch
+}
+
+export function subscribeDraftClear(listener: () => void): () => void {
+  draftClearListeners.add(listener)
+  return () => {
+    draftClearListeners.delete(listener)
+  }
+}
+
+export function shouldFlushPersistedDrafts(
+  instanceEpoch: number,
+  currentEpoch: number,
+  dirty: boolean
+): boolean {
+  return dirty && instanceEpoch === currentEpoch
+}
+
+/**
+ * Clears all persisted composer drafts from storage and advances the draft epoch so
+ * any pending debounced writes or unmounting `useSessionComposer` instances cannot
+ * re-persist stale business drafts (enforcing zero business-data residue on sign-out).
+ */
+export function clearPersistedDrafts(customStorage?: StorageLike | null): number {
+  draftStorageEpoch += 1
+  const storage = resolveStorage(customStorage)
+  if (storage) {
+    try {
+      if (typeof storage.removeItem === 'function') {
+        storage.removeItem(DRAFT_STORAGE_KEY)
+      } else {
+        storage.setItem(DRAFT_STORAGE_KEY, '{}')
+      }
+    } catch {
+      // Ignore quota or private-mode storage errors
+    }
+  }
+  for (const listener of [...draftClearListeners]) {
+    try {
+      listener()
+    } catch {
+      // Isolate listener errors
+    }
+  }
+  return draftStorageEpoch
 }
 
 function resolveStorage(custom?: StorageLike | null): StorageLike | null {

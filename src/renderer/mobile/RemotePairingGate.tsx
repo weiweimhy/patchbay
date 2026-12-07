@@ -1,4 +1,5 @@
 import { resetAllWorkspaceStores } from '../stores/remoteHostStore'
+import { clearPersistedDrafts } from '../hooks/useSessionComposer'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ClipboardPaste, Globe, Pencil, RefreshCw, ShieldAlert, Wifi, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
@@ -130,11 +131,29 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   const [retryNowTick, setRetryNowTick] = useState(() => Date.now())
 
   const wsRef = useRef<WebSocketTransport | null>(null)
+  const credentialRef = useRef<StoredMobileCredential | null>(credential)
+  credentialRef.current = credential
+  const healthProbeSeqRef = useRef(0)
 
   const teardownTransport = useCallback((clearCreds: boolean, notice?: string) => {
+    healthProbeSeqRef.current += 1
+    setProbingHealth(false)
+    const prevCred = credentialRef.current
     if (clearCreds) {
       clearStoredMobileCredential()
+      clearPersistedDrafts()
       setCredential(null)
+      if (prevCred?.baseUrl) {
+        setBaseUrlInput(prevCred.baseUrl)
+      }
+      if (prevCred?.deviceName) {
+        setDeviceNameInput(prevCred.deviceName)
+      }
+      setGateError(null)
+      setHealthResult(null)
+      setCodeInput('')
+      setQrPasteInput('')
+      setShowQrPaste(false)
     }
     const existing = wsRef.current
     wsRef.current = null
@@ -228,6 +247,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   }
 
   const handleTestConnectivity = async () => {
+    const reqId = ++healthProbeSeqRef.current
     setGateError(null)
     setHealthResult(null)
     const rawTarget = baseUrlInput.trim() || getDefaultOriginUrl()
@@ -238,16 +258,21 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
     setProbingHealth(true)
     try {
       const result = await probeGatewayHealth(completed)
+      if (healthProbeSeqRef.current !== reqId) return
       setHealthResult(result)
       if (result.ok) {
         setBaseUrlInput(result.baseUrl)
       }
     } finally {
-      setProbingHealth(false)
+      if (healthProbeSeqRef.current === reqId) {
+        setProbingHealth(false)
+      }
     }
   }
 
   const applyQrPayloadText = (rawText: string) => {
+    healthProbeSeqRef.current += 1
+    setProbingHealth(false)
     setGateError(null)
     setHealthResult(null)
     const parsed = parsePairingQrPayload(rawText)
@@ -288,6 +313,8 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   }
 
   const handleSelectRecentHost = (host: RecentMobileHost) => {
+    healthProbeSeqRef.current += 1
+    setProbingHealth(false)
     setBaseUrlInput(host.baseUrl)
     if (host.deviceName) {
       setDeviceNameInput(host.deviceName)
@@ -426,15 +453,16 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
               <label className="mobile-field">
                 <span>修改目标主机地址（隧道域名变化时可直接更新）</span>
                 <input
-                  type="url"
+                  type="text"
                   inputMode="url"
                   autoCapitalize="none"
                   autoCorrect="off"
+                  spellCheck={false}
                   value={editHostUrlInput}
                   onChange={(e) => setEditHostUrlInput(e.target.value)}
                   onBlur={() => {
                     const completed = completeGatewayBaseUrl(editHostUrlInput)
-                    if (completed) setEditHostUrlInput(completed)
+                    if (completed && completed !== editHostUrlInput) setEditHostUrlInput(completed)
                   }}
                   placeholder="https://my-pc.tailnet.ts.net"
                   required
@@ -558,6 +586,8 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
                 spellCheck={false}
                 value={baseUrlInput}
                 onChange={(e) => {
+                  healthProbeSeqRef.current += 1
+                  setProbingHealth(false)
                   setBaseUrlInput(e.target.value)
                   if (healthResult) setHealthResult(null)
                 }}
@@ -601,7 +631,6 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
               autoCapitalize="characters"
               autoCorrect="off"
               spellCheck={false}
-              maxLength={9}
               className={`mobile-code-input ${codeState.status === 'invalid-chars' ? 'is-invalid' : codeState.status === 'valid' ? 'is-valid' : ''}`}
               value={codeInput}
               onChange={(e) => setCodeInput(formatPairingCodeInput(e.target.value))}

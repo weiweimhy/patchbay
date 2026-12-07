@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Plus, RefreshCw, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
@@ -28,8 +28,8 @@ const MODE_LABEL: Record<UnifiedMode, string> = {
   auto: '自动'
 }
 
-function formatRelativeTime(ts: number): string {
-  const diff = Math.max(0, Date.now() - ts)
+function formatRelativeTime(ts: number, now = Date.now()): string {
+  const diff = Math.max(0, now - ts)
   const mins = Math.floor(diff / 60_000)
   if (mins < 1) return '刚刚'
   if (mins < 60) return `${mins} 分钟前`
@@ -50,6 +50,8 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
     selectedProjectId,
     activeSessionId,
     settings,
+    loading: workspaceLoading,
+    error: workspaceError,
     selectProject,
     createSession,
     refreshWorkspace
@@ -60,6 +62,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
   const [projectFilter, setProjectFilter] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [relativeNow, setRelativeNow] = useState(() => Date.now())
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [newProjectId, setNewProjectId] = useState<string>('')
   const [newEngine, setNewEngine] = useState<EngineId>(settings?.defaultEngine ?? 'agy')
@@ -67,6 +70,12 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
   const [newTitle, setNewTitle] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const timer = window.setInterval(() => setRelativeNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const allowedModes = useMemo(() => getAllowedMobileModes(policy), [policy])
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects])
@@ -175,8 +184,16 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
           className="primary mobile-touch-btn"
           disabled={readOnlyDegraded || projects.length === 0}
           onClick={() => {
-            setNewProjectId(selectedProjectId ?? projects[0]?.id ?? '')
-            setShowCreateForm((v) => !v)
+            setCreateError(null)
+            if (!showCreateForm) {
+              setNewProjectId(selectedProjectId ?? projects[0]?.id ?? '')
+              setNewEngine(settings?.defaultEngine ?? 'agy')
+              const preferredMode = settings?.defaultMode ?? 'approve-edits'
+              setNewMode(allowedModes.includes(preferredMode) ? preferredMode : 'approve-edits')
+              setShowCreateForm(true)
+            } else {
+              setShowCreateForm(false)
+            }
           }}
         >
           <Plus size={14} />
@@ -184,18 +201,36 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
         </button>
       </div>
 
-      {refreshError && (
+      {(refreshError || workspaceError) && (
         <div className="mobile-error-banner mobile-dismissible-banner">
-          <span>刷新失败：{refreshError}</span>
-          <button
-            type="button"
-            className="mobile-inline-close"
-            aria-label="关闭刷新错误提示"
-            onClick={() => setRefreshError(null)}
-          >
-            <X size={14} />
-          </button>
+          <span>
+            {refreshError ? `刷新失败：${refreshError}` : `工作区同步异常：${workspaceError}`}
+          </span>
+          <div className="mobile-banner-actions">
+            <button
+              type="button"
+              className="mobile-inline-retry"
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
+            >
+              {refreshing ? '重试中…' : '重试'}
+            </button>
+            {refreshError && (
+              <button
+                type="button"
+                className="mobile-inline-close"
+                aria-label="关闭刷新错误提示"
+                onClick={() => setRefreshError(null)}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
         </div>
+      )}
+
+      {workspaceLoading && projects.length === 0 && sessions.length === 0 && (
+        <div className="mobile-empty-card">正在加载工作区项目与会话…</div>
       )}
 
       {showCreateForm && (
@@ -252,7 +287,14 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
             </div>
           )}
           <div className="mobile-row-actions">
-            <button type="button" className="mobile-touch-btn" onClick={() => setShowCreateForm(false)}>
+            <button
+              type="button"
+              className="mobile-touch-btn"
+              onClick={() => {
+                setCreateError(null)
+                setShowCreateForm(false)
+              }}
+            >
               取消
             </button>
             <button type="submit" className="primary mobile-touch-btn" disabled={creating}>
@@ -276,6 +318,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const proj = projectById.get(s.projectId)
               const pendingCount = approvalsBySession[s.id]?.length ?? 0
               const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
+              const isUnread = s.unread || s.status === 'completed-unread'
               const effectiveStatusLabel = isWaiting ? '等审批' : STATUS_LABEL[s.status]
               return (
                 <button
@@ -295,11 +338,24 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
                       <span className="mobile-approval-pill">待审批 {pendingCount}</span>
                     )}
                     {s.pinned && <span className="badge">Pin</span>}
+                    {isUnread && <span className="mobile-unread-dot" title="未读" />}
                   </div>
                   <div className="mobile-session-title">{s.title}</div>
+                  {s.tags && s.tags.length > 0 && (
+                    <div className="mobile-session-tags">
+                      {s.tags.slice(0, 3).map((tag) => (
+                        <span key={tag} className="mobile-tag-pill">
+                          #{tag}
+                        </span>
+                      ))}
+                      {s.tags.length > 3 && (
+                        <span className="mobile-tag-pill">+{s.tags.length - 3}</span>
+                      )}
+                    </div>
+                  )}
                   <div className="mobile-session-meta">
                     <span>模式：{MODE_LABEL[s.mode]}</span>
-                    <span>{formatRelativeTime(s.lastActiveAt)}</span>
+                    <span>{formatRelativeTime(s.lastActiveAt, relativeNow)}</span>
                   </div>
                 </button>
               )
@@ -362,6 +418,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const proj = projectById.get(s.projectId)
               const pendingCount = approvalsBySession[s.id]?.length ?? 0
               const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
+              const isUnread = s.unread || s.status === 'completed-unread'
               return (
                 <button
                   key={s.id}
@@ -381,12 +438,24 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
                     {pendingCount > 0 && (
                       <span className="mobile-approval-pill">待审批 {pendingCount}</span>
                     )}
-                    {s.unread && <span className="mobile-unread-dot" title="未读" />}
+                    {isUnread && <span className="mobile-unread-dot" title="未读" />}
                   </div>
                   <div className="mobile-session-title">{s.title}</div>
+                  {s.tags && s.tags.length > 0 && (
+                    <div className="mobile-session-tags">
+                      {s.tags.slice(0, 3).map((tag) => (
+                        <span key={tag} className="mobile-tag-pill">
+                          #{tag}
+                        </span>
+                      ))}
+                      {s.tags.length > 3 && (
+                        <span className="mobile-tag-pill">+{s.tags.length - 3}</span>
+                      )}
+                    </div>
+                  )}
                   <div className="mobile-session-meta">
                     <span>{s.model ?? '默认模型'}</span>
-                    <span>{formatRelativeTime(s.lastActiveAt)}</span>
+                    <span>{formatRelativeTime(s.lastActiveAt, relativeNow)}</span>
                   </div>
                 </button>
               )

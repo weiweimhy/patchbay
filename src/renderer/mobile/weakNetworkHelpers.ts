@@ -9,6 +9,8 @@ export const COMMIT_LOG_PAGE_SIZE = 20
 export const DEFAULT_DIFF_HUNKS_PER_PAGE = 6
 export const DEFAULT_DIFF_LINES_PER_HUNK = 80
 export const LARGE_COMMIT_PATCH_MAX_CHARS = 24_000
+export const DATA_SAVER_COMMIT_PATCH_MAX_CHARS = 6_000
+export const COMMIT_PATCH_EXPAND_STEP_CHARS = 24_000
 export const MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES = 30
 export const MOBILE_CHAT_LOAD_MORE_STEP = 30
 
@@ -214,6 +216,8 @@ export interface CommitDiffPreviewItem {
   removedLines: number
   previewText: string
   truncated: boolean
+  totalChars: number
+  remainingChars: number
   notice: string | null
 }
 
@@ -237,11 +241,16 @@ function buildCompactPatchFallback(diff: VcsFileDiff): string {
 
 export function evaluateCommitDiffDegradation(
   diffs: VcsFileDiff[],
-  opts: { dataSaverMode?: boolean; maxPreviewChars?: number } = {}
+  opts: {
+    dataSaverMode?: boolean
+    maxPreviewChars?: number
+    expandedCharsByPath?: Readonly<Record<string, number>>
+  } = {}
 ): CommitDiffPreviewItem[] {
-  const maxPreviewChars = Math.max(
+  const baseMaxChars = Math.max(
     1024,
-    opts.maxPreviewChars ?? (opts.dataSaverMode ? 6_000 : LARGE_COMMIT_PATCH_MAX_CHARS)
+    opts.maxPreviewChars ??
+      (opts.dataSaverMode ? DATA_SAVER_COMMIT_PATCH_MAX_CHARS : LARGE_COMMIT_PATCH_MAX_CHARS)
   )
 
   return diffs.map((diff) => {
@@ -259,11 +268,22 @@ export function evaluateCommitDiffDegradation(
       else if (line.startsWith('-') && !line.startsWith('---')) removedLines += 1
     }
 
-    const truncated = isLargeFile || rawPatch.length > maxPreviewChars
-    const previewText = truncated ? rawPatch.slice(0, maxPreviewChars) : rawPatch
+    const perFileOverride = opts.expandedCharsByPath?.[diff.relPath]
+    const effectiveLimit =
+      typeof perFileOverride === 'number' && Number.isFinite(perFileOverride) && perFileOverride > 0
+        ? Math.max(baseMaxChars, Math.floor(perFileOverride))
+        : baseMaxChars
+
+    const totalChars = rawPatch.length
+    const isCharClipped = totalChars > effectiveLimit
+    const truncated = isCharClipped || (isLargeFile && !perFileOverride)
+    const previewText = isCharClipped ? rawPatch.slice(0, effectiveLimit) : rawPatch
+    const remainingChars = Math.max(0, totalChars - previewText.length)
     const notice = isLargeFile
-      ? `该提交文件体积 ${formatByteSize(bytes)} 超过 200 KB，已自动截断预览（+${addedLines} / -${removedLines} 行）。`
-      : truncated
+      ? remainingChars > 0
+        ? `该提交文件体积 ${formatByteSize(bytes)} 超过 200 KB，已按只读片段截断预览（+${addedLines} / -${removedLines} 行）。`
+        : `该提交文件体积 ${formatByteSize(bytes)} 超过 200 KB，已展开全部补丁内容（+${addedLines} / -${removedLines} 行）。`
+      : remainingChars > 0
         ? '补丁内容较长，移动端已按只读片段截断展示。'
         : null
 
@@ -276,6 +296,8 @@ export function evaluateCommitDiffDegradation(
       removedLines,
       previewText,
       truncated,
+      totalChars,
+      remainingChars,
       notice
     }
   })
@@ -286,6 +308,42 @@ export interface CommitLogPageMergeResult {
   nextOffset: number
   hasMore: boolean
   addedCount: number
+}
+
+export interface CommitLogPaginationState {
+  items: VcsCommit[]
+  offset: number
+  hasMore: boolean
+}
+
+export function createInitialCommitLogState(): CommitLogPaginationState {
+  return {
+    items: [],
+    offset: 0,
+    hasMore: true
+  }
+}
+
+/**
+ * Pure atomic reducer for paginated Commit Log updates, eliminating impure nested setState calls.
+ */
+export function reduceCommitLogPage(
+  prev: CommitLogPaginationState,
+  incoming: VcsCommit[],
+  reset: boolean,
+  pageSize = COMMIT_LOG_PAGE_SIZE
+): CommitLogPaginationState {
+  const merged = mergeCommitLogPage(
+    reset ? [] : prev.items,
+    incoming,
+    reset ? 0 : prev.offset,
+    pageSize
+  )
+  return {
+    items: merged.items,
+    offset: merged.nextOffset,
+    hasMore: merged.hasMore
+  }
 }
 
 /**

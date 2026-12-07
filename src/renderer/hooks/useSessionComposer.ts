@@ -10,21 +10,27 @@ import {
 import type { StagedAttachment } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
+  clearPersistedDrafts,
   DRAFT_DEBOUNCE_MS,
   extractClipboardImageFiles,
   formatHandoffBytes,
+  getDraftStorageEpoch,
   MAX_IMAGE_ATTACHMENT_BYTES,
   MAX_PROMPT_HISTORY,
   mergeRestoredAttachmentsAndPreviews,
   mergeSeededPromptHistory,
   pruneOrphanPreviewUrls,
   readPersistedDrafts,
+  shouldFlushPersistedDrafts,
+  subscribeDraftClear,
   toDraftTextRecord,
   upsertPersistedDraft,
   validateImageAttachments,
   writePersistedDrafts,
   type PersistedDraftMap
 } from '../utils/composerHelpers'
+
+export { clearPersistedDrafts }
 
 function inferImageMimeType(file: File): string {
   if (file.type && file.type.startsWith('image/')) {
@@ -72,32 +78,57 @@ export function useSessionComposer(
   const [historyBySession, setHistoryBySession] = useState<Record<string, string[]>>({})
   const persistTimerRef = useRef<number | null>(null)
   const dirtyPersistRef = useRef(false)
+  const draftEpochRef = useRef<number>(getDraftStorageEpoch())
   const submittingIdsRef = useRef<Set<string>>(new Set())
   const key = sessionId ?? ''
 
   const scheduleDraftPersist = useCallback(() => {
+    draftEpochRef.current = getDraftStorageEpoch()
     dirtyPersistRef.current = true
     if (typeof window === 'undefined') return
     if (persistTimerRef.current !== null) {
       window.clearTimeout(persistTimerRef.current)
     }
+    const scheduledEpoch = draftEpochRef.current
     persistTimerRef.current = window.setTimeout(() => {
       persistTimerRef.current = null
-      if (!dirtyPersistRef.current) return
+      if (!shouldFlushPersistedDrafts(scheduledEpoch, getDraftStorageEpoch(), dirtyPersistRef.current)) {
+        dirtyPersistRef.current = false
+        return
+      }
       dirtyPersistRef.current = false
       writePersistedDrafts(persistedMapRef.current ?? {})
     }, DRAFT_DEBOUNCE_MS)
   }, [])
 
   useEffect(() => {
-    return () => {
+    const unsubClear = subscribeDraftClear(() => {
       if (persistTimerRef.current !== null) {
         window.clearTimeout(persistTimerRef.current)
         persistTimerRef.current = null
       }
-      if (dirtyPersistRef.current) {
+      dirtyPersistRef.current = false
+      persistedMapRef.current = {}
+      draftEpochRef.current = getDraftStorageEpoch()
+      setDrafts({})
+    })
+    return () => {
+      unsubClear()
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current)
+        persistTimerRef.current = null
+      }
+      if (
+        shouldFlushPersistedDrafts(
+          draftEpochRef.current,
+          getDraftStorageEpoch(),
+          dirtyPersistRef.current
+        )
+      ) {
         dirtyPersistRef.current = false
         writePersistedDrafts(persistedMapRef.current ?? {})
+      } else {
+        dirtyPersistRef.current = false
       }
     }
   }, [])

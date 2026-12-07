@@ -14,7 +14,9 @@ import { TitleBar } from './components/TitleBar'
 import { ToastHost } from './components/ToastHost'
 import { UsageReportModal } from './components/UsageReportModal'
 import { MobilePwaShell } from './mobile/MobilePwaShell'
+import type { StoredMobileCredential } from './mobile/mobileCredentials'
 import {
+  detectInitialMobileLock,
   MOBILE_BREAKPOINT_PX,
   shouldUseMobileView,
   type ViewportViewOverride
@@ -73,9 +75,30 @@ function readLocationSearch(): string {
   return window.location?.search ?? ''
 }
 
+function detectStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false
+  const standaloneDisplay = Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches)
+  const iosStandalone = Boolean(
+    typeof navigator !== 'undefined' &&
+      (navigator as Navigator & { standalone?: boolean }).standalone
+  )
+  return standaloneDisplay || iosStandalone
+}
+
+function detectCoarsePointer(): boolean {
+  if (typeof window === 'undefined') return false
+  const coarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
+  const touchPoints =
+    typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number'
+      ? navigator.maxTouchPoints > 0
+      : false
+  return coarse || touchPoints
+}
+
 interface WorkspaceRuntimeViewProps {
   isLocalElectron: boolean
   browserConnectionState: WsConnectionState | null
+  browserCredential?: StoredMobileCredential | null
   onBrowserRetryReconnect?: () => Promise<void> | void
   onSignOut?: () => void
 }
@@ -83,6 +106,7 @@ interface WorkspaceRuntimeViewProps {
 const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   isLocalElectron,
   browserConnectionState,
+  browserCredential = null,
   onBrowserRetryReconnect,
   onSignOut
 }) => {
@@ -128,6 +152,15 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   } | null>(null)
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth)
+  const [stickyMobileLock] = useState<boolean>(() =>
+    detectInitialMobileLock({
+      hasLocalIpc: isLocalElectron,
+      viewportWidth: readViewportWidth(),
+      search: readLocationSearch(),
+      isStandalonePwa: detectStandalonePwa(),
+      isCoarsePointer: detectCoarsePointer()
+    })
+  )
   const [manualOverride, setManualOverride] = useState<ViewportViewOverride>(null)
   const [mobileSyncNotice, setMobileSyncNotice] = useState<string | null>(null)
   const mobileSyncTimerRef = useRef<number | null>(null)
@@ -148,7 +181,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     hasLocalIpc: isLocalElectron,
     viewportWidth,
     search: readLocationSearch(),
-    manualOverride
+    manualOverride,
+    stickyMobileLock
   })
 
   // Global IDE-grade keyboard shortcuts with IME, repeat, modal-stack, and xterm terminal protection
@@ -507,6 +541,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <>
         <MobilePwaShell
           connectionState={effectiveConnectionState}
+          hostUrl={browserCredential?.baseUrl ?? effectiveConnectionState?.baseUrl ?? null}
+          deviceName={browserCredential?.deviceName ?? effectiveConnectionState?.deviceName ?? null}
           isRemoteMode={!isLocalElectron}
           canSwitchToDesktop={canSwitchToDesktop}
           onSwitchToDesktop={() => setManualOverride('desktop')}
@@ -602,10 +638,11 @@ export const App: React.FC = () => {
   if (!isLocalElectron) {
     return (
       <RemotePairingGate>
-        {({ wsTransport, connectionState, onSignOut }) => (
+        {({ wsTransport, connectionState, credential, onSignOut }) => (
           <WorkspaceRuntimeView
             isLocalElectron={false}
             browserConnectionState={connectionState}
+            browserCredential={credential}
             onBrowserRetryReconnect={async () => {
               await wsTransport.connect()
             }}

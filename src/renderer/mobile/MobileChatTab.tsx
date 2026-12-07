@@ -1,11 +1,14 @@
 import { useSessionComposer } from '../hooks/useSessionComposer'
 import { handleMarkdownLink } from '../hooks/markdownLink'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   FileDiff,
   ImagePlus,
+  Paperclip,
   ShieldAlert,
   Terminal,
   X
@@ -15,11 +18,13 @@ import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type { ChatMessage, PendingApproval } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
+import { copyToClipboard } from '../utils/clipboard'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import {
   MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES,
   MOBILE_CHAT_LOAD_MORE_STEP,
   extractApprovalHighlightPreview,
+  formatByteSize,
   getAllowedMobileModes,
   requiresTwoStepMobileApproval,
   sliceVisibleChatMessages
@@ -109,6 +114,21 @@ const MobileMessageCard: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) =
           </div>
         </details>
       )}
+      {msg.attachments && msg.attachments.length > 0 && (
+        <div className="mobile-msg-attachments" aria-label="已发送附件">
+          {msg.attachments.map((att) => (
+            <span key={att.id} className="mobile-msg-attachment-tag" title={att.fileName}>
+              <Paperclip size={12} aria-hidden="true" />
+              <span className="ellipsis mobile-msg-attachment-name">{att.fileName}</span>
+              {att.size > 0 && (
+                <span className="mobile-msg-attachment-size">
+                  {formatByteSize(att.size)}
+                </span>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
       {msg.content && <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />}
       {msg.warnings && msg.warnings.length > 0 && (
         <div className="mobile-warn-list">
@@ -153,6 +173,8 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null)
   const [armedApprovalId, setArmedApprovalId] = useState<string | null>(null)
+  const [approvalDockCollapsed, setApprovalDockCollapsed] = useState(false)
+  const [aborting, setAborting] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
   const {
     draft,
@@ -173,6 +195,13 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   const streamRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const composingRef = useRef(false)
+  const blurTimerRef = useRef<number | null>(null)
+  const activeSessionIdRef = useRef<string | null>(activeSessionId)
+  activeSessionIdRef.current = activeSessionId
+  const prevApprovalCountRef = useRef(0)
+  const pendingPrependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const isNearBottomRef = useRef(true)
 
   const activeSession = useMemo(
@@ -190,6 +219,10 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setLocalError(null)
     setLinkLocation(null)
     setArmedApprovalId(null)
+    setApprovalDockCollapsed(false)
+    setAborting(false)
+    prevApprovalCountRef.current = 0
+    pendingPrependAnchorRef.current = null
     setVisibleMessageCount(MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES)
     isNearBottomRef.current = true
     setShowScrollToBottom(false)
@@ -207,9 +240,13 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     return () => window.clearTimeout(timer)
   }, [armedApprovalId])
 
-  // Ensure parent tabbar restores if component unmounts while textarea is focused
+  // Ensure parent tabbar restores and pending blur timer cancels if component unmounts
   useEffect(() => {
     return () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current)
+        blurTimerRef.current = null
+      }
       onComposerFocusChange?.(false)
     }
   }, [onComposerFocusChange])
@@ -245,6 +282,28 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     [streaming?.text]
   )
 
+  // Auto-expand approval dock when new pending approvals arrive
+  useEffect(() => {
+    if (approvals.length > prevApprovalCountRef.current) {
+      setApprovalDockCollapsed(false)
+    }
+    prevApprovalCountRef.current = approvals.length
+  }, [approvals.length])
+
+  useEffect(() => {
+    if (!isSending) {
+      setAborting(false)
+    }
+  }, [isSending])
+
+  // Auto-grow mobile composer textarea smoothly up to 128px
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(128, Math.max(44, el.scrollHeight))}px`
+  }, [draft, activeSessionId])
+
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     isNearBottomRef.current = true
     setShowScrollToBottom(false)
@@ -260,8 +319,19 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setShowScrollToBottom(!nearBottom && el.scrollHeight > el.clientHeight + 120)
   }, [])
 
+  // Compensate scrollTop delta after prepending earlier messages so reading position never jumps
+  useLayoutEffect(() => {
+    const anchor = pendingPrependAnchorRef.current
+    const el = streamRef.current
+    if (!anchor || !el) return
+    pendingPrependAnchorRef.current = null
+    const heightDelta = Math.max(0, el.scrollHeight - anchor.scrollHeight)
+    el.scrollTop = anchor.scrollTop + heightDelta
+    handleStreamScroll()
+  }, [paginatedMessages.visible.length, handleStreamScroll])
+
   useEffect(() => {
-    if (!isNearBottomRef.current) return
+    if (!isNearBottomRef.current || pendingPrependAnchorRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
   }, [
     messages.length,
@@ -326,6 +396,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault()
+    const targetSessionId = activeSession.id
     const submittedRaw = draft
     const text = submittedRaw.trim()
     if (!text || isSending || readOnlyDegraded) return
@@ -336,16 +407,67 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const ok = await sendPrompt({
-      sessionId: activeSession.id,
+      sessionId: targetSessionId,
       text,
       attachments: currentAttachments.length ? currentAttachments : undefined,
       mode: effectiveMode
     })
     if (ok) {
-      setDraft((prev) => (prev === submittedRaw ? '' : prev))
-      setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)))
-      scrollToBottom('smooth')
+      setDraft((prev) => (prev === submittedRaw ? '' : prev), targetSessionId)
+      setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), targetSessionId)
+      if (activeSessionIdRef.current === targetSessionId) {
+        scrollToBottom('smooth')
+      }
     }
+  }
+
+  const handleAbortTurn = async () => {
+    if (aborting || readOnlyDegraded) return
+    setAborting(true)
+    setLocalError(null)
+    try {
+      await abortTurn(activeSession.id)
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAborting(false)
+    }
+  }
+
+  const handleLoadEarlier = () => {
+    const el = streamRef.current
+    if (el) {
+      pendingPrependAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop
+      }
+    }
+    isNearBottomRef.current = false
+    setVisibleMessageCount((cur) => cur + MOBILE_CHAT_LOAD_MORE_STEP)
+  }
+
+  const handleComposerFocus = () => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current)
+      blurTimerRef.current = null
+    }
+    onComposerFocusChange?.(true)
+  }
+
+  const handleComposerBlur = () => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current)
+    }
+    blurTimerRef.current = window.setTimeout(() => {
+      blurTimerRef.current = null
+      onComposerFocusChange?.(false)
+    }, 160)
+  }
+
+  const preventComposerBlur = (
+    e: React.PointerEvent<HTMLButtonElement> | React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.preventDefault()
   }
 
   const handlePickGalleryImages = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -382,12 +504,22 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     if (copyBtn) {
       const codeEl = copyBtn.closest('.md-code-block')?.querySelector('pre code')
       const text = codeEl?.textContent ?? ''
-      if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(text).then(() => {
-          copyBtn.textContent = '已复制'
-          window.setTimeout(() => {
-            copyBtn.textContent = '复制'
-          }, 1500)
+      if (text) {
+        void copyToClipboard(text).then((copied) => {
+          if (copied) {
+            copyBtn.textContent = '已复制'
+            window.setTimeout(() => {
+              copyBtn.textContent = '复制'
+            }, 1500)
+          } else {
+            copyBtn.textContent = '复制失败'
+            setLocalError(
+              '当前环境无法自动写入剪贴板（HTTP 非安全上下文或权限受限），请长按代码块手动复制。'
+            )
+            window.setTimeout(() => {
+              copyBtn.textContent = '复制'
+            }, 1800)
+          }
         })
       }
       return
@@ -409,15 +541,29 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     <div className="mobile-chat-layout" onClick={handleContainerClick}>
       {linkLocation && (
         <div role="status" className="mobile-link-status">
-          <span className="ellipsis">{linkLocation}</span>
-          <button
-            type="button"
-            className="mobile-inline-close"
-            aria-label="关闭链接提示"
-            onClick={() => setLinkLocation(null)}
-          >
-            <X size={14} />
-          </button>
+          <span className="ellipsis mobile-link-status-text">{linkLocation}</span>
+          <div className="mobile-link-status-actions">
+            {onOpenChanges && (
+              <button
+                type="button"
+                className="ghost mobile-link-action-btn"
+                onClick={() => {
+                  setLinkLocation(null)
+                  onOpenChanges()
+                }}
+              >
+                去改动页查看
+              </button>
+            )}
+            <button
+              type="button"
+              className="mobile-inline-close"
+              aria-label="关闭链接提示"
+              onClick={() => setLinkLocation(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -519,9 +665,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             <button
               type="button"
               className="mobile-load-earlier-btn"
-              onClick={() =>
-                setVisibleMessageCount((cur) => cur + MOBILE_CHAT_LOAD_MORE_STEP)
-              }
+              onClick={handleLoadEarlier}
             >
               加载更早消息（还有 {paginatedMessages.hiddenCount} 条）
             </button>
@@ -588,17 +732,45 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
         )}
       </div>
 
-      {/* Fixed Docked Pending Approval Overlay (separated from scroll stream + two-step guard) */}
+      {/* Fixed Docked Pending Approval Overlay (separated from scroll stream + two-step guard + collapsible) */}
       {approvals.length > 0 && (
-        <section className="mobile-approval-dock" aria-label="待审批浮层">
+        <section
+          className={`mobile-approval-dock ${approvalDockCollapsed ? 'is-collapsed' : ''}`}
+          aria-label="待审批浮层"
+        >
           <div className="mobile-approval-dock-bar">
             <span className="mobile-approval-dock-title">
               <ShieldAlert size={14} />
               待审批请求（{approvals.length}）
             </span>
-            <span className="mobile-muted-hint">写入与命令放行需二次点击确认</span>
+            <div className="mobile-approval-dock-bar-right">
+              {!approvalDockCollapsed && (
+                <span className="mobile-muted-hint mobile-approval-dock-tip">
+                  写入与命令放行需二次点击确认
+                </span>
+              )}
+              <button
+                type="button"
+                className="ghost mobile-approval-collapse-btn"
+                aria-expanded={!approvalDockCollapsed}
+                onClick={() => setApprovalDockCollapsed((v) => !v)}
+              >
+                {approvalDockCollapsed ? (
+                  <>
+                    <ChevronUp size={15} />
+                    <span>展开</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown size={15} />
+                    <span>收起</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-          <div className="mobile-approval-dock-list">
+          {!approvalDockCollapsed && (
+            <div className="mobile-approval-dock-list">
             {approvals.map((approval) => {
               const busy = approvalBusyId === approval.requestId
               const isArmed = armedApprovalId === approval.requestId
@@ -671,7 +843,8 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
                 </div>
               )
             })}
-          </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -712,19 +885,29 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             aria-label="从相册选择图片"
             title="从相册选择图片"
             disabled={readOnlyDegraded || isSending}
+            onPointerDown={preventComposerBlur}
+            onMouseDown={preventComposerBlur}
             onClick={() => fileInputRef.current?.click()}
           >
             <ImagePlus size={19} />
           </button>
           <textarea
-            rows={2}
+            ref={textareaRef}
+            rows={1}
             onPaste={handlePaste}
             value={draft}
             disabled={readOnlyDegraded}
-            onFocus={() => onComposerFocusChange?.(true)}
-            onBlur={() => onComposerFocusChange?.(false)}
+            onFocus={handleComposerFocus}
+            onBlur={handleComposerBlur}
+            onCompositionStart={() => {
+              composingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+            }}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || composingRef.current) return
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault()
                 void handleSend()
@@ -740,16 +923,20 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             <button
               type="button"
               className="danger mobile-send-btn"
-              disabled={readOnlyDegraded}
-              onClick={() => void abortTurn(activeSession.id)}
+              disabled={readOnlyDegraded || aborting}
+              onPointerDown={preventComposerBlur}
+              onMouseDown={preventComposerBlur}
+              onClick={() => void handleAbortTurn()}
             >
-              停止
+              {aborting ? '停止中…' : '停止'}
             </button>
           ) : (
             <button
               type="submit"
               className="primary mobile-send-btn"
               disabled={!draft.trim() || readOnlyDegraded}
+              onPointerDown={preventComposerBlur}
+              onMouseDown={preventComposerBlur}
             >
               发送
             </button>

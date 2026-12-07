@@ -540,12 +540,15 @@ export function clearStoredMobileCredential(storage?: Pick<Storage, 'removeItem'
   }
 }
 
+export const PAIRING_EXCHANGE_TIMEOUT_MS = 12_000
+
 export interface ExchangePairingInput {
   baseUrl: string
   code: string
   deviceName: string
   deviceKind?: RemoteDeviceKind
   fetchImpl?: typeof fetch
+  timeoutMs?: number
 }
 
 export async function exchangePairingCode(input: ExchangePairingInput): Promise<PairExchangeResponse> {
@@ -553,6 +556,10 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
   const code = normalizePairingCode(input.code)
   const deviceName = input.deviceName.trim()
   const deviceKind: RemoteDeviceKind = input.deviceKind ?? 'mobile-pwa'
+  const timeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs >= 0
+      ? input.timeoutMs
+      : PAIRING_EXCHANGE_TIMEOUT_MS
 
   if (!PAIRING_CODE_RE.test(code)) {
     throw new Error('请输入有效的 8 位配对码')
@@ -567,6 +574,14 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
   }
 
   const endpoint = `${baseUrl}/api/pair/exchange`
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort()
+        }, timeoutMs)
+      : null
+
   let response: Response
   try {
     response = await doFetch(endpoint, {
@@ -576,6 +591,7 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
         'Content-Type': 'application/json'
       },
       cache: 'no-store',
+      signal: controller?.signal,
       body: JSON.stringify({
         code,
         deviceName,
@@ -583,9 +599,18 @@ export async function exchangePairingCode(input: ExchangePairingInput): Promise<
       })
     })
   } catch (err) {
+    const aborted =
+      (controller?.signal.aborted ?? false) ||
+      (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)))
+    if (aborted) {
+      const secs = Math.max(1, Math.round(timeoutMs / 1000))
+      throw new Error(`配对请求超时（>${secs}s），请检查主机网关或隧道状态后重试`)
+    }
     throw new Error(
       `无法连接主机网关（${baseUrl}）：${err instanceof Error ? err.message : String(err)}`
     )
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
 
   if (response.status === 429) {

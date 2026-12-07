@@ -5,20 +5,24 @@ import type {
   DiffBaselineSource,
   FileDiffSummary,
   FileDiffView,
-  VcsCommit,
+  VcsFileDiff,
   VcsFileStatus
 } from '@shared/types'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
   COMMIT_LOG_PAGE_SIZE,
+  COMMIT_PATCH_EXPAND_STEP_CHARS,
+  DATA_SAVER_COMMIT_PATCH_MAX_CHARS,
+  LARGE_COMMIT_PATCH_MAX_CHARS,
   LARGE_DIFF_THRESHOLD_BYTES,
   classifyCommitPatchLine,
+  createInitialCommitLogState,
   evaluateCommitDiffDegradation,
   evaluateDiffDegradation,
   formatByteSize,
-  mergeCommitLogPage,
-  type CommitDiffPreviewItem,
+  reduceCommitLogPage,
+  type CommitLogPaginationState,
   type DiffDegradationResult
 } from './weakNetworkHelpers'
 
@@ -216,30 +220,38 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   const [expandedHunkIds, setExpandedHunkIds] = useState<string[]>([])
   const [wrapLines, setWrapLines] = useState(false)
 
-  // Paginated Commit Log state (limit = 20 per page)
-  const [commits, setCommits] = useState<VcsCommit[]>([])
-  const [logOffset, setLogOffset] = useState(0)
-  const [logHasMore, setLogHasMore] = useState(true)
+  // Paginated Commit Log state (atomic pagination tuple, limit = 20 per page)
+  const [commitLogState, setCommitLogState] = useState<CommitLogPaginationState>(
+    createInitialCommitLogState
+  )
+  const { items: commits, offset: logOffset, hasMore: logHasMore } = commitLogState
   const [logStatus, setLogStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle')
   const logLoading = logStatus === 'loading'
   const logReqCounter = useRef(0)
   const [logError, setLogError] = useState<string | null>(null)
 
-  // On-demand commit diff preview + per-commit inline error state
+  // On-demand commit diff preview: cache raw VcsFileDiff[] for dynamic dataSaverMode & expand-more
   const [expandedCommitRev, setExpandedCommitRev] = useState<string | null>(null)
-  const [commitDiffsByRev, setCommitDiffsByRev] = useState<Record<string, CommitDiffPreviewItem[]>>(
-    {}
-  )
+  const [commitRawDiffsByRev, setCommitRawDiffsByRev] = useState<Record<string, VcsFileDiff[]>>({})
+  const [commitPatchLimitByKey, setCommitPatchLimitByKey] = useState<Record<string, number>>({})
   const [commitDiffErrorByRev, setCommitDiffErrorByRev] = useState<Record<string, string>>({})
   const [commitDiffLoadingRev, setCommitDiffLoadingRev] = useState<string | null>(null)
 
   const diffReqCounter = useRef(0)
+  const lastDiffRequestFullRef = useRef(false)
   const metaReqCounter = useRef(0)
   const commitDiffReqCounter = useRef(0)
 
   useEffect(() => {
     setDiffScope(scopedSessionId ? 'session' : 'vcs')
   }, [scopedSessionId])
+
+  // Immediately clear stale file lists when switching project or scoped session
+  useEffect(() => {
+    setSessionDiffs([])
+    setVcsStatus([])
+    setListError(null)
+  }, [projectId, scopedSessionId])
 
   const loadDiffMetadata = useCallback(async () => {
     const reqId = ++metaReqCounter.current
@@ -273,6 +285,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
 
   useEffect(() => {
     diffReqCounter.current++
+    lastDiffRequestFullRef.current = false
     setSelectedRelPath(null)
     setSelectedDiffView(null)
     setDiffError(null)
@@ -298,19 +311,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
           offset: offsetToFetch
         })
         if (request !== logReqCounter.current) return
-        if (reset) {
-          const merged = mergeCommitLogPage([], incoming, 0, COMMIT_LOG_PAGE_SIZE)
-          setCommits(merged.items)
-          setLogOffset(merged.nextOffset)
-          setLogHasMore(merged.hasMore)
-        } else {
-          setCommits((prev) => {
-            const merged = mergeCommitLogPage(prev, incoming, offsetToFetch, COMMIT_LOG_PAGE_SIZE)
-            setLogOffset(merged.nextOffset)
-            setLogHasMore(merged.hasMore)
-            return merged.items
-          })
-        }
+        setCommitLogState((prev) => reduceCommitLogPage(prev, incoming, reset, COMMIT_LOG_PAGE_SIZE))
         setLogStatus('loaded')
       } catch (err) {
         if (request !== logReqCounter.current) return
@@ -322,16 +323,15 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   )
 
   useEffect(() => {
-    setCommits([])
-    setLogOffset(0)
-    setLogHasMore(true)
+    setCommitLogState(createInitialCommitLogState())
     logReqCounter.current++
     commitDiffReqCounter.current++
     setLogError(null)
     setLogStatus('idle')
     setExpandedCommitRev(null)
     setCommitDiffLoadingRev(null)
-    setCommitDiffsByRev({})
+    setCommitRawDiffsByRev({})
+    setCommitPatchLimitByKey({})
     setCommitDiffErrorByRev({})
   }, [projectId])
 
@@ -345,6 +345,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     if (!projectId) return
     if (!full && selectedRelPath === relPath) {
       diffReqCounter.current++
+      lastDiffRequestFullRef.current = false
       setSelectedRelPath(null)
       setSelectedDiffView(null)
       setDiffError(null)
@@ -352,6 +353,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
       return
     }
     const reqId = ++diffReqCounter.current
+    lastDiffRequestFullRef.current = full
     const isExpandingSameFile = full && selectedRelPath === relPath
     setSelectedRelPath(relPath)
     // Preserve previous summary view while expanding a large file to eliminate flicker
@@ -396,7 +398,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     }
     setExpandedCommitRev(rev)
     const cacheKey = `${projectId}:${rev}`
-    if (!forceRetry && commitDiffsByRev[cacheKey]) return
+    if (!forceRetry && commitRawDiffsByRev[cacheKey]) return
     const reqId = ++commitDiffReqCounter.current
     setCommitDiffLoadingRev(rev)
     setCommitDiffErrorByRev((prev) => {
@@ -408,8 +410,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     try {
       const rawDiffs = await transport.getVcsCommitDiff(projectId, rev)
       if (commitDiffReqCounter.current !== reqId) return
-      const evaluated = evaluateCommitDiffDegradation(rawDiffs, { dataSaverMode })
-      setCommitDiffsByRev((prev) => ({ ...prev, [cacheKey]: evaluated }))
+      setCommitRawDiffsByRev((prev) => ({ ...prev, [cacheKey]: rawDiffs }))
     } catch (err) {
       if (commitDiffReqCounter.current !== reqId) return
       setCommitDiffErrorByRev((prev) => ({
@@ -422,6 +423,41 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
       }
     }
   }
+
+  const handleExpandCommitPatch = useCallback(
+    (cacheKey: string, relPath: string, currentShownChars: number) => {
+      const fileKey = `${cacheKey}:${relPath}`
+      const baseLimit = dataSaverMode
+        ? DATA_SAVER_COMMIT_PATCH_MAX_CHARS
+        : LARGE_COMMIT_PATCH_MAX_CHARS
+      setCommitPatchLimitByKey((prev) => {
+        const currentCap = Math.max(baseLimit, currentShownChars, prev[fileKey] ?? 0)
+        return {
+          ...prev,
+          [fileKey]: currentCap + COMMIT_PATCH_EXPAND_STEP_CHARS
+        }
+      })
+    },
+    [dataSaverMode]
+  )
+
+  const expandedCommitPreviewItems = useMemo(() => {
+    if (!projectId || !expandedCommitRev) return null
+    const cacheKey = `${projectId}:${expandedCommitRev}`
+    const rawDiffs = commitRawDiffsByRev[cacheKey]
+    if (!rawDiffs) return null
+    const prefix = `${cacheKey}:`
+    const expandedCharsByPath: Record<string, number> = {}
+    for (const [k, limit] of Object.entries(commitPatchLimitByKey)) {
+      if (k.startsWith(prefix)) {
+        expandedCharsByPath[k.slice(prefix.length)] = limit
+      }
+    }
+    return evaluateCommitDiffDegradation(rawDiffs, {
+      dataSaverMode,
+      expandedCharsByPath
+    })
+  }, [projectId, expandedCommitRev, commitRawDiffsByRev, dataSaverMode, commitPatchLimitByKey])
 
   const handleLogScroll = (e: React.UIEvent<HTMLDivElement>) => {
     if (!logHasMore || logStatus !== 'loaded' || readOnlyDegraded) return
@@ -520,7 +556,19 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
             </button>
           </div>
 
-          {listError && <div className="mobile-error-banner">{listError}</div>}
+          {listError && (
+            <div className="mobile-error-banner mobile-dismissible-banner">
+              <span>{listError}</span>
+              <button
+                type="button"
+                className="mobile-inline-retry"
+                disabled={listLoading || readOnlyDegraded}
+                onClick={() => void loadDiffMetadata()}
+              >
+                重试
+              </button>
+            </div>
+          )}
 
           {diffScope === 'session' && scopedSessionId ? (
             sessionDiffs.length === 0 ? (
@@ -563,7 +611,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                           }
                           onLoadMoreHunks={() => setHunkPage((p) => p + 1)}
                           onExpandHunkLines={handleExpandHunkLines}
-                          onRetryFile={() => void handleSelectFile(item.relPath, expandedLargeDiff)}
+                          onRetryFile={() =>
+                            void handleSelectFile(
+                              item.relPath,
+                              lastDiffRequestFullRef.current || expandedLargeDiff
+                            )
+                          }
                         />
                       )}
                     </div>
@@ -606,7 +659,12 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                         }
                         onLoadMoreHunks={() => setHunkPage((p) => p + 1)}
                         onExpandHunkLines={handleExpandHunkLines}
-                        onRetryFile={() => void handleSelectFile(item.relPath, expandedLargeDiff)}
+                        onRetryFile={() =>
+                          void handleSelectFile(
+                            item.relPath,
+                            lastDiffRequestFullRef.current || expandedLargeDiff
+                          )
+                        }
                       />
                     )}
                   </div>
@@ -619,17 +677,40 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
         <div className="mobile-section">
           <div className="mobile-section-heading">
             <span>Commit Log（每页 {COMMIT_LOG_PAGE_SIZE} 条分页加载）</span>
-            <button
-              type="button"
-              className="mobile-touch-btn"
-              disabled={logLoading || readOnlyDegraded}
-              onClick={() => void loadCommitLogPage(true)}
-            >
-              {logLoading ? '加载中…' : logStatus === 'error' ? '重试' : '刷新'}
-            </button>
+            <div className="mobile-section-heading-actions">
+              <button
+                type="button"
+                className={`ghost mobile-diff-wrap-toggle ${wrapLines ? 'active' : ''}`}
+                aria-pressed={wrapLines}
+                onClick={() => setWrapLines((v) => !v)}
+              >
+                <WrapText size={13} />
+                <span>{wrapLines ? '自动折行' : '横向滚动'}</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-touch-btn"
+                disabled={logLoading || readOnlyDegraded}
+                onClick={() => void loadCommitLogPage(true)}
+              >
+                {logLoading ? '加载中…' : logStatus === 'error' ? '重试' : '刷新'}
+              </button>
+            </div>
           </div>
 
-          {logError && <div className="mobile-error-banner">{logError}</div>}
+          {logError && (
+            <div className="mobile-error-banner mobile-dismissible-banner">
+              <span>{logError}</span>
+              <button
+                type="button"
+                className="mobile-inline-retry"
+                disabled={logLoading || readOnlyDegraded}
+                onClick={() => void loadCommitLogPage(commits.length === 0)}
+              >
+                重试
+              </button>
+            </div>
+          )}
 
           {commits.length === 0 && !logLoading ? (
             <div className="mobile-empty-card">
@@ -642,7 +723,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
               {commits.map((commit) => {
                 const isExpanded = expandedCommitRev === commit.rev
                 const cacheKey = `${projectId}:${commit.rev}`
-                const previewItems = commitDiffsByRev[cacheKey]
+                const previewItems = isExpanded ? expandedCommitPreviewItems : null
                 const commitError = commitDiffErrorByRev[cacheKey]
                 return (
                   <div key={commit.rev} className="mobile-file-group">
@@ -704,6 +785,26 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                                     })}
                                   </div>
                                 </pre>
+                              )}
+                              {diff.remainingChars > 0 && (
+                                <div className="mobile-hunk-truncated-bar">
+                                  <span className="mobile-muted-hint">
+                                    剩余约 {formatByteSize(diff.remainingChars)} 补丁内容未展开
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="ghost mobile-hunk-expand-btn"
+                                    onClick={() =>
+                                      handleExpandCommitPatch(
+                                        cacheKey,
+                                        diff.relPath,
+                                        diff.previewText.length
+                                      )
+                                    }
+                                  >
+                                    展开更多
+                                  </button>
+                                </div>
                               )}
                             </div>
                           ))

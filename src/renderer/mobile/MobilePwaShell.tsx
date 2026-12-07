@@ -12,6 +12,7 @@ import {
 import type { WsConnectionState } from '@shared/gateway'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
+import { pushModalEscape } from '../utils/modalEscapeStack'
 import { MobileBoardTab } from './MobileBoardTab'
 import { MobileChangesTab } from './MobileChangesTab'
 import { MobileChatTab } from './MobileChatTab'
@@ -21,6 +22,8 @@ export type MobileTabId = 'board' | 'chat' | 'changes'
 
 interface MobilePwaShellProps {
   connectionState: WsConnectionState | null
+  hostUrl?: string | null
+  deviceName?: string | null
   isRemoteMode: boolean
   canSwitchToDesktop: boolean
   onSwitchToDesktop?: () => void
@@ -51,6 +54,8 @@ function readNavigatorNetwork(): { online: boolean; effectiveType: string | null
 
 export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   connectionState,
+  hostUrl = null,
+  deviceName = null,
   isRemoteMode,
   canSwitchToDesktop,
   onSwitchToDesktop,
@@ -63,12 +68,21 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
 
   const [activeTab, setActiveTab] = useState<MobileTabId>('board')
+  const [visitedTabs, setVisitedTabs] = useState<Record<MobileTabId, boolean>>({
+    board: true,
+    chat: false,
+    changes: false
+  })
   const [manualDataSaver, setManualDataSaver] = useState(false)
   const [netInfo, setNetInfo] = useState(readNavigatorNetwork)
   const [signOutSheetOpen, setSignOutSheetOpen] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [composerFocused, setComposerFocused] = useState(false)
+
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }))
+  }, [activeTab])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -95,14 +109,7 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
 
   useEffect(() => {
     if (!signOutSheetOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setSignOutSheetOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return pushModalEscape(() => setSignOutSheetOpen(false))
   }, [signOutSheetOpen])
 
   useEffect(() => {
@@ -326,31 +333,49 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
         </button>
       )}
 
-      {/* Active Tab Content */}
+      {/* Keep-Alive Tab Content (preserves unsent attachments, scroll position & Diff/Log caches across switches) */}
       <main className="mobile-content">
-        {activeTab === 'board' && (
-          <MobileBoardTab
-            policy={connectionState?.policy ?? null}
-            readOnlyDegraded={weakNet.readOnlyHint}
-            onOpenSession={handleOpenSession}
-            onOpenChanges={() => setActiveTab('changes')}
-          />
+        {visitedTabs.board && (
+          <div
+            className="mobile-tab-pane"
+            hidden={activeTab !== 'board'}
+            aria-hidden={activeTab !== 'board'}
+          >
+            <MobileBoardTab
+              policy={connectionState?.policy ?? null}
+              readOnlyDegraded={weakNet.readOnlyHint}
+              onOpenSession={handleOpenSession}
+              onOpenChanges={() => setActiveTab('changes')}
+            />
+          </div>
         )}
-        {activeTab === 'chat' && (
-          <MobileChatTab
-            policy={connectionState?.policy ?? null}
-            readOnlyDegraded={weakNet.readOnlyHint}
-            onBackToBoard={() => setActiveTab('board')}
-            onOpenChanges={() => setActiveTab('changes')}
-            onComposerFocusChange={setComposerFocused}
-          />
+        {visitedTabs.chat && (
+          <div
+            className="mobile-tab-pane"
+            hidden={activeTab !== 'chat'}
+            aria-hidden={activeTab !== 'chat'}
+          >
+            <MobileChatTab
+              policy={connectionState?.policy ?? null}
+              readOnlyDegraded={weakNet.readOnlyHint}
+              onBackToBoard={() => setActiveTab('board')}
+              onOpenChanges={() => setActiveTab('changes')}
+              onComposerFocusChange={setComposerFocused}
+            />
+          </div>
         )}
-        {activeTab === 'changes' && (
-          <MobileChangesTab
-            policy={connectionState?.policy ?? null}
-            dataSaverMode={effectiveDataSaver}
-            readOnlyDegraded={weakNet.readOnlyHint}
-          />
+        {visitedTabs.changes && (
+          <div
+            className="mobile-tab-pane"
+            hidden={activeTab !== 'changes'}
+            aria-hidden={activeTab !== 'changes'}
+          >
+            <MobileChangesTab
+              policy={connectionState?.policy ?? null}
+              dataSaverMode={effectiveDataSaver}
+              readOnlyDegraded={weakNet.readOnlyHint}
+            />
+          </div>
         )}
       </main>
 
@@ -416,8 +441,26 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             <div id="mobile-signout-title" className="mobile-sheet-title">
               确认退出远程连接？
             </div>
+            {(hostUrl || connectionState?.baseUrl || deviceName || connectionState?.deviceName) && (
+              <div className="mobile-sheet-meta">
+                {(hostUrl || connectionState?.baseUrl) && (
+                  <div className="mobile-sheet-meta-row">
+                    <span className="mobile-sheet-meta-label">当前主机</span>
+                    <code className="mobile-break-code">
+                      {hostUrl || connectionState?.baseUrl}
+                    </code>
+                  </div>
+                )}
+                {(deviceName || connectionState?.deviceName) && (
+                  <div className="mobile-sheet-meta-row">
+                    <span className="mobile-sheet-meta-label">当前设备</span>
+                    <span>{deviceName || connectionState?.deviceName}</span>
+                  </div>
+                )}
+              </div>
+            )}
             <p className="mobile-sheet-desc">
-              退出将清除本机保存的设备配对令牌，下次需重新扫码或输入 8 位配对码连接主机；主机上的项目与会话数据不受影响。
+              退出将清除本机保存的设备配对令牌与本地草稿（零业务数据残留），下次需重新扫码或输入 8 位配对码连接主机；主机上的项目与会话数据不受影响。
             </p>
             <div className="mobile-sheet-actions">
               <button
