@@ -22,6 +22,7 @@ import type {
   BackupStatus,
   CacheStats,
   ChatMessage,
+  ChatMessageFeedback,
   CliHistoryImportInput,
   CliHistoryImportResult,
   CliHistoryScanInput,
@@ -39,6 +40,8 @@ import type {
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  ForkSessionInput,
+  ForkSessionResult,
   GlobalPlugin,
   GlobalPluginState,
   HandoffFileContent,
@@ -167,6 +170,11 @@ export interface IPatchbayTransport {
 
   // Agent Conversation, Messages, Approvals, Usage, Export, Auto-Compact
   getSessionMessages(sessionId: string): Promise<ChatMessage[]>
+  setMessageFeedback(
+    sessionId: string,
+    messageId: string,
+    feedback: ChatMessageFeedback | null
+  ): Promise<ChatMessage>
   getSessionRuntime(sessionId: string): Promise<SessionRuntimeState>
   getSessionUsageSummary(sessionId: string): Promise<SessionUsageSummary>
   listUsageRecords(sessionId?: string): Promise<UsageRecord[]>
@@ -327,6 +335,7 @@ export interface IPatchbayTransport {
     targetEngine: EngineId
   ): Promise<EngineSwitchPreview>
   switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult>
+  forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult>
   getSessionLineage(sessionId: string): Promise<SessionLineage>
 
   // Global Plugin Dock (P2.3a / P2.3b)

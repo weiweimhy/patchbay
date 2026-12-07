@@ -996,6 +996,17 @@ export class WebSocketTransport implements IPatchbayTransport {
       sessionId
     )
   }
+  setMessageFeedback = (
+    sessionId: string,
+    messageId: string,
+    feedback: Parameters<IPatchbayTransport['setMessageFeedback']>[2]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['setMessageFeedback']>>>(
+      'setMessageFeedback',
+      sessionId,
+      messageId,
+      feedback
+    )
   getSessionRuntime = (sessionId: string) => {
     this.trackSession(sessionId)
     return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionRuntime']>>>(
@@ -1375,6 +1386,11 @@ export class WebSocketTransport implements IPatchbayTransport {
   switchSessionEngine = (input: Parameters<IPatchbayTransport['switchSessionEngine']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['switchSessionEngine']>>>(
       'switchSessionEngine',
+      input
+    )
+  forkSessionFromMessage = (input: Parameters<IPatchbayTransport['forkSessionFromMessage']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['forkSessionFromMessage']>>>(
+      'forkSessionFromMessage',
       input
     )
   getSessionLineage = (sessionId: string) =>

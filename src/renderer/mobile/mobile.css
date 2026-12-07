@@ -1613,6 +1613,48 @@ button.mobile-approval-armed:hover:not(:disabled) {
   gap: 3px;
 }
 
+.mobile-msg-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 4px;
+  color: var(--text-2);
+}
+
+.mobile-msg-footer-btn {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mobile-msg-footer-btn:disabled {
+  opacity: 0.45;
+}
+
+.mobile-msg-footer-btn.is-copied,
+.mobile-msg-footer-btn.is-active-up {
+  color: var(--green);
+}
+
+.mobile-msg-footer-btn.is-active-down {
+  color: var(--red);
+}
+
+.mobile-msg-footer-time {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
 .mobile-warn-item {
   font-size: 11.5px;
   color: var(--tone-warn-text);

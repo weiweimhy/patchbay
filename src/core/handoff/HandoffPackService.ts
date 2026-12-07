@@ -5,6 +5,8 @@ import type {
   ChatMessage,
   EngineSwitchPreview,
   FileDiffSummary,
+  ForkSessionInput,
+  ForkSessionResult,
   Session,
   SessionLineage,
   SwitchSessionEngineInput,
@@ -49,6 +51,29 @@ export function buildSwitchEngineFileName(
   )
 }
 
+export function isForkHandoffFileName(fileName: string | null | undefined): boolean {
+  return typeof fileName === 'string' && path.basename(fileName).startsWith('fork-')
+}
+
+export function buildForkFileName(
+  engine: EngineId,
+  now = Date.now(),
+  suffix?: string
+): string {
+  const stamp = formatCompactTimestamp(now)
+  const nonce = (suffix ?? crypto.randomBytes(2).toString('hex')).replace(/[^a-zA-Z0-9]/g, '')
+  return assertSafeHandoffFileName(`fork-${engine}-${stamp}-${nonce || '01'}.md`)
+}
+
+export function buildSuggestedForkTitle(sourceTitle: string): string {
+  const stripped = sourceTitle
+    .trim()
+    .replace(/\s*·\s*分支(?:\s*#?\d+)?$/i, '')
+    .trim()
+  const base = stripped || '未命名会话'
+  return `${base} · 分支`
+}
+
 export function buildSuggestedSwitchTitle(sourceTitle: string, targetEngine: EngineId): string {
   const stripped = sourceTitle
     .trim()
@@ -68,6 +93,20 @@ export function buildHandoffInjectedPrompt(handoffMarkdown: string, userPrompt: 
     '</handoff_context>',
     '',
     '[用户续接指令]',
+    userPrompt.trim()
+  ].join('\n')
+}
+
+export function buildForkInjectedPrompt(handoffMarkdown: string, userPrompt: string): string {
+  return [
+    '[Patchbay 会话分支上下文]',
+    '本会话从原会话的历史节点分叉而来。以下为截至分叉点的历史对话上下文，请以此为起点继续响应用户的新指令：',
+    '',
+    '<fork_context>',
+    handoffMarkdown.trim(),
+    '</fork_context>',
+    '',
+    '[用户新指令]',
     userPrompt.trim()
   ].join('\n')
 }
@@ -246,6 +285,80 @@ export class HandoffPackService {
     }
   }
 
+  forkSessionFromMessage(input: ForkSessionInput): ForkSessionResult {
+    const sourceSession = this.deps.repo.getSession(input.sourceSessionId)
+    if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
+    const project = this.deps.repo.getProject(sourceSession.projectId)
+    if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
+
+    const sourceMessages = this.deps.messageStore.readMessages(sourceSession.id)
+    const targetIdx = sourceMessages.findIndex((m) => m.id === input.upToMessageId)
+    if (targetIdx < 0) {
+      throw new Error(`Message not found in source session: ${input.upToMessageId}`)
+    }
+
+    const prefixMessages = sourceMessages.slice(0, targetIdx + 1)
+    const now = Date.now()
+    const newSessionId = crypto.randomUUID()
+    const fileName = buildForkFileName(sourceSession.engine, now)
+    const forkMarkdown = this.buildForkContextMarkdown({
+      projectName: project.name,
+      projectRootPath: project.rootPath,
+      session: sourceSession,
+      upToMessageId: input.upToMessageId,
+      prefixMessages,
+      generatedAt: now
+    })
+    const handoff = this.deps.handoffs.write(newSessionId, fileName, `${forkMarkdown}\n`)
+
+    let newSession: Session
+    try {
+      newSession = this.deps.repo.createSession({
+        id: newSessionId,
+        projectId: sourceSession.projectId,
+        groupId: sourceSession.groupId,
+        title: input.title?.trim() || buildSuggestedForkTitle(sourceSession.title),
+        engine: sourceSession.engine,
+        model: sourceSession.model,
+        mode: input.mode ?? sourceSession.mode,
+        parentSessionId: sourceSession.id,
+        handoffPath: handoff.filePath
+      })
+    } catch (err) {
+      this.deps.handoffs.delete(newSessionId, fileName)
+      throw err
+    }
+
+    try {
+      const clonedMessages: ChatMessage[] = prefixMessages.map((msg) => ({
+        ...msg,
+        id: crypto.randomUUID(),
+        sessionId: newSession.id,
+        attachments: msg.attachments?.map((att) =>
+          this.deps.messageStore.cloneAttachmentToSession(sourceSession.id, newSession.id, att)
+        )
+      }))
+      this.deps.messageStore.writeMeta(newSession, { handoffInjected: false })
+      this.deps.messageStore.saveMessages(newSession.id, clonedMessages)
+
+      return {
+        newSession,
+        handoff,
+        sourceSessionId: sourceSession.id,
+        upToMessageId: input.upToMessageId,
+        copiedMessageCount: clonedMessages.length
+      }
+    } catch (err) {
+      this.deps.handoffs.delete(newSessionId, fileName)
+      try {
+        this.deps.repo.deleteSession(newSessionId)
+      } catch {
+        // ignore rollback cleanup failure
+      }
+      throw err
+    }
+  }
+
   getSessionLineage(sessionId: string): SessionLineage {
     const session = this.deps.repo.getSession(sessionId)
     if (!session) throw new Error(`Session not found: ${sessionId}`)
@@ -281,8 +394,11 @@ export class HandoffPackService {
       if (!handoff.content.trim()) {
         return { promptText: userText, injected: false }
       }
+      const isFork = isForkHandoffFileName(fileName)
       return {
-        promptText: buildHandoffInjectedPrompt(handoff.content, userText),
+        promptText: isFork
+          ? buildForkInjectedPrompt(handoff.content, userText)
+          : buildHandoffInjectedPrompt(handoff.content, userText),
         injected: true
       }
     } catch {
@@ -399,6 +515,76 @@ export class HandoffPackService {
       '',
       '1. 请先结合上述交接摘要与当前工作区真实文件内容核对现状，切勿假设未验证的改动已经落盘。',
       '2. 严守当前会话权限模式锁，继续推进未完成任务并明确列出后续改动与验证结果。',
+      ''
+    )
+
+    return lines.join('\n')
+  }
+
+  private buildForkContextMarkdown(params: {
+    projectName: string
+    projectRootPath: string
+    session: Session
+    upToMessageId: string
+    prefixMessages: ChatMessage[]
+    generatedAt: number
+  }): string {
+    const { projectName, projectRootPath, session, upToMessageId, prefixMessages, generatedAt } =
+      params
+    const lines: string[] = [
+      `# 会话分支上下文：${session.title}`,
+      '',
+      '## 1. 分支元信息',
+      '',
+      `- **所属项目**：${projectName} (\`${projectRootPath}\`)`,
+      `- **源会话标题**：${session.title}`,
+      `- **源会话 ID**：\`${session.id}\``,
+      `- **分支节点消息 ID**：\`${upToMessageId}\``,
+      `- **引擎 / 模型**：\`${session.engine}\` (${session.model ?? 'default'})`,
+      `- **权限模式**：\`${session.mode}\``,
+      `- **分叉时间**：${new Date(generatedAt).toISOString()}`,
+      ''
+    ]
+
+    const checkpoints = prefixMessages.filter((m) => m.role === 'checkpoint' && m.checkpoint)
+    if (checkpoints.length > 0) {
+      const latestCkpt = checkpoints[checkpoints.length - 1]!
+      lines.push('## 2. 分叉点前最近压缩摘要', '')
+      lines.push(truncateText(latestCkpt.checkpoint!.summaryMarkdown, 1600), '')
+    }
+
+    lines.push(
+      checkpoints.length > 0 ? '## 3. 截至分叉点的历史对话' : '## 2. 截至分叉点的历史对话',
+      ''
+    )
+
+    const dialogueMessages = prefixMessages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .slice(-12)
+
+    if (dialogueMessages.length === 0) {
+      lines.push('_分叉点前暂无对话内容。_', '')
+    } else {
+      for (let i = 0; i < dialogueMessages.length; i++) {
+        const msg = dialogueMessages[i]!
+        const speaker = msg.role === 'user' ? 'User' : `${engineLabel(session.engine)} Assistant`
+        lines.push(`### #${i + 1} ${speaker}`, '')
+        lines.push(truncateText(msg.content || '_(空消息)_', 1600), '')
+        if (msg.toolCalls && msg.toolCalls.length > 0) {
+          const toolSummary = msg.toolCalls
+            .slice(0, 6)
+            .map((t) => `${t.name}(${t.status})`)
+            .join(', ')
+          lines.push(`> 工具调用记录：${toolSummary}`, '')
+        }
+      }
+    }
+
+    lines.push(
+      '## 分支续接说明',
+      '',
+      '1. 以上内容仅包含源会话截至分叉节点之前的对话记录，不包含分叉之后的任何消息。',
+      '2. 请在此上下文基础上结合工作区现状响应用户的新指令。',
       ''
     )
 

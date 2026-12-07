@@ -2268,23 +2268,64 @@ input[type='checkbox'] {
 .msg-assistant-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  margin-top: 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.msg-footer-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  font-size: 11.5px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 8px;
   color: var(--text-2);
 }
 
-.msg-footer-copy-btn:hover:not(:disabled) {
+.msg-footer-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.msg-footer-icon-btn:hover:not(:disabled) {
+  background: var(--bg-2);
   color: var(--text-0);
+}
+
+.msg-footer-icon-btn:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.msg-footer-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.msg-footer-icon-btn.is-copied {
+  color: var(--green);
+}
+
+.msg-footer-icon-btn.is-active-up {
+  color: var(--green);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.msg-footer-icon-btn.is-active-down {
+  color: var(--red);
+  background: rgba(248, 113, 113, 0.12);
+}
+
+.msg-footer-time {
+  margin-left: 6px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
 }
 
 .checkpoint-meta-title {
@@ -9299,6 +9340,7 @@ input[type='checkbox'] {
   width: 100%;
   display: flex;
   align-items: flex-start;
+  justify-content: flex-start;
   gap: 10px;
   padding: 9px 10px;
   border-radius: var(--radius-md);
@@ -9333,6 +9375,7 @@ input[type='checkbox'] {
 
 .settings-nav-copy {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -14681,6 +14724,7 @@ button.statusbar-item:disabled {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: flex-start;
   gap: 3px;
   padding: 8px 9px;
   border-radius: var(--radius-sm);
@@ -14740,6 +14784,7 @@ button.statusbar-item:disabled {
 .settings-swatch-card {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);

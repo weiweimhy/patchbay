@@ -37,6 +37,7 @@ import type {
   BackupStatus,
   CacheStats,
   ChatMessage,
+  ChatMessageFeedback,
   CliHistoryImportInput,
   CliHistoryImportResult,
   CliHistoryScanInput,
@@ -54,6 +55,8 @@ import type {
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  ForkSessionInput,
+  ForkSessionResult,
   GlobalPlugin,
   GlobalPluginState,
   HandoffFileContent,
@@ -840,6 +843,18 @@ export class PatchbayCore {
   getSessionMessages(sessionId: string): ChatMessage[] {
     if (!this.repo.getSession(sessionId)) return []
     return this.messageStore.readMessages(sessionId)
+  }
+
+  setMessageFeedback(
+    sessionId: string,
+    messageId: string,
+    feedback: ChatMessageFeedback | null
+  ): ChatMessage {
+    this.assertSessionAvailable(sessionId)
+    if (feedback !== null && feedback !== 'up' && feedback !== 'down') {
+      throw new Error(`Invalid message feedback: ${String(feedback)}`)
+    }
+    return this.messageStore.updateMessageFeedback(sessionId, messageId, feedback)
   }
 
   getSessionRuntime(sessionId: string): SessionRuntimeState {
@@ -2013,6 +2028,11 @@ export class PatchbayCore {
       isRemoteTriggered: true,
       forceApproval: this.settings.get().remoteGateway?.forceApprovalForRemote ?? true
     })
+  }
+
+  forkSessionFromMessage(input: ForkSessionInput): ForkSessionResult {
+    this.assertSessionAvailable(input.sourceSessionId)
+    return this.handoffPack.forkSessionFromMessage(input)
   }
 
   getSessionLineage(sessionId: string): SessionLineage {

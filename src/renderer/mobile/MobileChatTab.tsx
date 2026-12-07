@@ -3,19 +3,24 @@ import { handleMarkdownLink } from '../hooks/markdownLink'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  Copy,
   FileDiff,
   ImagePlus,
+  Loader2,
   Paperclip,
   ShieldAlert,
   Terminal,
+  ThumbsDown,
+  ThumbsUp,
   X
 } from 'lucide-react'
 import type { UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
-import type { ChatMessage, PendingApproval } from '@shared/types'
+import type { ChatMessage, ChatMessageFeedback, PendingApproval } from '@shared/types'
 import { AgentStepsCard } from '../components/AgentStepsCard'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -24,6 +29,7 @@ import {
   getCachedSessionAttachmentPreview,
   loadSessionAttachmentPreview
 } from '../utils/attachmentPreviewCache'
+import { formatRelativeMessageTime } from '../utils/chatPaneHelpers'
 import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
 import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
@@ -73,16 +79,80 @@ function formatPayloadPreview(payload: unknown): string {
   }
 }
 
-const MobileMessageCard: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) => {
-  const html = useMemo(() => renderSafeMarkdownHtml(msg.content || ''), [msg.content])
-  const [attPreviews, setAttPreviews] = useState<Record<string, string | null | undefined>>(() => {
-    const initial: Record<string, string | null | undefined> = {}
-    for (const att of msg.attachments ?? []) {
-      initial[att.id] = getCachedSessionAttachmentPreview(msg.sessionId, att.absPath)
-    }
-    return initial
-  })
-  const [copiedAttId, setCopiedAttId] = useState<string | null>(null)
+const MobileForkArrowIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.85"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M14 20V5" />
+    <path d="M10 9l4-4 4 4" />
+    <path d="M14 15c0-2.5-2-4-5-4H5" />
+    <path d="M8 8l-3 3 3 3" />
+  </svg>
+)
+
+interface MobileMessageCardProps {
+  msg: ChatMessage
+  relativeNow?: number
+  readOnlyDegraded?: boolean
+  isForking?: boolean
+  forkDisabled?: boolean
+  onForkFromMessage?: (messageId: string) => void
+  onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
+}
+
+const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
+  ({
+    msg,
+    relativeNow,
+    readOnlyDegraded = false,
+    isForking = false,
+    forkDisabled = false,
+    onForkFromMessage,
+    onSetFeedback
+  }) => {
+    const html = useMemo(() => renderSafeMarkdownHtml(msg.content || ''), [msg.content])
+    const [copied, setCopied] = useState(false)
+    const copyTimerRef = useRef<number | null>(null)
+    const [attPreviews, setAttPreviews] = useState<Record<string, string | null | undefined>>(
+      () => {
+        const initial: Record<string, string | null | undefined> = {}
+        for (const att of msg.attachments ?? []) {
+          initial[att.id] = getCachedSessionAttachmentPreview(msg.sessionId, att.absPath)
+        }
+        return initial
+      }
+    )
+    const [copiedAttId, setCopiedAttId] = useState<string | null>(null)
+
+    useEffect(() => {
+      return () => {
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current)
+        }
+      }
+    }, [])
+
+    const handleCopyMessage = useCallback(() => {
+      void copyToClipboard(msg.content).then((ok) => {
+        if (!ok) return
+        setCopied(true)
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current)
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false)
+          copyTimerRef.current = null
+        }, 1600)
+      })
+    }, [msg.content])
 
   useEffect(() => {
     const list = msg.attachments ?? []
@@ -205,6 +275,67 @@ const MobileMessageCard: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) =
           ))}
         </div>
       )}
+      {msg.role === 'assistant' && (
+        <div className="mobile-msg-footer" aria-label="回复操作">
+          <button
+            type="button"
+            className={`mobile-msg-footer-btn${copied ? ' is-copied' : ''}`}
+            title={copied ? '已复制 Markdown' : '复制回复 Markdown'}
+            aria-label={copied ? '已复制回复' : '复制回复'}
+            onClick={handleCopyMessage}
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          {onForkFromMessage && (
+            <button
+              type="button"
+              className="mobile-msg-footer-btn"
+              title="从此处分叉新对话"
+              aria-label="从此处分叉新对话"
+              disabled={readOnlyDegraded || forkDisabled || isForking}
+              onClick={() => onForkFromMessage(msg.id)}
+            >
+              {isForking ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <MobileForkArrowIcon size={14} />
+              )}
+            </button>
+          )}
+          {onSetFeedback && (
+            <>
+              <button
+                type="button"
+                className={`mobile-msg-footer-btn${msg.feedback === 'up' ? ' is-active-up' : ''}`}
+                title={msg.feedback === 'up' ? '取消点赞' : '有帮助'}
+                aria-label={msg.feedback === 'up' ? '取消点赞' : '点赞回复'}
+                aria-pressed={msg.feedback === 'up'}
+                disabled={readOnlyDegraded}
+                onClick={() => onSetFeedback(msg.id, msg.feedback === 'up' ? null : 'up')}
+              >
+                <ThumbsUp size={14} />
+              </button>
+              <button
+                type="button"
+                className={`mobile-msg-footer-btn${msg.feedback === 'down' ? ' is-active-down' : ''}`}
+                title={msg.feedback === 'down' ? '取消点踩' : '需改进'}
+                aria-label={msg.feedback === 'down' ? '取消点踩' : '点踩回复'}
+                aria-pressed={msg.feedback === 'down'}
+                disabled={readOnlyDegraded}
+                onClick={() => onSetFeedback(msg.id, msg.feedback === 'down' ? null : 'down')}
+              >
+                <ThumbsDown size={14} />
+              </button>
+            </>
+          )}
+          <span
+            className="mobile-msg-footer-time"
+            title={new Date(msg.createdAt).toLocaleString('zh-CN', { hour12: false })}
+          >
+            {formatRelativeMessageTime(msg.createdAt, relativeNow)}
+          </span>
+        </div>
+      )}
     </div>
   )
 })
@@ -218,7 +349,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   onOpenChanges,
   onComposerFocusChange
 }) => {
-  const { projects, sessions, activeSessionId } = useWorkspaceStore()
+  const { projects, sessions, activeSessionId, refreshWorkspace, selectSession } = useWorkspaceStore()
   const {
     messagesBySession,
     streamingBySession,
@@ -234,8 +365,12 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setMode,
     respondApproval,
     abortTurn,
-    resumeSession
+    resumeSession,
+    setMessageFeedback
   } = useChatStore()
+
+  const [forkingMessageId, setForkingMessageId] = useState<string | null>(null)
+  const [relativeNow, setRelativeNow] = useState<number>(() => Date.now())
 
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null)
   const [armedApprovalId, setArmedApprovalId] = useState<string | null>(null)
@@ -257,6 +392,46 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES
   )
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setRelativeNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const handleForkFromMessage = useCallback(
+    (messageId: string) => {
+      if (!activeSessionId || forkingMessageId || readOnlyDegraded) return
+      setForkingMessageId(messageId)
+      setLocalError(null)
+      void (async () => {
+        try {
+          const result = await transport.forkSessionFromMessage({
+            sourceSessionId: activeSessionId,
+            upToMessageId: messageId
+          })
+          await refreshWorkspace()
+          await selectSession(result.newSession.id)
+        } catch (err) {
+          setLocalError(`分叉会话失败：${err instanceof Error ? err.message : String(err)}`)
+        } finally {
+          setForkingMessageId(null)
+        }
+      })()
+    },
+    [activeSessionId, forkingMessageId, readOnlyDegraded, refreshWorkspace, selectSession]
+  )
+
+  const handleSetFeedback = useCallback(
+    (messageId: string, feedback: ChatMessageFeedback | null) => {
+      if (!activeSessionId || readOnlyDegraded) return
+      void setMessageFeedback(activeSessionId, messageId, feedback).then((ok) => {
+        if (!ok) {
+          setLocalError('保存回复评价失败，请稍后重试')
+        }
+      })
+    },
+    [activeSessionId, readOnlyDegraded, setMessageFeedback]
+  )
 
   const streamRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -747,7 +922,16 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           )}
 
           {paginatedMessages.visible.map((msg) => (
-            <MobileMessageCard key={msg.id} msg={msg} />
+            <MobileMessageCard
+              key={msg.id}
+              msg={msg}
+              relativeNow={relativeNow}
+              readOnlyDegraded={readOnlyDegraded}
+              isForking={forkingMessageId === msg.id}
+              forkDisabled={forkingMessageId !== null}
+              onForkFromMessage={handleForkFromMessage}
+              onSetFeedback={handleSetFeedback}
+            />
           ))}
 
           {streaming && (

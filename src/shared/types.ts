@@ -178,6 +178,8 @@ export interface ChatCheckpointItem {
   createdAt: number
 }
 
+export type ChatMessageFeedback = 'up' | 'down'
+
 export interface ChatMessage {
   id: string
   sessionId: string
@@ -192,6 +194,7 @@ export interface ChatMessage {
   usage?: UnifiedUsage
   durationMs?: number
   checkpoint?: ChatCheckpointItem
+  feedback?: ChatMessageFeedback | null
   createdAt: number
 }
 
@@ -694,6 +697,21 @@ export interface SwitchSessionEngineResult {
   newSession: Session
   handoff: HandoffFileMeta
   sourceSessionId: string
+}
+
+export interface ForkSessionInput {
+  sourceSessionId: string
+  upToMessageId: string
+  title?: string
+  mode?: UnifiedMode
+}
+
+export interface ForkSessionResult {
+  newSession: Session
+  handoff: HandoffFileMeta
+  sourceSessionId: string
+  upToMessageId: string
+  copiedMessageCount: number
 }
 
 export interface SessionLineage {

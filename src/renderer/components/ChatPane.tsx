@@ -32,6 +32,8 @@ import {
   Square,
   Tag,
   Terminal,
+  ThumbsDown,
+  ThumbsUp,
   Wrench,
   X,
   XCircle
@@ -45,6 +47,7 @@ import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   ChatMessage,
+  ChatMessageFeedback,
   ChatToolCallItem,
   PendingApproval,
   SessionLineage,
@@ -77,8 +80,8 @@ import {
   extractToolCallFileTarget,
   findLastErrorToolCallId,
   formatApprovalPayloadPreview,
+  formatRelativeMessageTime,
   formatSettledToolErrorsSummary,
-  isLongAssistantMessage,
   MAX_SCROLL_ANCHOR_SESSIONS,
   pruneRecordByAllowedKeys,
   resolveApprovalRiskMeta,
@@ -238,6 +241,46 @@ const TurnElapsedBadge: React.FC<{
 
   return <span className="turn-elapsed-badge">{formatElapsedDuration(elapsedSec)}</span>
 })
+
+const relativeClockListeners = new Set<() => void>()
+let relativeClockTimer: number | null = null
+
+function subscribeRelativeClock(listener: () => void): () => void {
+  relativeClockListeners.add(listener)
+  if (relativeClockTimer === null) {
+    relativeClockTimer = window.setInterval(() => {
+      for (const fn of relativeClockListeners) {
+        fn()
+      }
+    }, 30_000)
+  }
+  return () => {
+    relativeClockListeners.delete(listener)
+    if (relativeClockListeners.size === 0 && relativeClockTimer !== null) {
+      window.clearInterval(relativeClockTimer)
+      relativeClockTimer = null
+    }
+  }
+}
+
+const RelativeTimeLabel: React.FC<{ createdAt: number; className?: string }> = memo(
+  ({ createdAt, className = 'msg-footer-time' }) => {
+    const [now, setNow] = useState(() => Date.now())
+
+    useEffect(() => {
+      return subscribeRelativeClock(() => setNow(Date.now()))
+    }, [])
+
+    const label = formatRelativeMessageTime(createdAt, now)
+    if (!label) return null
+    const fullTime = new Date(createdAt).toLocaleString('zh-CN', { hour12: false })
+    return (
+      <span className={className} title={fullTime}>
+        {label}
+      </span>
+    )
+  }
+)
 
 const STARTER_PROMPTS = [
   {
@@ -1052,6 +1095,25 @@ const MessageAttachmentsGallery: React.FC<{
   )
 })
 
+const ForkArrowIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.85"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M14 20V5" />
+    <path d="M10 9l4-4 4 4" />
+    <path d="M14 15c0-2.5-2-4-5-4H5" />
+    <path d="M8 8l-3 3 3 3" />
+  </svg>
+)
+
 interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
@@ -1063,7 +1125,11 @@ interface ChatMessageCardProps {
   isSearchMatch?: boolean
   isSearchActive?: boolean
   isSearchPulsing?: boolean
+  isForking?: boolean
+  forkDisabled?: boolean
   onReusePrompt?: (text: string) => void
+  onForkFromMessage?: (messageId: string) => void
+  onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
   onOpenAttachmentLightbox?: (items: MessageLightboxItem[], index: number) => void
 }
@@ -1080,7 +1146,11 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     isSearchMatch = false,
     isSearchActive = false,
     isSearchPulsing = false,
+    isForking = false,
+    forkDisabled = false,
     onReusePrompt,
+    onForkFromMessage,
+    onSetFeedback,
     onOpenWorkspacePath,
     onOpenAttachmentLightbox
   }) => {
@@ -1108,11 +1178,6 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     const searchRowClass = `${isSearchMatch ? ' is-search-match' : ''}${
       isSearchActive ? ' is-search-active' : ''
     }${isSearchPulsing ? ' is-search-pulse' : ''}`
-
-    const showBottomCopy = useMemo(
-      () => msg.role === 'assistant' && isLongAssistantMessage(msg.content),
-      [msg.role, msg.content]
-    )
 
     const handleCopy = async () => {
       const ok = await copyToClipboard(msg.content)
@@ -1330,28 +1395,54 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             dangerouslySetInnerHTML={{ __html: renderedHtml }}
           />
 
-          {showBottomCopy && (
-            <div className="msg-assistant-footer">
+          <div className="msg-assistant-footer" aria-label="回复操作">
+            <button
+              type="button"
+              className={`msg-footer-icon-btn${copied ? ' is-copied' : ''}`}
+              title={copied ? '已复制 Markdown' : '复制回复 Markdown'}
+              aria-label={copied ? '已复制回复' : '复制回复'}
+              onClick={() => void handleCopy()}
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+            {onForkFromMessage && (
               <button
                 type="button"
-                className="ghost msg-footer-copy-btn"
-                title="复制整条助手回复 Markdown"
-                onClick={() => void handleCopy()}
+                className="msg-footer-icon-btn"
+                title="从此处分叉新对话"
+                aria-label="从此处分叉新对话"
+                disabled={forkDisabled || isForking}
+                onClick={() => onForkFromMessage(msg.id)}
               >
-                {copied ? (
-                  <>
-                    <Check size={12} style={{ color: 'var(--green)' }} />
-                    <span>已复制 Markdown</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy size={12} />
-                    <span>复制回复</span>
-                  </>
-                )}
+                {isForking ? <Loader2 size={14} className="spin" /> : <ForkArrowIcon size={14} />}
               </button>
-            </div>
-          )}
+            )}
+            {onSetFeedback && (
+              <>
+                <button
+                  type="button"
+                  className={`msg-footer-icon-btn${msg.feedback === 'up' ? ' is-active-up' : ''}`}
+                  title={msg.feedback === 'up' ? '取消点赞' : '有帮助'}
+                  aria-label={msg.feedback === 'up' ? '取消点赞' : '点赞回复'}
+                  aria-pressed={msg.feedback === 'up'}
+                  onClick={() => onSetFeedback(msg.id, msg.feedback === 'up' ? null : 'up')}
+                >
+                  <ThumbsUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`msg-footer-icon-btn${msg.feedback === 'down' ? ' is-active-down' : ''}`}
+                  title={msg.feedback === 'down' ? '取消点踩' : '需改进'}
+                  aria-label={msg.feedback === 'down' ? '取消点踩' : '点踩回复'}
+                  aria-pressed={msg.feedback === 'down'}
+                  onClick={() => onSetFeedback(msg.id, msg.feedback === 'down' ? null : 'down')}
+                >
+                  <ThumbsDown size={14} />
+                </button>
+              </>
+            )}
+            <RelativeTimeLabel createdAt={msg.createdAt} />
+          </div>
         </div>
       </div>
     )
@@ -1398,7 +1489,8 @@ export const ChatPane: React.FC = () => {
     abortTurn,
     dismissStall,
     resumeSession,
-    triggerCompact
+    triggerCompact,
+    setMessageFeedback
   } = useChatStore()
   const { openFilePreview, openDiffTab, setActiveTab: setWorkbenchActiveTab } = useWorkbenchStore()
   const workbenchByProject = useWorkbenchStore((s) => s.byProject)
@@ -3374,6 +3466,52 @@ export const ChatPane: React.FC = () => {
     [applyPromptWithDraftConfirm]
   )
 
+  const [forkingMessageId, setForkingMessageId] = useState<string | null>(null)
+
+  const handleForkFromMessage = useCallback(
+    (messageId: string) => {
+      if (!activeSessionId || forkingMessageId) return
+      setForkingMessageId(messageId)
+      void (async () => {
+        try {
+          const result = await transport.forkSessionFromMessage({
+            sourceSessionId: activeSessionId,
+            upToMessageId: messageId
+          })
+          await refreshWorkspace()
+          await selectSession(result.newSession.id)
+          pushToast({
+            tone: 'success',
+            message: `已从该回复分叉出新会话「${result.newSession.title}」`
+          })
+        } catch (err) {
+          pushToast({
+            tone: 'error',
+            message: `分叉会话失败：${err instanceof Error ? err.message : String(err)}`
+          })
+        } finally {
+          setForkingMessageId(null)
+        }
+      })()
+    },
+    [activeSessionId, forkingMessageId, refreshWorkspace, selectSession]
+  )
+
+  const handleSetMessageFeedback = useCallback(
+    (messageId: string, feedback: ChatMessageFeedback | null) => {
+      if (!activeSessionId) return
+      void setMessageFeedback(activeSessionId, messageId, feedback).then((ok) => {
+        if (!ok) {
+          pushToast({
+            tone: 'error',
+            message: '保存回复评价失败，请稍后重试'
+          })
+        }
+      })
+    },
+    [activeSessionId, setMessageFeedback]
+  )
+
   const activeProjectVcsDirtyCount = activeProject
     ? workbenchByProject[activeProject.id]?.vcsStatus?.length ?? 0
     : 0
@@ -3934,67 +4072,70 @@ export const ChatPane: React.FC = () => {
       </div>
 
       {/* Session Lineage Bar (Parent <-> Child Bidirectional Jump + Handoff Preview) */}
-      {lineage && (lineage.parent || lineage.children.length > 0 || lineage.handoffFileName) && (
-        <div className="lineage-bar">
-          {lineage.parent && (
-            <button
-              type="button"
-              className="lineage-chip"
-              title={`跳回源会话：${lineage.parent.title}`}
-              onClick={() => void selectSession(lineage.parent!.id)}
-            >
-              <ChevronRight size={12} />
-              <span>续接自</span>
-              <span className={`badge ${lineage.parent.engine}`}>
-                {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
+      {lineage && (lineage.parent || lineage.children.length > 0 || lineage.handoffFileName) && (() => {
+        const isForkHandoff = Boolean(lineage.handoffFileName?.startsWith('fork-'))
+        return (
+          <div className="lineage-bar">
+            {lineage.parent && (
+              <button
+                type="button"
+                className="lineage-chip"
+                title={`跳回源会话：${lineage.parent.title}`}
+                onClick={() => void selectSession(lineage.parent!.id)}
+              >
+                <ChevronRight size={12} />
+                <span>{isForkHandoff ? '分叉自' : '续接自'}</span>
+                <span className={`badge ${lineage.parent.engine}`}>
+                  {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
+                </span>
+                <span className="ellipsis" style={{ maxWidth: 160 }}>
+                  {lineage.parent.title}
+                </span>
+              </button>
+            )}
+
+            {lineage.handoffFileName && (
+              <button
+                type="button"
+                className="lineage-chip"
+                title={`${isForkHandoff ? '查看分支上下文' : '查看跨引擎交接包'}：${lineage.handoffFileName}`}
+                onClick={() => void openHandoffDrawer(activeSession.id, lineage.handoffFileName!)}
+              >
+                <FileText size={12} />
+                <span>{isForkHandoff ? '查看分支上下文' : '查看交接包'}</span>
+              </button>
+            )}
+
+            {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
+              <span className="badge" style={{ background: 'rgba(79, 140, 255, 0.16)', color: '#93c5fd' }}>
+                首轮发送自动注入交接上下文
               </span>
-              <span className="ellipsis" style={{ maxWidth: 160 }}>
-                {lineage.parent.title}
-              </span>
-            </button>
-          )}
+            )}
 
-          {lineage.handoffFileName && (
-            <button
-              type="button"
-              className="lineage-chip"
-              title={`查看跨引擎交接包：${lineage.handoffFileName}`}
-              onClick={() => void openHandoffDrawer(activeSession.id, lineage.handoffFileName!)}
-            >
-              <FileText size={12} />
-              <span>查看交接包</span>
-            </button>
-          )}
-
-          {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
-            <span className="badge" style={{ background: 'rgba(79, 140, 255, 0.16)', color: '#93c5fd' }}>
-              首轮发送自动注入交接上下文
-            </span>
-          )}
-
-          {lineage.children.length > 0 && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, color: 'var(--text-2)' }}>续接子会话：</span>
-              {lineage.children.map((child) => (
-                <button
-                  key={child.id}
-                  type="button"
-                  className="lineage-chip"
-                  title={`跳转到续接会话：${child.title}`}
-                  onClick={() => void selectSession(child.id)}
-                >
-                  <span className={`badge ${child.engine}`}>
-                    {child.engine === 'agy' ? 'AGY' : 'CDX'}
-                  </span>
-                  <span className="ellipsis" style={{ maxWidth: 150 }}>
-                    {child.title}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+            {lineage.children.length > 0 && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, color: 'var(--text-2)' }}>子会话：</span>
+                {lineage.children.map((child) => (
+                  <button
+                    key={child.id}
+                    type="button"
+                    className="lineage-chip"
+                    title={`跳转到子会话：${child.title}`}
+                    onClick={() => void selectSession(child.id)}
+                  >
+                    <span className={`badge ${child.engine}`}>
+                      {child.engine === 'agy' ? 'AGY' : 'CDX'}
+                    </span>
+                    <span className="ellipsis" style={{ maxWidth: 150 }}>
+                      {child.title}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {chatNotice && (
         <div
@@ -4274,7 +4415,11 @@ export const ChatPane: React.FC = () => {
                         isSearchMatch={searchMatchIdSet.has(msg.id)}
                         isSearchActive={activeSearchMatch?.messageId === msg.id}
                         isSearchPulsing={searchPulse?.messageId === msg.id}
+                        isForking={forkingMessageId === msg.id}
+                        forkDisabled={forkingMessageId !== null}
                         onReusePrompt={handleReusePrompt}
+                        onForkFromMessage={handleForkFromMessage}
+                        onSetFeedback={handleSetMessageFeedback}
                         onOpenWorkspacePath={handleOpenToolWorkspacePath}
                         onOpenAttachmentLightbox={handleOpenAttachmentLightbox}
                       />

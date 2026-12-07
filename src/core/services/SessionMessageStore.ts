@@ -1,7 +1,8 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import path from 'node:path'
 import { stripUtf8Bom } from '../files/FileTreeService'
-import type { ChatMessage, Session } from '@shared/types'
+import type { ChatMessage, ChatMessageFeedback, Session, StagedAttachment } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 
 export interface SessionMetaFile {
@@ -132,5 +133,66 @@ export class SessionMessageStore {
     messages.push(message)
     this.saveMessages(sessionId, messages)
     return messages
+  }
+
+  updateMessageFeedback(
+    sessionId: string,
+    messageId: string,
+    feedback: ChatMessageFeedback | null
+  ): ChatMessage {
+    const messages = this.readMessages(sessionId)
+    const idx = messages.findIndex((m) => m.id === messageId)
+    if (idx < 0) {
+      throw new Error(`Message not found: ${messageId}`)
+    }
+    const target = messages[idx]!
+    const nextMessage: ChatMessage = { ...target }
+    if (feedback === null) {
+      delete nextMessage.feedback
+    } else {
+      nextMessage.feedback = feedback
+    }
+    const nextMessages = [...messages]
+    nextMessages[idx] = nextMessage
+    this.saveMessages(sessionId, nextMessages)
+    return nextMessage
+  }
+
+  cloneAttachmentToSession(
+    sourceSessionId: string,
+    targetSessionId: string,
+    attachment: StagedAttachment
+  ): StagedAttachment {
+    const clonedId = crypto.randomUUID()
+    const sourceTmpDir = path.resolve(this.paths.sessionTmpDir(sourceSessionId))
+    const resolvedSource = path.resolve(attachment.absPath)
+    const rel = path.relative(sourceTmpDir, resolvedSource)
+    if (
+      rel &&
+      !rel.startsWith('..') &&
+      !path.isAbsolute(rel) &&
+      fs.existsSync(resolvedSource)
+    ) {
+      try {
+        this.paths.ensureSessionDirs(targetSessionId)
+        const baseName = path.basename(resolvedSource)
+        const targetAbsPath = path.join(
+          this.paths.sessionTmpDir(targetSessionId),
+          `${clonedId.slice(0, 8)}-${baseName}`
+        )
+        fs.copyFileSync(resolvedSource, targetAbsPath)
+        return {
+          ...attachment,
+          id: clonedId,
+          absPath: targetAbsPath
+        }
+      } catch {
+        // Fallback: preserve metadata without failing fork
+      }
+    }
+    return {
+      ...attachment,
+      id: clonedId
+    }
   }
 }

@@ -323,7 +323,10 @@ export class LocalGatewayServer {
           typeof rawInput.projectId === 'string' ? core.repo.getProject(rawInput.projectId) : null
         inheritedMode = project?.defaultMode ?? core.getSettings().defaultMode
       }
-      if (method === 'switchSessionEngine' && typeof rawInput.sourceSessionId === 'string') {
+      if (
+        (method === 'switchSessionEngine' || method === 'forkSessionFromMessage') &&
+        typeof rawInput.sourceSessionId === 'string'
+      ) {
         inheritedMode = core.repo.getSession(rawInput.sourceSessionId)?.mode
       }
     }

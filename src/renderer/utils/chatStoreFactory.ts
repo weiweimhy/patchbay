@@ -3,6 +3,7 @@ import type { EngineId, EventEnvelope, ModelOption, RateLimitInfo, UnifiedMode, 
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
   ChatMessage,
+  ChatMessageFeedback,
   ChatStepItem,
   ChatToolCallItem,
   PendingApproval,
@@ -137,6 +138,11 @@ export interface ChatState {
   dismissStall(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<boolean>
   triggerCompact(sessionId: string): Promise<boolean>
+  setMessageFeedback(
+    sessionId: string,
+    messageId: string,
+    feedback: ChatMessageFeedback | null
+  ): Promise<boolean>
 }
 
 export interface ChatStoreDeps {
@@ -152,7 +158,9 @@ export interface ChatStoreDeps {
     | 'resumeSession'
     | 'triggerCompact'
   > &
-    Partial<Pick<IPatchbayTransport, 'resetTurnWatchdog' | 'listEngineModels'>>
+    Partial<
+      Pick<IPatchbayTransport, 'resetTurnWatchdog' | 'listEngineModels' | 'setMessageFeedback'>
+    >
   refreshWorkspace: () => Promise<void>
 }
 
@@ -819,6 +827,72 @@ export function createChatStore(deps: ChatStoreDeps) {
             compactingBySession: { ...state.compactingBySession, [sessionId]: false }
           }))
         }
+      }
+    },
+
+    async setMessageFeedback(sessionId, messageId, feedback) {
+      const prevMessages = get().messagesBySession[sessionId]
+      const targetIdx = prevMessages ? prevMessages.findIndex((m) => m.id === messageId) : -1
+      const prevFeedback = targetIdx >= 0 ? (prevMessages![targetIdx]!.feedback ?? null) : null
+      const request = generation
+
+      if (prevMessages && targetIdx >= 0) {
+        const nextMessages = prevMessages.map((m, idx) => {
+          if (idx !== targetIdx) return m
+          const copy: ChatMessage = { ...m }
+          if (feedback === null) {
+            delete copy.feedback
+          } else {
+            copy.feedback = feedback
+          }
+          return copy
+        })
+        set((state) => ({
+          messagesBySession: { ...state.messagesBySession, [sessionId]: nextMessages }
+        }))
+      }
+
+      if (!transport.setMessageFeedback) {
+        return true
+      }
+
+      try {
+        const updated = await transport.setMessageFeedback(sessionId, messageId, feedback)
+        if (generation !== request) return false
+        set((state) => {
+          const current = state.messagesBySession[sessionId]
+          if (!current) return state
+          return {
+            messagesBySession: {
+              ...state.messagesBySession,
+              [sessionId]: current.map((m) => (m.id === updated.id ? updated : m))
+            }
+          }
+        })
+        return true
+      } catch {
+        if (generation === request) {
+          set((state) => {
+            const current = state.messagesBySession[sessionId]
+            if (!current) return state
+            return {
+              messagesBySession: {
+                ...state.messagesBySession,
+                [sessionId]: current.map((m) => {
+                  if (m.id !== messageId) return m
+                  const restored: ChatMessage = { ...m }
+                  if (prevFeedback === null) {
+                    delete restored.feedback
+                  } else {
+                    restored.feedback = prevFeedback
+                  }
+                  return restored
+                })
+              }
+            }
+          })
+        }
+        return false
       }
     }
   }))

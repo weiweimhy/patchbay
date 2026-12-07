@@ -670,3 +670,27 @@ export function updateMessageFoldStateMap(
   }
   return next
 }
+
+/**
+ * Formats a compact relative timestamp for settled assistant messages
+ * (e.g. "刚刚", "13 分钟前", "2 小时前", "3 天前").
+ */
+export function formatRelativeMessageTime(createdAt: number, now = Date.now()): string {
+  if (!Number.isFinite(createdAt) || createdAt <= 0) return ''
+  const diffMs = Math.max(0, now - createdAt)
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return `${days} 天前`
+  const date = new Date(createdAt)
+  const nowDate = new Date(now)
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  if (date.getFullYear() === nowDate.getFullYear()) {
+    return `${mm}-${dd}`
+  }
+  return `${date.getFullYear()}-${mm}-${dd}`
+}

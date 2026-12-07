@@ -16,7 +16,7 @@ const readOnly = new Set([
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])
 const controlled = new Set([
-  'createSession', 'updateSession', 'switchEmptySessionEngine', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
+  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment', 'startWorkflow', 'retryWorkflowStep',
   'abortWorkflow', 'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -89,10 +89,17 @@ export class RemotePolicyGuard {
     switch (method) {
       case 'createSession':
       case 'sendPrompt':
-      case 'switchSessionEngine': {
+      case 'switchSessionEngine':
+      case 'forkSessionFromMessage': {
         if (!record(input) || (input.mode != null && !modes.has(input.mode))) return deny('L1')
         if (method === 'createSession' && (Object.keys(input).some(key => !sessionCreate.has(key)) ||
             (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
+        if (
+          method === 'forkSessionFromMessage' &&
+          (typeof input.sourceSessionId !== 'string' || typeof input.upToMessageId !== 'string')
+        ) {
+          return deny('L1')
+        }
         // Omitting mode must not inherit an automatic or unsandboxed turbo host/session default.
         if (config.forceApprovalForRemote) {
           const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : input.mode ?? inheritedMode
@@ -100,6 +107,16 @@ export class RemotePolicyGuard {
         }
         if (input.mode == null && inheritedMode === 'turbo') {
           return allow('L1', [{ ...input, mode: 'auto' }])
+        }
+        break
+      }
+      case 'setMessageFeedback': {
+        if (
+          typeof args[0] !== 'string' ||
+          typeof args[1] !== 'string' ||
+          (args[2] !== null && args[2] !== 'up' && args[2] !== 'down')
+        ) {
+          return deny('L1')
         }
         break
       }

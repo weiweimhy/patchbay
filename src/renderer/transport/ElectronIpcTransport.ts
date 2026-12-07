@@ -95,6 +95,17 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getSessionMessages = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionMessages']>>('getSessionMessages', sessionId)
+  setMessageFeedback = (
+    sessionId: string,
+    messageId: string,
+    feedback: Parameters<IPatchbayTransport['setMessageFeedback']>[2]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['setMessageFeedback']>>(
+      'setMessageFeedback',
+      sessionId,
+      messageId,
+      feedback
+    )
   getSessionRuntime = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionRuntime']>>('getSessionRuntime', sessionId)
   getSessionUsageSummary = (sessionId: string) =>
@@ -319,6 +330,11 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     )
   switchSessionEngine = (input: Parameters<IPatchbayTransport['switchSessionEngine']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['switchSessionEngine']>>('switchSessionEngine', input)
+  forkSessionFromMessage = (input: Parameters<IPatchbayTransport['forkSessionFromMessage']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['forkSessionFromMessage']>>(
+      'forkSessionFromMessage',
+      input
+    )
   getSessionLineage = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionLineage']>>('getSessionLineage', sessionId)
 
