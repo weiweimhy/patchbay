@@ -6,6 +6,8 @@ import {
   BarChart3,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CornerDownLeft,
   Download,
   FileCode2,
@@ -21,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   X,
   Zap
@@ -39,8 +42,13 @@ import {
   extractReferencedFiles,
   findFirstEnabledIndex,
   findNextEnabledIndex,
-  removeReferencedFileFromText
+  formatHandoffBytes,
+  isAcceptedImageFile,
+  removeReferencedFileFromText,
+  removeSlashTokenFromText,
+  resolveHistoryNavigation
 } from '../utils/composerHelpers'
+import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   buildModelPickerEntries,
   COMPOSER_MODES,
@@ -152,6 +160,7 @@ export interface PromptComposerProps {
   onChange: (next: string) => void
   attachments: StagedAttachment[]
   previewUrls: Record<string, string>
+  stagingCount?: number
   onStageFiles: (files: File[]) => void
   onRemoveAttachment: (id: string) => void
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void
@@ -187,6 +196,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onChange,
   attachments,
   previewUrls,
+  stagingCount = 0,
   onStageFiles,
   onRemoveAttachment,
   onPaste,
@@ -219,9 +229,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const modelSearchRef = useRef<HTMLInputElement | null>(null)
   const popupItemRefs = useRef<Array<HTMLDivElement | null>>([])
+  const modelItemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const composingRef = useRef(false)
+  const modelSearchComposingRef = useRef(false)
+  const atRequestSeqRef = useRef(0)
   const historyIdxRef = useRef<number>(-1)
   const savedDraftBeforeHistoryRef = useRef<string>('')
+  const browsingHistoryUneditedRef = useRef<boolean>(false)
 
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(readSendOnEnterPref)
   const [activeToken, setActiveToken] = useState<ActiveToken | null>(null)
@@ -230,7 +244,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
   const [aborting, setAborting] = useState(false)
-  const [lightboxImage, setLightboxImage] = useState<{ src: string; fileName: string } | null>(null)
+  const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
   const [openPopover, setOpenPopover] = useState<'model' | 'mode' | 'context' | null>(null)
   const [modelQuery, setModelQuery] = useState('')
   const [modelHighlightIdx, setModelHighlightIdx] = useState(0)
@@ -263,18 +277,21 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     syncTextareaHeight()
   }, [value, syncTextareaHeight])
 
-  // Auto-focus composer on session switch or external focus signal
+  // Auto-focus composer on session switch or external focus signal (placing caret at end)
   useEffect(() => {
     historyIdxRef.current = -1
+    browsingHistoryUneditedRef.current = false
     setActiveToken(null)
     setOpenPopover(null)
     setModelQuery('')
     setAborting(false)
-    setLightboxImage(null)
+    setLightboxAttachmentId(null)
     const raf = window.requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
       el.focus()
+      const endPos = el.value.length
+      el.setSelectionRange(endPos, endPos)
       syncTextareaHeight()
     })
     return () => window.cancelAnimationFrame(raf)
@@ -324,6 +341,30 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     return () => window.cancelAnimationFrame(raf)
   }, [modelPopoverOpen])
 
+  // Keep highlighted model option scrolled into view during keyboard navigation
+  useEffect(() => {
+    if (!modelPopoverOpen || modelHighlightIdx < 0) return
+    modelItemRefs.current[modelHighlightIdx]?.scrollIntoView?.({ block: 'nearest' })
+  }, [modelPopoverOpen, modelHighlightIdx])
+
+  // Register open toolbar popover on shared LIFO modalEscapeStack
+  useEffect(() => {
+    if (!openPopover) return
+    return pushModalEscape(() => {
+      setOpenPopover(null)
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    })
+  }, [openPopover])
+
+  // Register active @file / /slash autocomplete popup on shared LIFO modalEscapeStack
+  useEffect(() => {
+    if (!activeToken) return
+    return pushModalEscape(() => {
+      setActiveToken(null)
+      setAtLoading(false)
+    })
+  }, [activeToken])
+
   const selectModelEntry = useCallback(
     (entry: ModelPickerEntry) => {
       void onModelChange(entry.id)
@@ -344,7 +385,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     [canUseAutoMode, onModeChange]
   )
 
-  // Close open popover on outside click or Escape, plus keyboard nav for mode popover
+  // Close open popover on outside click, plus keyboard nav for mode popover (Escape handled by modalEscapeStack)
   useEffect(() => {
     if (!openPopover) return
     const onPointerDown = (e: MouseEvent) => {
@@ -352,12 +393,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       setOpenPopover(null)
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setOpenPopover(null)
-        window.requestAnimationFrame(() => textareaRef.current?.focus())
-        return
-      }
       if (openPopover === 'mode') {
         if (e.key === 'ArrowDown') {
           e.preventDefault()
@@ -515,27 +550,29 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     )
   }, [activeToken, slashCommands])
 
-  // Debounced @file fuzzy search
+  // Debounced @file fuzzy search with monotonic sequence guard against stale responses
   useEffect(() => {
     if (!projectId || activeToken?.kind !== '@') {
+      atRequestSeqRef.current += 1
       setAtMatches([])
       setAtLoading(false)
       return
     }
     let cancelled = false
+    const reqSeq = ++atRequestSeqRef.current
     setAtLoading(true)
     const timer = window.setTimeout(() => {
       void transport
         .searchProjectFiles(projectId, activeToken.query, 12)
         .then((res) => {
-          if (!cancelled) {
+          if (!cancelled && reqSeq === atRequestSeqRef.current) {
             setAtMatches(res)
             setAtLoading(false)
             setSelectedIndex(res.length > 0 ? 0 : -1)
           }
         })
         .catch(() => {
-          if (!cancelled) {
+          if (!cancelled && reqSeq === atRequestSeqRef.current) {
             setAtMatches([])
             setAtLoading(false)
             setSelectedIndex(-1)
@@ -573,14 +610,34 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const referencedFiles = useMemo(() => extractReferencedFiles(value), [value])
 
-  const updateCaretToken = (nextText: string, caretPos: number) => {
-    setActiveToken(detectActiveToken(nextText, caretPos))
-  }
+  const updateCaretToken = useCallback(
+    (nextText: string, caretPos: number) => {
+      const nextToken = detectActiveToken(nextText, caretPos)
+      setActiveToken((prev) => {
+        if (
+          nextToken?.kind === '@' &&
+          projectId &&
+          (prev?.kind !== '@' || prev.query !== nextToken.query)
+        ) {
+          // Immediately mark loading and clear stale matches during debounce window
+          setAtLoading(true)
+          setAtMatches([])
+          setSelectedIndex(-1)
+        } else if (nextToken?.kind !== '@') {
+          setAtLoading(false)
+        }
+        return nextToken
+      })
+    },
+    [projectId]
+  )
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const next = e.target.value
     historyIdxRef.current = -1
+    browsingHistoryUneditedRef.current = false
     onChange(next)
+    if (composingRef.current) return
     updateCaretToken(next, e.target.selectionStart ?? next.length)
   }
 
@@ -591,6 +648,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     const nextCaret = activeToken.start + insertion.length
     onChange(next)
     setActiveToken(null)
+    setAtLoading(false)
     setAtMatches([])
     window.requestAnimationFrame(() => {
       const el = textareaRef.current
@@ -602,7 +660,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const applySlashSelection = (cmd: SlashCommandItem) => {
     if (cmd.disabled) return
-    onChange('')
+    const nextText =
+      activeToken?.kind === '/'
+        ? removeSlashTokenFromText(value, activeToken.start, activeToken.end)
+        : ''
+    onChange(nextText)
     setActiveToken(null)
     onSlashCommand(cmd.id)
     window.requestAnimationFrame(() => textareaRef.current?.focus())
@@ -616,6 +678,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     const next = value.slice(0, caret) + snippet + value.slice(caret)
     const nextCaret = caret + snippet.length
     onChange(next)
+    if (projectId) {
+      setAtLoading(true)
+      setAtMatches([])
+      setSelectedIndex(-1)
+    }
     setActiveToken({ kind: '@', start: nextCaret - 1, end: nextCaret, query: '' })
     window.requestAnimationFrame(() => {
       if (!el) return
@@ -643,6 +710,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
 
     // 1. Floating @file or /command menu keyboard navigation
+    if (activeToken?.kind === '@' && atLoading) {
+      // Prevent accidental send of partial @query or selecting stale items while debounced search is in flight
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        return
+      }
+    }
+
     if (activeToken && popupItemsCount > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -675,66 +750,40 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         }
         return
       }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setActiveToken(null)
-        return
-      }
-    } else if (activeToken && e.key === 'Escape') {
-      e.preventDefault()
-      setActiveToken(null)
-      return
     }
 
-    // 2. Prompt history navigation with ArrowUp / ArrowDown when empty or browsing history
+    // 2. Prompt history navigation with ArrowUp / ArrowDown (supports multi-line paging)
     const el = textareaRef.current
     const caret = el?.selectionStart ?? 0
     const selectionEnd = el?.selectionEnd ?? 0
     if (
-      e.key === 'ArrowUp' &&
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
       !e.shiftKey &&
       !e.ctrlKey &&
       !e.metaKey &&
-      !e.altKey &&
-      history.length > 0 &&
-      caret === 0 &&
-      selectionEnd === 0 &&
-      (value.length === 0 || historyIdxRef.current >= 0)
+      !e.altKey
     ) {
-      e.preventDefault()
-      if (historyIdxRef.current < 0) {
-        savedDraftBeforeHistoryRef.current = value
-        historyIdxRef.current = history.length - 1
-      } else if (historyIdxRef.current > 0) {
-        historyIdxRef.current -= 1
-      }
-      const recalled = history[historyIdxRef.current] ?? ''
-      onChange(recalled)
-      window.requestAnimationFrame(() => {
-        el?.setSelectionRange(recalled.length, recalled.length)
+      const nav = resolveHistoryNavigation({
+        direction: e.key === 'ArrowUp' ? 'up' : 'down',
+        value,
+        caret,
+        selectionEnd,
+        history,
+        historyIdx: historyIdxRef.current,
+        savedDraft: savedDraftBeforeHistoryRef.current,
+        browsingUnedited: browsingHistoryUneditedRef.current
       })
-      return
-    }
-
-    if (
-      e.key === 'ArrowDown' &&
-      !e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      !e.altKey &&
-      historyIdxRef.current >= 0 &&
-      caret === value.length
-    ) {
-      e.preventDefault()
-      if (historyIdxRef.current < history.length - 1) {
-        historyIdxRef.current += 1
-        const recalled = history[historyIdxRef.current] ?? ''
-        onChange(recalled)
-      } else {
-        historyIdxRef.current = -1
-        onChange(savedDraftBeforeHistoryRef.current)
+      if (nav.handled) {
+        e.preventDefault()
+        historyIdxRef.current = nav.nextHistoryIdx
+        savedDraftBeforeHistoryRef.current = nav.nextSavedDraft
+        browsingHistoryUneditedRef.current = nav.nextBrowsingUnedited
+        onChange(nav.nextValue)
+        window.requestAnimationFrame(() => {
+          el?.setSelectionRange(nav.nextCaret, nav.nextCaret)
+        })
+        return
       }
-      return
     }
 
     // 3. Send shortcut (Enter sends when ready; while generating/orchestrating, plain Enter inserts newline instead of silently swallowing)
@@ -742,7 +791,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       const hasModifier = e.ctrlKey || e.metaKey
       if (hasModifier) {
         e.preventDefault()
-        if (isSending || isWorkflowRunning || isCompacting) {
+        if (stagingCount > 0) {
+          pushToast({
+            id: 'composer-staging-send',
+            tone: 'info',
+            message: '正在暂存图片附件，请稍候完成后再发送',
+            durationMs: 2400
+          })
+        } else if (isSending || isWorkflowRunning || isCompacting) {
           pushToast({
             id: 'composer-busy-send',
             tone: 'info',
@@ -764,6 +820,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           return
         }
         e.preventDefault()
+        if (stagingCount > 0) {
+          pushToast({
+            id: 'composer-staging-send',
+            tone: 'info',
+            message: '正在暂存图片附件，请稍候完成后再发送',
+            durationMs: 2400
+          })
+          return
+        }
         if (value.trim()) {
           void onSend()
         }
@@ -789,21 +854,21 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setIsDragging(false)
     const allFiles = [...e.dataTransfer.files]
     if (allFiles.length === 0) return
-    const droppedImages = allFiles.filter((f) => f.type.startsWith('image/'))
+    const droppedImages = allFiles.filter((f) => isAcceptedImageFile(f))
     const skippedCount = allFiles.length - droppedImages.length
     if (droppedImages.length > 0) {
       onStageFiles(droppedImages)
       if (skippedCount > 0) {
         pushToast({
           tone: 'warn',
-          message: `已跳过 ${skippedCount} 个非图片文件（仅图片可作为附件，引用项目文件请使用 @）`,
+          message: `已跳过 ${skippedCount} 个非图片文件（仅支持光栅图片附件，引用项目文件请使用 @）`,
           durationMs: 3200
         })
       }
     } else {
       pushToast({
         tone: 'warn',
-        message: '仅支持拖入图片作为附件；如需引用代码或文档请使用 @ 搜索项目文件',
+        message: '仅支持拖入常见图片作为附件；如需引用代码或文档请使用 @ 搜索项目文件',
         durationMs: 3200
       })
     }
@@ -832,7 +897,79 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
   }
 
-  const canSend = Boolean(value.trim()) && !isSending && !isWorkflowRunning && !isCompacting
+  const previewableAttachments = useMemo(
+    () =>
+      attachments
+        .map((att) => ({
+          att,
+          src: previewUrls[att.id] ?? ''
+        }))
+        .filter((item) => Boolean(item.src)),
+    [attachments, previewUrls]
+  )
+
+  const lightboxIndex = useMemo(
+    () =>
+      lightboxAttachmentId
+        ? previewableAttachments.findIndex((item) => item.att.id === lightboxAttachmentId)
+        : -1,
+    [lightboxAttachmentId, previewableAttachments]
+  )
+  const activeLightboxItem = lightboxIndex >= 0 ? previewableAttachments[lightboxIndex] ?? null : null
+
+  useEffect(() => {
+    if (lightboxAttachmentId && lightboxIndex < 0) {
+      setLightboxAttachmentId(null)
+    }
+  }, [lightboxAttachmentId, lightboxIndex])
+
+  const stepLightbox = useCallback(
+    (delta: -1 | 1) => {
+      if (previewableAttachments.length <= 1 || lightboxIndex < 0) return
+      const nextIdx =
+        (lightboxIndex + delta + previewableAttachments.length) % previewableAttachments.length
+      const nextItem = previewableAttachments[nextIdx]
+      if (nextItem) {
+        setLightboxAttachmentId(nextItem.att.id)
+      }
+    },
+    [previewableAttachments, lightboxIndex]
+  )
+
+  useEffect(() => {
+    if (!activeLightboxItem || previewableAttachments.length <= 1) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        stepLightbox(-1)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        stepLightbox(1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [activeLightboxItem, previewableAttachments.length, stepLightbox])
+
+  const handleRemoveFromLightbox = useCallback(() => {
+    if (!activeLightboxItem) return
+    const removeId = activeLightboxItem.att.id
+    const remaining = previewableAttachments.filter((item) => item.att.id !== removeId)
+    if (remaining.length > 0) {
+      const nextIdx = Math.min(lightboxIndex, remaining.length - 1)
+      setLightboxAttachmentId(remaining[nextIdx]?.att.id ?? null)
+    } else {
+      setLightboxAttachmentId(null)
+    }
+    onRemoveAttachment(removeId)
+  }, [activeLightboxItem, previewableAttachments, lightboxIndex, onRemoveAttachment])
+
+  const canSend =
+    Boolean(value.trim()) &&
+    !isSending &&
+    !isWorkflowRunning &&
+    !isCompacting &&
+    stagingCount === 0
   const isAutoModeDegraded = session.mode === 'auto' && !canUseAutoMode
 
   // Session-level Context Window & Token Usage derived metrics
@@ -1081,7 +1218,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 value={modelQuery}
                 onChange={(e) => setModelQuery(e.target.value)}
                 placeholder={`搜索或输入 ${session.engine.toUpperCase()} 模型 ID…`}
+                onCompositionStart={() => {
+                  modelSearchComposingRef.current = true
+                }}
+                onCompositionEnd={() => {
+                  modelSearchComposingRef.current = false
+                }}
                 onKeyDown={(e) => {
+                  if (
+                    modelSearchComposingRef.current ||
+                    e.nativeEvent.isComposing ||
+                    e.keyCode === 229
+                  ) {
+                    return
+                  }
                   if (e.key === 'ArrowDown' && modelEntries.length > 0) {
                     e.preventDefault()
                     setModelHighlightIdx((i) => (i + 1) % modelEntries.length)
@@ -1092,10 +1242,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     e.preventDefault()
                     const target = modelEntries[modelHighlightIdx] ?? modelEntries[0]
                     if (target) selectModelEntry(target)
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault()
-                    setOpenPopover(null)
-                    window.requestAnimationFrame(() => textareaRef.current?.focus())
                   }
                 }}
               />
@@ -1115,6 +1261,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               {modelEntries.map((entry, idx) => (
                 <button
                   key={`${entry.kind}:${entry.id ?? 'default'}`}
+                  ref={(el) => {
+                    modelItemRefs.current[idx] = el
+                  }}
                   type="button"
                   role="option"
                   aria-selected={entry.selected}
@@ -1353,8 +1502,21 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           )}
 
           {/* Staged Image Thumbnails & Referenced @file Chips */}
-          {(attachments.length > 0 || referencedFiles.length > 0) && (
+          {(attachments.length > 0 || stagingCount > 0 || referencedFiles.length > 0) && (
             <div className="composer-chips-bar">
+              {stagingCount > 0 && (
+                <div
+                  className="composer-attachment-chip composer-attachment-staging"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Loader2 size={13} className="spin composer-status-spinner" />
+                  <span>
+                    {stagingCount > 1 ? `加载附件中… (${stagingCount})` : '加载附件中…'}
+                  </span>
+                </div>
+              )}
+
               {attachments.map((att) => {
                 const thumb = previewUrls[att.id]
                 return (
@@ -1363,9 +1525,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       type="button"
                       className="composer-attachment-preview-trigger"
                       disabled={!thumb}
-                      title={thumb ? `点击查看大图：${att.fileName}` : att.fileName}
+                      title={
+                        thumb
+                          ? `点击查看大图：${att.fileName} (${formatHandoffBytes(att.size)})`
+                          : att.fileName
+                      }
                       onClick={() => {
-                        if (thumb) setLightboxImage({ src: thumb, fileName: att.fileName })
+                        if (thumb) setLightboxAttachmentId(att.id)
                       }}
                     >
                       {thumb ? (
@@ -1426,9 +1592,22 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             value={value}
             onChange={handleTextChange}
             onPaste={onPaste}
-            onClick={(e) => updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)}
+            onClick={(e) => {
+              browsingHistoryUneditedRef.current = false
+              updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
+            }}
             onKeyUp={(e) => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              if (composingRef.current) return
+              if (
+                e.key === 'ArrowLeft' ||
+                e.key === 'ArrowRight' ||
+                e.key === 'Home' ||
+                e.key === 'End' ||
+                (!activeToken && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))
+              ) {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                  browsingHistoryUneditedRef.current = false
+                }
                 updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
               }
             }}
@@ -1634,11 +1813,22 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   className="composer-send-btn"
                   disabled={!canSend}
                   title={
-                    isWorkflowRunning
-                      ? '当前会话正在执行跨 Agent 编排，完成后方可发送'
-                      : sendOnEnter
-                        ? '发送 (Enter)'
-                        : '发送 (Ctrl+Enter)'
+                    stagingCount > 0
+                      ? '正在暂存图片附件，请稍候完成后发送'
+                      : isWorkflowRunning
+                        ? '当前会话正在执行跨 Agent 编排，完成后方可发送'
+                        : isCompacting
+                          ? '正在压缩上下文，完成后方可发送'
+                          : !value.trim() && attachments.length > 0
+                            ? '请先输入说明文字后再发送（暂不支持仅发送图片）'
+                            : sendOnEnter
+                              ? '发送 (Enter)'
+                              : '发送 (Ctrl+Enter)'
+                  }
+                  aria-label={
+                    !value.trim() && attachments.length > 0
+                      ? '请输入说明文字后再发送'
+                      : '发送消息'
                   }
                   onClick={() => void onSend()}
                 >
@@ -1652,29 +1842,72 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
       {/* Image Attachment Lightbox Preview (mounted outside .composer-shell container-type) */}
       <ModalShell
-        open={Boolean(lightboxImage)}
-        onClose={() => setLightboxImage(null)}
-        ariaLabel={lightboxImage ? `预览附件图片：${lightboxImage.fileName}` : '预览附件图片'}
+        open={Boolean(activeLightboxItem)}
+        onClose={() => setLightboxAttachmentId(null)}
+        ariaLabel={
+          activeLightboxItem ? `预览附件图片：${activeLightboxItem.att.fileName}` : '预览附件图片'
+        }
         cardClassName="composer-lightbox-card"
       >
-        {lightboxImage && (
+        {activeLightboxItem && (
           <>
-            <div className="panel-header">
-              <strong className="ellipsis">{lightboxImage.fileName}</strong>
-              <button
-                type="button"
-                className="icon-btn"
-                title="关闭 (Esc)"
-                aria-label="关闭图片预览"
-                onClick={() => setLightboxImage(null)}
-              >
-                <X size={14} />
-              </button>
+            <div className="panel-header composer-lightbox-header">
+              <div className="composer-lightbox-title-group">
+                <strong className="ellipsis">{activeLightboxItem.att.fileName}</strong>
+                <span className="badge">{formatHandoffBytes(activeLightboxItem.att.size)}</span>
+                {previewableAttachments.length > 1 && (
+                  <span className="badge">
+                    {lightboxIndex + 1} / {previewableAttachments.length}
+                  </span>
+                )}
+              </div>
+              <div className="composer-lightbox-actions">
+                {previewableAttachments.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="上一张 (←)"
+                      aria-label="上一张附件图片"
+                      onClick={() => stepLightbox(-1)}
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="下一张 (→)"
+                      aria-label="下一张附件图片"
+                      onClick={() => stepLightbox(1)}
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="danger composer-lightbox-remove-btn"
+                  title="从当前草稿移除此附件"
+                  onClick={handleRemoveFromLightbox}
+                >
+                  <Trash2 size={12} />
+                  <span>移除</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="关闭 (Esc)"
+                  aria-label="关闭图片预览"
+                  onClick={() => setLightboxAttachmentId(null)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
             </div>
             <div className="composer-lightbox-body">
               <img
-                src={lightboxImage.src}
-                alt={lightboxImage.fileName}
+                src={activeLightboxItem.src}
+                alt={activeLightboxItem.att.fileName}
                 className="composer-lightbox-img"
               />
             </div>

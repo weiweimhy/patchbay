@@ -218,3 +218,40 @@ export function summarizeWorkflowRun(run: WorkflowRunState): WorkflowRunSummary 
     totalTokens
   }
 }
+
+export interface RetryResetImpact {
+  needsConfirm: boolean
+  targetCompleted: boolean
+  downstreamResetCount: number
+}
+
+/**
+ * Evaluates whether retrying/continuing from a step will overwrite completed work
+ * on the target step itself or reset non-pending downstream steps.
+ */
+export function computeRetryResetImpact(
+  steps: readonly WorkflowStepRunState[],
+  targetStepId: string
+): RetryResetImpact {
+  const idx = steps.findIndex((s) => s.stepId === targetStepId)
+  if (idx < 0) {
+    return { needsConfirm: false, targetCompleted: false, downstreamResetCount: 0 }
+  }
+  const target = steps[idx]
+  const targetCompleted = target.status === 'completed'
+  const downstreamResetCount = steps
+    .slice(idx + 1)
+    .filter((s) => s.status !== 'pending').length
+  return {
+    needsConfirm: targetCompleted || downstreamResetCount > 0,
+    targetCompleted,
+    downstreamResetCount
+  }
+}
+
+export function truncateWorkflowTaskSummary(taskPrompt: string, maxChars = 24): string {
+  const singleLine = taskPrompt.replace(/\s+/g, ' ').trim()
+  if (!singleLine) return ''
+  if (singleLine.length <= maxChars) return singleLine
+  return `${singleLine.slice(0, Math.max(1, maxChars - 1))}…`
+}

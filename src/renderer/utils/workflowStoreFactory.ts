@@ -4,10 +4,16 @@ import type { IPatchbayTransport } from '@shared/transport'
 import type { HandoffFileContent, HandoffFileMeta, WorkflowTemplate } from '@shared/types'
 import { applyWorkflowEnvelope, upsertWorkflowRun } from './workflowEventReducer'
 
+export interface HandoffDrawerTarget {
+  sessionId: string
+  fileName: string
+}
+
 export interface WorkflowState {
   templates: WorkflowTemplate[]
   templatesLoaded: boolean
   templatesLoading: boolean
+  templatesError: string | null
   runsBySession: Record<string, WorkflowRunState[]>
   activeRunIdBySession: Record<string, string | null>
   handoffsBySession: Record<string, HandoffFileMeta[]>
@@ -16,11 +22,16 @@ export interface WorkflowState {
   retryingStepKeyBySession: Record<string, string | null>
   abortingRunIdBySession: Record<string, string | null>
   actionErrorBySession: Record<string, string | null>
+  taskPromptBySession: Record<string, string>
+  selectedTemplateIdBySession: Record<string, string>
+  launcherCollapsedBySession: Record<string, boolean>
   drawerHandoff: HandoffFileContent | null
+  drawerTarget: HandoffDrawerTarget | null
   drawerLoading: boolean
   drawerError: string | null
 
   loadTemplates(reload?: boolean): Promise<void>
+  clearTemplatesError(): void
   resetSessionCursor(sessionId: string, latestSeq: number, hostEpochId: string): void
   reset(): void
   loadSessionWorkflows(sessionId: string): Promise<void>
@@ -34,6 +45,9 @@ export interface WorkflowState {
   retryWorkflowStep(sessionId: string, runId: string, stepId: string): Promise<void>
   abortWorkflow(sessionId: string, runId: string): Promise<void>
   selectRun(sessionId: string, runId: string): void
+  setSessionTaskPrompt(sessionId: string, prompt: string): void
+  setSessionSelectedTemplateId(sessionId: string, templateId: string): void
+  setSessionLauncherCollapsed(sessionId: string, collapsed: boolean): void
   openHandoffDrawer(sessionId: string, fileName: string): Promise<void>
   closeHandoffDrawer(): void
   clearSessionError(sessionId: string): void
@@ -65,6 +79,7 @@ export function createWorkflowStore(deps: WorkflowStoreDeps) {
     templates: [],
     templatesLoaded: false,
     templatesLoading: false,
+    templatesError: null,
     runsBySession: {},
     activeRunIdBySession: {},
     handoffsBySession: {},
@@ -73,7 +88,11 @@ export function createWorkflowStore(deps: WorkflowStoreDeps) {
     retryingStepKeyBySession: {},
     abortingRunIdBySession: {},
     actionErrorBySession: {},
+    taskPromptBySession: {},
+    selectedTemplateIdBySession: {},
+    launcherCollapsedBySession: {},
     drawerHandoff: null,
+    drawerTarget: null,
     drawerLoading: false,
     drawerError: null,
 
@@ -92,6 +111,7 @@ export function createWorkflowStore(deps: WorkflowStoreDeps) {
         templates: [],
         templatesLoaded: false,
         templatesLoading: false,
+        templatesError: null,
         runsBySession: {},
         activeRunIdBySession: {},
         handoffsBySession: {},
@@ -100,51 +120,80 @@ export function createWorkflowStore(deps: WorkflowStoreDeps) {
         retryingStepKeyBySession: {},
         abortingRunIdBySession: {},
         actionErrorBySession: {},
+        taskPromptBySession: {},
+        selectedTemplateIdBySession: {},
+        launcherCollapsedBySession: {},
         drawerHandoff: null,
+        drawerTarget: null,
         drawerLoading: false,
         drawerError: null
       })
     },
 
     async loadTemplates(reload = false) {
-      set({ templatesLoading: true })
+      set({ templatesLoading: true, templatesError: null })
       try {
         const templates = reload
           ? await transport.reloadWorkflowTemplates()
           : await transport.listWorkflowTemplates()
-        set({ templates, templatesLoaded: true, templatesLoading: false })
-      } catch {
-        set({ templatesLoading: false })
+        set({ templates, templatesLoaded: true, templatesLoading: false, templatesError: null })
+      } catch (err) {
+        set({
+          templatesLoading: false,
+          templatesError: err instanceof Error ? err.message : String(err)
+        })
       }
+    },
+
+    clearTemplatesError() {
+      set({ templatesError: null })
     },
 
     async loadSessionWorkflows(sessionId) {
       const epoch = sessionEpochs.get(sessionId)
       const request = generation
       const previousRuns = get().runsBySession[sessionId]
-      const [runs, handoffs] = await Promise.all([
-        transport.listWorkflowRuns(sessionId),
-        transport.listSessionHandoffs(sessionId)
-      ])
-      set((state) => {
-        if (
-          request !== generation ||
-          epoch !== sessionEpochs.get(sessionId) ||
-          previousRuns !== state.runsBySession[sessionId]
-        ) {
-          return state
-        }
-        const currentSelected = state.activeRunIdBySession[sessionId] ?? null
-        const stillExists = currentSelected && runs.some((r) => r.runId === currentSelected)
-        return {
-          runsBySession: { ...state.runsBySession, [sessionId]: runs },
-          handoffsBySession: { ...state.handoffsBySession, [sessionId]: handoffs },
-          activeRunIdBySession: {
-            ...state.activeRunIdBySession,
-            [sessionId]: stillExists ? currentSelected : runs[0]?.runId ?? null
+      try {
+        const [runs, handoffs] = await Promise.all([
+          transport.listWorkflowRuns(sessionId),
+          transport.listSessionHandoffs(sessionId)
+        ])
+        set((state) => {
+          if (
+            request !== generation ||
+            epoch !== sessionEpochs.get(sessionId) ||
+            previousRuns !== state.runsBySession[sessionId]
+          ) {
+            return state
           }
-        }
-      })
+          const currentSelected = state.activeRunIdBySession[sessionId] ?? null
+          const stillExists = currentSelected && runs.some((r) => r.runId === currentSelected)
+          const hasCollapsedPref = sessionId in state.launcherCollapsedBySession
+          return {
+            runsBySession: { ...state.runsBySession, [sessionId]: runs },
+            handoffsBySession: { ...state.handoffsBySession, [sessionId]: handoffs },
+            activeRunIdBySession: {
+              ...state.activeRunIdBySession,
+              [sessionId]: stillExists ? currentSelected : runs[0]?.runId ?? null
+            },
+            launcherCollapsedBySession: hasCollapsedPref
+              ? state.launcherCollapsedBySession
+              : { ...state.launcherCollapsedBySession, [sessionId]: runs.length > 0 }
+          }
+        })
+      } catch (err) {
+        set((state) => {
+          if (request !== generation || epoch !== sessionEpochs.get(sessionId)) {
+            return state
+          }
+          return {
+            actionErrorBySession: {
+              ...state.actionErrorBySession,
+              [sessionId]: `加载编排记录失败：${err instanceof Error ? err.message : String(err)}`
+            }
+          }
+        })
+      }
     },
 
     async refreshSessionHandoffs(sessionId) {
@@ -293,17 +342,61 @@ export function createWorkflowStore(deps: WorkflowStoreDeps) {
       }))
     },
 
+    setSessionTaskPrompt(sessionId, prompt) {
+      set((state) => {
+        if ((state.taskPromptBySession[sessionId] ?? '') === prompt) return state
+        return {
+          taskPromptBySession: { ...state.taskPromptBySession, [sessionId]: prompt }
+        }
+      })
+    },
+
+    setSessionSelectedTemplateId(sessionId, templateId) {
+      set((state) => {
+        if ((state.selectedTemplateIdBySession[sessionId] ?? '') === templateId) return state
+        return {
+          selectedTemplateIdBySession: {
+            ...state.selectedTemplateIdBySession,
+            [sessionId]: templateId
+          }
+        }
+      })
+    },
+
+    setSessionLauncherCollapsed(sessionId, collapsed) {
+      set((state) => {
+        if (state.launcherCollapsedBySession[sessionId] === collapsed) return state
+        return {
+          launcherCollapsedBySession: {
+            ...state.launcherCollapsedBySession,
+            [sessionId]: collapsed
+          }
+        }
+      })
+    },
+
     async openHandoffDrawer(sessionId, fileName) {
       const reqId = ++drawerRequestId
       const reqGen = generation
-      set({ drawerLoading: true, drawerError: null })
+      set({
+        drawerHandoff: null,
+        drawerTarget: { sessionId, fileName },
+        drawerLoading: true,
+        drawerError: null
+      })
       try {
         const file = await transport.readSessionHandoff(sessionId, fileName)
         if (reqId !== drawerRequestId || reqGen !== generation) return
-        set({ drawerHandoff: file, drawerLoading: false, drawerError: null })
+        set({
+          drawerHandoff: file,
+          drawerTarget: { sessionId, fileName: file.fileName || fileName },
+          drawerLoading: false,
+          drawerError: null
+        })
       } catch (err) {
         if (reqId !== drawerRequestId || reqGen !== generation) return
         set({
+          drawerHandoff: null,
           drawerLoading: false,
           drawerError: err instanceof Error ? err.message : String(err)
         })
@@ -312,7 +405,7 @@ export function createWorkflowStore(deps: WorkflowStoreDeps) {
 
     closeHandoffDrawer() {
       drawerRequestId++
-      set({ drawerHandoff: null, drawerLoading: false, drawerError: null })
+      set({ drawerHandoff: null, drawerTarget: null, drawerLoading: false, drawerError: null })
     },
 
     clearSessionError(sessionId) {

@@ -48,6 +48,7 @@ import { useSessionComposer } from '../hooks/useSessionComposer'
 import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
+import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -1204,18 +1205,31 @@ export const ChatPane: React.FC = () => {
     [showChatNotice]
   )
 
+  const messages = useMemo(
+    () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, messagesBySession]
+  )
+  const seededPromptHistory = useMemo(
+    () => messages.filter((m) => m.role === 'user').map((m) => m.content),
+    [messages]
+  )
+
   const {
     draft: promptText,
     setDraft: setPromptText,
     attachments,
     setAttachments,
     previewUrls,
+    stagingCount,
+    protectSubmittingAttachments,
+    releaseSubmittingAttachments,
+    restoreAttachments,
     stageImageFiles,
     removeAttachment,
     handlePaste,
     history,
     pushHistory
-  } = useSessionComposer(activeSessionId, handleComposerError)
+  } = useSessionComposer(activeSessionId, handleComposerError, seededPromptHistory)
 
   const [workflowOpen, setWorkflowOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
@@ -1308,10 +1322,6 @@ export const ChatPane: React.FC = () => {
     }
   }, [activeSessionId, lineageSignature])
 
-  const messages = useMemo(
-    () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, messagesBySession]
-  )
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
@@ -2283,14 +2293,24 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleSend = async () => {
-    if (!activeSession || !promptText.trim() || isSending || runningWorkflow) return
+    if (!activeSession || !promptText.trim() || isSending || runningWorkflow || stagingCount > 0) {
+      return
+    }
     const sessionId = activeSession.id
     const submittedRaw = promptText
     const text = submittedRaw.trim()
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
+    const previewSnapshot: Record<string, string> = {}
+    for (const att of currentAttachments) {
+      const url = previewUrls[att.id]
+      if (url) previewSnapshot[att.id] = url
+    }
     isNearBottomRef.current = true
     pushHistory(text, sessionId)
+    if (submittedIds.size > 0) {
+      protectSubmittingAttachments(submittedIds)
+    }
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
     setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
     const ok = await sendPrompt({
@@ -2303,14 +2323,10 @@ export const ChatPane: React.FC = () => {
     if (!ok) {
       setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
       if (currentAttachments.length > 0) {
-        setAttachments(
-          (prev) => [
-            ...currentAttachments.filter((a) => !prev.some((existing) => existing.id === a.id)),
-            ...prev
-          ],
-          sessionId
-        )
+        restoreAttachments(sessionId, currentAttachments, previewSnapshot)
       }
+    } else if (submittedIds.size > 0) {
+      releaseSubmittingAttachments(submittedIds)
     }
   }
 
@@ -2444,23 +2460,47 @@ export const ChatPane: React.FC = () => {
     await selectSession(result.newSession.id)
     if (opts.autoSend) {
       const promptToRun = opts.initialPrompt || DEFAULT_SWITCH_CONTINUATION_PROMPT
-      void sendPrompt({
+      const ok = await sendPrompt({
         sessionId: result.newSession.id,
         text: promptToRun,
         mode: result.newSession.mode,
         model: result.newSession.model
       })
+      if (!ok) {
+        setPromptText(promptToRun, result.newSession.id)
+      }
     } else if (opts.initialPrompt) {
       setPromptText(opts.initialPrompt, result.newSession.id)
     }
   }
 
-  const handleReusePrompt = useCallback(
-    (text: string) => {
-      setPromptText(text)
+  const promptTextRef = useRef(promptText)
+  promptTextRef.current = promptText
+
+  const applyPromptWithDraftConfirm = useCallback(
+    async (nextText: string) => {
+      const current = promptTextRef.current.trim()
+      if (current && current !== nextText.trim()) {
+        const confirmed = await confirmAction({
+          title: '替换当前草稿？',
+          message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
+          confirmLabel: '替换草稿',
+          cancelLabel: '保留当前草稿',
+          tone: 'primary'
+        })
+        if (!confirmed) return
+      }
+      setPromptText(nextText)
       setFocusSignal((n) => n + 1)
     },
     [setPromptText]
+  )
+
+  const handleReusePrompt = useCallback(
+    (text: string) => {
+      void applyPromptWithDraftConfirm(text)
+    },
+    [applyPromptWithDraftConfirm]
   )
 
   const handleQuickStartSession = async (overridePrompt?: string) => {
@@ -2682,7 +2722,18 @@ export const ChatPane: React.FC = () => {
                         type="button"
                         className="starter-card"
                         disabled={quickLaunching}
-                        onClick={() => {
+                        onClick={async () => {
+                          const current = quickPrompt.trim()
+                          if (current && current !== item.prompt.trim()) {
+                            const confirmed = await confirmAction({
+                              title: '替换当前草稿？',
+                              message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
+                              confirmLabel: '替换草稿',
+                              cancelLabel: '保留当前草稿',
+                              tone: 'primary'
+                            })
+                            if (!confirmed) return
+                          }
                           setQuickPrompt(item.prompt)
                           window.requestAnimationFrame(() => {
                             const ta = quickTextareaRef.current
@@ -3381,8 +3432,7 @@ export const ChatPane: React.FC = () => {
                         type="button"
                         className="starter-card"
                         onClick={() => {
-                          setPromptText(item.prompt)
-                          setFocusSignal((n) => n + 1)
+                          void applyPromptWithDraftConfirm(item.prompt)
                         }}
                       >
                         <span className="starter-card-title">
@@ -3584,6 +3634,7 @@ export const ChatPane: React.FC = () => {
         onChange={setPromptText}
         attachments={attachments}
         previewUrls={previewUrls}
+        stagingCount={stagingCount}
         onStageFiles={(files) => stageImageFiles(files, activeSession.id)}
         onRemoveAttachment={(id) => removeAttachment(id, activeSession.id)}
         onPaste={handlePaste}

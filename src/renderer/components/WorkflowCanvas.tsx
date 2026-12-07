@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   CornerDownLeft,
   FileText,
   GitFork,
@@ -23,13 +25,19 @@ import type {
   UnifiedMode,
   WorkflowRunState,
   WorkflowRunStatus,
+  WorkflowStepRunState,
   WorkflowStepStatus
 } from '@shared/events'
+import { confirmAction } from '../stores/dialogStore'
+import { pushToast } from '../stores/toastStore'
 import { useWorkflowStore } from '../stores/workflowStore'
+import { copyToClipboard } from '../utils/clipboard'
 import { formatHandoffBytes } from '../utils/composerHelpers'
 import {
+  computeRetryResetImpact,
   groupWorkflowStepsIntoLanes,
-  summarizeWorkflowRun
+  summarizeWorkflowRun,
+  truncateWorkflowTaskSummary
 } from '../utils/workflowEventReducer'
 
 export interface WorkflowCanvasProps {
@@ -116,6 +124,30 @@ function resolveStepRetryActionLabel(status: WorkflowStepStatus): string {
   return status === 'failed' || status === 'aborted' ? '重试此步' : '从此步续跑'
 }
 
+const LiveDurationText: React.FC<{ startedAt: number; prefix?: string }> = memo(
+  ({ startedAt, prefix = '' }) => {
+    const [now, setNow] = useState(() => Date.now())
+    useEffect(() => {
+      setNow(Date.now())
+      const timer = window.setInterval(() => {
+        setNow(Date.now())
+      }, 1000)
+      return () => window.clearInterval(timer)
+    }, [startedAt])
+    const elapsed = Math.max(0, now - startedAt)
+    return (
+      <span>
+        {prefix}
+        {formatDuration(elapsed)}
+      </span>
+    )
+  }
+)
+
+function isLongStepPreview(text: string): boolean {
+  return text.length > 140 || text.split('\n').length > 3
+}
+
 export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   sessionId,
   isChatSending,
@@ -127,6 +159,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     templates,
     templatesLoaded,
     templatesLoading,
+    templatesError,
     runsBySession,
     activeRunIdBySession,
     handoffsBySession,
@@ -134,20 +167,35 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     retryingStepKeyBySession,
     abortingRunIdBySession,
     actionErrorBySession,
+    taskPromptBySession,
+    selectedTemplateIdBySession,
+    launcherCollapsedBySession,
     loadTemplates,
+    clearTemplatesError,
     loadSessionWorkflows,
     startWorkflow,
     retryWorkflowStep,
     abortWorkflow,
     selectRun,
+    setSessionTaskPrompt,
+    setSessionSelectedTemplateId,
+    setSessionLauncherCollapsed,
     openHandoffDrawer,
     clearSessionError
   } = useWorkflowStore()
 
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('')
-  const [taskPrompt, setTaskPrompt] = useState<string>('')
-  const [launcherCollapsed, setLauncherCollapsed] = useState<boolean>(false)
   const composingRef = useRef(false)
+  const [expandedPreviewStepKeys, setExpandedPreviewStepKeys] = useState<Record<string, boolean>>({})
+  const [copiedErrorKey, setCopiedErrorKey] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  const runs = runsBySession[sessionId] ?? []
+  const taskPrompt = taskPromptBySession[sessionId] ?? ''
+  const selectedTemplateId = selectedTemplateIdBySession[sessionId] ?? ''
+  const launcherCollapsed =
+    sessionId in launcherCollapsedBySession
+      ? Boolean(launcherCollapsedBySession[sessionId])
+      : runs.length > 0
 
   useEffect(() => {
     if (!templatesLoaded) {
@@ -157,21 +205,28 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
   useEffect(() => {
     void loadSessionWorkflows(sessionId)
-    setLauncherCollapsed(false)
   }, [sessionId, loadSessionWorkflows])
 
   useEffect(() => {
     if (templates.length > 0 && !templates.some((t) => t.id === selectedTemplateId)) {
-      setSelectedTemplateId(templates[0].id)
+      setSessionSelectedTemplateId(sessionId, templates[0].id)
     }
-  }, [templates, selectedTemplateId])
+  }, [templates, selectedTemplateId, sessionId, setSessionSelectedTemplateId])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const selectedTemplate = useMemo(
     () => templates.find((t) => t.id === selectedTemplateId) ?? templates[0] ?? null,
     [templates, selectedTemplateId]
   )
 
-  const runs = runsBySession[sessionId] ?? []
   const handoffs = handoffsBySession[sessionId] ?? []
   const isStarting = Boolean(startingBySession[sessionId])
   const retryingStepKey = retryingStepKeyBySession[sessionId] ?? null
@@ -183,6 +238,19 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     () => runs.find((r) => r.runId === activeRunId) ?? runs[0] ?? null,
     [runs, activeRunId]
   )
+
+  const stepModelById = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!activeRun) return map
+    const tpl = templates.find((t) => t.id === activeRun.templateId)
+    if (!tpl) return map
+    for (const def of tpl.steps) {
+      if (def.model) {
+        map.set(def.id, def.model)
+      }
+    }
+    return map
+  }, [activeRun, templates])
 
   const hasRunningWorkflow = runs.some((r) => r.status === 'running')
   const isBusy = isStarting || hasRunningWorkflow || isChatSending
@@ -224,9 +292,47 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       taskPrompt: prompt
     })
     if (started) {
-      setTaskPrompt('')
-      setLauncherCollapsed(true)
+      setSessionTaskPrompt(sessionId, '')
+      setSessionLauncherCollapsed(sessionId, true)
     }
+  }
+
+  const handleCopyStepError = async (stepKey: string, errorText: string) => {
+    const ok = await copyToClipboard(errorText)
+    if (!ok) {
+      pushToast({ tone: 'error', message: '复制步骤报错失败：剪贴板不可用' })
+      return
+    }
+    setCopiedErrorKey(stepKey)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedErrorKey(null)
+      copyTimerRef.current = null
+    }, 1500)
+  }
+
+  const handleRetryStepClick = async (run: WorkflowRunState, step: WorkflowStepRunState) => {
+    const impact = computeRetryResetImpact(run.steps, step.stepId)
+    if (impact.needsConfirm) {
+      const detailParts: string[] = []
+      if (impact.targetCompleted) {
+        detailParts.push(`步骤「${step.name}」当前已完成，续跑将重新执行并覆盖本步输出`)
+      }
+      if (impact.downstreamResetCount > 0) {
+        detailParts.push(`下游 ${impact.downstreamResetCount} 个已执行的步骤状态与产物将被重置`)
+      }
+      const confirmed = await confirmAction({
+        title: '确认从此步续跑？',
+        message: `${detailParts.join('；')}。上游已完成步骤的输出将继续保留，是否继续？`,
+        confirmLabel: '确认续跑',
+        cancelLabel: '取消',
+        tone: 'danger'
+      })
+      if (!confirmed) return
+    }
+    await retryWorkflowStep(sessionId, run.runId, step.stepId)
   }
 
   return (
@@ -259,7 +365,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               type="button"
               className="ghost wf-compact-btn"
               title={launcherCollapsed ? '展开新建编排表单' : '折叠启动表单以扩大画布视野'}
-              onClick={() => setLauncherCollapsed((v) => !v)}
+              onClick={() => setSessionLauncherCollapsed(sessionId, !launcherCollapsed)}
             >
               {launcherCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
               <span>{launcherCollapsed ? '新建编排' : '折叠表单'}</span>
@@ -289,6 +395,26 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         </div>
       </div>
 
+      {/* Template load/reload error banner */}
+      {templatesError && (
+        <div className="wf-collapsed-error-wrap">
+          <div className="wf-error-banner" role="alert">
+            <span className="wf-inline-flex">
+              <AlertTriangle size={13} />
+              <span>加载编排模板失败：{templatesError}</span>
+            </span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              aria-label="关闭模板错误提示"
+              onClick={() => clearTemplatesError()}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Template Picker & Launch Form (collapsible when an activeRun is present) */}
       {(!launcherCollapsed || !activeRun) && (
         <div className="wf-launcher">
@@ -300,7 +426,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               id={`wf-tpl-select-${sessionId}`}
               className="wf-template-select"
               value={selectedTemplate?.id ?? ''}
-              onChange={(e) => setSelectedTemplateId(e.target.value)}
+              onChange={(e) => setSessionSelectedTemplateId(sessionId, e.target.value)}
             >
               {templates.map((tpl) => (
                 <option key={tpl.id} value={tpl.id}>
@@ -339,6 +465,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                           >
                             {renderModeBadgeContent(step.mode)}
                           </span>
+                          {step.model && <span className="badge wf-model-badge">{step.model}</span>}
                           {step.executor === 'codex-exec' && <span className="badge">exec</span>}
                         </span>
                       ))}
@@ -355,7 +482,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               className="wf-task-textarea"
               placeholder="输入本次跨 Agent 编排的任务需求（将注入模板的 {{task}}）… Ctrl+Enter 启动"
               value={taskPrompt}
-              onChange={(e) => setTaskPrompt(e.target.value)}
+              onChange={(e) => setSessionTaskPrompt(sessionId, e.target.value)}
               onCompositionStart={() => {
                 composingRef.current = true
               }}
@@ -378,7 +505,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   <button
                     type="button"
                     className="ghost wf-compact-btn"
-                    onClick={() => setTaskPrompt(draftPrompt.trim())}
+                    onClick={() => setSessionTaskPrompt(sessionId, draftPrompt.trim())}
                   >
                     <CornerDownLeft size={11} />
                     <span>填入主输入框内容</span>
@@ -462,13 +589,17 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   value={activeRun.runId}
                   onChange={(e) => selectRun(sessionId, e.target.value)}
                 >
-                  {runs.map((r) => (
-                    <option key={r.runId} value={r.runId}>
-                      {r.templateName} ·{' '}
-                      {new Date(r.startedAt).toLocaleTimeString('zh-CN', { hour12: false })} [
-                      {runStatusLabel(r.status)}]
-                    </option>
-                  ))}
+                  {runs.map((r) => {
+                    const summarySnippet = truncateWorkflowTaskSummary(r.taskPrompt, 24)
+                    return (
+                      <option key={r.runId} value={r.runId}>
+                        {r.templateName} ·{' '}
+                        {new Date(r.startedAt).toLocaleTimeString('zh-CN', { hour12: false })} [
+                        {runStatusLabel(r.status)}]
+                        {summarySnippet ? ` · ${summarySnippet}` : ''}
+                      </option>
+                    )
+                  })}
                 </select>
               ) : (
                 <strong>{activeRun.templateName}</strong>
@@ -479,11 +610,27 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               <span className="badge">
                 {runSummary.completedSteps}/{runSummary.totalSteps} 步
               </span>
-              <span className="badge">耗时 {formatDuration(runSummary.totalDurationMs)}</span>
+              <span className="badge">
+                {activeRun.status === 'running' ? (
+                  <LiveDurationText startedAt={activeRun.startedAt} prefix="耗时 " />
+                ) : (
+                  `耗时 ${formatDuration(runSummary.totalDurationMs)}`
+                )}
+              </span>
               {runSummary.totalTokens > 0 && (
-                <span className="badge" title={`总 Token: ${runSummary.totalTokens}`}>
+                <span
+                  className="badge"
+                  title={`总 Token: ${runSummary.totalTokens}${
+                    runSummary.totalCachedReadTokens > 0
+                      ? ` · 缓存读取: ${runSummary.totalCachedReadTokens}`
+                      : ''
+                  }`}
+                >
                   ↑{formatTokenCount(runSummary.totalInputTokens)} ↓
                   {formatTokenCount(runSummary.totalOutputTokens)}
+                  {runSummary.totalCachedReadTokens > 0 && (
+                    <> · 缓存 {formatTokenCount(runSummary.totalCachedReadTokens)}</>
+                  )}
                 </span>
               )}
             </div>
@@ -554,6 +701,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                           step.status !== 'running'
                         const retryActionLabel = resolveStepRetryActionLabel(step.status)
 
+                        const stepModel = stepModelById.get(step.stepId) ?? null
+                        const isPreviewExpanded = Boolean(expandedPreviewStepKeys[stepKey])
+                        const previewCanExpand = Boolean(
+                          step.outputPreview && isLongStepPreview(step.outputPreview)
+                        )
+                        const isErrorCopied = copiedErrorKey === stepKey
+
                         return (
                           <div
                             key={step.stepId}
@@ -577,6 +731,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                                 <span className={`badge ${step.engine}`}>
                                   {step.engine.toUpperCase()}
                                 </span>
+                                {stepModel && (
+                                  <span className="badge wf-model-badge" title={`指定模型：${stepModel}`}>
+                                    {stepModel}
+                                  </span>
+                                )}
                                 {step.executor === 'codex-exec' && (
                                   <span className="badge">codex exec</span>
                                 )}
@@ -593,11 +752,24 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                                 </span>
                               </div>
                               <div className="wf-step-metrics">
-                                <span>{formatDuration(step.durationMs)}</span>
+                                {step.status === 'running' && step.startedAt !== null ? (
+                                  <LiveDurationText startedAt={step.startedAt} />
+                                ) : (
+                                  <span>{formatDuration(step.durationMs)}</span>
+                                )}
                                 {step.usage && (
-                                  <span>
+                                  <span
+                                    title={
+                                      step.usage.cachedReadTokens > 0
+                                        ? `输入 ${step.usage.inputTokens} / 输出 ${step.usage.outputTokens} / 缓存读取 ${step.usage.cachedReadTokens}`
+                                        : `输入 ${step.usage.inputTokens} / 输出 ${step.usage.outputTokens}`
+                                    }
+                                  >
                                     ↑{formatTokenCount(step.usage.inputTokens)} ↓
                                     {formatTokenCount(step.usage.outputTokens)}
+                                    {step.usage.cachedReadTokens > 0 && (
+                                      <> · 缓存 {formatTokenCount(step.usage.cachedReadTokens)}</>
+                                    )}
                                   </span>
                                 )}
                               </div>
@@ -615,11 +787,63 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                             )}
 
                             {step.error && (
-                              <div className="wf-step-error">错误：{step.error}</div>
+                              <div className="wf-step-error">
+                                <span className="wf-step-error-text">错误：{step.error}</span>
+                                <button
+                                  type="button"
+                                  className="ghost wf-step-error-copy"
+                                  title="复制步骤报错信息"
+                                  aria-label="复制步骤报错信息"
+                                  onClick={() => void handleCopyStepError(stepKey, step.error!)}
+                                >
+                                  {isErrorCopied ? (
+                                    <>
+                                      <Check size={11} className="wf-icon-success" />
+                                      <span>已复制</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy size={11} />
+                                      <span>复制</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
                             )}
 
                             {step.outputPreview && (
-                              <div className="wf-step-preview">{step.outputPreview}</div>
+                              <div className="wf-step-preview-wrap">
+                                <div
+                                  className={`wf-step-preview${isPreviewExpanded ? ' is-expanded' : ''}`}
+                                >
+                                  {step.outputPreview}
+                                </div>
+                                {previewCanExpand && (
+                                  <button
+                                    type="button"
+                                    className="ghost wf-step-preview-toggle"
+                                    aria-expanded={isPreviewExpanded}
+                                    onClick={() =>
+                                      setExpandedPreviewStepKeys((prev) => ({
+                                        ...prev,
+                                        [stepKey]: !prev[stepKey]
+                                      }))
+                                    }
+                                  >
+                                    {isPreviewExpanded ? (
+                                      <>
+                                        <ChevronUp size={11} />
+                                        <span>收起预览</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ChevronDown size={11} />
+                                        <span>展开全部</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                              </div>
                             )}
 
                             <div className="wf-step-actions">
@@ -646,13 +870,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                                         ? '保留上游已完成输出，重新执行当前步骤'
                                         : '保留上游已完成输出，从此步骤重新向后续跑'
                                   }
-                                  onClick={() =>
-                                    void retryWorkflowStep(
-                                      sessionId,
-                                      activeRun.runId,
-                                      step.stepId
-                                    )
-                                  }
+                                  onClick={() => void handleRetryStepClick(activeRun, step)}
                                 >
                                   {isRetryingThis ? (
                                     <Loader2 size={12} className="spin" />

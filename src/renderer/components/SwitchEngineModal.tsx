@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,7 +23,11 @@ import type {
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { transport } from '../transport/ElectronIpcTransport'
-import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
+import {
+  DEFAULT_SWITCH_CONTINUATION_PROMPT,
+  resolveSwitchModelModeAfterInput,
+  type SwitchModelMode
+} from '../utils/composerHelpers'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import { ModalShell } from './ModalShell'
 
@@ -69,13 +73,25 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
 
   const [title, setTitle] = useState('')
   const [mode, setMode] = useState<UnifiedMode>(session.mode)
-  const [modelMode, setModelMode] = useState<'default' | 'preset' | 'custom'>('default')
+  const [modelMode, setModelMode] = useState<SwitchModelMode>('default')
   const [model, setModel] = useState('')
   const [handoffMarkdown, setHandoffMarkdown] = useState('')
   const [initialPrompt, setInitialPrompt] = useState('')
   const [autoSend, setAutoSend] = useState(false)
   const [activeTab, setActiveTab] = useState<'edit' | 'preview'>('edit')
   const [diffFilesOpen, setDiffFilesOpen] = useState(false)
+
+  const previewReqIdRef = useRef(0)
+  const prevOpenSessionRef = useRef<{ open: boolean; sessionId: string | null }>({
+    open: false,
+    sessionId: null
+  })
+  const closingConfirmRef = useRef(false)
+  const promptComposingRef = useRef(false)
+  const sessionModeRef = useRef(session.mode)
+  const canUseAutoModeRef = useRef(caps.canUseAutoMode)
+  sessionModeRef.current = session.mode
+  canUseAutoModeRef.current = caps.canUseAutoMode
 
   const dedupedModels = useMemo(() => {
     const seen = new Set<string>()
@@ -92,24 +108,46 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   const isHandoffDirty = Boolean(preview && handoffMarkdown !== preview.handoffMarkdown)
 
   const loadPreview = useCallback(async () => {
+    const reqId = ++previewReqIdRef.current
     setLoading(true)
     setError(null)
     try {
       const res = await transport.prepareEngineSwitchHandoff(session.id, targetEngine)
+      if (reqId !== previewReqIdRef.current) return
       setPreview(res)
       setTitle(res.suggestedTitle)
       setHandoffMarkdown(res.handoffMarkdown)
       setDiffFilesOpen(false)
     } catch (err) {
+      if (reqId !== previewReqIdRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (reqId === previewReqIdRef.current) {
+        setLoading(false)
+      }
     }
   }, [session.id, targetEngine])
 
   useEffect(() => {
-    if (!open) return
-    setMode(!caps.canUseAutoMode && session.mode === 'auto' ? 'approve-edits' : session.mode)
+    if (!open) {
+      previewReqIdRef.current += 1
+      prevOpenSessionRef.current = { open: false, sessionId: null }
+      return
+    }
+    const prev = prevOpenSessionRef.current
+    if (prev.open && prev.sessionId === session.id) {
+      return
+    }
+    prevOpenSessionRef.current = { open: true, sessionId: session.id }
+    const initialMode =
+      !canUseAutoModeRef.current && sessionModeRef.current === 'auto'
+        ? 'approve-edits'
+        : sessionModeRef.current
+    setPreview(null)
+    setError(null)
+    setTitle('')
+    setHandoffMarkdown('')
+    setMode(initialMode)
     setModelMode('default')
     setModel('')
     setInitialPrompt('')
@@ -117,7 +155,33 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
     setActiveTab('edit')
     setDiffFilesOpen(false)
     void loadPreview()
-  }, [open, session.mode, caps.canUseAutoMode, loadPreview])
+  }, [open, session.id, loadPreview])
+
+  useEffect(() => {
+    if (open && !caps.canUseAutoMode && mode === 'auto') {
+      setMode('approve-edits')
+    }
+  }, [open, caps.canUseAutoMode, mode])
+
+  const handleRequestClose = useCallback(async () => {
+    if (submitting || closingConfirmRef.current) return
+    if (isHandoffDirty) {
+      closingConfirmRef.current = true
+      try {
+        const confirmed = await confirmAction({
+          title: '放弃交接包修改？',
+          message: '你已手动修改过交接包内容，关闭后修改将丢失，确认关闭吗？',
+          confirmLabel: '放弃并关闭',
+          cancelLabel: '继续编辑',
+          tone: 'danger'
+        })
+        if (!confirmed) return
+      } finally {
+        closingConfirmRef.current = false
+      }
+    }
+    onClose()
+  }, [submitting, isHandoffDirty, onClose])
 
   const renderedPreviewHtml = useMemo(
     () =>
@@ -185,7 +249,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   return (
     <ModalShell
       open={open}
-      onClose={onClose}
+      onClose={() => void handleRequestClose()}
       busy={submitting}
       ariaLabel="切换引擎继续"
       cardClassName="switch-modal-card"
@@ -203,7 +267,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
           disabled={submitting}
           title="关闭 (Esc)"
           aria-label="关闭切换引擎弹窗"
-          onClick={onClose}
+          onClick={() => void handleRequestClose()}
         >
           <X size={14} />
         </button>
@@ -345,7 +409,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
                   onChange={(e) => {
                     const nextVal = e.target.value
                     setModel(nextVal)
-                    setModelMode(nextVal.trim() ? 'custom' : 'default')
+                    setModelMode((cur) => resolveSwitchModelModeAfterInput(cur, nextVal))
                   }}
                   placeholder={`输入 ${engineShortLabel(targetEngine)} 模型 ID（留空用默认）`}
                   disabled={loading || submitting}
@@ -391,7 +455,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
 
           {activeTab === 'edit' ? (
             <textarea
-              rows={10}
+              rows={7}
               className="switch-handoff-textarea"
               value={handoffMarkdown}
               onChange={(e) => setHandoffMarkdown(e.target.value)}
@@ -419,8 +483,25 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
               className="switch-prompt-textarea"
               value={initialPrompt}
               onChange={(e) => setInitialPrompt(e.target.value)}
+              onCompositionStart={() => {
+                promptComposingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                promptComposingRef.current = false
+              }}
+              onKeyDown={(e) => {
+                if (promptComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault()
+                  if (!loading && !submitting && handoffMarkdown.trim()) {
+                    void handleConfirm()
+                  }
+                }
+              }}
               disabled={loading || submitting}
-              placeholder="例如：请基于交接上下文继续补齐单测并检查边界条件（留空则进入新会话后手动输入）"
+              placeholder="例如：请基于交接上下文继续补齐单测并检查边界条件（留空则进入新会话后手动输入，Ctrl+Enter 确认切换）"
             />
           </label>
           <label className="switch-checkbox-row">
@@ -449,7 +530,11 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
           原会话将保持只读独立，可随时通过顶栏溯源链接双向跳转。
         </span>
         <div className="switch-footer-actions">
-          <button type="button" disabled={submitting} onClick={onClose}>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => void handleRequestClose()}
+          >
             取消
           </button>
           <button
