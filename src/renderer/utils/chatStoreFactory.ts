@@ -92,6 +92,9 @@ export interface ChatState {
   sendingBySession: Record<string, boolean>
   turnStartedAtBySession: Record<string, number | undefined>
   resumingBySession: Record<string, boolean>
+  compactingBySession: Record<string, boolean>
+  compactedContextStaleBySession: Record<string, boolean>
+  compactErrorBySession: Record<string, string | null>
   errorBySession: Record<string, string | null>
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
 
@@ -119,7 +122,7 @@ export interface ChatState {
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
   abortTurn(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<boolean>
-  triggerCompact(sessionId: string): Promise<void>
+  triggerCompact(sessionId: string): Promise<boolean>
 }
 
 export interface ChatStoreDeps {
@@ -158,6 +161,9 @@ export function createChatStore(deps: ChatStoreDeps) {
     sendingBySession: {},
     turnStartedAtBySession: {},
     resumingBySession: {},
+    compactingBySession: {},
+    compactedContextStaleBySession: {},
+    compactErrorBySession: {},
     errorBySession: {},
     recoverableErrorBySession: {},
 
@@ -180,6 +186,9 @@ export function createChatStore(deps: ChatStoreDeps) {
         sendingBySession: {},
         turnStartedAtBySession: {},
         resumingBySession: {},
+        compactingBySession: {},
+        compactedContextStaleBySession: {},
+        compactErrorBySession: {},
         errorBySession: {},
         recoverableErrorBySession: {}
       })
@@ -425,11 +434,22 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'usage.updated':
             return {
               lastSeqBySession: nextLastSeq,
-              liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: event.usage }
+              liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: event.usage },
+              compactedContextStaleBySession: {
+                ...state.compactedContextStaleBySession,
+                [sessionId]: false
+              }
             }
           case 'checkpoint.created': {
             void get().loadSession(sessionId)
-            return { lastSeqBySession: nextLastSeq }
+            return {
+              lastSeqBySession: nextLastSeq,
+              liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: undefined },
+              compactedContextStaleBySession: {
+                ...state.compactedContextStaleBySession,
+                [sessionId]: true
+              }
+            }
           }
           case 'turn.completed': {
             void get().loadSession(sessionId)
@@ -439,6 +459,10 @@ export function createChatStore(deps: ChatStoreDeps) {
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+              compactedContextStaleBySession: {
+                ...state.compactedContextStaleBySession,
+                [sessionId]: false
+              },
               liveUsageBySession: event.usage
                 ? { ...state.liveUsageBySession, [sessionId]: event.usage }
                 : state.liveUsageBySession
@@ -553,7 +577,8 @@ export function createChatStore(deps: ChatStoreDeps) {
       await transport.abortTurn(sessionId)
       set((state) => ({
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },
-        turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined }
+        turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
+        streamingBySession: { ...state.streamingBySession, [sessionId]: undefined }
       }))
       await refreshWorkspace()
     },
@@ -603,8 +628,41 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     async triggerCompact(sessionId) {
-      await transport.triggerCompact(sessionId)
-      await get().loadSession(sessionId)
+      if (get().compactingBySession[sessionId]) return false
+      const request = generation
+      set((state) => ({
+        compactingBySession: { ...state.compactingBySession, [sessionId]: true },
+        compactErrorBySession: { ...state.compactErrorBySession, [sessionId]: null }
+      }))
+      try {
+        await transport.triggerCompact(sessionId)
+        if (generation !== request) return false
+        set((state) => ({
+          liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: undefined },
+          compactedContextStaleBySession: {
+            ...state.compactedContextStaleBySession,
+            [sessionId]: true
+          }
+        }))
+        await get()
+          .loadSession(sessionId)
+          .catch(() => undefined)
+        return true
+      } catch (err) {
+        if (generation === request) {
+          const message = err instanceof Error ? err.message : String(err)
+          set((state) => ({
+            compactErrorBySession: { ...state.compactErrorBySession, [sessionId]: message }
+          }))
+        }
+        return false
+      } finally {
+        if (generation === request) {
+          set((state) => ({
+            compactingBySession: { ...state.compactingBySession, [sessionId]: false }
+          }))
+        }
+      }
     }
   }))
 }

@@ -1,4 +1,10 @@
-import type { ChatMessage, ChatToolCallItem, PendingApproval } from '@shared/types'
+import type {
+  ChatMessage,
+  ChatToolCallItem,
+  PendingApproval,
+  Session,
+  SessionRecoverableError
+} from '@shared/types'
 import { summarizeToolCall } from './chatProcessSummary'
 import type { VirtualRange } from './virtualList'
 
@@ -564,6 +570,100 @@ export function updateExpandedCodeBlockMap(
   const keys = Object.keys(next)
   if (keys.length > maxScopes) {
     const excess = keys.length - maxScopes
+    for (let i = 0; i < excess; i++) {
+      delete next[keys[i]!]
+    }
+  }
+  return next
+}
+
+/**
+ * Resolves whether the current session error card can offer one-click CLI resume.
+ * When `recoverableError` explicitly marks `recoverable === false`, returns `false`
+ * even if `session.status === 'error'` so fatal errors remain dismissible.
+ */
+export function resolveCanResumeSession(
+  sessionStatus: Session['status'] | null | undefined,
+  recoverableError: Pick<SessionRecoverableError, 'recoverable'> | null | undefined
+): boolean {
+  if (!sessionStatus) return false
+  if (recoverableError) {
+    return recoverableError.recoverable === true
+  }
+  return sessionStatus === 'error'
+}
+
+/**
+ * Prunes stale entries from a string-keyed record, preserving object identity
+ * when no keys were removed.
+ */
+export function pruneRecordByAllowedKeys<T>(
+  prev: Record<string, T>,
+  allowedKeys: Iterable<string>
+): Record<string, T> {
+  const keys = Object.keys(prev)
+  if (keys.length === 0) return prev
+  const allowed = allowedKeys instanceof Set ? allowedKeys : new Set(allowedKeys)
+  let changed = false
+  for (const key of keys) {
+    if (!allowed.has(key)) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return prev
+  const next: Record<string, T> = {}
+  for (const key of keys) {
+    if (allowed.has(key)) {
+      next[key] = prev[key]!
+    }
+  }
+  return next
+}
+
+/**
+ * Finds the latest failed tool call ID so clicking the collapsed red error summary
+ * opens and focuses the most recent failure directly.
+ */
+export function findLastErrorToolCallId(
+  toolCalls: ReadonlyArray<Pick<ChatToolCallItem, 'callId' | 'status'>>
+): string | null {
+  for (let i = toolCalls.length - 1; i >= 0; i--) {
+    const tc = toolCalls[i]
+    if (tc && tc.status === 'error') {
+      return tc.callId
+    }
+  }
+  return null
+}
+
+export const MAX_MESSAGE_FOLD_ENTRIES = 300
+
+export function updateMessageFoldStateMap(
+  prev: Record<string, InheritedFoldPreference>,
+  messageId: string,
+  patch: Partial<InheritedFoldPreference>,
+  maxEntries = MAX_MESSAGE_FOLD_ENTRIES
+): Record<string, InheritedFoldPreference> {
+  const existing = prev[messageId] ?? { thinkingOpen: false, toolsOpen: false }
+  const nextPref: InheritedFoldPreference = {
+    thinkingOpen: patch.thinkingOpen ?? existing.thinkingOpen,
+    toolsOpen: patch.toolsOpen ?? existing.toolsOpen
+  }
+  if (
+    prev[messageId] &&
+    existing.thinkingOpen === nextPref.thinkingOpen &&
+    existing.toolsOpen === nextPref.toolsOpen
+  ) {
+    return prev
+  }
+  const next: Record<string, InheritedFoldPreference> = {
+    ...prev,
+    [messageId]: nextPref
+  }
+  const keys = Object.keys(next)
+  if (keys.length > maxEntries) {
+    const excess = keys.length - maxEntries
     for (let i = 0; i < excess; i++) {
       delete next[keys[i]!]
     }

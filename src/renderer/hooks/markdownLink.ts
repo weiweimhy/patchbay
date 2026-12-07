@@ -1,18 +1,44 @@
 import type { MouseEvent } from 'react'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  classifyMarkdownHref,
+  routeMarkdownHref,
+  scrollToMarkdownAnchor,
+  slugifyMarkdownHeading,
+  type MarkdownLinkHandledKind,
+  type MarkdownLinkResolution
+} from '../utils/markdownLinkHelpers'
 
-export async function handleMarkdownLink(event: MouseEvent, projectId: string | undefined,
-  openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>) {
-  const anchor = (event.target as Element).closest('a')
+export {
+  classifyMarkdownHref,
+  scrollToMarkdownAnchor,
+  slugifyMarkdownHeading,
+  type MarkdownLinkHandledKind,
+  type MarkdownLinkResolution
+}
+
+export async function handleMarkdownLink(
+  event: MouseEvent,
+  projectId: string | undefined,
+  openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>
+): Promise<MarkdownLinkHandledKind> {
+  const targetEl = event.target as Element | null
+  const anchor = targetEl?.closest?.('a') ?? null
   const href = anchor?.getAttribute('href')
-  if (!href) return
+  if (!href) return null
   event.preventDefault()
-  if (/^https?:\/\//i.test(href)) {
-    window.open(href, '_blank', 'noopener,noreferrer')
-    return
-  }
-  if (!projectId) throw new Error('请先选择文件所属项目')
-  const resolved = await transport.resolveWorkspaceLink(projectId, href)
-  if (!resolved.isWorkspaceFile || !resolved.relPath) throw new Error('链接不是可打开的工作区文件')
-  await openFile(resolved.relPath, { startLine: resolved.startLine, endLine: resolved.endLine })
+
+  const anchorContainer =
+    anchor?.closest('.md-body') ??
+    (event.currentTarget instanceof Element ? event.currentTarget : null) ??
+    (typeof document !== 'undefined' ? document : null)
+
+  return routeMarkdownHref(href, projectId, {
+    openExternal: (url) => {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    },
+    resolveWorkspaceLink: (pid, rawHref) => transport.resolveWorkspaceLink(pid, rawHref),
+    openFile,
+    anchorContainer
+  })
 }

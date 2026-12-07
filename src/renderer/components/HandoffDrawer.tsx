@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, Copy, FileText, Loader2, X } from 'lucide-react'
 import { pushToast } from '../stores/toastStore'
 import { useWorkflowStore } from '../stores/workflowStore'
+import { copyToClipboard } from '../utils/clipboard'
 import { formatHandoffBytes } from '../utils/composerHelpers'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
@@ -51,8 +52,8 @@ export const HandoffDrawer: React.FC<HandoffDrawerProps> = ({
 
   const handleCopy = async () => {
     if (!drawerHandoff) return
-    try {
-      await navigator.clipboard.writeText(drawerHandoff.content)
+    const ok = await copyToClipboard(drawerHandoff.content)
+    if (ok) {
       setCopied(true)
       pushToast({
         id: 'handoff-copy-ok',
@@ -67,7 +68,7 @@ export const HandoffDrawer: React.FC<HandoffDrawerProps> = ({
         setCopied(false)
         copyTimerRef.current = null
       }, 1800)
-    } catch {
+    } else {
       pushToast({
         tone: 'error',
         message: '复制交接文档失败：剪贴板不可用'

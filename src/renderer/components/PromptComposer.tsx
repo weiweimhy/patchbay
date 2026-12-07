@@ -13,6 +13,7 @@ import {
   Hand,
   ImagePlus,
   Loader2,
+  Lock,
   Minimize2,
   Plus,
   Search,
@@ -139,6 +140,7 @@ function resolveEffectiveAutoCompact(
 export interface SessionContextMetrics {
   contextUsed: number | null
   contextWindow: number | null
+  contextCompactedStale?: boolean
   usageSummary?: SessionUsageSummary
   autoCompact?: AutoCompactConfig | null
 }
@@ -157,6 +159,8 @@ export interface PromptComposerProps {
   models: ModelOption[]
   sessionContext?: SessionContextMetrics
   isSending: boolean
+  isCompacting?: boolean
+  canExport?: boolean
   isWorkflowRunning: boolean
   workflowOpen: boolean
   workflowBadgeCount: number
@@ -190,6 +194,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   models,
   sessionContext,
   isSending,
+  isCompacting = false,
+  canExport = true,
   isWorkflowRunning,
   workflowOpen,
   workflowBadgeCount,
@@ -416,10 +422,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       {
         id: 'compact',
         command: '/compact',
-        label: '压缩上下文',
-        description: '生成 Checkpoint 摘要并释放上下文窗口',
+        label: isCompacting ? '正在压缩上下文…' : '压缩上下文',
+        description: isCompacting
+          ? '正在生成 Checkpoint 摘要并释放上下文窗口…'
+          : '生成 Checkpoint 摘要并释放上下文窗口',
         keywords: ['compact', 'yasuo', '压缩', 'checkpoint'],
-        disabled: isSending || isWorkflowRunning
+        disabled: isSending || isWorkflowRunning || isCompacting
       },
       {
         id: 'switch',
@@ -427,7 +435,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         label: '切换引擎续接',
         description: `从 ${session.engine.toUpperCase()} 生成交接包并切换到另一引擎`,
         keywords: ['switch', 'engine', '切换', '引擎', 'agy', 'codex'],
-        disabled: isSending || isWorkflowRunning
+        disabled: isSending || isWorkflowRunning || isCompacting
       },
       {
         id: 'workflow',
@@ -440,8 +448,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         id: 'export',
         command: '/export',
         label: '导出 Markdown',
-        description: '导出干净 GFM 对话记录到剪贴板或本地文件',
-        keywords: ['export', 'markdown', 'md', '导出']
+        description: canExport
+          ? '导出干净 GFM 对话记录到剪贴板或本地文件'
+          : '当前会话暂无可导出的已落盘消息',
+        keywords: ['export', 'markdown', 'md', '导出'],
+        disabled: !canExport
       },
       {
         id: 'readonly',
@@ -480,7 +491,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         keywords: ['new', '新建', 'session', '对话']
       }
     ],
-    [session.engine, isSending, isWorkflowRunning, workflowOpen, canUseAutoMode, autoModeReason]
+    [
+      session.engine,
+      isSending,
+      isCompacting,
+      canExport,
+      isWorkflowRunning,
+      workflowOpen,
+      canUseAutoMode,
+      autoModeReason
+    ]
   )
 
   const filteredSlashCommands = useMemo(() => {
@@ -722,13 +742,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       const hasModifier = e.ctrlKey || e.metaKey
       if (hasModifier) {
         e.preventDefault()
-        if (isSending || isWorkflowRunning) {
+        if (isSending || isWorkflowRunning || isCompacting) {
           pushToast({
             id: 'composer-busy-send',
             tone: 'info',
             message: isSending
               ? '模型正在生成中，点击停止可中断或等待完成后发送'
-              : '跨 Agent 编排运行中，完成后方可发送',
+              : isCompacting
+                ? '正在压缩上下文，完成后方可发送'
+                : '跨 Agent 编排运行中，完成后方可发送',
             durationMs: 2600
           })
         } else if (value.trim()) {
@@ -737,7 +759,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         return
       }
       if (sendOnEnter && !e.shiftKey && !e.altKey) {
-        if (isSending || isWorkflowRunning) {
+        if (isSending || isWorkflowRunning || isCompacting) {
           // Let plain Enter insert a newline so the user can draft the next prompt smoothly
           return
         }
@@ -810,17 +832,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
   }
 
-  const canSend = Boolean(value.trim()) && !isSending && !isWorkflowRunning
+  const canSend = Boolean(value.trim()) && !isSending && !isWorkflowRunning && !isCompacting
+  const isAutoModeDegraded = session.mode === 'auto' && !canUseAutoMode
 
   // Session-level Context Window & Token Usage derived metrics
-  const ctxUsed = sessionContext?.contextUsed ?? null
+  const isContextStale = Boolean(sessionContext?.contextCompactedStale)
+  const rawCtxUsed = sessionContext?.contextUsed ?? null
+  const ctxUsed = isContextStale ? null : rawCtxUsed
   const ctxWindow = sessionContext?.contextWindow ?? null
   const usage = sessionContext?.usageSummary
   const effectiveCompact = useMemo(
     () => resolveEffectiveAutoCompact(sessionContext?.autoCompact, session.engine, session.model),
     [sessionContext?.autoCompact, session.engine, session.model]
   )
-  const hasKnownWindow = Boolean(ctxWindow && ctxWindow > 0)
+  const hasKnownWindow = Boolean(!isContextStale && ctxWindow && ctxWindow > 0)
   const contextRatio =
     hasKnownWindow && ctxUsed !== null && ctxWindow ? Math.min(1, Math.max(0, ctxUsed / ctxWindow)) : 0
   const contextPct = Math.round(contextRatio * 100)
@@ -841,18 +866,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   }, [effectiveCompact, ctxWindow])
 
   const hitCompactWarn =
-    (compactThresholdRatio !== null && contextRatio >= Math.max(0.55, compactThresholdRatio - 0.1)) ||
-    (effectiveCompact.enabled &&
-      effectiveCompact.maxTokens !== null &&
-      ctxUsed !== null &&
-      ctxUsed >= effectiveCompact.maxTokens * 0.85)
+    !isContextStale &&
+    ((compactThresholdRatio !== null && contextRatio >= Math.max(0.55, compactThresholdRatio - 0.1)) ||
+      (effectiveCompact.enabled &&
+        effectiveCompact.maxTokens !== null &&
+        ctxUsed !== null &&
+        ctxUsed >= effectiveCompact.maxTokens * 0.85))
 
-  const contextSeverity: 'normal' | 'warn' | 'danger' =
-    contextRatio >= 0.85 ||
-    (effectiveCompact.enabled &&
-      effectiveCompact.maxTokens !== null &&
-      ctxUsed !== null &&
-      ctxUsed >= effectiveCompact.maxTokens)
+  const contextSeverity: 'normal' | 'warn' | 'danger' = isContextStale
+    ? 'normal'
+    : contextRatio >= 0.85 ||
+        (effectiveCompact.enabled &&
+          effectiveCompact.maxTokens !== null &&
+          ctxUsed !== null &&
+          ctxUsed >= effectiveCompact.maxTokens)
       ? 'danger'
       : contextRatio >= 0.65 || hitCompactWarn
         ? 'warn'
@@ -862,15 +889,23 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const ringCircumference = 2 * Math.PI * ringRadius
   const ringOffset = ringCircumference * (1 - contextRatio)
 
-  const contextPillLabel = hasKnownWindow
-    ? `${formatTokenCompact(ctxUsed)}/${formatTokenCompact(ctxWindow)}`
-    : ctxUsed && ctxUsed > 0
-      ? formatTokenCompact(ctxUsed)
-      : '上下文'
+  const contextPillLabel = isCompacting
+    ? '压缩中…'
+    : isContextStale
+      ? '已压缩'
+      : hasKnownWindow
+        ? `${formatTokenCompact(ctxUsed)}/${formatTokenCompact(ctxWindow)}`
+        : ctxUsed && ctxUsed > 0
+          ? formatTokenCompact(ctxUsed)
+          : '上下文'
 
-  const contextTooltip = hasKnownWindow
-    ? `当前会话上下文：${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
-    : `当前会话上下文占用与累计用量（累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}，点击展开详情）`
+  const contextTooltip = isCompacting
+    ? '正在创建 Checkpoint 并压缩当前会话上下文…'
+    : isContextStale
+      ? `已创建 Checkpoint，下轮对话后更新最新窗口占用 · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}（点击展开详情）`
+      : hasKnownWindow
+        ? `当前会话上下文：${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
+        : `当前会话上下文占用与累计用量（累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}，点击展开详情）`
 
   return (
     <div className="composer-dock">
@@ -899,11 +934,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               <div className="ctx-pop-limit-row">
                 <span className="ctx-pop-label">上下文窗口限制</span>
                 <span className={`ctx-pop-value ${contextSeverity}`}>
-                  {hasKnownWindow
-                    ? `${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%)`
-                    : ctxUsed && ctxUsed > 0
-                      ? `${formatTokenExact(ctxUsed)} tokens`
-                      : '首轮响应后自动上报'}
+                  {isContextStale
+                    ? '已压缩（下轮对话后更新）'
+                    : hasKnownWindow
+                      ? `${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%)`
+                      : ctxUsed && ctxUsed > 0
+                        ? `${formatTokenExact(ctxUsed)} tokens`
+                        : '首轮响应后自动上报'}
                 </span>
               </div>
 
@@ -923,9 +960,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
               <div className="ctx-pop-subrow">
                 <span>
-                  {contextRemaining !== null
-                    ? `剩余可用 ${formatTokenExact(contextRemaining)} tokens`
-                    : '尚未获取到模型窗口上限'}
+                  {isContextStale
+                    ? '已创建 Checkpoint，下轮对话后更新最新窗口占用'
+                    : contextRemaining !== null
+                      ? `剩余可用 ${formatTokenExact(contextRemaining)} tokens`
+                      : '尚未获取到模型窗口上限'}
                 </span>
                 <span>
                   {effectiveCompact.enabled
@@ -964,21 +1003,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <button
                     type="button"
                     className={contextSeverity !== 'normal' ? 'primary' : ''}
-                    disabled={isSending || isWorkflowRunning}
-                    title="生成 Checkpoint 并压缩当前会话上下文 (/compact)"
+                    disabled={isSending || isWorkflowRunning || isCompacting}
+                    title={
+                      isCompacting
+                        ? '正在压缩上下文并生成 Checkpoint…'
+                        : '生成 Checkpoint 并压缩当前会话上下文 (/compact)'
+                    }
                     onClick={() => {
                       setOpenPopover(null)
                       void onCompactContext()
                     }}
                   >
-                    <Minimize2 size={12} />
-                    压缩上下文
+                    {isCompacting ? <Loader2 size={12} className="spin" /> : <Minimize2 size={12} />}
+                    {isCompacting ? '压缩中…' : '压缩上下文'}
                   </button>
                 )}
                 {onOpenSwitchEngine && (
                   <button
                     type="button"
-                    disabled={isSending || isWorkflowRunning}
+                    disabled={isSending || isWorkflowRunning || isCompacting}
                     title="生成交接包并切换到另一引擎继续 (/switch)"
                     onClick={() => {
                       setOpenPopover(null)
@@ -1116,6 +1159,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             role="listbox"
             aria-label="切换会话权限模式"
           >
+            {isAutoModeDegraded && (
+              <div className="composer-mode-degraded-note" role="status">
+                <Lock size={12} style={{ flexShrink: 0 }} />
+                <span>
+                  {autoModeReason ?? '远端策略禁止自动模式，当前执行已降级锁定，建议切换为「审批」或「只读」'}
+                </span>
+              </div>
+            )}
             <div className="composer-picker-list">
               {COMPOSER_MODES.map((item, idx) => {
                 const disabled = item.id === 'auto' && !canUseAutoMode
@@ -1272,8 +1323,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
-          {/* Live Generating / Orchestrating Status Strip */}
-          {(isSending || isWorkflowRunning) && (
+          {/* Live Generating / Orchestrating / Compacting Status Strip */}
+          {(isSending || isWorkflowRunning || isCompacting) && (
             <div className="composer-status-strip" role="status">
               <div className="composer-status-strip-main">
                 <Loader2 size={12} className="spin composer-status-spinner" />
@@ -1282,7 +1333,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     ? aborting
                       ? '正在中断生成…'
                       : '正在生成中 · 点击停止可中断（Enter 可继续起草换行）'
-                    : '跨 Agent 编排运行中 · 完成后方可发送'}
+                    : isCompacting
+                      ? '正在压缩上下文并生成 Checkpoint…'
+                      : '跨 Agent 编排运行中 · 完成后方可发送'}
                 </span>
               </div>
               {isSending && (
@@ -1476,15 +1529,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               <button
                 type="button"
                 className={`composer-picker-trigger composer-mode-trigger tone-${modeMeta.tone}${
-                  modePopoverOpen ? ' open' : ''
-                }`}
+                  isAutoModeDegraded ? ' is-degraded' : ''
+                }${modePopoverOpen ? ' open' : ''}`}
                 aria-haspopup="listbox"
                 aria-expanded={modePopoverOpen}
-                title={`权限模式：${modeMeta.label}（${modeMeta.shortDescription}，点击切换）`}
+                title={
+                  isAutoModeDegraded
+                    ? `权限模式：${modeMeta.label}（${autoModeReason ?? '远端策略禁止自动模式，已降级锁定'}，点击可切换）`
+                    : `权限模式：${modeMeta.label}（${modeMeta.shortDescription}，点击切换）`
+                }
                 onClick={toggleModePopover}
               >
                 {renderModeIcon(session.mode, 13)}
                 <span className="composer-picker-primary">{modeMeta.label}</span>
+                {isAutoModeDegraded && (
+                  <span className="composer-mode-degraded-badge">
+                    <Lock size={10} aria-hidden="true" />
+                    <span>降级锁定</span>
+                  </span>
+                )}
                 <ChevronDown
                   size={11}
                   className={`composer-picker-chevron${modePopoverOpen ? ' open' : ''}`}
@@ -1519,16 +1582,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 )}
               </button>
 
-              {contextSeverity !== 'normal' && onCompactContext && (
+              {(contextSeverity !== 'normal' || isCompacting) && onCompactContext && (
                 <button
                   type="button"
-                  className="composer-compact-quick-btn"
-                  disabled={isSending || isWorkflowRunning}
-                  title="上下文接近上限，一键压缩释放窗口 (/compact)"
+                  className={`composer-compact-quick-btn${isCompacting ? ' is-compacting' : ''}`}
+                  disabled={isSending || isWorkflowRunning || isCompacting}
+                  title={
+                    isCompacting
+                      ? '正在压缩上下文并生成 Checkpoint…'
+                      : '上下文接近上限，一键压缩释放窗口 (/compact)'
+                  }
                   onClick={() => void onCompactContext()}
                 >
-                  <Minimize2 size={12} />
-                  <span className="composer-compact-label">压缩</span>
+                  {isCompacting ? <Loader2 size={12} className="spin" /> : <Minimize2 size={12} />}
+                  <span className="composer-compact-label">{isCompacting ? '压缩中…' : '压缩'}</span>
                 </button>
               )}
 

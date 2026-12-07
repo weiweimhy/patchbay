@@ -39,6 +39,7 @@ import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import type {
   ChatMessage,
   ChatToolCallItem,
+  PendingApproval,
   SessionLineage,
   SwitchSessionEngineResult
 } from '@shared/types'
@@ -53,15 +54,19 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { copyToClipboard } from '../utils/clipboard'
 import {
   computeVirtualListPaddingBottom,
   extractFileBaseName,
   extractToolCallFileTarget,
+  findLastErrorToolCallId,
   formatApprovalPayloadPreview,
   formatSettledToolErrorsSummary,
   isLongAssistantMessage,
   MAX_SCROLL_ANCHOR_SESSIONS,
+  pruneRecordByAllowedKeys,
   resolveApprovalRiskMeta,
+  resolveCanResumeSession,
   resolveInheritedFoldOnSettle,
   searchChatMessages,
   SessionScrollAnchorCache,
@@ -69,6 +74,7 @@ import {
   shouldShowScrollToBottom,
   stepChatSearchIndex,
   updateExpandedCodeBlockMap,
+  updateMessageFoldStateMap,
   type InheritedFoldPreference,
   type PendingFoldInheritance
 } from '../utils/chatPaneHelpers'
@@ -245,14 +251,135 @@ function estimateMessageCardHeight(msg: ChatMessage): number {
   return Math.max(64, 48 + effectiveLines * 22 + toolExtra + thinkingExtra + warnExtra)
 }
 
+interface ApprovalRowCardProps {
+  req: PendingApproval
+  sessionId: string
+  isPayloadOpen: boolean
+  pendingDecision: 'allow' | 'deny' | null
+  disableActions?: boolean
+  onTogglePayload: (requestId: string) => void
+  onRespond: (sessionId: string, requestId: string, decision: 'allow' | 'deny') => void | Promise<void>
+}
+
+const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
+  ({
+    req,
+    sessionId,
+    isPayloadOpen,
+    pendingDecision,
+    disableActions = false,
+    onTogglePayload,
+    onRespond
+  }) => {
+    const risk = useMemo(() => resolveApprovalRiskMeta(req.kind), [req.kind])
+    const payloadPreview = useMemo(
+      () => formatApprovalPayloadPreview(req.rawPayload),
+      [req.rawPayload]
+    )
+    const isSubmitting = pendingDecision !== null || disableActions
+
+    return (
+      <div className={`approval-row risk-${risk.level}`}>
+        <div className="approval-row-top">
+          <div className="approval-row-main">
+            <div className="approval-row-header">
+              <span className={`approval-kind-title risk-${risk.level}`}>
+                {req.kind === 'command' ? <Terminal size={12} /> : <ShieldAlert size={12} />}
+                <strong>待审批 · {risk.kindLabel}</strong>
+              </span>
+              <span className={`approval-risk-badge risk-${risk.level}`}>{risk.riskBadge}</span>
+              <span className="approval-risk-hint ellipsis">{risk.hint}</span>
+            </div>
+            <div className="approval-summary-text">{req.summary}</div>
+            {payloadPreview.hasPayload && (
+              <button
+                type="button"
+                className="ghost approval-payload-toggle"
+                aria-expanded={isPayloadOpen}
+                onClick={() => onTogglePayload(req.requestId)}
+              >
+                <ChevronRight
+                  size={11}
+                  className={`fold-chevron${isPayloadOpen ? ' open' : ''}`}
+                />
+                <span>{isPayloadOpen ? '收起原始负载' : '查看完整参数 / 原始负载'}</span>
+              </button>
+            )}
+          </div>
+          <div className="approval-row-actions">
+            <button
+              type="button"
+              className="danger"
+              disabled={isSubmitting}
+              onClick={() => void onRespond(sessionId, req.requestId, 'deny')}
+            >
+              {pendingDecision === 'deny' && <Loader2 size={12} className="spin" />}
+              {pendingDecision === 'deny' ? '处理中…' : '拒绝'}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={isSubmitting}
+              onClick={() => void onRespond(sessionId, req.requestId, 'allow')}
+            >
+              {pendingDecision === 'allow' && <Loader2 size={12} className="spin" />}
+              {pendingDecision === 'allow' ? '处理中…' : '允许'}
+            </button>
+          </div>
+        </div>
+
+        {isPayloadOpen && payloadPreview.hasPayload && (
+          <div className="approval-payload-box">
+            {payloadPreview.highlights.length > 0 && (
+              <div className="approval-payload-highlights">
+                {payloadPreview.highlights.map((h, idx) => (
+                  <div key={`${h.label}-${idx}`} className="approval-payload-kv">
+                    <span className="approval-payload-k">{h.label}</span>
+                    <code className="approval-payload-v">{h.value}</code>
+                  </div>
+                ))}
+              </div>
+            )}
+            {payloadPreview.rawJson && (
+              <pre className="approval-payload-pre">{payloadPreview.rawJson}</pre>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
+)
+
 const ToolCallItemView: React.FC<{
   tc: ChatToolCallItem
   defaultExpanded?: boolean
+  focusExpandNonce?: number
   onOpenWorkspacePath?: OpenWorkspacePathHandler
-}> = memo(({ tc, defaultExpanded = false, onOpenWorkspacePath }) => {
+}> = memo(({ tc, defaultExpanded = false, focusExpandNonce, onOpenWorkspacePath }) => {
   const [expanded, setExpanded] = useState(defaultExpanded)
   const [argsExpanded, setArgsExpanded] = useState(false)
   const [outputExpanded, setOutputExpanded] = useState(false)
+  const [copiedField, setCopiedField] = useState<'args' | 'output' | null>(null)
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!focusExpandNonce) return
+    setExpanded(true)
+    const raf = window.requestAnimationFrame(() => {
+      rowRef.current?.scrollIntoView?.({ block: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [focusExpandNonce])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const summary = useMemo(() => summarizeToolCall(tc), [tc])
   const fileTarget = useMemo(() => extractToolCallFileTarget(tc), [tc])
@@ -279,6 +406,25 @@ const ToolCallItemView: React.FC<{
     [expanded, tc.outputPreview]
   )
 
+  const handleCopyToolText = async (field: 'args' | 'output', text: string) => {
+    const ok = await copyToClipboard(text)
+    if (!ok) {
+      pushToast({
+        tone: 'error',
+        message: `复制工具${field === 'args' ? '参数' : '输出'}失败：剪贴板不可用`
+      })
+      return
+    }
+    setCopiedField(field)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedField(null)
+      copyTimerRef.current = null
+    }, 1500)
+  }
+
   const statusIcon =
     tc.status === 'running' ? (
       <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
@@ -290,6 +436,7 @@ const ToolCallItemView: React.FC<{
 
   return (
     <div
+      ref={rowRef}
       className={`tool-call-row${tc.status === 'error' ? ' is-error' : ''}${
         expanded ? ' is-expanded' : ''
       }`}
@@ -344,8 +491,33 @@ const ToolCallItemView: React.FC<{
         <div className="tool-call-body">
           {argsView && (
             <div className="tool-call-section">
-              <div className="tool-call-section-label">参数</div>
-              <pre className="tool-call-output tool-call-args-block">
+              <div className="tool-call-section-head">
+                <div className="tool-call-section-label">参数</div>
+                <button
+                  type="button"
+                  className="ghost tool-call-copy-btn"
+                  title="复制完整参数"
+                  aria-label="复制工具参数"
+                  onClick={() => void handleCopyToolText('args', argsView.fullText)}
+                >
+                  {copiedField === 'args' ? (
+                    <>
+                      <Check size={11} style={{ color: 'var(--green)' }} />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={11} />
+                      <span>复制</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre
+                className={`tool-call-output tool-call-args-block${
+                  argsExpanded ? ' is-expanded' : ''
+                }`}
+              >
                 {argsExpanded || !argsView.isTruncated ? argsView.fullText : `${argsView.preview}…`}
               </pre>
               {argsView.isTruncated && (
@@ -362,8 +534,29 @@ const ToolCallItemView: React.FC<{
 
           {outputView && (
             <div className="tool-call-section">
-              <div className="tool-call-section-label">输出</div>
-              <pre className="tool-call-output">
+              <div className="tool-call-section-head">
+                <div className="tool-call-section-label">输出</div>
+                <button
+                  type="button"
+                  className="ghost tool-call-copy-btn"
+                  title="复制完整输出"
+                  aria-label="复制工具输出"
+                  onClick={() => void handleCopyToolText('output', outputView.fullText)}
+                >
+                  {copiedField === 'output' ? (
+                    <>
+                      <Check size={11} style={{ color: 'var(--green)' }} />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={11} />
+                      <span>复制</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className={`tool-call-output${outputExpanded ? ' is-expanded' : ''}`}>
                 {outputExpanded || !outputView.isTruncated
                   ? outputView.fullText
                   : `${outputView.preview}\n...`}
@@ -443,6 +636,10 @@ interface ToolCallsFoldProps {
 const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
   ({ toolCalls, isStreaming = false, defaultOpen = false, open, onToggle, onOpenWorkspacePath }) => {
     const [localOpen, setLocalOpen] = useState(defaultOpen)
+    const [focusErrorTarget, setFocusErrorTarget] = useState<{
+      callId: string
+      nonce: number
+    } | null>(null)
     useEffect(() => {
       if (defaultOpen) setLocalOpen(true)
     }, [defaultOpen])
@@ -458,6 +655,16 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
     const isRunning = isStreaming && batch.runningCount > 0
     const title = isRunning ? '工具执行中' : '工具调用'
     const metaLabel = isRunning ? `${batch.doneCount}/${batch.total}` : `${batch.total} 步`
+
+    const handleInspectErrorTool = (targetCallId?: string) => {
+      const errId = targetCallId ?? findLastErrorToolCallId(toolCalls)
+      if (errId) {
+        setFocusErrorTarget({ callId: errId, nonce: Date.now() })
+      }
+      if (!isOpen) {
+        handleToggle()
+      }
+    }
 
     return (
       <div className={`fold-box tool-fold${isRunning ? ' is-active' : ''}${isOpen ? ' is-open' : ''}`}>
@@ -491,7 +698,7 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                   key={tc.callId}
                   type="button"
                   className="fold-inline-error-row"
-                  onClick={handleToggle}
+                  onClick={() => handleInspectErrorTool(tc.callId)}
                 >
                   <XCircle size={11} style={{ color: 'var(--red)', flexShrink: 0 }} />
                   <span className="ellipsis">
@@ -509,7 +716,7 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
             <button
               type="button"
               className="fold-inline-error-row"
-              onClick={handleToggle}
+              onClick={() => handleInspectErrorTool()}
             >
               <XCircle size={11} style={{ color: 'var(--red)', flexShrink: 0 }} />
               <span className="ellipsis">失败：{settledErrorSummary}</span>
@@ -524,6 +731,9 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
               <ToolCallItemView
                 key={tc.callId}
                 tc={tc}
+                focusExpandNonce={
+                  focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
+                }
                 onOpenWorkspacePath={onOpenWorkspacePath}
               />
             ))}
@@ -537,7 +747,8 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
 interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
-  inheritedFold?: InheritedFoldPreference
+  foldPreference?: InheritedFoldPreference
+  onToggleFold?: (messageId: string, field: 'thinkingOpen' | 'toolsOpen') => void
   expandedCodeBlocks?: Record<number, boolean>
   isSearchMatch?: boolean
   isSearchActive?: boolean
@@ -550,7 +761,8 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
   ({
     msg,
     engine,
-    inheritedFold,
+    foldPreference,
+    onToggleFold,
     expandedCodeBlocks,
     isSearchMatch = false,
     isSearchActive = false,
@@ -588,8 +800,15 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
       [msg.role, msg.content]
     )
 
-    const handleCopy = () => {
-      void navigator.clipboard.writeText(msg.content)
+    const handleCopy = async () => {
+      const ok = await copyToClipboard(msg.content)
+      if (!ok) {
+        pushToast({
+          tone: 'error',
+          message: '复制消息失败：剪贴板不可用'
+        })
+        return
+      }
       setCopied(true)
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current)
@@ -599,6 +818,14 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
         copyTimerRef.current = null
       }, 1600)
     }
+
+    const handleToggleThinking = useCallback(() => {
+      onToggleFold?.(msg.id, 'thinkingOpen')
+    }, [msg.id, onToggleFold])
+
+    const handleToggleTools = useCallback(() => {
+      onToggleFold?.(msg.id, 'toolsOpen')
+    }, [msg.id, onToggleFold])
 
     const timeLabel = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
       hour12: false,
@@ -665,20 +892,27 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             />
           </div>
           <div className="msg-user-footer">
-            <span>{timeLabel}</span>
-            <button type="button" className="icon-btn icon-btn-sm" title="复制内容" onClick={handleCopy}>
-              {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
-            </button>
-            {onReusePrompt && (
+            <span className="msg-user-time">{timeLabel}</span>
+            <div className="msg-user-actions">
               <button
                 type="button"
                 className="icon-btn icon-btn-sm"
-                title="填回输入框编辑重发"
-                onClick={() => onReusePrompt(msg.content)}
+                title="复制内容"
+                onClick={() => void handleCopy()}
               >
-                <CornerUpLeft size={12} />
+                {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
               </button>
-            )}
+              {onReusePrompt && (
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title="填回输入框编辑重发"
+                  onClick={() => onReusePrompt(msg.content)}
+                >
+                  <CornerUpLeft size={12} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )
@@ -726,7 +960,12 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               )}
             </div>
             <div className="msg-actions">
-              <button type="button" className="icon-btn icon-btn-sm" title="复制 Markdown" onClick={handleCopy}>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title="复制 Markdown"
+                onClick={() => void handleCopy()}
+              >
                 {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
               </button>
             </div>
@@ -746,14 +985,18 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
           {msg.thinking && (
             <ThinkingFold
               thinking={msg.thinking}
-              defaultOpen={Boolean(inheritedFold?.thinkingOpen)}
+              open={onToggleFold ? Boolean(foldPreference?.thinkingOpen) : undefined}
+              onToggle={onToggleFold ? handleToggleThinking : undefined}
+              defaultOpen={Boolean(foldPreference?.thinkingOpen)}
             />
           )}
 
           {msg.toolCalls && msg.toolCalls.length > 0 && (
             <ToolCallsFold
               toolCalls={msg.toolCalls}
-              defaultOpen={Boolean(inheritedFold?.toolsOpen)}
+              open={onToggleFold ? Boolean(foldPreference?.toolsOpen) : undefined}
+              onToggle={onToggleFold ? handleToggleTools : undefined}
+              defaultOpen={Boolean(foldPreference?.toolsOpen)}
               onOpenWorkspacePath={onOpenWorkspacePath}
             />
           )}
@@ -770,7 +1013,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 type="button"
                 className="ghost msg-footer-copy-btn"
                 title="复制整条助手回复 Markdown"
-                onClick={handleCopy}
+                onClick={() => void handleCopy()}
               >
                 {copied ? (
                   <>
@@ -816,6 +1059,8 @@ export const ChatPane: React.FC = () => {
     sendingBySession,
     turnStartedAtBySession,
     resumingBySession,
+    compactingBySession,
+    compactedContextStaleBySession,
     errorBySession,
     recoverableErrorBySession,
     loadSession,
@@ -851,6 +1096,7 @@ export const ChatPane: React.FC = () => {
 
   const [tagsOpen, setTagsOpen] = useState(false)
   const [tagDraft, setTagDraft] = useState('')
+  const [tagSubmitting, setTagSubmitting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportOpts, setExportOpts] = useState({
     includeThinking: false,
@@ -862,9 +1108,14 @@ export const ChatPane: React.FC = () => {
   const headerPopoverRootRef = useRef<HTMLDivElement | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
+  const titleComposingRef = useRef(false)
+  const tagComposingRef = useRef(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [respondingApprovalIds, setRespondingApprovalIds] = useState<Record<string, 'allow' | 'deny'>>({})
+  const respondingApprovalIdsRef = useRef<Record<string, 'allow' | 'deny'>>({})
+  respondingApprovalIdsRef.current = respondingApprovalIds
+  const [denyingAllApprovals, setDenyingAllApprovals] = useState(false)
   const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({})
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
 
@@ -1010,6 +1261,8 @@ export const ChatPane: React.FC = () => {
   useEffect(() => {
     clearChatNotice()
     setDismissedErrorKey(null)
+    setExpandedApprovalIds({})
+    setDenyingAllApprovals(false)
     setSearchOpen(false)
     setSearchQuery('')
     setActiveSearchIndex(-1)
@@ -1024,6 +1277,17 @@ export const ChatPane: React.FC = () => {
       setEditingTitle(false)
     }
   }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer, clearChatNotice])
+
+  const lineageSignature = useMemo(() => {
+    if (!activeSessionId) return ''
+    const parentId = activeSession?.parentSessionId ?? ''
+    const handoffPath = activeSession?.handoffPath ?? ''
+    const childrenKey = sessions
+      .filter((s) => s.parentSessionId === activeSessionId)
+      .map((s) => `${s.id}:${s.title}:${s.engine}`)
+      .join('|')
+    return `${activeSessionId}::${parentId}::${handoffPath}::${childrenKey}`
+  }, [activeSessionId, activeSession?.parentSessionId, activeSession?.handoffPath, sessions])
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -1042,7 +1306,7 @@ export const ChatPane: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, sessions])
+  }, [activeSessionId, lineageSignature])
 
   const messages = useMemo(
     () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
@@ -1058,9 +1322,18 @@ export const ChatPane: React.FC = () => {
     toolsOpen: boolean
   }>({ turnKey: null, thinkingOpen: false, toolsOpen: false })
   const pendingFoldInheritBySessionRef = useRef<Record<string, PendingFoldInheritance>>({})
-  const [inheritedFoldByMsgId, setInheritedFoldByMsgId] = useState<
+  const [foldStateByMsgId, setFoldStateByMsgId] = useState<
     Record<string, InheritedFoldPreference>
   >({})
+  const handleToggleMessageFold = useCallback(
+    (messageId: string, field: 'thinkingOpen' | 'toolsOpen') => {
+      setFoldStateByMsgId((prev) => {
+        const current = prev[messageId]?.[field] ?? false
+        return updateMessageFoldStateMap(prev, messageId, { [field]: !current })
+      })
+    },
+    []
+  )
   const [expandedCodeBlocksByMsg, setExpandedCodeBlocksByMsg] = useState<
     Record<string, Record<number, boolean>>
   >({})
@@ -1126,10 +1399,9 @@ export const ChatPane: React.FC = () => {
     const pending = pendingFoldInheritBySessionRef.current[activeSessionId]
     const resolved = resolveInheritedFoldOnSettle(pending, messages, activeSessionId)
     if (resolved) {
-      setInheritedFoldByMsgId((prev) => ({
-        ...prev,
-        [resolved.messageId]: resolved.preference
-      }))
+      setFoldStateByMsgId((prev) =>
+        updateMessageFoldStateMap(prev, resolved.messageId, resolved.preference)
+      )
       delete pendingFoldInheritBySessionRef.current[activeSessionId]
     }
     const pendingCode = pendingStreamCodeScopeRef.current[activeSessionId]
@@ -1217,13 +1489,18 @@ export const ChatPane: React.FC = () => {
     }
     return collected
   }, [activeSession, sessions, modelsBySession])
-  const approvals = activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []
+  const approvals = useMemo(
+    () => (activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, approvalsBySession]
+  )
   const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
+  const isCompacting = activeSessionId ? Boolean(compactingBySession[activeSessionId]) : false
+  const isContextCompactedStale = activeSessionId
+    ? Boolean(compactedContextStaleBySession[activeSessionId])
+    : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
   const recoverableError = activeSessionId ? recoverableErrorBySession[activeSessionId] ?? null : null
-  const canResumeSession = Boolean(
-    activeSession && (recoverableError?.recoverable || activeSession.status === 'error')
-  )
+  const canResumeSession = resolveCanResumeSession(activeSession?.status, recoverableError)
   const displayErrorText =
     sessionError ??
     recoverableError?.message ??
@@ -1238,6 +1515,15 @@ export const ChatPane: React.FC = () => {
       : displayErrorText
 
   useEffect(() => {
+    setExpandedApprovalIds((prev) =>
+      pruneRecordByAllowedKeys(
+        prev,
+        approvals.map((a) => a.requestId)
+      )
+    )
+  }, [approvals])
+
+  useEffect(() => {
     if (isSending || !displayErrorText) {
       setDismissedErrorKey(null)
     }
@@ -1248,7 +1534,9 @@ export const ChatPane: React.FC = () => {
       ? 'CLI 进程异常退出'
       : recoverableError?.code === 'heartbeat-timeout'
         ? 'CLI 响应心跳超时'
-        : '会话错误'
+        : recoverableError && recoverableError.recoverable === false
+          ? '不可恢复错误'
+          : '会话错误'
   const sessionRuns = activeSessionId ? runsBySession[activeSessionId] ?? [] : []
   const sessionHandoffs = activeSessionId ? handoffsBySession[activeSessionId] ?? [] : []
   const abortingRunId = activeSessionId ? abortingRunIdBySession[activeSessionId] ?? null : null
@@ -1730,9 +2018,16 @@ export const ChatPane: React.FC = () => {
     [activeProject, openFilePreview, showChatNotice]
   )
 
+  const handleToggleApprovalPayload = useCallback((requestId: string) => {
+    setExpandedApprovalIds((prev) => ({
+      ...prev,
+      [requestId]: !prev[requestId]
+    }))
+  }, [])
+
   const handleRespondApproval = useCallback(
     async (sessionId: string, requestId: string, decision: 'allow' | 'deny') => {
-      if (respondingApprovalIds[requestId]) return
+      if (respondingApprovalIdsRef.current[requestId]) return
       setRespondingApprovalIds((prev) => ({ ...prev, [requestId]: decision }))
       try {
         await respondApproval(sessionId, requestId, decision)
@@ -1750,11 +2045,47 @@ export const ChatPane: React.FC = () => {
         })
       }
     },
-    [respondingApprovalIds, respondApproval, showChatNotice]
+    [respondApproval, showChatNotice]
   )
 
+  const handleDenyAllApprovals = useCallback(async () => {
+    if (!activeSession || denyingAllApprovals || approvals.length === 0) return
+    const pendingTargets = approvals.filter((req) => !respondingApprovalIdsRef.current[req.requestId])
+    if (pendingTargets.length === 0) return
+    const sessionId = activeSession.id
+    setDenyingAllApprovals(true)
+    setRespondingApprovalIds((prev) => {
+      const next = { ...prev }
+      for (const req of pendingTargets) {
+        next[req.requestId] = 'deny'
+      }
+      return next
+    })
+    try {
+      const results = await Promise.allSettled(
+        pendingTargets.map((req) => respondApproval(sessionId, req.requestId, 'deny'))
+      )
+      const failedCount = results.filter((r) => r.status === 'rejected').length
+      if (failedCount > 0) {
+        showChatNotice('error', `批量拒绝完成，但有 ${failedCount} 项提交失败，请重试`)
+      }
+    } finally {
+      setRespondingApprovalIds((prev) => {
+        const next = { ...prev }
+        for (const req of pendingTargets) {
+          delete next[req.requestId]
+        }
+        return next
+      })
+      setDenyingAllApprovals(false)
+    }
+  }, [activeSession, approvals, denyingAllApprovals, respondApproval, showChatNotice])
+
   // Unified Markdown click handler: code block copy/collapse + workspace link interceptor (Invariant #7)
-  const handleMarkdownClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMarkdownClickInternal = async (
+    e: React.MouseEvent<HTMLDivElement>,
+    opts?: { closeHandoffOnWorkspace?: boolean }
+  ) => {
     const targetEl = e.target as HTMLElement
 
     const collapseBtn = targetEl.closest(
@@ -1792,8 +2123,8 @@ export const ChatPane: React.FC = () => {
       const block = copyBtn.closest('.md-code-block')
       const codeText = block?.querySelector('pre code')?.textContent ?? ''
       if (codeText) {
-        try {
-          await navigator.clipboard.writeText(codeText)
+        const ok = await copyToClipboard(codeText)
+        if (ok) {
           const orig = copyBtn.textContent
           copyBtn.textContent = '已复制 ✓'
           copyBtn.classList.add('copied')
@@ -1801,7 +2132,7 @@ export const ChatPane: React.FC = () => {
             copyBtn.textContent = orig || '复制'
             copyBtn.classList.remove('copied')
           }, 1500)
-        } catch {
+        } else {
           showChatNotice('error', '复制代码失败：剪贴板不可用')
         }
       }
@@ -1809,112 +2140,146 @@ export const ChatPane: React.FC = () => {
     }
 
     try {
-      await handleMarkdownLink(e, activeProject?.id, (rel, range) =>
+      const handledKind = await handleMarkdownLink(e, activeProject?.id, (rel, range) =>
         openFilePreview(activeProject!.id, rel, range)
       )
+      if (handledKind === 'workspace' && opts?.closeHandoffOnWorkspace) {
+        closeHandoffDrawer()
+      }
     } catch (err) {
       showChatNotice('error', err instanceof Error ? err.message : String(err))
     }
   }
 
-  const handleMarkdownContextMenu = async (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMarkdownClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    void handleMarkdownClickInternal(e)
+  }
+
+  const handleHandoffMarkdownClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    void handleMarkdownClickInternal(e, { closeHandoffOnWorkspace: true })
+  }
+
+  const handleMarkdownContextMenu = async (
+    e: React.MouseEvent<HTMLDivElement>,
+    opts?: { closeHandoffOnWorkspace?: boolean }
+  ) => {
     const target = (e.target as HTMLElement).closest('a')
     if (!target || !activeProject) return
     const href = target.getAttribute('href')
     if (!href) return
+    if (href.trim().startsWith('#')) return
 
     const clientX = e.clientX
     const clientY = e.clientY
     e.preventDefault()
 
-    const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
-    if (!resolved.isWorkspaceFile || !resolved.relPath) {
-      if (resolved.externalUrl && /^https?:\/\//i.test(resolved.externalUrl)) {
-        const extUrl = resolved.externalUrl
-        openMenu({
-          x: clientX,
-          y: clientY,
-          title: extUrl,
-          items: [
-            {
-              id: 'md-open-ext-url',
-              label: '在外部浏览器打开链接',
-              onSelect: () => {
-                window.open(extUrl, '_blank', 'noopener,noreferrer')
+    try {
+      const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
+      if (!resolved.isWorkspaceFile || !resolved.relPath) {
+        if (resolved.externalUrl && /^(?:https?:\/\/|mailto:)/i.test(resolved.externalUrl)) {
+          const extUrl = resolved.externalUrl
+          openMenu({
+            x: clientX,
+            y: clientY,
+            title: extUrl,
+            items: [
+              {
+                id: 'md-open-ext-url',
+                label: /^mailto:/i.test(extUrl) ? '打开邮件客户端' : '在外部浏览器打开链接',
+                onSelect: () => {
+                  window.open(extUrl, '_blank', 'noopener,noreferrer')
+                }
+              },
+              {
+                id: 'md-copy-ext-url',
+                label: '复制链接地址',
+                onSelect: () => {
+                  void copyToClipboard(extUrl).then((ok) => {
+                    if (!ok) showChatNotice('error', '复制链接失败：剪贴板不可用')
+                  })
+                }
               }
-            },
-            {
-              id: 'md-copy-ext-url',
-              label: '复制链接地址',
-              onSelect: () => {
-                void navigator.clipboard.writeText(extUrl)
-              }
-            }
-          ]
-        })
-      }
-      return
-    }
-
-    const relPath = resolved.relPath
-    const line = resolved.startLine ?? 1
-    const projectScopedSessionId =
-      activeSession && activeSession.projectId === activeProject.id ? activeSession.id : null
-
-    openMenu({
-      x: clientX,
-      y: clientY,
-      title: `${relPath}:${line}`,
-      items: [
-        {
-          id: 'md-open-external-ide',
-          label: formatExternalIdeMenuLabel(relPath, line),
-          hint: caps.canOpenExternalIde ? `L${line}` : '远端策略禁用',
-          disabled: !caps.canOpenExternalIde,
-          onSelect: () => {
-            if (!caps.canOpenExternalIde) return
-            void launchExternalIde({
-              projectId: activeProject.id,
-              relPath,
-              line,
-              column: 1
-            })
-          }
-        },
-        {
-          id: 'md-open-preview',
-          label: '在右侧工作台打开预览',
-          onSelect: () => {
-            void openFilePreview(activeProject.id, relPath, {
-              startLine: resolved.startLine,
-              endLine: resolved.endLine
-            }).catch((err) => {
-              showChatNotice('error', err instanceof Error ? err.message : String(err))
-            })
-          }
-        },
-        {
-          id: 'md-open-diff',
-          label: '打开内联 Diff',
-          onSelect: () => {
-            void openDiffTab(activeProject.id, relPath, {
-              sessionId: projectScopedSessionId,
-              source: projectScopedSessionId ? 'session' : 'vcs'
-            }).catch((err) => {
-              showChatNotice('error', err instanceof Error ? err.message : String(err))
-            })
-          }
-        },
-        {
-          id: 'md-copy-path',
-          label: '复制相对路径',
-          dividerBefore: true,
-          onSelect: () => {
-            void navigator.clipboard.writeText(relPath)
-          }
+            ]
+          })
         }
-      ]
-    })
+        return
+      }
+
+      const relPath = resolved.relPath
+      const line = resolved.startLine ?? 1
+      const projectScopedSessionId =
+        activeSession && activeSession.projectId === activeProject.id ? activeSession.id : null
+
+      openMenu({
+        x: clientX,
+        y: clientY,
+        title: `${relPath}:${line}`,
+        items: [
+          {
+            id: 'md-open-external-ide',
+            label: formatExternalIdeMenuLabel(relPath, line),
+            hint: caps.canOpenExternalIde ? `L${line}` : '远端策略禁用',
+            disabled: !caps.canOpenExternalIde,
+            onSelect: () => {
+              if (!caps.canOpenExternalIde) return
+              void launchExternalIde({
+                projectId: activeProject.id,
+                relPath,
+                line,
+                column: 1
+              })
+            }
+          },
+          {
+            id: 'md-open-preview',
+            label: '在右侧工作台打开预览',
+            onSelect: () => {
+              void openFilePreview(activeProject.id, relPath, {
+                startLine: resolved.startLine,
+                endLine: resolved.endLine
+              })
+                .then(() => {
+                  if (opts?.closeHandoffOnWorkspace) closeHandoffDrawer()
+                })
+                .catch((err) => {
+                  showChatNotice('error', err instanceof Error ? err.message : String(err))
+                })
+            }
+          },
+          {
+            id: 'md-open-diff',
+            label: '打开内联 Diff',
+            onSelect: () => {
+              void openDiffTab(activeProject.id, relPath, {
+                sessionId: projectScopedSessionId,
+                source: projectScopedSessionId ? 'session' : 'vcs'
+              })
+                .then(() => {
+                  if (opts?.closeHandoffOnWorkspace) closeHandoffDrawer()
+                })
+                .catch((err) => {
+                  showChatNotice('error', err instanceof Error ? err.message : String(err))
+                })
+            }
+          },
+          {
+            id: 'md-copy-path',
+            label: '复制相对路径',
+            dividerBefore: true,
+            onSelect: () => {
+              void copyToClipboard(relPath).then((ok) => {
+                if (!ok) showChatNotice('error', '复制路径失败：剪贴板不可用')
+              })
+            }
+          }
+        ]
+      })
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `解析链接右键菜单失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
   }
 
   const handleSend = async () => {
@@ -1951,13 +2316,47 @@ export const ChatPane: React.FC = () => {
 
   const handleModeChange = async (mode: UnifiedMode) => {
     if (!activeSession) return
-    await setMode(activeSession.id, mode)
+    try {
+      await setMode(activeSession.id, mode)
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `切换权限模式失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
   }
 
   const handleModelChange = async (model: string | null) => {
     if (!activeSession) return
-    await updateSession(activeSession.id, { model })
+    try {
+      await updateSession(activeSession.id, { model })
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `切换模型失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
   }
+
+  const handleTriggerCompact = useCallback(async () => {
+    if (!activeSession || isSending || runningWorkflow || isCompacting) return
+    const sessionId = activeSession.id
+    const ok = await triggerCompact(sessionId)
+    if (ok) {
+      showChatNotice('success', '已创建 Checkpoint，下轮对话后更新最新窗口占用', 5000)
+    } else {
+      const errMsg = useChatStore.getState().compactErrorBySession[sessionId]
+      if (errMsg) {
+        showChatNotice('error', `上下文压缩失败：${errMsg}`)
+        pushToast({
+          id: `compact-error-${sessionId}`,
+          tone: 'error',
+          message: `上下文压缩失败：${errMsg}`,
+          durationMs: 4200
+        })
+      }
+    }
+  }, [activeSession, isSending, runningWorkflow, isCompacting, triggerCompact, showChatNotice])
 
   const handleResumeSession = async () => {
     if (!activeSession || isResuming || isSending || runningWorkflow) return
@@ -1969,10 +2368,18 @@ export const ChatPane: React.FC = () => {
 
   const handleExport = async (saveToDisk: boolean) => {
     if (!activeSession) return
+    if (messages.length === 0) {
+      showChatNotice('error', '当前会话暂无可导出的已落盘消息', 3000)
+      return
+    }
     try {
       const res = await transport.exportSessionMarkdown(activeSession.id, exportOpts, saveToDisk)
       if (!saveToDisk) {
-        await navigator.clipboard.writeText(res.markdown)
+        const copied = await copyToClipboard(res.markdown)
+        if (!copied) {
+          showChatNotice('error', '导出复制失败：剪贴板不可用')
+          return
+        }
         showChatNotice('success', `已复制干净 GFM Markdown 到剪贴板 (${res.fileName})`, 4000)
       } else if (res.savedPath) {
         showChatNotice('success', `已导出至 ${res.savedPath}`, 4000)
@@ -1989,16 +2396,20 @@ export const ChatPane: React.FC = () => {
     if (!activeSession) return
     switch (commandId) {
       case 'compact':
-        if (!isSending && !runningWorkflow) void triggerCompact(activeSession.id)
+        if (!isSending && !runningWorkflow && !isCompacting) void handleTriggerCompact()
         break
       case 'switch':
-        if (!isSending && !runningWorkflow) setSwitchModalOpen(true)
+        if (!isSending && !runningWorkflow && !isCompacting) setSwitchModalOpen(true)
         break
       case 'workflow':
         setWorkflowOpen((v) => !v)
         break
       case 'export':
-        setExportOpen(true)
+        if (messages.length === 0) {
+          showChatNotice('error', '当前会话暂无可导出的已落盘消息', 3000)
+        } else {
+          setExportOpen(true)
+        }
         break
       case 'readonly':
         void handleModeChange('read-only')
@@ -2309,11 +2720,55 @@ export const ChatPane: React.FC = () => {
     )
   }
 
-  const commitTitleRename = () => {
+  const commitTitleRename = async () => {
     const trimmed = titleDraft.trim()
     setEditingTitle(false)
     if (trimmed && trimmed !== activeSession.title) {
-      void updateSession(activeSession.id, { title: trimmed })
+      try {
+        await updateSession(activeSession.id, { title: trimmed })
+      } catch (err) {
+        showChatNotice(
+          'error',
+          `重命名会话失败：${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+    }
+  }
+
+  const handleAddTag = async () => {
+    if (tagSubmitting) return
+    const normalized = tagDraft.trim().replace(/^#+/, '').trim()
+    if (!normalized) return
+    if (activeSession.tags.includes(normalized)) {
+      setTagDraft('')
+      return
+    }
+    setTagSubmitting(true)
+    try {
+      await updateSession(activeSession.id, {
+        tags: [...activeSession.tags, normalized]
+      })
+      setTagDraft('')
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `添加标签失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setTagSubmitting(false)
+    }
+  }
+
+  const handleRemoveTag = async (tagToRemove: string) => {
+    try {
+      await updateSession(activeSession.id, {
+        tags: activeSession.tags.filter((t) => t !== tagToRemove)
+      })
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `移除标签失败：${err instanceof Error ? err.message : String(err)}`
+      )
     }
   }
 
@@ -2333,9 +2788,21 @@ export const ChatPane: React.FC = () => {
                 value={titleDraft}
                 autoFocus
                 onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={commitTitleRename}
+                onCompositionStart={() => {
+                  titleComposingRef.current = true
+                }}
+                onCompositionEnd={() => {
+                  titleComposingRef.current = false
+                }}
+                onBlur={() => void commitTitleRename()}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') commitTitleRename()
+                  if (titleComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                    return
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void commitTitleRename()
+                  }
                   if (e.key === 'Escape') {
                     e.stopPropagation()
                     setEditingTitle(false)
@@ -2416,9 +2883,15 @@ export const ChatPane: React.FC = () => {
             <button
               type="button"
               className={`icon-btn ${exportOpen ? 'is-active' : ''}`}
-              title="导出干净 GFM Markdown (/export)"
+              disabled={messages.length === 0}
+              title={
+                messages.length === 0
+                  ? '暂无可导出的已落盘消息'
+                  : '导出干净 GFM Markdown (/export)'
+              }
               aria-expanded={exportOpen}
               onClick={() => {
+                if (messages.length === 0) return
                 setExportOpen((v) => !v)
                 setTagsOpen(false)
                 setSearchOpen(false)
@@ -2550,11 +3023,7 @@ export const ChatPane: React.FC = () => {
                   type="button"
                   className="ghost"
                   style={{ padding: '0 2px', fontSize: 10 }}
-                  onClick={() =>
-                    void updateSession(activeSession.id, {
-                      tags: activeSession.tags.filter((t) => t !== tag)
-                    })
-                  }
+                  onClick={() => void handleRemoveTag(tag)}
                 >
                   <X size={10} />
                 </button>
@@ -2563,17 +3032,22 @@ export const ChatPane: React.FC = () => {
             <input
               placeholder="输入标签按回车添加..."
               value={tagDraft}
+              disabled={tagSubmitting}
               autoFocus
               onChange={(e) => setTagDraft(e.target.value)}
+              onCompositionStart={() => {
+                tagComposingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                tagComposingRef.current = false
+              }}
               onKeyDown={(e) => {
+                if (tagComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
                 if (e.key === 'Enter' && tagDraft.trim()) {
-                  const next = tagDraft.trim()
-                  if (!activeSession.tags.includes(next)) {
-                    void updateSession(activeSession.id, {
-                      tags: [...activeSession.tags, next]
-                    })
-                  }
-                  setTagDraft('')
+                  e.preventDefault()
+                  void handleAddTag()
                 }
               }}
               style={{ width: 140, height: 26, padding: '2px 8px', fontSize: 11.5 }}
@@ -2624,19 +3098,31 @@ export const ChatPane: React.FC = () => {
               />
               思考过程
             </label>
+            {(isSending || Boolean(streaming)) && (
+              <span className="chat-export-stream-hint" role="status">
+                <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+                <span>流式输出中，本次仅含已落盘消息</span>
+              </span>
+            )}
             <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button type="button" onClick={() => void handleExport(false)}>
+              <button
+                type="button"
+                disabled={messages.length === 0}
+                onClick={() => void handleExport(false)}
+              >
                 <Copy size={12} />
                 复制
               </button>
               <button
                 type="button"
                 className="primary"
-                disabled={!caps.canSaveExportToHostDisk}
+                disabled={messages.length === 0 || !caps.canSaveExportToHostDisk}
                 title={
-                  caps.canSaveExportToHostDisk
-                    ? '保存到本地磁盘'
-                    : caps.saveExportToHostDiskReason ?? undefined
+                  messages.length === 0
+                    ? '暂无可导出的已落盘消息'
+                    : caps.canSaveExportToHostDisk
+                      ? '保存到本地磁盘'
+                      : caps.saveExportToHostDiskReason ?? undefined
                 }
                 onClick={() => void handleExport(true)}
               >
@@ -2745,93 +3231,36 @@ export const ChatPane: React.FC = () => {
       {/* Pending Approvals Banner */}
       {approvals.length > 0 && (
         <div className="approval-banner">
-          {approvals.map((req) => {
-            const risk = resolveApprovalRiskMeta(req.kind)
-            const payloadPreview = formatApprovalPayloadPreview(req.rawPayload)
-            const isPayloadOpen = Boolean(expandedApprovalIds[req.requestId])
-            const pendingDecision = respondingApprovalIds[req.requestId] ?? null
-            const isSubmitting = pendingDecision !== null
-            return (
-              <div key={req.requestId} className={`approval-row risk-${risk.level}`}>
-                <div className="approval-row-top">
-                  <div className="approval-row-main">
-                    <div className="approval-row-header">
-                      <span className={`approval-kind-title risk-${risk.level}`}>
-                        {req.kind === 'command' ? (
-                          <Terminal size={12} />
-                        ) : (
-                          <ShieldAlert size={12} />
-                        )}
-                        <strong>待审批 · {risk.kindLabel}</strong>
-                      </span>
-                      <span className={`approval-risk-badge risk-${risk.level}`}>
-                        {risk.riskBadge}
-                      </span>
-                      <span className="approval-risk-hint ellipsis">{risk.hint}</span>
-                    </div>
-                    <div className="approval-summary-text">{req.summary}</div>
-                    {payloadPreview.hasPayload && (
-                      <button
-                        type="button"
-                        className="ghost approval-payload-toggle"
-                        aria-expanded={isPayloadOpen}
-                        onClick={() =>
-                          setExpandedApprovalIds((prev) => ({
-                            ...prev,
-                            [req.requestId]: !prev[req.requestId]
-                          }))
-                        }
-                      >
-                        <ChevronRight
-                          size={11}
-                          className={`fold-chevron${isPayloadOpen ? ' open' : ''}`}
-                        />
-                        <span>{isPayloadOpen ? '收起原始负载' : '查看完整参数 / 原始负载'}</span>
-                      </button>
-                    )}
-                  </div>
-                  <div className="approval-row-actions">
-                    <button
-                      type="button"
-                      className="danger"
-                      disabled={isSubmitting}
-                      onClick={() => void handleRespondApproval(activeSession.id, req.requestId, 'deny')}
-                    >
-                      {pendingDecision === 'deny' && <Loader2 size={12} className="spin" />}
-                      {pendingDecision === 'deny' ? '处理中…' : '拒绝'}
-                    </button>
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={isSubmitting}
-                      onClick={() => void handleRespondApproval(activeSession.id, req.requestId, 'allow')}
-                    >
-                      {pendingDecision === 'allow' && <Loader2 size={12} className="spin" />}
-                      {pendingDecision === 'allow' ? '处理中…' : '允许'}
-                    </button>
-                  </div>
-                </div>
-
-                {isPayloadOpen && payloadPreview.hasPayload && (
-                  <div className="approval-payload-box">
-                    {payloadPreview.highlights.length > 0 && (
-                      <div className="approval-payload-highlights">
-                        {payloadPreview.highlights.map((h, idx) => (
-                          <div key={`${h.label}-${idx}`} className="approval-payload-kv">
-                            <span className="approval-payload-k">{h.label}</span>
-                            <code className="approval-payload-v">{h.value}</code>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {payloadPreview.rawJson && (
-                      <pre className="approval-payload-pre">{payloadPreview.rawJson}</pre>
-                    )}
-                  </div>
-                )}
-              </div>
-            )
-          })}
+          {approvals.length > 1 && (
+            <div className="approval-queue-header" role="status">
+              <span className="approval-queue-count">
+                <ShieldAlert size={13} style={{ flexShrink: 0 }} />
+                <strong>共 {approvals.length} 项待审批</strong>
+                <span className="approval-queue-hint">请逐项核对放行，或一键安全拒绝全部</span>
+              </span>
+              <button
+                type="button"
+                className="danger approval-deny-all-btn"
+                disabled={denyingAllApprovals}
+                onClick={() => void handleDenyAllApprovals()}
+              >
+                {denyingAllApprovals && <Loader2 size={12} className="spin" />}
+                <span>{denyingAllApprovals ? '拒绝中…' : '全部拒绝'}</span>
+              </button>
+            </div>
+          )}
+          {approvals.map((req) => (
+            <ApprovalRowCard
+              key={req.requestId}
+              req={req}
+              sessionId={activeSession.id}
+              isPayloadOpen={Boolean(expandedApprovalIds[req.requestId])}
+              pendingDecision={respondingApprovalIds[req.requestId] ?? null}
+              disableActions={denyingAllApprovals}
+              onTogglePayload={handleToggleApprovalPayload}
+              onRespond={handleRespondApproval}
+            />
+          ))}
         </div>
       )}
 
@@ -2982,7 +3411,8 @@ export const ChatPane: React.FC = () => {
                       <ChatMessageCard
                         msg={msg}
                         engine={activeSession.engine}
-                        inheritedFold={inheritedFoldByMsgId[msg.id]}
+                        foldPreference={foldStateByMsgId[msg.id]}
+                        onToggleFold={handleToggleMessageFold}
                         expandedCodeBlocks={expandedCodeBlocksByMsg[msg.id]}
                         isSearchMatch={searchMatchIdSet.has(msg.id)}
                         isSearchActive={activeSearchMatch?.messageId === msg.id}
@@ -3162,10 +3592,13 @@ export const ChatPane: React.FC = () => {
         sessionContext={{
           contextUsed,
           contextWindow,
+          contextCompactedStale: isContextCompactedStale,
           usageSummary,
           autoCompact: settings?.autoCompact ?? null
         }}
         isSending={isSending}
+        isCompacting={isCompacting}
+        canExport={messages.length > 0}
         isWorkflowRunning={Boolean(runningWorkflow)}
         workflowOpen={workflowOpen}
         workflowBadgeCount={sessionRuns.length > 0 ? sessionRuns.length : sessionHandoffs.length}
@@ -3176,7 +3609,7 @@ export const ChatPane: React.FC = () => {
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
         onToggleWorkflow={() => setWorkflowOpen((v) => !v)}
-        onCompactContext={() => triggerCompact(activeSession.id)}
+        onCompactContext={handleTriggerCompact}
         onOpenSwitchEngine={() => setSwitchModalOpen(true)}
         onOpenContextSettings={() => openSettingsTab('context')}
         onOpenGlobalUsage={() => openSettingsTab('usage')}
@@ -3194,8 +3627,10 @@ export const ChatPane: React.FC = () => {
 
       {/* Single Unified Handoff Preview Drawer (shared by WorkflowCanvas & Session Lineage) */}
       <HandoffDrawer
-        onMarkdownLinkClick={handleMarkdownClick}
-        onMarkdownContextMenu={(e) => void handleMarkdownContextMenu(e)}
+        onMarkdownLinkClick={handleHandoffMarkdownClick}
+        onMarkdownContextMenu={(e) =>
+          void handleMarkdownContextMenu(e, { closeHandoffOnWorkspace: true })
+        }
       />
 
       {/* Bidirectional Engine Switch Modal (P2.2) */}

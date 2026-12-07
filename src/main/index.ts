@@ -78,7 +78,7 @@ function createMainWindow(): void {
 
   // Prevent accidental external navigation on Markdown / file links
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (/^(?:https?:\/\/|mailto:)/i.test(url) && !/[\u0000-\u001f\u007f]/.test(url)) {
       void shell.openExternal(url)
     }
     return { action: 'deny' }

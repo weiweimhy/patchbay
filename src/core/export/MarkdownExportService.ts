@@ -7,12 +7,59 @@ import type {
   SessionUsageSummary
 } from '@shared/types'
 
+const MAX_EXPORT_TOOL_OUTPUT_CHARS = 4000
+
 function sanitizeFileName(name: string): string {
   const cleaned = name
     .replace(/[\\/:*?"<>|]/g, '_')
     .replace(/\s+/g, '-')
     .slice(0, 64)
   return cleaned || 'session'
+}
+
+/**
+ * Computes a backtick fence strictly longer than the longest consecutive backtick
+ * run in `content`, guaranteeing embedded fences never break GFM rendering.
+ */
+export function computeSafeFence(content: string, minLength = 3): string {
+  let maxRun = 0
+  const matches = content.match(/`+/g)
+  if (matches) {
+    for (const run of matches) {
+      if (run.length > maxRun) maxRun = run.length
+    }
+  }
+  return '`'.repeat(Math.max(minLength, maxRun + 1))
+}
+
+/**
+ * Neutralizes literal closing `</details>` tags inside a `<details>` body so
+ * LLM thinking traces or tool outputs cannot prematurely terminate the fold block.
+ */
+export function sanitizeDetailsBody(content: string): string {
+  if (!content) return ''
+  return content.replace(/<\/(\s*details\b)/gi, '&lt;/$1')
+}
+
+export function wrapFencedCodeBlock(content: string, lang = '', indent = ''): string {
+  const fence = computeSafeFence(content, 3)
+  const normalized = content.replace(/\r\n/g, '\n')
+  if (!indent) {
+    return `${fence}${lang}\n${normalized}\n${fence}`
+  }
+  const indentedBody = normalized
+    .split('\n')
+    .map((line) => `${indent}${line}`)
+    .join('\n')
+  return `${indent}${fence}${lang}\n${indentedBody}\n${indent}${fence}`
+}
+
+function formatExportToolOutput(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length <= MAX_EXPORT_TOOL_OUTPUT_CHARS) {
+    return trimmed
+  }
+  return `${trimmed.slice(0, MAX_EXPORT_TOOL_OUTPUT_CHARS)}\n… (已截断，共 ${trimmed.length} 字符)`
 }
 
 export function formatSessionMarkdown(input: {
@@ -53,7 +100,7 @@ export function formatSessionMarkdown(input: {
     if (msg.role === 'checkpoint' && msg.checkpoint) {
       lines.push(`### [Checkpoint] ${msg.checkpoint.checkpointId} (${ts})`, '')
       lines.push('<details>', `<summary>自动压缩检查点：${msg.checkpoint.triggerReason}</summary>`, '')
-      lines.push(msg.checkpoint.summaryMarkdown.trim(), '', '</details>', '')
+      lines.push(sanitizeDetailsBody(msg.checkpoint.summaryMarkdown.trim()), '', '</details>', '')
       continue
     }
 
@@ -63,13 +110,23 @@ export function formatSessionMarkdown(input: {
 
     if (options.includeThinking && msg.thinking && msg.thinking.trim()) {
       lines.push('<details>', '<summary>思考过程</summary>', '')
-      lines.push(msg.thinking.trim(), '', '</details>', '')
+      lines.push(sanitizeDetailsBody(msg.thinking.trim()), '', '</details>', '')
     }
 
     if (options.includeToolCalls && msg.toolCalls && msg.toolCalls.length > 0) {
       lines.push('<details>', `<summary>工具调用 (${msg.toolCalls.length})</summary>`, '')
       for (const tc of msg.toolCalls) {
-        lines.push(`- **${tc.name}** [\`${tc.status}\`] ${tc.argsPreview ? `\`${tc.argsPreview}\`` : ''}`)
+        lines.push(`- **${tc.name}** [\`${tc.status}\`]`)
+        const argsText = tc.argsPreview ? sanitizeDetailsBody(tc.argsPreview.trim()) : ''
+        if (argsText) {
+          lines.push('', '  参数：', '', wrapFencedCodeBlock(argsText, 'text', '  '))
+        }
+        const outputRaw = tc.outputPreview ? formatExportToolOutput(tc.outputPreview) : ''
+        const outputText = outputRaw ? sanitizeDetailsBody(outputRaw) : ''
+        if (outputText) {
+          const outputLabel = tc.status === 'error' ? '错误输出：' : '输出：'
+          lines.push('', `  ${outputLabel}`, '', wrapFencedCodeBlock(outputText, 'text', '  '))
+        }
       }
       lines.push('', '</details>', '')
     }
