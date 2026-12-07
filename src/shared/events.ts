@@ -79,6 +79,11 @@ export interface WorkflowRunState {
   startedAt: number
   completedAt: number | null
   steps: WorkflowStepRunState[]
+  maxTotalTokens?: number | null
+  maxStepsExecuted?: number | null
+  totalTokensUsed?: number
+  stepsExecuted?: number
+  budgetExceededReason?: string | null
   error?: string | null
 }
 
@@ -121,6 +126,12 @@ export type UnifiedEvent =
     }
   | { type: 'usage.updated'; usage: UnifiedUsage }
   | { type: 'warning'; message: string }
+  | {
+      type: 'turn.stalled'
+      stalledSince: number
+      silentMs: number
+      lastActivityLabel?: string
+    }
   | {
       type: 'checkpoint.created'
       checkpointId: string

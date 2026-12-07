@@ -61,6 +61,8 @@ export interface StartWorkflowInput {
   sessionId: string
   templateId: string
   taskPrompt: string
+  maxTotalTokens?: number | null
+  maxStepsExecuted?: number | null
 }
 
 interface ActiveRunControl {
@@ -145,6 +147,33 @@ function makePreview(text: string): string {
   const compact = text.trim()
   if (compact.length <= OUTPUT_PREVIEW_MAX_LEN) return compact
   return `${compact.slice(0, OUTPUT_PREVIEW_MAX_LEN)}…`
+}
+
+function resolveBudgetLimit(
+  overrideValue: number | null | undefined,
+  templateValue: number | null | undefined,
+  label: string
+): number | null {
+  const raw = overrideValue !== undefined ? overrideValue : templateValue
+  if (raw === undefined || raw === null) return null
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+    throw new Error(`${label}必须为正整数或留空（null）`)
+  }
+  return raw
+}
+
+function evaluateWorkflowBudgetExceeded(run: WorkflowRunState): string | null {
+  const maxSteps = run.maxStepsExecuted
+  const stepsExecuted = run.stepsExecuted ?? 0
+  if (typeof maxSteps === 'number' && maxSteps > 0 && stepsExecuted >= maxSteps) {
+    return `已达到累计执行步数上限（${stepsExecuted} / ${maxSteps} 步），已自动熔断并跳过后续步骤`
+  }
+  const maxTokens = run.maxTotalTokens
+  const totalTokensUsed = run.totalTokensUsed ?? 0
+  if (typeof maxTokens === 'number' && maxTokens > 0 && totalTokensUsed >= maxTokens) {
+    return `已达到 Token 预算上限（${totalTokensUsed.toLocaleString()} / ${maxTokens.toLocaleString()} Tokens），已自动熔断并跳过后续步骤`
+  }
+  return null
 }
 
 /**
@@ -232,6 +261,17 @@ export class WorkflowOrchestrator {
       throw new Error('当前会话已有正在执行的回合、压缩或编排任务，请等待完成或先中止。')
     }
 
+    const maxTotalTokens = resolveBudgetLimit(
+      input.maxTotalTokens,
+      template.maxTotalTokens,
+      'Token 预算上限 (maxTotalTokens)'
+    )
+    const maxStepsExecuted = resolveBudgetLimit(
+      input.maxStepsExecuted,
+      template.maxStepsExecuted,
+      '最大执行步数 (maxStepsExecuted)'
+    )
+
     const runId = crypto.randomUUID()
     const now = Date.now()
     const run: WorkflowRunState = {
@@ -245,6 +285,11 @@ export class WorkflowOrchestrator {
       status: 'running',
       startedAt: now,
       completedAt: null,
+      maxTotalTokens,
+      maxStepsExecuted,
+      totalTokensUsed: 0,
+      stepsExecuted: 0,
+      budgetExceededReason: null,
       error: null,
       steps: template.steps.map((step) => ({
         stepId: step.id,
@@ -335,6 +380,7 @@ export class WorkflowOrchestrator {
 
     run.status = 'running'
     run.completedAt = null
+    run.budgetExceededReason = null
     run.error = null
 
     this.activeRunBySession.set(run.sessionId, runId)
@@ -459,11 +505,24 @@ export class WorkflowOrchestrator {
     const batches = groupStepsIntoBatches(slice)
     let cursor = startIndex
     let haltedError: string | null = null
+    let budgetExceededReason: string | null = null
 
-    for (const batch of batches) {
+    for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+      const batch = batches[batchIdx]
       if (control.aborted) {
         this.markRemainingSkipped(run, cursor)
         break
+      }
+
+      // Check cumulative budget/step circuit breaker before entering each subsequent batch
+      if (batchIdx > 0) {
+        const exceeded = evaluateWorkflowBudgetExceeded(run)
+        if (exceeded) {
+          budgetExceededReason = exceeded
+          run.budgetExceededReason = exceeded
+          this.markRemainingSkipped(run, cursor)
+          break
+        }
       }
 
       const indexedBatch = batch.map((step, offset) => ({
@@ -508,11 +567,16 @@ export class WorkflowOrchestrator {
     if (control.aborted) {
       run.status = 'aborted'
       run.error = '编排执行已被用户中止'
+    } else if (budgetExceededReason) {
+      run.status = 'aborted'
+      run.budgetExceededReason = budgetExceededReason
+      run.error = budgetExceededReason
     } else if (haltedError || run.steps.some(s => !s.continueOnError && s.status !== 'completed')) {
       run.status = 'failed'
       run.error = haltedError ?? '必需步骤未完成'
     } else {
       run.status = 'completed'
+      run.budgetExceededReason = null
       run.error = null
     }
 
@@ -825,6 +889,16 @@ export class WorkflowOrchestrator {
     stepState.status = stepStatus
     stepState.usage = stepUsage
     stepState.error = stepError ?? null
+
+    // Accumulate executed steps and token usage across initial runs and step retries
+    run.stepsExecuted = (run.stepsExecuted ?? 0) + 1
+    if (stepUsage) {
+      const stepTokens =
+        typeof stepUsage.totalTokens === 'number' && Number.isFinite(stepUsage.totalTokens)
+          ? Math.max(0, stepUsage.totalTokens)
+          : Math.max(0, stepUsage.inputTokens) + Math.max(0, stepUsage.outputTokens)
+      run.totalTokensUsed = (run.totalTokensUsed ?? 0) + stepTokens
+    }
 
     // Record step token usage into permanent SQLite usage_records ledger (never abort sibling parallel steps)
     if (stepUsage) {

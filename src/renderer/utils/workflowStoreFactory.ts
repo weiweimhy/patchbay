@@ -41,6 +41,8 @@ export interface WorkflowState {
     sessionId: string
     templateId: string
     taskPrompt: string
+    maxTotalTokens?: number | null
+    maxStepsExecuted?: number | null
   }): Promise<WorkflowRunState | null>
   retryWorkflowStep(sessionId: string, runId: string, stepId: string): Promise<void>
   abortWorkflow(sessionId: string, runId: string): Promise<void>

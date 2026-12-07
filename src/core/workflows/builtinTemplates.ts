@@ -9,6 +9,8 @@ const BUILTIN_TEMPLATES_RAW: WorkflowTemplate[] = [
     version: 1,
     builtin: true,
     filePath: null,
+    maxTotalTokens: 400000,
+    maxStepsExecuted: 12,
     steps: [
       {
         id: 'implement',
@@ -66,6 +68,8 @@ const BUILTIN_TEMPLATES_RAW: WorkflowTemplate[] = [
     version: 1,
     builtin: true,
     filePath: null,
+    maxTotalTokens: 400000,
+    maxStepsExecuted: 12,
     steps: [
       {
         id: 'agy-proposal',

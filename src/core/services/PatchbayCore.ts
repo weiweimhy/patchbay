@@ -88,7 +88,7 @@ import { CodexExecAdapter } from '../adapters/codex/CodexExecAdapter'
 import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
 import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
 import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
-import { SettingsStore } from '../config/SettingsStore'
+import { DEFAULT_WATCHDOG_SETTINGS, SettingsStore } from '../config/SettingsStore'
 import { PatchbayDatabase } from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
@@ -110,6 +110,7 @@ import {
 import { WorkflowTemplateLoader } from '../workflows/WorkflowTemplateLoader'
 import { ProbeService } from './ProbeService'
 import { SessionMessageStore } from './SessionMessageStore'
+import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
 
 export interface PatchbayCoreOptions {
   gatewayStaticDir?: string | null
@@ -184,6 +185,7 @@ export class PatchbayCore {
   public readonly plugins: PluginService
   public readonly analytics: UsageAnalyticsService
   public readonly externalIde: ExternalIdeService
+  public readonly turnWatchdog: TurnWatchdog
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
@@ -263,6 +265,19 @@ export class PatchbayCore {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
       codex: options?.adapters?.codex ?? new CodexAppServerAdapter()
     }
+
+    this.turnWatchdog = new TurnWatchdog({
+      getConfig: () => this.settings.get().watchdog ?? DEFAULT_WATCHDOG_SETTINGS,
+      onStall: (payload) => {
+        if (this.dbClosed || !this.activeTurns.has(payload.sessionId)) return
+        this.emitSessionEvent(payload.sessionId, {
+          type: 'turn.stalled',
+          stalledSince: payload.stalledSince,
+          silentMs: payload.silentMs,
+          lastActivityLabel: payload.lastActivityLabel
+        })
+      }
+    })
 
     this.workflows = new WorkflowOrchestrator({
       repo: this.repo,
@@ -423,6 +438,7 @@ export class PatchbayCore {
 
   updateSettings(patch: Partial<PatchbaySettings>): PatchbaySettings {
     const updated = this.settings.update(patch)
+    this.turnWatchdog.syncConfig()
     for (const listener of this.settingsListeners) {
       try {
         listener(structuredClone(updated))
@@ -611,6 +627,7 @@ export class PatchbayCore {
     if (!this.repo.getSession(id)) return
     this.deletingSessions.add(id)
     this.turnBaselines.end(id)
+    this.turnWatchdog.endTurn(id)
     const turn = this.activeTurns.get(id)
     if (turn) turn.aborted = true
     try {
@@ -661,6 +678,7 @@ export class PatchbayCore {
   getSessionRuntime(sessionId: string): SessionRuntimeState {
     const approvals = this.approvalsBySession.get(sessionId)
     const session = this.repo.getSession(sessionId)
+    const watchdogState = this.turnWatchdog.getState(sessionId)
     const models =
       this.modelsBySession.get(sessionId) ??
       (session ? this.modelsByEngine.get(session.engine) : undefined) ??
@@ -670,8 +688,14 @@ export class PatchbayCore {
       models,
       rateLimit: this.rateLimitBySession.get(sessionId),
       recoverableError: this.recoverableErrorsBySession.get(sessionId) ?? null,
-      pendingApprovals: approvals ? [...approvals.values()] : []
+      pendingApprovals: approvals ? [...approvals.values()] : [],
+      stalledSince: watchdogState?.stalledSince ?? null,
+      lastActivityLabel: watchdogState?.lastActivityLabel ?? null
     }
+  }
+
+  resetTurnWatchdog(sessionId: string): void {
+    this.turnWatchdog.resetTimer(sessionId)
   }
 
   async resumeSession(sessionId: string): Promise<SessionRuntimeInfo> {
@@ -685,7 +709,8 @@ export class PatchbayCore {
     if (!project) throw new Error(`项目不存在：${session.projectId}`)
     if (this.workflows.hasActiveRun(sessionId)) throw new Error('当前会话正在执行工作流，暂不能恢复。')
     if (this.compactingSessions.has(sessionId)) throw new Error('当前会话正在压缩上下文，暂不能恢复。')
-    if (this.activeTurns.has(sessionId)) throw new Error('当前会话有进行中的回合，暂不能恢复。')
+    const activeTurn = this.activeTurns.get(sessionId)
+    if (activeTurn && !activeTurn.aborted) throw new Error('当前会话有进行中的回合，暂不能恢复。')
 
     const recovery = this.restartAdapter(session, project)
     this.resumingSessions.set(sessionId, recovery)
@@ -714,6 +739,10 @@ export class PatchbayCore {
     const sessionId = session.id
     const adapter = this.adapters[session.engine]
     try {
+      if (this.activeTurns.get(sessionId)?.aborted) {
+        this.activeTurns.delete(sessionId)
+      }
+      this.turnWatchdog.endTurn(sessionId)
       await adapter.closeSession(sessionId)
       this.approvalsBySession.delete(sessionId)
       this.assertNotClosing()
@@ -821,6 +850,7 @@ export class PatchbayCore {
       warnings: []
     }
     this.activeTurns.set(session.id, turnBuffer)
+    this.turnWatchdog.startTurn(session.id, '正在启动回合')
     const cancelled = () => turnBuffer.aborted || this.activeTurns.get(session.id) !== turnBuffer
 
     try {
@@ -863,6 +893,7 @@ export class PatchbayCore {
         if (modePrivilegeRank(latestSession.mode) < modePrivilegeRank(effectiveMode)) {
           turnBuffer.aborted = true
           this.activeTurns.delete(session.id)
+          this.turnWatchdog.endTurn(session.id)
           this.turnBaselines.end(session.id)
           this.repo.updateSession(session.id, { status: 'idle', lastActiveAt: Date.now() })
           this.emitSessionEvent(session.id, {
@@ -922,6 +953,7 @@ export class PatchbayCore {
       // A crash event may already have retired this turn and started a recovery.
       if (this.activeTurns.get(session.id) === turnBuffer) {
         this.activeTurns.delete(session.id)
+        this.turnWatchdog.endTurn(session.id)
         if (!this.dbClosed && this.repo.getSession(session.id)) {
           this.messageStore.writeMeta(this.repo.updateSession(session.id, {
             status: 'error', lastActiveAt: Date.now()
@@ -931,7 +963,10 @@ export class PatchbayCore {
       throw err
     } finally {
       turnBuffer.settled = true
-      if (turnBuffer.aborted && this.activeTurns.get(session.id) === turnBuffer) this.activeTurns.delete(session.id)
+      if (turnBuffer.aborted && this.activeTurns.get(session.id) === turnBuffer) {
+        this.activeTurns.delete(session.id)
+        this.turnWatchdog.endTurn(session.id)
+      }
     }
   }
 
@@ -972,6 +1007,7 @@ export class PatchbayCore {
     }
     if (wasPending && map?.size === 0) {
       this.repo.updateSession(input.sessionId, { status: 'running' })
+      this.turnWatchdog.resumeFromApproval(input.sessionId, '审批已处理，等待继续响应')
     }
     if (wfPending?.sessionId === input.sessionId) this.pendingWorkflowApprovals.delete(input.requestId)
     const resolvedBy = deviceId === undefined ? 'local' : 'remote'
@@ -1059,6 +1095,7 @@ export class PatchbayCore {
   async abortTurn(sessionId: string): Promise<void> {
     const session = this.repo.getSession(sessionId)
     if (!session) return
+    this.turnWatchdog.endTurn(sessionId)
     const project = this.repo.getProject(session.projectId) ?? null
     const turn = this.activeTurns.get(sessionId)
     if (turn) {
@@ -1463,6 +1500,8 @@ export class PatchbayCore {
     sessionId: string
     templateId: string
     taskPrompt: string
+    maxTotalTokens?: number | null
+    maxStepsExecuted?: number | null
   }): Promise<WorkflowRunState> {
     this.assertSessionAvailable(input.sessionId)
     return this.workflows.startWorkflow(input)
@@ -1657,6 +1696,7 @@ export class PatchbayCore {
   dispose(): Promise<void> {
     if (!this.disposePromise) {
       this.disposePromise = Promise.resolve().then(async () => {
+        this.turnWatchdog.dispose()
         await this.gateway.stop()
         this.clearPendingWorkflowApprovals({})
         await Promise.allSettled([
@@ -1672,6 +1712,7 @@ export class PatchbayCore {
   }
 
   forceCleanupSync(): void {
+    this.turnWatchdog.dispose()
     this.gateway.forceStopSync()
     this.clearPendingWorkflowApprovals({})
     const cleanups = [
@@ -1774,6 +1815,10 @@ export class PatchbayCore {
 
     if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(project.id) || !this.repo.getSession(sessionId)) return
     if (event.type === 'turn.completed' && (!turn || turn.aborted)) return
+    const watchdogLabel = formatWatchdogActivityLabel(event)
+    if (watchdogLabel) {
+      this.turnWatchdog.recordActivity(sessionId, watchdogLabel)
+    }
     switch (event.type) {
       case 'turn.started': {
         this.recoverableErrorsBySession.delete(sessionId)
@@ -1863,6 +1908,7 @@ export class PatchbayCore {
         if (this.repo.getSession(sessionId)) {
           this.repo.updateSession(sessionId, { status: 'waiting-approval' })
         }
+        this.turnWatchdog.pauseForApproval(sessionId)
         break
       }
       case 'usage.updated': {
@@ -1870,6 +1916,7 @@ export class PatchbayCore {
         break
       }
       case 'turn.completed': {
+        this.turnWatchdog.endTurn(sessionId)
         const closing = Promise.resolve(this.turnBaselines.discover(sessionId)).finally(() => {
           if (this.closingBaselines.get(sessionId) === closing) {
             this.closingBaselines.delete(sessionId)
@@ -1919,6 +1966,7 @@ export class PatchbayCore {
         if (event.fatal || event.recoverable || event.code === 'process-exited' || event.code === 'heartbeat-timeout') {
           this.activeTurns.delete(sessionId)
           this.approvalsBySession.delete(sessionId)
+          this.turnWatchdog.endTurn(sessionId)
           this.recoverableErrorsBySession.set(sessionId, {
             message: event.message,
             code: event.code ?? 'unknown',

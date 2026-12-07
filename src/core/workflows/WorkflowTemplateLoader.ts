@@ -25,6 +25,18 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 }
 
+function parseOptionalPositiveInt(
+  value: unknown,
+  fieldName: string,
+  templateId: string
+): number | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`模板 ${templateId} 的 ${fieldName} 必须为正整数或 null`)
+  }
+  return value
+}
+
 /**
  * Splits steps into consecutive execution batches matching WorkflowOrchestrator semantics:
  * - Consecutive steps sharing the same non-empty parallelGroup execute concurrently in one batch.
@@ -81,6 +93,9 @@ export function parseAndValidateWorkflowTemplate(
   if (root.version !== 1) {
     throw new Error(`模板 ${id} 仅支持 version: 1，实际收到：${String(root.version)}`)
   }
+
+  const maxTotalTokens = parseOptionalPositiveInt(root.maxTotalTokens, 'maxTotalTokens', id)
+  const maxStepsExecuted = parseOptionalPositiveInt(root.maxStepsExecuted, 'maxStepsExecuted', id)
 
   if (!Array.isArray(root.steps) || root.steps.length === 0) {
     throw new Error(`模板 ${id} 必须包含至少一个步骤（steps 非空数组）`)
@@ -230,6 +245,8 @@ export function parseAndValidateWorkflowTemplate(
     version: 1,
     builtin: false,
     filePath,
+    maxTotalTokens,
+    maxStepsExecuted,
     steps
   }
 }

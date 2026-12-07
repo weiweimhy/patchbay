@@ -89,6 +89,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   respondApproval = (input: Parameters<IPatchbayTransport['respondApproval']>[0]) =>
     invoke<void>('respondApproval', input)
   abortTurn = (sessionId: string) => invoke<void>('abortTurn', sessionId)
+  resetTurnWatchdog = (sessionId: string) => invoke<void>('resetTurnWatchdog', sessionId)
   resumeSession = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['resumeSession']>>('resumeSession', sessionId)
   triggerCompact = (sessionId: string, reason?: string) =>

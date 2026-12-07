@@ -9,7 +9,8 @@ import type {
   ExternalIdePresetId,
   PatchbaySettings,
   PluginDockSettings,
-  TtlPolicyConfig
+  TtlPolicyConfig,
+  TurnWatchdogSettings
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 import type { RemoteGatewayConfig } from '@shared/gateway'
@@ -102,6 +103,14 @@ export const DEFAULT_DESKTOP_GUARD: DesktopGuardSettings = {
   notifications: DEFAULT_DESKTOP_NOTIFICATIONS
 }
 
+export const WATCHDOG_MIN_THRESHOLD_SECONDS = 30
+export const WATCHDOG_MAX_THRESHOLD_SECONDS = 600
+
+export const DEFAULT_WATCHDOG_SETTINGS: TurnWatchdogSettings = {
+  enabled: true,
+  stallThresholdSeconds: 90
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
@@ -112,7 +121,27 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   pluginDock: DEFAULT_PLUGIN_DOCK,
   externalIde: DEFAULT_EXTERNAL_IDE,
   onboardingCompleted: false,
-  desktop: DEFAULT_DESKTOP_GUARD
+  desktop: DEFAULT_DESKTOP_GUARD,
+  watchdog: DEFAULT_WATCHDOG_SETTINGS
+}
+
+export function sanitizeWatchdogSettings(
+  raw?: Partial<TurnWatchdogSettings> | null
+): TurnWatchdogSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  const rawThreshold = input.stallThresholdSeconds
+  const clampedThreshold =
+    typeof rawThreshold === 'number' && Number.isFinite(rawThreshold)
+      ? Math.min(
+          WATCHDOG_MAX_THRESHOLD_SECONDS,
+          Math.max(WATCHDOG_MIN_THRESHOLD_SECONDS, Math.round(rawThreshold))
+        )
+      : DEFAULT_WATCHDOG_SETTINGS.stallThresholdSeconds
+  return {
+    enabled:
+      typeof input.enabled === 'boolean' ? input.enabled : DEFAULT_WATCHDOG_SETTINGS.enabled,
+    stallThresholdSeconds: clampedThreshold
+  }
 }
 
 function isDesktopCloseBehavior(value: unknown): value is DesktopCloseBehavior {
@@ -282,7 +311,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     })(),
     onboardingCompleted:
       typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false,
-    desktop: sanitizeDesktopGuardSettings(input.desktop)
+    desktop: sanitizeDesktopGuardSettings(input.desktop),
+    watchdog: sanitizeWatchdogSettings(input.watchdog)
   }
 }
 
@@ -363,7 +393,13 @@ export class SettingsStore {
               ...(patch.desktop.notifications ?? {})
             }
           }
-        : current.desktop ?? DEFAULT_DESKTOP_GUARD
+        : current.desktop ?? DEFAULT_DESKTOP_GUARD,
+      watchdog: patch.watchdog
+        ? {
+            ...(current.watchdog ?? DEFAULT_WATCHDOG_SETTINGS),
+            ...patch.watchdog
+          }
+        : current.watchdog ?? DEFAULT_WATCHDOG_SETTINGS
     })
     this.writeAtomic(next)
     this.cached = next

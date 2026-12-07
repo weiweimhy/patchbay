@@ -80,6 +80,11 @@ export interface StreamingTurnState {
   warnings: string[]
 }
 
+export interface TurnStallInfo {
+  stalledSince: number
+  lastActivityLabel: string | null
+}
+
 export interface ChatState {
   messagesBySession: Record<string, ChatMessage[]>
   streamingBySession: Record<string, StreamingTurnState | undefined>
@@ -97,6 +102,7 @@ export interface ChatState {
   compactErrorBySession: Record<string, string | null>
   errorBySession: Record<string, string | null>
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
+  stalledBySession: Record<string, TurnStallInfo | null>
 
   loadSession(sessionId: string): Promise<void>
   reset(): void
@@ -121,6 +127,7 @@ export interface ChatState {
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
   abortTurn(sessionId: string): Promise<void>
+  dismissStall(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<boolean>
   triggerCompact(sessionId: string): Promise<boolean>
 }
@@ -137,7 +144,8 @@ export interface ChatStoreDeps {
     | 'abortTurn'
     | 'resumeSession'
     | 'triggerCompact'
-  >
+  > &
+    Partial<Pick<IPatchbayTransport, 'resetTurnWatchdog'>>
   refreshWorkspace: () => Promise<void>
 }
 
@@ -166,6 +174,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     compactErrorBySession: {},
     errorBySession: {},
     recoverableErrorBySession: {},
+    stalledBySession: {},
 
     reset() {
       generation++
@@ -190,7 +199,8 @@ export function createChatStore(deps: ChatStoreDeps) {
         compactedContextStaleBySession: {},
         compactErrorBySession: {},
         errorBySession: {},
-        recoverableErrorBySession: {}
+        recoverableErrorBySession: {},
+        stalledBySession: {}
       })
     },
 
@@ -238,6 +248,16 @@ export function createChatStore(deps: ChatStoreDeps) {
             ...state.recoverableErrorBySession,
             [sessionId]: recoverableError
           },
+          stalledBySession: {
+            ...state.stalledBySession,
+            [sessionId]:
+              runtime.stalledSince != null
+                ? {
+                    stalledSince: runtime.stalledSince,
+                    lastActivityLabel: runtime.lastActivityLabel ?? null
+                  }
+                : null
+          },
           errorBySession: nextErrorBySession
         }
       })
@@ -284,6 +304,16 @@ export function createChatStore(deps: ChatStoreDeps) {
             ...state.recoverableErrorBySession,
             [sessionId]: recoverableError
           },
+          stalledBySession: {
+            ...state.stalledBySession,
+            [sessionId]:
+              (status === 'running' || status === 'waiting-approval') && runtime.stalledSince != null
+                ? {
+                    stalledSince: runtime.stalledSince,
+                    lastActivityLabel: runtime.lastActivityLabel ?? null
+                  }
+                : null
+          },
           errorBySession: nextErrorBySession,
           streamingBySession: { ...state.streamingBySession, [sessionId]: undefined }
         }
@@ -297,6 +327,10 @@ export function createChatStore(deps: ChatStoreDeps) {
 
       set((state) => {
         const nextLastSeq = { ...state.lastSeqBySession, [sessionId]: seq }
+        const clearStallIfNeeded =
+          state.stalledBySession[sessionId] != null
+            ? { stalledBySession: { ...state.stalledBySession, [sessionId]: null } }
+            : {}
         const currentStream: StreamingTurnState = state.streamingBySession[sessionId] ?? {
           turnId: '',
           text: '',
@@ -326,6 +360,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             localSendErrorBySession.delete(sessionId)
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: true },
               turnStartedAtBySession: {
                 ...state.turnStartedAtBySession,
@@ -347,6 +382,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'text.delta':
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, text: currentStream.text + event.text }
@@ -355,6 +391,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'thinking.delta':
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, thinking: currentStream.thinking + event.text }
@@ -374,6 +411,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             else nextTools.push(item)
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, toolCalls: nextTools }
@@ -396,6 +434,18 @@ export function createChatStore(deps: ChatStoreDeps) {
               }
             }
           }
+          case 'turn.stalled': {
+            return {
+              lastSeqBySession: nextLastSeq,
+              stalledBySession: {
+                ...state.stalledBySession,
+                [sessionId]: {
+                  stalledSince: event.stalledSince,
+                  lastActivityLabel: event.lastActivityLabel ?? null
+                }
+              }
+            }
+          }
           case 'approval.request': {
             approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
             const existing = state.approvalsBySession[sessionId] ?? []
@@ -410,6 +460,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             void refreshWorkspace()
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               approvalsBySession: {
                 ...state.approvalsBySession,
                 [sessionId]: existing.some((a) => a.requestId === event.requestId)
@@ -434,6 +485,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'usage.updated':
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: event.usage },
               compactedContextStaleBySession: {
                 ...state.compactedContextStaleBySession,
@@ -456,6 +508,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             void refreshWorkspace()
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
@@ -479,6 +532,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             void refreshWorkspace()
             return {
               lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               streamingBySession: isRecoverableCrash
@@ -526,7 +580,8 @@ export function createChatStore(deps: ChatStoreDeps) {
         sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
         turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: Date.now() },
         errorBySession: { ...state.errorBySession, [input.sessionId]: null },
-        recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null }
+        recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null },
+        stalledBySession: { ...state.stalledBySession, [input.sessionId]: null }
       }))
       const request = generation
       try {
@@ -578,9 +633,21 @@ export function createChatStore(deps: ChatStoreDeps) {
       set((state) => ({
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },
         turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
-        streamingBySession: { ...state.streamingBySession, [sessionId]: undefined }
+        streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+        stalledBySession: { ...state.stalledBySession, [sessionId]: null }
       }))
       await refreshWorkspace()
+    },
+
+    async dismissStall(sessionId) {
+      set((state) => ({
+        stalledBySession: { ...state.stalledBySession, [sessionId]: null }
+      }))
+      try {
+        await transport.resetTurnWatchdog?.(sessionId)
+      } catch {
+        // Non-fatal: local stall banner is already dismissed
+      }
     },
 
     async resumeSession(sessionId) {
@@ -596,6 +663,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           sendingBySession: { ...state.sendingBySession, [sessionId]: false },
           turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
           streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+          stalledBySession: { ...state.stalledBySession, [sessionId]: null },
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
           approvalsBySession: { ...state.approvalsBySession, [sessionId]: runtime.pendingApprovals },

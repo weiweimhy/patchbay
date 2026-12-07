@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   Code2,
   Copy,
   CornerUpLeft,
@@ -28,6 +29,7 @@ import {
   Shield,
   ShieldAlert,
   Sparkles,
+  Square,
   Tag,
   Terminal,
   Wrench,
@@ -1072,11 +1074,13 @@ export const ChatPane: React.FC = () => {
     compactedContextStaleBySession,
     errorBySession,
     recoverableErrorBySession,
+    stalledBySession,
     loadSession,
     sendPrompt,
     setMode,
     respondApproval,
     abortTurn,
+    dismissStall,
     resumeSession,
     triggerCompact
   } = useChatStore()
@@ -1127,6 +1131,7 @@ export const ChatPane: React.FC = () => {
   const [denyingAllApprovals, setDenyingAllApprovals] = useState(false)
   const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({})
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
+  const [restartingStalled, setRestartingStalled] = useState(false)
 
   const clearChatNotice = useCallback(() => {
     if (noticeTimerRef.current !== null) {
@@ -1387,6 +1392,7 @@ export const ChatPane: React.FC = () => {
     setActiveSearchIndex(-1)
     setSearchPulse(null)
     setInterruptingQueueItemId(null)
+    setRestartingStalled(false)
     if (activeSessionId) {
       void loadSession(activeSessionId)
       void loadSessionWorkflows(activeSessionId)
@@ -1616,6 +1622,8 @@ export const ChatPane: React.FC = () => {
     : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
   const recoverableError = activeSessionId ? recoverableErrorBySession[activeSessionId] ?? null : null
+  const activeStall = activeSessionId ? stalledBySession[activeSessionId] ?? null : null
+  const showWatchdogBanner = Boolean(activeStall && isSending && approvals.length === 0)
   const canResumeSession = resolveCanResumeSession(activeSession?.status, recoverableError)
   const displayErrorText =
     sessionError ??
@@ -2508,6 +2516,38 @@ export const ChatPane: React.FC = () => {
     drainControllerRef.current?.markManualAbort(sessionId)
     await abortTurn(sessionId)
   }, [activeSession, abortTurn])
+
+  const handleDismissWatchdogStall = useCallback(async () => {
+    if (!activeSession) return
+    await dismissStall(activeSession.id)
+    pushToast({
+      id: `watchdog-reset-${activeSession.id}`,
+      tone: 'info',
+      message: '已重置看门狗静默计时，继续等待响应',
+      durationMs: 2400
+    })
+  }, [activeSession, dismissStall])
+
+  const handleAbortAndResumeFromWatchdog = useCallback(async () => {
+    if (!activeSession || restartingStalled) return
+    const sessionId = activeSession.id
+    setRestartingStalled(true)
+    try {
+      drainControllerRef.current?.markManualAbort(sessionId)
+      await abortTurn(sessionId)
+      const ok = await resumeSession(sessionId)
+      if (ok) {
+        showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可继续发送指令。', 4500)
+      }
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `中止并恢复会话失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setRestartingStalled(false)
+    }
+  }, [activeSession, restartingStalled, abortTurn, resumeSession, showChatNotice])
 
   const handleUpdateQueueItem = useCallback(
     (itemId: string, nextText: string) => {
@@ -3555,6 +3595,62 @@ export const ChatPane: React.FC = () => {
               onRespond={handleRespondApproval}
             />
           ))}
+        </div>
+      )}
+
+      {/* Non-blocking Streaming Heartbeat Watchdog Alert (P7.3) */}
+      {showWatchdogBanner && activeStall && (
+        <div className="chat-watchdog-banner" role="status">
+          <div className="chat-watchdog-main">
+            <span className="chat-watchdog-title">
+              <Clock size={13} style={{ flexShrink: 0 }} />
+              <strong>疑似响应假死</strong>
+              <TurnElapsedBadge
+                startedAt={activeStall.stalledSince}
+                sessionKey={activeSessionId ? `stall:${activeSessionId}` : null}
+              />
+            </span>
+            <span className="chat-watchdog-desc">
+              {activeStall.lastActivityLabel
+                ? `最后活动「${activeStall.lastActivityLabel}」后长时间无新流式心跳（非阻塞提示，底层仍在运行）`
+                : '长时间未收到新的流式输出、思考或工具心跳（非阻塞提示，底层仍在运行）'}
+            </span>
+          </div>
+          <div className="chat-watchdog-actions">
+            <button
+              type="button"
+              className="ghost chat-watchdog-btn"
+              disabled={restartingStalled}
+              title="继续等待并重置看门狗静默计时"
+              onClick={() => void handleDismissWatchdogStall()}
+            >
+              继续等待
+            </button>
+            <button
+              type="button"
+              className="danger chat-watchdog-btn"
+              disabled={restartingStalled}
+              title="强制中止当前卡死回合（追问队列将自动暂停）"
+              onClick={() => void handleAbortTurn()}
+            >
+              <Square size={11} fill="currentColor" />
+              <span>强制中止</span>
+            </button>
+            <button
+              type="button"
+              className="primary chat-watchdog-btn"
+              disabled={restartingStalled || isResuming}
+              title="中止当前回合并重启底层 CLI 按原会话 ID 一键恢复"
+              onClick={() => void handleAbortAndResumeFromWatchdog()}
+            >
+              {restartingStalled || isResuming ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <RotateCcw size={12} />
+              )}
+              <span>{restartingStalled || isResuming ? '恢复中…' : '中止并一键 Resume'}</span>
+            </button>
+          </div>
         </div>
       )}
 

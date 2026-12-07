@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Code2,
   Gauge,
   HardDrive,
@@ -46,8 +47,10 @@ import {
   CACHE_CATEGORY_META,
   MAX_AUTO_COMPACT_RATIO_PCT,
   MAX_AUTO_COMPACT_TOKENS,
+  MAX_WATCHDOG_STALL_SECONDS,
   MIN_AUTO_COMPACT_RATIO_PCT,
   MIN_AUTO_COMPACT_TOKENS,
+  MIN_WATCHDOG_STALL_SECONDS,
   buildSettingsDraftFromSettings,
   canSwitchOverrideMode,
   computeCacheBarSegments,
@@ -60,6 +63,7 @@ import {
   rowsToOverridesRecord,
   validateAutoCompactMaxTokens,
   validateAutoCompactRatioPct,
+  validateWatchdogStallSeconds,
   type ContextOverrideRow,
   type SettingsDraftSnapshot
 } from '../utils/settingsHelpers'
@@ -121,6 +125,8 @@ export const SettingsModal: React.FC = () => {
   const [notifOnError, setNotifOnError] = useState(true)
   const [notifSoundEnabled, setNotifSoundEnabled] = useState(false)
   const [notifDnd, setNotifDnd] = useState(false)
+  const [watchdogEnabled, setWatchdogEnabled] = useState(true)
+  const [watchdogStallSeconds, setWatchdogStallSeconds] = useState('90')
   const [svnPath, setSvnPath] = useState('')
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -178,6 +184,8 @@ export const SettingsModal: React.FC = () => {
     setNotifOnError(draft.notifOnError)
     setNotifSoundEnabled(draft.notifSoundEnabled)
     setNotifDnd(draft.notifDnd)
+    setWatchdogEnabled(draft.watchdogEnabled)
+    setWatchdogStallSeconds(draft.watchdogStallSeconds)
     setSvnPath(draft.svnPath)
     setIdePreset(draft.idePreset)
     setIdeExecutablePath(draft.ideExecutablePath)
@@ -281,7 +289,9 @@ export const SettingsModal: React.FC = () => {
       notifOnCompleted,
       notifOnError,
       notifSoundEnabled,
-      notifDnd
+      notifDnd,
+      watchdogEnabled,
+      watchdogStallSeconds
     }),
     [
       defaultEngine,
@@ -301,7 +311,9 @@ export const SettingsModal: React.FC = () => {
       notifOnCompleted,
       notifOnError,
       notifSoundEnabled,
-      notifDnd
+      notifDnd,
+      watchdogEnabled,
+      watchdogStallSeconds
     ]
   )
 
@@ -314,6 +326,10 @@ export const SettingsModal: React.FC = () => {
 
   const maxTokensCheck = useMemo(() => validateAutoCompactMaxTokens(maxTokens), [maxTokens])
   const contextRatioCheck = useMemo(() => validateAutoCompactRatioPct(contextRatio), [contextRatio])
+  const watchdogCheck = useMemo(
+    () => validateWatchdogStallSeconds(watchdogStallSeconds),
+    [watchdogStallSeconds]
+  )
   const rulePreview = useMemo(
     () =>
       formatAutoCompactRulePreview(
@@ -534,6 +550,12 @@ export const SettingsModal: React.FC = () => {
       return
     }
 
+    if (!watchdogCheck.valid) {
+      setError(watchdogCheck.error ?? '看门狗静默告警阈值无效')
+      setSettingsTab('general')
+      return
+    }
+
     const parsedIdeArgs = parseArgsTemplateLines(ideArgsText)
     if (parsedIdeArgs.length === 0) {
       setError('外部 IDE 参数模板不能为空（每行一个参数）')
@@ -562,6 +584,10 @@ export const SettingsModal: React.FC = () => {
             soundEnabled: notifSoundEnabled,
             dnd: notifDnd
           }
+        },
+        watchdog: {
+          enabled: watchdogEnabled,
+          stallThresholdSeconds: watchdogCheck.value ?? 90
         },
         externalIde: {
           preset: idePreset,
@@ -1173,6 +1199,55 @@ export const SettingsModal: React.FC = () => {
                         </button>
                       </div>
                     </div>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">Thinking 假死看门狗</h3>
+                      <p className="settings-section-desc">
+                        监控运行中回合的流式输出、思考与工具心跳；审批等待期间自动暂停计时，超时无新事件时在中栏弹出非阻塞告警条并提供继续等待、强制中止或一键恢复。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="ide-settings-box watchdog-settings-box">
+                    <div className="settings-two-col">
+                      <label className="desktop-guard-check-row" style={{ alignSelf: 'center' }}>
+                        <input
+                          type="checkbox"
+                          checked={watchdogEnabled}
+                          onChange={(e) => setWatchdogEnabled(e.target.checked)}
+                        />
+                        <Clock size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                        <span style={{ color: 'var(--text-0)', fontWeight: 550 }}>
+                          启用流式心跳假死看门狗
+                        </span>
+                      </label>
+
+                      <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                          静默告警阈值（秒，范围 {MIN_WATCHDOG_STALL_SECONDS}–{MAX_WATCHDOG_STALL_SECONDS}）
+                        </span>
+                        <input
+                          type="number"
+                          min={MIN_WATCHDOG_STALL_SECONDS}
+                          max={MAX_WATCHDOG_STALL_SECONDS}
+                          step={10}
+                          disabled={!watchdogEnabled}
+                          aria-label="看门狗静默告警阈值（秒）"
+                          value={watchdogStallSeconds}
+                          onChange={(e) => setWatchdogStallSeconds(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    {!watchdogCheck.valid && (
+                      <div className="settings-inline-notice error">
+                        <AlertTriangle size={13} />
+                        <span>{watchdogCheck.error}</span>
+                      </div>
+                    )}
                   </div>
                 </fieldset>
               </>

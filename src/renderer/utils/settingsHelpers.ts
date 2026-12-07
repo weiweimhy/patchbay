@@ -17,6 +17,8 @@ export const MIN_AUTO_COMPACT_RATIO_PCT = 10
 export const MAX_AUTO_COMPACT_RATIO_PCT = 100
 export const MIN_GATEWAY_PORT = 1024
 export const MAX_GATEWAY_PORT = 65535
+export const MIN_WATCHDOG_STALL_SECONDS = 30
+export const MAX_WATCHDOG_STALL_SECONDS = 600
 
 export interface SettingsDraftSnapshot {
   defaultEngine: EngineId
@@ -37,6 +39,8 @@ export interface SettingsDraftSnapshot {
   notifOnError: boolean
   notifSoundEnabled: boolean
   notifDnd: boolean
+  watchdogEnabled: boolean
+  watchdogStallSeconds: string
 }
 
 export interface DirtySettingsAreas {
@@ -129,6 +133,7 @@ export const CACHE_CATEGORY_META: Record<CacheCategoryUsage['category'], CacheCa
 export function buildSettingsDraftFromSettings(settings: PatchbaySettings): SettingsDraftSnapshot {
   const desktop = settings.desktop
   const notif = desktop?.notifications
+  const watchdog = settings.watchdog
   return {
     defaultEngine: settings.defaultEngine,
     defaultMode: settings.defaultMode,
@@ -149,7 +154,9 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     notifOnCompleted: notif?.onCompleted ?? true,
     notifOnError: notif?.onError ?? true,
     notifSoundEnabled: notif?.soundEnabled ?? false,
-    notifDnd: notif?.dnd ?? false
+    notifDnd: notif?.dnd ?? false,
+    watchdogEnabled: watchdog?.enabled ?? true,
+    watchdogStallSeconds: String(watchdog?.stallThresholdSeconds ?? 90)
   }
 }
 
@@ -192,7 +199,9 @@ export function getDirtySettingsAreas(
     baseline.notifOnCompleted !== current.notifOnCompleted ||
     baseline.notifOnError !== current.notifOnError ||
     baseline.notifSoundEnabled !== current.notifSoundEnabled ||
-    baseline.notifDnd !== current.notifDnd
+    baseline.notifDnd !== current.notifDnd ||
+    baseline.watchdogEnabled !== current.watchdogEnabled ||
+    baseline.watchdogStallSeconds.trim() !== current.watchdogStallSeconds.trim()
   const svnChanged = baseline.svnPath.trim() !== current.svnPath.trim()
   const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
   const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
@@ -238,6 +247,30 @@ export function canSwitchOverrideMode(
     }
   }
   return jsonResult
+}
+
+export function validateWatchdogStallSeconds(raw: string): {
+  valid: boolean
+  value: number | null
+  error: string | null
+} {
+  const trimmed = raw.trim()
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    return {
+      valid: false,
+      value: null,
+      error: `静默告警阈值须为 ${MIN_WATCHDOG_STALL_SECONDS}–${MAX_WATCHDOG_STALL_SECONDS} 之间的整数（秒）。`
+    }
+  }
+  const num = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(num) || num < MIN_WATCHDOG_STALL_SECONDS || num > MAX_WATCHDOG_STALL_SECONDS) {
+    return {
+      valid: false,
+      value: null,
+      error: `静默告警阈值须在 ${MIN_WATCHDOG_STALL_SECONDS} 至 ${MAX_WATCHDOG_STALL_SECONDS} 秒之间。`
+    }
+  }
+  return { valid: true, value: num, error: null }
 }
 
 export function validateAutoCompactMaxTokens(raw: string): {

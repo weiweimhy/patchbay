@@ -250,6 +250,11 @@ export interface DesktopGuardSettings {
   notifications: DesktopNotificationSettings
 }
 
+export interface TurnWatchdogSettings {
+  enabled: boolean
+  stallThresholdSeconds: number
+}
+
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
@@ -261,6 +266,7 @@ export interface PatchbaySettings {
   onboardingCompleted?: boolean
   remoteGateway?: RemoteGatewayConfig
   desktop?: DesktopGuardSettings
+  watchdog?: TurnWatchdogSettings
 }
 
 export interface FileTreeEntry {
@@ -462,6 +468,8 @@ export interface SessionRuntimeState {
   rateLimit?: RateLimitInfo
   pendingApprovals: PendingApproval[]
   recoverableError?: SessionRecoverableError | null
+  stalledSince?: number | null
+  lastActivityLabel?: string | null
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState
@@ -499,6 +507,8 @@ export interface WorkflowTemplate {
   version: number
   builtin: boolean
   filePath?: string | null
+  maxTotalTokens?: number | null
+  maxStepsExecuted?: number | null
   steps: WorkflowStepDefinition[]
 }
 

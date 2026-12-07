@@ -9,6 +9,7 @@ import {
   Copy,
   CornerDownLeft,
   FileText,
+  Gauge,
   GitFork,
   Hand,
   Loader2,
@@ -17,6 +18,7 @@ import {
   RotateCcw,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   X,
   Zap
@@ -148,6 +150,22 @@ function isLongStepPreview(text: string): boolean {
   return text.length > 140 || text.split('\n').length > 3
 }
 
+function parseOptionalBudgetPositiveInt(
+  raw: string,
+  label: string
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, error: `${label}必须为正整数（或留空表示不限制）` }
+  }
+  const num = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(num) || num <= 0) {
+    return { ok: false, error: `${label}必须大于 0（或留空表示不限制）` }
+  }
+  return { ok: true, value: num }
+}
+
 export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   sessionId,
   isChatSending,
@@ -188,6 +206,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const [expandedPreviewStepKeys, setExpandedPreviewStepKeys] = useState<Record<string, boolean>>({})
   const [copiedErrorKey, setCopiedErrorKey] = useState<string | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const [budgetConfigOpen, setBudgetConfigOpen] = useState(false)
+  const [maxTokensInput, setMaxTokensInput] = useState('')
+  const [maxStepsInput, setMaxStepsInput] = useState('')
+  const [budgetInputError, setBudgetInputError] = useState<string | null>(null)
 
   const runs = runsBySession[sessionId] ?? []
   const taskPrompt = taskPromptBySession[sessionId] ?? ''
@@ -226,6 +248,17 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     () => templates.find((t) => t.id === selectedTemplateId) ?? templates[0] ?? null,
     [templates, selectedTemplateId]
   )
+
+  useEffect(() => {
+    if (!selectedTemplate) return
+    setMaxTokensInput(
+      selectedTemplate.maxTotalTokens != null ? String(selectedTemplate.maxTotalTokens) : ''
+    )
+    setMaxStepsInput(
+      selectedTemplate.maxStepsExecuted != null ? String(selectedTemplate.maxStepsExecuted) : ''
+    )
+    setBudgetInputError(null)
+  }, [selectedTemplate?.id, selectedTemplate?.maxTotalTokens, selectedTemplate?.maxStepsExecuted])
 
   const handoffs = handoffsBySession[sessionId] ?? []
   const isStarting = Boolean(startingBySession[sessionId])
@@ -286,10 +319,25 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const handleStart = async () => {
     const prompt = taskPrompt.trim()
     if (!selectedTemplate || !prompt || isBusy) return
+    const parsedMaxTokens = parseOptionalBudgetPositiveInt(maxTokensInput, 'Token 预算上限')
+    if (!parsedMaxTokens.ok) {
+      setBudgetInputError(parsedMaxTokens.error)
+      setBudgetConfigOpen(true)
+      return
+    }
+    const parsedMaxSteps = parseOptionalBudgetPositiveInt(maxStepsInput, '最大执行步数')
+    if (!parsedMaxSteps.ok) {
+      setBudgetInputError(parsedMaxSteps.error)
+      setBudgetConfigOpen(true)
+      return
+    }
+    setBudgetInputError(null)
     const started = await startWorkflow({
       sessionId,
       templateId: selectedTemplate.id,
-      taskPrompt: prompt
+      taskPrompt: prompt,
+      maxTotalTokens: parsedMaxTokens.value,
+      maxStepsExecuted: parsedMaxSteps.value
     })
     if (started) {
       setSessionTaskPrompt(sessionId, '')
@@ -315,8 +363,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
   const handleRetryStepClick = async (run: WorkflowRunState, step: WorkflowStepRunState) => {
     const impact = computeRetryResetImpact(run.steps, step.stepId)
-    if (impact.needsConfirm) {
+    const wasBudgetExceeded = Boolean(run.budgetExceededReason)
+    if (impact.needsConfirm || wasBudgetExceeded) {
       const detailParts: string[] = []
+      if (wasBudgetExceeded) {
+        detailParts.push(`本次编排此前已触发预算/步数熔断（${run.budgetExceededReason}），续跑将继续累计总消耗`)
+      }
       if (impact.targetCompleted) {
         detailParts.push(`步骤「${step.name}」当前已完成，续跑将重新执行并覆盖本步输出`)
       }
@@ -324,7 +376,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         detailParts.push(`下游 ${impact.downstreamResetCount} 个已执行的步骤状态与产物将被重置`)
       }
       const confirmed = await confirmAction({
-        title: '确认从此步续跑？',
+        title: wasBudgetExceeded ? '确认越过熔断并从此步续跑？' : '确认从此步续跑？',
         message: `${detailParts.join('；')}。上游已完成步骤的输出将继续保留，是否继续？`,
         confirmLabel: '确认续跑',
         cancelLabel: '取消',
@@ -475,6 +527,64 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </div>
             </div>
           )}
+
+          <div className="wf-budget-config-wrap">
+            <button
+              type="button"
+              className="ghost wf-budget-toggle-btn"
+              aria-expanded={budgetConfigOpen}
+              onClick={() => setBudgetConfigOpen((v) => !v)}
+            >
+              <SlidersHorizontal size={12} />
+              <span>预算与步数熔断守卫</span>
+              <span className="wf-budget-summary-chip">
+                {maxTokensInput.trim()
+                  ? `${formatTokenCount(Number(maxTokensInput.trim()) || 0)} Tokens`
+                  : 'Tokens 不限'}
+                {' · '}
+                {maxStepsInput.trim() ? `${maxStepsInput.trim()} 步` : '步数不限'}
+              </span>
+              {budgetConfigOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+            {budgetConfigOpen && (
+              <div className="wf-budget-fields">
+                <label className="wf-budget-field">
+                  <span>Token 预算上限（留空不限）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    step={10000}
+                    placeholder="例如 400000"
+                    value={maxTokensInput}
+                    onChange={(e) => {
+                      setMaxTokensInput(e.target.value)
+                      setBudgetInputError(null)
+                    }}
+                  />
+                </label>
+                <label className="wf-budget-field">
+                  <span>最大累计执行步数（含重试，留空不限）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    placeholder="例如 12"
+                    value={maxStepsInput}
+                    onChange={(e) => {
+                      setMaxStepsInput(e.target.value)
+                      setBudgetInputError(null)
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+            {budgetInputError && (
+              <div className="wf-budget-input-error" role="alert">
+                <AlertTriangle size={12} />
+                <span>{budgetInputError}</span>
+              </div>
+            )}
+          </div>
 
           <div className="wf-prompt-box">
             <textarea
@@ -657,7 +767,68 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
             <span>{activeRun.taskPrompt}</span>
           </div>
 
-          {activeRun.error && (
+          {(() => {
+            const totalTokensUsed = activeRun.totalTokensUsed ?? runSummary.totalTokens
+            const stepsExecuted =
+              activeRun.stepsExecuted ??
+              runSummary.completedSteps + runSummary.failedSteps + runSummary.abortedSteps
+            const maxTokens = activeRun.maxTotalTokens ?? null
+            const maxSteps = activeRun.maxStepsExecuted ?? null
+            if (maxTokens === null && maxSteps === null) return null
+            const tokenPct = maxTokens ? Math.min(100, Math.round((totalTokensUsed / maxTokens) * 100)) : 0
+            const stepPct = maxSteps ? Math.min(100, Math.round((stepsExecuted / maxSteps) * 100)) : 0
+            const peakPct = Math.max(maxTokens ? tokenPct : 0, maxSteps ? stepPct : 0)
+            const toneClass =
+              peakPct >= 100 ? 'is-exceeded' : peakPct >= 80 ? 'is-warn' : ''
+            return (
+              <div className={`wf-budget-progress ${toneClass}`}>
+                <div className="wf-budget-progress-head">
+                  <span className="wf-inline-flex">
+                    <Gauge size={12} />
+                    <span>预算守卫</span>
+                  </span>
+                  <div className="wf-budget-progress-metrics">
+                    {maxTokens !== null && (
+                      <span>
+                        Token：{formatTokenCount(totalTokensUsed)} / {formatTokenCount(maxTokens)} (
+                        {tokenPct}%)
+                      </span>
+                    )}
+                    {maxSteps !== null && (
+                      <span>
+                        步数：{stepsExecuted} / {maxSteps} 步
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {maxTokens !== null && (
+                  <div className="wf-budget-track" aria-hidden="true">
+                    <div
+                      className={`wf-budget-fill ${
+                        tokenPct >= 100 ? 'is-exceeded' : tokenPct >= 80 ? 'is-warn' : ''
+                      }`}
+                      style={{ width: `${tokenPct}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          })()}
+
+          {activeRun.budgetExceededReason && (
+            <div className="wf-budget-exceeded-banner" role="alert">
+              <div className="wf-budget-exceeded-head">
+                <ShieldAlert size={14} style={{ flexShrink: 0 }} />
+                <strong>预算/步数熔断已触发</strong>
+              </div>
+              <div className="wf-budget-exceeded-body">{activeRun.budgetExceededReason}</div>
+              <div className="wf-budget-exceeded-hint">
+                已自动停止并跳过后续步骤；确认当前产出与额度安全后，可手动点击下方步骤的「从此步续跑」继续。
+              </div>
+            </div>
+          )}
+
+          {activeRun.error && activeRun.error !== activeRun.budgetExceededReason && (
             <div className="wf-error-banner" role="alert">
               <span className="wf-inline-flex">
                 <AlertTriangle size={13} />

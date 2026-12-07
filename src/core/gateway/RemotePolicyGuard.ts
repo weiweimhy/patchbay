@@ -17,7 +17,7 @@ const readOnly = new Set([
 ])
 const controlled = new Set([
   'createSession', 'updateSession', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
-  'resumeSession', 'triggerCompact', 'stageImageAttachment', 'startWorkflow', 'retryWorkflowStep',
+  'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment', 'startWorkflow', 'retryWorkflowStep',
   'abortWorkflow', 'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
   'createSessionGroup', 'updateSessionGroup', 'reorderSessionGroups', 'reorderProjects', 'reorderSessions',

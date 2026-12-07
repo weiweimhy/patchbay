@@ -164,6 +164,7 @@ export interface IPatchbayTransport {
     decision: 'allow' | 'deny'
   }): Promise<void>
   abortTurn(sessionId: string): Promise<void>
+  resetTurnWatchdog(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<SessionRuntimeInfo>
   triggerCompact(sessionId: string, reason?: string): Promise<void>
   stageImageAttachment(input: {
@@ -268,6 +269,8 @@ export interface IPatchbayTransport {
     sessionId: string
     templateId: string
     taskPrompt: string
+    maxTotalTokens?: number | null
+    maxStepsExecuted?: number | null
   }): Promise<WorkflowRunState>
   getWorkflowRun(runId: string): Promise<WorkflowRunState | null>
   listWorkflowRuns(sessionId: string): Promise<WorkflowRunState[]>
