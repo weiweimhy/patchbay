@@ -27,6 +27,7 @@ import {
   type StoredMobileCredential
 } from './mobileCredentials'
 import { computeRetryCountdownSeconds } from './weakNetworkHelpers'
+import { BrandMark } from '../components/BrandMark'
 
 export interface RemoteSessionRenderProps {
   wsTransport: WebSocketTransport
@@ -54,36 +55,7 @@ const PatchbayBrandLogo: React.FC = () => {
   if (imgError) {
     return (
       <span className="mobile-gate-icon mobile-gate-icon-fallback" aria-hidden="true">
-        <svg viewBox="0 0 256 256" width="42" height="42">
-          <rect
-            x="12"
-            y="12"
-            width="232"
-            height="232"
-            rx="48"
-            fill="var(--bg-2)"
-            stroke="var(--border-strong)"
-            strokeWidth="8"
-          />
-          <path
-            d="M 76 82 C 128 82, 128 174, 180 174"
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth="18"
-            strokeLinecap="round"
-          />
-          <path
-            d="M 76 174 C 128 174, 128 82, 180 82"
-            fill="none"
-            stroke="var(--green)"
-            strokeWidth="18"
-            strokeLinecap="round"
-          />
-          <circle cx="76" cy="82" r="20" fill="var(--bg-0)" stroke="var(--accent)" strokeWidth="9" />
-          <circle cx="180" cy="174" r="20" fill="var(--bg-0)" stroke="var(--accent)" strokeWidth="9" />
-          <circle cx="76" cy="174" r="20" fill="var(--bg-0)" stroke="var(--green)" strokeWidth="9" />
-          <circle cx="180" cy="82" r="20" fill="var(--bg-0)" stroke="var(--green)" strokeWidth="9" />
-        </svg>
+        <BrandMark size={42} />
       </span>
     )
   }
