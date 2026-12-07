@@ -2849,37 +2849,10 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
         ) : projects.length === 0 ? (
-          <div className="sidebar-empty-card">
-            <FolderPlus size={20} className="sidebar-empty-icon" />
-            <div className="sidebar-empty-title">尚未添加工作区项目</div>
-            <div className="sidebar-empty-desc">
-              添加本地 Git / SVN 或任意工作目录后，即可按项目编排多 Agent 会话与内联 Diff 审阅。
-            </div>
-            <div className="sidebar-empty-actions">
-              <button
-                type="button"
-                className="primary"
-                disabled={!caps.canManageHostProjects}
-                title={caps.canManageHostProjects ? undefined : caps.hostProjectsReason ?? undefined}
-                onClick={() =>
-                  void addProjectViaDialog().catch((err) => reportActionError('选择项目目录失败', err))
-                }
-              >
-                <Plus size={13} />
-                添加首个项目
-              </button>
-              <button
-                type="button"
-                disabled={!caps.canManageHostProjects}
-                title={caps.canManageHostProjects ? undefined : caps.hostProjectsReason ?? undefined}
-                onClick={() => {
-                  setShowManualPath(true)
-                  setShowGroupInput(false)
-                }}
-              >
-                手动输入路径
-              </button>
-            </div>
+          <div className="sidebar-empty-minimal">
+            <FolderPlus size={18} className="sidebar-empty-icon" />
+            <div className="sidebar-empty-title">暂无工作区项目</div>
+            <div className="sidebar-empty-desc">添加本地 Git / SVN 或工作目录后开始使用</div>
           </div>
         ) : filterVisibility.filterActive && !filterVisibility.hasAnyMatch ? (
           <div className="sidebar-empty-card">
@@ -3192,7 +3165,7 @@ export const LeftSidebar: React.FC = () => {
         <div className="sidebar-footer-buttons">
           <button
             type="button"
-            className="primary sidebar-add-project-btn"
+            className={`${projects.length > 0 ? 'primary ' : ''}sidebar-add-project-btn`}
             disabled={!caps.canManageHostProjects}
             title={caps.canManageHostProjects ? undefined : caps.hostProjectsReason ?? undefined}
             onClick={() =>

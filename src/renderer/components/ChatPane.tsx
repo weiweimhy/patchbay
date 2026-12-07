@@ -3053,7 +3053,7 @@ export const ChatPane: React.FC = () => {
               <p>
                 {activeProject
                   ? '直接输入指令即可创建会话并开聊，支持 Antigravity 与 Codex 双引擎协同；右侧文件树、Diff、Git/SVN 与终端已独立就绪。'
-                  : '在左侧添加本地项目目录后即可启动 Antigravity 或 Codex 会话，并获得全文内联 Diff、Git/SVN 审阅与 Token 可观测能力。'}
+                  : '添加本地项目目录后，即可启动 Antigravity 或 Codex 会话，并使用全文内联 Diff、Git/SVN 审阅与 Token 统计。'}
               </p>
             </div>
 

@@ -1767,11 +1767,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       <section className="panel right-workbench right-workbench-empty">
         <div className="workbench-empty-card">
           <div className="workbench-empty-icon">
-            <FolderTree size={24} />
+            <FolderTree size={20} />
           </div>
-          <h4 className="workbench-empty-title">右侧独立工作台</h4>
+          <h4 className="workbench-empty-title">选择项目后使用工作台</h4>
           <p className="workbench-empty-desc">
-            在左侧添加或选择一个项目，即可无需活跃会话独立使用文件树、只读语法预览、全文内联 Diff、Git/SVN 视图与持久化终端。
+            可独立查看文件树、代码预览、全文内联 Diff、Git/SVN 视图与持久化终端。
           </p>
         </div>
       </section>
