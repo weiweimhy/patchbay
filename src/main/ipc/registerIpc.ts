@@ -41,6 +41,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'reorderSessionGroups',
   'createSession',
   'updateSession',
+  'switchEmptySessionEngine',
   'reorderSessions',
   'batchSessions',
   'deleteSession',

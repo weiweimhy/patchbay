@@ -35,6 +35,8 @@ export interface Project {
   vcsType: VcsKind
   sortOrder: number
   defaultEngine: EngineId
+  defaultModel: string | null
+  defaultMode: UnifiedMode | null
   createdAt: number
 }
 
@@ -371,6 +373,7 @@ export interface RecentProjectEntry {
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
+  defaultModel?: string | null
   defaultMode: UnifiedMode
   autoCompact: AutoCompactConfig
   ttl: TtlPolicyConfig

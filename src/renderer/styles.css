@@ -3052,6 +3052,23 @@ input[type='checkbox'] {
   color: var(--text-0);
 }
 
+.composer-engine-trigger {
+  flex-shrink: 0;
+  padding: 0 8px;
+}
+
+.composer-engine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #60a5fa;
+}
+
+.composer-engine-trigger.engine-codex .composer-engine-dot {
+  background: #34d399;
+}
+
 .composer-model-trigger {
   max-width: 240px;
   flex-shrink: 1;
@@ -3189,6 +3206,11 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.composer-engine-popover {
+  left: 0;
+  width: min(260px, 100%);
 }
 
 .composer-model-popover {

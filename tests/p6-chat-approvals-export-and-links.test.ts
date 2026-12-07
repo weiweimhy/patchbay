@@ -39,6 +39,8 @@ function makeProject(): Project {
     vcsType: 'git',
     sortOrder: 0,
     defaultEngine: 'agy',
+    defaultModel: null,
+    defaultMode: null,
     createdAt: 1000
   }
 }

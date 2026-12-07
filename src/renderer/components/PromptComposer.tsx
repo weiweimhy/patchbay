@@ -34,7 +34,7 @@ import {
   X,
   Zap
 } from 'lucide-react'
-import type { ModelOption, UnifiedMode } from '@shared/events'
+import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import type {
   AutoCompactConfig,
   FileSearchMatch,
@@ -186,6 +186,8 @@ export interface PromptComposerProps {
   onAbort: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
   onModelChange: (model: string | null) => void | Promise<void>
+  canSwitchEngineDirectly?: boolean
+  onSwitchEmptyEngine?: (engine: EngineId) => void | Promise<void>
   onToggleWorkflow: () => void
   onCompactContext?: () => void | Promise<void>
   onOpenSwitchEngine?: () => void
@@ -232,6 +234,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onAbort,
   onModeChange,
   onModelChange,
+  canSwitchEngineDirectly = false,
+  onSwitchEmptyEngine,
   onToggleWorkflow,
   onCompactContext,
   onOpenSwitchEngine,
@@ -273,7 +277,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [isDragging, setIsDragging] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
-  const [openPopover, setOpenPopover] = useState<'model' | 'mode' | 'context' | null>(null)
+  const [openPopover, setOpenPopover] = useState<'engine' | 'model' | 'mode' | 'context' | null>(null)
   const [modelQuery, setModelQuery] = useState('')
   const [modelHighlightIdx, setModelHighlightIdx] = useState(0)
   const [modeHighlightIdx, setModeHighlightIdx] = useState(0)
@@ -282,6 +286,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [editingQueueText, setEditingQueueText] = useState('')
 
   const contextPopoverOpen = openPopover === 'context'
+  const enginePopoverOpen = openPopover === 'engine'
   const modelPopoverOpen = openPopover === 'model'
   const modePopoverOpen = openPopover === 'mode'
 
@@ -485,6 +490,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [openPopover, modeHighlightIdx, selectPermissionMode])
+
+  const toggleEnginePopover = () => {
+    setActiveToken(null)
+    if (!canSwitchEngineDirectly) {
+      setOpenPopover(null)
+      onOpenSwitchEngine?.()
+      return
+    }
+    setOpenPopover((cur) => (cur === 'engine' ? null : 'engine'))
+  }
+
+  const selectDirectEngine = (engine: EngineId) => {
+    setOpenPopover(null)
+    if (engine === session.engine) {
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+      return
+    }
+    void onSwitchEmptyEngine?.(engine)
+  }
 
   const toggleModelPopover = () => {
     setActiveToken(null)
@@ -1311,6 +1335,57 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           </div>
         )}
+        {/* Direct Engine Picker Popover (available before first message) */}
+        {enginePopoverOpen && canSwitchEngineDirectly && (
+          <div
+            className="composer-picker-popover composer-engine-popover"
+            role="listbox"
+            aria-label="切换当前空会话引擎"
+          >
+            <div className="composer-picker-list">
+              {(
+                [
+                  {
+                    id: 'agy' as EngineId,
+                    primary: 'Antigravity',
+                    secondary: 'AGY',
+                    description: 'Antigravity CLI (agy acp)'
+                  },
+                  {
+                    id: 'codex' as EngineId,
+                    primary: 'OpenAI Codex',
+                    secondary: 'Codex',
+                    description: 'Codex CLI (codex app-server)'
+                  }
+                ] as const
+              ).map((item) => {
+                const selected = session.engine === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`composer-picker-option${selected ? ' is-selected' : ''}`}
+                    onClick={() => selectDirectEngine(item.id)}
+                  >
+                    <div className="composer-picker-option-main">
+                      <div className="composer-picker-option-title">
+                        <span>{item.primary}</span>
+                        <span className="composer-picker-secondary-badge">{item.secondary}</span>
+                      </div>
+                      <div className="composer-picker-option-desc">{item.description}</div>
+                    </div>
+                    {selected && <Check size={13} className="composer-picker-check" />}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="composer-picker-footer-hint">
+              未发送消息前可直接切换引擎；发送后仍可通过交接包切换
+            </div>
+          </div>
+        )}
         {/* Antigravity-style Model Picker Popover */}
         {modelPopoverOpen && (
           <div
@@ -2007,6 +2082,39 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               >
                 <AtSign size={14} />
               </button>
+
+              {/* Inline Engine Trigger (direct switch on empty session; handoff switch after first turn) */}
+              {(canSwitchEngineDirectly || onOpenSwitchEngine) && (
+                <button
+                  type="button"
+                  className={`composer-picker-trigger composer-engine-trigger engine-${session.engine}${
+                    enginePopoverOpen ? ' open' : ''
+                  }`}
+                  aria-haspopup={canSwitchEngineDirectly ? 'listbox' : 'dialog'}
+                  aria-expanded={canSwitchEngineDirectly ? enginePopoverOpen : undefined}
+                  disabled={isSending || isWorkflowRunning || isCompacting}
+                  title={
+                    canSwitchEngineDirectly
+                      ? `切换引擎（当前：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}，首条消息前可直接更改）`
+                      : `当前引擎：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}（点击通过交接包切换引擎）`
+                  }
+                  onClick={toggleEnginePopover}
+                >
+                  <span className="composer-engine-dot" aria-hidden="true" />
+                  <span className="composer-picker-primary">
+                    {session.engine === 'agy' ? 'AGY' : 'Codex'}
+                  </span>
+                  {canSwitchEngineDirectly ? (
+                    <ChevronDown
+                      size={11}
+                      className={`composer-picker-chevron${enginePopoverOpen ? ' open' : ''}`}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ArrowLeftRight size={11} className="composer-picker-chevron" aria-hidden="true" />
+                  )}
+                </button>
+              )}
 
               {/* Inline Model Picker Trigger */}
               <button

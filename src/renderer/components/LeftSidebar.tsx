@@ -25,12 +25,14 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   Trash2,
   X
 } from 'lucide-react'
-import type { EngineId, UnifiedMode } from '@shared/events'
+import type { UnifiedMode } from '@shared/events'
+import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useContextMenuStore, type ContextMenuItem } from '../stores/contextMenuStore'
@@ -122,6 +124,7 @@ export const LeftSidebar: React.FC = () => {
     setShowArchived,
     setBatchMode,
     setCliHistoryImportOpen,
+    openProjectDefaultsSettings,
     toggleSessionSelection,
     setSelectedSessionIds,
     clearSessionSelection,
@@ -160,15 +163,7 @@ export const LeftSidebar: React.FC = () => {
   const [showManualPath, setShowManualPath] = useState(false)
   const [addMenuOpen, setAddMenuOpen] = useState(false)
   const addMenuRef = useRef<HTMLDivElement | null>(null)
-  const [newSessionForProject, setNewSessionForProject] = useState<string | null>(null)
-  const [newSessionGroupId, setNewSessionGroupId] = useState<string>('')
-  const [newSessionEngine, setNewSessionEngine] = useState<EngineId>(
-    settings?.defaultEngine ?? 'agy'
-  )
-  const [newSessionModel, setNewSessionModel] = useState('')
-  const [newSessionMode, setNewSessionMode] = useState<UnifiedMode>(
-    settings?.defaultMode ?? 'approve-edits'
-  )
+  const creatingSessionRef = useRef(false)
   const [newSessionGroupForProject, setNewSessionGroupForProject] = useState<string | null>(null)
   const [newSessionGroupName, setNewSessionGroupName] = useState('')
   const [batchTagInput, setBatchTagInput] = useState('')
@@ -220,16 +215,6 @@ export const LeftSidebar: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [addMenuOpen])
-
-  useEffect(() => {
-    if (settings?.defaultMode && newSessionForProject === null) {
-      setNewSessionMode(
-        !caps.canUseAutoMode && settings.defaultMode === 'auto'
-          ? 'approve-edits'
-          : settings.defaultMode
-      )
-    }
-  }, [settings?.defaultMode, caps.canUseAutoMode, newSessionForProject])
 
   const visibleWorkspaceError =
     workspaceError && workspaceError !== dismissedWorkspaceError ? workspaceError : null
@@ -903,47 +888,40 @@ export const LeftSidebar: React.FC = () => {
     }
   }
 
-  const openNewSessionForm = (project: Project, presetGroupId = '') => {
+  const handleQuickCreateSession = async (project: Project, groupId: string | null = null) => {
+    if (creatingSessionRef.current) return
+    creatingSessionRef.current = true
     ensureProjectExpanded(project.id)
     setNewSessionGroupForProject(null)
-    setNewSessionForProject(project.id)
-    setNewSessionGroupId(presetGroupId)
-    setNewSessionEngine(project.defaultEngine)
-    setNewSessionModel('')
-    const preferredMode = settings?.defaultMode ?? 'approve-edits'
-    setNewSessionMode(
-      !caps.canUseAutoMode && preferredMode === 'auto' ? 'approve-edits' : preferredMode
-    )
+    try {
+      setLocalError(null)
+      if (groupId) {
+        const targetGroup = sessionGroups.find((g) => g.id === groupId)
+        if (targetGroup?.collapsed) {
+          await updateSessionGroup(groupId, { collapsed: false })
+        }
+      }
+      const defaults = resolveProjectSessionDefaults(project, settings, {
+        canUseAutoMode: caps.canUseAutoMode
+      })
+      await createSession({
+        projectId: project.id,
+        groupId,
+        engine: defaults.engine,
+        model: defaults.model,
+        mode: defaults.mode
+      })
+    } catch (err) {
+      reportActionError('创建会话失败', err)
+    } finally {
+      creatingSessionRef.current = false
+    }
   }
 
   const openNewSessionGroupForm = (projectId: string) => {
     ensureProjectExpanded(projectId)
-    setNewSessionForProject(null)
     setNewSessionGroupForProject(projectId)
     setNewSessionGroupName('')
-  }
-
-  const handleSubmitNewSession = async (project: Project) => {
-    if (submittingForm) return
-    setSubmittingForm(true)
-    try {
-      setLocalError(null)
-      await createSession({
-        projectId: project.id,
-        groupId: newSessionGroupId || null,
-        engine: newSessionEngine,
-        model: newSessionModel.trim() || null,
-        mode:
-          !caps.canUseAutoMode && newSessionMode === 'auto' ? 'approve-edits' : newSessionMode
-      })
-      setNewSessionModel('')
-      setNewSessionGroupId('')
-      setNewSessionForProject(null)
-    } catch (err) {
-      reportActionError('创建会话失败', err)
-    } finally {
-      setSubmittingForm(false)
-    }
   }
 
   const handleSubmitNewProjectGroup = async () => {
@@ -1125,12 +1103,52 @@ export const LeftSidebar: React.FC = () => {
       }
     ]
 
+    const globalModeLabel =
+      settings?.defaultMode === 'read-only'
+        ? '只读'
+        : settings?.defaultMode === 'auto'
+          ? '自动'
+          : '审批'
+
+    const modeHintLabel =
+      project.defaultMode === 'read-only'
+        ? '只读'
+        : project.defaultMode === 'approve-edits'
+          ? '审批'
+          : project.defaultMode === 'auto'
+            ? '自动'
+            : `继承 (${globalModeLabel})`
+
+    const modeChildren: ContextMenuItem[] = (
+      [
+        { value: null, label: `继承全局（当前：${globalModeLabel}）`, toast: '继承全局默认模式' },
+        { value: 'read-only', label: '只读模式', toast: '只读模式' },
+        { value: 'approve-edits', label: '审批模式', toast: '审批模式' },
+        { value: 'auto', label: '自动模式', toast: '自动模式' }
+      ] as Array<{ value: UnifiedMode | null; label: string; toast: string }>
+    ).map((item) => ({
+      id: `proj-mode-${item.value ?? 'inherit'}`,
+      label: item.label,
+      checked: (project.defaultMode ?? null) === item.value,
+      disabled: !caps.canManageHostProjects,
+      disabledReason: caps.hostProjectsReason ?? undefined,
+      onSelect: async () => {
+        try {
+          setLocalError(null)
+          await updateProject(project.id, { defaultMode: item.value })
+          pushToast({ tone: 'success', message: `已将「${project.name}」默认模式设为 ${item.toast}` })
+        } catch (err) {
+          reportActionError('更新默认模式失败', err)
+        }
+      }
+    }))
+
     const items: ContextMenuItem[] = [
       {
         id: 'proj-new-session',
         label: '新建会话',
         icon: <Plus size={13} />,
-        onSelect: () => openNewSessionForm(project)
+        onSelect: () => void handleQuickCreateSession(project, null)
       },
       {
         id: 'proj-new-session-group',
@@ -1168,6 +1186,24 @@ export const LeftSidebar: React.FC = () => {
         disabled: !caps.canManageHostProjects,
         disabledReason: caps.hostProjectsReason ?? undefined,
         children: engineChildren
+      },
+      {
+        id: 'proj-default-mode',
+        label: '更改默认模式',
+        icon: <ShieldCheck size={13} />,
+        hint: modeHintLabel,
+        disabled: !caps.canManageHostProjects,
+        disabledReason: caps.hostProjectsReason ?? undefined,
+        children: modeChildren
+      },
+      {
+        id: 'proj-default-settings',
+        label: '项目默认设置（模型 / 模式）…',
+        icon: <SlidersHorizontal size={13} />,
+        hint: project.defaultModel ? project.defaultModel : '默认模型',
+        disabled: !caps.canManageHostProjects,
+        disabledReason: caps.hostProjectsReason ?? undefined,
+        onSelect: () => openProjectDefaultsSettings(project.id)
       },
       ...(canShowDetachedWindowAction({
         isLocalElectron: hasLocalIpcBridge(),
@@ -1241,7 +1277,7 @@ export const LeftSidebar: React.FC = () => {
               id: 'sg-new-session',
               label: '在此组新建会话',
               icon: <Plus size={13} />,
-              onSelect: () => openNewSessionForm(parentProject, sg.id)
+              onSelect: () => void handleQuickCreateSession(parentProject, sg.id)
             }
           ]
         : []),
@@ -1839,8 +1875,7 @@ export const LeftSidebar: React.FC = () => {
     }
     const isSelected = project.id === selectedProjectId
     const isRenamingProject = inlineEdit?.kind === 'project' && inlineEdit.id === project.id
-    const isProjectFormOpen =
-      newSessionForProject === project.id || newSessionGroupForProject === project.id
+    const isProjectFormOpen = newSessionGroupForProject === project.id
     const canDragProject = !isRenamingProject && !batchMode && !isProjectFormOpen
     const projectExpanded = isProjectExpanded(project.id)
     const projSessionGroups = sortSessionGroupsByOrder(
@@ -2016,15 +2051,11 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 tabIndex={-1}
                 className="icon-btn icon-btn-sm"
-                title="在此项目下新建会话"
+                title="在此项目下新建会话（一键开始，使用项目默认模型与模式）"
                 aria-label="在此项目下新建会话"
                 onClick={(e) => {
                   e.stopPropagation()
-                  if (newSessionForProject === project.id) {
-                    setNewSessionForProject(null)
-                  } else {
-                    openNewSessionForm(project)
-                  }
+                  void handleQuickCreateSession(project, null)
                 }}
               >
                 <Plus size={14} />
@@ -2060,86 +2091,6 @@ export const LeftSidebar: React.FC = () => {
             >
               建组
             </button>
-          </div>
-        )}
-
-        {newSessionForProject === project.id && (
-          <div
-            className="sidebar-inline-card"
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
-              if (e.key === 'Escape') {
-                e.preventDefault()
-                e.stopPropagation()
-                setNewSessionForProject(null)
-              } else if (
-                e.key === 'Enter' &&
-                (e.target as HTMLElement).tagName !== 'BUTTON' &&
-                (e.target as HTMLElement).tagName !== 'SELECT'
-              ) {
-                e.preventDefault()
-                void handleSubmitNewSession(project)
-              }
-            }}
-          >
-            <div className="sidebar-inline-card-row">
-              <select
-                aria-label="选择会话引擎"
-                value={newSessionEngine}
-                onChange={(e) => setNewSessionEngine(e.target.value as EngineId)}
-              >
-                <option value="agy">Antigravity (agy)</option>
-                <option value="codex">Codex (app-server)</option>
-              </select>
-              <select
-                aria-label="选择会话权限模式"
-                value={
-                  !caps.canUseAutoMode && newSessionMode === 'auto'
-                    ? 'approve-edits'
-                    : newSessionMode
-                }
-                onChange={(e) => setNewSessionMode(e.target.value as UnifiedMode)}
-              >
-                <option value="read-only">只读模式</option>
-                <option value="approve-edits">审批模式</option>
-                <option value="auto" disabled={!caps.canUseAutoMode}>
-                  {caps.canUseAutoMode ? '自动模式' : '自动（远端禁用）'}
-                </option>
-              </select>
-            </div>
-            {projSessionGroups.length > 0 && (
-              <select
-                aria-label="选择目标对话分组"
-                value={newSessionGroupId}
-                onChange={(e) => setNewSessionGroupId(e.target.value)}
-              >
-                <option value="">目标分组：未分组</option>
-                {projSessionGroups.map((sg) => (
-                  <option key={sg.id} value={sg.id}>
-                    目标分组：{sg.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <input
-              placeholder="模型 ID（留空使用 CLI 默认）"
-              value={newSessionModel}
-              autoFocus
-              onChange={(e) => setNewSessionModel(e.target.value)}
-            />
-            <div className="sidebar-inline-card-actions">
-              <button type="button" onClick={() => setNewSessionForProject(null)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="primary"
-                disabled={submittingForm}
-                onClick={() => void handleSubmitNewSession(project)}
-              >
-                创建会话
-              </button>
-            </div>
           </div>
         )}
 
@@ -2290,10 +2241,10 @@ export const LeftSidebar: React.FC = () => {
                           tabIndex={-1}
                           className="icon-btn icon-btn-sm"
                           aria-label="在此组新建会话"
-                          title="在此组新建会话"
+                          title="在此组新建会话（一键开始，使用项目默认模型与模式）"
                           onClick={(e) => {
                             e.stopPropagation()
-                            openNewSessionForm(project, sg.id)
+                            void handleQuickCreateSession(project, sg.id)
                           }}
                         >
                           <Plus size={12} />

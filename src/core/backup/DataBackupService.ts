@@ -94,6 +94,10 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
   return {
     svnPath: copy.svnPath ?? null,
     defaultEngine: copy.defaultEngine,
+    defaultModel:
+      typeof copy.defaultModel === 'string' && copy.defaultModel.trim()
+        ? copy.defaultModel.trim()
+        : null,
     defaultMode: copy.defaultMode,
     autoCompact: copy.autoCompact,
     ttl: copy.ttl,

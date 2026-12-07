@@ -16,7 +16,7 @@ const readOnly = new Set([
   'exportSessionMarkdown', 'exportUsageReport'
 ])
 const controlled = new Set([
-  'createSession', 'updateSession', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
+  'createSession', 'updateSession', 'switchEmptySessionEngine', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment', 'startWorkflow', 'retryWorkflowStep',
   'abortWorkflow', 'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -92,7 +92,7 @@ export class RemotePolicyGuard {
       case 'switchSessionEngine': {
         if (!record(input) || (input.mode != null && !modes.has(input.mode))) return deny('L1')
         if (method === 'createSession' && (Object.keys(input).some(key => !sessionCreate.has(key)) ||
-            (input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
+            (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
         // Omitting mode must not inherit an automatic host/session default.
         if (config.forceApprovalForRemote) {
           const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : input.mode ?? inheritedMode
@@ -110,6 +110,9 @@ export class RemotePolicyGuard {
         break
       case 'updateSession':
         if (!record(args[1]) || Object.keys(args[1]).some(key => !sessionPatch.has(key))) return deny('L1')
+        break
+      case 'switchEmptySessionEngine':
+        if (typeof args[0] !== 'string' || (args[1] !== 'codex' && args[1] !== 'agy')) return deny('L1')
         break
       case 'respondApproval':
         if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||

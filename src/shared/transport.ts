@@ -111,10 +111,14 @@ export interface IPatchbayTransport {
     rootPath: string
     groupId?: string | null
     defaultEngine?: EngineId
+    defaultModel?: string | null
+    defaultMode?: UnifiedMode | null
   }): Promise<Project>
   updateProject(
     id: string,
-    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
+    patch: Partial<
+      Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
+    >
   ): Promise<Project>
   deleteProject(id: string): Promise<void>
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
@@ -132,10 +136,11 @@ export interface IPatchbayTransport {
     projectId: string
     groupId?: string | null
     title?: string
-    engine: EngineId
+    engine?: EngineId
     model?: string | null
     mode?: UnifiedMode
   }): Promise<Session>
+  switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session>
   updateSession(
     id: string,
     patch: Partial<

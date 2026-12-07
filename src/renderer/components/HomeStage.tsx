@@ -187,9 +187,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const [quickPrompt, setQuickPrompt] = useState('')
   const [quickEngine, setQuickEngine] = useState<EngineId>(initialPrefs.engine)
   const [quickMode, setQuickMode] = useState<UnifiedMode>(initialPrefs.mode)
-  const [quickModel, setQuickModel] = useState<string | null>(null)
+  const [quickModel, setQuickModel] = useState<string | null>(initialPrefs.model)
   const [engineTouched, setEngineTouched] = useState(false)
   const [modeTouched, setModeTouched] = useState(false)
+  const [modelTouched, setModelTouched] = useState(false)
   const [quickLaunching, setQuickLaunching] = useState(false)
   const [openPopover, setOpenPopover] = useState<'mode' | 'model' | 'project' | null>(null)
   const [modelQuery, setModelQuery] = useState('')
@@ -216,7 +217,8 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       prevProjectIdRef.current = nextProjectId
       setEngineTouched(false)
       setModeTouched(false)
-      setQuickModel(null)
+      setModelTouched(false)
+      setQuickModel(initialPrefs.model)
       setAtToken(null)
       setAtMatches([])
       setOpenPopover(null)
@@ -230,7 +232,18 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     if (!modeTouched) {
       setQuickMode(initialPrefs.mode)
     }
-  }, [activeProject?.id, initialPrefs.engine, initialPrefs.mode, engineTouched, modeTouched])
+    if (!modelTouched) {
+      setQuickModel(initialPrefs.model)
+    }
+  }, [
+    activeProject?.id,
+    initialPrefs.engine,
+    initialPrefs.mode,
+    initialPrefs.model,
+    engineTouched,
+    modeTouched,
+    modelTouched
+  ])
 
   // Enforce remote auto-mode guard dynamically
   useEffect(() => {
@@ -1007,6 +1020,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                       if (e.key === 'Enter' && modelEntries.length > 0) {
                         e.preventDefault()
                         setQuickModel(modelEntries[0].id)
+                        setModelTouched(true)
                         setOpenPopover(null)
                       }
                     }}
@@ -1022,6 +1036,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                       className={`composer-picker-option ${entry.selected ? 'is-selected' : ''}`}
                       onClick={() => {
                         setQuickModel(entry.id)
+                        setModelTouched(true)
                         setOpenPopover(null)
                       }}
                     >

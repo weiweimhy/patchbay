@@ -183,6 +183,7 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
   defaultEngine: 'agy',
+  defaultModel: null,
   defaultMode: 'approve-edits',
   autoCompact: DEFAULT_AUTO_COMPACT,
   ttl: DEFAULT_TTL_POLICY,
@@ -310,6 +311,10 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     remoteGateway: gatewayConfig(input.remoteGateway ?? {}),
     svnPath: typeof input.svnPath === 'string' && input.svnPath.trim() ? input.svnPath.trim() : null,
     defaultEngine: input.defaultEngine === 'codex' ? 'codex' : 'agy',
+    defaultModel:
+      typeof input.defaultModel === 'string' && input.defaultModel.trim()
+        ? input.defaultModel.trim()
+        : null,
     defaultMode:
       input.defaultMode === 'read-only' || input.defaultMode === 'auto'
         ? input.defaultMode

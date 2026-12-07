@@ -21,6 +21,7 @@ import type {
   WorkflowRunState
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
+import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
 import { TunnelProbeService } from '../gateway/TunnelProbeService'
 import { DevicePairingService } from '../gateway/DevicePairingService'
@@ -546,6 +547,8 @@ export class PatchbayCore {
     rootPath: string
     groupId?: string | null
     defaultEngine?: EngineId
+    defaultModel?: string | null
+    defaultMode?: UnifiedMode | null
   }): Project {
     const resolved = path.resolve(input.rootPath)
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -563,7 +566,9 @@ export class PatchbayCore {
       rootPath: resolved,
       vcsType,
       groupId: input.groupId ?? null,
-      defaultEngine: input.defaultEngine ?? this.settings.get().defaultEngine
+      defaultEngine: input.defaultEngine ?? this.settings.get().defaultEngine,
+      defaultModel: input.defaultModel,
+      defaultMode: input.defaultMode
     })
     this.recordRecentProject(created)
     return created
@@ -571,7 +576,9 @@ export class PatchbayCore {
 
   updateProject(
     id: string,
-    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
+    patch: Partial<
+      Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
+    >
   ): Project {
     const updated = this.repo.updateProject(id, patch)
     if (patch.name !== undefined) {
@@ -648,19 +655,62 @@ export class PatchbayCore {
     projectId: string
     groupId?: string | null
     title?: string
-    engine: EngineId
+    engine?: EngineId
     model?: string | null
     mode?: UnifiedMode
   }): Session {
     if (this.deletingProjects.has(input.projectId)) throw new Error('项目正在删除')
     const project = this.repo.getProject(input.projectId)
     if (!project) throw new Error(`Project not found: ${input.projectId}`)
+    const resolved = resolveProjectSessionDefaults(project, this.settings.get(), {
+      targetEngine: input.engine
+    })
     const session = this.repo.createSession({
       ...input,
-      mode: input.mode ?? this.settings.get().defaultMode
+      engine: input.engine ?? resolved.engine,
+      model: input.model !== undefined ? normalizeModelId(input.model) : resolved.model,
+      mode: input.mode ?? resolved.mode
     })
     this.messageStore.writeMeta(session)
     return session
+  }
+
+  async switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session> {
+    this.assertSessionAvailable(sessionId)
+    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+      throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
+    }
+    const existing = this.repo.getSession(sessionId)
+    if (!existing) throw new Error(`Session not found: ${sessionId}`)
+    if (existing.engine === targetEngine) return existing
+    if (
+      this.activeTurns.has(sessionId) ||
+      this.resumingSessions.has(sessionId) ||
+      this.compactingSessions.has(sessionId)
+    ) {
+      throw new Error('当前会话正在运行，无法直接切换引擎。')
+    }
+    const hasMessages = this.messageStore.readMessages(sessionId).length > 0
+    const hasBaselines = this.repo.listDiffBaselines(sessionId).length > 0
+    const hasWorkflows = this.workflows.listRuns(sessionId).length > 0
+    if (existing.externalSessionId !== null || hasMessages || hasBaselines || hasWorkflows) {
+      throw new Error(
+        `会话引擎已锁定（${existing.engine}），当前会话已有对话或变更记录，请使用「切换引擎继续」创建关联续接会话。`
+      )
+    }
+    try {
+      await this.adapters[existing.engine].closeSession(sessionId)
+    } catch {
+      // Ignore cleanup errors for an idle empty adapter session
+    }
+    this.modelsBySession.delete(sessionId)
+    const project = this.repo.getProject(existing.projectId)
+    const resolved = resolveProjectSessionDefaults(project, this.settings.get(), {
+      targetEngine
+    })
+    const updated = this.repo.updateEmptySessionEngine(sessionId, targetEngine, resolved.model)
+    this.messageStore.writeMeta(updated)
+    return updated
   }
 
   updateSession(

@@ -960,6 +960,15 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   createSession = (input: Parameters<IPatchbayTransport['createSession']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createSession']>>>('createSession', input)
+  switchEmptySessionEngine = (
+    sessionId: string,
+    targetEngine: Parameters<IPatchbayTransport['switchEmptySessionEngine']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['switchEmptySessionEngine']>>>(
+      'switchEmptySessionEngine',
+      sessionId,
+      targetEngine
+    )
   updateSession = (id: string, patch: Parameters<IPatchbayTransport['updateSession']>[1]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateSession']>>>('updateSession', id, patch)
   reorderSessions = (items: Parameters<IPatchbayTransport['reorderSessions']>[0]) =>

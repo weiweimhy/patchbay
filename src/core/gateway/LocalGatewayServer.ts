@@ -318,7 +318,11 @@ export class LocalGatewayServer {
     let inheritedMode
     if (method === 'sendPrompt' && typeof rawInput.sessionId === 'string') inheritedMode = core.repo.getSession(rawInput.sessionId)?.mode
     if (rawInput.mode == null) {
-      if (method === 'createSession') inheritedMode = core.getSettings().defaultMode
+      if (method === 'createSession') {
+        const project =
+          typeof rawInput.projectId === 'string' ? core.repo.getProject(rawInput.projectId) : null
+        inheritedMode = project?.defaultMode ?? core.getSettings().defaultMode
+      }
       if (method === 'switchSessionEngine' && typeof rawInput.sourceSessionId === 'string') {
         inheritedMode = core.repo.getSession(rawInput.sourceSessionId)?.mode
       }

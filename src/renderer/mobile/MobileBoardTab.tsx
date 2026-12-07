@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Plus, RefreshCw, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
+import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type { Session } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
@@ -142,10 +143,16 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
     setCreating(true)
     setCreateError(null)
     try {
+      const targetProject = projects.find((p) => p.id === targetProjectId)
+      const defaults = resolveProjectSessionDefaults(targetProject, settings, {
+        targetEngine: newEngine,
+        canUseAutoMode: allowedModes.includes('auto')
+      })
       const safeMode = allowedModes.includes(newMode) ? newMode : 'approve-edits'
       const created = await createSession({
         projectId: targetProjectId,
         engine: newEngine,
+        model: defaults.model,
         mode: safeMode,
         title: newTitle.trim() || undefined
       })
@@ -186,10 +193,14 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
           onClick={() => {
             setCreateError(null)
             if (!showCreateForm) {
-              setNewProjectId(selectedProjectId ?? projects[0]?.id ?? '')
-              setNewEngine(settings?.defaultEngine ?? 'agy')
-              const preferredMode = settings?.defaultMode ?? 'approve-edits'
-              setNewMode(allowedModes.includes(preferredMode) ? preferredMode : 'approve-edits')
+              const targetProjectId = selectedProjectId ?? projects[0]?.id ?? ''
+              const targetProject = projects.find((p) => p.id === targetProjectId)
+              const defaults = resolveProjectSessionDefaults(targetProject, settings, {
+                canUseAutoMode: allowedModes.includes('auto')
+              })
+              setNewProjectId(targetProjectId)
+              setNewEngine(defaults.engine)
+              setNewMode(allowedModes.includes(defaults.mode) ? defaults.mode : 'approve-edits')
               setShowCreateForm(true)
             } else {
               setShowCreateForm(false)

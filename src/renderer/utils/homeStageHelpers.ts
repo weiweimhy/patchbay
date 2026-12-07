@@ -1,4 +1,5 @@
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
+import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   EnvironmentProbeResult,
   PatchbaySettings,
@@ -74,13 +75,15 @@ export function selectDisplayRecentProjects(
  * settings, activeProject, and environment probe have hydrated.
  */
 export function resolveInitialQuickLaunchPrefs(input: {
-  settings: Pick<PatchbaySettings, 'defaultEngine' | 'defaultMode'> | null | undefined
-  activeProject: Pick<Project, 'defaultEngine'> | null | undefined
+  settings: Pick<PatchbaySettings, 'defaultEngine' | 'defaultModel' | 'defaultMode'> | null | undefined
+  activeProject: Partial<Pick<Project, 'defaultEngine' | 'defaultModel' | 'defaultMode'>> | null | undefined
   probe: EnvironmentProbeResult | null | undefined
   canUseAutoMode: boolean
-}): { engine: EngineId; mode: UnifiedMode } {
-  const preferredEngine: EngineId =
-    input.activeProject?.defaultEngine ?? input.settings?.defaultEngine ?? 'agy'
+}): { engine: EngineId; model: string | null; mode: UnifiedMode } {
+  const base = resolveProjectSessionDefaults(input.activeProject, input.settings, {
+    canUseAutoMode: input.canUseAutoMode
+  })
+  const preferredEngine: EngineId = base.engine
 
   let engine: EngineId = preferredEngine
   if (input.probe) {
@@ -94,10 +97,15 @@ export function resolveInitialQuickLaunchPrefs(input: {
     }
   }
 
-  const rawMode: UnifiedMode = input.settings?.defaultMode ?? 'approve-edits'
-  const mode: UnifiedMode = !input.canUseAutoMode && rawMode === 'auto' ? 'approve-edits' : rawMode
+  const finalDefaults =
+    engine === base.engine
+      ? base
+      : resolveProjectSessionDefaults(input.activeProject, input.settings, {
+          targetEngine: engine,
+          canUseAutoMode: input.canUseAutoMode
+        })
 
-  return { engine, mode }
+  return { engine, model: finalDefaults.model, mode: finalDefaults.mode }
 }
 
 /**

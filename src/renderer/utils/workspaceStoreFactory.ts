@@ -38,6 +38,7 @@ export interface WorkspaceState {
   probe: EnvironmentProbeResult | null
   settingsOpen: boolean
   settingsTab: SettingsTabId
+  settingsFocusProjectId: string | null
   onboardingOpen: boolean
   usageReportOpen: boolean
   cliHistoryImportOpen: boolean
@@ -52,6 +53,8 @@ export interface WorkspaceState {
   setSettingsOpen(open: boolean): void
   setSettingsTab(tab: SettingsTabId): void
   openSettingsTab(tab: SettingsTabId): void
+  openProjectDefaultsSettings(projectId: string): void
+  clearSettingsFocusProjectId(): void
   setOnboardingOpen(open: boolean): void
   setUsageReportOpen(open: boolean): void
   setCliHistoryImportOpen(open: boolean): void
@@ -78,7 +81,9 @@ export interface WorkspaceState {
   addProjectViaDialog(groupId?: string | null): Promise<Project | null>
   updateProject(
     id: string,
-    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
+    patch: Partial<
+      Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
+    >
   ): Promise<void>
   deleteProject(id: string): Promise<void>
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
@@ -95,10 +100,11 @@ export interface WorkspaceState {
     projectId: string
     groupId?: string | null
     title?: string
-    engine: EngineId
+    engine?: EngineId
     model?: string | null
     mode?: UnifiedMode
   }): Promise<Session>
+  switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session>
   updateSession(
     id: string,
     patch: Partial<
@@ -155,7 +161,8 @@ export interface WorkspaceStoreDeps {
     | 'reorderSessions'
     | 'batchSessions'
     | 'deleteSession'
-  >
+  > &
+    Partial<Pick<IPatchbayTransport, 'switchEmptySessionEngine'>>
   getTransportMode: () => TransportMode
 }
 
@@ -179,6 +186,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     probe: null,
     settingsOpen: false,
     settingsTab: 'general',
+    settingsFocusProjectId: null,
     onboardingOpen: false,
     usageReportOpen: false,
     cliHistoryImportOpen: false,
@@ -329,7 +337,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     },
 
     setSettingsOpen(open) {
-      set({ settingsOpen: open })
+      set(open ? { settingsOpen: true } : { settingsOpen: false, settingsFocusProjectId: null })
     },
 
     setSettingsTab(tab) {
@@ -338,6 +346,18 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     openSettingsTab(tab) {
       set({ settingsTab: tab, settingsOpen: true })
+    },
+
+    openProjectDefaultsSettings(projectId) {
+      set({
+        settingsTab: 'general',
+        settingsOpen: true,
+        settingsFocusProjectId: projectId
+      })
+    },
+
+    clearSettingsFocusProjectId() {
+      set({ settingsFocusProjectId: null })
     },
 
     setOnboardingOpen(open) {
@@ -557,6 +577,15 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
       await get().refreshWorkspace()
       set({ selectedProjectId: session.projectId, activeSessionId: session.id })
       return session
+    },
+
+    async switchEmptySessionEngine(sessionId, targetEngine) {
+      if (!deps.transport.switchEmptySessionEngine) {
+        throw new Error('当前传输层不支持空会话切换引擎')
+      }
+      const updated = await deps.transport.switchEmptySessionEngine(sessionId, targetEngine)
+      await get().refreshWorkspace()
+      return updated
     },
 
     async updateSession(id, patch) {

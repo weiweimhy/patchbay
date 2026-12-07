@@ -34,6 +34,8 @@ function makeProject(overrides: Partial<Project> & { id: string }): Project {
     vcsType: 'git',
     sortOrder: 0,
     defaultEngine: 'agy',
+    defaultModel: null,
+    defaultMode: null,
     createdAt: 100,
     ...overrides
   }

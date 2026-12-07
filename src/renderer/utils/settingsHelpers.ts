@@ -22,6 +22,7 @@ export const MAX_WATCHDOG_STALL_SECONDS = 600
 
 export interface SettingsDraftSnapshot {
   defaultEngine: EngineId
+  defaultModel: string
   defaultMode: UnifiedMode
   svnPath: string
   idePreset: ExternalIdePresetId
@@ -136,6 +137,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
   const watchdog = settings.watchdog
   return {
     defaultEngine: settings.defaultEngine,
+    defaultModel: settings.defaultModel ?? '',
     defaultMode: settings.defaultMode,
     svnPath: settings.svnPath ?? '',
     idePreset: settings.externalIde.preset,
@@ -191,6 +193,7 @@ export function getDirtySettingsAreas(
 ): DirtySettingsAreas {
   const defaultsChanged =
     baseline.defaultEngine !== current.defaultEngine ||
+    baseline.defaultModel.trim() !== current.defaultModel.trim() ||
     baseline.defaultMode !== current.defaultMode ||
     baseline.closeBehavior !== current.closeBehavior ||
     baseline.trayEnabled !== current.trayEnabled ||

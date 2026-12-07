@@ -179,6 +179,8 @@ describe('Homepage P0+P1+P2: Progressive Disclosure, Recent Projects & Quick Lau
         vcsType: 'git',
         sortOrder: 0,
         defaultEngine: 'agy',
+        defaultModel: null,
+        defaultMode: null,
         createdAt: 1
       }
     ]
@@ -209,7 +211,7 @@ describe('Homepage P0+P1+P2: Progressive Disclosure, Recent Projects & Quick Lau
         probe: codexOnly,
         canUseAutoMode: false
       })
-    ).toEqual({ engine: 'codex', mode: 'approve-edits' })
+    ).toEqual({ engine: 'codex', model: null, mode: 'approve-edits' })
 
     expect(
       resolveInitialQuickLaunchPrefs({
@@ -218,7 +220,7 @@ describe('Homepage P0+P1+P2: Progressive Disclosure, Recent Projects & Quick Lau
         probe: makeProbe({ agy: true, codex: true }),
         canUseAutoMode: true
       })
-    ).toEqual({ engine: 'codex', mode: 'read-only' })
+    ).toEqual({ engine: 'codex', model: null, mode: 'read-only' })
 
     const models = collectKnownModelsForEngine(
       'codex',

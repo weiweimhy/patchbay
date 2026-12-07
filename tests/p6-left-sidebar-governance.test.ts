@@ -53,6 +53,8 @@ function makeProject(overrides: Partial<Project> & { id: string }): Project {
     vcsType: 'git',
     sortOrder: 0,
     defaultEngine: 'agy',
+    defaultModel: null,
+    defaultMode: null,
     createdAt: 100,
     ...overrides
   }
@@ -568,7 +570,9 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
       expect(src).toContain("'remove-tag'")
       expect(src).toContain('toggleSelectAllVisibleSessions')
       expect(src).toContain('sidebar-error-empty-card')
-      expect(src).toContain("tagName !== 'SELECT'")
+      expect(src).toContain('handleQuickCreateSession')
+      expect(src).toContain('resolveProjectSessionDefaults')
+      expect(src).not.toContain('sidebar-inline-card')
 
       // Remote neverExpire gate
       const neverExpireIdx = src.indexOf("id: 'sess-never-expire'")

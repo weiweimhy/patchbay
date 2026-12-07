@@ -40,6 +40,7 @@ import {
   type QuickApprovalRuleDraft
 } from '@shared/approvalRules'
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
+import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   ChatMessage,
   ChatToolCallItem,
@@ -60,6 +61,7 @@ import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
+import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import {
   computeVirtualListPaddingBottom,
   extractFileBaseName,
@@ -1128,6 +1130,7 @@ export const ChatPane: React.FC = () => {
     loading: workspaceLoading,
     selectSession,
     createSession,
+    switchEmptySessionEngine,
     refreshWorkspace,
     updateSession,
     openSettingsTab
@@ -1650,10 +1653,13 @@ export const ChatPane: React.FC = () => {
 
   const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
-  const availableModels = useMemo(
-    () => (activeSessionId ? modelsBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, modelsBySession]
-  )
+  const availableModels = useMemo(() => {
+    if (!activeSessionId) return []
+    const direct = modelsBySession[activeSessionId]
+    if (direct && direct.length > 0) return direct
+    if (!activeSession) return []
+    return collectKnownModelsForEngine(activeSession.engine, sessions, modelsBySession)
+  }, [activeSessionId, activeSession, sessions, modelsBySession])
   const targetEngineModels = useMemo<ModelOption[]>(() => {
     if (!activeSession) return []
     const targetEngine: EngineId = activeSession.engine === 'agy' ? 'codex' : 'agy'
@@ -2808,6 +2814,35 @@ export const ChatPane: React.FC = () => {
     }
   }
 
+  const canSwitchEngineDirectly = Boolean(
+    activeSession &&
+      messages.length === 0 &&
+      !activeSession.externalSessionId &&
+      !isSending &&
+      !runningWorkflow &&
+      !isCompacting &&
+      sessionRuns.length === 0
+  )
+
+  const handleSwitchEmptyEngine = async (targetEngine: EngineId) => {
+    if (!activeSession || activeSession.engine === targetEngine) return
+    if (!canSwitchEngineDirectly) {
+      setSwitchModalOpen(true)
+      return
+    }
+    try {
+      await switchEmptySessionEngine(activeSession.id, targetEngine)
+      setFocusSignal((n) => n + 1)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('引擎已锁定')) {
+        setSwitchModalOpen(true)
+        return
+      }
+      showChatNotice('error', `切换引擎失败：${msg}`)
+    }
+  }
+
   const handleTriggerCompact = useCallback(async () => {
     if (!activeSession || isSending || runningWorkflow || isCompacting) return
     const sessionId = activeSession.id
@@ -2895,10 +2930,15 @@ export const ChatPane: React.FC = () => {
         break
       case 'new':
         if (activeProject) {
+          const defaults = resolveProjectSessionDefaults(activeProject, settings, {
+            canUseAutoMode: caps.canUseAutoMode
+          })
           void createSession({
             projectId: activeProject.id,
-            engine: activeSession.engine,
-            mode: activeSession.mode
+            groupId: null,
+            engine: defaults.engine,
+            model: defaults.model,
+            mode: defaults.mode
           })
         }
         break
@@ -3968,6 +4008,8 @@ export const ChatPane: React.FC = () => {
         onInterruptAndSendQueueItem={handleInterruptAndSendQueueItem}
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
+        canSwitchEngineDirectly={canSwitchEngineDirectly}
+        onSwitchEmptyEngine={handleSwitchEmptyEngine}
         onToggleWorkflow={() => setWorkflowOpen((v) => !v)}
         onCompactContext={handleTriggerCompact}
         onOpenSwitchEngine={() => setSwitchModalOpen(true)}

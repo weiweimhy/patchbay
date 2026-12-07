@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS projects (
   vcs_type TEXT NOT NULL DEFAULT 'none',
   sort_order INTEGER NOT NULL DEFAULT 0,
   default_engine TEXT NOT NULL DEFAULT 'agy',
+  default_model TEXT NULL,
+  default_mode TEXT NULL,
   created_at INTEGER NOT NULL,
   FOREIGN KEY (group_id) REFERENCES project_groups(id) ON DELETE SET NULL
 );
@@ -327,7 +329,20 @@ export class PatchbayDatabase {
 
   private migrate(): void {
     this.db.exec(SCHEMA_SQL)
+    this.migrateProjectsDefaultColumns()
     this.migrateSessionsLineageColumns()
+  }
+
+  private migrateProjectsDefaultColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
+    const columnNames = new Set(columns.map((col) => col.name))
+
+    if (!columnNames.has('default_model')) {
+      this.db.exec('ALTER TABLE projects ADD COLUMN default_model TEXT NULL')
+    }
+    if (!columnNames.has('default_mode')) {
+      this.db.exec('ALTER TABLE projects ADD COLUMN default_mode TEXT NULL')
+    }
   }
 
   private migrateSessionsLineageColumns(): void {

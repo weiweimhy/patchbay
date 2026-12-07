@@ -329,6 +329,8 @@ describe('P7.8 Window Launch Params, Detached Action Gating & Multi-Window Boots
       rootPath: 'D:\\Alpha',
       vcsType: 'git',
       defaultEngine: 'codex',
+      defaultModel: null,
+      defaultMode: null,
       sortOrder: 0,
       createdAt: 1
     }
@@ -339,6 +341,8 @@ describe('P7.8 Window Launch Params, Detached Action Gating & Multi-Window Boots
       rootPath: 'D:\\Beta',
       vcsType: 'svn',
       defaultEngine: 'agy',
+      defaultModel: null,
+      defaultMode: null,
       sortOrder: 1,
       createdAt: 2
     }

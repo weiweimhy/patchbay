@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { EngineId, UnifiedMode } from '@shared/events'
+import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
 import type {
   DiffBaselineRecord,
   GlobalPlugin,
@@ -32,6 +33,8 @@ interface ProjectRow {
   vcs_type: VcsKind
   sort_order: number
   default_engine: EngineId
+  default_model: string | null
+  default_mode: string | null
   created_at: number
 }
 
@@ -132,6 +135,8 @@ function mapProject(row: ProjectRow): Project {
     vcsType: row.vcs_type,
     sortOrder: row.sort_order,
     defaultEngine: row.default_engine,
+    defaultModel: normalizeModelId(row.default_model),
+    defaultMode: normalizeNullableUnifiedMode(row.default_mode),
     createdAt: row.created_at
   }
 }
@@ -313,6 +318,8 @@ export class PatchbayRepository {
     vcsType: VcsKind
     groupId?: string | null
     defaultEngine?: EngineId
+    defaultModel?: string | null
+    defaultMode?: UnifiedMode | null
   }): Project {
     const id = crypto.randomUUID()
     const now = Date.now()
@@ -322,8 +329,8 @@ export class PatchbayRepository {
       }).m ?? -1
     this.db
       .prepare(
-        `INSERT INTO projects (id, group_id, name, root_path, vcs_type, sort_order, default_engine, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO projects (id, group_id, name, root_path, vcs_type, sort_order, default_engine, default_model, default_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -333,6 +340,8 @@ export class PatchbayRepository {
         input.vcsType,
         maxOrder + 1,
         input.defaultEngine ?? 'agy',
+        normalizeModelId(input.defaultModel),
+        normalizeNullableUnifiedMode(input.defaultMode),
         now
       )
     return this.getProject(id)!
@@ -340,14 +349,25 @@ export class PatchbayRepository {
 
   updateProject(
     id: string,
-    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'vcsType'>>
+    patch: Partial<
+      Pick<
+        Project,
+        'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode' | 'vcsType'
+      >
+    >
   ): Project {
     const existing = this.getProject(id)
     if (!existing) throw new Error(`Project not found: ${id}`)
+    const nextDefaultModel =
+      patch.defaultModel !== undefined ? normalizeModelId(patch.defaultModel) : existing.defaultModel
+    const nextDefaultMode =
+      patch.defaultMode !== undefined
+        ? normalizeNullableUnifiedMode(patch.defaultMode)
+        : existing.defaultMode
     this.db
       .prepare(
         `UPDATE projects
-         SET name = ?, group_id = ?, sort_order = ?, default_engine = ?, vcs_type = ?
+         SET name = ?, group_id = ?, sort_order = ?, default_engine = ?, default_model = ?, default_mode = ?, vcs_type = ?
          WHERE id = ?`
       )
       .run(
@@ -355,6 +375,8 @@ export class PatchbayRepository {
         patch.groupId !== undefined ? patch.groupId : existing.groupId,
         patch.sortOrder ?? existing.sortOrder,
         patch.defaultEngine ?? existing.defaultEngine,
+        nextDefaultModel,
+        nextDefaultMode,
         patch.vcsType ?? existing.vcsType,
         id
       )
@@ -600,6 +622,29 @@ export class PatchbayRepository {
         patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt,
         id
       )
+    return this.getSession(id)!
+  }
+
+  /**
+   * Dedicated engine update for brand-new empty sessions (verified by PatchbayCore to have
+   * no messages, no externalSessionId, no diff baselines, and no workflow runs).
+   * Keeps `updateSession` strictly locked against arbitrary engine mutation.
+   */
+  updateEmptySessionEngine(id: string, engine: EngineId, model: string | null): Session {
+    const existing = this.getSession(id)
+    if (!existing) throw new Error(`Session not found: ${id}`)
+    if (existing.externalSessionId !== null) {
+      throw new Error(
+        `会话引擎已锁定（${existing.engine}），禁止直接改写 engine 字段；请使用「切换引擎继续」创建关联续接会话。`
+      )
+    }
+    this.db
+      .prepare(
+        `UPDATE sessions
+         SET engine = ?, model = ?, last_active_at = ?
+         WHERE id = ?`
+      )
+      .run(engine, normalizeModelId(model), Date.now(), id)
     return this.getSession(id)!
   }
 

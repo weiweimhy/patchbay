@@ -44,9 +44,11 @@ import type {
 } from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
 import { useLayoutStore } from '../stores/layoutStore'
+import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore, type SettingsTabId } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import {
   PRESET_DEFAULT_ARGS,
   formatArgsTemplateLines,
@@ -125,25 +127,41 @@ const SETTINGS_NAV: Array<{
 export const SettingsModal: React.FC = () => {
   const {
     projects,
+    selectedProjectId,
     settings,
     probe,
     sessions,
     settingsOpen,
     settingsTab,
+    settingsFocusProjectId,
     setSettingsOpen,
     setSettingsTab,
+    clearSettingsFocusProjectId,
     setOnboardingOpen,
     setCliHistoryImportOpen,
     updateSettings,
+    updateProject,
     refreshProbe,
     refreshWorkspace,
     selectSession
   } = useWorkspaceStore()
+  const modelsBySession = useChatStore((s) => s.modelsBySession)
   const caps = useRemoteCapabilities()
   const isReadOnlyRemote = !caps.canModifyHostSettings
 
   const [defaultEngine, setDefaultEngine] = useState<EngineId>('agy')
+  const [defaultModel, setDefaultModel] = useState('')
   const [defaultMode, setDefaultMode] = useState<UnifiedMode>('approve-edits')
+  const [projectDefaultTargetId, setProjectDefaultTargetId] = useState('')
+  const [projectDefaultEngine, setProjectDefaultEngine] = useState<EngineId>('agy')
+  const [projectDefaultModel, setProjectDefaultModel] = useState('')
+  const [projectDefaultMode, setProjectDefaultMode] = useState<'inherit' | UnifiedMode>('inherit')
+  const [savingProjectDefaults, setSavingProjectDefaults] = useState(false)
+  const [projectDefaultsFeedback, setProjectDefaultsFeedback] = useState<{
+    ok: boolean
+    text: string
+  } | null>(null)
+  const projectDefaultsSectionRef = useRef<HTMLDivElement | null>(null)
   const [closeBehavior, setCloseBehavior] = useState<DesktopCloseBehavior>('ask')
   const [trayEnabled, setTrayEnabled] = useState(true)
   const [notifEnabled, setNotifEnabled] = useState(true)
@@ -214,6 +232,7 @@ export const SettingsModal: React.FC = () => {
   const hydrateFromSettings = useCallback((src: NonNullable<typeof settings>) => {
     const draft = buildSettingsDraftFromSettings(src)
     setDefaultEngine(draft.defaultEngine)
+    setDefaultModel(draft.defaultModel)
     setDefaultMode(draft.defaultMode)
     setCloseBehavior(draft.closeBehavior)
     setTrayEnabled(draft.trayEnabled)
@@ -238,8 +257,101 @@ export const SettingsModal: React.FC = () => {
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
     setRuleFeedback(null)
+    setProjectDefaultsFeedback(null)
     setError(null)
   }, [])
+
+  const effectiveProjectDefaultId = useMemo(() => {
+    if (projectDefaultTargetId && projects.some((p) => p.id === projectDefaultTargetId)) {
+      return projectDefaultTargetId
+    }
+    if (selectedProjectId && projects.some((p) => p.id === selectedProjectId)) {
+      return selectedProjectId
+    }
+    return projects[0]?.id ?? ''
+  }, [projectDefaultTargetId, selectedProjectId, projects])
+
+  const selectedProjectForDefaults = useMemo(
+    () => projects.find((p) => p.id === effectiveProjectDefaultId) ?? null,
+    [projects, effectiveProjectDefaultId]
+  )
+
+  useEffect(() => {
+    if (!settingsOpen || !settingsFocusProjectId) return
+    if (projects.some((p) => p.id === settingsFocusProjectId)) {
+      setProjectDefaultTargetId(settingsFocusProjectId)
+      setProjectDefaultsFeedback(null)
+    }
+    clearSettingsFocusProjectId()
+    requestAnimationFrame(() => {
+      projectDefaultsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }, [settingsOpen, settingsFocusProjectId, projects, clearSettingsFocusProjectId])
+
+  useEffect(() => {
+    if (!selectedProjectForDefaults) return
+    setProjectDefaultEngine(selectedProjectForDefaults.defaultEngine)
+    setProjectDefaultModel(selectedProjectForDefaults.defaultModel ?? '')
+    setProjectDefaultMode(selectedProjectForDefaults.defaultMode ?? 'inherit')
+  }, [
+    selectedProjectForDefaults?.id,
+    selectedProjectForDefaults?.defaultEngine,
+    selectedProjectForDefaults?.defaultModel,
+    selectedProjectForDefaults?.defaultMode
+  ])
+
+  const globalKnownModels = useMemo(
+    () => collectKnownModelsForEngine(defaultEngine, sessions, modelsBySession),
+    [defaultEngine, sessions, modelsBySession]
+  )
+
+  const projectKnownModels = useMemo(
+    () => collectKnownModelsForEngine(projectDefaultEngine, sessions, modelsBySession),
+    [projectDefaultEngine, sessions, modelsBySession]
+  )
+
+  const isProjectDefaultsDirty = useMemo(() => {
+    if (!selectedProjectForDefaults) return false
+    const nextModel = projectDefaultModel.trim() || null
+    const nextMode = projectDefaultMode === 'inherit' ? null : projectDefaultMode
+    return (
+      selectedProjectForDefaults.defaultEngine !== projectDefaultEngine ||
+      (selectedProjectForDefaults.defaultModel ?? null) !== nextModel ||
+      (selectedProjectForDefaults.defaultMode ?? null) !== nextMode
+    )
+  }, [selectedProjectForDefaults, projectDefaultEngine, projectDefaultModel, projectDefaultMode])
+
+  const handleSaveProjectDefaults = useCallback(async () => {
+    if (!selectedProjectForDefaults || isReadOnlyRemote || savingProjectDefaults) return
+    setSavingProjectDefaults(true)
+    setProjectDefaultsFeedback(null)
+    try {
+      await updateProject(selectedProjectForDefaults.id, {
+        defaultEngine: projectDefaultEngine,
+        defaultModel: projectDefaultModel.trim() || null,
+        defaultMode: projectDefaultMode === 'inherit' ? null : projectDefaultMode
+      })
+      setProjectDefaultsFeedback({
+        ok: true,
+        text: `已保存「${selectedProjectForDefaults.name}」默认会话配置`
+      })
+    } catch (err) {
+      setProjectDefaultsFeedback({
+        ok: false,
+        text: `保存项目默认配置失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setSavingProjectDefaults(false)
+    }
+  }, [
+    selectedProjectForDefaults,
+    isReadOnlyRemote,
+    savingProjectDefaults,
+    updateProject,
+    projectDefaultEngine,
+    projectDefaultModel,
+    projectDefaultMode
+  ])
 
   const loadCacheStats = useCallback(async () => {
     setCacheLoading(true)
@@ -340,6 +452,7 @@ export const SettingsModal: React.FC = () => {
   const currentDraft = useMemo<SettingsDraftSnapshot>(
     () => ({
       defaultEngine,
+      defaultModel,
       defaultMode,
       svnPath,
       idePreset,
@@ -362,6 +475,7 @@ export const SettingsModal: React.FC = () => {
     }),
     [
       defaultEngine,
+      defaultModel,
       defaultMode,
       svnPath,
       idePreset,
@@ -888,6 +1002,7 @@ export const SettingsModal: React.FC = () => {
     try {
       await updateSettings({
         defaultEngine,
+        defaultModel: defaultModel.trim() || null,
         defaultMode,
         svnPath: svnPath.trim() || null,
         desktop: {
@@ -1150,7 +1265,7 @@ export const SettingsModal: React.FC = () => {
                 <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
                   <div className="ide-settings-box">
                     <div className="section-title" style={{ marginBottom: 0 }}>
-                      <span>新建会话默认引擎与权限模式锁</span>
+                      <span>新建会话全局默认（引擎 · 模型 · 权限模式）</span>
                     </div>
                     <div className="settings-two-col">
                       <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -1181,6 +1296,226 @@ export const SettingsModal: React.FC = () => {
                         </select>
                       </label>
                     </div>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                        全局默认模型 ID（留空使用 CLI 默认）
+                      </span>
+                      <input
+                        aria-label="全局新建会话默认模型 ID"
+                        list="settings-global-default-models"
+                        style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                        placeholder={
+                          defaultEngine === 'agy'
+                            ? '留空使用 Antigravity CLI 默认模型'
+                            : '留空使用 Codex CLI 默认模型'
+                        }
+                        value={defaultModel}
+                        onChange={(e) => setDefaultModel(e.target.value)}
+                      />
+                      <datalist id="settings-global-default-models">
+                        {globalKnownModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label && m.label !== m.id ? m.label : m.id}
+                          </option>
+                        ))}
+                      </datalist>
+                    </label>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div className="ide-settings-box" ref={projectDefaultsSectionRef}>
+                    <div className="section-title" style={{ marginBottom: 0 }}>
+                      <span>项目默认会话配置（一键新建时生效）</span>
+                    </div>
+                    <p className="settings-section-desc" style={{ margin: 0 }}>
+                      点击左侧栏项目或分组的 <code>+</code> 时将直接按项目默认引擎、模型与模式一键创建会话；模型留空或模式选「继承全局」时回退上方全局设置。创建会话后仍可在输入框底部随时修改。
+                    </p>
+                    {projects.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--text-2)' }}>
+                        尚未添加项目。添加项目后可在这里为每个项目单独指定默认引擎、模型与权限模式。
+                      </div>
+                    ) : (
+                      <>
+                        <div className="settings-two-col">
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-1)' }}>目标项目</span>
+                            <select
+                              aria-label="选择要配置默认值的项目"
+                              value={effectiveProjectDefaultId}
+                              onChange={(e) => {
+                                setProjectDefaultTargetId(e.target.value)
+                                setProjectDefaultsFeedback(null)
+                              }}
+                            >
+                              {projects.map((proj) => (
+                                <option key={proj.id} value={proj.id}>
+                                  {proj.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-1)' }}>项目默认引擎</span>
+                            <select
+                              aria-label="项目默认 Agent 引擎"
+                              value={projectDefaultEngine}
+                              onChange={(e) => {
+                                setProjectDefaultEngine(e.target.value as EngineId)
+                                setProjectDefaultsFeedback(null)
+                              }}
+                            >
+                              <option value="agy">Antigravity (agy)</option>
+                              <option value="codex">OpenAI Codex (codex)</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div className="settings-two-col">
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                              项目默认模型 ID（留空继承全局/CLI 默认）
+                            </span>
+                            <input
+                              aria-label="项目默认模型 ID"
+                              list="settings-project-default-models"
+                              style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                              placeholder={
+                                projectDefaultEngine === defaultEngine && defaultModel.trim()
+                                  ? `留空继承全局：${defaultModel.trim()}`
+                                  : `留空使用 ${projectDefaultEngine === 'agy' ? 'AGY' : 'Codex'} CLI 默认`
+                              }
+                              value={projectDefaultModel}
+                              onChange={(e) => {
+                                setProjectDefaultModel(e.target.value)
+                                setProjectDefaultsFeedback(null)
+                              }}
+                            />
+                            <datalist id="settings-project-default-models">
+                              {projectKnownModels.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label && m.label !== m.id ? m.label : m.id}
+                                </option>
+                              ))}
+                            </datalist>
+                          </label>
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-1)' }}>项目默认权限模式</span>
+                            <select
+                              aria-label="项目默认权限模式"
+                              value={projectDefaultMode}
+                              onChange={(e) => {
+                                setProjectDefaultMode(e.target.value as 'inherit' | UnifiedMode)
+                                setProjectDefaultsFeedback(null)
+                              }}
+                            >
+                              <option value="inherit">
+                                继承全局（当前：
+                                {defaultMode === 'read-only'
+                                  ? '只读'
+                                  : defaultMode === 'auto'
+                                    ? '自动'
+                                    : '审批'}
+                                ）
+                              </option>
+                              <option value="read-only">只读模式</option>
+                              <option value="approve-edits">审批模式</option>
+                              <option value="auto">自动模式</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <button
+                            type="button"
+                            className={isProjectDefaultsDirty ? 'primary' : undefined}
+                            disabled={
+                              isReadOnlyRemote ||
+                              savingProjectDefaults ||
+                              !selectedProjectForDefaults ||
+                              !isProjectDefaultsDirty
+                            }
+                            onClick={() => void handleSaveProjectDefaults()}
+                          >
+                            {savingProjectDefaults ? '保存中…' : '保存此项目默认配置'}
+                          </button>
+                          {projectDefaultsFeedback && (
+                            <span
+                              style={{
+                                fontSize: 12,
+                                color: projectDefaultsFeedback.ok ? 'var(--green)' : 'var(--red)'
+                              }}
+                            >
+                              {projectDefaultsFeedback.text}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
+                            marginTop: 4,
+                            borderTop: '1px solid var(--border-subtle)',
+                            paddingTop: 8
+                          }}
+                        >
+                          {projects.map((proj) => {
+                            const active = proj.id === effectiveProjectDefaultId
+                            const modeText =
+                              proj.defaultMode === 'read-only'
+                                ? '只读'
+                                : proj.defaultMode === 'approve-edits'
+                                  ? '审批'
+                                  : proj.defaultMode === 'auto'
+                                    ? '自动'
+                                    : '继承全局'
+                            return (
+                              <button
+                                key={proj.id}
+                                type="button"
+                                onClick={() => {
+                                  setProjectDefaultTargetId(proj.id)
+                                  setProjectDefaultsFeedback(null)
+                                }}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '5px 8px',
+                                  borderRadius: 6,
+                                  background: active ? 'var(--bg-2)' : 'transparent',
+                                  border: active
+                                    ? '1px solid var(--border-strong)'
+                                    : '1px solid transparent',
+                                  textAlign: 'left',
+                                  fontSize: 12
+                                }}
+                              >
+                                <span className="ellipsis" style={{ fontWeight: active ? 600 : 400 }}>
+                                  {proj.name}
+                                </span>
+                                <span
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    flexShrink: 0,
+                                    color: 'var(--text-2)',
+                                    fontFamily: 'var(--mono)',
+                                    fontSize: 11
+                                  }}
+                                >
+                                  <span className="badge">{proj.defaultEngine.toUpperCase()}</span>
+                                  <span>{proj.defaultModel ?? '继承模型'}</span>
+                                  <span>·</span>
+                                  <span>{modeText}</span>
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="settings-divider" />

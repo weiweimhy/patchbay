@@ -69,6 +69,12 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   createSession = (input: Parameters<IPatchbayTransport['createSession']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['createSession']>>('createSession', input)
+  switchEmptySessionEngine = (sessionId: string, targetEngine: Parameters<IPatchbayTransport['switchEmptySessionEngine']>[1]) =>
+    invoke<ReturnType<IPatchbayTransport['switchEmptySessionEngine']>>(
+      'switchEmptySessionEngine',
+      sessionId,
+      targetEngine
+    )
   updateSession = (id: string, patch: Parameters<IPatchbayTransport['updateSession']>[1]) =>
     invoke<ReturnType<IPatchbayTransport['updateSession']>>('updateSession', id, patch)
   reorderSessions = (items: Parameters<IPatchbayTransport['reorderSessions']>[0]) =>
