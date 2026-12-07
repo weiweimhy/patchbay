@@ -1280,6 +1280,21 @@ export class WebSocketTransport implements IPatchbayTransport {
       source
     )
 
+  pickCliHistoryFile = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['pickCliHistoryFile']>>>(
+      'pickCliHistoryFile'
+    )
+  scanCliHistory = (input?: Parameters<IPatchbayTransport['scanCliHistory']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['scanCliHistory']>>>(
+      'scanCliHistory',
+      input
+    )
+  importCliHistory = (input: Parameters<IPatchbayTransport['importCliHistory']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['importCliHistory']>>>(
+      'importCliHistory',
+      input
+    )
+
   listWorkflowTemplates = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>>(
       'listWorkflowTemplates'

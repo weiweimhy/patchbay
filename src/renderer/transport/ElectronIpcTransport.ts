@@ -247,6 +247,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   restoreBackupArchive = (source?: Parameters<IPatchbayTransport['restoreBackupArchive']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['restoreBackupArchive']>>('restoreBackupArchive', source)
 
+  pickCliHistoryFile = () =>
+    invoke<ReturnType<IPatchbayTransport['pickCliHistoryFile']>>('pickCliHistoryFile')
+  scanCliHistory = (input?: Parameters<IPatchbayTransport['scanCliHistory']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['scanCliHistory']>>('scanCliHistory', input)
+  importCliHistory = (input: Parameters<IPatchbayTransport['importCliHistory']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['importCliHistory']>>('importCliHistory', input)
+
   listWorkflowTemplates = () =>
     invoke<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>('listWorkflowTemplates')
   reloadWorkflowTemplates = () =>

@@ -35,6 +35,10 @@ import type {
   BackupStatus,
   CacheStats,
   ChatMessage,
+  CliHistoryImportInput,
+  CliHistoryImportResult,
+  CliHistoryScanInput,
+  CliHistoryScanResult,
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
@@ -114,6 +118,10 @@ import { FileTreeService, resolveSafeProjectPath } from '../files/FileTreeServic
 import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { ExternalIdeService, type ExternalIdeServiceDeps } from '../ide/ExternalIdeService'
+import {
+  CliHistoryImportService,
+  type CliHistoryImportServiceOptions
+} from '../import/CliHistoryImportService'
 import { createPatchbayPaths, type PatchbayPaths } from '../paths'
 import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
@@ -142,6 +150,7 @@ export interface PatchbayCoreOptions {
   tunnelProbeService?: TunnelProbeService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
+  cliHistoryImportOptions?: CliHistoryImportServiceOptions
 }
 
 interface ActiveTurnBuffer {
@@ -207,6 +216,7 @@ export class PatchbayCore {
   public readonly externalIde: ExternalIdeService
   public readonly turnWatchdog: TurnWatchdog
   public readonly backup: DataBackupService
+  public readonly cliHistoryImport: CliHistoryImportService
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
@@ -292,6 +302,10 @@ export class PatchbayCore {
       settings: this.settings,
       appVersion: options?.appVersion ?? '0.1.0',
       now: options?.now
+    })
+    this.cliHistoryImport = new CliHistoryImportService(this.repo, this.messageStore, {
+      now: options?.now,
+      ...options?.cliHistoryImportOptions
     })
 
     this.adapters = {
@@ -1992,6 +2006,18 @@ export class PatchbayCore {
     }
     this.backupPatrolTimer = setInterval(runIfIdle, Math.max(60_000, patrolIntervalMs))
     this.backupPatrolTimer.unref?.()
+  }
+
+  // ---------------- Local CLI History Read-Only Scan & Clean Import (P7.7) ----------------
+
+  scanCliHistory(input?: CliHistoryScanInput): CliHistoryScanResult {
+    this.assertNotClosing()
+    return this.cliHistoryImport.scan(input)
+  }
+
+  importCliHistory(input: CliHistoryImportInput): CliHistoryImportResult {
+    this.assertNotClosing()
+    return this.cliHistoryImport.importSessions(input)
   }
 
   private recordEngineQuota(

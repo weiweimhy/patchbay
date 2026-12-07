@@ -21,6 +21,10 @@ import type {
   BackupStatus,
   CacheStats,
   ChatMessage,
+  CliHistoryImportInput,
+  CliHistoryImportResult,
+  CliHistoryScanInput,
+  CliHistoryScanResult,
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
@@ -278,6 +282,11 @@ export interface IPatchbayTransport {
   createBackupNow(): Promise<BackupArchiveInfo>
   exportBackupArchive(): Promise<BackupExportResult>
   restoreBackupArchive(source?: RestoreBackupSource): Promise<RestoreBackupResult>
+
+  // Local CLI History Read-Only Scan & Clean Import (P7.7 - Host Local IPC Only, L3 denied remotely)
+  pickCliHistoryFile(): Promise<string | null>
+  scanCliHistory(input?: CliHistoryScanInput): Promise<CliHistoryScanResult>
+  importCliHistory(input: CliHistoryImportInput): Promise<CliHistoryImportResult>
 
   // Cross-Agent Workflow Orchestration & Shared Handoffs (P2.1b)
   listWorkflowTemplates(): Promise<WorkflowTemplate[]>

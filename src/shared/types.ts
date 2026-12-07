@@ -761,3 +761,97 @@ export interface OpenInExternalIdeResult {
   args: string[]
   message?: string
 }
+
+// ---------------- Local CLI History Read-Only Scan & Clean Import (P7.7) ----------------
+
+export type CliHistorySourceFormat = 'codex-session' | 'agy-transcript' | 'generic-jsonl'
+
+export interface CliHistoryScanInput {
+  customDir?: string | null
+  customFile?: string | null
+}
+
+export interface CliHistoryCleanupStats {
+  strippedSystemReminders: number
+  strippedEnvironmentContexts: number
+  strippedCompactionBlocks: number
+  strippedToolSchemaBlocks: number
+  droppedNoiseRecords: number
+}
+
+export interface CliHistoryCandidate {
+  importSourceHash: string
+  engine: EngineId
+  sourceFormat: CliHistorySourceFormat
+  sourcePath: string
+  fileName: string
+  fileSizeBytes: number
+  externalSessionId: string | null
+  title: string
+  previewText: string
+  cwd: string | null
+  model: string | null
+  messageCount: number
+  userMessageCount: number
+  assistantMessageCount: number
+  startedAt: number
+  updatedAt: number
+  matchedProjectId: string | null
+  matchedProjectName: string | null
+  alreadyImported: boolean
+  importedSessionId: string | null
+  cleanupStats: CliHistoryCleanupStats
+}
+
+export type CliHistorySkipReason =
+  | 'credential-blacklist'
+  | 'too-large'
+  | 'unreadable'
+  | 'empty-or-unsupported'
+
+export interface CliHistoryScanSkippedItem {
+  path: string
+  reason: CliHistorySkipReason
+  detail: string
+}
+
+export interface CliHistoryScanResult {
+  scannedAt: number
+  scannedRoots: string[]
+  candidates: CliHistoryCandidate[]
+  skipped: CliHistoryScanSkippedItem[]
+}
+
+export interface CliHistoryImportSelection {
+  sourcePath: string
+  importSourceHash?: string
+  projectId: string
+  title?: string
+  engine?: EngineId
+  archiveOnImport?: boolean
+  tags?: string[]
+}
+
+export interface CliHistoryImportInput {
+  items: CliHistoryImportSelection[]
+  archiveByDefault?: boolean
+}
+
+export interface CliHistoryImportedItemResult {
+  sourcePath: string
+  importSourceHash: string
+  status: 'imported' | 'skipped-duplicate' | 'error'
+  sessionId?: string
+  projectId?: string
+  title?: string
+  messageCount?: number
+  cleanupStats?: CliHistoryCleanupStats
+  error?: string
+}
+
+export interface CliHistoryImportResult {
+  importedCount: number
+  duplicateSkippedCount: number
+  errorCount: number
+  results: CliHistoryImportedItemResult[]
+}

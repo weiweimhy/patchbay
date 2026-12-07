@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { WsConnectionState } from '@shared/gateway'
 import { ChatPane } from './components/ChatPane'
+import { CliHistoryImportModal } from './components/CliHistoryImportModal'
 import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
@@ -58,7 +59,7 @@ function hasBlockingModalOpen(): boolean {
   if (getModalEscapeStackSize() > 0) return true
   if (useDialogStore.getState().active) return true
   const ws = useWorkspaceStore.getState()
-  if (ws.settingsOpen || ws.usageReportOpen) return true
+  if (ws.settingsOpen || ws.usageReportOpen || ws.cliHistoryImportOpen) return true
   if (useRemoteHostStore.getState().connectViewOpen) return true
   if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) {
     return true
@@ -653,6 +654,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <OnboardingWizardModal />
       <SettingsModal />
       <UsageReportModal />
+      <CliHistoryImportModal />
       {isLocalElectron && <RemoteHostConnectView />}
       {sharedGlobalHosts}
     </div>

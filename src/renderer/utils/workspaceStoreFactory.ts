@@ -34,6 +34,7 @@ export interface WorkspaceState {
   settingsTab: SettingsTabId
   onboardingOpen: boolean
   usageReportOpen: boolean
+  cliHistoryImportOpen: boolean
   loading: boolean
   error: string | null
 
@@ -47,6 +48,7 @@ export interface WorkspaceState {
   openSettingsTab(tab: SettingsTabId): void
   setOnboardingOpen(open: boolean): void
   setUsageReportOpen(open: boolean): void
+  setCliHistoryImportOpen(open: boolean): void
 
   selectProject(projectId: string | null): void
   selectSession(sessionId: string | null): Promise<void>
@@ -173,6 +175,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     settingsTab: 'general',
     onboardingOpen: false,
     usageReportOpen: false,
+    cliHistoryImportOpen: false,
     loading: false,
     error: null,
 
@@ -197,6 +200,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         settingsTab: 'general',
         onboardingOpen: false,
         usageReportOpen: false,
+        cliHistoryImportOpen: false,
         loading: false,
         error: null
       })
@@ -318,6 +322,10 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     setUsageReportOpen(open) {
       set({ usageReportOpen: open })
+    },
+
+    setCliHistoryImportOpen(open) {
+      set({ cliHistoryImportOpen: open })
     },
 
     selectProject(projectId) {

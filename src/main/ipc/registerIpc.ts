@@ -88,6 +88,8 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'getBackupStatus',
   'listBackups',
   'createBackupNow',
+  'scanCliHistory',
+  'importCliHistory',
   'listWorkflowTemplates',
   'reloadWorkflowTemplates',
   'startWorkflow',
@@ -254,6 +256,19 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
             title: '选择本地插件 HTML 文件',
             properties: ['openFile' as const],
             filters: [{ name: 'HTML Files', extensions: ['html', 'htm'] }]
+          }
+          const res = win
+            ? await dialog.showOpenDialog(win, opts)
+            : await dialog.showOpenDialog(opts)
+          return { ok: true, data: res.canceled ? null : res.filePaths[0] ?? null }
+        }
+
+        if (method === 'pickCliHistoryFile') {
+          const win = getWindow()
+          const opts = {
+            title: '选择 CLI 历史会话文件 (.jsonl)',
+            properties: ['openFile' as const],
+            filters: [{ name: 'JSONL Transcripts (*.jsonl)', extensions: ['jsonl'] }]
           }
           const res = win
             ? await dialog.showOpenDialog(win, opts)

@@ -14,6 +14,7 @@ import {
   Download,
   Gauge,
   HardDrive,
+  History,
   Play,
   Plus,
   Radio,
@@ -132,6 +133,7 @@ export const SettingsModal: React.FC = () => {
     setSettingsOpen,
     setSettingsTab,
     setOnboardingOpen,
+    setCliHistoryImportOpen,
     updateSettings,
     refreshProbe,
     refreshWorkspace,
@@ -1066,7 +1068,20 @@ export const SettingsModal: React.FC = () => {
                       检查 Antigravity、Codex、Git 与 SVN 本机可执行环境状态。
                     </p>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={isReadOnlyRemote}
+                      title={
+                        isReadOnlyRemote
+                          ? caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
+                          : '只读扫描本机 agy / codex 历史并干净导入'
+                      }
+                      onClick={() => setCliHistoryImportOpen(true)}
+                    >
+                      <History size={13} />
+                      导入 CLI 历史
+                    </button>
                     <button
                       type="button"
                       disabled={isReadOnlyRemote}

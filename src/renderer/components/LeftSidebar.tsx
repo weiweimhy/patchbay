@@ -14,6 +14,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  History,
   Layers,
   Palette,
   Pencil,
@@ -118,6 +119,7 @@ export const LeftSidebar: React.FC = () => {
     setActiveTagFilter,
     setShowArchived,
     setBatchMode,
+    setCliHistoryImportOpen,
     toggleSessionSelection,
     setSelectedSessionIds,
     clearSessionSelection,
@@ -2338,6 +2340,20 @@ export const LeftSidebar: React.FC = () => {
           onClick={() => setShowArchived(!showArchived)}
         >
           <Archive size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title={
+            caps.canModifyHostSettings
+              ? '导入本机 CLI 历史会话（agy / codex）'
+              : caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
+          }
+          aria-label="导入 CLI 历史"
+          disabled={!caps.canModifyHostSettings}
+          onClick={() => setCliHistoryImportOpen(true)}
+        >
+          <History size={14} />
         </button>
       </div>
 

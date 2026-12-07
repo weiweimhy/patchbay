@@ -14,6 +14,9 @@ export interface SessionMetaFile {
   parentSessionId?: string | null
   handoffPath?: string | null
   handoffInjected?: boolean
+  importSourceHash?: string | null
+  importedFromPath?: string | null
+  importedAt?: number | null
 }
 
 export class SessionMessageStore {
@@ -30,7 +33,15 @@ export class SessionMessageStore {
     }
   }
 
-  writeMeta(session: Session, opts?: { handoffInjected?: boolean }): void {
+  writeMeta(
+    session: Session,
+    opts?: {
+      handoffInjected?: boolean
+      importSourceHash?: string | null
+      importedFromPath?: string | null
+      importedAt?: number | null
+    }
+  ): void {
     this.paths.ensureSessionDirs(session.id)
     const prev = this.readMeta(session.id)
     const meta: SessionMetaFile = {
@@ -47,6 +58,21 @@ export class SessionMessageStore {
       opts?.handoffInjected !== undefined ? opts.handoffInjected : prev?.handoffInjected
     if (nextInjected !== undefined) {
       meta.handoffInjected = nextInjected
+    }
+    const nextImportHash =
+      opts?.importSourceHash !== undefined ? opts.importSourceHash : prev?.importSourceHash
+    if (nextImportHash !== undefined) {
+      meta.importSourceHash = nextImportHash
+    }
+    const nextImportedFrom =
+      opts?.importedFromPath !== undefined ? opts.importedFromPath : prev?.importedFromPath
+    if (nextImportedFrom !== undefined) {
+      meta.importedFromPath = nextImportedFrom
+    }
+    const nextImportedAt =
+      opts?.importedAt !== undefined ? opts.importedAt : prev?.importedAt
+    if (nextImportedAt !== undefined) {
+      meta.importedAt = nextImportedAt
     }
     fs.writeFileSync(
       this.paths.sessionMetaPath(session.id),
