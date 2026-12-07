@@ -113,6 +113,26 @@ export function formatSessionMarkdown(input: {
       lines.push(sanitizeDetailsBody(msg.thinking.trim()), '', '</details>', '')
     }
 
+    if (msg.steps && msg.steps.length > 0) {
+      lines.push('<details>', `<summary>执行步骤 (${msg.steps.length})</summary>`, '')
+      if (msg.stepsExplanation) {
+        lines.push(`> ${sanitizeDetailsBody(msg.stepsExplanation.trim())}`, '')
+      }
+      for (const step of msg.steps) {
+        const mark = step.status === 'done' ? 'x' : ' '
+        const suffix =
+          step.status === 'in_progress'
+            ? ' _（进行中）_'
+            : step.status === 'failed'
+              ? ' _（失败）_'
+              : step.status === 'skipped'
+                ? ' _（已跳过）_'
+                : ''
+        lines.push(`- [${mark}] ${sanitizeDetailsBody(step.title)}${suffix}`)
+      }
+      lines.push('', '</details>', '')
+    }
+
     if (options.includeToolCalls && msg.toolCalls && msg.toolCalls.length > 0) {
       lines.push('<details>', `<summary>工具调用 (${msg.toolCalls.length})</summary>`, '')
       for (const tc of msg.toolCalls) {

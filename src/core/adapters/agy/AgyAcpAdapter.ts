@@ -1,10 +1,20 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import {
   clampBoundedText,
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
-import type { ModelOption, RateLimitInfo, RateLimitWindow, UnifiedMode, UnifiedUsage } from '@shared/events'
+import type {
+  AgentStepItem,
+  AgentStepStatus,
+  ModelOption,
+  RateLimitInfo,
+  RateLimitWindow,
+  UnifiedMode,
+  UnifiedUsage
+} from '@shared/events'
+import type { StagedAttachment } from '@shared/types'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
@@ -29,11 +39,63 @@ interface AgySessionRuntime {
   client: JsonRpcStdioClient
   externalSessionId: string
   mode: UnifiedMode
+  turboProcess: boolean
+  supportsImagePrompt: boolean
   confirmedModel: string | null
   latestContextUsed?: number
   latestContextWindow?: number
+  lastStepsSignature?: string
+  lastFocusText?: string
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingAgyApproval>
+}
+
+const MAX_ACP_IMAGE_BYTES = 15 * 1024 * 1024
+
+export function extractAgyImagePromptCapability(initResult: Record<string, unknown>): boolean {
+  const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
+  const promptCaps = asRecord(agentCaps.promptCapabilities ?? agentCaps.prompt_capabilities)
+  return promptCaps.image === true
+}
+
+export function buildAgyPromptBlocks(
+  text: string,
+  attachments: readonly StagedAttachment[] | undefined,
+  supportsImagePrompt: boolean
+): Array<Record<string, unknown>> {
+  const blocks: Array<Record<string, unknown>> = [{ type: 'text', text }]
+  if (!attachments || attachments.length === 0) return blocks
+
+  const fallbackLines: string[] = []
+  for (const att of attachments) {
+    if (supportsImagePrompt && att.mimeType.startsWith('image/')) {
+      try {
+        const buf = fs.readFileSync(att.absPath)
+        if (buf.length > 0 && buf.length <= MAX_ACP_IMAGE_BYTES) {
+          blocks.push({
+            type: 'image',
+            mimeType: att.mimeType,
+            data: buf.toString('base64')
+          })
+          continue
+        }
+      } catch {
+        // Fall back to text path reference if the staged file cannot be read
+      }
+    }
+    fallbackLines.push(`[Attached file: ${att.fileName} at ${att.absPath}]`)
+  }
+
+  if (fallbackLines.length > 0) {
+    blocks.push({ type: 'text', text: fallbackLines.join('\n') })
+  }
+  return blocks
+}
+
+export function buildAgyAcpArgs(mode: UnifiedMode): string[] {
+  return mode === 'turbo'
+    ? ['acp', '--dangerously-skip-permissions', '--process-per-session']
+    : ['acp', '--sandbox', '--process-per-session']
 }
 
 export function mapModeToAgyAcp(mode: UnifiedMode): string {
@@ -41,6 +103,7 @@ export function mapModeToAgyAcp(mode: UnifiedMode): string {
     case 'read-only':
       return 'plan'
     case 'auto':
+    case 'turbo':
       return 'auto'
     case 'approve-edits':
     default:
@@ -58,6 +121,110 @@ function toNum(v: unknown): number {
 
 function toNonEmptyString(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined
+}
+
+const MAX_AGENT_STEPS = 50
+const MAX_AGENT_STEP_TITLE_CHARS = 240
+const MAX_AGENT_FOCUS_CHARS = 160
+
+export function normalizeAgentStepStatus(raw: unknown): AgentStepStatus {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/[\s-]+/g, '_') : ''
+  switch (value) {
+    case 'done':
+    case 'completed':
+    case 'complete':
+      return 'done'
+    case 'in_progress':
+    case 'inprogress':
+    case 'running':
+    case 'active':
+      return 'in_progress'
+    case 'skipped':
+    case 'cancelled':
+    case 'canceled':
+      return 'skipped'
+    case 'failed':
+    case 'error':
+      return 'failed'
+    case 'pending':
+    case 'todo':
+    default:
+      return 'pending'
+  }
+}
+
+function parseMaybeJsonObject(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
+  }
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+function normalizeStepItems(rawList: unknown): AgentStepItem[] | null {
+  if (!Array.isArray(rawList)) return null
+  const result: AgentStepItem[] = []
+  for (const item of rawList) {
+    if (result.length >= MAX_AGENT_STEPS) break
+    const rec = asRecord(item)
+    const rawTitle =
+      toNonEmptyString(rec.title) ??
+      toNonEmptyString(rec.content) ??
+      toNonEmptyString(rec.step) ??
+      toNonEmptyString(rec.label)
+    if (!rawTitle) continue
+    result.push({
+      title: clampBoundedText(rawTitle, MAX_AGENT_STEP_TITLE_CHARS),
+      status: normalizeAgentStepStatus(rec.status)
+    })
+  }
+  return result
+}
+
+export function isAgyStepsToolUpdate(update: Record<string, unknown>): boolean {
+  const name = typeof update.name === 'string' ? update.name.trim().toLowerCase() : ''
+  const title = typeof update.title === 'string' ? update.title.trim().toLowerCase() : ''
+  return name === 'update_steps' || title === 'run update_steps' || title === 'update_steps'
+}
+
+export function isAgyFocusToolUpdate(update: Record<string, unknown>): boolean {
+  const name = typeof update.name === 'string' ? update.name.trim().toLowerCase() : ''
+  const title = typeof update.title === 'string' ? update.title.trim().toLowerCase() : ''
+  return name === 'update_focus' || title === 'run update_focus' || title === 'update_focus'
+}
+
+export function extractAgyStepsUpdate(
+  update: Record<string, unknown>
+): { steps: AgentStepItem[]; explanation?: string } | null {
+  const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
+  if (kind === 'plan') {
+    const steps = normalizeStepItems(update.entries ?? update.steps ?? update.plan)
+    if (!steps || steps.length === 0) return null
+    const explanation = toNonEmptyString(update.explanation)
+    return { steps, explanation }
+  }
+  if (!isAgyStepsToolUpdate(update)) return null
+  const input = parseMaybeJsonObject(update.rawInput ?? update.args)
+  const steps = normalizeStepItems(input.steps ?? input.entries ?? input.plan)
+  if (!steps || steps.length === 0) return null
+  const explanation = toNonEmptyString(input.explanation)
+  return { steps, explanation }
+}
+
+export function extractAgyFocusUpdate(update: Record<string, unknown>): string | null {
+  if (!isAgyFocusToolUpdate(update)) return null
+  const input = parseMaybeJsonObject(update.rawInput ?? update.args)
+  const focus = toNonEmptyString(input.focus)
+  return focus ? clampBoundedText(focus, MAX_AGENT_FOCUS_CHARS) : null
 }
 
 function parseRateLimitWindow(raw: unknown): RateLimitWindow | undefined {
@@ -118,6 +285,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
+  private readonly pendingModes = new Map<string, UnifiedMode>()
   private readonly clients = new Set<JsonRpcStdioClient>()
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
@@ -126,17 +294,29 @@ export class AgyAcpAdapter implements IAgentAdapter {
     params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks
   ): Promise<string> {
+    const wantTurbo = params.mode === 'turbo'
     const existing = this.sessions.get(params.sessionId)
     if (existing && existing.client.isRunning()) {
-      existing.callbacks = callbacks
-      return existing.externalSessionId
+      if (existing.turboProcess === wantTurbo) {
+        existing.callbacks = callbacks
+        return existing.externalSessionId
+      }
+      const preservedExternalId = existing.externalSessionId
+      await this.closeSession(params.sessionId)
+      if (this.disposed) {
+        throw new Error('AgyAcpAdapter disposed during mode process switch')
+      }
+      params = {
+        ...params,
+        externalSessionId: params.externalSessionId ?? preservedExternalId
+      }
     }
 
     const runtimeHolder: { current: AgySessionRuntime | null } = { current: null }
 
     const client = new JsonRpcStdioClient(
       'agy',
-      ['acp', '--sandbox', '--process-per-session'],
+      buildAgyAcpArgs(params.mode),
       params.cwd,
       {
         onNotification: (method, rawParams) => {
@@ -234,6 +414,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
         client,
         externalSessionId,
         mode: params.mode,
+        turboProcess: wantTurbo,
+        supportsImagePrompt: extractAgyImagePromptCapability(initResult),
         confirmedModel: null,
         callbacks,
         terminalErrorEmitted: false,
@@ -273,6 +455,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
         await this.applyModel(runtime, params.model)
       }
 
+      const pendingMode = this.pendingModes.get(params.sessionId)
+      if (pendingMode !== undefined) {
+        this.pendingModes.delete(params.sessionId)
+        if (pendingMode !== runtime.mode || (pendingMode === 'turbo') !== runtime.turboProcess) {
+          await this.setMode(params.sessionId, pendingMode)
+          return this.sessions.get(params.sessionId)?.externalSessionId ?? externalSessionId
+        }
+      }
+
       return externalSessionId
     } catch (err) {
       await client.kill()
@@ -308,6 +499,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
     if (this.abortRequested.has(params.sessionId)) return
     runtime.hasActiveTurn = true
+    runtime.lastStepsSignature = undefined
+    runtime.lastFocusText = undefined
     runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
       runtime.terminalErrorEmitted = true
       this.retireRuntime(runtime)
@@ -319,13 +512,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const turnId = crypto.randomUUID()
     callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
 
-    const promptBlocks: Array<Record<string, unknown>> = [{ type: 'text', text: params.text }]
-    if (params.attachments && params.attachments.length > 0) {
-      const attachmentList = params.attachments
-        .map((a) => `[Attached file: ${a.fileName} at ${a.absPath}]`)
-        .join('\n')
-      promptBlocks.push({ type: 'text', text: attachmentList })
-    }
+    const promptBlocks = buildAgyPromptBlocks(
+      params.text,
+      params.attachments,
+      runtime.supportsImagePrompt
+    )
 
     try {
       const res = asRecord(
@@ -385,7 +576,42 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   async setMode(sessionId: string, mode: UnifiedMode): Promise<void> {
     const runtime = this.sessions.get(sessionId)
-    if (!runtime || !runtime.client.isRunning()) return
+    if (!runtime || !runtime.client.isRunning()) {
+      if (this.startingClients.has(sessionId)) {
+        this.pendingModes.set(sessionId, mode)
+      }
+      return
+    }
+    this.pendingModes.delete(sessionId)
+    const wantTurbo = mode === 'turbo'
+    if (runtime.turboProcess !== wantTurbo) {
+      const { cwd, externalSessionId, confirmedModel, callbacks, hasActiveTurn, turboProcess: wasTurbo } = runtime
+      if (hasActiveTurn) {
+        runtime.client.notify('session/cancel', { sessionId: externalSessionId })
+      }
+      const expectedGen = (this.closedGenerations.get(sessionId) ?? 0) + 1
+      await this.closeSession(sessionId)
+      if (this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== expectedGen) {
+        return
+      }
+      await this.ensureSession(
+        {
+          sessionId,
+          cwd,
+          mode,
+          model: confirmedModel,
+          externalSessionId
+        },
+        callbacks
+      )
+      if (hasActiveTurn && wasTurbo && !wantTurbo) {
+        callbacks.onEvent(sessionId, {
+          type: 'warning',
+          message: `权限已从完全权限降级为 ${mode}，已中止当前回合以切换回沙箱进程。`
+        })
+      }
+      return
+    }
     await this.applyMode(runtime, mode)
   }
 
@@ -519,6 +745,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   async closeSession(sessionId: string): Promise<void> {
     this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
+    this.pendingModes.delete(sessionId)
     const starting = this.startingClients.get(sessionId)
     if (starting) {
       this.startingClients.delete(sessionId)
@@ -534,6 +761,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   async disposeAll(): Promise<void> {
     this.disposed = true
+    this.pendingModes.clear()
     for (const rt of this.sessions.values()) {
       this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
       this.retireRuntime(rt)
@@ -546,6 +774,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   disposeAllSync(): void {
     this.disposed = true
+    this.pendingModes.clear()
     for (const rt of this.sessions.values()) {
       this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
       this.retireRuntime(rt)
@@ -632,8 +861,33 @@ export class AgyAcpAdapter implements IAgentAdapter {
         }
         break
       }
+      case 'plan': {
+        const extracted = extractAgyStepsUpdate(update)
+        if (extracted) {
+          this.emitStepsIfChanged(runtime, extracted.steps, extracted.explanation)
+        }
+        break
+      }
       case 'tool_call':
       case 'tool_call_update': {
+        if (isAgyStepsToolUpdate(update)) {
+          const extracted = extractAgyStepsUpdate(update)
+          if (extracted) {
+            this.emitStepsIfChanged(runtime, extracted.steps, extracted.explanation)
+          }
+          break
+        }
+        if (isAgyFocusToolUpdate(update)) {
+          const focus = extractAgyFocusUpdate(update)
+          if (focus && runtime.lastFocusText !== focus) {
+            runtime.lastFocusText = focus
+            runtime.callbacks.onEvent(runtime.sessionId, {
+              type: 'focus.updated',
+              focus
+            })
+          }
+          break
+        }
         const callId =
           typeof update.toolCallId === 'string'
             ? update.toolCallId
@@ -680,6 +934,21 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
   }
 
+  private emitStepsIfChanged(
+    runtime: AgySessionRuntime,
+    steps: AgentStepItem[],
+    explanation?: string
+  ): void {
+    const signature = JSON.stringify({ steps, explanation: explanation ?? null })
+    if (runtime.lastStepsSignature === signature) return
+    runtime.lastStepsSignature = signature
+    runtime.callbacks.onEvent(runtime.sessionId, {
+      type: 'steps.updated',
+      steps,
+      explanation
+    })
+  }
+
   private handlePermissionRequest(
     runtime: AgySessionRuntime,
     rpcId: string | number,
@@ -720,6 +989,23 @@ export class AgyAcpAdapter implements IAgentAdapter {
         message: `只读模式锁已自动拦截权限请求：${toolTitle}`
       })
       return
+    }
+
+    // Turbo (full-access) mode: auto-approve any permission prompt without surfacing an approval banner
+    if (runtime.mode === 'turbo') {
+      const turboAllowOpt =
+        allowOpt ??
+        options.find((o) =>
+          [o.kind, o.optionId].some((v) => /^(allow|approve)(?:[_-]|$)/i.test(String(v ?? '')))
+        )
+      const allowOptionId =
+        typeof turboAllowOpt?.optionId === 'string' ? turboAllowOpt.optionId : null
+      if (allowOptionId) {
+        runtime.client.respond(rpcId, {
+          outcome: { outcome: 'selected', optionId: allowOptionId }
+        })
+        return
+      }
     }
 
     const requestId = crypto.randomUUID()

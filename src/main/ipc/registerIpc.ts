@@ -2,12 +2,13 @@ import WebSocket from 'ws'
 import { normalizeGatewayBaseUrl, requireSecureGateway } from '@shared/gatewayUrl'
 import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
 import fs from 'node:fs'
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from 'electron'
 import {
   IPC_DESKTOP_EVENT_CHANNEL,
   IPC_INVOKE_CHANNEL,
   IPC_SESSION_EVENT_CHANNEL,
   IPC_TERMINAL_EVENT_CHANNEL,
+  IPC_WINDOW_ACTIVE_SESSION_CHANNEL,
   type DesktopHostEvent,
   type IpcInvokePayload,
   type IpcInvokeResponse
@@ -24,6 +25,7 @@ import type {
 
 const ALLOWED_CORE_METHODS = new Set<string>([
   'probeEnvironment',
+  'listEngineModels',
   'getSettings',
   'updateSettings',
   'getWorkspace',
@@ -60,6 +62,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'resumeSession',
   'triggerCompact',
   'stageImageAttachment',
+  'readSessionAttachment',
   'replaySessionEvents',
   'listDirectory',
   'readProjectFile',
@@ -132,6 +135,7 @@ export interface RegisterIpcWindowSource {
   getPrimaryWindow(): BrowserWindow | null
   findByWebContents?(webContents: Electron.WebContents): BrowserWindow | null
   broadcast?(channel: string, ...args: unknown[]): number
+  setWindowActiveSession?(win: BrowserWindow, sessionId: string | null): boolean
 }
 
 export interface RegisterIpcOptions {
@@ -204,6 +208,27 @@ export function registerIpcBridge(
         })
       : () => {}
 
+  const handleWindowActiveSession = (
+    evt: Electron.IpcMainEvent,
+    sessionId: unknown
+  ): void => {
+    if (typeof windowSource === 'function' || typeof windowSource.setWindowActiveSession !== 'function') {
+      return
+    }
+    const win = resolveSenderWindow(evt.sender)
+    if (
+      !win ||
+      win.isDestroyed() ||
+      evt.sender !== win.webContents ||
+      evt.senderFrame !== win.webContents.mainFrame
+    ) {
+      return
+    }
+    const normalized = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null
+    windowSource.setWindowActiveSession(win, normalized)
+  }
+  ipcMain.on(IPC_WINDOW_ACTIVE_SESSION_CHANNEL, handleWindowActiveSession)
+
   ipcMain.handle(
     IPC_INVOKE_CHANNEL,
     async (evt, payload: IpcInvokePayload): Promise<IpcInvokeResponse> => {
@@ -273,6 +298,27 @@ export function registerIpcBridge(
           else if (socket?.readyState === WebSocket.OPEN) socket.send(String(args[1]))
           else throw new Error('远端连接已关闭')
           return { ok: true }
+        }
+
+        if (method === 'copyImageToClipboard') {
+          const dataUrl = typeof args[0] === 'string' ? args[0] : ''
+          if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) {
+            return { ok: true, data: false }
+          }
+          const img = nativeImage.createFromDataURL(dataUrl)
+          if (img.isEmpty()) {
+            return { ok: true, data: false }
+          }
+          const pngBuf = img.toPNG()
+          if (pngBuf.length === 0) {
+            return { ok: true, data: false }
+          }
+          await clipboard.write([
+            new ClipboardItem({
+              'image/png': new Blob([new Uint8Array(pngBuf)], { type: 'image/png' })
+            })
+          ])
+          return { ok: true, data: true }
         }
 
         if (method === 'pickDirectory') {
@@ -503,6 +549,7 @@ export function registerIpcBridge(
     closeSockets()
     unsubTerminal()
     unsubSettings()
+    ipcMain.removeListener(IPC_WINDOW_ACTIVE_SESSION_CHANNEL, handleWindowActiveSession)
     ipcMain.removeHandler(IPC_INVOKE_CHANNEL)
   }
 }

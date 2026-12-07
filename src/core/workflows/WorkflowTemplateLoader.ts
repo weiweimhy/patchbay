@@ -16,7 +16,7 @@ export interface WorkflowTemplateLoadError {
 }
 
 const VALID_ENGINES = new Set<EngineId>(['agy', 'codex'])
-const VALID_MODES = new Set<UnifiedMode>(['read-only', 'approve-edits', 'auto'])
+const VALID_MODES = new Set<UnifiedMode>(['read-only', 'approve-edits', 'auto', 'turbo'])
 const VALID_EXECUTORS = new Set<WorkflowStepExecutor>(['adapter', 'codex-exec'])
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const STEP_REF_REGEX = /\{\{\s*step:([a-zA-Z0-9_-]+)\s*\}\}/g
@@ -144,7 +144,7 @@ export function parseAndValidateWorkflowTemplate(
     const mode = stepObj.mode as UnifiedMode
     if (!VALID_MODES.has(mode)) {
       throw new Error(
-        `模板 ${id} 步骤 ${stepId} 的 mode 必须为 read-only、approve-edits 或 auto`
+        `模板 ${id} 步骤 ${stepId} 的 mode 必须为 read-only、approve-edits、auto 或 turbo`
       )
     }
 

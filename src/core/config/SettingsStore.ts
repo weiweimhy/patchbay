@@ -316,7 +316,9 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
         ? input.defaultModel.trim()
         : null,
     defaultMode:
-      input.defaultMode === 'read-only' || input.defaultMode === 'auto'
+      input.defaultMode === 'read-only' ||
+      input.defaultMode === 'auto' ||
+      input.defaultMode === 'turbo'
         ? input.defaultMode
         : 'approve-edits',
     autoCompact: {

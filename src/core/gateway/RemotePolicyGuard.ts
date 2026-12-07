@@ -7,13 +7,13 @@ import type {
 } from '@shared/gateway'
 
 const readOnly = new Set([
-  'probeEnvironment', 'getSettings', 'getWorkspace', 'getSessionMessages', 'getSessionRuntime',
+  'probeEnvironment', 'listEngineModels', 'getSettings', 'getWorkspace', 'getSessionMessages', 'getSessionRuntime',
   'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
   'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats', 'listWorkflowTemplates',
   'getWorkflowRun', 'listWorkflowRuns', 'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
-  'exportSessionMarkdown', 'exportUsageReport'
+  'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])
 const controlled = new Set([
   'createSession', 'updateSession', 'switchEmptySessionEngine', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
@@ -93,10 +93,13 @@ export class RemotePolicyGuard {
         if (!record(input) || (input.mode != null && !modes.has(input.mode))) return deny('L1')
         if (method === 'createSession' && (Object.keys(input).some(key => !sessionCreate.has(key)) ||
             (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
-        // Omitting mode must not inherit an automatic host/session default.
+        // Omitting mode must not inherit an automatic or unsandboxed turbo host/session default.
         if (config.forceApprovalForRemote) {
           const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : input.mode ?? inheritedMode
           return allow('L1', [{ ...input, mode: mode === 'read-only' ? 'read-only' : 'approve-edits' }])
+        }
+        if (input.mode == null && inheritedMode === 'turbo') {
+          return allow('L1', [{ ...input, mode: 'auto' }])
         }
         break
       }

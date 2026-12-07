@@ -1,4 +1,6 @@
 import type {
+  AgentStepItem,
+  AgentStepStatus,
   EngineId,
   ModelOption,
   RateLimitInfo,
@@ -157,6 +159,9 @@ export interface PluginDockSettings {
   autoHibernateMinutes: number | null
 }
 
+export type ChatStepStatus = AgentStepStatus
+export type ChatStepItem = AgentStepItem
+
 export interface ChatToolCallItem {
   callId: string
   name: string
@@ -179,6 +184,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system' | 'checkpoint'
   content: string
   thinking?: string
+  steps?: ChatStepItem[]
+  stepsExplanation?: string
   toolCalls?: ChatToolCallItem[]
   warnings?: string[]
   attachments?: StagedAttachment[]

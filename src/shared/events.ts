@@ -1,8 +1,15 @@
 export type EngineId = 'agy' | 'codex'
 
-export type UnifiedMode = 'read-only' | 'approve-edits' | 'auto'
+export type UnifiedMode = 'read-only' | 'approve-edits' | 'auto' | 'turbo'
 
 export type UnifiedErrorCode = 'process-exited' | 'heartbeat-timeout' | 'unknown'
+
+export type AgentStepStatus = 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed'
+
+export interface AgentStepItem {
+  title: string
+  status: AgentStepStatus
+}
 
 export interface ModelOption {
   id: string
@@ -101,6 +108,8 @@ export type UnifiedEvent =
   | { type: 'turn.started'; turnId: string }
   | { type: 'text.delta'; text: string }
   | { type: 'thinking.delta'; text: string }
+  | { type: 'steps.updated'; steps: AgentStepItem[]; explanation?: string }
+  | { type: 'focus.updated'; focus: string }
   | {
       type: 'tool.call'
       callId: string

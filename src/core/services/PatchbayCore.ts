@@ -138,6 +138,7 @@ import {
 } from '../workflows/WorkflowOrchestrator'
 import { WorkflowTemplateLoader } from '../workflows/WorkflowTemplateLoader'
 import { ProbeService } from './ProbeService'
+import { ModelDiscoveryService } from './ModelDiscoveryService'
 import { SessionMessageStore } from './SessionMessageStore'
 import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
 
@@ -152,6 +153,7 @@ export interface PatchbayCoreOptions {
   terminals?: TerminalManager
   codexExec?: CodexExecAdapter
   probeService?: ProbeService
+  modelDiscoveryService?: ModelDiscoveryService
   tunnelProbeService?: TunnelProbeService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
@@ -169,13 +171,16 @@ interface ActiveTurnBuffer {
   startedAt: number
   text: string
   thinking: string
+  steps: NonNullable<ChatMessage['steps']>
+  stepsExplanation?: string
+  focus?: string
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
   latestUsage?: UnifiedUsage
 }
 
 function modePrivilegeRank(mode: UnifiedMode): number {
-  return mode === 'auto' ? 2 : mode === 'approve-edits' ? 1 : 0
+  return mode === 'turbo' ? 3 : mode === 'auto' ? 2 : mode === 'approve-edits' ? 1 : 0
 }
 
 /**
@@ -201,6 +206,7 @@ export class PatchbayCore {
   public readonly database: PatchbayDatabase
   public readonly repo: PatchbayRepository
   public readonly probe: ProbeService
+  public readonly modelDiscovery: ModelDiscoveryService
   public readonly tunnelProbe: TunnelProbeService
   public readonly files: FileTreeService
   public readonly vcs: VcsService
@@ -275,6 +281,7 @@ export class PatchbayCore {
     })
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
+    this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService()
     this.files = new FileTreeService(this.paths)
     this.vcs = new VcsService(this.paths, this.settings)
@@ -482,6 +489,23 @@ export class PatchbayCore {
   async probeEnvironment(): Promise<EnvironmentProbeResult> {
     const cfg = this.settings.get()
     return this.probe.probeAll({ svnPath: cfg.svnPath })
+  }
+
+  async listEngineModels(
+    engine: EngineId,
+    options?: { refresh?: boolean }
+  ): Promise<ModelOption[]> {
+    const forceRefresh = options?.refresh === true
+    if (!forceRefresh) {
+      const existing = this.modelsByEngine.get(engine)
+      if (existing && existing.length > 0) return existing
+    }
+    const discovered = await this.modelDiscovery.discover(engine, { refresh: forceRefresh })
+    if (discovered.length > 0) {
+      this.modelsByEngine.set(engine, discovered)
+      return discovered
+    }
+    return this.modelsByEngine.get(engine) ?? []
   }
 
   getSettings(): PatchbaySettings {
@@ -935,8 +959,32 @@ export class PatchbayCore {
     this.modeVersionBySession.set(sessionId, (this.modeVersionBySession.get(sessionId) ?? 0) + 1)
     // Confirm underlying engine accepted the mode BEFORE persisting to DB
     await this.adapters[session.engine].setMode(sessionId, mode)
-    const updated = this.repo.updateSession(sessionId, { mode })
+    let updated = this.repo.updateSession(sessionId, { mode })
     this.modeVersionBySession.set(sessionId, (this.modeVersionBySession.get(sessionId) ?? 0) + 1)
+    if (mode === 'turbo') {
+      const turn = this.activeTurns.get(sessionId)
+      const pendingMap = this.approvalsBySession.get(sessionId)
+      if (
+        pendingMap &&
+        pendingMap.size > 0 &&
+        turn?.isRemoteTriggered !== true &&
+        turn?.forceApproval !== true
+      ) {
+        const pendingIds = [...pendingMap.keys()].filter(
+          (reqId) => !this.pendingWorkflowApprovals.has(reqId)
+        )
+        for (const requestId of pendingIds) {
+          await this.resolveApproval({ sessionId, requestId, decision: 'allow' })
+        }
+        const remaining = this.approvalsBySession.get(sessionId)?.size ?? 0
+        if (remaining === 0 && !this.activeTurns.has(sessionId)) {
+          const latest = this.repo.getSession(sessionId)
+          if (latest && (latest.status === 'waiting-approval' || latest.status === 'running')) {
+            updated = this.repo.updateSession(sessionId, { status: 'idle' })
+          }
+        }
+      }
+    }
     return updated
   }
 
@@ -1000,6 +1048,7 @@ export class PatchbayCore {
       startedAt: Date.now(),
       text: '',
       thinking: '',
+      steps: [],
       toolCalls: [],
       warnings: []
     }
@@ -1371,6 +1420,7 @@ export class PatchbayCore {
       const hasPartialOutput =
         turn.text.length > 0 ||
         turn.thinking.length > 0 ||
+        turn.steps.length > 0 ||
         turn.toolCalls.length > 0 ||
         turn.warnings.length > 0
       const isCancelled = stopReason.toLowerCase() === 'cancelled' || stopReason.toLowerCase() === 'canceled'
@@ -1384,6 +1434,8 @@ export class PatchbayCore {
           role: 'assistant',
           content: turn.text,
           thinking: turn.thinking || undefined,
+          steps: turn.steps.length > 0 ? turn.steps : undefined,
+          stepsExplanation: turn.steps.length > 0 ? turn.stepsExplanation : undefined,
           toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
           warnings: warnings.length > 0 ? warnings : undefined,
           usage,
@@ -1532,6 +1584,19 @@ export class PatchbayCore {
     base64Data: string
   }): StagedAttachment {
     return this.files.stageImageAttachment(input)
+  }
+
+  readSessionAttachment(input: {
+    sessionId: string
+    absPath: string
+    mimeType?: string
+  }): { dataUrl: string; mimeType: string; size: number } | null {
+    if (!input || typeof input.sessionId !== 'string' || typeof input.absPath !== 'string') {
+      return null
+    }
+    const session = this.repo.getSession(input.sessionId)
+    if (!session) return null
+    return this.files.readSessionAttachment(input)
   }
 
   exportSessionMarkdown(
@@ -1839,9 +1904,10 @@ export class PatchbayCore {
     maxTotalTokens?: number | null
     maxStepsExecuted?: number | null
   }): Promise<WorkflowRunState> {
+    this.assertSessionAvailable(input.sessionId)
     this.remoteTriggeredWorkflowSessions.add(input.sessionId)
     try {
-      const run = await this.startWorkflow(input)
+      const run = await this.workflows.startWorkflow({ ...input, forbidTurbo: true })
       this.remoteTriggeredWorkflowRuns.add(run.runId)
       return run
     } finally {
@@ -1869,7 +1935,9 @@ export class PatchbayCore {
     forceApproval = false
   ): Promise<WorkflowRunState> {
     this.remoteTriggeredWorkflowRuns.add(runId)
-    return this.retryWorkflowStep(runId, stepId, forceApproval)
+    const run = this.workflows.getRun(runId)
+    if (run) this.assertSessionAvailable(run.sessionId)
+    return this.workflows.retryStep(runId, stepId, forceApproval, true)
   }
 
   async abortWorkflow(runId: string): Promise<WorkflowRunState> {
@@ -2347,6 +2415,7 @@ export class PatchbayCore {
           const session = this.repo.getSession(sessionId)
           if (session) {
             this.modelsByEngine.set(session.engine, event.models)
+            this.modelDiscovery.seedCache(session.engine, event.models)
           }
         }
         if (event.rateLimit) {
@@ -2370,6 +2439,22 @@ export class PatchbayCore {
       }
       case 'thinking.delta': {
         if (turn) turn.thinking += event.text
+        break
+      }
+      case 'steps.updated': {
+        if (turn) {
+          turn.steps = event.steps.slice(0, 50).map((s) => ({
+            title: s.title.slice(0, 240),
+            status: s.status
+          }))
+          turn.stepsExplanation = event.explanation ? event.explanation.slice(0, 240) : undefined
+        }
+        break
+      }
+      case 'focus.updated': {
+        if (turn) {
+          turn.focus = event.focus.slice(0, 160)
+        }
         break
       }
       case 'tool.call': {
@@ -2406,6 +2491,44 @@ export class PatchbayCore {
           })
           this.handleAdapterEvent(project, sessionId, {
             type: 'warning', message: `只读模式锁已在核心层拦截权限请求：${event.summary}`
+          })
+          return
+        }
+        if (
+          session?.mode === 'turbo' &&
+          turn?.isRemoteTriggered !== true &&
+          turn?.forceApproval !== true
+        ) {
+          const resolvedAt = Date.now()
+          const key = JSON.stringify([sessionId, event.requestId])
+          const completion = Promise.resolve()
+            .then(() =>
+              this.adapters[session.engine].respondApproval(sessionId, event.requestId, 'allow')
+            )
+            .catch(() => {
+              if (!this.dbClosed) {
+                this.emitSessionEvent(sessionId, {
+                  type: 'warning',
+                  message: `完全权限模式自动放行响应未能送达 Adapter（${event.summary}）。`
+                })
+              }
+            })
+          this.resolvedApprovals.set(key, {
+            sessionId,
+            decision: 'allow',
+            resolvedBy: 'local',
+            resolvedAt,
+            completion
+          })
+          if (this.resolvedApprovals.size > 500) {
+            this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
+          }
+          this.emitSessionEvent(sessionId, {
+            type: 'approval.resolved',
+            requestId: event.requestId,
+            decision: 'allow',
+            resolvedBy: 'local',
+            resolvedAt
           })
           return
         }

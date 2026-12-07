@@ -1,0 +1,235 @@
+import { execFile } from 'node:child_process'
+import os from 'node:os'
+import { promisify } from 'node:util'
+import type { EngineId, ModelOption } from '@shared/events'
+import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
+import { JsonRpcStdioClient, type JsonRpcStdioClientOptions } from '@core/adapters/JsonRpcStdioClient'
+import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
+import type { ProbeCommandRunner } from './ProbeService'
+
+const execFileAsync = promisify(execFile)
+
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+}
+
+/**
+ * Parses `agy models` stdout lines (`<model-id>\t<Display Label>`), skipping status banners.
+ */
+export function parseAgyModelsOutput(stdout: string): ModelOption[] {
+  const seen = new Set<string>()
+  const models: ModelOption[] = []
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const tabIdx = line.indexOf('\t')
+    if (tabIdx <= 0) continue
+    const id = line.slice(0, tabIdx).trim()
+    const label = line.slice(tabIdx + 1).trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    models.push({
+      id,
+      label: label || id
+    })
+  }
+  return models
+}
+
+/**
+ * Parses Codex `model/list` JSON-RPC result into Patchbay's engine-agnostic `ModelOption[]`.
+ */
+export function parseCodexModelListResult(raw: unknown): ModelOption[] {
+  const res = asRecord(raw)
+  const data = Array.isArray(res.data) ? res.data : []
+  const seen = new Set<string>()
+  const models: ModelOption[] = []
+  for (const item of data) {
+    const rec = asRecord(item)
+    if (rec.hidden === true) continue
+    const id =
+      typeof rec.model === 'string' && rec.model.trim()
+        ? rec.model.trim()
+        : typeof rec.id === 'string' && rec.id.trim()
+          ? rec.id.trim()
+          : ''
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const label =
+      typeof rec.displayName === 'string' && rec.displayName.trim()
+        ? rec.displayName.trim()
+        : id
+    const description =
+      typeof rec.description === 'string' && rec.description.trim()
+        ? rec.description.trim()
+        : undefined
+    const efforts = Array.isArray(rec.supportedReasoningEfforts)
+      ? rec.supportedReasoningEfforts
+          .map((entry) => asRecord(entry).reasoningEffort)
+          .filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : []
+    const defaultThoughtLevel =
+      typeof rec.defaultReasoningEffort === 'string' && rec.defaultReasoningEffort
+        ? rec.defaultReasoningEffort
+        : undefined
+    models.push({
+      id,
+      label,
+      description,
+      thoughtLevels: efforts.length > 0 ? efforts : undefined,
+      defaultThoughtLevel
+    })
+  }
+  return models
+}
+
+async function defaultAgyCommandRunner(
+  command: string,
+  args: string[],
+  timeoutMs = 15_000
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  try {
+    const spec = resolveTrustedExecutable(command)
+    const { stdout, stderr } = await execFileAsync(spec.command, [...spec.argsPrefix, ...args], {
+      timeout: timeoutMs,
+      windowsHide: true,
+      shell: false,
+      encoding: 'utf8'
+    })
+    return { stdout: stdout ?? '', stderr: stderr ?? '', exitCode: 0 }
+  } catch (err: unknown) {
+    const e = err as {
+      stdout?: string
+      stderr?: string
+      code?: number | string
+      message?: string
+    }
+    return {
+      stdout: e.stdout ?? '',
+      stderr: e.stderr ?? e.message ?? 'Command failed',
+      exitCode: typeof e.code === 'number' ? e.code : 1
+    }
+  }
+}
+
+export interface ModelDiscoveryServiceOptions {
+  agyRunner?: ProbeCommandRunner
+  codexClientOptions?: JsonRpcStdioClientOptions
+  cacheTtlMs?: number
+  agyTimeoutMs?: number
+  codexTimeoutMs?: number
+}
+
+interface CachedEngineModels {
+  models: ModelOption[]
+  fetchedAt: number
+}
+
+/**
+ * Discovers available models directly from local CLIs (`agy models` / `codex app-server model/list`)
+ * before any chat session is started, with TTL caching and in-flight deduplication.
+ */
+export class ModelDiscoveryService {
+  private readonly agyRunner: ProbeCommandRunner
+  private readonly codexClientOptions?: JsonRpcStdioClientOptions
+  private readonly cacheTtlMs: number
+  private readonly agyTimeoutMs: number
+  private readonly codexTimeoutMs: number
+  private readonly cache = new Map<EngineId, CachedEngineModels>()
+  private readonly inFlight = new Map<EngineId, Promise<ModelOption[]>>()
+
+  constructor(options: ModelDiscoveryServiceOptions = {}) {
+    this.agyRunner = options.agyRunner ?? defaultAgyCommandRunner
+    this.codexClientOptions = options.codexClientOptions
+    this.cacheTtlMs = options.cacheTtlMs ?? 10 * 60_000
+    this.agyTimeoutMs = options.agyTimeoutMs ?? 15_000
+    this.codexTimeoutMs = options.codexTimeoutMs ?? 12_000
+  }
+
+  getCached(engine: EngineId): ModelOption[] | null {
+    const hit = this.cache.get(engine)
+    if (!hit) return null
+    if (Date.now() - hit.fetchedAt > this.cacheTtlMs) return null
+    return hit.models
+  }
+
+  seedCache(engine: EngineId, models: ModelOption[]): void {
+    if (models.length === 0) return
+    this.cache.set(engine, { models, fetchedAt: Date.now() })
+  }
+
+  async discover(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]> {
+    const forceRefresh = options?.refresh === true
+    if (!forceRefresh) {
+      const cached = this.getCached(engine)
+      if (cached && cached.length > 0) return cached
+    }
+
+    const existing = this.inFlight.get(engine)
+    if (existing) return existing
+
+    const promise = (engine === 'agy' ? this.discoverAgy() : this.discoverCodex())
+      .then((models) => {
+        if (models.length > 0) {
+          this.cache.set(engine, { models, fetchedAt: Date.now() })
+        }
+        return models
+      })
+      .catch(() => {
+        // Best-effort discovery: fall back to stale cache if available, otherwise empty
+        return this.cache.get(engine)?.models ?? []
+      })
+      .finally(() => {
+        if (this.inFlight.get(engine) === promise) {
+          this.inFlight.delete(engine)
+        }
+      })
+
+    this.inFlight.set(engine, promise)
+    return promise
+  }
+
+  private async discoverAgy(): Promise<ModelOption[]> {
+    const res = await this.agyRunner('agy', ['models'], this.agyTimeoutMs)
+    if (res.exitCode !== 0 && !res.stdout.trim()) return []
+    return parseAgyModelsOutput(res.stdout)
+  }
+
+  private async discoverCodex(): Promise<ModelOption[]> {
+    const client = new JsonRpcStdioClient(
+      'codex',
+      ['app-server'],
+      os.tmpdir(),
+      {
+        onNotification: () => {},
+        onServerRequest: (rpcId) => {
+          client.respondError(rpcId, -32601, 'Not supported during model discovery')
+        }
+      },
+      undefined,
+      this.codexClientOptions
+    )
+
+    client.start()
+    try {
+      // Invariant #4: Always pin capabilities.experimentalApi = false
+      const initParams: InitializeParams = {
+        clientInfo: {
+          name: 'patchbay',
+          title: 'Patchbay',
+          version: '0.1.0'
+        },
+        capabilities: {
+          experimentalApi: false,
+          requestAttestation: false
+        }
+      }
+      await client.request('initialize', initParams, this.codexTimeoutMs)
+      client.notify('initialized', {})
+      const res = await client.request('model/list', { includeHidden: false }, this.codexTimeoutMs)
+      return parseCodexModelListResult(res)
+    } finally {
+      await client.kill().catch(() => {})
+    }
+  }
+}

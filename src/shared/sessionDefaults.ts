@@ -16,7 +16,9 @@ export function normalizeModelId(raw: string | null | undefined): string | null 
 }
 
 export function normalizeNullableUnifiedMode(raw: unknown): UnifiedMode | null {
-  return raw === 'read-only' || raw === 'approve-edits' || raw === 'auto' ? raw : null
+  return raw === 'read-only' || raw === 'approve-edits' || raw === 'auto' || raw === 'turbo'
+    ? raw
+    : null
 }
 
 /**
@@ -27,7 +29,7 @@ export function normalizeNullableUnifiedMode(raw: unknown): UnifiedMode | null {
  *          -> settings.defaultModel (when target engine matches settings.defaultEngine)
  *          -> null (CLI default)
  * - mode: project.defaultMode -> settings.defaultMode -> 'approve-edits'
- *   (degraded from 'auto' to 'approve-edits' when canUseAutoMode is false)
+ *   (degraded from 'turbo'/'auto' when canUseTurboMode or canUseAutoMode is false)
  */
 export function resolveProjectSessionDefaults(
   project: Partial<Pick<Project, 'defaultEngine' | 'defaultModel' | 'defaultMode'>> | null | undefined,
@@ -35,6 +37,7 @@ export function resolveProjectSessionDefaults(
   opts?: {
     targetEngine?: EngineId
     canUseAutoMode?: boolean
+    canUseTurboMode?: boolean
   }
 ): EffectiveProjectSessionDefaults {
   const globalEngine: EngineId = settings?.defaultEngine === 'codex' ? 'codex' : 'agy'
@@ -70,8 +73,12 @@ export function resolveProjectSessionDefaults(
     modeSource = 'fallback'
   }
 
-  const mode: UnifiedMode =
-    opts?.canUseAutoMode === false && rawMode === 'auto' ? 'approve-edits' : rawMode
+  let mode: UnifiedMode = rawMode
+  if (opts?.canUseAutoMode === false && (mode === 'auto' || mode === 'turbo')) {
+    mode = 'approve-edits'
+  } else if (opts?.canUseTurboMode === false && mode === 'turbo') {
+    mode = 'auto'
+  }
 
   return {
     engine,

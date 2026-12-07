@@ -3,6 +3,7 @@ import type {
   EngineId,
   RateLimitInfo,
   UnifiedEvent,
+  UnifiedMode,
   UnifiedUsage,
   WorkflowRunState,
   WorkflowStepExecutor,
@@ -59,6 +60,7 @@ export interface WorkflowOrchestratorDeps {
 
 export interface StartWorkflowInput {
   forceApproval?: boolean
+  forbidTurbo?: boolean
   sessionId: string
   templateId: string
   taskPrompt: string
@@ -83,6 +85,16 @@ interface StepExecutionOutcome {
 
 const STEP_REF_REGEX = /\{\{\s*step:([a-zA-Z0-9_-]+)\s*\}\}/g
 const OUTPUT_PREVIEW_MAX_LEN = 320
+
+function effectiveWorkflowStepMode(
+  mode: UnifiedMode,
+  forceApproval: boolean,
+  forbidTurbo: boolean
+): UnifiedMode {
+  if (forceApproval && (mode === 'auto' || mode === 'turbo')) return 'approve-edits'
+  if (forbidTurbo && mode === 'turbo') return 'auto'
+  return mode
+}
 
 function cloneRunState(run: WorkflowRunState): WorkflowRunState {
   return {
@@ -192,6 +204,7 @@ export class WorkflowOrchestrator {
   private readonly runsBySession = new Map<string, string[]>()
   private readonly activeRunBySession = new Map<string, string>()
   private readonly activeControls = new Map<string, ActiveRunControl>()
+  private readonly forbidTurboRuns = new Set<string>()
 
   constructor(private readonly deps: WorkflowOrchestratorDeps) {}
 
@@ -275,6 +288,10 @@ export class WorkflowOrchestrator {
 
     const runId = crypto.randomUUID()
     const now = Date.now()
+    const forbidTurbo = input.forbidTurbo === true
+    if (forbidTurbo) {
+      this.forbidTurboRuns.add(runId)
+    }
     const run: WorkflowRunState = {
       forceApproval: input.forceApproval === true,
       runId,
@@ -297,7 +314,7 @@ export class WorkflowOrchestrator {
         name: step.name,
         engine: step.engine,
         executor: resolveStepExecutor(step),
-        mode: input.forceApproval && step.mode === 'auto' ? 'approve-edits' : step.mode,
+        mode: effectiveWorkflowStepMode(step.mode, input.forceApproval === true, forbidTurbo),
         continueOnError: step.continueOnError,
         parallelGroup: step.parallelGroup ?? null,
         status: 'pending',
@@ -326,7 +343,12 @@ export class WorkflowOrchestrator {
     return cloneRunState(run)
   }
 
-  async retryStep(runId: string, stepId: string, forceApproval = false): Promise<WorkflowRunState> {
+  async retryStep(
+    runId: string,
+    stepId: string,
+    forceApproval = false,
+    forbidTurbo = false
+  ): Promise<WorkflowRunState> {
     const run = this.runs.get(runId)
     if (!run) {
       throw new Error(`Workflow run not found: ${runId}`)
@@ -362,6 +384,7 @@ export class WorkflowOrchestrator {
     const blocked = run.steps.slice(0, stepIndex).find(s => !s.continueOnError && s.status !== 'completed')
     if (blocked) throw new Error(`请先从未完成的必需上游步骤 ${blocked.stepId} 重试。`)
     if (forceApproval) run.forceApproval = true
+    if (forbidTurbo) this.forbidTurboRuns.add(runId)
 
     // Reset target step and all downstream steps while preserving completed upstream outputs
     const outputs = this.outputsByRunId.get(runId) ?? new Map<string, string>()
@@ -437,6 +460,7 @@ export class WorkflowOrchestrator {
       this.runs.delete(runId)
       this.templatesByRunId.delete(runId)
       this.outputsByRunId.delete(runId)
+      this.forbidTurboRuns.delete(runId)
       for (const key of [...this.attemptsByRunStep.keys()]) {
         if (key.startsWith(`${runId}:`)) this.attemptsByRunStep.delete(key)
       }
@@ -641,7 +665,12 @@ export class WorkflowOrchestrator {
     control: ActiveRunControl
   ): Promise<StepExecutionOutcome> {
     const stepState = run.steps[stepIndex]
-    if (run.forceApproval && step.mode === 'auto') step = { ...step, mode: 'approve-edits' }
+    const resolvedStepMode = effectiveWorkflowStepMode(
+      step.mode,
+      run.forceApproval === true,
+      this.forbidTurboRuns.has(run.runId)
+    )
+    if (resolvedStepMode !== step.mode) step = { ...step, mode: resolvedStepMode }
     stepState.mode = step.mode
     const executor = resolveStepExecutor(step)
     const attemptKey = `${run.runId}:${step.id}`
@@ -784,7 +813,7 @@ export class WorkflowOrchestrator {
                   void adapter.respondApproval(stepSessionId, event.requestId, 'deny')
                   break
                 }
-                if (!run.forceApproval && step.mode === 'auto') {
+                if (!run.forceApproval && (step.mode === 'auto' || step.mode === 'turbo')) {
                   void adapter.respondApproval(stepSessionId, event.requestId, 'allow')
                   break
                 }

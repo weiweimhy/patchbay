@@ -85,6 +85,8 @@ export interface RemoteCapabilityFlags {
   isRemote: boolean
   canUseAutoMode: boolean
   autoModeReason: string | null
+  canUseTurboMode: boolean
+  turboModeReason: string | null
   canDiscardOrRevert: boolean
   discardReason: string | null
   canCommitVcs: boolean
@@ -513,6 +515,8 @@ export function deriveRemoteCapabilities(
       isRemote: false,
       canUseAutoMode: true,
       autoModeReason: null,
+      canUseTurboMode: true,
+      turboModeReason: null,
       canDiscardOrRevert: true,
       discardReason: null,
       canCommitVcs: true,
@@ -548,6 +552,8 @@ export function deriveRemoteCapabilities(
     autoModeReason: canUseAutoMode
       ? null
       : '主机已开启「远端强制审批」，禁止在远端切换至自动执行模式',
+    canUseTurboMode: false,
+    turboModeReason: '远端连接模式下禁止开启完全权限模式，请在主机端操作',
     canDiscardOrRevert,
     discardReason: canDiscardOrRevert
       ? null

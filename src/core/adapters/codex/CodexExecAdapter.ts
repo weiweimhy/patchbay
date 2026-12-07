@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { UnifiedEvent, UnifiedMode, UnifiedUsage } from '@shared/events'
+import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { terminateProcessTree, terminateProcessTreeSync } from '../../utils/processTree'
 import { resolveTrustedExecutable } from '../../utils/resolveExecutable'
 import {
@@ -86,8 +87,12 @@ export class CodexExecError extends Error {
   }
 }
 
-export function mapModeToCodexExecSandbox(mode: UnifiedMode): 'read-only' | 'workspace-write' {
-  return mode === 'read-only' ? 'read-only' : 'workspace-write'
+export function mapModeToCodexExecSandbox(
+  mode: UnifiedMode
+): 'read-only' | 'workspace-write' | 'danger-full-access' {
+  if (mode === 'read-only') return 'read-only'
+  if (mode === 'turbo') return 'danger-full-access'
+  return 'workspace-write'
 }
 
 export function buildCodexExecArgs(params: {
@@ -102,11 +107,10 @@ export function buildCodexExecArgs(params: {
     mapModeToCodexExecSandbox(params.mode),
     '--skip-git-repo-check'
   ]
-  const model = params.model?.trim()
+  const { model, thoughtLevel } = resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
   if (model) {
     args.push('--model', model)
   }
-  const thoughtLevel = params.thoughtLevel?.trim()
   if (thoughtLevel) {
     args.push('-c', `model_reasoning_effort=${JSON.stringify(thoughtLevel)}`)
   }

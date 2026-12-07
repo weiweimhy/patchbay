@@ -27,6 +27,31 @@ const SEARCH_IGNORED_DIRS = new Set([
 ])
 
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024 // 2MB
+const MAX_ATTACHMENT_READ_BYTES = 20 * 1024 * 1024 // 20MB
+
+const RASTER_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.avif': 'image/avif',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff'
+}
+
+function resolveSafeRasterImageMime(absPath: string, hint?: string): string | null {
+  const ext = path.extname(absPath).toLowerCase()
+  const fromExt = RASTER_IMAGE_MIME_BY_EXT[ext]
+  if (fromExt) return fromExt
+  const normalized = (hint ?? '').trim().toLowerCase()
+  if (normalized.startsWith('image/') && !normalized.includes('svg')) {
+    return normalized
+  }
+  return null
+}
 
 export function normalizeRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
@@ -353,6 +378,41 @@ export class FileTreeService {
       fileName: input.fileName || safeName,
       absPath,
       mimeType: input.mimeType || 'image/png',
+      size: buf.length
+    }
+  }
+
+  readSessionAttachment(input: {
+    sessionId: string
+    absPath: string
+    mimeType?: string
+  }): { dataUrl: string; mimeType: string; size: number } | null {
+    if (!input.sessionId || !input.absPath || !path.isAbsolute(input.absPath)) {
+      return null
+    }
+    const tmpDir = this.paths.sessionTmpDir(input.sessionId)
+    let safePath: string
+    try {
+      safePath = resolveSafeProjectPath(tmpDir, input.absPath)
+    } catch {
+      return null
+    }
+    if (!fs.existsSync(safePath)) return null
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(safePath)
+    } catch {
+      return null
+    }
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_ATTACHMENT_READ_BYTES) {
+      return null
+    }
+    const mimeType = resolveSafeRasterImageMime(safePath, input.mimeType)
+    if (!mimeType) return null
+    const buf = fs.readFileSync(safePath)
+    return {
+      dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      mimeType,
       size: buf.length
     }
   }

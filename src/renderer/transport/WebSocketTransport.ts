@@ -903,6 +903,15 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   probeEnvironment = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['probeEnvironment']>>>('probeEnvironment')
+  listEngineModels = (
+    engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
+    options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listEngineModels']>>>(
+      'listEngineModels',
+      engine,
+      options
+    )
   getSettings = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSettings']>>>('getSettings')
   updateSettings = (patch: Parameters<IPatchbayTransport['updateSettings']>[0]) =>
@@ -1044,6 +1053,13 @@ export class WebSocketTransport implements IPatchbayTransport {
   stageImageAttachment = (input: Parameters<IPatchbayTransport['stageImageAttachment']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['stageImageAttachment']>>>(
       'stageImageAttachment',
+      input
+    )
+  readSessionAttachment = (
+    input: Parameters<NonNullable<IPatchbayTransport['readSessionAttachment']>>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<NonNullable<IPatchbayTransport['readSessionAttachment']>>>>(
+      'readSessionAttachment',
       input
     )
   exportSessionMarkdown = (

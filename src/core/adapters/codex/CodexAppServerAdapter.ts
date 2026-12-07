@@ -4,7 +4,9 @@ import {
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
-import type { ModelOption, UnifiedMode, UnifiedUsage } from '@shared/events'
+import type { AgentStepItem, AgentStepStatus, ModelOption, UnifiedMode, UnifiedUsage } from '@shared/events'
+import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
+import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
 import type { ReviewDecision } from './generated/ReviewDecision'
@@ -16,6 +18,7 @@ import type { SandboxPolicy } from './generated/v2/SandboxPolicy'
 import type { ThreadCompactStartParams } from './generated/v2/ThreadCompactStartParams'
 import type { ThreadStartParams } from './generated/v2/ThreadStartParams'
 import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification'
+import type { TurnPlanUpdatedNotification } from './generated/v2/TurnPlanUpdatedNotification'
 import type { TurnStartParams } from './generated/v2/TurnStartParams'
 import type { UserInput } from './generated/v2/UserInput'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
@@ -64,6 +67,12 @@ export function mapModeToCodexPolicy(mode: UnifiedMode, cwd: string): CodexModeP
         approvalPolicy: 'on-request',
         sandboxPolicy: { type: 'readOnly', networkAccess: false }
       }
+    case 'turbo':
+      return {
+        sandbox: 'danger-full-access',
+        approvalPolicy: 'never',
+        sandboxPolicy: { type: 'dangerFullAccess' }
+      }
     case 'auto':
       return {
         sandbox: 'workspace-write',
@@ -98,6 +107,47 @@ function asRecord(v: unknown): Record<string, unknown> {
 
 function toNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+function mapCodexPlanStepStatus(status: unknown): AgentStepStatus {
+  switch (status) {
+    case 'completed':
+      return 'done'
+    case 'inProgress':
+    case 'in_progress':
+      return 'in_progress'
+    case 'failed':
+      return 'failed'
+    case 'skipped':
+      return 'skipped'
+    case 'pending':
+    default:
+      return 'pending'
+  }
+}
+
+export function extractCodexPlanSteps(
+  raw: unknown
+): { steps: AgentStepItem[]; explanation?: string } | null {
+  const notif = asRecord(raw) as Partial<TurnPlanUpdatedNotification>
+  if (!Array.isArray(notif.plan)) return null
+  const steps: AgentStepItem[] = []
+  for (const entry of notif.plan) {
+    if (steps.length >= 50) break
+    const rec = asRecord(entry)
+    const title = typeof rec.step === 'string' ? rec.step.trim() : ''
+    if (!title) continue
+    steps.push({
+      title: clampBoundedText(title, 240),
+      status: mapCodexPlanStepStatus(rec.status)
+    })
+  }
+  if (steps.length === 0) return null
+  const explanation =
+    typeof notif.explanation === 'string' && notif.explanation.trim()
+      ? clampBoundedText(notif.explanation.trim(), 240)
+      : undefined
+  return { steps, explanation }
 }
 
 export class CodexAppServerAdapter implements IAgentAdapter {
@@ -207,11 +257,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
 
       if (!threadId) {
+        const { model: resolvedModel } = resolveAdapterModelAndEffort(params.model)
         const startParams: ThreadStartParams = {
           cwd: params.cwd,
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
-          model: params.model ?? null
+          model: resolvedModel
         }
         const started = asRecord(await client.request('thread/start', startParams))
         const threadObj = asRecord(started.thread)
@@ -296,14 +347,18 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       })
     })
 
+    const { model: resolvedModel, thoughtLevel: resolvedEffort } = resolveAdapterModelAndEffort(
+      params.model,
+      params.thoughtLevel
+    )
     const turnParams: TurnStartParams = {
       threadId: runtime.threadId,
       input: inputs,
       cwd: params.cwd,
       approvalPolicy: policy.approvalPolicy,
       sandboxPolicy: policy.sandboxPolicy,
-      model: params.model ?? null,
-      effort: (params.thoughtLevel as ReasoningEffort | null | undefined) ?? null
+      model: resolvedModel,
+      effort: (resolvedEffort as ReasoningEffort | null | undefined) ?? null
     }
 
     try {
@@ -345,9 +400,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     const prevMode = runtime.mode
-    const isDowngrade =
-      (prevMode === 'auto' && mode !== 'auto') ||
-      (prevMode === 'approve-edits' && mode === 'read-only')
+    const rank = (m: UnifiedMode): number =>
+      m === 'turbo' ? 3 : m === 'auto' ? 2 : m === 'approve-edits' ? 1 : 0
+    const isDowngrade = rank(mode) < rank(prevMode)
     if (isDowngrade) {
       if (!runtime.activeTurnId && runtime.startingTurnPromise) {
         runtime.pendingDowngradeInterrupt = true
@@ -563,6 +618,17 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         }
         break
       }
+      case 'turn/plan/updated': {
+        const extracted = extractCodexPlanSteps(rawParams)
+        if (extracted) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'steps.updated',
+            steps: extracted.steps,
+            explanation: extracted.explanation
+          })
+        }
+        break
+      }
       case 'thread/tokenUsage/updated': {
         const notif = rawParams as ThreadTokenUsageUpdatedNotification
         const last = notif?.tokenUsage?.last
@@ -720,6 +786,14 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         return
       }
 
+      // Turbo (full-access) mode: auto-accept any server approval request without prompting
+      if (runtime.mode === 'turbo') {
+        const isLegacy = method === 'execCommandApproval' || method === 'applyPatchApproval'
+        const decision: ReviewDecision | 'accept' = isLegacy ? 'approved' : 'accept'
+        runtime.client.respond(rpcId, { decision })
+        return
+      }
+
       const requestId = crypto.randomUUID()
       runtime.approvals.set(requestId, { rpcId, method })
       // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
@@ -738,47 +812,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   private async fetchAvailableModels(runtime: CodexSessionRuntime): Promise<void> {
     try {
-      const res = asRecord(
-        await runtime.client.request('model/list', { includeHidden: false }, 10_000)
-      )
+      const res = await runtime.client.request('model/list', { includeHidden: false }, 10_000)
       if (this.sessions.get(runtime.sessionId) !== runtime) return
-      const data = Array.isArray(res.data) ? res.data : []
-      const models: ModelOption[] = []
-      for (const item of data) {
-        const rec = asRecord(item)
-        if (rec.hidden === true) continue
-        const id =
-          typeof rec.model === 'string' && rec.model.trim()
-            ? rec.model.trim()
-            : typeof rec.id === 'string' && rec.id.trim()
-              ? rec.id.trim()
-              : ''
-        if (!id) continue
-        const label =
-          typeof rec.displayName === 'string' && rec.displayName.trim()
-            ? rec.displayName.trim()
-            : id
-        const description =
-          typeof rec.description === 'string' && rec.description.trim()
-            ? rec.description.trim()
-            : undefined
-        const efforts = Array.isArray(rec.supportedReasoningEfforts)
-          ? rec.supportedReasoningEfforts
-              .map((entry) => asRecord(entry).reasoningEffort)
-              .filter((v): v is string => typeof v === 'string' && v.length > 0)
-          : []
-        const defaultThoughtLevel =
-          typeof rec.defaultReasoningEffort === 'string' && rec.defaultReasoningEffort
-            ? rec.defaultReasoningEffort
-            : undefined
-        models.push({
-          id,
-          label,
-          description,
-          thoughtLevels: efforts.length > 0 ? efforts : undefined,
-          defaultThoughtLevel
-        })
-      }
+      const models = parseCodexModelListResult(res)
       if (models.length > 0) {
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'session.meta',

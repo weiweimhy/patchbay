@@ -50,6 +50,26 @@ export function formatWatchdogActivityLabel(event: UnifiedEvent): string | null 
       return '正在思考'
     case 'text.delta':
       return '正在生成回复'
+    case 'focus.updated': {
+      const cleanFocus = event.focus.replace(/\s+/g, ' ').trim()
+      if (!cleanFocus) return null
+      return cleanFocus.length > MAX_TOOL_LABEL_CHARS
+        ? `${cleanFocus.slice(0, MAX_TOOL_LABEL_CHARS - 1)}…`
+        : cleanFocus
+    }
+    case 'steps.updated': {
+      const active = event.steps.find((s) => s.status === 'in_progress')
+      if (active?.title.trim()) {
+        const cleanTitle = active.title.replace(/\s+/g, ' ').trim()
+        const shortTitle =
+          cleanTitle.length > MAX_TOOL_LABEL_CHARS
+            ? `${cleanTitle.slice(0, MAX_TOOL_LABEL_CHARS - 1)}…`
+            : cleanTitle
+        return `推进步骤：${shortTitle}`
+      }
+      const doneCount = event.steps.filter((s) => s.status === 'done').length
+      return `更新步骤（${doneCount}/${event.steps.length}）`
+    }
     case 'tool.call': {
       const cleanName = event.name.replace(/\s+/g, ' ').trim()
       const shortName =

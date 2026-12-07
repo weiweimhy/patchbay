@@ -1,6 +1,7 @@
 import type {
   EngineId,
   EventEnvelope,
+  ModelOption,
   TerminalEvent,
   UnifiedMode,
   WorkflowRunState
@@ -91,6 +92,7 @@ export interface WorkspaceSnapshot {
 export interface IPatchbayTransport {
   // Environment & Settings
   probeEnvironment(): Promise<EnvironmentProbeResult>
+  listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   getSettings(): Promise<PatchbaySettings>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<PatchbaySettings>
   pickDirectory(): Promise<string | null>
@@ -195,6 +197,12 @@ export interface IPatchbayTransport {
     mimeType: string
     base64Data: string
   }): Promise<StagedAttachment>
+  readSessionAttachment?(input: {
+    sessionId: string
+    absPath: string
+    mimeType?: string
+  }): Promise<{ dataUrl: string; mimeType: string; size: number } | null>
+  copyImageToClipboard?(dataUrl: string): Promise<boolean>
   exportSessionMarkdown(
     sessionId: string,
     options: MarkdownExportOptions,

@@ -1,5 +1,6 @@
 import type { WebSocketLike } from './WebSocketTransport'
 import type { IPatchbayTransport } from '@shared/transport'
+import { registerNativeImageClipboardCopier } from '../utils/clipboard'
 import {
   createTransportProxy,
   getActiveTransport,
@@ -20,6 +21,11 @@ export function getLocalPathForFile(file: File): string | null {
   return typeof p === 'string' && p.trim() ? p.trim() : null
 }
 
+export function reportLocalActiveSession(sessionId: string | null): void {
+  if (typeof window === 'undefined') return
+  window.patchbayApi?.reportActiveSession?.(sessionId)
+}
+
 type UnwrapPromise<T> = T extends Promise<infer U> ? U : T
 
 function invoke<T>(method: string, ...args: unknown[]): Promise<UnwrapPromise<T>> {
@@ -32,6 +38,10 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<UnwrapPromise<T>
  */
 export class ElectronIpcTransport implements IPatchbayTransport {
   probeEnvironment = () => invoke<ReturnType<IPatchbayTransport['probeEnvironment']>>('probeEnvironment')
+  listEngineModels = (
+    engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
+    options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['listEngineModels']>>('listEngineModels', engine, options)
   getSettings = () => invoke<ReturnType<IPatchbayTransport['getSettings']>>('getSettings')
   updateSettings = (patch: Parameters<IPatchbayTransport['updateSettings']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['updateSettings']>>('updateSettings', patch)
@@ -117,6 +127,15 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<void>('triggerCompact', sessionId, reason)
   stageImageAttachment = (input: Parameters<IPatchbayTransport['stageImageAttachment']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['stageImageAttachment']>>('stageImageAttachment', input)
+  readSessionAttachment = (
+    input: Parameters<NonNullable<IPatchbayTransport['readSessionAttachment']>>[0]
+  ) =>
+    invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['readSessionAttachment']>>>>(
+      'readSessionAttachment',
+      input
+    )
+  copyImageToClipboard = (dataUrl: string) =>
+    invoke<boolean>('copyImageToClipboard', dataUrl)
   exportSessionMarkdown = (
     sessionId: string,
     options: Parameters<IPatchbayTransport['exportSessionMarkdown']>[1],
@@ -379,6 +398,12 @@ export const defaultLocalTransport: IPatchbayTransport = new ElectronIpcTranspor
 setActiveTransport(defaultLocalTransport, hasLocalIpcBridge() ? 'local-ipc' : 'remote-ws')
 
 export const transport: IPatchbayTransport = createTransportProxy()
+
+if (hasLocalIpcBridge()) {
+  registerNativeImageClipboardCopier((pngDataUrl) =>
+    invoke<boolean>('copyImageToClipboard', pngDataUrl)
+  )
+}
 
 export function createDesktopGatewaySocket(url: string): WebSocketLike {
   const api = window.patchbayApi
