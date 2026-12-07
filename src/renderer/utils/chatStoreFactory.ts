@@ -1,8 +1,9 @@
 import { create } from 'zustand'
-import type { EventEnvelope, ModelOption, RateLimitInfo, UnifiedMode, UnifiedUsage } from '@shared/events'
+import type { EngineId, EventEnvelope, ModelOption, RateLimitInfo, UnifiedMode, UnifiedUsage } from '@shared/events'
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
   ChatMessage,
+  ChatStepItem,
   ChatToolCallItem,
   PendingApproval,
   SessionRecoverableError,
@@ -76,6 +77,9 @@ export interface StreamingTurnState {
   turnId: string
   text: string
   thinking: string
+  steps: ChatStepItem[]
+  stepsExplanation?: string
+  focus?: string
   toolCalls: ChatToolCallItem[]
   warnings: string[]
 }
@@ -91,6 +95,8 @@ export interface ChatState {
   usageSummaryBySession: Record<string, SessionUsageSummary | undefined>
   liveUsageBySession: Record<string, UnifiedUsage | undefined>
   modelsBySession: Record<string, ModelOption[]>
+  modelsByEngine: Partial<Record<EngineId, ModelOption[]>>
+  modelsLoadingByEngine: Partial<Record<EngineId, boolean>>
   rateLimitBySession: Record<string, RateLimitInfo | undefined>
   approvalsBySession: Record<string, PendingApproval[]>
   lastSeqBySession: Record<string, number>
@@ -105,6 +111,7 @@ export interface ChatState {
   stalledBySession: Record<string, TurnStallInfo | null>
 
   loadSession(sessionId: string): Promise<void>
+  loadEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   reset(): void
   applySnapshotSync(payload: {
     sessionId: string
@@ -145,7 +152,7 @@ export interface ChatStoreDeps {
     | 'resumeSession'
     | 'triggerCompact'
   > &
-    Partial<Pick<IPatchbayTransport, 'resetTurnWatchdog'>>
+    Partial<Pick<IPatchbayTransport, 'resetTurnWatchdog' | 'listEngineModels'>>
   refreshWorkspace: () => Promise<void>
 }
 
@@ -155,6 +162,7 @@ export function createChatStore(deps: ChatStoreDeps) {
   const snapshotVersions = new Map<string, number>()
   const approvalVersions = new Map<string, number>()
   const loadSeqBySession = new Map<string, number>()
+  const engineModelRequests = new Map<EngineId, Promise<ModelOption[]>>()
   const localSendErrorBySession = new Set<string>()
   let generation = 0
   return create<ChatState>((set, get) => ({
@@ -163,6 +171,8 @@ export function createChatStore(deps: ChatStoreDeps) {
     usageSummaryBySession: {},
     liveUsageBySession: {},
     modelsBySession: {},
+    modelsByEngine: {},
+    modelsLoadingByEngine: {},
     rateLimitBySession: {},
     approvalsBySession: {},
     lastSeqBySession: {},
@@ -182,6 +192,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       snapshotVersions.clear()
       approvalVersions.clear()
       loadSeqBySession.clear()
+      engineModelRequests.clear()
       localSendErrorBySession.clear()
       set({
         messagesBySession: {},
@@ -189,6 +200,8 @@ export function createChatStore(deps: ChatStoreDeps) {
         usageSummaryBySession: {},
         liveUsageBySession: {},
         modelsBySession: {},
+        modelsByEngine: {},
+        modelsLoadingByEngine: {},
         rateLimitBySession: {},
         approvalsBySession: {},
         lastSeqBySession: {},
@@ -202,6 +215,53 @@ export function createChatStore(deps: ChatStoreDeps) {
         recoverableErrorBySession: {},
         stalledBySession: {}
       })
+    },
+
+    async loadEngineModels(engine, options) {
+      if (!transport.listEngineModels) {
+        return get().modelsByEngine[engine] ?? []
+      }
+      const forceRefresh = options?.refresh === true
+      const cached = get().modelsByEngine[engine]
+      if (!forceRefresh && cached && cached.length > 0) {
+        return cached
+      }
+      const inFlight = engineModelRequests.get(engine)
+      if (inFlight && !forceRefresh) {
+        return inFlight
+      }
+      const requestGen = generation
+      set((state) => ({
+        modelsLoadingByEngine: { ...state.modelsLoadingByEngine, [engine]: true }
+      }))
+      const promise = transport
+        .listEngineModels(engine, { refresh: forceRefresh })
+        .then((models) => {
+          if (requestGen !== generation) return models
+          set((state) => ({
+            modelsByEngine:
+              models.length > 0
+                ? { ...state.modelsByEngine, [engine]: models }
+                : state.modelsByEngine,
+            modelsLoadingByEngine: { ...state.modelsLoadingByEngine, [engine]: false }
+          }))
+          return models
+        })
+        .catch(() => {
+          if (requestGen === generation) {
+            set((state) => ({
+              modelsLoadingByEngine: { ...state.modelsLoadingByEngine, [engine]: false }
+            }))
+          }
+          return get().modelsByEngine[engine] ?? []
+        })
+        .finally(() => {
+          if (engineModelRequests.get(engine) === promise) {
+            engineModelRequests.delete(engine)
+          }
+        })
+      engineModelRequests.set(engine, promise)
+      return promise
     },
 
     async loadSession(sessionId) {
@@ -335,6 +395,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           turnId: '',
           text: '',
           thinking: '',
+          steps: [],
           toolCalls: [],
           warnings: []
         }
@@ -374,6 +435,9 @@ export function createChatStore(deps: ChatStoreDeps) {
                   turnId: event.turnId,
                   text: '',
                   thinking: '',
+                  steps: [],
+                  stepsExplanation: undefined,
+                  focus: undefined,
                   toolCalls: [],
                   warnings: []
                 }
@@ -395,6 +459,31 @@ export function createChatStore(deps: ChatStoreDeps) {
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, thinking: currentStream.thinking + event.text }
+              }
+            }
+          case 'steps.updated':
+            return {
+              lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...currentStream,
+                  steps: event.steps,
+                  stepsExplanation: event.explanation
+                }
+              }
+            }
+          case 'focus.updated':
+            return {
+              lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...currentStream,
+                  focus: event.focus
+                }
               }
             }
           case 'tool.call': {

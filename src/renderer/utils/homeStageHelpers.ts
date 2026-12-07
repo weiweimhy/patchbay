@@ -79,9 +79,11 @@ export function resolveInitialQuickLaunchPrefs(input: {
   activeProject: Partial<Pick<Project, 'defaultEngine' | 'defaultModel' | 'defaultMode'>> | null | undefined
   probe: EnvironmentProbeResult | null | undefined
   canUseAutoMode: boolean
+  canUseTurboMode?: boolean
 }): { engine: EngineId; model: string | null; mode: UnifiedMode } {
   const base = resolveProjectSessionDefaults(input.activeProject, input.settings, {
-    canUseAutoMode: input.canUseAutoMode
+    canUseAutoMode: input.canUseAutoMode,
+    canUseTurboMode: input.canUseTurboMode
   })
   const preferredEngine: EngineId = base.engine
 
@@ -102,22 +104,32 @@ export function resolveInitialQuickLaunchPrefs(input: {
       ? base
       : resolveProjectSessionDefaults(input.activeProject, input.settings, {
           targetEngine: engine,
-          canUseAutoMode: input.canUseAutoMode
+          canUseAutoMode: input.canUseAutoMode,
+          canUseTurboMode: input.canUseTurboMode
         })
 
   return { engine, model: finalDefaults.model, mode: finalDefaults.mode }
 }
 
 /**
- * Collects unique discovered ModelOptions for a target engine across loaded sessions,
- * enabling the Quick Launcher model picker to reuse live session model metadata.
+ * Collects unique discovered ModelOptions for a target engine across proactive CLI discovery
+ * (`modelsByEngine`) and loaded sessions (`modelsBySession`), enabling all pickers to show
+ * real selectable models immediately without waiting for a first chat turn.
  */
 export function collectKnownModelsForEngine(
   engine: EngineId,
   sessions: readonly Pick<Session, 'id' | 'engine'>[],
-  modelsBySession: Readonly<Record<string, ModelOption[] | undefined>>
+  modelsBySession: Readonly<Record<string, ModelOption[] | undefined>>,
+  modelsByEngine?: Readonly<Partial<Record<EngineId, ModelOption[] | undefined>>>
 ): ModelOption[] {
   const byId = new Map<string, ModelOption>()
+  const direct = modelsByEngine?.[engine]
+  if (direct) {
+    for (const model of direct) {
+      if (!model?.id || byId.has(model.id)) continue
+      byId.set(model.id, model)
+    }
+  }
   for (const sess of sessions) {
     if (sess.engine !== engine) continue
     const list = modelsBySession[sess.id]

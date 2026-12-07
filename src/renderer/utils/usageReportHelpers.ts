@@ -112,12 +112,39 @@ export function validateCustomDateRange(
   return null
 }
 
+function trimTrailingDecimalZeros(formatted: string): string {
+  return formatted.includes('.') ? formatted.replace(/\.?0+$/, '') : formatted
+}
+
 export function formatTokenCompact(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return '0'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
+  if (value >= 999_950_000) {
+    const b = value / 1_000_000_000
+    const digits = b >= 100 ? 0 : b >= 10 ? 1 : 2
+    return `${trimTrailingDecimalZeros(b.toFixed(digits))}B`
+  }
+  if (value >= 999_950) {
+    const m = value / 1_000_000
+    const digits = m >= 100 ? 0 : m >= 10 ? 1 : 2
+    return `${trimTrailingDecimalZeros(m.toFixed(digits))}M`
+  }
+  if (value >= 1_000) {
+    return `${trimTrailingDecimalZeros((value / 1_000).toFixed(1))}k`
+  }
   return String(Math.round(value))
+}
+
+export function formatContextWindow(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return '0'
+  const rounded = Math.round(value)
+  // Recognize standard binary power-of-2 context windows (e.g., 1,048,576 -> 1M, 524,288 -> 512k, 131,072 -> 128k)
+  if (rounded >= 1_048_576 && rounded % 1_048_576 === 0) {
+    return `${rounded / 1_048_576}M`
+  }
+  if (rounded >= 16_384 && rounded < 1_048_576 && rounded % 1024 === 0 && rounded % 1000 !== 0) {
+    return `${rounded / 1024}k`
+  }
+  return formatTokenCompact(rounded)
 }
 
 export function formatTokenExact(value: number | null | undefined): string {
@@ -408,10 +435,10 @@ export function formatContextUsageCell(
   if (!hasUsed && !hasWindow) return '—'
   if (hasUsed && hasWindow) {
     const pct = Math.min(100, Math.round((contextUsed / contextWindow) * 100))
-    return `${formatTokenCompact(contextUsed)} / ${formatTokenCompact(contextWindow)} (${pct}%)`
+    return `${formatTokenCompact(contextUsed)} / ${formatContextWindow(contextWindow)} (${pct}%)`
   }
   if (hasUsed) return formatTokenCompact(contextUsed)
-  return `— / ${formatTokenCompact(contextWindow)}`
+  return `— / ${formatContextWindow(contextWindow)}`
 }
 
 interface DownloadAnchorLike {

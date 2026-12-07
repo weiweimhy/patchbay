@@ -1,4 +1,14 @@
-import type { ChatToolCallItem } from '@shared/types'
+import type { ChatStepItem, ChatToolCallItem } from '@shared/types'
+
+export interface AgentStepsSummary {
+  total: number
+  doneCount: number
+  inProgressCount: number
+  pendingCount: number
+  failedCount: number
+  skippedCount: number
+  activeStep: ChatStepItem | null
+}
 
 export interface ToolCallSummary {
   title: string
@@ -252,6 +262,47 @@ export function formatElapsedDuration(totalSeconds: number): string {
   return `${minutes}m ${String(seconds).padStart(2, '0')}s`
 }
 
+export function summarizeAgentSteps(steps: ChatStepItem[]): AgentStepsSummary {
+  let doneCount = 0
+  let inProgressCount = 0
+  let pendingCount = 0
+  let failedCount = 0
+  let skippedCount = 0
+  let activeStep: ChatStepItem | null = null
+
+  for (const step of steps) {
+    switch (step.status) {
+      case 'done':
+        doneCount++
+        break
+      case 'in_progress':
+        inProgressCount++
+        if (!activeStep) activeStep = step
+        break
+      case 'failed':
+        failedCount++
+        break
+      case 'skipped':
+        skippedCount++
+        break
+      case 'pending':
+      default:
+        pendingCount++
+        break
+    }
+  }
+
+  return {
+    total: steps.length,
+    doneCount,
+    inProgressCount,
+    pendingCount,
+    failedCount,
+    skippedCount,
+    activeStep
+  }
+}
+
 /**
  * Resolves a concise phase label for the live streaming header so the user
  * immediately knows whether the model is starting, thinking, running tools, or writing.
@@ -259,9 +310,17 @@ export function formatElapsedDuration(totalSeconds: number): string {
 export function resolveStreamingPhaseLabel(streaming: {
   text: string
   thinking: string
+  focus?: string
+  steps?: Pick<ChatStepItem, 'title' | 'status'>[]
   toolCalls: Pick<ChatToolCallItem, 'status'>[]
 }): string {
   if (streaming.text.trim().length > 0) return '正在输出…'
+  const focus = streaming.focus ? collapseWhitespace(streaming.focus) : ''
+  if (focus.length > 0) return truncateText(focus, 48)
+  const activeStep = streaming.steps?.find((s) => s.status === 'in_progress')
+  if (activeStep?.title.trim()) {
+    return truncateText(collapseWhitespace(activeStep.title), 48)
+  }
   if (streaming.toolCalls.some((tc) => tc.status === 'running')) return '正在执行工具…'
   if (streaming.thinking.trim().length > 0) return '正在思考…'
   return '正在启动…'

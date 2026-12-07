@@ -9,6 +9,8 @@ export interface TurnOutlineItem {
   messageIndex: number
   /** Concise single-line title extracted from the user prompt */
   title: string
+  /** Concise plain-text summary extracted from the assistant reply (or checkpoint) in this turn */
+  replyPreview: string
   /** Unix ms timestamp of the user prompt */
   createdAt: number
   /** Total tool calls invoked by assistant replies in this turn */
@@ -34,11 +36,39 @@ export interface TurnOutlineItem {
 }
 
 const DEFAULT_MAX_TITLE_LENGTH = 72
+const DEFAULT_MAX_REPLY_PREVIEW_LENGTH = 140
 const ERROR_WARNING_RE =
   /error|fail|failed|exception|timeout|crash|abort|报错|失败|异常|超时|崩溃|中止/i
 
 export function isErrorLikeWarning(warning: string): boolean {
   return ERROR_WARNING_RE.test(warning)
+}
+
+export function extractTurnReplyPreview(
+  content: string,
+  maxLength = DEFAULT_MAX_REPLY_PREVIEW_LENGTH
+): string {
+  if (!content) return ''
+  const cleaned = content
+    .replace(/```[a-zA-Z0-9_-]*\r?\n?/g, ' ')
+    .replace(/```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!cleaned) return ''
+  if (cleaned.length <= maxLength) return cleaned
+  return `${cleaned.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
 export function extractTurnOutlineTitle(
@@ -85,6 +115,8 @@ export function buildTurnOutline(messages: readonly ChatMessage[]): TurnOutlineI
   interface MutableTurn {
     item: TurnOutlineItem
     searchParts: string[]
+    assistantPreview: string
+    checkpointPreview: string
   }
 
   const turns: MutableTurn[] = []
@@ -104,6 +136,7 @@ export function buildTurnOutline(messages: readonly ChatMessage[]): TurnOutlineI
           messageId: msg.id,
           messageIndex: i,
           title,
+          replyPreview: '',
           createdAt: msg.createdAt,
           toolCallCount: 0,
           errorToolCallCount: 0,
@@ -116,7 +149,9 @@ export function buildTurnOutline(messages: readonly ChatMessage[]): TurnOutlineI
           assistantReplyCount: 0,
           searchText: ''
         },
-        searchParts: [`#${turnNumber}`, title, msg.content ?? '']
+        searchParts: [`#${turnNumber}`, title, msg.content ?? ''],
+        assistantPreview: '',
+        checkpointPreview: ''
       }
       if (msg.attachments && msg.attachments.length > 0) {
         for (const att of msg.attachments) {
@@ -132,6 +167,10 @@ export function buildTurnOutline(messages: readonly ChatMessage[]): TurnOutlineI
 
     if (msg.role === 'assistant') {
       current.item.assistantReplyCount += 1
+      const preview = extractTurnReplyPreview(msg.content ?? '')
+      if (preview) {
+        current.assistantPreview = preview
+      }
 
       if (msg.toolCalls && msg.toolCalls.length > 0) {
         current.item.toolCallCount += msg.toolCalls.length
@@ -169,11 +208,15 @@ export function buildTurnOutline(messages: readonly ChatMessage[]): TurnOutlineI
       }
       if (msg.checkpoint?.summaryMarkdown) {
         current.searchParts.push(msg.checkpoint.summaryMarkdown.slice(0, 300))
+        const cpPreview = extractTurnReplyPreview(msg.checkpoint.summaryMarkdown)
+        if (cpPreview) {
+          current.checkpointPreview = cpPreview
+        }
       }
     }
   }
 
-  return turns.map(({ item, searchParts }) => {
+  return turns.map(({ item, searchParts, assistantPreview, checkpointPreview }) => {
     if (item.hasCheckpoint) {
       searchParts.push('checkpoint 压缩 检查点')
     }
@@ -185,6 +228,7 @@ export function buildTurnOutline(messages: readonly ChatMessage[]): TurnOutlineI
     }
     return {
       ...item,
+      replyPreview: assistantPreview || checkpointPreview || '',
       searchText: searchParts.join('\n').toLowerCase()
     }
   })
@@ -236,4 +280,44 @@ export function formatTurnOutlineTime(createdAt: number): string {
   } catch {
     return ''
   }
+}
+
+/**
+ * Formats a timestamp as `YYYY年M月D日 HH:mm` for hover preview cards.
+ */
+export function formatTurnOutlineDateTime(createdAt: number): string {
+  if (!Number.isFinite(createdAt) || createdAt <= 0) return ''
+  const d = new Date(createdAt)
+  if (Number.isNaN(d.getTime())) return ''
+  const year = d.getFullYear()
+  const month = d.getMonth() + 1
+  const day = d.getDate()
+  const hours = String(d.getHours()).padStart(2, '0')
+  const minutes = String(d.getMinutes()).padStart(2, '0')
+  return `${year}年${month}月${day}日 ${hours}:${minutes}`
+}
+
+/**
+ * Resolves which turn outline item should be marked active based on the current
+ * top visible message index (or bottom-pinned state).
+ */
+export function resolveActiveTurnMessageId(
+  items: readonly TurnOutlineItem[],
+  visibleMessageIndex: number,
+  isAtBottom = false
+): string | null {
+  if (items.length === 0) return null
+  if (isAtBottom) {
+    return items[items.length - 1]!.messageId
+  }
+  let matched = items[0]!.messageId
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    if (item.messageIndex <= visibleMessageIndex) {
+      matched = item.messageId
+    } else {
+      break
+    }
+  }
+  return matched
 }

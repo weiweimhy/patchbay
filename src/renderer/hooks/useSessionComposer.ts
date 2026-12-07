@@ -9,6 +9,7 @@ import {
 } from 'react'
 import type { StagedAttachment } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
+import { primeSessionAttachmentPreview } from '../utils/attachmentPreviewCache'
 import {
   clearPersistedDrafts,
   DRAFT_DEBOUNCE_MS,
@@ -72,8 +73,13 @@ export function useSessionComposer(
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
     toDraftTextRecord(persistedMapRef.current ?? {})
   )
-  const [files, setFiles] = useState<Record<string, StagedAttachment[]>>({})
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({})
+  const [attachmentState, setAttachmentState] = useState<{
+    filesBySession: Record<string, StagedAttachment[]>
+    previewUrls: Record<string, string>
+  }>({
+    filesBySession: {},
+    previewUrls: {}
+  })
   const [stagingCountBySession, setStagingCountBySession] = useState<Record<string, number>>({})
   const [historyBySession, setHistoryBySession] = useState<Record<string, string[]>>({})
   const persistTimerRef = useRef<number | null>(null)
@@ -133,12 +139,6 @@ export function useSessionComposer(
     }
   }, [])
 
-  // Prune base64 preview URLs whenever attachments are removed or sent/cleared,
-  // while sparing attachments currently in-flight during send so rollback keeps thumbnails intact.
-  useEffect(() => {
-    setPreviewUrls((prev) => pruneOrphanPreviewUrls(prev, files, submittingIdsRef.current))
-  }, [files])
-
   const setDraft = useCallback(
     (next: SetStateAction<string>, target = key) => {
       setDrafts((prev) => {
@@ -163,10 +163,24 @@ export function useSessionComposer(
 
   const setAttachments = useCallback(
     (next: SetStateAction<StagedAttachment[]>, target = key) => {
-      setFiles((prev) => ({
-        ...prev,
-        [target]: typeof next === 'function' ? next(prev[target] ?? []) : next
-      }))
+      setAttachmentState((prev) => {
+        const currentList = prev.filesBySession[target] ?? []
+        const nextList = typeof next === 'function' ? next(currentList) : next
+        if (nextList === currentList) return prev
+        const nextFilesBySession: Record<string, StagedAttachment[]> = {
+          ...prev.filesBySession,
+          [target]: nextList
+        }
+        const nextPreviewUrls = pruneOrphanPreviewUrls(
+          prev.previewUrls,
+          nextFilesBySession,
+          submittingIdsRef.current
+        )
+        return {
+          filesBySession: nextFilesBySession,
+          previewUrls: nextPreviewUrls
+        }
+      })
     },
     [key]
   )
@@ -185,11 +199,17 @@ export function useSessionComposer(
       }
     }
     if (removedAny) {
-      setFiles((currentFiles) => {
-        setPreviewUrls((prev) =>
-          pruneOrphanPreviewUrls(prev, currentFiles, submittingIdsRef.current)
+      setAttachmentState((prev) => {
+        const nextPreviewUrls = pruneOrphanPreviewUrls(
+          prev.previewUrls,
+          prev.filesBySession,
+          submittingIdsRef.current
         )
-        return currentFiles
+        if (nextPreviewUrls === prev.previewUrls) return prev
+        return {
+          ...prev,
+          previewUrls: nextPreviewUrls
+        }
       })
     }
   }, [])
@@ -204,28 +224,15 @@ export function useSessionComposer(
       for (const att of restoredList) {
         submittingIdsRef.current.delete(att.id)
       }
-      setFiles((prevFiles) => {
-        const merged = mergeRestoredAttachmentsAndPreviews(
-          prevFiles,
-          {},
+      setAttachmentState((prev) =>
+        mergeRestoredAttachmentsAndPreviews(
+          prev.filesBySession,
+          prev.previewUrls,
           targetSessionId,
           restoredList,
           previewSnapshot
         )
-        return merged.filesBySession
-      })
-      setPreviewUrls((prevUrls) => {
-        const nextUrls = { ...prevUrls }
-        let changed = false
-        for (const att of restoredList) {
-          const snap = previewSnapshot[att.id]
-          if (snap && nextUrls[att.id] !== snap) {
-            nextUrls[att.id] = snap
-            changed = true
-          }
-        }
-        return changed ? nextUrls : prevUrls
-      })
+      )
     },
     []
   )
@@ -283,8 +290,26 @@ export function useSessionComposer(
             })
             .then(
               (staged) => {
-                setPreviewUrls((prev) => ({ ...prev, [staged.id]: dataUrl }))
-                setAttachments((prev) => [...prev, staged], target)
+                primeSessionAttachmentPreview(target, staged.absPath, dataUrl)
+                setAttachmentState((prev) => {
+                  const existing = prev.filesBySession[target] ?? []
+                  if (existing.some((item) => item.id === staged.id)) {
+                    return {
+                      filesBySession: prev.filesBySession,
+                      previewUrls: { ...prev.previewUrls, [staged.id]: dataUrl }
+                    }
+                  }
+                  return {
+                    filesBySession: {
+                      ...prev.filesBySession,
+                      [target]: [...existing, staged]
+                    },
+                    previewUrls: {
+                      ...prev.previewUrls,
+                      [staged.id]: dataUrl
+                    }
+                  }
+                })
               },
               (err) => onError(err instanceof Error ? err.message : String(err))
             )
@@ -316,15 +341,25 @@ export function useSessionComposer(
   const removeAttachment = useCallback(
     (attachmentId: string, target = key) => {
       submittingIdsRef.current.delete(attachmentId)
-      setAttachments((prev) => prev.filter((a) => a.id !== attachmentId), target)
-      setPreviewUrls((prev) => {
-        if (!(attachmentId in prev)) return prev
-        const next = { ...prev }
-        delete next[attachmentId]
-        return next
+      setAttachmentState((prev) => {
+        const currentList = prev.filesBySession[target] ?? []
+        const nextList = currentList.filter((a) => a.id !== attachmentId)
+        const nextFilesBySession =
+          nextList.length === currentList.length
+            ? prev.filesBySession
+            : { ...prev.filesBySession, [target]: nextList }
+        let nextPreviewUrls = prev.previewUrls
+        if (attachmentId in prev.previewUrls) {
+          nextPreviewUrls = { ...prev.previewUrls }
+          delete nextPreviewUrls[attachmentId]
+        }
+        return {
+          filesBySession: nextFilesBySession,
+          previewUrls: nextPreviewUrls
+        }
       })
     },
-    [key, setAttachments]
+    [key]
   )
 
   const pushHistory = useCallback(
@@ -352,9 +387,9 @@ export function useSessionComposer(
   return {
     draft: drafts[key] ?? '',
     setDraft,
-    attachments: files[key] ?? [],
+    attachments: attachmentState.filesBySession[key] ?? [],
     setAttachments,
-    previewUrls,
+    previewUrls: attachmentState.previewUrls,
     stagingCount: stagingCountBySession[key] ?? 0,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,

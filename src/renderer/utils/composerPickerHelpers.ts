@@ -1,10 +1,11 @@
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
+import { formatEffortLabel, formatModelEffortSpec, parseModelEffortSpec } from '@shared/modelSpec'
 
 export interface ComposerModeMeta {
   id: UnifiedMode
   label: string
   shortDescription: string
-  tone: 'readonly' | 'approve' | 'auto'
+  tone: 'readonly' | 'approve' | 'auto' | 'turbo'
 }
 
 export const COMPOSER_MODES: readonly ComposerModeMeta[] = [
@@ -23,8 +24,14 @@ export const COMPOSER_MODES: readonly ComposerModeMeta[] = [
   {
     id: 'auto',
     label: '自动',
-    shortDescription: '自动放行文件修改与命令执行',
+    shortDescription: '工作区内自动放行文件修改与常规命令',
     tone: 'auto'
+  },
+  {
+    id: 'turbo',
+    label: '完全权限',
+    shortDescription: '无沙箱跳过全部审批，直接执行',
+    tone: 'turbo'
   }
 ] as const
 
@@ -88,11 +95,36 @@ export function resolveModelDisplay(
   const matched = models.find((m) => m.id === selectedModelId)
   if (matched) {
     const { primary, secondary } = splitModelLabel(matched.label || matched.id)
+    const fallbackEffort =
+      !secondary && matched.defaultThoughtLevel
+        ? formatEffortLabel(matched.defaultThoughtLevel)
+        : null
     return {
       primary,
-      secondary,
+      secondary: secondary ?? fallbackEffort,
       isDefault: false,
       isCustom: false
+    }
+  }
+
+  const parsedSpec = parseModelEffortSpec(selectedModelId)
+  if (parsedSpec.baseModel && parsedSpec.effort) {
+    const baseMatched = models.find((m) => m.id === parsedSpec.baseModel)
+    if (baseMatched) {
+      const { primary } = splitModelLabel(baseMatched.label || baseMatched.id)
+      return {
+        primary,
+        secondary: formatEffortLabel(parsedSpec.effort),
+        isDefault: false,
+        isCustom: false
+      }
+    }
+    const { primary } = splitModelLabel(parsedSpec.baseModel)
+    return {
+      primary,
+      secondary: formatEffortLabel(parsedSpec.effort),
+      isDefault: false,
+      isCustom: true
     }
   }
 
@@ -205,4 +237,329 @@ export function buildModelPickerEntries(
   }
 
   return entries
+}
+
+export type ModelBrand = 'gemini' | 'claude' | 'openai' | 'orchestrator' | 'default' | 'custom'
+
+export function detectModelBrand(
+  id: string | null,
+  label: string,
+  engine: EngineId
+): ModelBrand {
+  const hay = `${id ?? ''} ${label}`.toLowerCase()
+  if (hay.includes('orchestrator')) return 'orchestrator'
+  if (hay.includes('claude') || hay.includes('opus') || hay.includes('sonnet') || hay.includes('haiku')) {
+    return 'claude'
+  }
+  if (hay.includes('gemini')) return 'gemini'
+  if (
+    engine === 'codex' ||
+    /\b(gpt|o1|o3|o4|codex)\b/.test(hay) ||
+    hay.startsWith('gpt-') ||
+    hay.startsWith('o1-') ||
+    hay.startsWith('o3-') ||
+    hay.startsWith('o4-')
+  ) {
+    return 'openai'
+  }
+  return engine === 'agy' ? 'gemini' : 'openai'
+}
+
+export interface ModelPickerVariant {
+  id: string | null
+  tierLabel: string
+  rawId: string | null
+  description?: string
+  selected: boolean
+  isRecommended?: boolean
+}
+
+export interface ModelPickerGroup {
+  key: string
+  kind: 'model' | 'default' | 'custom-active' | 'custom-apply'
+  brand: ModelBrand
+  primary: string
+  displayedTier: string | null
+  directSelectId: string | null
+  description?: string
+  selected: boolean
+  variants: ModelPickerVariant[]
+}
+
+const EFFORT_SORT_RANK: Record<string, number> = {
+  minimal: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+  max: 5,
+  ultra: 6
+}
+
+function sortVariantsByTier(variants: ModelPickerVariant[]): ModelPickerVariant[] {
+  if (variants.length <= 1) return variants
+  const allEffort = variants.every(
+    (v) => EFFORT_SORT_RANK[v.tierLabel.toLowerCase()] !== undefined
+  )
+  if (!allEffort) return variants
+  return [...variants].sort((a, b) => {
+    const ra = EFFORT_SORT_RANK[a.tierLabel.toLowerCase()] ?? 99
+    const rb = EFFORT_SORT_RANK[b.tierLabel.toLowerCase()] ?? 99
+    return ra - rb
+  })
+}
+
+/**
+ * Groups discovered models into clean Antigravity-style families with hover/click tier submenus:
+ * - AGY models sharing a family prefix (e.g. `Gemini 4 Neon (High|Medium|Low|XHigh)`) collapse
+ *   into one family row with a tier flyout submenu.
+ * - Codex models with `thoughtLevels` expand their reasoning efforts into the exact same tier
+ *   flyout submenu (encoding non-default efforts as `<model>::<effort>` without DB schema changes).
+ * - Preserves CLI Default and optional custom model ID fallback.
+ */
+export function buildModelPickerGroups(
+  selectedModelId: string | null,
+  models: ModelOption[],
+  engine: EngineId,
+  rawQuery: string
+): ModelPickerGroup[] {
+  const query = rawQuery.trim()
+  const q = query.toLowerCase()
+  const engineName = engine === 'agy' ? 'AGY' : 'Codex'
+  const parsedSelected = parseModelEffortSpec(selectedModelId)
+
+  interface MutableFamily {
+    key: string
+    primary: string
+    brand: ModelBrand
+    description?: string
+    firstListedId: string | null
+    defaultTierLower?: string
+    variants: ModelPickerVariant[]
+  }
+
+  const familyOrder: string[] = []
+  const familyMap = new Map<string, MutableFamily>()
+  const knownSelectableIds = new Set<string>()
+
+  for (const model of models) {
+    const label = model.label || model.id
+    const { primary, secondary } = splitModelLabel(label)
+    const familyKey = primary.toLowerCase()
+    const brand = detectModelBrand(model.id, label, engine)
+
+    // Codex-style model with explicit thoughtLevels on a single model entry
+    if (model.thoughtLevels && model.thoughtLevels.length > 0 && !secondary) {
+      let fam = familyMap.get(familyKey)
+      if (!fam) {
+        fam = {
+          key: `model:${familyKey}`,
+          primary,
+          brand,
+          description: model.description,
+          firstListedId: model.id,
+          defaultTierLower: model.defaultThoughtLevel?.toLowerCase(),
+          variants: []
+        }
+        familyMap.set(familyKey, fam)
+        familyOrder.push(familyKey)
+      }
+      const defaultEffort = model.defaultThoughtLevel?.toLowerCase() ?? null
+      for (const level of model.thoughtLevels) {
+        const tierLabel = formatEffortLabel(level)
+        const encodedId = formatModelEffortSpec(model.id, level, defaultEffort)
+        knownSelectableIds.add(encodedId.toLowerCase())
+        knownSelectableIds.add(model.id.toLowerCase())
+        const isDefaultTier = Boolean(defaultEffort && level.toLowerCase() === defaultEffort)
+        const isSelected =
+          selectedModelId !== null &&
+          (selectedModelId === encodedId ||
+            (isDefaultTier &&
+              parsedSelected.baseModel === model.id &&
+              parsedSelected.effort === null) ||
+            (parsedSelected.baseModel === model.id &&
+              parsedSelected.effort === level.toLowerCase()))
+        fam.variants.push({
+          id: encodedId,
+          tierLabel,
+          rawId: model.id,
+          description: isDefaultTier ? '默认推理档位' : undefined,
+          selected: isSelected,
+          isRecommended: isDefaultTier
+        })
+      }
+      continue
+    }
+
+    // AGY-style separate model entries per tier, or standalone flat model
+    let fam = familyMap.get(familyKey)
+    if (!fam) {
+      fam = {
+        key: `model:${familyKey}`,
+        primary,
+        brand,
+        description: model.description,
+        firstListedId: model.id,
+        variants: []
+      }
+      familyMap.set(familyKey, fam)
+      familyOrder.push(familyKey)
+    } else if (!fam.description && model.description) {
+      fam.description = model.description
+    }
+
+    knownSelectableIds.add(model.id.toLowerCase())
+    const tierLabel = secondary ? formatEffortLabel(secondary) : ''
+    fam.variants.push({
+      id: model.id,
+      tierLabel,
+      rawId: model.id,
+      description: model.description,
+      selected: selectedModelId === model.id
+    })
+  }
+
+  const groups: ModelPickerGroup[] = []
+  let matchedSelected = selectedModelId === null
+
+  for (const key of familyOrder) {
+    const fam = familyMap.get(key)!
+    const sortedVariants = sortVariantsByTier(fam.variants)
+    const selectedVariant = sortedVariants.find((v) => v.selected)
+    if (selectedVariant) matchedSelected = true
+
+    // Pick recommended default variant when none in this family is currently active
+    let recommendedVariant =
+      sortedVariants.find((v) => v.isRecommended) ??
+      sortedVariants.find((v) => v.id === fam.firstListedId) ??
+      sortedVariants[0]
+    if (
+      recommendedVariant &&
+      !recommendedVariant.isRecommended &&
+      recommendedVariant.tierLabel.toLowerCase() === 'low'
+    ) {
+      const mediumVariant = sortedVariants.find(
+        (v) => v.tierLabel.toLowerCase() === 'medium'
+      )
+      if (mediumVariant) recommendedVariant = mediumVariant
+    }
+
+    const filteredVariants = q
+      ? sortedVariants.filter(
+          (v) =>
+            fam.primary.toLowerCase().includes(q) ||
+            (fam.description?.toLowerCase().includes(q) ?? false) ||
+            (v.id?.toLowerCase().includes(q) ?? false) ||
+            (v.rawId?.toLowerCase().includes(q) ?? false) ||
+            v.tierLabel.toLowerCase().includes(q)
+        )
+      : sortedVariants
+
+    if (filteredVariants.length === 0) continue
+
+    const activeOrRecommended =
+      selectedVariant && filteredVariants.includes(selectedVariant)
+        ? selectedVariant
+        : recommendedVariant && filteredVariants.includes(recommendedVariant)
+          ? recommendedVariant
+          : filteredVariants[0]
+
+    const finalVariants = filteredVariants.map((v) => ({
+      ...v,
+      isRecommended: v.id === recommendedVariant?.id && filteredVariants.length > 1
+    }))
+
+    groups.push({
+      key: fam.key,
+      kind: 'model',
+      brand: fam.brand,
+      primary: fam.primary,
+      displayedTier: activeOrRecommended.tierLabel || null,
+      directSelectId: activeOrRecommended.id,
+      description: fam.description,
+      selected: Boolean(selectedVariant),
+      variants: finalVariants
+    })
+  }
+
+  // Active custom model ID outside discovered models
+  if (selectedModelId && !matchedSelected) {
+    if (!q || selectedModelId.toLowerCase().includes(q)) {
+      const display = resolveModelDisplay(selectedModelId, models, engine)
+      groups.unshift({
+        key: `custom-active:${selectedModelId}`,
+        kind: 'custom-active',
+        brand: 'custom',
+        primary: display.primary,
+        displayedTier: display.secondary,
+        directSelectId: selectedModelId,
+        description: selectedModelId !== display.primary ? selectedModelId : '当前自定义模型 ID',
+        selected: true,
+        variants: [
+          {
+            id: selectedModelId,
+            tierLabel: display.secondary ?? '自定义',
+            rawId: selectedModelId,
+            selected: true
+          }
+        ]
+      })
+    }
+  }
+
+  // CLI Default option (placed at bottom below real models so real models stay front-and-center)
+  const defaultMatches =
+    !q ||
+    '默认模型'.includes(q) ||
+    'default'.includes(q) ||
+    engineName.toLowerCase().includes(q)
+  if (defaultMatches) {
+    groups.push({
+      key: 'default',
+      kind: 'default',
+      brand: 'default',
+      primary: '默认模型',
+      displayedTier: engineName,
+      directSelectId: null,
+      description: `跟随 ${engineName} CLI 默认配置`,
+      selected: selectedModelId === null,
+      variants: [
+        {
+          id: null,
+          tierLabel: engineName,
+          rawId: null,
+          selected: selectedModelId === null
+        }
+      ]
+    })
+  }
+
+  // One-step custom apply when user typed an unknown ID in search
+  if (query) {
+    const exactMatch =
+      knownSelectableIds.has(q) ||
+      (selectedModelId !== null && selectedModelId.toLowerCase() === q)
+    if (!exactMatch) {
+      groups.push({
+        key: `custom-apply:${query}`,
+        kind: 'custom-apply',
+        brand: 'custom',
+        primary: `使用自定义模型 “${query}”`,
+        displayedTier: '回车应用',
+        directSelectId: query,
+        description: '直接以该模型 ID 覆盖当前会话',
+        selected: false,
+        variants: [
+          {
+            id: query,
+            tierLabel: '回车应用',
+            rawId: query,
+            selected: false
+          }
+        ]
+      })
+    }
+  }
+
+  return groups
 }

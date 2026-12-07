@@ -62,13 +62,74 @@ function toArrayLike<T>(input?: ArrayLike<T> | Iterable<T> | null): T[] {
   return Array.from(input)
 }
 
+function normalizeImageMime(file: Pick<ImageFileLike, 'name' | 'type'>): string {
+  const raw = (file.type || '').trim().toLowerCase()
+  if (raw.startsWith('image/')) {
+    return raw === 'image/jpg' ? 'image/jpeg' : raw
+  }
+  const name = (file.name || '').trim()
+  const dotIdx = name.lastIndexOf('.')
+  if (dotIdx <= 0 || dotIdx === name.length - 1) return ''
+  const ext = name.slice(dotIdx + 1).toLowerCase()
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg'
+    case 'png':
+      return 'image/png'
+    case 'gif':
+      return 'image/gif'
+    case 'webp':
+      return 'image/webp'
+    case 'bmp':
+      return 'image/bmp'
+    case 'avif':
+      return 'image/avif'
+    case 'ico':
+      return 'image/x-icon'
+    case 'tif':
+    case 'tiff':
+      return 'image/tiff'
+    default:
+      return ''
+  }
+}
+
+function isGenericClipboardImageName(name: string): boolean {
+  const trimmed = (name || '').trim().toLowerCase()
+  return trimmed === '' || /^image(?:\.[a-z0-9]+)?$/.test(trimmed)
+}
+
+function getClipboardMimePriority(mime: string): number {
+  switch (mime) {
+    case 'image/png':
+      return 6
+    case 'image/webp':
+      return 5
+    case 'image/jpeg':
+      return 4
+    case 'image/gif':
+      return 3
+    case 'image/avif':
+      return 2
+    case 'image/bmp':
+      return 1
+    default:
+      return 0
+  }
+}
+
 function buildClipboardFileKey(file: ImageFileLike): string {
-  return `${file.name}::${file.size}::${file.type}::${file.lastModified ?? 0}`
+  const normalizedName = (file.name || '').trim().toLowerCase()
+  const normalizedMime = normalizeImageMime(file)
+  return `${normalizedName}::${file.size}::${normalizedMime}`
 }
 
 /**
  * Extracts and deduplicates image files from both clipboardData.items and clipboardData.files
- * so Windows Explorer file copies and screenshot pastes both work reliably.
+ * so Windows Explorer file copies and screenshot pastes both work reliably without duplicating
+ * a single pasted bitmap across items/files (whose lastModified timestamps often differ by 1ms)
+ * or across multi-format Windows clipboard mirrors (e.g. image.png + image.bmp).
  */
 export function extractClipboardImageFiles<T extends ImageFileLike>(
   clipboardData: ClipboardDataLike<T> | null | undefined
@@ -76,11 +137,32 @@ export function extractClipboardImageFiles<T extends ImageFileLike>(
   if (!clipboardData) return []
   const out: T[] = []
   const seen = new Set<string>()
+  let genericImageIndex = -1
+  let genericImagePriority = -1
+
   const pushUnique = (file: T | null | undefined) => {
     if (!file || !isAcceptedImageFile(file)) return
+    if (typeof file.size === 'number' && file.size <= 0) return
     const key = buildClipboardFileKey(file)
     if (seen.has(key)) return
     seen.add(key)
+
+    // When Windows clipboard exposes a single pasted bitmap under multiple generic aliases
+    // (e.g. image.png + image.bmp, or image.png in items + image.png in files with slightly
+    // different encoding/size), keep only the single highest-priority raster representation.
+    if (isGenericClipboardImageName(file.name)) {
+      const priority = getClipboardMimePriority(normalizeImageMime(file))
+      if (genericImageIndex >= 0) {
+        if (priority > genericImagePriority) {
+          out[genericImageIndex] = file
+          genericImagePriority = priority
+        }
+        return
+      }
+      genericImageIndex = out.length
+      genericImagePriority = priority
+    }
+
     out.push(file)
   }
 
