@@ -195,6 +195,53 @@ export interface PendingApproval {
   createdAt: number
 }
 
+export type ApprovalRuleScope = 'session' | 'project'
+export type ApprovalRuleKind = 'command' | 'file'
+export type ApprovalRuleMatchType = 'prefix' | 'exact'
+
+export interface ApprovalRule {
+  id: string
+  scope: ApprovalRuleScope
+  projectId?: string
+  kind: ApprovalRuleKind
+  pattern: string
+  matchType: ApprovalRuleMatchType
+  createdAt: number
+  label?: string
+}
+
+export interface AddApprovalRuleInput {
+  scope: ApprovalRuleScope
+  sessionId?: string
+  projectId?: string
+  kind: ApprovalRuleKind
+  pattern: string
+  matchType: ApprovalRuleMatchType
+  label?: string
+}
+
+export interface RemoveApprovalRuleInput {
+  scope: ApprovalRuleScope
+  ruleId: string
+  sessionId?: string
+  projectId?: string
+}
+
+export interface ApprovalAuditEntry {
+  ts: number
+  sessionId: string
+  projectId: string
+  requestId: string
+  kind: 'file' | 'command' | 'other'
+  decision: 'allow' | 'deny'
+  resolvedBy: 'rule'
+  ruleId: string
+  ruleScope: ApprovalRuleScope
+  rulePattern: string
+  ruleMatchType: ApprovalRuleMatchType
+  summary: string
+}
+
 export interface CliProbeItem {
   name: 'agy' | 'codex' | 'git' | 'svn'
   available: boolean
@@ -267,6 +314,7 @@ export interface PatchbaySettings {
   remoteGateway?: RemoteGatewayConfig
   desktop?: DesktopGuardSettings
   watchdog?: TurnWatchdogSettings
+  approvalRulesByProject?: Record<string, ApprovalRule[]>
 }
 
 export interface FileTreeEntry {

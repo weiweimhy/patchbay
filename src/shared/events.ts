@@ -120,8 +120,12 @@ export type UnifiedEvent =
       type: 'approval.resolved'
       requestId: string
       decision: 'allow' | 'deny'
-      resolvedBy: 'local' | 'remote'
+      resolvedBy: 'local' | 'remote' | 'rule'
       deviceId?: string
+      ruleId?: string
+      ruleScope?: 'session' | 'project'
+      ruleLabel?: string
+      auditReason?: string
       resolvedAt: number
     }
   | { type: 'usage.updated'; usage: UnifiedUsage }

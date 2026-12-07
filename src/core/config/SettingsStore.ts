@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { sanitizeApprovalRulesByProject } from '../approval/ApprovalRuleEngine'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
   AutoCompactConfig,
@@ -122,7 +123,8 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   externalIde: DEFAULT_EXTERNAL_IDE,
   onboardingCompleted: false,
   desktop: DEFAULT_DESKTOP_GUARD,
-  watchdog: DEFAULT_WATCHDOG_SETTINGS
+  watchdog: DEFAULT_WATCHDOG_SETTINGS,
+  approvalRulesByProject: {}
 }
 
 export function sanitizeWatchdogSettings(
@@ -312,7 +314,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     onboardingCompleted:
       typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false,
     desktop: sanitizeDesktopGuardSettings(input.desktop),
-    watchdog: sanitizeWatchdogSettings(input.watchdog)
+    watchdog: sanitizeWatchdogSettings(input.watchdog),
+    approvalRulesByProject: sanitizeApprovalRulesByProject(input.approvalRulesByProject)
   }
 }
 
@@ -399,7 +402,11 @@ export class SettingsStore {
             ...(current.watchdog ?? DEFAULT_WATCHDOG_SETTINGS),
             ...patch.watchdog
           }
-        : current.watchdog ?? DEFAULT_WATCHDOG_SETTINGS
+        : current.watchdog ?? DEFAULT_WATCHDOG_SETTINGS,
+      approvalRulesByProject:
+        patch.approvalRulesByProject !== undefined
+          ? patch.approvalRulesByProject
+          : current.approvalRulesByProject ?? {}
     })
     this.writeAtomic(next)
     this.cached = next

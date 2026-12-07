@@ -88,6 +88,15 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['setSessionMode']>>('setSessionMode', sessionId, mode)
   respondApproval = (input: Parameters<IPatchbayTransport['respondApproval']>[0]) =>
     invoke<void>('respondApproval', input)
+  listSessionApprovalRules = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['listSessionApprovalRules']>>(
+      'listSessionApprovalRules',
+      sessionId
+    )
+  addApprovalRule = (input: Parameters<IPatchbayTransport['addApprovalRule']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['addApprovalRule']>>('addApprovalRule', input)
+  removeApprovalRule = (input: Parameters<IPatchbayTransport['removeApprovalRule']>[0]) =>
+    invoke<void>('removeApprovalRule', input)
   abortTurn = (sessionId: string) => invoke<void>('abortTurn', sessionId)
   resetTurnWatchdog = (sessionId: string) => invoke<void>('resetTurnWatchdog', sessionId)
   resumeSession = (sessionId: string) =>

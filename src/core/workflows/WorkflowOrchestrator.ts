@@ -35,6 +35,7 @@ export interface WorkflowApprovalContext {
   requestId: string
   kind: 'file' | 'command' | 'other'
   summary: string
+  rawPayload?: unknown
 }
 
 export interface WorkflowOrchestratorDeps {
@@ -796,7 +797,8 @@ export class WorkflowOrchestrator {
                       engine: step.engine,
                       requestId: event.requestId,
                       kind: event.kind,
-                      summary: event.summary
+                      summary: event.summary,
+                      rawPayload: event.rawPayload
                     })
                   )
                     .then((decision) => adapter.respondApproval(stepSessionId, event.requestId, decision))

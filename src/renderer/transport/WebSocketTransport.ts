@@ -1009,6 +1009,18 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.trackSession(input.sessionId)
     return this.invokeRpc<void>('respondApproval', input)
   }
+  listSessionApprovalRules = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listSessionApprovalRules']>>>(
+      'listSessionApprovalRules',
+      sessionId
+    )
+  addApprovalRule = (input: Parameters<IPatchbayTransport['addApprovalRule']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['addApprovalRule']>>>(
+      'addApprovalRule',
+      input
+    )
+  removeApprovalRule = (input: Parameters<IPatchbayTransport['removeApprovalRule']>[0]) =>
+    this.invokeRpc<void>('removeApprovalRule', input)
   abortTurn = (sessionId: string) => this.invokeRpc<void>('abortTurn', sessionId)
   resetTurnWatchdog = (sessionId: string) => this.invokeRpc<void>('resetTurnWatchdog', sessionId)
   resumeSession = (sessionId: string) => {

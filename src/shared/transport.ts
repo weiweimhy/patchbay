@@ -14,6 +14,8 @@ import type {
   TunnelProbeResult
 } from './gateway'
 import type {
+  AddApprovalRuleInput,
+  ApprovalRule,
   CacheStats,
   ChatMessage,
   CreateGlobalPluginInput,
@@ -40,6 +42,7 @@ import type {
   PatchbaySettings,
   Project,
   ProjectGroup,
+  RemoveApprovalRuleInput,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -163,6 +166,9 @@ export interface IPatchbayTransport {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void>
+  listSessionApprovalRules(sessionId: string): Promise<ApprovalRule[]>
+  addApprovalRule(input: AddApprovalRuleInput): Promise<ApprovalRule>
+  removeApprovalRule(input: RemoveApprovalRuleInput): Promise<void>
   abortTurn(sessionId: string): Promise<void>
   resetTurnWatchdog(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<SessionRuntimeInfo>

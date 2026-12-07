@@ -8,6 +8,7 @@ export interface PatchbayPaths {
   settingsPath: string
   logsDir: string
   remoteAuditLogPath: string
+  approvalAuditLogPath: string
   workflowsDir: string
   sessionsDir: string
   sessionDir(sessionId: string): string
@@ -59,6 +60,7 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
     settingsPath,
     logsDir,
     remoteAuditLogPath: path.join(logsDir, 'remote-audit.jsonl'),
+    approvalAuditLogPath: path.join(logsDir, 'approval-audit.jsonl'),
     workflowsDir,
     sessionsDir,
     sessionDir,

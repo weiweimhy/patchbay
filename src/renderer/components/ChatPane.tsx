@@ -38,6 +38,11 @@ import {
   XCircle,
   Zap
 } from 'lucide-react'
+import {
+  deriveQuickApprovalRuleDraft,
+  isDangerousApproval,
+  type QuickApprovalRuleDraft
+} from '@shared/approvalRules'
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import type {
   ChatMessage,
@@ -267,29 +272,57 @@ function estimateMessageCardHeight(msg: ChatMessage): number {
 interface ApprovalRowCardProps {
   req: PendingApproval
   sessionId: string
+  projectId?: string | null
+  projectRootPath?: string | null
   isPayloadOpen: boolean
   pendingDecision: 'allow' | 'deny' | null
+  whitelistingScope?: 'session' | 'project' | null
+  canQuickWhitelist?: boolean
   disableActions?: boolean
   onTogglePayload: (requestId: string) => void
   onRespond: (sessionId: string, requestId: string, decision: 'allow' | 'deny') => void | Promise<void>
+  onQuickWhitelist?: (
+    req: PendingApproval,
+    scope: 'session' | 'project',
+    draft: QuickApprovalRuleDraft
+  ) => void | Promise<void>
 }
 
 const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
   ({
     req,
     sessionId,
+    projectId = null,
+    projectRootPath = null,
     isPayloadOpen,
     pendingDecision,
+    whitelistingScope = null,
+    canQuickWhitelist = false,
     disableActions = false,
     onTogglePayload,
-    onRespond
+    onRespond,
+    onQuickWhitelist
   }) => {
     const risk = useMemo(() => resolveApprovalRiskMeta(req.kind), [req.kind])
+    const hardGuard = useMemo(
+      () => isDangerousApproval(req.kind, req.summary, req.rawPayload),
+      [req.kind, req.summary, req.rawPayload]
+    )
+    const quickDraft = useMemo(
+      () =>
+        risk.level === 'high' || hardGuard.blockedByHardGuard
+          ? null
+          : deriveQuickApprovalRuleDraft(req.kind, req.summary, req.rawPayload, projectRootPath),
+      [risk.level, hardGuard.blockedByHardGuard, req.kind, req.summary, req.rawPayload, projectRootPath]
+    )
     const payloadPreview = useMemo(
       () => formatApprovalPayloadPreview(req.rawPayload),
       [req.rawPayload]
     )
-    const isSubmitting = pendingDecision !== null || disableActions
+    const isSubmitting = pendingDecision !== null || whitelistingScope !== null || disableActions
+    const showQuickWhitelist = Boolean(
+      canQuickWhitelist && risk.level !== 'high' && quickDraft && onQuickWhitelist
+    )
 
     return (
       <div className={`approval-row risk-${risk.level}`}>
@@ -301,6 +334,14 @@ const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
                 <strong>待审批 · {risk.kindLabel}</strong>
               </span>
               <span className={`approval-risk-badge risk-${risk.level}`}>{risk.riskBadge}</span>
+              {hardGuard.blockedByHardGuard && (
+                <span
+                  className="approval-hard-guard-badge"
+                  title={hardGuard.reason ?? '高危硬拦截：禁止自动放行或加入白名单'}
+                >
+                  高危硬拦截 · 不可加白
+                </span>
+              )}
               <span className="approval-risk-hint ellipsis">{risk.hint}</span>
             </div>
             <div className="approval-summary-text">{req.summary}</div>
@@ -340,6 +381,39 @@ const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
             </button>
           </div>
         </div>
+
+        {showQuickWhitelist && quickDraft && (
+          <div className="approval-whitelist-actions">
+            <span className="approval-whitelist-hint ellipsis" title={quickDraft.pattern}>
+              快捷白名单（{quickDraft.matchType === 'exact' ? '精确' : '前缀'}：
+              <code>{quickDraft.pattern}</code>）
+            </span>
+            <div className="approval-whitelist-btns">
+              <button
+                type="button"
+                className="ghost approval-whitelist-btn"
+                disabled={isSubmitting}
+                title={`本会话自动放行同类请求（${quickDraft.label}），随会话关闭自动释放`}
+                onClick={() => void onQuickWhitelist?.(req, 'session', quickDraft)}
+              >
+                {whitelistingScope === 'session' && <Loader2 size={11} className="spin" />}
+                <span>本会话允许此类</span>
+              </button>
+              {projectId && (
+                <button
+                  type="button"
+                  className="ghost approval-whitelist-btn"
+                  disabled={isSubmitting}
+                  title={`本项目持久自动放行同类请求（${quickDraft.label}），可在设置中心随时移除`}
+                  onClick={() => void onQuickWhitelist?.(req, 'project', quickDraft)}
+                >
+                  {whitelistingScope === 'project' && <Loader2 size={11} className="spin" />}
+                  <span>本项目允许此类</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {isPayloadOpen && payloadPreview.hasPayload && (
           <div className="approval-payload-box">
@@ -1133,6 +1207,11 @@ export const ChatPane: React.FC = () => {
   const [respondingApprovalIds, setRespondingApprovalIds] = useState<Record<string, 'allow' | 'deny'>>({})
   const respondingApprovalIdsRef = useRef<Record<string, 'allow' | 'deny'>>({})
   respondingApprovalIdsRef.current = respondingApprovalIds
+  const [whitelistingApprovalIds, setWhitelistingApprovalIds] = useState<
+    Record<string, 'session' | 'project'>
+  >({})
+  const whitelistingApprovalIdsRef = useRef<Record<string, 'session' | 'project'>>({})
+  whitelistingApprovalIdsRef.current = whitelistingApprovalIds
   const [denyingAllApprovals, setDenyingAllApprovals] = useState(false)
   const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({})
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
@@ -1336,6 +1415,19 @@ export const ChatPane: React.FC = () => {
     if (!controller) return
     return transport.subscribeSessionEvents((env) => {
       controller.handleSessionEnvelope(env)
+      if (
+        env.sessionId === activeSessionIdRef.current &&
+        env.event.type === 'approval.resolved' &&
+        env.event.resolvedBy === 'rule' &&
+        env.event.auditReason
+      ) {
+        pushToast({
+          id: `approval-rule-allow-${env.event.requestId}`,
+          tone: 'info',
+          message: env.event.auditReason,
+          durationMs: 2800
+        })
+      }
     })
   }, [])
 
@@ -2259,6 +2351,64 @@ export const ChatPane: React.FC = () => {
       }
     },
     [respondApproval, showChatNotice]
+  )
+
+  const handleQuickWhitelistApproval = useCallback(
+    async (
+      req: PendingApproval,
+      scope: 'session' | 'project',
+      draft: QuickApprovalRuleDraft
+    ) => {
+      if (!activeSession || caps.isRemote || !caps.canModifyHostSettings) return
+      if (
+        respondingApprovalIdsRef.current[req.requestId] ||
+        whitelistingApprovalIdsRef.current[req.requestId]
+      ) {
+        return
+      }
+      const sessionId = activeSession.id
+      const projectId = activeProject?.id ?? activeSession.projectId
+      setWhitelistingApprovalIds((prev) => ({ ...prev, [req.requestId]: scope }))
+      try {
+        const created = await transport.addApprovalRule({
+          scope,
+          sessionId: scope === 'session' ? sessionId : undefined,
+          projectId,
+          kind: draft.kind,
+          pattern: draft.pattern,
+          matchType: draft.matchType,
+          label: draft.label
+        })
+        if (scope === 'project') {
+          try {
+            const refreshedSettings = await transport.getSettings()
+            useWorkspaceStore.setState({ settings: refreshedSettings })
+          } catch {
+            // Non-fatal: desktop settings.changed event also syncs settings
+          }
+        }
+        await respondApproval(sessionId, req.requestId, 'allow')
+        pushToast({
+          id: `approval-whitelist-added-${created.id}`,
+          tone: 'success',
+          message: `已加入${scope === 'session' ? '本会话' : '本项目'}审批白名单并放行：${created.pattern}`,
+          durationMs: 3200
+        })
+      } catch (err) {
+        showChatNotice(
+          'error',
+          `添加审批白名单失败：${err instanceof Error ? err.message : String(err)}`
+        )
+      } finally {
+        setWhitelistingApprovalIds((prev) => {
+          if (!(req.requestId in prev)) return prev
+          const next = { ...prev }
+          delete next[req.requestId]
+          return next
+        })
+      }
+    },
+    [activeSession, activeProject, caps.isRemote, caps.canModifyHostSettings, respondApproval, showChatNotice]
   )
 
   const handleDenyAllApprovals = useCallback(async () => {
@@ -3692,11 +3842,20 @@ export const ChatPane: React.FC = () => {
               key={req.requestId}
               req={req}
               sessionId={activeSession.id}
+              projectId={activeProject?.id ?? activeSession.projectId}
+              projectRootPath={activeProject?.rootPath ?? null}
               isPayloadOpen={Boolean(expandedApprovalIds[req.requestId])}
               pendingDecision={respondingApprovalIds[req.requestId] ?? null}
+              whitelistingScope={whitelistingApprovalIds[req.requestId] ?? null}
+              canQuickWhitelist={
+                !caps.isRemote &&
+                caps.canModifyHostSettings &&
+                activeSession.mode !== 'read-only'
+              }
               disableActions={denyingAllApprovals}
               onTogglePayload={handleToggleApprovalPayload}
               onRespond={handleRespondApproval}
+              onQuickWhitelist={handleQuickWhitelistApproval}
             />
           ))}
         </div>

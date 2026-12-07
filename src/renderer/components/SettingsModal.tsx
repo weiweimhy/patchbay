@@ -25,6 +25,8 @@ import {
 } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
+  ApprovalRuleKind,
+  ApprovalRuleMatchType,
   CacheStats,
   DesktopCloseBehavior,
   ExternalIdePresetId,
@@ -100,6 +102,7 @@ const SETTINGS_NAV: Array<{
 
 export const SettingsModal: React.FC = () => {
   const {
+    projects,
     settings,
     probe,
     sessions,
@@ -127,6 +130,12 @@ export const SettingsModal: React.FC = () => {
   const [notifDnd, setNotifDnd] = useState(false)
   const [watchdogEnabled, setWatchdogEnabled] = useState(true)
   const [watchdogStallSeconds, setWatchdogStallSeconds] = useState('90')
+  const [ruleDraftProjectId, setRuleDraftProjectId] = useState('')
+  const [ruleDraftKind, setRuleDraftKind] = useState<ApprovalRuleKind>('file')
+  const [ruleDraftMatchType, setRuleDraftMatchType] = useState<ApprovalRuleMatchType>('prefix')
+  const [ruleDraftPattern, setRuleDraftPattern] = useState('')
+  const [ruleMutating, setRuleMutating] = useState(false)
+  const [ruleFeedback, setRuleFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [svnPath, setSvnPath] = useState('')
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -198,6 +207,7 @@ export const SettingsModal: React.FC = () => {
     setOverrideMode('visual')
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
+    setRuleFeedback(null)
     setError(null)
   }, [])
 
@@ -343,6 +353,130 @@ export const SettingsModal: React.FC = () => {
   const cacheBarSummary = useMemo(
     () => (cacheStats ? computeCacheBarSegments(cacheStats) : null),
     [cacheStats]
+  )
+
+  const effectiveRuleProjectId = useMemo(() => {
+    if (ruleDraftProjectId && projects.some((p) => p.id === ruleDraftProjectId)) {
+      return ruleDraftProjectId
+    }
+    return projects[0]?.id ?? ''
+  }, [ruleDraftProjectId, projects])
+
+  const projectApprovalRuleGroups = useMemo(() => {
+    const map = settings?.approvalRulesByProject ?? {}
+    const projectNameById = new Map(projects.map((p) => [p.id, p.name]))
+    return Object.entries(map)
+      .filter(([, list]) => Array.isArray(list) && list.length > 0)
+      .map(([projectId, rules]) => ({
+        projectId,
+        projectName: projectNameById.get(projectId) ?? `项目 (${projectId.slice(0, 8)})`,
+        rules
+      }))
+  }, [settings?.approvalRulesByProject, projects])
+
+  const totalProjectApprovalRules = useMemo(
+    () => projectApprovalRuleGroups.reduce((sum, g) => sum + g.rules.length, 0),
+    [projectApprovalRuleGroups]
+  )
+
+  const syncSettingsFromCore = useCallback(async () => {
+    const latest = await transport.getSettings()
+    useWorkspaceStore.setState({ settings: latest })
+  }, [])
+
+  const handleAddProjectApprovalRule = useCallback(async () => {
+    if (isReadOnlyRemote || ruleMutating) return
+    const targetProjectId = effectiveRuleProjectId
+    const pattern = ruleDraftPattern.trim()
+    if (!targetProjectId) {
+      setRuleFeedback({ ok: false, text: '请先在左侧添加至少一个本地项目。' })
+      return
+    }
+    if (!pattern) {
+      setRuleFeedback({ ok: false, text: '请输入要加白的命令或路径匹配模式。' })
+      return
+    }
+    setRuleMutating(true)
+    setRuleFeedback(null)
+    try {
+      const created = await transport.addApprovalRule({
+        scope: 'project',
+        projectId: targetProjectId,
+        kind: ruleDraftKind,
+        matchType: ruleDraftMatchType,
+        pattern
+      })
+      await syncSettingsFromCore()
+      setRuleDraftPattern('')
+      setRuleFeedback({
+        ok: true,
+        text: `已添加项目白名单规则：${created.pattern}`
+      })
+    } catch (err) {
+      setRuleFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err)
+      })
+    } finally {
+      setRuleMutating(false)
+    }
+  }, [
+    isReadOnlyRemote,
+    ruleMutating,
+    effectiveRuleProjectId,
+    ruleDraftPattern,
+    ruleDraftKind,
+    ruleDraftMatchType,
+    syncSettingsFromCore
+  ])
+
+  const handleRemoveProjectApprovalRule = useCallback(
+    async (projectId: string, ruleId: string) => {
+      if (isReadOnlyRemote || ruleMutating) return
+      setRuleMutating(true)
+      setRuleFeedback(null)
+      try {
+        await transport.removeApprovalRule({ scope: 'project', projectId, ruleId })
+        await syncSettingsFromCore()
+        setRuleFeedback({ ok: true, text: '已移除审批白名单规则' })
+      } catch (err) {
+        setRuleFeedback({
+          ok: false,
+          text: err instanceof Error ? err.message : String(err)
+        })
+      } finally {
+        setRuleMutating(false)
+      }
+    },
+    [isReadOnlyRemote, ruleMutating, syncSettingsFromCore]
+  )
+
+  const handleClearProjectApprovalRules = useCallback(
+    async (projectId: string, projectName: string, count: number) => {
+      if (isReadOnlyRemote || ruleMutating) return
+      const confirmed = await confirmAction({
+        title: `清空「${projectName}」的审批白名单？`,
+        message: `确定清空该项目下全部 ${count} 条持久化审批白名单规则吗？清空后后续写入或命令将重新弹出人工审批。`,
+        confirmLabel: '确认清空',
+        tone: 'danger'
+      })
+      if (!confirmed) return
+      setRuleMutating(true)
+      setRuleFeedback(null)
+      try {
+        await transport.removeApprovalRule({ scope: 'project', projectId, ruleId: '*' })
+        await syncSettingsFromCore()
+        setRuleFeedback({ ok: true, text: `已清空「${projectName}」的全部审批白名单规则` })
+      } catch (err) {
+        setRuleFeedback({
+          ok: false,
+          text: err instanceof Error ? err.message : String(err)
+        })
+      } finally {
+        setRuleMutating(false)
+      }
+    },
+    [isReadOnlyRemote, ruleMutating, syncSettingsFromCore]
   )
 
   const handleRequestClose = useCallback(async () => {
@@ -1246,6 +1380,169 @@ export const SettingsModal: React.FC = () => {
                       <div className="settings-inline-notice error">
                         <AlertTriangle size={13} />
                         <span>{watchdogCheck.error}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">审批白名单规则</h3>
+                      <p className="settings-section-desc">
+                        管理按项目持久化的自动放行规则（会话级规则随会话关闭自动释放）；破坏性命令、Git/SVN 远端写、提权、路径穿越及凭据路径受不可绕过硬拦截保护，远端模式始终强制人工审批。
+                      </p>
+                    </div>
+                    <span className="badge">
+                      <ShieldCheck size={11} />
+                      {totalProjectApprovalRules} 条项目规则
+                    </span>
+                  </div>
+
+                  <div className="ide-settings-box approval-rules-box">
+                    <div className="approval-rules-guard-note">
+                      <ShieldCheck size={13} style={{ color: 'var(--green)', flexShrink: 0 }} />
+                      <span>
+                        高危硬拦截始终生效：<code>rm -rf</code> / <code>Remove-Item -Recurse</code> /{' '}
+                        <code>git push</code> / <code>git reset --hard</code> / <code>curl | sh</code> /{' '}
+                        <code>sudo</code> / <code>.env</code> / <code>.ssh</code> / <code>auth.json</code>{' '}
+                        等请求永远不会自动放行。
+                      </span>
+                    </div>
+
+                    {projects.length > 0 && (
+                      <div className="approval-rules-add-row">
+                        <select
+                          aria-label="选择规则归属项目"
+                          value={effectiveRuleProjectId}
+                          disabled={isReadOnlyRemote || ruleMutating}
+                          onChange={(e) => setRuleDraftProjectId(e.target.value)}
+                        >
+                          {projects.map((proj) => (
+                            <option key={proj.id} value={proj.id}>
+                              {proj.name}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="选择审批规则类型"
+                          value={ruleDraftKind}
+                          disabled={isReadOnlyRemote || ruleMutating}
+                          onChange={(e) => setRuleDraftKind(e.target.value as ApprovalRuleKind)}
+                        >
+                          <option value="file">文件修改</option>
+                          <option value="command">命令执行</option>
+                        </select>
+                        <select
+                          aria-label="选择匹配方式"
+                          value={ruleDraftMatchType}
+                          disabled={isReadOnlyRemote || ruleMutating}
+                          onChange={(e) =>
+                            setRuleDraftMatchType(e.target.value as ApprovalRuleMatchType)
+                          }
+                        >
+                          <option value="prefix">前缀匹配</option>
+                          <option value="exact">精确匹配</option>
+                        </select>
+                        <input
+                          style={{ flex: 1, minWidth: 160, fontFamily: 'var(--mono)', fontSize: 12 }}
+                          placeholder={
+                            ruleDraftKind === 'file'
+                              ? '如 src/renderer 或 package.json'
+                              : '如 npm run test:run 或 git status'
+                          }
+                          value={ruleDraftPattern}
+                          disabled={isReadOnlyRemote || ruleMutating}
+                          onChange={(e) => setRuleDraftPattern(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              void handleAddProjectApprovalRule()
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={isReadOnlyRemote || ruleMutating || !ruleDraftPattern.trim()}
+                          onClick={() => void handleAddProjectApprovalRule()}
+                        >
+                          <Plus size={12} />
+                          添加规则
+                        </button>
+                      </div>
+                    )}
+
+                    {ruleFeedback && (
+                      <div
+                        className={`settings-inline-notice ${ruleFeedback.ok ? 'ok' : 'error'}`}
+                        role={ruleFeedback.ok ? 'status' : 'alert'}
+                      >
+                        {ruleFeedback.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                        <span>{ruleFeedback.text}</span>
+                      </div>
+                    )}
+
+                    {projectApprovalRuleGroups.length === 0 ? (
+                      <div className="approval-rules-empty">
+                        暂无项目级审批白名单规则。可在非高危审批卡片上点击「本项目允许此类」快捷加入，或在上方手动添加。
+                      </div>
+                    ) : (
+                      <div className="approval-rules-groups">
+                        {projectApprovalRuleGroups.map((group) => (
+                          <div key={group.projectId} className="approval-rules-group">
+                            <div className="approval-rules-group-head">
+                              <strong className="ellipsis">{group.projectName}</strong>
+                              <span className="badge">{group.rules.length} 条</span>
+                              <button
+                                type="button"
+                                className="ghost approval-rules-clear-btn"
+                                disabled={isReadOnlyRemote || ruleMutating}
+                                onClick={() =>
+                                  void handleClearProjectApprovalRules(
+                                    group.projectId,
+                                    group.projectName,
+                                    group.rules.length
+                                  )
+                                }
+                              >
+                                <Trash2 size={11} />
+                                清空
+                              </button>
+                            </div>
+                            <div className="approval-rules-list">
+                              {group.rules.map((rule) => (
+                                <div key={rule.id} className="approval-rule-item">
+                                  <span className={`badge approval-rule-kind-${rule.kind}`}>
+                                    {rule.kind === 'command' ? '命令' : '文件'}
+                                  </span>
+                                  <span className="badge">
+                                    {rule.matchType === 'exact' ? '精确' : '前缀'}
+                                  </span>
+                                  <code className="approval-rule-pattern ellipsis" title={rule.pattern}>
+                                    {rule.pattern}
+                                  </code>
+                                  {rule.label && (
+                                    <span className="approval-rule-label ellipsis" title={rule.label}>
+                                      {rule.label}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="ghost danger-icon-btn"
+                                    title="移除此白名单规则"
+                                    aria-label={`移除审批白名单规则 ${rule.pattern}`}
+                                    disabled={isReadOnlyRemote || ruleMutating}
+                                    onClick={() =>
+                                      void handleRemoveProjectApprovalRule(group.projectId, rule.id)
+                                    }
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>

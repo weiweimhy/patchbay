@@ -27,6 +27,9 @@ import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import type {
+  AddApprovalRuleInput,
+  ApprovalAuditEntry,
+  ApprovalRule,
   CacheStats,
   ChatMessage,
   CreateGlobalPluginInput,
@@ -54,6 +57,7 @@ import type {
   PendingApproval,
   Project,
   ProjectGroup,
+  RemoveApprovalRuleInput,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -87,6 +91,12 @@ import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
 import { CodexExecAdapter } from '../adapters/codex/CodexExecAdapter'
 import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
 import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
+import {
+  ApprovalAuditLogger,
+  evaluateApproval,
+  isDangerousRulePattern,
+  normalizeRulePattern
+} from '../approval/ApprovalRuleEngine'
 import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
 import { DEFAULT_WATCHDOG_SETTINGS, SettingsStore } from '../config/SettingsStore'
 import { PatchbayDatabase } from '../db/Database'
@@ -132,6 +142,8 @@ interface ActiveTurnBuffer {
   finalized?: boolean
   settled?: boolean
   errorEmitted?: boolean
+  isRemoteTriggered?: boolean
+  forceApproval?: boolean
   assistantMessageId: string
   startedAt: number
   text: string
@@ -157,11 +169,12 @@ export class PatchbayCore {
   private readonly resolvedApprovals = new Map<string, {
     sessionId: string
     decision: 'allow' | 'deny'
-    resolvedBy: 'local' | 'remote'
+    resolvedBy: 'local' | 'remote' | 'rule'
     deviceId?: string
     resolvedAt: number
     completion: Promise<void>
   }>()
+  public readonly approvalAudit: ApprovalAuditLogger
   public readonly paths: PatchbayPaths
   public readonly settings: SettingsStore
   public readonly database: PatchbayDatabase
@@ -198,6 +211,9 @@ export class PatchbayCore {
     ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }]
   ])
   private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
+  private readonly sessionApprovalRules = new Map<string, ApprovalRule[]>()
+  private readonly remoteTriggeredWorkflowRuns = new Set<string>()
+  private readonly remoteTriggeredWorkflowSessions = new Set<string>()
   private readonly pendingWorkflowApprovals = new Map<
     string,
     {
@@ -227,6 +243,7 @@ export class PatchbayCore {
     this.database = new PatchbayDatabase(this.paths, options?.inMemoryDb ?? false)
     this.pairing = new DevicePairingService(this.database.db)
     this.remotePolicy = new RemotePolicyGuard(this.paths)
+    this.approvalAudit = new ApprovalAuditLogger(this.paths)
     this.gateway = new LocalGatewayServer({
       core: this, pairing: this.pairing, policyGuard: this.remotePolicy, settings: this.settings,
       hostEpochId: this.hostEpochId, version: options?.appVersion, staticDir: options?.gatewayStaticDir,
@@ -516,6 +533,12 @@ export class PatchbayCore {
       for (const session of this.repo.listSessions(id)) await this.deleteSession(session.id)
       for (const term of this.terminals.listByProject(id)) this.terminals.close(term.terminalId)
       this.repo.deleteProject(id)
+      const existingRules = this.settings.get().approvalRulesByProject ?? {}
+      if (id in existingRules) {
+        const nextRules = { ...existingRules }
+        delete nextRules[id]
+        this.updateSettings({ approvalRulesByProject: nextRules })
+      }
     } finally {
       this.deletingProjects.delete(id)
     }
@@ -656,6 +679,7 @@ export class PatchbayCore {
       this.workflows.purgeSessionRuns(id)
       this.events.clearSession(id)
       this.approvalsBySession.delete(id)
+      this.sessionApprovalRules.delete(id)
       this.activeTurns.delete(id)
       this.modeVersionBySession.delete(id)
       this.recoverableErrorsBySession.delete(id)
@@ -798,24 +822,34 @@ export class PatchbayCore {
     return updated
   }
 
-  async sendPrompt(input: {
-    sessionId: string
-    text: string
-    mode?: UnifiedMode
-    model?: string | null
-    thoughtLevel?: string | null
-    attachments?: StagedAttachment[]
-  }): Promise<void> {
-    return this.executePrompt(input)
+  async sendPrompt(
+    input: {
+      sessionId: string
+      text: string
+      mode?: UnifiedMode
+      model?: string | null
+      thoughtLevel?: string | null
+      attachments?: StagedAttachment[]
+    },
+    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+  ): Promise<void> {
+    return this.executePrompt(input, undefined, opts)
   }
 
-  startPromptAsync(input: Parameters<PatchbayCore['sendPrompt']>[0]): Promise<void> {
+  startPromptAsync(
+    input: Parameters<PatchbayCore['sendPrompt']>[0],
+    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
-      void this.executePrompt(input, resolve).then(resolve, reject)
+      void this.executePrompt(input, resolve, opts).then(resolve, reject)
     })
   }
 
-  private async executePrompt(input: Parameters<PatchbayCore['sendPrompt']>[0], onAccepted?: () => void): Promise<void> {
+  private async executePrompt(
+    input: Parameters<PatchbayCore['sendPrompt']>[0],
+    onAccepted?: () => void,
+    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+  ): Promise<void> {
     this.assertNotClosing()
     this.assertSessionAvailable(input.sessionId)
     if (this.resumingSessions.has(input.sessionId)) throw new Error('当前会话正在恢复，请等待恢复完成。')
@@ -842,6 +876,8 @@ export class PatchbayCore {
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
     const turnBuffer: ActiveTurnBuffer = {
       aborted: false,
+      isRemoteTriggered: opts?.isRemoteTriggered === true,
+      forceApproval: opts?.forceApproval === true,
       assistantMessageId: crypto.randomUUID(),
       startedAt: Date.now(),
       text: '',
@@ -992,7 +1028,13 @@ export class PatchbayCore {
     if (previous) {
       if (blocked) throw new Error(readOnlyError)
       if (previous.decision !== input.decision) {
-        throw new Error('该审批已由' + (previous.resolvedBy === 'local' ? '桌面端' : '其他设备') +
+        const actor =
+          previous.resolvedBy === 'local'
+            ? '桌面端'
+            : previous.resolvedBy === 'rule'
+              ? '审批白名单规则'
+              : '其他设备'
+        throw new Error('该审批已由' + actor +
           '以「' + (previous.decision === 'allow' ? '放行' : '拒绝') + '」处理。')
       }
       return previous.completion
@@ -1026,6 +1068,170 @@ export class PatchbayCore {
     if (this.resolvedApprovals.size > 500) this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
     await completion
     if (blocked) throw new Error(readOnlyError)
+  }
+
+  // ---------------- Session & Project Approval Whitelist Rules (P7.5) ----------------
+
+  private getProjectApprovalRules(projectId: string): ApprovalRule[] {
+    const map = this.settings.get().approvalRulesByProject ?? {}
+    return map[projectId] ? structuredClone(map[projectId]) : []
+  }
+
+  listSessionApprovalRules(sessionId: string): ApprovalRule[] {
+    const list = this.sessionApprovalRules.get(sessionId)
+    return list ? structuredClone(list) : []
+  }
+
+  listApprovalAuditLogs(limit = 100): ApprovalAuditEntry[] {
+    return this.approvalAudit.list(limit)
+  }
+
+  addApprovalRule(input: AddApprovalRuleInput): ApprovalRule {
+    if (input.scope !== 'session' && input.scope !== 'project') {
+      throw new Error(`无效的审批规则作用域：${String(input.scope)}`)
+    }
+    if (input.kind !== 'command' && input.kind !== 'file') {
+      throw new Error(`审批白名单仅支持 command 或 file 类型，不支持：${String(input.kind)}`)
+    }
+    if (input.matchType !== 'prefix' && input.matchType !== 'exact') {
+      throw new Error(`无效的匹配模式：${String(input.matchType)}`)
+    }
+
+    let projectRootPath: string | null = null
+    let resolvedProjectId: string | undefined
+    let resolvedSessionId: string | undefined
+
+    if (input.scope === 'session') {
+      const sid = input.sessionId?.trim()
+      if (!sid) throw new Error('添加会话级审批规则必须提供 sessionId')
+      const session = this.repo.getSession(sid)
+      if (!session) throw new Error(`Session not found: ${sid}`)
+      resolvedSessionId = session.id
+      resolvedProjectId = session.projectId
+      projectRootPath = this.repo.getProject(session.projectId)?.rootPath ?? null
+    } else {
+      let pid = input.projectId?.trim()
+      if (!pid && input.sessionId?.trim()) {
+        pid = this.repo.getSession(input.sessionId.trim())?.projectId
+      }
+      if (!pid) throw new Error('添加项目级审批规则必须提供 projectId')
+      const project = this.repo.getProject(pid)
+      if (!project) throw new Error(`Project not found: ${pid}`)
+      resolvedProjectId = project.id
+      projectRootPath = project.rootPath
+    }
+
+    const normalizedPattern = normalizeRulePattern(input.kind, input.pattern ?? '', projectRootPath)
+    const dangerCheck = isDangerousRulePattern(input.kind, normalizedPattern)
+    if (dangerCheck.dangerous) {
+      throw new Error(dangerCheck.reason ?? '高危规则模式禁止加入审批白名单')
+    }
+
+    const cleanLabel =
+      typeof input.label === 'string' && input.label.trim().length > 0
+        ? input.label.trim().slice(0, 120)
+        : undefined
+    const dedupCmp = (rule: ApprovalRule) =>
+      rule.kind === input.kind &&
+      rule.matchType === input.matchType &&
+      (input.kind === 'file'
+        ? rule.pattern.toLowerCase() === normalizedPattern.toLowerCase()
+        : rule.pattern === normalizedPattern)
+
+    if (input.scope === 'session' && resolvedSessionId) {
+      const existing = this.sessionApprovalRules.get(resolvedSessionId) ?? []
+      const dup = existing.find(dedupCmp)
+      if (dup) return structuredClone(dup)
+      const created: ApprovalRule = {
+        id: crypto.randomUUID(),
+        scope: 'session',
+        projectId: resolvedProjectId,
+        kind: input.kind,
+        pattern: normalizedPattern,
+        matchType: input.matchType,
+        createdAt: Date.now(),
+        ...(cleanLabel ? { label: cleanLabel } : {})
+      }
+      const next = [...existing, created].slice(-100)
+      this.sessionApprovalRules.set(resolvedSessionId, next)
+      return structuredClone(created)
+    }
+
+    const pid = resolvedProjectId!
+    const currentMap = this.settings.get().approvalRulesByProject ?? {}
+    const existing = currentMap[pid] ?? []
+    const dup = existing.find(dedupCmp)
+    if (dup) return structuredClone(dup)
+
+    const created: ApprovalRule = {
+      id: crypto.randomUUID(),
+      scope: 'project',
+      projectId: pid,
+      kind: input.kind,
+      pattern: normalizedPattern,
+      matchType: input.matchType,
+      createdAt: Date.now(),
+      ...(cleanLabel ? { label: cleanLabel } : {})
+    }
+    const nextProjectRules = [...existing, created].slice(-200)
+    this.updateSettings({
+      approvalRulesByProject: {
+        ...currentMap,
+        [pid]: nextProjectRules
+      }
+    })
+    return structuredClone(created)
+  }
+
+  removeApprovalRule(input: RemoveApprovalRuleInput): void {
+    const ruleId = input.ruleId?.trim()
+    if (!ruleId) return
+
+    if (input.scope === 'session') {
+      const sid = input.sessionId?.trim()
+      if (!sid) return
+      const existing = this.sessionApprovalRules.get(sid)
+      if (!existing) return
+      if (ruleId === '*') {
+        this.sessionApprovalRules.delete(sid)
+        return
+      }
+      const next = existing.filter((r) => r.id !== ruleId)
+      if (next.length === 0) this.sessionApprovalRules.delete(sid)
+      else this.sessionApprovalRules.set(sid, next)
+      return
+    }
+
+    if (input.scope === 'project') {
+      const currentMap = this.settings.get().approvalRulesByProject ?? {}
+      const targetProjectId = input.projectId?.trim()
+      if (targetProjectId) {
+        const existing = currentMap[targetProjectId]
+        if (!existing) return
+        const nextMap = { ...currentMap }
+        if (ruleId === '*') {
+          delete nextMap[targetProjectId]
+        } else {
+          const filtered = existing.filter((r) => r.id !== ruleId)
+          if (filtered.length === existing.length) return
+          if (filtered.length === 0) delete nextMap[targetProjectId]
+          else nextMap[targetProjectId] = filtered
+        }
+        this.updateSettings({ approvalRulesByProject: nextMap })
+        return
+      }
+      // Fallback: remove matching ruleId across all projects
+      let changed = false
+      const nextMap: Record<string, ApprovalRule[]> = {}
+      for (const [pid, rules] of Object.entries(currentMap)) {
+        const filtered = rules.filter((r) => r.id !== ruleId)
+        if (filtered.length !== rules.length) changed = true
+        if (filtered.length > 0) nextMap[pid] = filtered
+      }
+      if (changed) {
+        this.updateSettings({ approvalRulesByProject: nextMap })
+      }
+    }
   }
 
   private finalizeTurnOnce(
@@ -1507,6 +1713,24 @@ export class PatchbayCore {
     return this.workflows.startWorkflow(input)
   }
 
+  async startWorkflowFromRemote(input: {
+    forceApproval?: boolean
+    sessionId: string
+    templateId: string
+    taskPrompt: string
+    maxTotalTokens?: number | null
+    maxStepsExecuted?: number | null
+  }): Promise<WorkflowRunState> {
+    this.remoteTriggeredWorkflowSessions.add(input.sessionId)
+    try {
+      const run = await this.startWorkflow(input)
+      this.remoteTriggeredWorkflowRuns.add(run.runId)
+      return run
+    } finally {
+      this.remoteTriggeredWorkflowSessions.delete(input.sessionId)
+    }
+  }
+
   getWorkflowRun(runId: string): WorkflowRunState | null {
     return this.workflows.getRun(runId)
   }
@@ -1519,6 +1743,15 @@ export class PatchbayCore {
     const run = this.workflows.getRun(runId)
     if (run) this.assertSessionAvailable(run.sessionId)
     return this.workflows.retryStep(runId, stepId, forceApproval)
+  }
+
+  async retryWorkflowStepFromRemote(
+    runId: string,
+    stepId: string,
+    forceApproval = false
+  ): Promise<WorkflowRunState> {
+    this.remoteTriggeredWorkflowRuns.add(runId)
+    return this.retryWorkflowStep(runId, stepId, forceApproval)
   }
 
   async abortWorkflow(runId: string): Promise<WorkflowRunState> {
@@ -1549,17 +1782,23 @@ export class PatchbayCore {
     return this.handoffPack.prepareEngineSwitchHandoff(sessionId, targetEngine)
   }
 
-  async switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult> {
+  async switchSessionEngine(
+    input: SwitchSessionEngineInput,
+    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+  ): Promise<SwitchSessionEngineResult> {
     this.assertSessionAvailable(input.sourceSessionId)
     const created = this.handoffPack.createSwitchedSession(input)
     if (input.autoSend) {
       const initialText = input.initialPrompt?.trim() || DEFAULT_CONTINUATION_PROMPT
-      await this.sendPrompt({
-        sessionId: created.newSession.id,
-        text: initialText,
-        mode: created.newSession.mode,
-        model: created.newSession.model
-      })
+      await this.sendPrompt(
+        {
+          sessionId: created.newSession.id,
+          text: initialText,
+          mode: created.newSession.mode,
+          model: created.newSession.model
+        },
+        opts
+      )
       const refreshed = this.repo.getSession(created.newSession.id) ?? created.newSession
       return {
         ...created,
@@ -1567,6 +1806,15 @@ export class PatchbayCore {
       }
     }
     return created
+  }
+
+  switchSessionEngineFromRemote(
+    input: SwitchSessionEngineInput
+  ): Promise<SwitchSessionEngineResult> {
+    return this.switchSessionEngine(input, {
+      isRemoteTriggered: true,
+      forceApproval: this.settings.get().remoteGateway?.forceApprovalForRemote ?? true
+    })
   }
 
   getSessionLineage(sessionId: string): SessionLineage {
@@ -1741,6 +1989,58 @@ export class PatchbayCore {
 
   private handleWorkflowApprovalRequest(ctx: WorkflowApprovalContext): Promise<'allow' | 'deny'> {
     const bridgedRequestId = `wf-apr:${ctx.runId}:${ctx.stepId}:${ctx.requestId}`
+    const session = this.repo.getSession(ctx.sessionId)
+    const project = session ? this.repo.getProject(session.projectId) : null
+    const run = this.workflows.getRun(ctx.runId)
+    const isRemoteTriggered =
+      this.remoteTriggeredWorkflowRuns.has(ctx.runId) ||
+      this.remoteTriggeredWorkflowSessions.has(ctx.sessionId)
+
+    if (session && project && session.mode !== 'read-only') {
+      const evalRes = evaluateApproval(
+        { kind: ctx.kind, summary: ctx.summary, rawPayload: ctx.rawPayload },
+        this.sessionApprovalRules.get(ctx.sessionId) ?? [],
+        this.getProjectApprovalRules(project.id),
+        {
+          isRemoteTriggered,
+          forceApproval: run?.forceApproval === true,
+          projectRootPath: project.rootPath
+        }
+      )
+      if (evalRes.autoAllow && evalRes.matchedRule) {
+        const rule = evalRes.matchedRule
+        const resolvedAt = Date.now()
+        const scopeLabel = rule.scope === 'session' ? '会话白名单' : '项目白名单'
+        const auditReason = `已由${scopeLabel}规则自动放行（${rule.matchType === 'exact' ? '精确' : '前缀'}: ${rule.pattern}）`
+        this.approvalAudit.write({
+          ts: resolvedAt,
+          sessionId: ctx.sessionId,
+          projectId: project.id,
+          requestId: bridgedRequestId,
+          kind: ctx.kind,
+          decision: 'allow',
+          resolvedBy: 'rule',
+          ruleId: rule.id,
+          ruleScope: rule.scope,
+          rulePattern: rule.pattern,
+          ruleMatchType: rule.matchType,
+          summary: ctx.summary.slice(0, 240)
+        })
+        this.emitSessionEvent(ctx.sessionId, {
+          type: 'approval.resolved',
+          requestId: bridgedRequestId,
+          decision: 'allow',
+          resolvedBy: 'rule',
+          ruleId: rule.id,
+          ruleScope: rule.scope,
+          ruleLabel: rule.label,
+          auditReason,
+          resolvedAt
+        })
+        return Promise.resolve('allow')
+      }
+    }
+
     return new Promise<'allow' | 'deny'>((resolve) => {
       this.pendingWorkflowApprovals.set(bridgedRequestId, {
         sessionId: ctx.sessionId,
@@ -1758,7 +2058,8 @@ export class PatchbayCore {
         workflowRunId: ctx.runId,
         stepId: ctx.stepId,
         engine: ctx.engine,
-        rawRequestId: ctx.requestId
+        rawRequestId: ctx.requestId,
+        ...(ctx.rawPayload !== undefined ? { payload: ctx.rawPayload } : {})
       }
       map.set(bridgedRequestId, {
         sessionId: ctx.sessionId,
@@ -1891,6 +2192,73 @@ export class PatchbayCore {
             type: 'warning', message: `只读模式锁已在核心层拦截权限请求：${event.summary}`
           })
           return
+        }
+        if (session) {
+          const evalRes = evaluateApproval(
+            { kind: event.kind, summary: event.summary, rawPayload: event.rawPayload },
+            this.sessionApprovalRules.get(sessionId) ?? [],
+            this.getProjectApprovalRules(project.id),
+            {
+              isRemoteTriggered: turn?.isRemoteTriggered === true,
+              forceApproval: turn?.forceApproval === true,
+              projectRootPath: project.rootPath
+            }
+          )
+          if (evalRes.autoAllow && evalRes.matchedRule) {
+            const rule = evalRes.matchedRule
+            const resolvedAt = Date.now()
+            const scopeLabel = rule.scope === 'session' ? '会话白名单' : '项目白名单'
+            const auditReason = `已由${scopeLabel}规则自动放行（${rule.matchType === 'exact' ? '精确' : '前缀'}: ${rule.pattern}）`
+            const key = JSON.stringify([sessionId, event.requestId])
+            const completion = Promise.resolve()
+              .then(() =>
+                this.adapters[session.engine].respondApproval(sessionId, event.requestId, 'allow')
+              )
+              .catch(() => {
+                if (!this.dbClosed) {
+                  this.emitSessionEvent(sessionId, {
+                    type: 'warning',
+                    message: `审批白名单自动放行响应未能送达 Adapter（${rule.pattern}）。`
+                  })
+                }
+              })
+            this.resolvedApprovals.set(key, {
+              sessionId,
+              decision: 'allow',
+              resolvedBy: 'rule',
+              resolvedAt,
+              completion
+            })
+            if (this.resolvedApprovals.size > 500) {
+              this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
+            }
+            this.approvalAudit.write({
+              ts: resolvedAt,
+              sessionId,
+              projectId: project.id,
+              requestId: event.requestId,
+              kind: event.kind,
+              decision: 'allow',
+              resolvedBy: 'rule',
+              ruleId: rule.id,
+              ruleScope: rule.scope,
+              rulePattern: rule.pattern,
+              ruleMatchType: rule.matchType,
+              summary: event.summary.slice(0, 240)
+            })
+            this.emitSessionEvent(sessionId, {
+              type: 'approval.resolved',
+              requestId: event.requestId,
+              decision: 'allow',
+              resolvedBy: 'rule',
+              ruleId: rule.id,
+              ruleScope: rule.scope,
+              ruleLabel: rule.label,
+              auditReason,
+              resolvedAt
+            })
+            return
+          }
         }
         let map = this.approvalsBySession.get(sessionId)
         if (!map) {

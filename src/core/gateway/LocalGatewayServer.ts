@@ -354,9 +354,28 @@ export class LocalGatewayServer {
         }
         // Only methods explicitly admitted by the closed policy table reach dispatch.
         const invoke = core[method as keyof PatchbayCore] as (...params: unknown[]) => unknown
-        data = method === 'sendPrompt'
-          ? await core.startPromptAsync(input as Parameters<PatchbayCore['sendPrompt']>[0])
-          : await invoke.apply(core, args)
+        if (method === 'sendPrompt') {
+          data = await core.startPromptAsync(
+            input as Parameters<PatchbayCore['sendPrompt']>[0],
+            { isRemoteTriggered: true, forceApproval: this.config.forceApprovalForRemote }
+          )
+        } else if (method === 'startWorkflow') {
+          data = await core.startWorkflowFromRemote(
+            input as Parameters<PatchbayCore['startWorkflow']>[0]
+          )
+        } else if (method === 'retryWorkflowStep') {
+          data = await core.retryWorkflowStepFromRemote(
+            args[0] as string,
+            args[1] as string,
+            args[2] === true
+          )
+        } else if (method === 'switchSessionEngine') {
+          data = await core.switchSessionEngineFromRemote(
+            input as unknown as Parameters<PatchbayCore['switchSessionEngine']>[0]
+          )
+        } else {
+          data = await invoke.apply(core, args)
+        }
       }
       result = { type: 'rpc.res', id, ok: true, data: data ?? null }
     } catch (err) {
