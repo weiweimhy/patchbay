@@ -390,15 +390,22 @@ describe('Codex model/list & engine-level model cache', () => {
     ])
     expect(agyGroups[0]).toMatchObject({
       brand: 'gemini',
-      displayedTier: 'XHigh',
+      displayedTier: 'Extra High',
       directSelectId: 'gemini-4-neon-xhigh',
-      selected: true
+      selected: true,
+      isEffortSubmenu: true
     })
-    expect(agyGroups[0].variants.map((v) => v.tierLabel)).toEqual(['Low', 'Medium', 'High', 'XHigh'])
+    expect(agyGroups[0].variants.map((v) => v.tierLabel)).toEqual([
+      'Low',
+      'Medium',
+      'High',
+      'Extra High'
+    ])
     expect(agyGroups[1]).toMatchObject({
       brand: 'orchestrator',
       displayedTier: 'Neon',
-      directSelectId: 'gemini-pro-orchestrator-neon'
+      directSelectId: 'gemini-pro-orchestrator-neon',
+      isEffortSubmenu: false
     })
     // Claude lists Low first from CLI, so picker recommends Medium by default
     expect(agyGroups[2]).toMatchObject({

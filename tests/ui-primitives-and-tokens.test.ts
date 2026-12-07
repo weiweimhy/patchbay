@@ -181,6 +181,68 @@ describe('P5.1 UI Primitives: dialogStore, toastStore, modalEscapeStack & Obsidi
       expect(store.getState().active).toBeNull()
       expect(store.getState().queue).toEqual([])
     })
+
+    it('invokes checkbox.onConfirmed only when confirmed and ignores cancel/reset/blank labels', async () => {
+      const store = createDialogStore()
+      const onConfirmed1 = vi.fn()
+
+      const p1 = store.getState().confirm({
+        title: '删除会话',
+        message: '确认删除？',
+        tone: 'danger',
+        checkbox: {
+          label: '  不再提示  ',
+          defaultChecked: false,
+          onConfirmed: onConfirmed1
+        }
+      })
+
+      expect(store.getState().active?.checkbox?.label).toBe('不再提示')
+      expect(store.getState().active?.checkbox?.defaultChecked).toBe(false)
+
+      // Cancel must NOT trigger onConfirmed even if checkboxChecked=true is passed
+      store.getState().resolveActive(false, true)
+      await expect(p1).resolves.toBe(false)
+      expect(onConfirmed1).not.toHaveBeenCalled()
+
+      const onConfirmed2 = vi.fn()
+      const p2 = store.getState().confirm({
+        title: '删除会话',
+        message: '确认删除？',
+        tone: 'danger',
+        checkbox: {
+          label: '不再提示',
+          onConfirmed: onConfirmed2
+        }
+      })
+      store.getState().resolveActive(true, true)
+      await expect(p2).resolves.toBe(true)
+      expect(onConfirmed2).toHaveBeenCalledTimes(1)
+      expect(onConfirmed2).toHaveBeenCalledWith(true)
+
+      const onConfirmed3 = vi.fn()
+      const p3 = store.getState().confirm({
+        title: '删除会话',
+        message: '确认删除？',
+        checkbox: {
+          label: '不再提示',
+          onConfirmed: onConfirmed3
+        }
+      })
+      store.getState().reset()
+      await expect(p3).resolves.toBe(false)
+      expect(onConfirmed3).not.toHaveBeenCalled()
+
+      // Whitespace-only checkbox label normalizes to null
+      const p4 = store.getState().confirm({
+        title: '测试',
+        message: '空白复选框标签',
+        checkbox: { label: '   ' }
+      })
+      expect(store.getState().active?.checkbox).toBeNull()
+      store.getState().resolveActive(true)
+      await expect(p4).resolves.toBe(true)
+    })
   })
 
   describe('toastStore', () => {

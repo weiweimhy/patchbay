@@ -386,6 +386,8 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       expect(sidebarSrc).toContain('openProjectContextMenu')
       expect(sidebarSrc).toContain('openSessionGroupContextMenu')
       expect(sidebarSrc).toContain('openSessionContextMenu')
+      expect(sidebarSrc).toContain('confirmBeforeDeleteSession')
+      expect(sidebarSrc).toContain("label: '不再提示'")
     })
   })
 })

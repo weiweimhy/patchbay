@@ -146,7 +146,8 @@ export const LeftSidebar: React.FC = () => {
     reorderSessions,
     runBatchAction,
     runBatchTags,
-    deleteSession
+    deleteSession,
+    updateSettings
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
   const openMenu = useContextMenuStore((s) => s.openMenu)
@@ -746,21 +747,60 @@ export const LeftSidebar: React.FC = () => {
 
   const handleConfirmDeleteSession = async (session: Session) => {
     if (!caps.canDeleteResources) return
-    const confirmed = await confirmAction({
-      title: '删除会话',
-      message: `确认删除会话「${session.title}」？`,
-      details: [
-        '将移除该会话记录及关联临时基线缓存（不可恢复）',
-        'SQLite 中的 Token 账本记录（usage_records）会永久保留'
-      ],
-      confirmLabel: '确认删除',
-      tone: 'danger'
-    })
-    if (!confirmed) return
+    const shouldConfirm = settings?.confirmBeforeDeleteSession !== false
+    let skipFutureConfirm = false
+    if (shouldConfirm) {
+      const confirmed = await confirmAction({
+        title: '删除会话',
+        message: `确认删除会话「${session.title}」？`,
+        details: [
+          '将移除该会话记录及关联临时基线缓存（不可恢复）',
+          'SQLite 中的 Token 账本记录（usage_records）会永久保留'
+        ],
+        confirmLabel: '确认删除',
+        tone: 'danger',
+        checkbox: {
+          label: '不再提示',
+          defaultChecked: false,
+          onConfirmed: (checked) => {
+            skipFutureConfirm = checked
+          }
+        }
+      })
+      if (!confirmed) return
+    }
     try {
       setLocalError(null)
       await deleteSession(session.id)
-      pushToast({ tone: 'info', message: `已删除会话「${session.title}」` })
+      let disabledConfirm = false
+      if (skipFutureConfirm) {
+        try {
+          await updateSettings({ confirmBeforeDeleteSession: false })
+          disabledConfirm = true
+        } catch (err) {
+          reportActionError('保存“不再提示”偏好失败', err)
+        }
+      }
+      pushToast({
+        tone: 'info',
+        message: disabledConfirm
+          ? `已删除会话「${session.title}」，后续删除单个会话将不再提示`
+          : `已删除会话「${session.title}」`,
+        action: disabledConfirm
+          ? {
+              label: '恢复提示',
+              onClick: () => {
+                void updateSettings({ confirmBeforeDeleteSession: true })
+                  .then(() => {
+                    pushToast({ tone: 'success', message: '已恢复删除会话确认提示' })
+                  })
+                  .catch((err) => {
+                    reportActionError('恢复删除确认提示失败', err)
+                  })
+              }
+            }
+          : undefined
+      })
     } catch (err) {
       reportActionError('删除会话失败', err)
     }
@@ -2759,13 +2799,13 @@ export const LeftSidebar: React.FC = () => {
                     <span className="board-proj-pill" title={proj?.rootPath}>
                       [{proj?.name ?? '项目'}]
                     </span>
-                    <span className={`pill-engine ${s.engine}`}>
-                      {s.engine === 'agy' ? 'AGY' : 'CDX'}
-                    </span>
                     {isRenamingBoard ? (
                       renderInlineRenameInput('重命名看板会话')
                     ) : (
-                      <span className="ellipsis" title={s.title}>
+                      <span
+                        className="ellipsis"
+                        title={`${s.title} (${s.engine === 'agy' ? 'AGY' : 'CDX'})`}
+                      >
                         {s.title}
                       </span>
                     )}

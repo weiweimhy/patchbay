@@ -6,6 +6,13 @@ import { create } from 'zustand'
 
 export type ConfirmDialogTone = 'danger' | 'primary'
 
+export interface ConfirmDialogCheckboxOption {
+  label: string
+  defaultChecked?: boolean
+  /** Invoked only when the user confirms (never on cancel, close, or reset). */
+  onConfirmed?: (checked: boolean) => void
+}
+
 export interface ConfirmActionOptions {
   title: string
   message: string
@@ -13,6 +20,7 @@ export interface ConfirmActionOptions {
   confirmLabel?: string
   cancelLabel?: string
   tone?: ConfirmDialogTone
+  checkbox?: ConfirmDialogCheckboxOption
 }
 
 export interface ConfirmDialogRequest {
@@ -23,6 +31,7 @@ export interface ConfirmDialogRequest {
   confirmLabel: string
   cancelLabel: string
   tone: ConfirmDialogTone
+  checkbox: ConfirmDialogCheckboxOption | null
   resolve: (confirmed: boolean) => void
 }
 
@@ -30,7 +39,7 @@ export interface DialogStoreState {
   active: ConfirmDialogRequest | null
   queue: ConfirmDialogRequest[]
   confirm(options: ConfirmActionOptions): Promise<boolean>
-  resolveActive(confirmed: boolean): void
+  resolveActive(confirmed: boolean, checkboxChecked?: boolean): void
   reset(): void
 }
 
@@ -53,6 +62,14 @@ export function createDialogStore() {
         options.confirmLabel?.trim() || (tone === 'danger' ? '确认删除' : '确认')
       const cancelLabel = options.cancelLabel?.trim() || '取消'
       const details = normalizeDetails(options.details)
+      const checkboxLabel = options.checkbox?.label?.trim()
+      const checkbox: ConfirmDialogCheckboxOption | null = checkboxLabel
+        ? {
+            label: checkboxLabel,
+            defaultChecked: Boolean(options.checkbox?.defaultChecked),
+            onConfirmed: options.checkbox?.onConfirmed
+          }
+        : null
 
       return new Promise<boolean>((resolve) => {
         const request: ConfirmDialogRequest = {
@@ -63,6 +80,7 @@ export function createDialogStore() {
           confirmLabel,
           cancelLabel,
           tone,
+          checkbox,
           resolve
         }
 
@@ -75,7 +93,7 @@ export function createDialogStore() {
       })
     },
 
-    resolveActive(confirmed) {
+    resolveActive(confirmed, checkboxChecked = false) {
       const current = get().active
       if (!current) return
 
@@ -88,7 +106,13 @@ export function createDialogStore() {
         }
       })
 
-      current.resolve(confirmed)
+      try {
+        if (confirmed && current.checkbox?.onConfirmed) {
+          current.checkbox.onConfirmed(Boolean(checkboxChecked))
+        }
+      } finally {
+        current.resolve(confirmed)
+      }
     },
 
     reset() {

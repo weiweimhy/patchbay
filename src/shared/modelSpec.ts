@@ -73,7 +73,7 @@ const EFFORT_DISPLAY_LABELS: Record<string, string> = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
-  xhigh: 'XHigh',
+  xhigh: 'Extra High',
   max: 'Max',
   ultra: 'Ultra'
 }

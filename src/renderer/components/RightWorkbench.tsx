@@ -1430,7 +1430,8 @@ export interface RightWorkbenchProps {
 }
 
 export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow = false }) => {
-  const { projects, sessions, selectedProjectId, activeSessionId } = useWorkspaceStore()
+  const { projects, sessions, selectedProjectId, activeSessionId, settings, updateSettings } =
+    useWorkspaceStore()
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const caps = useRemoteCapabilities()
   const isLocalElectron = hasLocalIpcBridge()
@@ -1438,8 +1439,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     byProject,
     editorLineWrap,
     diffCollapseUnchanged,
-    toggleEditorLineWrap,
-    toggleDiffCollapseUnchanged,
+    toggleEditorLineWrap: toggleStoreEditorLineWrap,
+    toggleDiffCollapseUnchanged: toggleStoreDiffCollapseUnchanged,
     ensureProject,
     setActiveTab,
     closeTab,
@@ -1480,6 +1481,44 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const vcsInitLoadedRef = useRef<Set<string>>(new Set())
   const sessionDiffsSeqRef = useRef(0)
   const notifiedDowngradeTabsRef = useRef<Set<string>>(new Set())
+
+  const toggleEditorLineWrap = useCallback(() => {
+    toggleStoreEditorLineWrap()
+    if (caps.canModifyHostSettings && settings?.workbench) {
+      const next = !editorLineWrap
+      void updateSettings({
+        workbench: {
+          ...settings.workbench,
+          diffLineWrap: next
+        }
+      }).catch(() => {})
+    }
+  }, [
+    toggleStoreEditorLineWrap,
+    caps.canModifyHostSettings,
+    settings?.workbench,
+    editorLineWrap,
+    updateSettings
+  ])
+
+  const toggleDiffCollapseUnchanged = useCallback(() => {
+    toggleStoreDiffCollapseUnchanged()
+    if (caps.canModifyHostSettings && settings?.workbench) {
+      const next = !diffCollapseUnchanged
+      void updateSettings({
+        workbench: {
+          ...settings.workbench,
+          diffCollapseUnchanged: next
+        }
+      }).catch(() => {})
+    }
+  }, [
+    toggleStoreDiffCollapseUnchanged,
+    caps.canModifyHostSettings,
+    settings?.workbench,
+    diffCollapseUnchanged,
+    updateSettings
+  ])
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null
   // Only bind a session to this project's Diff when that session ACTUALLY belongs to selectedProject!

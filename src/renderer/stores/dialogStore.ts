@@ -1,12 +1,19 @@
 import {
   createDialogStore,
   type ConfirmActionOptions,
+  type ConfirmDialogCheckboxOption,
   type ConfirmDialogRequest,
   type ConfirmDialogTone,
   type DialogStoreState
 } from '../utils/uiPrimitiveStores'
 
-export type { ConfirmActionOptions, ConfirmDialogRequest, ConfirmDialogTone, DialogStoreState }
+export type {
+  ConfirmActionOptions,
+  ConfirmDialogCheckboxOption,
+  ConfirmDialogRequest,
+  ConfirmDialogTone,
+  DialogStoreState
+}
 
 export const useDialogStore = createDialogStore()
 

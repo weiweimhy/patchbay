@@ -242,6 +242,7 @@ export interface WorkbenchStoreState {
   diffCollapseUnchanged: boolean
   toggleEditorLineWrap(): void
   toggleDiffCollapseUnchanged(): void
+  setEditorPrefs(prefs: { editorLineWrap?: boolean; diffCollapseUnchanged?: boolean }): void
   reset(): void
   ensureProject(projectId: string): ProjectWorkbenchState
   setActiveTab(projectId: string, tabId: string): void
@@ -517,6 +518,33 @@ export function createWorkbenchStore(
             diffCollapseUnchanged: nextCollapse
           })
           return { diffCollapseUnchanged: nextCollapse }
+        })
+      },
+
+      setEditorPrefs(prefs) {
+        set((state) => {
+          const nextWrap =
+            typeof prefs.editorLineWrap === 'boolean'
+              ? prefs.editorLineWrap
+              : state.editorLineWrap
+          const nextCollapse =
+            typeof prefs.diffCollapseUnchanged === 'boolean'
+              ? prefs.diffCollapseUnchanged
+              : state.diffCollapseUnchanged
+          if (
+            nextWrap === state.editorLineWrap &&
+            nextCollapse === state.diffCollapseUnchanged
+          ) {
+            return state
+          }
+          saveWorkbenchEditorPrefs(storage, {
+            editorLineWrap: nextWrap,
+            diffCollapseUnchanged: nextCollapse
+          })
+          return {
+            editorLineWrap: nextWrap,
+            diffCollapseUnchanged: nextCollapse
+          }
         })
       },
 

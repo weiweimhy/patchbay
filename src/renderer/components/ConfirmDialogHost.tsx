@@ -1,4 +1,4 @@
-import React, { useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, HelpCircle, X } from 'lucide-react'
 import { useDialogStore } from '../stores/dialogStore'
 import { ModalShell } from './ModalShell'
@@ -9,6 +9,11 @@ export const ConfirmDialogHost: React.FC = () => {
   const resolveActive = useDialogStore((s) => s.resolveActive)
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
+  const [checkboxChecked, setCheckboxChecked] = useState(false)
+
+  useEffect(() => {
+    setCheckboxChecked(Boolean(active?.checkbox?.defaultChecked))
+  }, [active?.id, active?.checkbox?.defaultChecked])
 
   const isDanger = active?.tone === 'danger'
 
@@ -68,22 +73,34 @@ export const ConfirmDialogHost: React.FC = () => {
             )}
           </div>
 
-          <div className="confirm-dialog-footer">
-            <button
-              ref={cancelBtnRef}
-              type="button"
-              onClick={() => resolveActive(false)}
-            >
-              {active.cancelLabel}
-            </button>
-            <button
-              ref={confirmBtnRef}
-              type="button"
-              className={isDanger ? 'danger' : 'primary'}
-              onClick={() => resolveActive(true)}
-            >
-              {active.confirmLabel}
-            </button>
+          <div className={`confirm-dialog-footer${active.checkbox ? ' has-checkbox' : ''}`}>
+            {active.checkbox && (
+              <label className="confirm-dialog-checkbox">
+                <input
+                  type="checkbox"
+                  checked={checkboxChecked}
+                  onChange={(e) => setCheckboxChecked(e.target.checked)}
+                />
+                <span>{active.checkbox.label}</span>
+              </label>
+            )}
+            <div className="confirm-dialog-actions">
+              <button
+                ref={cancelBtnRef}
+                type="button"
+                onClick={() => resolveActive(false)}
+              >
+                {active.cancelLabel}
+              </button>
+              <button
+                ref={confirmBtnRef}
+                type="button"
+                className={isDanger ? 'danger' : 'primary'}
+                onClick={() => resolveActive(true, checkboxChecked)}
+              >
+                {active.confirmLabel}
+              </button>
+            </div>
           </div>
         </>
       )}

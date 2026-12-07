@@ -121,6 +121,8 @@ describe('P5.8a SettingsModal & RemoteGateway helpers: dirty check, validation, 
     expect(isSettingsDraftDirty(base, { ...base, maxTokens: '256000' })).toBe(true)
     expect(isSettingsDraftDirty(base, { ...base, contextRatio: '80' })).toBe(true)
     expect(isSettingsDraftDirty(base, { ...base, overridesText: '{}' })).toBe(true)
+    expect(isSettingsDraftDirty(base, { ...base, confirmBeforeDeleteSession: false })).toBe(true)
+    expect(base.confirmBeforeDeleteSession).toBe(true)
   })
 
   it('validates auto-compact thresholds without silent clamping and formats rule preview', () => {

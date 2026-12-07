@@ -214,6 +214,18 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const atReqSeqRef = useRef(0)
   const prevProjectIdRef = useRef<string | null>(activeProject?.id ?? null)
 
+  const syncQuickTextareaHeight = useCallback(() => {
+    const el = quickTextareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const nextHeight = Math.min(240, Math.max(46, el.scrollHeight))
+    el.style.height = `${nextHeight}px`
+  }, [])
+
+  useEffect(() => {
+    syncQuickTextareaHeight()
+  }, [quickPrompt, syncQuickTextareaHeight])
+
   // Sync async settings / probe / project defaults into Quick Launcher (fixes P0 bug!)
   useEffect(() => {
     const nextProjectId = activeProject?.id ?? null
@@ -270,7 +282,12 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
         if (projectSwitcherRef.current && !projectSwitcherRef.current.contains(target)) {
           setOpenPopover(null)
         }
-      } else if (openPopover && quickCardRef.current && !quickCardRef.current.contains(target)) {
+      } else if (
+        openPopover &&
+        quickCardRef.current &&
+        !quickCardRef.current.contains(target) &&
+        !(target instanceof Element && target.closest('[data-model-picker-submenu="true"]'))
+      ) {
         setOpenPopover(null)
       }
     }
@@ -959,10 +976,182 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
             </div>
           </div>
 
+          {/* Compact Starter Suggestion Chips */}
+          <div className="starter-chips-row">
+            {STARTER_CHIPS.map((item) => {
+              const Icon = item.icon
+              const showDirtyCount = item.id === 'diff' && activeProjectVcsCount > 0
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`starter-chip ${showDirtyCount ? 'is-highlighted' : ''}`}
+                  disabled={quickLaunching}
+                  title={item.title}
+                  onClick={async () => {
+                    const current = quickPrompt.trim()
+                    if (current && current !== item.prompt.trim()) {
+                      const confirmed = await confirmAction({
+                        title: '替换当前草稿？',
+                        message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
+                        confirmLabel: '替换草稿',
+                        cancelLabel: '保留当前草稿',
+                        tone: 'primary'
+                      })
+                      if (!confirmed) return
+                    }
+                    setQuickPrompt(item.prompt)
+                    setAtToken(null)
+                    window.requestAnimationFrame(() => {
+                      const ta = quickTextareaRef.current
+                      if (!ta) return
+                      ta.focus()
+                      const len = ta.value.length
+                      ta.setSelectionRange(len, len)
+                    })
+                  }}
+                >
+                  <Icon size={12} />
+                  <span>{item.label}</span>
+                  {showDirtyCount && (
+                    <span className="starter-chip-count">{activeProjectVcsCount}</span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Unified Bottom Composer Dock (matches active-session PromptComposer placement & width) */}
+      <div className="composer-dock">
+        <div className="composer-shell" ref={quickCardRef}>
+          {/* @file Autocomplete Popover */}
+          {atToken && (
+            <div className="composer-popup" role="listbox" aria-label="引用工作区文件">
+              <div className="composer-popup-header">
+                <span>引用项目文件{atToken.query ? `：“${atToken.query}”` : ''}</span>
+                <span>↑↓ 选择 · Enter/Tab 插入 · Esc 关闭</span>
+              </div>
+              {atLoading ? (
+                <div className="composer-popup-empty">
+                  <Loader2 size={12} className="spin" />
+                  <span>搜索中…</span>
+                </div>
+              ) : atMatches.length === 0 ? (
+                <div className="composer-popup-empty">未找到匹配文件</div>
+              ) : (
+                <div className="composer-popup-list">
+                  {atMatches.map((m, idx) => {
+                    const { fileName, dir } = splitRelPath(m.relPath)
+                    return (
+                      <button
+                        key={m.relPath}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === atSelectedIdx}
+                        className={`composer-popup-item ${idx === atSelectedIdx ? 'selected' : ''}`}
+                        onMouseEnter={() => setAtSelectedIdx(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          applyAtSelection(m.relPath)
+                        }}
+                      >
+                        <FileCode2 size={13} />
+                        <span className="composer-popup-primary ellipsis">{fileName}</span>
+                        {dir && <span className="composer-popup-secondary ellipsis">{dir}</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Model Picker Popover */}
+          {openPopover === 'model' && (
+            <ModelPickerPopover
+              engine={quickEngine}
+              selectedModelId={quickModel}
+              models={knownModels}
+              loading={quickModelsLoading}
+              ariaLabel="选择新建会话模型"
+              onSelect={(modelId) => {
+                setQuickModel(modelId)
+                setModelTouched(true)
+                setOpenPopover(null)
+              }}
+              onRefresh={() => {
+                void loadEngineModels(quickEngine, { refresh: true })
+              }}
+              onClose={() => setOpenPopover(null)}
+            />
+          )}
+
+          {/* Mode Picker Popover */}
+          {openPopover === 'mode' && (
+            <div
+              className="composer-picker-popover composer-mode-popover"
+              role="listbox"
+              aria-label="选择新建会话权限模式"
+            >
+              <div className="composer-picker-list">
+                {COMPOSER_MODES.map((item) => {
+                  const disabled =
+                    (item.id === 'auto' && !caps.canUseAutoMode) ||
+                    (item.id === 'turbo' && !caps.canUseTurboMode)
+                  const disabledReason =
+                    item.id === 'turbo'
+                      ? caps.turboModeReason ?? '远端策略已禁用'
+                      : caps.autoModeReason ?? '远端策略已禁用'
+                  const selected = quickMode === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      disabled={disabled}
+                      className={`composer-picker-option composer-mode-option tone-${item.tone}${
+                        selected ? ' is-selected' : ''
+                      }`}
+                      onClick={() => {
+                        if (disabled) return
+                        setModeTouched(true)
+                        setQuickMode(item.id)
+                        setOpenPopover(null)
+                      }}
+                    >
+                      <span className={`composer-mode-option-icon tone-${item.tone}`}>
+                        {item.id === 'read-only' ? (
+                          <Shield size={13} />
+                        ) : item.id === 'approve-edits' ? (
+                          <Hand size={13} />
+                        ) : item.id === 'turbo' ? (
+                          <Flame size={13} />
+                        ) : (
+                          <Zap size={13} />
+                        )}
+                      </span>
+                      <div className="composer-picker-option-main">
+                        <div className="composer-picker-option-title">
+                          <span>{item.label}</span>
+                        </div>
+                        <span className="composer-picker-option-desc ellipsis">
+                          {disabled ? disabledReason : item.shortDescription}
+                        </span>
+                      </div>
+                      {selected && <Check size={13} className="composer-picker-check" />}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Upgraded Full-Power Quick Launcher Card */}
           <div
-            className={`quick-launcher-card ${imageDropActive ? 'is-dragging' : ''}`}
-            ref={quickCardRef}
+            className={`composer-card quick-launcher-card ${imageDropActive ? 'is-dragging' : ''}`}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes('Files')) return
               e.preventDefault()
@@ -979,129 +1168,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               addQuickImageFiles(Array.from(e.dataTransfer.files))
             }}
           >
-            {/* @file Autocomplete Popover */}
-            {atToken && (
-              <div className="composer-popup" role="listbox" aria-label="引用工作区文件">
-                <div className="composer-popup-header">
-                  <span>引用项目文件{atToken.query ? `：“${atToken.query}”` : ''}</span>
-                  <span>↑↓ 选择 · Enter/Tab 插入 · Esc 关闭</span>
-                </div>
-                {atLoading ? (
-                  <div className="composer-popup-empty">
-                    <Loader2 size={12} className="spin" />
-                    <span>搜索中…</span>
-                  </div>
-                ) : atMatches.length === 0 ? (
-                  <div className="composer-popup-empty">未找到匹配文件</div>
-                ) : (
-                  <div className="composer-popup-list">
-                    {atMatches.map((m, idx) => {
-                      const { fileName, dir } = splitRelPath(m.relPath)
-                      return (
-                        <button
-                          key={m.relPath}
-                          type="button"
-                          role="option"
-                          aria-selected={idx === atSelectedIdx}
-                          className={`composer-popup-item ${idx === atSelectedIdx ? 'selected' : ''}`}
-                          onMouseEnter={() => setAtSelectedIdx(idx)}
-                          onMouseDown={(e) => {
-                            e.preventDefault()
-                            applyAtSelection(m.relPath)
-                          }}
-                        >
-                          <FileCode2 size={13} />
-                          <span className="composer-popup-primary ellipsis">{fileName}</span>
-                          {dir && <span className="composer-popup-secondary ellipsis">{dir}</span>}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Model Picker Popover */}
-            {openPopover === 'model' && (
-              <ModelPickerPopover
-                engine={quickEngine}
-                selectedModelId={quickModel}
-                models={knownModels}
-                loading={quickModelsLoading}
-                ariaLabel="选择新建会话模型"
-                onSelect={(modelId) => {
-                  setQuickModel(modelId)
-                  setModelTouched(true)
-                  setOpenPopover(null)
-                }}
-                onRefresh={() => {
-                  void loadEngineModels(quickEngine, { refresh: true })
-                }}
-                onClose={() => setOpenPopover(null)}
-              />
-            )}
-
-            {/* Mode Picker Popover */}
-            {openPopover === 'mode' && (
-              <div
-                className="composer-picker-popover composer-mode-popover"
-                role="listbox"
-                aria-label="选择新建会话权限模式"
-              >
-                <div className="composer-picker-list">
-                  {COMPOSER_MODES.map((item) => {
-                    const disabled =
-                      (item.id === 'auto' && !caps.canUseAutoMode) ||
-                      (item.id === 'turbo' && !caps.canUseTurboMode)
-                    const disabledReason =
-                      item.id === 'turbo'
-                        ? caps.turboModeReason ?? '远端策略已禁用'
-                        : caps.autoModeReason ?? '远端策略已禁用'
-                    const selected = quickMode === item.id
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        disabled={disabled}
-                        className={`composer-picker-option composer-mode-option tone-${item.tone}${
-                          selected ? ' is-selected' : ''
-                        }`}
-                        onClick={() => {
-                          if (disabled) return
-                          setModeTouched(true)
-                          setQuickMode(item.id)
-                          setOpenPopover(null)
-                        }}
-                      >
-                        <span className={`composer-mode-option-icon tone-${item.tone}`}>
-                          {item.id === 'read-only' ? (
-                            <Shield size={13} />
-                          ) : item.id === 'approve-edits' ? (
-                            <Hand size={13} />
-                          ) : item.id === 'turbo' ? (
-                            <Flame size={13} />
-                          ) : (
-                            <Zap size={13} />
-                          )}
-                        </span>
-                        <div className="composer-picker-option-main">
-                          <div className="composer-picker-option-title">
-                            <span>{item.label}</span>
-                          </div>
-                          <span className="composer-picker-option-desc ellipsis">
-                            {disabled ? disabledReason : item.shortDescription}
-                          </span>
-                        </div>
-                        {selected && <Check size={13} className="composer-picker-check" />}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
             {/* Referenced @file chips & pending image thumbnails */}
             {(referencedFiles.length > 0 || pendingImages.length > 0) && (
               <div className="quick-context-strip">
@@ -1138,9 +1204,8 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
 
             <textarea
               ref={quickTextareaRef}
-              rows={3}
+              rows={1}
               className="composer-textarea"
-              style={{ minHeight: 68, padding: '4px 4px 0' }}
               placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述任务…（@ 引用文件 · 支持贴图 · Enter 发送）`}
               value={quickPrompt}
               disabled={quickLaunching}
@@ -1215,7 +1280,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               }}
             />
 
-            <div className="composer-toolbar" style={{ padding: '4px 0 0' }}>
+            <div className="composer-toolbar">
               <div className="composer-toolbar-left">
                 {/* Engine Segment Control with accurate semantic styling & readiness dot */}
                 <div className="quick-engine-segment" role="group" aria-label="选择会话引擎">
@@ -1359,51 +1424,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                 </button>
               </div>
             </div>
-          </div>
-
-          {/* Compact Starter Suggestion Chips */}
-          <div className="starter-chips-row">
-            {STARTER_CHIPS.map((item) => {
-              const Icon = item.icon
-              const showDirtyCount = item.id === 'diff' && activeProjectVcsCount > 0
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`starter-chip ${showDirtyCount ? 'is-highlighted' : ''}`}
-                  disabled={quickLaunching}
-                  title={item.title}
-                  onClick={async () => {
-                    const current = quickPrompt.trim()
-                    if (current && current !== item.prompt.trim()) {
-                      const confirmed = await confirmAction({
-                        title: '替换当前草稿？',
-                        message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
-                        confirmLabel: '替换草稿',
-                        cancelLabel: '保留当前草稿',
-                        tone: 'primary'
-                      })
-                      if (!confirmed) return
-                    }
-                    setQuickPrompt(item.prompt)
-                    setAtToken(null)
-                    window.requestAnimationFrame(() => {
-                      const ta = quickTextareaRef.current
-                      if (!ta) return
-                      ta.focus()
-                      const len = ta.value.length
-                      ta.setSelectionRange(len, len)
-                    })
-                  }}
-                >
-                  <Icon size={12} />
-                  <span>{item.label}</span>
-                  {showDirtyCount && (
-                    <span className="starter-chip-count">{activeProjectVcsCount}</span>
-                  )}
-                </button>
-              )
-            })}
           </div>
         </div>
       </div>

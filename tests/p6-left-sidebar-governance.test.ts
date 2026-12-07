@@ -592,6 +592,13 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
       expect(projectRowSlice).toMatch(
         /onActivate:\s*\(\) => \{\s*selectProject\(project\.id\)\s*toggleProjectCollapsed\(project\.id\)\s*\}/
       )
+
+      // Active / Pinned board rows omit engine pill to preserve horizontal room for session titles
+      const boardRowIdx = src.indexOf('className={`board-item')
+      expect(boardRowIdx).toBeGreaterThan(0)
+      const boardRowSlice = src.slice(boardRowIdx, boardRowIdx + 1800)
+      expect(boardRowSlice).toContain('board-proj-pill')
+      expect(boardRowSlice).not.toContain('pill-engine')
     })
 
     it('narrows :focus-within rules in styles.css and adds sticky board header + status stripes', () => {

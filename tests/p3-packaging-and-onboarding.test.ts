@@ -71,13 +71,20 @@ describe('P3.3.2 Onboarding Settings & Helpers', () => {
 
     const initial = store.init()
     expect(DEFAULT_SETTINGS.onboardingCompleted).toBe(false)
+    expect(DEFAULT_SETTINGS.confirmBeforeDeleteSession).toBe(true)
     expect(initial.onboardingCompleted).toBe(false)
+    expect(initial.confirmBeforeDeleteSession).toBe(true)
 
-    const updated = store.update({ onboardingCompleted: true })
+    const updated = store.update({
+      onboardingCompleted: true,
+      confirmBeforeDeleteSession: false
+    })
     expect(updated.onboardingCompleted).toBe(true)
+    expect(updated.confirmBeforeDeleteSession).toBe(false)
 
     const reloaded = new SettingsStore(paths).get()
     expect(reloaded.onboardingCompleted).toBe(true)
+    expect(reloaded.confirmBeforeDeleteSession).toBe(false)
   })
 
   it('shows onboarding only for fresh setups without projects and never disturbs existing workspaces', () => {

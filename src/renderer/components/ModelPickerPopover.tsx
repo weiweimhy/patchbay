@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Check,
   ChevronRight,
@@ -225,18 +226,20 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
         setInlineExpandedKey(group.key)
         return
       }
+      const popoverEl = popoverRef.current
       const rowEl = rowRefs.current[group.key]
-      if (!rowEl) return
-      const rect = rowEl.getBoundingClientRect()
-      const submenuWidth = 178
-      const estimatedHeight = Math.min(280, group.variants.length * 34 + 36)
-      const fitsRight = rect.right + 8 + submenuWidth <= window.innerWidth - 10
+      if (!popoverEl || !rowEl) return
+      const popoverRect = popoverEl.getBoundingClientRect()
+      const rowRect = rowEl.getBoundingClientRect()
+      const submenuWidth = 186
+      const estimatedHeight = Math.min(280, group.variants.length * 36 + 44)
+      const fitsRight = popoverRect.right + submenuWidth <= window.innerWidth - 8
       const left = fitsRight
-        ? rect.right + 6
-        : Math.max(10, rect.left - submenuWidth - 6)
+        ? popoverRect.right - 1
+        : Math.max(8, popoverRect.left - submenuWidth + 1)
       const top = Math.max(
         12,
-        Math.min(rect.top - 6, window.innerHeight - estimatedHeight - 12)
+        Math.min(rowRect.top - 8, window.innerHeight - estimatedHeight - 12)
       )
       setActiveSubmenuKey(group.key)
       setSubmenuCoords({
@@ -462,7 +465,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                     <ModelBrandIcon brand={group.brand} size={15} />
                   </span>
                   <span className="model-picker-row-label">
-                    <span className="model-picker-row-name ellipsis">{group.primary}</span>
+                    <span className="model-picker-row-name">{group.primary}</span>
                     {group.displayedTier && (
                       <span className="model-picker-row-tier">{group.displayedTier}</span>
                     )}
@@ -558,47 +561,54 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
         </div>
       )}
 
-      {/* Desktop Floating Tier Submenu (Fixed-positioned so parent scroll never clips it) */}
-      {!isNarrowViewport && activeSubmenuGroup && submenuCoords && (
-        <div
-          className={`model-picker-submenu placement-${submenuCoords.placement}`}
-          style={{ top: submenuCoords.top, left: submenuCoords.left }}
-          role="menu"
-          aria-label={`${activeSubmenuGroup.primary} 档位选择`}
-          onMouseEnter={cancelSubmenuClose}
-          onMouseLeave={scheduleSubmenuClose}
-        >
-          <div className="model-picker-submenu-header">
-            <span className="ellipsis">{activeSubmenuGroup.primary}</span>
-          </div>
-          <div className="model-picker-submenu-list">
-            {activeSubmenuGroup.variants.map((variant) => (
-              <button
-                key={variant.id ?? 'default'}
-                type="button"
-                role="menuitemradio"
-                aria-checked={variant.selected}
-                className={`model-picker-variant-item${variant.selected ? ' is-selected' : ''}`}
-                title={variant.rawId ?? undefined}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handleSelectModel(variant.id)
-                }}
-              >
-                <span className="model-picker-variant-label">{variant.tierLabel}</span>
-                <span className="model-picker-variant-right">
-                  {variant.isRecommended && !variant.selected && (
-                    <span className="model-picker-variant-tag">推荐</span>
-                  )}
-                  {variant.selected && (
-                    <Check size={13} className="composer-picker-check" aria-hidden="true" />
-                  )}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* Desktop Floating Tier Submenu (Portaled to document.body so backdrop-filter, container-type & pane overflow never clip or offset it) */}
+      {!isNarrowViewport &&
+        activeSubmenuGroup &&
+        submenuCoords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-model-picker-submenu="true"
+            className={`model-picker-submenu placement-${submenuCoords.placement}`}
+            style={{ top: submenuCoords.top, left: submenuCoords.left }}
+            role="menu"
+            aria-label={`${activeSubmenuGroup.primary} 档位选择`}
+            onMouseEnter={cancelSubmenuClose}
+            onMouseLeave={scheduleSubmenuClose}
+          >
+            <div className="model-picker-submenu-header">
+              <span className="model-picker-submenu-title">
+                {activeSubmenuGroup.isEffortSubmenu
+                  ? 'Thinking effort'
+                  : activeSubmenuGroup.primary}
+              </span>
+            </div>
+            <div className="model-picker-submenu-list">
+              {activeSubmenuGroup.variants.map((variant) => (
+                <button
+                  key={variant.id ?? 'default'}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={variant.selected}
+                  className={`model-picker-variant-item${variant.selected ? ' is-selected' : ''}`}
+                  title={variant.rawId ?? undefined}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    handleSelectModel(variant.id)
+                  }}
+                >
+                  <span className="model-picker-variant-label">{variant.tierLabel}</span>
+                  <span className="model-picker-variant-right">
+                    {variant.selected && (
+                      <Check size={14} className="model-picker-variant-check" aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

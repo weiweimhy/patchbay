@@ -283,6 +283,7 @@ export interface ModelPickerGroup {
   directSelectId: string | null
   description?: string
   selected: boolean
+  isEffortSubmenu?: boolean
   variants: ModelPickerVariant[]
 }
 
@@ -292,16 +293,20 @@ const EFFORT_SORT_RANK: Record<string, number> = {
   medium: 2,
   high: 3,
   xhigh: 4,
+  'extra high': 4,
   max: 5,
   ultra: 6
 }
 
-function sortVariantsByTier(variants: ModelPickerVariant[]): ModelPickerVariant[] {
-  if (variants.length <= 1) return variants
-  const allEffort = variants.every(
-    (v) => EFFORT_SORT_RANK[v.tierLabel.toLowerCase()] !== undefined
+function isAllEffortVariants(variants: ModelPickerVariant[]): boolean {
+  return (
+    variants.length > 1 &&
+    variants.every((v) => EFFORT_SORT_RANK[v.tierLabel.toLowerCase()] !== undefined)
   )
-  if (!allEffort) return variants
+}
+
+function sortVariantsByTier(variants: ModelPickerVariant[]): ModelPickerVariant[] {
+  if (!isAllEffortVariants(variants)) return variants
   return [...variants].sort((a, b) => {
     const ra = EFFORT_SORT_RANK[a.tierLabel.toLowerCase()] ?? 99
     const rb = EFFORT_SORT_RANK[b.tierLabel.toLowerCase()] ?? 99
@@ -478,6 +483,7 @@ export function buildModelPickerGroups(
       directSelectId: activeOrRecommended.id,
       description: fam.description,
       selected: Boolean(selectedVariant),
+      isEffortSubmenu: isAllEffortVariants(finalVariants),
       variants: finalVariants
     })
   }

@@ -2,6 +2,7 @@ import type { ExternalIdePresetId } from '@shared/types'
 
 export const PRESET_DEFAULT_ARGS: Record<ExternalIdePresetId, readonly string[]> = {
   vscode: ['--goto', '{file}:{line}:{col}'],
+  cursor: ['--goto', '{file}:{line}:{col}'],
   antigravity: ['--goto', '{file}:{line}:{col}'],
   rider: ['--line', '{line}', '--column', '{col}', '{file}'],
   custom: ['--goto', '{file}:{line}:{col}']
@@ -57,6 +58,8 @@ export function externalIdePresetDisplayName(preset: ExternalIdePresetId): strin
   switch (preset) {
     case 'vscode':
       return 'VS Code'
+    case 'cursor':
+      return 'Cursor'
     case 'antigravity':
       return 'Antigravity IDE'
     case 'rider':

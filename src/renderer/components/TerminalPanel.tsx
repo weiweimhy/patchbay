@@ -18,6 +18,7 @@ import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
+import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
 import { pushModalEscape } from '../utils/modalEscapeStack'
@@ -482,9 +483,24 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
   const terminalTitleOverrides = state?.terminalTitleOverrides ?? {}
   const activeTerminal = terminals.find((t) => t.terminalId === activeTerminalId) ?? null
 
+  const settingsTerminalFontSize = useWorkspaceStore((s) => s.settings?.workbench?.terminalFontSize)
+  const settingsWorkbench = useWorkspaceStore((s) => s.settings?.workbench)
+  const updateSettings = useWorkspaceStore((s) => s.updateSettings)
   const [fontSize, setFontSize] = useState<number>(() =>
     loadPersistedTerminalFontSize(getBrowserStorage())
   )
+
+  useEffect(() => {
+    if (typeof settingsTerminalFontSize !== 'number' || !Number.isFinite(settingsTerminalFontSize)) {
+      return
+    }
+    const clamped = clampTerminalFontSize(settingsTerminalFontSize)
+    setFontSize((prev) => {
+      if (prev === clamped) return prev
+      savePersistedTerminalFontSize(getBrowserStorage(), clamped)
+      return clamped
+    })
+  }, [settingsTerminalFontSize])
   const [creating, setCreating] = useState(false)
   const [restartingId, setRestartingId] = useState<string | null>(null)
   const [renamingTerminalId, setRenamingTerminalId] = useState<string | null>(null)
@@ -536,13 +552,21 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
       setFontSize((prev) => {
         const next = clampTerminalFontSize(updater(prev))
         savePersistedTerminalFontSize(getBrowserStorage(), next)
+        if (caps.canModifyHostSettings && settingsWorkbench && settingsWorkbench.terminalFontSize !== next) {
+          void updateSettings({
+            workbench: {
+              ...settingsWorkbench,
+              terminalFontSize: next
+            }
+          }).catch(() => {})
+        }
         return next
       })
       if (focusBack) {
         focusTerminalSoon()
       }
     },
-    [focusTerminalSoon]
+    [focusTerminalSoon, caps.canModifyHostSettings, settingsWorkbench, updateSettings]
   )
 
   const handleAdjustFontSize = useCallback(

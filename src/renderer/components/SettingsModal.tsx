@@ -4,6 +4,7 @@ import {
   Archive,
   BarChart3,
   Bell,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,14 +16,19 @@ import {
   Gauge,
   HardDrive,
   History,
+  Keyboard,
+  MessageSquare,
+  Palette,
   Play,
   Plus,
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Trash2,
   Upload,
   Volume2,
@@ -30,6 +36,7 @@ import {
 } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
+  AccentThemeId,
   ApprovalRuleKind,
   ApprovalRuleMatchType,
   BackupArchiveInfo,
@@ -40,7 +47,9 @@ import type {
   ExternalIdePresetId,
   ExternalIdePresetInfo,
   OpenInExternalIdeResult,
-  TtlCleanupResult
+  TerminalShellPreset,
+  TtlCleanupResult,
+  UiDensity
 } from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
 import { useLayoutStore } from '../stores/layoutStore'
@@ -56,13 +65,20 @@ import {
 } from '../utils/externalIdeHelpers'
 import { playDesktopNotificationSound } from '../utils/desktopSound'
 import {
+  ACCENT_THEME_OPTIONS,
   CACHE_CATEGORY_META,
   MAX_AUTO_COMPACT_RATIO_PCT,
   MAX_AUTO_COMPACT_TOKENS,
+  MAX_CACHE_MAX_DISK_GB,
+  MAX_TTL_DAYS,
   MAX_WATCHDOG_STALL_SECONDS,
   MIN_AUTO_COMPACT_RATIO_PCT,
   MIN_AUTO_COMPACT_TOKENS,
+  MIN_CACHE_MAX_DISK_GB,
+  MIN_TTL_DAYS,
   MIN_WATCHDOG_STALL_SECONDS,
+  PATCHBAY_SHORTCUTS,
+  TERMINAL_SHELL_OPTIONS,
   buildSettingsDraftFromSettings,
   canSwitchOverrideMode,
   computeCacheBarSegments,
@@ -73,12 +89,20 @@ import {
   overridesRecordToRows,
   parseOverridesJsonText,
   rowsToOverridesRecord,
+  searchSettingsCatalog,
   validateAutoCompactMaxTokens,
   validateAutoCompactRatioPct,
+  validateCacheMaxDiskGbInput,
+  validateTtlDaysInput,
   validateWatchdogStallSeconds,
   type ContextOverrideRow,
-  type SettingsDraftSnapshot
+  type SettingsDraftSnapshot,
+  type SettingsSearchEntry
 } from '../utils/settingsHelpers'
+import {
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN
+} from '../utils/vcsUiHelpers'
 import { ModalShell } from './ModalShell'
 import { RemoteGatewaySettings } from './RemoteGatewaySettings'
 import { UsageAnalyticsContent } from './UsageReportModal'
@@ -106,6 +130,7 @@ function formatBackupTime(ts: number): string {
 
 const FALLBACK_IDE_PRESETS: Array<{ id: ExternalIdePresetId; label: string; subtitle: string }> = [
   { id: 'vscode', label: 'VS Code', subtitle: '自动探测 Code.exe' },
+  { id: 'cursor', label: 'Cursor', subtitle: '自动探测 Cursor.exe' },
   { id: 'antigravity', label: 'Antigravity IDE', subtitle: '自动探测 Antigravity' },
   { id: 'rider', label: 'JetBrains Rider', subtitle: '自动探测 rider64.exe' },
   { id: 'custom', label: '自定义外部 IDE', subtitle: '手动指定可执行文件与参数' }
@@ -117,12 +142,28 @@ const SETTINGS_NAV: Array<{
   hint: string
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>
 }> = [
-  { id: 'general', label: '环境与 IDE', hint: 'CLI 探针 · 外部 IDE · SVN', icon: SlidersHorizontal },
+  { id: 'general', label: '常规与外观', hint: '主题 · 字号 · 通知 · 快捷键', icon: Palette },
+  { id: 'agent', label: 'Agent 与安全', hint: '默认引擎 · 看门狗 · 审批白名单', icon: Bot },
+  { id: 'workbench', label: '审阅与终端', hint: 'Diff · Shell · 外部 IDE · CLI', icon: Terminal },
   { id: 'context', label: '上下文与压缩', hint: '双阈值自动压缩策略', icon: Gauge },
   { id: 'usage', label: '全局用量与配额', hint: '跨项目账本与配额窗口', icon: BarChart3 },
   { id: 'cache', label: '缓存与备份', hint: '私有目录 · TTL · 数据备份', icon: HardDrive },
   { id: 'remote', label: '远程访问', hint: '本地安全网关与隧道', icon: Radio }
 ]
+
+function applyAppearancePreviewToDom(appearance: {
+  accentTheme: AccentThemeId
+  uiDensity: UiDensity
+  chatFontSize: number
+  codeFontSize: number
+}): void {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  root.dataset.accent = appearance.accentTheme
+  root.dataset.density = appearance.uiDensity
+  root.style.setProperty('--chat-font-size', `${appearance.chatFontSize}px`)
+  root.style.setProperty('--code-font-size', `${appearance.codeFontSize}px`)
+}
 
 export const SettingsModal: React.FC = () => {
   const {
@@ -151,6 +192,34 @@ export const SettingsModal: React.FC = () => {
   const caps = useRemoteCapabilities()
   const isReadOnlyRemote = !caps.canModifyHostSettings
 
+  // Search & section jump state
+  const [searchQuery, setSearchQuery] = useState('')
+  const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null)
+  const pendingScrollSectionRef = useRef<string | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // General & Appearance draft state
+  const [accentTheme, setAccentTheme] = useState<AccentThemeId>('cobalt')
+  const [uiDensity, setUiDensity] = useState<UiDensity>('comfortable')
+  const [chatFontSize, setChatFontSize] = useState<number>(13)
+  const [codeFontSize, setCodeFontSize] = useState<number>(12.5)
+  const [sendOnEnter, setSendOnEnter] = useState<boolean>(true)
+  const [defaultExpandThinking, setDefaultExpandThinking] = useState<boolean>(false)
+  const [defaultExpandTools, setDefaultExpandTools] = useState<boolean>(false)
+  const [confirmBeforeDeleteSession, setConfirmBeforeDeleteSession] = useState(true)
+
+  // Desktop guard & notifications
+  const [closeBehavior, setCloseBehavior] = useState<DesktopCloseBehavior>('ask')
+  const [trayEnabled, setTrayEnabled] = useState(true)
+  const [notifEnabled, setNotifEnabled] = useState(true)
+  const [notifOnApproval, setNotifOnApproval] = useState(true)
+  const [notifOnCompleted, setNotifOnCompleted] = useState(true)
+  const [notifOnError, setNotifOnError] = useState(true)
+  const [notifSoundEnabled, setNotifSoundEnabled] = useState(false)
+  const [notifDnd, setNotifDnd] = useState(false)
+
+  // Agent defaults, project defaults, watchdog & approval rules
   const [defaultEngine, setDefaultEngine] = useState<EngineId>('agy')
   const [defaultModel, setDefaultModel] = useState('')
   const [defaultMode, setDefaultMode] = useState<UnifiedMode>('approve-edits')
@@ -164,14 +233,7 @@ export const SettingsModal: React.FC = () => {
     text: string
   } | null>(null)
   const projectDefaultsSectionRef = useRef<HTMLDivElement | null>(null)
-  const [closeBehavior, setCloseBehavior] = useState<DesktopCloseBehavior>('ask')
-  const [trayEnabled, setTrayEnabled] = useState(true)
-  const [notifEnabled, setNotifEnabled] = useState(true)
-  const [notifOnApproval, setNotifOnApproval] = useState(true)
-  const [notifOnCompleted, setNotifOnCompleted] = useState(true)
-  const [notifOnError, setNotifOnError] = useState(true)
-  const [notifSoundEnabled, setNotifSoundEnabled] = useState(false)
-  const [notifDnd, setNotifDnd] = useState(false)
+
   const [watchdogEnabled, setWatchdogEnabled] = useState(true)
   const [watchdogStallSeconds, setWatchdogStallSeconds] = useState('90')
   const [ruleDraftProjectId, setRuleDraftProjectId] = useState('')
@@ -180,6 +242,12 @@ export const SettingsModal: React.FC = () => {
   const [ruleDraftPattern, setRuleDraftPattern] = useState('')
   const [ruleMutating, setRuleMutating] = useState(false)
   const [ruleFeedback, setRuleFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Workbench: Diff, Terminal, External IDE & CLI/SVN
+  const [diffLineWrap, setDiffLineWrap] = useState<boolean>(false)
+  const [diffCollapseUnchanged, setDiffCollapseUnchanged] = useState<boolean>(false)
+  const [terminalShell, setTerminalShell] = useState<TerminalShellPreset>('auto')
+  const [terminalFontSize, setTerminalFontSize] = useState<number>(12.5)
   const [svnPath, setSvnPath] = useState('')
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -193,6 +261,7 @@ export const SettingsModal: React.FC = () => {
   const [ideTesting, setIdeTesting] = useState(false)
   const [ideTestResult, setIdeTestResult] = useState<OpenInExternalIdeResult | null>(null)
 
+  // Context & Auto-Compact
   const [compactEnabled, setCompactEnabled] = useState(true)
   const [maxTokens, setMaxTokens] = useState('512000')
   const [contextRatio, setContextRatio] = useState('70')
@@ -200,6 +269,12 @@ export const SettingsModal: React.FC = () => {
   const [overrideRows, setOverrideRows] = useState<ContextOverrideRow[]>([])
   const [overridesText, setOverridesText] = useState('{}')
 
+  // Cache TTL & Backup
+  const [ttlTmpAndTrashDays, setTtlTmpAndTrashDays] = useState('7')
+  const [ttlAcceptedBaselinesDays, setTtlAcceptedBaselinesDays] = useState('7')
+  const [ttlPendingBaselinesDays, setTtlPendingBaselinesDays] = useState('14')
+  const [ttlCheckpointsAndHandoffDays, setTtlCheckpointsAndHandoffDays] = useState('60')
+  const [ttlMaxDiskGb, setTtlMaxDiskGb] = useState('2')
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [cacheLoading, setCacheLoading] = useState(false)
   const [cacheError, setCacheError] = useState<string | null>(null)
@@ -228,11 +303,28 @@ export const SettingsModal: React.FC = () => {
         clearTimeout(saveMsgTimerRef.current)
         saveMsgTimerRef.current = null
       }
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current)
+        highlightTimerRef.current = null
+      }
     }
   }, [])
 
+  const restorePersistedAppearancePreview = useCallback(() => {
+    if (!settings?.appearance) return
+    applyAppearancePreviewToDom(settings.appearance)
+  }, [settings?.appearance])
+
   const hydrateFromSettings = useCallback((src: NonNullable<typeof settings>) => {
     const draft = buildSettingsDraftFromSettings(src)
+    setAccentTheme(draft.accentTheme)
+    setUiDensity(draft.uiDensity)
+    setChatFontSize(draft.chatFontSize)
+    setCodeFontSize(draft.codeFontSize)
+    setSendOnEnter(draft.sendOnEnter)
+    setDefaultExpandThinking(draft.defaultExpandThinking)
+    setDefaultExpandTools(draft.defaultExpandTools)
+    setConfirmBeforeDeleteSession(draft.confirmBeforeDeleteSession)
     setDefaultEngine(draft.defaultEngine)
     setDefaultModel(draft.defaultModel)
     setDefaultMode(draft.defaultMode)
@@ -246,6 +338,10 @@ export const SettingsModal: React.FC = () => {
     setNotifDnd(draft.notifDnd)
     setWatchdogEnabled(draft.watchdogEnabled)
     setWatchdogStallSeconds(draft.watchdogStallSeconds)
+    setDiffLineWrap(draft.diffLineWrap)
+    setDiffCollapseUnchanged(draft.diffCollapseUnchanged)
+    setTerminalShell(draft.terminalShell)
+    setTerminalFontSize(draft.terminalFontSize)
     setSvnPath(draft.svnPath)
     setIdePreset(draft.idePreset)
     setIdeExecutablePath(draft.ideExecutablePath)
@@ -256,12 +352,28 @@ export const SettingsModal: React.FC = () => {
     setOverridesText(draft.overridesText)
     setOverrideRows(overridesRecordToRows(src.autoCompact.overrides ?? {}))
     setOverrideMode('visual')
+    setTtlTmpAndTrashDays(draft.ttlTmpAndTrashDays)
+    setTtlAcceptedBaselinesDays(draft.ttlAcceptedBaselinesDays)
+    setTtlPendingBaselinesDays(draft.ttlPendingBaselinesDays)
+    setTtlCheckpointsAndHandoffDays(draft.ttlCheckpointsAndHandoffDays)
+    setTtlMaxDiskGb(draft.ttlMaxDiskGb)
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
     setRuleFeedback(null)
     setProjectDefaultsFeedback(null)
     setError(null)
   }, [])
+
+  // Live preview appearance changes while modal is open (reverts cleanly on cancel/reset)
+  useEffect(() => {
+    if (!settingsOpen || !settings) return
+    applyAppearancePreviewToDom({
+      accentTheme,
+      uiDensity,
+      chatFontSize,
+      codeFontSize
+    })
+  }, [settingsOpen, settings, accentTheme, uiDensity, chatFontSize, codeFontSize])
 
   const effectiveProjectDefaultId = useMemo(() => {
     if (projectDefaultTargetId && projects.some((p) => p.id === projectDefaultTargetId)) {
@@ -307,6 +419,27 @@ export const SettingsModal: React.FC = () => {
     void loadEngineModels(defaultEngine)
     void loadEngineModels(projectDefaultEngine)
   }, [settingsOpen, defaultEngine, projectDefaultEngine, loadEngineModels])
+
+  // Scroll to target section after jumping from Settings Search
+  useEffect(() => {
+    if (!settingsOpen || !pendingScrollSectionRef.current) return
+    const targetId = pendingScrollSectionRef.current
+    pendingScrollSectionRef.current = null
+    requestAnimationFrame(() => {
+      const container = scrollContainerRef.current
+      if (!container) return
+      const el = container.querySelector<HTMLElement>(`[data-settings-section="${targetId}"]`)
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        setHighlightedSectionId(targetId)
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+        highlightTimerRef.current = setTimeout(() => {
+          highlightTimerRef.current = null
+          setHighlightedSectionId(null)
+        }, 1600)
+      }
+    })
+  }, [settingsOpen, settingsTab])
 
   const globalKnownModels = useMemo(
     () => collectKnownModelsForEngine(defaultEngine, sessions, modelsBySession, modelsByEngine),
@@ -425,6 +558,8 @@ export const SettingsModal: React.FC = () => {
     if (!settingsOpen || !settings) {
       wasOpenRef.current = false
       setRemoteGatewayDirty(false)
+      setSearchQuery('')
+      setHighlightedSectionId(null)
       return
     }
     if (!wasOpenRef.current) {
@@ -480,7 +615,24 @@ export const SettingsModal: React.FC = () => {
       notifSoundEnabled,
       notifDnd,
       watchdogEnabled,
-      watchdogStallSeconds
+      watchdogStallSeconds,
+      confirmBeforeDeleteSession,
+      accentTheme,
+      uiDensity,
+      chatFontSize,
+      codeFontSize,
+      sendOnEnter,
+      defaultExpandThinking,
+      defaultExpandTools,
+      diffLineWrap,
+      diffCollapseUnchanged,
+      terminalShell,
+      terminalFontSize,
+      ttlTmpAndTrashDays,
+      ttlAcceptedBaselinesDays,
+      ttlPendingBaselinesDays,
+      ttlCheckpointsAndHandoffDays,
+      ttlMaxDiskGb
     }),
     [
       defaultEngine,
@@ -503,7 +655,24 @@ export const SettingsModal: React.FC = () => {
       notifSoundEnabled,
       notifDnd,
       watchdogEnabled,
-      watchdogStallSeconds
+      watchdogStallSeconds,
+      confirmBeforeDeleteSession,
+      accentTheme,
+      uiDensity,
+      chatFontSize,
+      codeFontSize,
+      sendOnEnter,
+      defaultExpandThinking,
+      defaultExpandTools,
+      diffLineWrap,
+      diffCollapseUnchanged,
+      terminalShell,
+      terminalFontSize,
+      ttlTmpAndTrashDays,
+      ttlAcceptedBaselinesDays,
+      ttlPendingBaselinesDays,
+      ttlCheckpointsAndHandoffDays,
+      ttlMaxDiskGb
     ]
   )
 
@@ -520,6 +689,27 @@ export const SettingsModal: React.FC = () => {
     () => validateWatchdogStallSeconds(watchdogStallSeconds),
     [watchdogStallSeconds]
   )
+  const ttlTmpCheck = useMemo(
+    () => validateTtlDaysInput(ttlTmpAndTrashDays, 'tmp/trash 保留天数'),
+    [ttlTmpAndTrashDays]
+  )
+  const ttlAcceptedCheck = useMemo(
+    () => validateTtlDaysInput(ttlAcceptedBaselinesDays, '已接受基线保留天数'),
+    [ttlAcceptedBaselinesDays]
+  )
+  const ttlPendingCheck = useMemo(
+    () => validateTtlDaysInput(ttlPendingBaselinesDays, '未决基线保留天数'),
+    [ttlPendingBaselinesDays]
+  )
+  const ttlCkptCheck = useMemo(
+    () => validateTtlDaysInput(ttlCheckpointsAndHandoffDays, '压缩/交接文档保留天数'),
+    [ttlCheckpointsAndHandoffDays]
+  )
+  const ttlMaxDiskCheck = useMemo(
+    () => validateCacheMaxDiskGbInput(ttlMaxDiskGb),
+    [ttlMaxDiskGb]
+  )
+
   const rulePreview = useMemo(
     () =>
       formatAutoCompactRulePreview(
@@ -534,6 +724,8 @@ export const SettingsModal: React.FC = () => {
     () => (cacheStats ? computeCacheBarSegments(cacheStats) : null),
     [cacheStats]
   )
+
+  const searchResults = useMemo(() => searchSettingsCatalog(searchQuery), [searchQuery])
 
   const effectiveRuleProjectId = useMemo(() => {
     if (ruleDraftProjectId && projects.some((p) => p.id === ruleDraftProjectId)) {
@@ -789,23 +981,39 @@ export const SettingsModal: React.FC = () => {
     if (hasAnyDirty && !isReadOnlyRemote) {
       const discard = await confirmAction({
         title: '放弃未保存的设置更改？',
-        message: remoteGatewayDirty && !isDirty
-          ? '远程访问网关配置有尚未保存的修改，关闭后将丢失这些更改。'
-          : '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。',
+        message:
+          remoteGatewayDirty && !isDirty
+            ? '远程访问网关配置有尚未保存的修改，关闭后将丢失这些更改。'
+            : '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。',
         confirmLabel: '放弃并关闭',
         cancelLabel: '继续编辑',
         tone: 'danger'
       })
       if (!discard) return
     }
+    restorePersistedAppearancePreview()
     setRemoteGatewayDirty(false)
     setSettingsOpen(false)
-  }, [saving, hasAnyDirty, isDirty, remoteGatewayDirty, isReadOnlyRemote, setSettingsOpen])
+  }, [
+    saving,
+    hasAnyDirty,
+    isDirty,
+    remoteGatewayDirty,
+    isReadOnlyRemote,
+    restorePersistedAppearancePreview,
+    setSettingsOpen
+  ])
 
   if (!settingsOpen || !settings) return null
 
   const currentPresetInfo = idePresets.find((p) => p.id === idePreset) ?? null
-  const showSaveFooter = settingsTab === 'general' || settingsTab === 'context' || isDirty
+  const showSaveFooter =
+    settingsTab === 'general' ||
+    settingsTab === 'agent' ||
+    settingsTab === 'workbench' ||
+    settingsTab === 'context' ||
+    settingsTab === 'cache' ||
+    isDirty
 
   const idePresetCards = FALLBACK_IDE_PRESETS.map((fallback) => {
     const detected = idePresets.find((p) => p.id === fallback.id)
@@ -840,6 +1048,28 @@ export const SettingsModal: React.FC = () => {
     if (tab === 'cache') {
       void loadCacheStats()
       void loadBackupData()
+    }
+  }
+
+  const handleJumpSearchResult = async (entry: SettingsSearchEntry) => {
+    pendingScrollSectionRef.current = entry.sectionId
+    if (entry.tab !== settingsTab) {
+      await handleSelectTab(entry.tab)
+    } else {
+      const container = scrollContainerRef.current
+      const el = container?.querySelector<HTMLElement>(
+        `[data-settings-section="${entry.sectionId}"]`
+      )
+      if (el) {
+        pendingScrollSectionRef.current = null
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        setHighlightedSectionId(entry.sectionId)
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+        highlightTimerRef.current = setTimeout(() => {
+          highlightTimerRef.current = null
+          setHighlightedSectionId(null)
+        }, 1600)
+      }
     }
   }
 
@@ -964,6 +1194,7 @@ export const SettingsModal: React.FC = () => {
 
   const handleResetChanges = () => {
     hydrateFromSettings(settings)
+    restorePersistedAppearancePreview()
     setSaveMessage(null)
   }
 
@@ -992,14 +1223,27 @@ export const SettingsModal: React.FC = () => {
 
     if (!watchdogCheck.valid) {
       setError(watchdogCheck.error ?? '看门狗静默告警阈值无效')
-      setSettingsTab('general')
+      setSettingsTab('agent')
       return
     }
 
     const parsedIdeArgs = parseArgsTemplateLines(ideArgsText)
     if (parsedIdeArgs.length === 0) {
       setError('外部 IDE 参数模板不能为空（每行一个参数）')
-      setSettingsTab('general')
+      setSettingsTab('workbench')
+      return
+    }
+
+    for (const check of [ttlTmpCheck, ttlAcceptedCheck, ttlPendingCheck, ttlCkptCheck]) {
+      if (!check.valid) {
+        setError(check.error ?? 'TTL 保留天数无效')
+        setSettingsTab('cache')
+        return
+      }
+    }
+    if (!ttlMaxDiskCheck.valid || ttlMaxDiskCheck.bytes === null) {
+      setError(ttlMaxDiskCheck.error ?? '缓存磁盘上限无效')
+      setSettingsTab('cache')
       return
     }
 
@@ -1014,6 +1258,24 @@ export const SettingsModal: React.FC = () => {
         defaultModel: defaultModel.trim() || null,
         defaultMode,
         svnPath: svnPath.trim() || null,
+        confirmBeforeDeleteSession,
+        appearance: {
+          accentTheme,
+          uiDensity,
+          chatFontSize,
+          codeFontSize
+        },
+        chatBehavior: {
+          sendOnEnter,
+          defaultExpandThinking,
+          defaultExpandTools
+        },
+        workbench: {
+          diffLineWrap,
+          diffCollapseUnchanged,
+          terminalShell,
+          terminalFontSize
+        },
         desktop: {
           closeBehavior,
           trayEnabled,
@@ -1040,6 +1302,13 @@ export const SettingsModal: React.FC = () => {
           maxTokens: maxTokensCheck.value,
           contextRatio: contextRatioCheck.valueRatio,
           overrides: overridesRes.overrides
+        },
+        ttl: {
+          tmpAndTrashDays: ttlTmpCheck.value ?? settings.ttl.tmpAndTrashDays,
+          acceptedBaselinesDays: ttlAcceptedCheck.value ?? settings.ttl.acceptedBaselinesDays,
+          pendingBaselinesDays: ttlPendingCheck.value ?? settings.ttl.pendingBaselinesDays,
+          checkpointsAndHandoffDays: ttlCkptCheck.value ?? settings.ttl.checkpointsAndHandoffDays,
+          maxDiskBytes: ttlMaxDiskCheck.bytes
         }
       })
       setOverridesText(JSON.stringify(overridesRes.overrides, null, 2))
@@ -1047,6 +1316,7 @@ export const SettingsModal: React.FC = () => {
       const probesToRun: Array<Promise<void>> = []
       if (dirtyAreas.svnChanged) probesToRun.push(handleRefreshCliProbe())
       if (dirtyAreas.ideChanged) probesToRun.push(refreshIdePresets())
+      if (settingsTab === 'cache') probesToRun.push(loadCacheStats())
       if (probesToRun.length > 0) {
         await Promise.all(probesToRun)
       }
@@ -1114,11 +1384,15 @@ export const SettingsModal: React.FC = () => {
       })
       if (!discard) return
     }
+    restorePersistedAppearancePreview()
     setRemoteGatewayDirty(false)
     setSettingsOpen(false)
     await selectSession(sessionId)
     useLayoutStore.getState().ensureRightVisible()
   }
+
+  const sectionClass = (sectionId: string) =>
+    highlightedSectionId === sectionId ? 'settings-section-block is-highlighted' : 'settings-section-block'
 
   return (
     <ModalShell
@@ -1147,32 +1421,86 @@ export const SettingsModal: React.FC = () => {
       </div>
 
       <div className="settings-shell">
-        {/* Left Navigation Rail */}
+        {/* Left Navigation Rail with Instant Search */}
         <nav className="settings-nav" aria-label="设置分类">
-          {SETTINGS_NAV.map((item) => {
-            const Icon = item.icon
-            const isActive = settingsTab === item.id
-            return (
+          <div className="settings-search-box">
+            <Search size={13} className="settings-search-icon" />
+            <input
+              type="text"
+              aria-label="搜索设置项"
+              placeholder="搜索设置… 如 字体 / Cursor / 审批"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchResults.length > 0) {
+                  e.preventDefault()
+                  void handleJumpSearchResult(searchResults[0])
+                } else if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation()
+                  setSearchQuery('')
+                }
+              }}
+            />
+            {searchQuery && (
               <button
-                key={item.id}
-                ref={isActive ? activeNavRef : undefined}
                 type="button"
-                className={`settings-nav-item ${isActive ? 'active' : ''}`}
-                onClick={() => void handleSelectTab(item.id)}
+                className="icon-btn settings-search-clear"
+                aria-label="清空搜索"
+                onClick={() => setSearchQuery('')}
               >
-                <Icon size={15} strokeWidth={1.8} />
-                <span className="settings-nav-copy">
-                  <span className="settings-nav-label">{item.label}</span>
-                  <span className="settings-nav-hint">{item.hint}</span>
-                </span>
+                <X size={11} />
               </button>
-            )
-          })}
+            )}
+          </div>
+
+          {searchQuery.trim() ? (
+            <div className="settings-search-results" role="list" aria-label="设置搜索结果">
+              {searchResults.length === 0 ? (
+                <div className="settings-search-empty">未找到匹配的设置项</div>
+              ) : (
+                searchResults.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    role="listitem"
+                    className="settings-search-hit"
+                    onClick={() => void handleJumpSearchResult(entry)}
+                  >
+                    <div className="settings-search-hit-head">
+                      <span className="settings-search-hit-title">{entry.title}</span>
+                      <span className="badge">{entry.tabLabel}</span>
+                    </div>
+                    <span className="settings-search-hit-desc">{entry.description}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : (
+            SETTINGS_NAV.map((item) => {
+              const Icon = item.icon
+              const isActive = settingsTab === item.id
+              return (
+                <button
+                  key={item.id}
+                  ref={isActive ? activeNavRef : undefined}
+                  type="button"
+                  className={`settings-nav-item ${isActive ? 'active' : ''}`}
+                  onClick={() => void handleSelectTab(item.id)}
+                >
+                  <Icon size={15} strokeWidth={1.8} />
+                  <span className="settings-nav-copy">
+                    <span className="settings-nav-label">{item.label}</span>
+                    <span className="settings-nav-hint">{item.hint}</span>
+                  </span>
+                </button>
+              )
+            })
+          )}
         </nav>
 
         {/* Right Scrollable Content */}
         <div className="settings-content">
-          <div className="settings-content-scroll">
+          <div className="settings-content-scroll" ref={scrollContainerRef}>
             {isReadOnlyRemote && (
               <div className="remote-host-banner info">
                 <span>
@@ -1182,100 +1510,386 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
 
-            {/* Tab 1: General & Environment */}
+            {/* Tab 1: General, Appearance, Chat Interaction, Desktop Guard & Shortcuts */}
             {settingsTab === 'general' && (
               <>
-                <div className="settings-section-head">
-                  <div>
-                    <h3 className="settings-section-title">本地 CLI 健康探针</h3>
-                    <p className="settings-section-desc">
-                      检查 Antigravity、Codex、Git 与 SVN 本机可执行环境状态。
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      disabled={isReadOnlyRemote}
-                      title={
-                        isReadOnlyRemote
-                          ? caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
-                          : '只读扫描本机 agy / codex 历史并干净导入'
-                      }
-                      onClick={() => setCliHistoryImportOpen(true)}
-                    >
-                      <History size={13} />
-                      导入 CLI 历史
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isReadOnlyRemote}
-                      title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                      onClick={() => {
-                        setSettingsOpen(false)
-                        setOnboardingOpen(true)
-                      }}
-                    >
-                      <Sparkles size={13} />
-                      首启向导
-                    </button>
-                    <button
-                      type="button"
-                      disabled={probingCli}
-                      onClick={() => void handleRefreshCliProbe()}
-                    >
-                      <RefreshCw size={13} className={probingCli ? 'spin' : undefined} />
-                      {probingCli ? '探测中...' : '重新探测'}
-                    </button>
-                  </div>
-                </div>
+                <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+                  <div
+                    className={sectionClass('section-appearance')}
+                    data-settings-section="section-appearance"
+                  >
+                    <div className="settings-section-head">
+                      <div>
+                        <h3 className="settings-section-title">外观、主题色与排版</h3>
+                        <p className="settings-section-desc">
+                          实时预览并保存 Obsidian 工作台强调色、信息密度与正文/代码字号（取消关闭时自动还原）。
+                        </p>
+                      </div>
+                    </div>
 
-                <div className="settings-probe-grid">
-                  {probe &&
-                    [probe.agy, probe.codex, probe.git, probe.svn].map((item) => (
-                      <div key={item.name} className="settings-probe-card">
-                        <div className="settings-probe-head">
-                          <span
-                            className="status-dot"
-                            style={{ background: item.available ? 'var(--green)' : 'var(--amber)' }}
-                          />
-                          <strong>{item.name.toUpperCase()}</strong>
-                          {item.version && <span className="badge">{item.version}</span>}
-                        </div>
-                        <div className="settings-probe-msg">{item.message}</div>
-                        <div
-                          className="settings-probe-exe ellipsis"
-                          title={item.executablePath ?? '未检测到可执行路径'}
-                        >
-                          {item.executablePath ?? '路径：未检测到'}
+                    <div className="ide-settings-box">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>强调主题色</span>
+                        <div className="settings-swatch-grid" role="radiogroup" aria-label="强调主题色">
+                          {ACCENT_THEME_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={accentTheme === opt.id}
+                              className={`settings-swatch-card ${accentTheme === opt.id ? 'selected' : ''}`}
+                              onClick={() => setAccentTheme(opt.id)}
+                            >
+                              <span
+                                className="settings-swatch-dot"
+                                style={{ background: opt.swatch }}
+                              />
+                              <span className="settings-swatch-copy">
+                                <strong>{opt.label}</strong>
+                                <span>{opt.description}</span>
+                              </span>
+                            </button>
+                          ))}
                         </div>
                       </div>
-                    ))}
-                </div>
+
+                      <div className="settings-two-col">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-1)' }}>界面信息密度</span>
+                          <div className="settings-segmented" role="radiogroup" aria-label="界面信息密度">
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={uiDensity === 'comfortable'}
+                              className={uiDensity === 'comfortable' ? 'active' : undefined}
+                              onClick={() => setUiDensity('comfortable')}
+                            >
+                              标准舒适
+                            </button>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={uiDensity === 'compact'}
+                              className={uiDensity === 'compact' ? 'active' : undefined}
+                              onClick={() => setUiDensity('compact')}
+                            >
+                              紧凑高密度
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="settings-range-pair">
+                          <label className="settings-range-field">
+                            <div className="settings-range-head">
+                              <span>对话与正文字号</span>
+                              <code>{chatFontSize} px</code>
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="对话与正文字号"
+                              min={12}
+                              max={16}
+                              step={1}
+                              value={chatFontSize}
+                              onChange={(e) => setChatFontSize(Number(e.target.value))}
+                            />
+                          </label>
+                          <label className="settings-range-field">
+                            <div className="settings-range-head">
+                              <span>代码与 Diff 字号</span>
+                              <code>{codeFontSize} px</code>
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="代码与 Diff 字号"
+                              min={11}
+                              max={16}
+                              step={0.5}
+                              value={codeFontSize}
+                              onChange={(e) => setCodeFontSize(Number(e.target.value))}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div
+                    className={sectionClass('section-chat-behavior')}
+                    data-settings-section="section-chat-behavior"
+                  >
+                    <div className="settings-section-head">
+                      <div>
+                        <h3 className="settings-section-title">对话与输入交互</h3>
+                        <p className="settings-section-desc">
+                          定制输入框发送快捷键、思考过程与工具调用卡片的默认展开偏好。
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ide-settings-box">
+                      <div className="settings-two-col">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                            <MessageSquare
+                              size={12}
+                              style={{ verticalAlign: '-2px', marginRight: 5, color: 'var(--accent)' }}
+                            />
+                            消息发送快捷键（与输入框右下角同步）
+                          </span>
+                          <div className="settings-segmented" role="radiogroup" aria-label="消息发送快捷键">
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={sendOnEnter}
+                              className={sendOnEnter ? 'active' : undefined}
+                              onClick={() => setSendOnEnter(true)}
+                            >
+                              Enter 发送 · Shift+Enter 换行
+                            </button>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={!sendOnEnter}
+                              className={!sendOnEnter ? 'active' : undefined}
+                              onClick={() => setSendOnEnter(false)}
+                            >
+                              Ctrl+Enter 发送 · Enter 换行
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="desktop-guard-subrow">
+                          <label className="desktop-guard-check-row">
+                            <input
+                              type="checkbox"
+                              checked={defaultExpandThinking}
+                              onChange={(e) => setDefaultExpandThinking(e.target.checked)}
+                            />
+                            <span>默认展开思考过程（Thinking / Reasoning）</span>
+                          </label>
+                          <label className="desktop-guard-check-row">
+                            <input
+                              type="checkbox"
+                              checked={defaultExpandTools}
+                              onChange={(e) => setDefaultExpandTools(e.target.checked)}
+                            />
+                            <span>默认展开工具调用明细（Tool Calls）</span>
+                          </label>
+                          <label className="desktop-guard-check-row">
+                            <input
+                              type="checkbox"
+                              checked={confirmBeforeDeleteSession}
+                              onChange={(e) => setConfirmBeforeDeleteSession(e.target.checked)}
+                            />
+                            <span>删除单个会话前弹出二次确认（批量删除始终确认）</span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div
+                    className={sectionClass('section-desktop-guard')}
+                    data-settings-section="section-desktop-guard"
+                  >
+                    <div className="settings-section-head">
+                      <div>
+                        <h3 className="settings-section-title">关闭行为、系统托盘与桌面通知</h3>
+                        <p className="settings-section-desc">
+                          防止关闭主窗口时误杀运行中任务，并在窗口失焦或隐藏至托盘时按事件类型推送原生桌面通知。
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ide-settings-box desktop-guard-box">
+                      <div className="settings-two-col">
+                        <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-1)' }}>主窗口关闭行为</span>
+                          <select
+                            aria-label="主窗口关闭行为"
+                            value={closeBehavior}
+                            onChange={(e) => {
+                              const next = e.target.value as DesktopCloseBehavior
+                              setCloseBehavior(next)
+                              if (next === 'tray' && !trayEnabled) {
+                                setTrayEnabled(true)
+                              }
+                            }}
+                          >
+                            <option value="ask">存在活跃任务时询问（推荐）</option>
+                            <option value="tray">直接最小化到系统托盘</option>
+                            <option value="quit">直接停止任务并退出</option>
+                          </select>
+                        </label>
+
+                        <div className="desktop-guard-subrow">
+                          <label className="desktop-guard-check-row">
+                            <input
+                              type="checkbox"
+                              checked={trayEnabled}
+                              onChange={(e) => {
+                                const checked = e.target.checked
+                                setTrayEnabled(checked)
+                                if (!checked && closeBehavior === 'tray') {
+                                  setCloseBehavior('ask')
+                                }
+                              }}
+                            />
+                            <span>启用系统托盘驻留（状态摘要、一键恢复与安全退出）</span>
+                          </label>
+                          <label className="desktop-guard-check-row">
+                            <input
+                              type="checkbox"
+                              checked={notifDnd}
+                              onChange={(e) => setNotifDnd(e.target.checked)}
+                            />
+                            <span>免打扰模式（DND · 临时静默全部桌面通知与提示音）</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="settings-divider" />
+
+                      <div className="desktop-guard-notif-head">
+                        <label className="desktop-guard-check-row">
+                          <input
+                            type="checkbox"
+                            checked={notifEnabled}
+                            onChange={(e) => setNotifEnabled(e.target.checked)}
+                          />
+                          <Bell size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                          <span style={{ color: 'var(--text-0)', fontWeight: 550 }}>
+                            启用原生桌面通知（后台或非当前会话触发，每条审批独立提醒）
+                          </span>
+                        </label>
+                      </div>
+
+                      <div className="desktop-guard-checkbox-grid">
+                        <label
+                          className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!notifEnabled}
+                            checked={notifOnApproval}
+                            onChange={(e) => setNotifOnApproval(e.target.checked)}
+                          />
+                          <span>等待审批请求时通知</span>
+                        </label>
+                        <label
+                          className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!notifEnabled}
+                            checked={notifOnCompleted}
+                            onChange={(e) => setNotifOnCompleted(e.target.checked)}
+                          />
+                          <span>任务回合完成时通知</span>
+                        </label>
+                        <label
+                          className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!notifEnabled}
+                            checked={notifOnError}
+                            onChange={(e) => setNotifOnError(e.target.checked)}
+                          />
+                          <span>任务致命报错时通知</span>
+                        </label>
+                        <div className="desktop-guard-sound-row">
+                          <label
+                            className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!notifEnabled}
+                              checked={notifSoundEnabled}
+                              onChange={(e) => setNotifSoundEnabled(e.target.checked)}
+                            />
+                            <span>通知时播放轻量提示音</span>
+                          </label>
+                          <button
+                            type="button"
+                            className="ghost"
+                            style={{ fontSize: 11, padding: '2px 7px' }}
+                            disabled={!notifEnabled}
+                            title="试听 Web Audio 轻量提示音"
+                            onClick={() => {
+                              playDesktopNotificationSound('completed')
+                            }}
+                          >
+                            <Volume2 size={12} />
+                            试听
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </fieldset>
 
                 <div className="settings-divider" />
 
-                <div className="settings-section-head">
-                  <div>
-                    <h3 className="settings-section-title">外部 IDE 一键精准定位</h3>
-                    <p className="settings-section-desc">
-                      右键文件、行号或 Diff Hunk 时按数组参数安全唤起外部编辑器（严禁 Shell 拼接）。
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={probingIde}
-                    onClick={() => void refreshIdePresets()}
-                  >
-                    <RefreshCw size={13} className={probingIde ? 'spin' : undefined} />
-                    {probingIde ? '探测中...' : '重新探测'}
-                  </button>
-                </div>
-
-                <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
-                  <div className="ide-settings-box">
-                    <div className="section-title" style={{ marginBottom: 0 }}>
-                      <span>新建会话全局默认（引擎 · 模型 · 权限模式）</span>
+                <div
+                  className={sectionClass('section-shortcuts')}
+                  data-settings-section="section-shortcuts"
+                >
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">
+                        <Keyboard
+                          size={14}
+                          style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--accent)' }}
+                        />
+                        键盘快捷键速查
+                      </h3>
+                      <p className="settings-section-desc">
+                        内置 IME 输入法与终端按键冲突防护，无需记忆复杂组合键。
+                      </p>
                     </div>
+                  </div>
+                  <div className="settings-shortcuts-grid">
+                    {PATCHBAY_SHORTCUTS.map((group) => (
+                      <div key={group.group} className="settings-shortcut-card">
+                        <div className="settings-shortcut-group-title">{group.group}</div>
+                        <div className="settings-shortcut-list">
+                          {group.items.map((item) => (
+                            <div key={item.keys} className="settings-shortcut-row">
+                              <span className="settings-shortcut-desc">{item.desc}</span>
+                              <kbd className="settings-kbd">{item.keys}</kbd>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Tab 2: Agent Defaults, Project Defaults, Watchdog & Approval Whitelist */}
+            {settingsTab === 'agent' && (
+              <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+                <div
+                  className={sectionClass('section-agent-defaults')}
+                  data-settings-section="section-agent-defaults"
+                >
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">新建会话全局默认（引擎 · 模型 · 权限模式）</h3>
+                      <p className="settings-section-desc">
+                        未在项目级单独覆盖时，新建会话将默认采用此处指定的 Agent 引擎、模型与安全档位。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="ide-settings-box">
                     <div className="settings-two-col">
                       <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                         <span style={{ fontSize: 12, color: 'var(--text-1)' }}>默认 Agent 引擎</span>
@@ -1331,10 +1945,16 @@ export const SettingsModal: React.FC = () => {
                       </datalist>
                     </label>
                   </div>
+                </div>
 
-                  <div className="settings-divider" />
+                <div className="settings-divider" />
 
-                  <div className="ide-settings-box" ref={projectDefaultsSectionRef}>
+                <div
+                  className={sectionClass('section-project-defaults')}
+                  data-settings-section="section-project-defaults"
+                  ref={projectDefaultsSectionRef}
+                >
+                  <div className="ide-settings-box">
                     <div className="section-title" style={{ marginBottom: 0 }}>
                       <span>项目默认会话配置（一键新建时生效）</span>
                     </div>
@@ -1532,357 +2152,14 @@ export const SettingsModal: React.FC = () => {
                       </>
                     )}
                   </div>
+                </div>
 
-                  <div className="settings-divider" />
+                <div className="settings-divider" />
 
-                  <div className="ide-settings-box">
-                    <div className="ide-preset-head-row">
-                      <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                        选择 IDE 预设（点击切换默认参数模板）：
-                      </span>
-                      {currentPresetInfo && idePreset !== 'custom' && (
-                        <span className="badge" title={currentPresetInfo.detectedPath ?? '未探测到'}>
-                          <span
-                            className="status-dot"
-                            style={{
-                              background: currentPresetInfo.available ? 'var(--green)' : 'var(--amber)'
-                            }}
-                          />
-                          {currentPresetInfo.available ? '已自动探测' : '未探测到（可手动指定）'}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        style={{ marginLeft: 'auto' }}
-                        disabled={ideTesting || !caps.canOpenExternalIde || isReadOnlyRemote}
-                        title={caps.canOpenExternalIde ? undefined : caps.externalIdeReason ?? undefined}
-                        onClick={() => void handleTestExternalIde()}
-                      >
-                        <Play size={12} />
-                        {ideTesting ? '唤起测试中...' : '测试唤起'}
-                      </button>
-                    </div>
-
-                    <div className="ide-preset-chips" role="radiogroup" aria-label="外部 IDE 预设">
-                      {idePresetCards.map((card) => (
-                        <button
-                          key={card.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={idePreset === card.id}
-                          className={`ide-preset-chip ${idePreset === card.id ? 'selected' : ''}`}
-                          title={card.detectedPath ?? card.subtitle}
-                          onClick={() => handlePresetChange(card.id)}
-                        >
-                          <div className="ide-preset-chip-top">
-                            <span
-                              className="status-dot"
-                              style={{
-                                background: card.isCustom
-                                  ? 'var(--accent)'
-                                  : card.available
-                                    ? 'var(--green)'
-                                    : 'var(--text-2)'
-                              }}
-                            />
-                            <strong className="ellipsis">{card.label}</strong>
-                          </div>
-                          <span className="ide-preset-chip-path ellipsis">
-                            {card.isCustom ? card.subtitle : card.detectedPath ?? '未检测到'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                        可执行文件路径（<code>.exe</code>，留空时按当前预设自动探测）：
-                      </span>
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <input
-                          style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
-                          placeholder={
-                            currentPresetInfo?.detectedPath
-                              ? `留空自动使用：${currentPresetInfo.detectedPath}`
-                              : '例如 C:\\Users\\...\\Code.exe 或 rider64.exe'
-                          }
-                          value={ideExecutablePath}
-                          onChange={(e) => {
-                            setIdeExecutablePath(e.target.value)
-                            setIdeTestResult(null)
-                          }}
-                        />
-                        <button
-                          type="button"
-                          disabled={isReadOnlyRemote}
-                          title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                          onClick={() => void handleBrowseIdeExecutable()}
-                        >
-                          浏览...
-                        </button>
-                        {ideExecutablePath && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIdeExecutablePath('')
-                              setIdeTestResult(null)
-                            }}
-                          >
-                            自动探测
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                          命令行参数数组模板（<strong>每行一个参数</strong>，支持{' '}
-                          <code>{'{file}'}</code> <code>{'{line}'}</code> <code>{'{col}'}</code>{' '}
-                          <code>{'{project}'}</code>）：
-                        </span>
-                        {currentPresetInfo && (
-                          <button
-                            type="button"
-                            className="ghost"
-                            style={{ fontSize: 11 }}
-                            onClick={() =>
-                              setIdeArgsText(formatArgsTemplateLines(currentPresetInfo.defaultArgsTemplate))
-                            }
-                          >
-                            恢复默认参数
-                          </button>
-                        )}
-                      </div>
-                      <textarea
-                        rows={3}
-                        style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
-                        value={ideArgsText}
-                        onChange={(e) => {
-                          setIdeArgsText(e.target.value)
-                          setIdeTestResult(null)
-                        }}
-                      />
-                      <div style={{ fontSize: 11, color: 'var(--text-2)', fontFamily: 'var(--mono)' }}>
-                        argv 预览：{JSON.stringify(parseArgsTemplateLines(ideArgsText))}
-                      </div>
-                    </div>
-
-                    {ideTestResult && (
-                      <div className={`ide-test-result ${ideTestResult.launched ? 'ok' : 'error'}`}>
-                        <div>
-                          {ideTestResult.launched ? '✓ ' : '✗ '}
-                          {ideTestResult.message ||
-                            (ideTestResult.launched ? '已成功唤起外部 IDE' : '唤起失败')}
-                        </div>
-                        {ideTestResult.executablePath && (
-                          <div style={{ fontFamily: 'var(--mono)', fontSize: 11, opacity: 0.9 }}>
-                            可执行文件：{ideTestResult.executablePath}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="settings-divider" />
-
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">SVN 可执行文件路径</h3>
-                      <p className="settings-section-desc">
-                        当 Windows 未将 <code>svn.exe</code> 加入 PATH 时可在此手动指定。
-                      </p>
-                    </div>
-                  </div>
-                  <div className="settings-svn-row">
-                    <input
-                      style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
-                      placeholder="例如 C:\Program Files\TortoiseSVN\bin\svn.exe（留空走 PATH）"
-                      value={svnPath}
-                      onChange={(e) => {
-                        setSvnPath(e.target.value)
-                        setSvnVerifyNotice(null)
-                      }}
-                    />
-                    <button
-                      type="button"
-                      disabled={isReadOnlyRemote}
-                      title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                      onClick={() => void handleBrowseSvn()}
-                    >
-                      浏览...
-                    </button>
-                    {svnPath.trim().length > 0 && (
-                      <button
-                        type="button"
-                        disabled={isReadOnlyRemote}
-                        title="清空自定义路径，改由系统 PATH 查找 svn.exe"
-                        onClick={() => {
-                          setSvnPath('')
-                          setSvnVerifyNotice(null)
-                        }}
-                      >
-                        清空走 PATH
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isReadOnlyRemote || svnVerifying}
-                      title="应用当前 SVN 路径并立即探测版本与可用性"
-                      onClick={() => void handleQuickVerifySvn()}
-                    >
-                      <RefreshCw size={12} className={svnVerifying ? 'spin' : undefined} />
-                      {svnVerifying ? '验证中...' : '快速验证'}
-                    </button>
-                  </div>
-                  {svnVerifyNotice && (
-                    <div
-                      className={`settings-inline-notice ${svnVerifyNotice.ok ? 'ok' : 'error'}`}
-                    >
-                      {svnVerifyNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
-                      <span>{svnVerifyNotice.text}</span>
-                    </div>
-                  )}
-
-                  <div className="settings-divider" />
-
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">关闭行为、系统托盘与桌面通知</h3>
-                      <p className="settings-section-desc">
-                        防止关闭主窗口时误杀运行中任务，并在窗口失焦或隐藏至托盘时按事件类型推送原生桌面通知。
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="ide-settings-box desktop-guard-box">
-                    <div className="settings-two-col">
-                      <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>主窗口关闭行为</span>
-                        <select
-                          aria-label="主窗口关闭行为"
-                          value={closeBehavior}
-                          onChange={(e) => {
-                            const next = e.target.value as DesktopCloseBehavior
-                            setCloseBehavior(next)
-                            if (next === 'tray' && !trayEnabled) {
-                              setTrayEnabled(true)
-                            }
-                          }}
-                        >
-                          <option value="ask">存在活跃任务时询问（推荐）</option>
-                          <option value="tray">直接最小化到系统托盘</option>
-                          <option value="quit">直接停止任务并退出</option>
-                        </select>
-                      </label>
-
-                      <div className="desktop-guard-subrow">
-                        <label className="desktop-guard-check-row">
-                          <input
-                            type="checkbox"
-                            checked={trayEnabled}
-                            onChange={(e) => {
-                              const checked = e.target.checked
-                              setTrayEnabled(checked)
-                              if (!checked && closeBehavior === 'tray') {
-                                setCloseBehavior('ask')
-                              }
-                            }}
-                          />
-                          <span>启用系统托盘驻留（状态摘要、一键恢复与安全退出）</span>
-                        </label>
-                        <label className="desktop-guard-check-row">
-                          <input
-                            type="checkbox"
-                            checked={notifDnd}
-                            onChange={(e) => setNotifDnd(e.target.checked)}
-                          />
-                          <span>免打扰模式（DND · 临时静默全部桌面通知与提示音）</span>
-                        </label>
-                      </div>
-                    </div>
-
-                    <div className="settings-divider" />
-
-                    <div className="desktop-guard-notif-head">
-                      <label className="desktop-guard-check-row">
-                        <input
-                          type="checkbox"
-                          checked={notifEnabled}
-                          onChange={(e) => setNotifEnabled(e.target.checked)}
-                        />
-                        <Bell size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                        <span style={{ color: 'var(--text-0)', fontWeight: 550 }}>
-                          启用原生桌面通知（后台或非当前会话触发，每条审批独立提醒）
-                        </span>
-                      </label>
-                    </div>
-
-                    <div className="desktop-guard-checkbox-grid">
-                      <label
-                        className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={!notifEnabled}
-                          checked={notifOnApproval}
-                          onChange={(e) => setNotifOnApproval(e.target.checked)}
-                        />
-                        <span>等待审批请求时通知</span>
-                      </label>
-                      <label
-                        className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={!notifEnabled}
-                          checked={notifOnCompleted}
-                          onChange={(e) => setNotifOnCompleted(e.target.checked)}
-                        />
-                        <span>任务回合完成时通知</span>
-                      </label>
-                      <label
-                        className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={!notifEnabled}
-                          checked={notifOnError}
-                          onChange={(e) => setNotifOnError(e.target.checked)}
-                        />
-                        <span>任务致命报错时通知</span>
-                      </label>
-                      <div className="desktop-guard-sound-row">
-                        <label
-                          className={`desktop-guard-check-row ${!notifEnabled ? 'is-muted' : ''}`}
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={!notifEnabled}
-                            checked={notifSoundEnabled}
-                            onChange={(e) => setNotifSoundEnabled(e.target.checked)}
-                          />
-                          <span>通知时播放轻量提示音</span>
-                        </label>
-                        <button
-                          type="button"
-                          className="ghost"
-                          style={{ fontSize: 11, padding: '2px 7px' }}
-                          disabled={!notifEnabled}
-                          title="试听 Web Audio 轻量提示音"
-                          onClick={() => {
-                            playDesktopNotificationSound('completed')
-                          }}
-                        >
-                          <Volume2 size={12} />
-                          试听
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="settings-divider" />
-
+                <div
+                  className={sectionClass('section-watchdog')}
+                  data-settings-section="section-watchdog"
+                >
                   <div className="settings-section-head">
                     <div>
                       <h3 className="settings-section-title">Thinking 假死看门狗</h3>
@@ -1929,9 +2206,14 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     )}
                   </div>
+                </div>
 
-                  <div className="settings-divider" />
+                <div className="settings-divider" />
 
+                <div
+                  className={sectionClass('section-approval-rules')}
+                  data-settings-section="section-approval-rules"
+                >
                   <div className="settings-section-head">
                     <div>
                       <h3 className="settings-section-title">审批白名单规则</h3>
@@ -2092,13 +2374,417 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     )}
                   </div>
+                </div>
+              </fieldset>
+            )}
+
+            {/* Tab 3: Workbench (Diff, Terminal, External IDE, CLI Probe & SVN) */}
+            {settingsTab === 'workbench' && (
+              <>
+                <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+                  <div
+                    className={sectionClass('section-diff-review')}
+                    data-settings-section="section-diff-review"
+                  >
+                    <div className="settings-section-head">
+                      <div>
+                        <h3 className="settings-section-title">Diff 与代码审阅偏好</h3>
+                        <p className="settings-section-desc">
+                          控制右侧全文内联 Diff 与只读代码预览的默认显示行为（与右栏顶部快捷图标双向同步）。
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ide-settings-box">
+                      <div className="settings-two-col">
+                        <label className="desktop-guard-check-row">
+                          <input
+                            type="checkbox"
+                            checked={diffLineWrap}
+                            onChange={(e) => setDiffLineWrap(e.target.checked)}
+                          />
+                          <span>Diff 与代码预览默认开启自动换行（Soft Wrap）</span>
+                        </label>
+                        <label className="desktop-guard-check-row">
+                          <input
+                            type="checkbox"
+                            checked={diffCollapseUnchanged}
+                            onChange={(e) => setDiffCollapseUnchanged(e.target.checked)}
+                          />
+                          <span>内联 Diff 默认折叠未改动上下文行（聚焦变更块）</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div
+                    className={sectionClass('section-terminal-prefs')}
+                    data-settings-section="section-terminal-prefs"
+                  >
+                    <div className="settings-section-head">
+                      <div>
+                        <h3 className="settings-section-title">集成终端偏好</h3>
+                        <p className="settings-section-desc">
+                          指定新建项目终端所使用的默认 Shell（已打开的终端不受影响）以及终端字体大小。
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ide-settings-box">
+                      <div className="settings-two-col">
+                        <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-1)' }}>新建终端默认 Shell</span>
+                          <select
+                            aria-label="新建终端默认 Shell"
+                            value={terminalShell}
+                            onChange={(e) => setTerminalShell(e.target.value as TerminalShellPreset)}
+                          >
+                            {TERMINAL_SHELL_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                            {TERMINAL_SHELL_OPTIONS.find((o) => o.id === terminalShell)?.hint}
+                          </span>
+                        </label>
+
+                        <label className="settings-range-field" style={{ alignSelf: 'center' }}>
+                          <div className="settings-range-head">
+                            <span>集成终端字号（Ctrl + / - 亦可微调）</span>
+                            <code>{terminalFontSize} px</code>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="集成终端字号"
+                            min={TERMINAL_FONT_SIZE_MIN}
+                            max={TERMINAL_FONT_SIZE_MAX}
+                            step={0.5}
+                            value={terminalFontSize}
+                            onChange={(e) => setTerminalFontSize(Number(e.target.value))}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div
+                    className={sectionClass('section-external-ide')}
+                    data-settings-section="section-external-ide"
+                  >
+                    <div className="settings-section-head">
+                      <div>
+                        <h3 className="settings-section-title">外部 IDE 一键精准定位</h3>
+                        <p className="settings-section-desc">
+                          右键文件、行号或 Diff Hunk 时按数组参数安全唤起外部编辑器（严禁 Shell 拼接）。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={probingIde}
+                        onClick={() => void refreshIdePresets()}
+                      >
+                        <RefreshCw size={13} className={probingIde ? 'spin' : undefined} />
+                        {probingIde ? '探测中...' : '重新探测'}
+                      </button>
+                    </div>
+
+                    <div className="ide-settings-box">
+                      <div className="ide-preset-head-row">
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                          选择 IDE 预设（点击切换默认参数模板）：
+                        </span>
+                        {currentPresetInfo && idePreset !== 'custom' && (
+                          <span className="badge" title={currentPresetInfo.detectedPath ?? '未探测到'}>
+                            <span
+                              className="status-dot"
+                              style={{
+                                background: currentPresetInfo.available ? 'var(--green)' : 'var(--amber)'
+                              }}
+                            />
+                            {currentPresetInfo.available ? '已自动探测' : '未探测到（可手动指定）'}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          style={{ marginLeft: 'auto' }}
+                          disabled={ideTesting || !caps.canOpenExternalIde || isReadOnlyRemote}
+                          title={caps.canOpenExternalIde ? undefined : caps.externalIdeReason ?? undefined}
+                          onClick={() => void handleTestExternalIde()}
+                        >
+                          <Play size={12} />
+                          {ideTesting ? '唤起测试中...' : '测试唤起'}
+                        </button>
+                      </div>
+
+                      <div className="ide-preset-chips" role="radiogroup" aria-label="外部 IDE 预设">
+                        {idePresetCards.map((card) => (
+                          <button
+                            key={card.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={idePreset === card.id}
+                            className={`ide-preset-chip ${idePreset === card.id ? 'selected' : ''}`}
+                            title={card.detectedPath ?? card.subtitle}
+                            onClick={() => handlePresetChange(card.id)}
+                          >
+                            <div className="ide-preset-chip-top">
+                              <span
+                                className="status-dot"
+                                style={{
+                                  background: card.isCustom
+                                    ? 'var(--accent)'
+                                    : card.available
+                                      ? 'var(--green)'
+                                      : 'var(--text-2)'
+                                }}
+                              />
+                              <strong className="ellipsis">{card.label}</strong>
+                            </div>
+                            <span className="ide-preset-chip-path ellipsis">
+                              {card.isCustom ? card.subtitle : card.detectedPath ?? '未检测到'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                          可执行文件路径（<code>.exe</code>，留空时按当前预设自动探测）：
+                        </span>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <input
+                            style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
+                            placeholder={
+                              currentPresetInfo?.detectedPath
+                                ? `留空自动使用：${currentPresetInfo.detectedPath}`
+                                : '例如 C:\\Users\\...\\Code.exe 或 Cursor.exe 或 rider64.exe'
+                            }
+                            value={ideExecutablePath}
+                            onChange={(e) => {
+                              setIdeExecutablePath(e.target.value)
+                              setIdeTestResult(null)
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={isReadOnlyRemote}
+                            title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                            onClick={() => void handleBrowseIdeExecutable()}
+                          >
+                            浏览...
+                          </button>
+                          {ideExecutablePath && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIdeExecutablePath('')
+                                setIdeTestResult(null)
+                              }}
+                            >
+                              自动探测
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                            命令行参数数组模板（<strong>每行一个参数</strong>，支持{' '}
+                            <code>{'{file}'}</code> <code>{'{line}'}</code> <code>{'{col}'}</code>{' '}
+                            <code>{'{project}'}</code>）：
+                          </span>
+                          {currentPresetInfo && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              style={{ fontSize: 11 }}
+                              onClick={() =>
+                                setIdeArgsText(formatArgsTemplateLines(currentPresetInfo.defaultArgsTemplate))
+                              }
+                            >
+                              恢复默认参数
+                            </button>
+                          )}
+                        </div>
+                        <textarea
+                          rows={3}
+                          style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
+                          value={ideArgsText}
+                          onChange={(e) => {
+                            setIdeArgsText(e.target.value)
+                            setIdeTestResult(null)
+                          }}
+                        />
+                        <div style={{ fontSize: 11, color: 'var(--text-2)', fontFamily: 'var(--mono)' }}>
+                          argv 预览：{JSON.stringify(parseArgsTemplateLines(ideArgsText))}
+                        </div>
+                      </div>
+
+                      {ideTestResult && (
+                        <div className={`ide-test-result ${ideTestResult.launched ? 'ok' : 'error'}`}>
+                          <div>
+                            {ideTestResult.launched ? '✓ ' : '✗ '}
+                            {ideTestResult.message ||
+                              (ideTestResult.launched ? '已成功唤起外部 IDE' : '唤起失败')}
+                          </div>
+                          {ideTestResult.executablePath && (
+                            <div style={{ fontFamily: 'var(--mono)', fontSize: 11, opacity: 0.9 }}>
+                              可执行文件：{ideTestResult.executablePath}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </fieldset>
+
+                <div className="settings-divider" />
+
+                <div
+                  className={sectionClass('section-cli-env')}
+                  data-settings-section="section-cli-env"
+                >
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">本地 CLI 健康探针与 SVN 路径</h3>
+                      <p className="settings-section-desc">
+                        检查 Antigravity、Codex、Git 与 SVN 本机可执行环境状态，并支持手动指定 <code>svn.exe</code>。
+                      </p>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        disabled={isReadOnlyRemote}
+                        title={
+                          isReadOnlyRemote
+                            ? caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
+                            : '只读扫描本机 agy / codex 历史并干净导入'
+                        }
+                        onClick={() => setCliHistoryImportOpen(true)}
+                      >
+                        <History size={13} />
+                        导入 CLI 历史
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isReadOnlyRemote}
+                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                        onClick={() => {
+                          restorePersistedAppearancePreview()
+                          setSettingsOpen(false)
+                          setOnboardingOpen(true)
+                        }}
+                      >
+                        <Sparkles size={13} />
+                        首启向导
+                      </button>
+                      <button
+                        type="button"
+                        disabled={probingCli}
+                        onClick={() => void handleRefreshCliProbe()}
+                      >
+                        <RefreshCw size={13} className={probingCli ? 'spin' : undefined} />
+                        {probingCli ? '探测中...' : '重新探测'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-probe-grid">
+                    {probe &&
+                      [probe.agy, probe.codex, probe.git, probe.svn].map((item) => (
+                        <div key={item.name} className="settings-probe-card">
+                          <div className="settings-probe-head">
+                            <span
+                              className="status-dot"
+                              style={{ background: item.available ? 'var(--green)' : 'var(--amber)' }}
+                            />
+                            <strong>{item.name.toUpperCase()}</strong>
+                            {item.version && <span className="badge">{item.version}</span>}
+                          </div>
+                          <div className="settings-probe-msg">{item.message}</div>
+                          <div
+                            className="settings-probe-exe ellipsis"
+                            title={item.executablePath ?? '未检测到可执行路径'}
+                          >
+                            {item.executablePath ?? '路径：未检测到'}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+
+                  <fieldset
+                    className="settings-fieldset"
+                    disabled={isReadOnlyRemote}
+                    style={{ marginTop: 12 }}
+                  >
+                    <div className="settings-svn-row">
+                      <input
+                        style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
+                        placeholder="SVN 路径，例如 C:\Program Files\TortoiseSVN\bin\svn.exe（留空走 PATH）"
+                        value={svnPath}
+                        onChange={(e) => {
+                          setSvnPath(e.target.value)
+                          setSvnVerifyNotice(null)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={isReadOnlyRemote}
+                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                        onClick={() => void handleBrowseSvn()}
+                      >
+                        浏览...
+                      </button>
+                      {svnPath.trim().length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isReadOnlyRemote}
+                          title="清空自定义路径，改由系统 PATH 查找 svn.exe"
+                          onClick={() => {
+                            setSvnPath('')
+                            setSvnVerifyNotice(null)
+                          }}
+                        >
+                          清空走 PATH
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isReadOnlyRemote || svnVerifying}
+                        title="应用当前 SVN 路径并立即探测版本与可用性"
+                        onClick={() => void handleQuickVerifySvn()}
+                      >
+                        <RefreshCw size={12} className={svnVerifying ? 'spin' : undefined} />
+                        {svnVerifying ? '验证中...' : '快速验证'}
+                      </button>
+                    </div>
+                    {svnVerifyNotice && (
+                      <div
+                        className={`settings-inline-notice ${svnVerifyNotice.ok ? 'ok' : 'error'}`}
+                        style={{ marginTop: 8 }}
+                      >
+                        {svnVerifyNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                        <span>{svnVerifyNotice.text}</span>
+                      </div>
+                    )}
+                  </fieldset>
+                </div>
               </>
             )}
 
-            {/* Tab 2: Global Context Policy & Dual-Threshold Auto-Compact */}
+            {/* Tab 4: Global Context Policy & Dual-Threshold Auto-Compact */}
             {settingsTab === 'context' && (
-              <>
+              <div
+                className={sectionClass('section-context-compact')}
+                data-settings-section="section-context-compact"
+              >
                 <div className="settings-section-head">
                   <div>
                     <h3 className="settings-section-title">全局上下文压缩策略</h3>
@@ -2311,436 +2997,536 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                 </fieldset>
-              </>
+              </div>
             )}
 
-            {/* Tab 3: Global Usage Analytics & Engine Quotas */}
-            {settingsTab === 'usage' && <UsageAnalyticsContent active={settingsOpen} embedded />}
+            {/* Tab 5: Global Usage Analytics & Engine Quotas */}
+            {settingsTab === 'usage' && (
+              <div className={sectionClass('section-usage')} data-settings-section="section-usage">
+                <UsageAnalyticsContent active={settingsOpen} embedded />
+              </div>
+            )}
 
-            {/* Tab 4: Cache & Tiered TTL Cleanup */}
+            {/* Tab 6: Cache, Editable TTL Policy & Data Backup */}
             {settingsTab === 'cache' && (
               <>
-                <div className="settings-section-head">
-                  <div>
-                    <h3 className="settings-section-title">私有缓存占用与分级 TTL 清理</h3>
-                    <p className="settings-section-desc">
-                      所有临时附件、Diff 基线与软删回收区均隔离在 Patchbay 私有目录；Pinned 会话免清理，SQLite Token 账本永久保留。
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={cacheLoading}
-                    onClick={() => void loadCacheStats()}
-                  >
-                    <RefreshCw size={12} className={cacheLoading ? 'spin' : undefined} />
-                    {cacheLoading ? '统计中...' : '刷新统计'}
-                  </button>
-                </div>
-                {cacheLoading && !cacheStats && (
-                  <div className="settings-card settings-cache-placeholder">
-                    <RefreshCw size={14} className="spin" />
-                    <span>正在扫描私有数据目录缓存占用…</span>
-                  </div>
-                )}
-                {cacheError && !cacheStats && (
-                  <div className="settings-inline-notice error" role="alert">
-                    <AlertTriangle size={14} />
-                    <span style={{ flex: 1 }}>加载缓存统计失败：{cacheError}</span>
-                    <button type="button" onClick={() => void loadCacheStats()}>
-                      重试
+                <div
+                  className={sectionClass('section-cache-ttl')}
+                  data-settings-section="section-cache-ttl"
+                >
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">私有缓存占用与分级 TTL 清理</h3>
+                      <p className="settings-section-desc">
+                        所有临时附件、Diff 基线与软删回收区均隔离在 Patchbay 私有目录；Pinned 会话免清理，SQLite Token 账本永久保留。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cacheLoading}
+                      onClick={() => void loadCacheStats()}
+                    >
+                      <RefreshCw size={12} className={cacheLoading ? 'spin' : undefined} />
+                      {cacheLoading ? '统计中...' : '刷新统计'}
                     </button>
                   </div>
-                )}
-                {cacheError && cacheStats && (
-                  <div className="settings-inline-notice error" role="alert">
-                    <AlertTriangle size={13} />
-                    <span>刷新缓存统计失败：{cacheError}</span>
-                  </div>
-                )}
-                {cacheStats && cacheBarSummary && (
-                  <div className="settings-card">
-                    <div className="cache-summary-top">
-                      <div style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.6 }}>
-                        数据目录：<code>{cacheStats.dataRoot}</code>
-                      </div>
-                      <div className="cache-capacity-metrics">
-                        <strong style={{ color: 'var(--text-0)' }}>
-                          {formatBytes(cacheStats.totalBytes)}
-                        </strong>
-                        <span> / {formatBytes(cacheStats.maxDiskBytes)}</span>
-                        <span
-                          className={`badge ${cacheBarSummary.overLimit ? 'cache-over-badge' : ''}`}
-                        >
-                          {cacheBarSummary.overLimit
-                            ? '已超出上限（将触发 LRU 兜底）'
-                            : `已用 ${cacheBarSummary.usedPctOfCap.toFixed(1)}%`}
-                        </span>
-                        <span className="badge">
-                          免清理会话：{cacheStats.pinnedOrExemptCount} / {cacheStats.sessionCount}
-                        </span>
-                      </div>
+                  {cacheLoading && !cacheStats && (
+                    <div className="settings-card settings-cache-placeholder">
+                      <RefreshCw size={14} className="spin" />
+                      <span>正在扫描私有数据目录缓存占用…</span>
                     </div>
-
-                    {/* Multi-segment CSS Capacity Bar */}
-                    <div
-                      className={`cache-capacity-bar ${cacheBarSummary.overLimit ? 'over-limit' : ''}`}
-                      role="img"
-                      aria-label={`缓存容量占用 ${cacheBarSummary.usedPctOfCap.toFixed(1)}%`}
-                    >
-                      {cacheBarSummary.segments.map((seg) =>
-                        seg.widthPct > 0 ? (
-                          <div
-                            key={seg.category}
-                            className="cache-capacity-segment"
-                            style={{
-                              width: `${seg.widthPct}%`,
-                              background: seg.colorVar
-                            }}
-                            title={`${seg.label}：${formatBytes(seg.bytes)}（${seg.fileCount} 个文件，占当前缓存 ${seg.shareOfUsedPct.toFixed(1)}%）`}
-                          />
-                        ) : null
-                      )}
-                    </div>
-
-                    {/* Category Details with Chinese Labels & TTL Days */}
-                    <div className="cache-category-grid">
-                      {cacheBarSummary.segments.map((seg) => {
-                        const meta = CACHE_CATEGORY_META[seg.category]
-                        return (
-                          <div key={seg.category} className="cache-category-card">
-                            <div className="cache-category-head">
-                              <span
-                                className="status-dot"
-                                style={{ background: seg.colorVar }}
-                              />
-                              <strong>{meta.label}</strong>
-                              <span className="cache-category-bytes">{formatBytes(seg.bytes)}</span>
-                            </div>
-                            <div className="cache-category-meta">
-                              <span>{seg.fileCount} 个文件</span>
-                              <span>·</span>
-                              <span>{meta.formatTtl(settings.ttl)}</span>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-
-                    <div className="cache-ledger-guard">
-                      <ShieldCheck size={14} style={{ color: 'var(--green)', flexShrink: 0 }} />
-                      <span>
-                        永久账本保护：<code>patchbay.db</code> 中的 <code>usage_records</code>{' '}
-                        Token 消耗记录永不随缓存 GC 或手动清理删除。
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        disabled={isReadOnlyRemote || cleaning}
-                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                        onClick={() => void handleCleanup(false)}
-                      >
-                        <RefreshCw size={12} className={cleaning ? 'spin' : undefined} />
-                        {cleaning ? '清理中...' : '按 TTL 规则清理过期缓存'}
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={isReadOnlyRemote || cleaning}
-                        title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                        onClick={() => void handleCleanup(true)}
-                      >
-                        {cleaning ? '清理中...' : '立即清理所有非豁免 tmp / trash'}
-                      </button>
-                    </div>
-
-                    {cleanupResult && (
-                      <div className="cache-cleanup-result">
-                        <div className="cache-cleanup-summary">
-                          <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
-                          <span>
-                            已清理 <strong>{cleanupResult.removedFiles}</strong> 个文件，释放{' '}
-                            <strong>{formatBytes(cleanupResult.freedBytes)}</strong>
-                            {cleanupResult.lruEvictedBytes > 0
-                              ? `（其中触发 ${formatBytes(cacheStats.maxDiskBytes)} LRU 兜底回收 ${formatBytes(cleanupResult.lruEvictedBytes)}）`
-                              : '（未触发 LRU 兜底回收）'}
-                            ；跳过 {cleanupResult.skippedSessions} 个 Pinned/豁免会话，
-                            <code>usage_records</code> 永久账本零改动。
-                          </span>
-                        </div>
-
-                        {cleanupResult.pendingBaselineWarnings.length > 0 && (
-                          <div className="cache-pending-warnings">
-                            <button
-                              type="button"
-                              className="ghost cache-pending-toggle"
-                              onClick={() => setPendingWarningsOpen((v) => !v)}
-                            >
-                              {pendingWarningsOpen ? (
-                                <ChevronDown size={13} />
-                              ) : (
-                                <ChevronRight size={13} />
-                              )}
-                              <AlertTriangle size={13} style={{ color: 'var(--amber)' }} />
-                              <span>
-                                有 {cleanupResult.pendingBaselineWarnings.length}{' '}
-                                个会话存在即将到期的未决 Diff 基线（待审阅）
-                              </span>
-                            </button>
-                            {pendingWarningsOpen && (
-                              <div className="cache-pending-list">
-                                {cleanupResult.pendingBaselineWarnings.map((w) => {
-                                  const sessionExists = sessions.some((s) => s.id === w.sessionId)
-                                  return (
-                                    <div key={w.sessionId} className="cache-pending-row">
-                                      <strong className="ellipsis">{w.title}</strong>
-                                      <code>{w.sessionId.slice(0, 8)}</code>
-                                      <span className="badge">
-                                        已滞留 {Math.floor(w.ageDays)} 天
-                                      </span>
-                                      <button
-                                        type="button"
-                                        className="ghost"
-                                        style={{ marginLeft: 'auto', fontSize: 11, padding: '2px 7px' }}
-                                        disabled={!sessionExists}
-                                        title={
-                                          sessionExists
-                                            ? '关闭设置并跳转至该会话右侧工作台审阅 Diff'
-                                            : '该会话已被删除'
-                                        }
-                                        onClick={() => void handleJumpPendingSession(w.sessionId)}
-                                      >
-                                        {sessionExists ? '前往审阅' : '会话已删'}
-                                      </button>
-                                    </div>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Local Data Backup, SQLite Integrity Self-Check & Safe Restore (P7.6) */}
-                <div className="settings-section-head" style={{ marginTop: 18 }}>
-                  <div>
-                    <h3 className="settings-section-title">数据备份与恢复</h3>
-                    <p className="settings-section-desc">
-                      启动与空闲期自动轮转热备至私有 <code>backups/</code> 目录；导出归档自动剥离远端配对凭据并附带 SHA256 校验，还原前强制留存 <code>pre-restore</code> 应急快照。
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isReadOnlyRemote || backupLoading || backupBusy}
-                    title={isReadOnlyRemote ? caps.hostSettingsReason ?? '仅本机主机可执行备份管理' : undefined}
-                    onClick={() => void loadBackupData()}
-                  >
-                    <RefreshCw size={12} className={backupLoading ? 'spin' : undefined} />
-                    {backupLoading ? '自检中...' : '重新自检'}
-                  </button>
-                </div>
-
-                {isReadOnlyRemote ? (
-                  <div className="settings-card">
-                    <div className="settings-inline-notice warn">
+                  )}
+                  {cacheError && !cacheStats && (
+                    <div className="settings-inline-notice error" role="alert">
                       <AlertTriangle size={14} />
-                      <span>
-                        当前为远程连接模式：本地 SQLite 完整性自检、数据备份导出与安全还原仅支持在主机桌面端直接操作，已禁止远端调用。
-                      </span>
+                      <span style={{ flex: 1 }}>加载缓存统计失败：{cacheError}</span>
+                      <button type="button" onClick={() => void loadCacheStats()}>
+                        重试
+                      </button>
                     </div>
-                  </div>
-                ) : (
-                  <div className="settings-card backup-manage-card">
-                    {/* SQLite Integrity Status & Summary */}
-                    <div className="backup-status-row">
-                      <div className="backup-integrity-pill-group">
-                        <span
-                          className={`badge ${
-                            backupStatus?.integrity.ok === false
-                              ? 'backup-integrity-bad'
-                              : 'backup-integrity-ok'
-                          }`}
-                        >
-                          <Database size={11} />
-                          {backupLoading && !backupStatus
-                            ? 'SQLite 完整性检测中...'
-                            : backupStatus?.integrity.ok === false
-                              ? 'SQLite 完整性异常 (quick_check 失败)'
-                              : 'SQLite 完整性正常 (PRAGMA quick_check: ok)'}
-                        </span>
-                        {backupStatus && (
-                          <span className="badge">
-                            历史备份：{backupStatus.backupCount} 份 ·{' '}
-                            {formatBytes(backupStatus.totalBytes)}
+                  )}
+                  {cacheError && cacheStats && (
+                    <div className="settings-inline-notice error" role="alert">
+                      <AlertTriangle size={13} />
+                      <span>刷新缓存统计失败：{cacheError}</span>
+                    </div>
+                  )}
+                  {cacheStats && cacheBarSummary && (
+                    <div className="settings-card">
+                      <div className="cache-summary-top">
+                        <div style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.6 }}>
+                          数据目录：<code>{cacheStats.dataRoot}</code>
+                        </div>
+                        <div className="cache-capacity-metrics">
+                          <strong style={{ color: 'var(--text-0)' }}>
+                            {formatBytes(cacheStats.totalBytes)}
+                          </strong>
+                          <span> / {formatBytes(cacheStats.maxDiskBytes)}</span>
+                          <span
+                            className={`badge ${cacheBarSummary.overLimit ? 'cache-over-badge' : ''}`}
+                          >
+                            {cacheBarSummary.overLimit
+                              ? '已超出上限（将触发 LRU 兜底）'
+                              : `已用 ${cacheBarSummary.usedPctOfCap.toFixed(1)}%`}
                           </span>
+                          <span className="badge">
+                            免清理会话：{cacheStats.pinnedOrExemptCount} / {cacheStats.sessionCount}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Segmented Capacity Bar */}
+                      <div
+                        className="cache-capacity-bar"
+                        role="img"
+                        aria-label={`缓存容量占用 ${cacheBarSummary.usedPctOfCap.toFixed(1)}%`}
+                      >
+                        {cacheBarSummary.segments.map((seg) =>
+                          seg.widthPct > 0 ? (
+                            <div
+                              key={seg.category}
+                              className="cache-capacity-segment"
+                              style={{
+                                width: `${seg.widthPct}%`,
+                                background: seg.colorVar
+                              }}
+                              title={`${seg.label}：${formatBytes(seg.bytes)}（${seg.fileCount} 个文件，占当前缓存 ${seg.shareOfUsedPct.toFixed(1)}%）`}
+                            />
+                          ) : null
                         )}
                       </div>
-                      {backupStatus && (
-                        <div className="backup-dir-line">
-                          <span>备份目录：</span>
-                          <code>{backupStatus.backupsDir}</code>
-                        </div>
-                      )}
-                      {backupStatus?.integrity.ok === false && (
-                        <div className="settings-inline-notice error" role="alert">
-                          <AlertTriangle size={13} />
-                          <span>
-                            完整性检查详情：{backupStatus.integrity.details.join('；')}
-                          </span>
-                        </div>
-                      )}
-                    </div>
 
-                    {/* Auto-Rotation Policy Controls */}
-                    <div className="backup-policy-row">
-                      <label className="settings-checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={settings.backup?.autoEnabled ?? true}
-                          disabled={backupBusy}
-                          onChange={(e) =>
-                            void handleUpdateBackupPolicy({ autoEnabled: e.target.checked })
-                          }
-                        />
-                        <span>启用自动轮转备份</span>
-                      </label>
-                      <div className="backup-policy-selects">
-                        <label className="backup-inline-field">
-                          <span>轮转间隔</span>
-                          <select
-                            value={String(settings.backup?.intervalHours ?? 24)}
-                            disabled={backupBusy || !(settings.backup?.autoEnabled ?? true)}
-                            onChange={(e) =>
-                              void handleUpdateBackupPolicy({
-                                intervalHours: Number.parseInt(e.target.value, 10) || 24
-                              })
-                            }
-                          >
-                            <option value="6">每 6 小时</option>
-                            <option value="12">每 12 小时</option>
-                            <option value="24">每 24 小时（推荐）</option>
-                            <option value="72">每 3 天</option>
-                            <option value="168">每 7 天</option>
-                          </select>
-                        </label>
-                        <label className="backup-inline-field">
-                          <span>保留份数</span>
-                          <select
-                            value={String(settings.backup?.keepCount ?? 7)}
-                            disabled={backupBusy || !(settings.backup?.autoEnabled ?? true)}
-                            onChange={(e) =>
-                              void handleUpdateBackupPolicy({
-                                keepCount: Number.parseInt(e.target.value, 10) || 7
-                              })
-                            }
-                          >
-                            <option value="3">最近 3 份</option>
-                            <option value="5">最近 5 份</option>
-                            <option value="7">最近 7 份（推荐）</option>
-                            <option value="14">最近 14 份</option>
-                            <option value="30">最近 30 份</option>
-                          </select>
-                        </label>
+                      {/* Category Details with Chinese Labels & TTL Days */}
+                      <div className="cache-category-grid">
+                        {cacheBarSummary.segments.map((seg) => {
+                          const meta = CACHE_CATEGORY_META[seg.category]
+                          return (
+                            <div key={seg.category} className="cache-category-card">
+                              <div className="cache-category-head">
+                                <span
+                                  className="status-dot"
+                                  style={{ background: seg.colorVar }}
+                                />
+                                <strong>{meta.label}</strong>
+                                <span className="cache-category-bytes">{formatBytes(seg.bytes)}</span>
+                              </div>
+                              <div className="cache-category-meta">
+                                <span>{seg.fileCount} 个文件</span>
+                                <span>·</span>
+                                <span>{meta.formatTtl(settings.ttl)}</span>
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
-                    </div>
 
-                    {/* Primary Backup / Export / Restore Actions */}
-                    <div className="backup-actions-row">
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={backupBusy}
-                        onClick={() => void handleCreateBackupNow()}
-                      >
-                        <Archive size={13} />
-                        {backupBusy ? '处理中...' : '立即备份'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={backupBusy}
-                        onClick={() => void handleExportBackupArchive()}
-                      >
-                        <Download size={13} />
-                        导出备份包
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={backupBusy}
-                        onClick={() => void handleRestoreBackup()}
-                      >
-                        <Upload size={13} />
-                        从文件还原
-                      </button>
-                    </div>
+                      {/* Editable Tiered TTL Retention & Disk Limit */}
+                      <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+                        <div className="settings-ttl-editor">
+                          <div className="settings-ttl-editor-head">
+                            <strong>分级清理保留期与容量上限</strong>
+                            <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                              修改后点击底部「保存设置」生效
+                            </span>
+                          </div>
+                          <div className="settings-ttl-grid">
+                            <label className="settings-ttl-field">
+                              <span>tmp / trash（天）</span>
+                              <input
+                                type="number"
+                                min={MIN_TTL_DAYS}
+                                max={MAX_TTL_DAYS}
+                                className={!ttlTmpCheck.valid ? 'input-invalid' : undefined}
+                                value={ttlTmpAndTrashDays}
+                                onChange={(e) => setTtlTmpAndTrashDays(e.target.value)}
+                              />
+                            </label>
+                            <label className="settings-ttl-field">
+                              <span>已接受基线（天）</span>
+                              <input
+                                type="number"
+                                min={MIN_TTL_DAYS}
+                                max={MAX_TTL_DAYS}
+                                className={!ttlAcceptedCheck.valid ? 'input-invalid' : undefined}
+                                value={ttlAcceptedBaselinesDays}
+                                onChange={(e) => setTtlAcceptedBaselinesDays(e.target.value)}
+                              />
+                            </label>
+                            <label className="settings-ttl-field">
+                              <span>未决基线（天）</span>
+                              <input
+                                type="number"
+                                min={MIN_TTL_DAYS}
+                                max={MAX_TTL_DAYS}
+                                className={!ttlPendingCheck.valid ? 'input-invalid' : undefined}
+                                value={ttlPendingBaselinesDays}
+                                onChange={(e) => setTtlPendingBaselinesDays(e.target.value)}
+                              />
+                            </label>
+                            <label className="settings-ttl-field">
+                              <span>压缩 / 交接（天）</span>
+                              <input
+                                type="number"
+                                min={MIN_TTL_DAYS}
+                                max={MAX_TTL_DAYS}
+                                className={!ttlCkptCheck.valid ? 'input-invalid' : undefined}
+                                value={ttlCheckpointsAndHandoffDays}
+                                onChange={(e) => setTtlCheckpointsAndHandoffDays(e.target.value)}
+                              />
+                            </label>
+                            <label className="settings-ttl-field">
+                              <span>磁盘总上限（GB）</span>
+                              <input
+                                type="number"
+                                min={MIN_CACHE_MAX_DISK_GB}
+                                max={MAX_CACHE_MAX_DISK_GB}
+                                step={0.5}
+                                className={!ttlMaxDiskCheck.valid ? 'input-invalid' : undefined}
+                                value={ttlMaxDiskGb}
+                                onChange={(e) => setTtlMaxDiskGb(e.target.value)}
+                              />
+                            </label>
+                          </div>
+                          {(!ttlTmpCheck.valid ||
+                            !ttlAcceptedCheck.valid ||
+                            !ttlPendingCheck.valid ||
+                            !ttlCkptCheck.valid ||
+                            !ttlMaxDiskCheck.valid) && (
+                            <div className="settings-field-error">
+                              {ttlTmpCheck.error ??
+                                ttlAcceptedCheck.error ??
+                                ttlPendingCheck.error ??
+                                ttlCkptCheck.error ??
+                                ttlMaxDiskCheck.error}
+                            </div>
+                          )}
+                        </div>
+                      </fieldset>
 
-                    {backupNotice && (
-                      <div
-                        className={`settings-inline-notice ${backupNotice.ok ? 'ok' : 'error'}`}
-                        role={backupNotice.ok ? 'status' : 'alert'}
-                      >
-                        {backupNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
-                        <span>{backupNotice.text}</span>
-                      </div>
-                    )}
-
-                    {/* Rotating History List */}
-                    <div className="backup-history-section">
-                      <div className="backup-history-head">
-                        <strong>历史备份列表</strong>
-                        <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
-                          单文件脱敏归档（<code>.patchbay-backup.json.gz</code>）
+                      <div className="cache-ledger-guard">
+                        <ShieldCheck size={14} style={{ color: 'var(--green)', flexShrink: 0 }} />
+                        <span>
+                          永久账本保护：<code>patchbay.db</code> 中的 <code>usage_records</code>{' '}
+                          Token 消耗记录永不随缓存 GC 或手动清理删除。
                         </span>
                       </div>
-                      {backupList.length === 0 ? (
-                        <div className="backup-history-empty">
-                          暂无本地备份副本。点击上方「立即备份」即可拍下当前数据库与配置快照。
-                        </div>
-                      ) : (
-                        <div className="backup-history-list">
-                          {backupList.map((item) => (
-                            <div key={item.fileName} className="backup-history-row">
-                              <span className={`badge backup-kind-${item.kind}`}>
-                                {formatBackupKindLabel(item.kind)}
-                              </span>
-                              <div className="backup-history-meta">
-                                <span className="backup-history-time">
-                                  {formatBackupTime(item.createdAt)}
-                                </span>
-                                <code className="backup-history-file ellipsis" title={item.fileName}>
-                                  {item.fileName}
-                                </code>
-                              </div>
-                              <span className="backup-history-size">
-                                {formatBytes(item.sizeBytes)}
-                              </span>
+
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          disabled={isReadOnlyRemote || cleaning}
+                          title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                          onClick={() => void handleCleanup(false)}
+                        >
+                          <RefreshCw size={12} className={cleaning ? 'spin' : undefined} />
+                          {cleaning ? '清理中...' : '按 TTL 规则清理过期缓存'}
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={isReadOnlyRemote || cleaning}
+                          title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                          onClick={() => void handleCleanup(true)}
+                        >
+                          {cleaning ? '清理中...' : '立即清理所有非豁免 tmp / trash'}
+                        </button>
+                      </div>
+
+                      {cleanupResult && (
+                        <div className="cache-cleanup-result">
+                          <div className="cache-cleanup-summary">
+                            <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                            <span>
+                              已清理 <strong>{cleanupResult.removedFiles}</strong> 个文件，释放{' '}
+                              <strong>{formatBytes(cleanupResult.freedBytes)}</strong>
+                              {cleanupResult.lruEvictedBytes > 0
+                                ? `（其中触发 ${formatBytes(cacheStats.maxDiskBytes)} LRU 兜底回收 ${formatBytes(cleanupResult.lruEvictedBytes)}）`
+                                : '（未触发 LRU 兜底回收）'}
+                              ；跳过 {cleanupResult.skippedSessions} 个 Pinned/豁免会话，
+                              <code>usage_records</code> 永久账本零改动。
+                            </span>
+                          </div>
+
+                          {cleanupResult.pendingBaselineWarnings.length > 0 && (
+                            <div className="cache-pending-warnings">
                               <button
                                 type="button"
-                                className="ghost backup-restore-row-btn"
-                                disabled={backupBusy}
-                                title="校验并还原到此历史备份（还原前自动拍 pre-restore 应急备份）"
-                                onClick={() => void handleRestoreBackup(item.fileName)}
+                                className="ghost cache-pending-toggle"
+                                onClick={() => setPendingWarningsOpen((v) => !v)}
                               >
-                                <RotateCcw size={12} />
-                                一键恢复
+                                {pendingWarningsOpen ? (
+                                  <ChevronDown size={13} />
+                                ) : (
+                                  <ChevronRight size={13} />
+                                )}
+                                <AlertTriangle size={13} style={{ color: 'var(--amber)' }} />
+                                <span>
+                                  有 {cleanupResult.pendingBaselineWarnings.length}{' '}
+                                  个会话存在即将到期的未决 Diff 基线（待审阅）
+                                </span>
                               </button>
+                              {pendingWarningsOpen && (
+                                <div className="cache-pending-list">
+                                  {cleanupResult.pendingBaselineWarnings.map((w) => {
+                                    const sessionExists = sessions.some((s) => s.id === w.sessionId)
+                                    return (
+                                      <div key={w.sessionId} className="cache-pending-row">
+                                        <strong className="ellipsis">{w.title}</strong>
+                                        <code>{w.sessionId.slice(0, 8)}</code>
+                                        <span className="badge">
+                                          已滞留 {Math.floor(w.ageDays)} 天
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className="ghost"
+                                          style={{ marginLeft: 'auto', fontSize: 11, padding: '2px 7px' }}
+                                          disabled={!sessionExists}
+                                          title={
+                                            sessionExists
+                                              ? '关闭设置并跳转至该会话右侧工作台审阅 Diff'
+                                              : '该会话已被删除'
+                                          }
+                                          onClick={() => void handleJumpPendingSession(w.sessionId)}
+                                        >
+                                          {sessionExists ? '前往审阅' : '会话已删'}
+                                        </button>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              )}
                             </div>
-                          ))}
+                          )}
                         </div>
                       )}
                     </div>
+                  )}
+                </div>
+
+                {/* Local Data Backup, SQLite Integrity Self-Check & Safe Restore (P7.6) */}
+                <div
+                  className={sectionClass('section-data-backup')}
+                  data-settings-section="section-data-backup"
+                  style={{ marginTop: 18 }}
+                >
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">数据备份与恢复</h3>
+                      <p className="settings-section-desc">
+                        启动与空闲期自动轮转热备至私有 <code>backups/</code> 目录；导出归档自动剥离远端配对凭据并附带 SHA256 校验，还原前强制留存 <code>pre-restore</code> 应急快照。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isReadOnlyRemote || backupLoading || backupBusy}
+                      title={isReadOnlyRemote ? caps.hostSettingsReason ?? '仅本机主机可执行备份管理' : undefined}
+                      onClick={() => void loadBackupData()}
+                    >
+                      <RefreshCw size={12} className={backupLoading ? 'spin' : undefined} />
+                      {backupLoading ? '自检中...' : '重新自检'}
+                    </button>
                   </div>
-                )}
+
+                  {isReadOnlyRemote ? (
+                    <div className="settings-card">
+                      <div className="settings-inline-notice warn">
+                        <AlertTriangle size={14} />
+                        <span>
+                          当前为远程连接模式：本地 SQLite 完整性自检、数据备份导出与安全还原仅支持在主机桌面端直接操作，已禁止远端调用。
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="settings-card backup-manage-card">
+                      {/* SQLite Integrity Status & Summary */}
+                      <div className="backup-status-row">
+                        <div className="backup-integrity-pill-group">
+                          <span
+                            className={`badge ${
+                              backupStatus?.integrity.ok === false
+                                ? 'backup-integrity-bad'
+                                : 'backup-integrity-ok'
+                            }`}
+                          >
+                            <Database size={11} />
+                            {backupLoading && !backupStatus
+                              ? 'SQLite 完整性检测中...'
+                              : backupStatus?.integrity.ok === false
+                                ? 'SQLite 完整性异常 (quick_check 失败)'
+                                : 'SQLite 完整性正常 (PRAGMA quick_check: ok)'}
+                          </span>
+                          {backupStatus && (
+                            <span className="badge">
+                              历史备份：{backupStatus.backupCount} 份 ·{' '}
+                              {formatBytes(backupStatus.totalBytes)}
+                            </span>
+                          )}
+                        </div>
+                        {backupStatus && (
+                          <div className="backup-dir-line">
+                            <span>备份目录：</span>
+                            <code>{backupStatus.backupsDir}</code>
+                          </div>
+                        )}
+                        {backupStatus?.integrity.ok === false && (
+                          <div className="settings-inline-notice error" role="alert">
+                            <AlertTriangle size={13} />
+                            <span>
+                              完整性检查详情：{backupStatus.integrity.details.join('；')}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Auto-Rotation Policy Controls */}
+                      <div className="backup-policy-row">
+                        <label className="settings-checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={settings.backup?.autoEnabled ?? true}
+                            disabled={backupBusy}
+                            onChange={(e) =>
+                              void handleUpdateBackupPolicy({ autoEnabled: e.target.checked })
+                            }
+                          />
+                          <span>启用自动轮转备份</span>
+                        </label>
+                        <div className="backup-policy-selects">
+                          <label className="backup-inline-field">
+                            <span>轮转间隔</span>
+                            <select
+                              value={String(settings.backup?.intervalHours ?? 24)}
+                              disabled={backupBusy || !(settings.backup?.autoEnabled ?? true)}
+                              onChange={(e) =>
+                                void handleUpdateBackupPolicy({
+                                  intervalHours: Number.parseInt(e.target.value, 10) || 24
+                                })
+                              }
+                            >
+                              <option value="6">每 6 小时</option>
+                              <option value="12">每 12 小时</option>
+                              <option value="24">每 24 小时（推荐）</option>
+                              <option value="72">每 3 天</option>
+                              <option value="168">每 7 天</option>
+                            </select>
+                          </label>
+                          <label className="backup-inline-field">
+                            <span>保留份数</span>
+                            <select
+                              value={String(settings.backup?.keepCount ?? 7)}
+                              disabled={backupBusy || !(settings.backup?.autoEnabled ?? true)}
+                              onChange={(e) =>
+                                void handleUpdateBackupPolicy({
+                                  keepCount: Number.parseInt(e.target.value, 10) || 7
+                                })
+                              }
+                            >
+                              <option value="3">最近 3 份</option>
+                              <option value="5">最近 5 份</option>
+                              <option value="7">最近 7 份（推荐）</option>
+                              <option value="14">最近 14 份</option>
+                              <option value="30">最近 30 份</option>
+                            </select>
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Primary Backup / Export / Restore Actions */}
+                      <div className="backup-actions-row">
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={backupBusy}
+                          onClick={() => void handleCreateBackupNow()}
+                        >
+                          <Archive size={13} />
+                          {backupBusy ? '处理中...' : '立即备份'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={backupBusy}
+                          onClick={() => void handleExportBackupArchive()}
+                        >
+                          <Download size={13} />
+                          导出备份包
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={backupBusy}
+                          onClick={() => void handleRestoreBackup()}
+                        >
+                          <Upload size={13} />
+                          从文件还原
+                        </button>
+                      </div>
+
+                      {backupNotice && (
+                        <div
+                          className={`settings-inline-notice ${backupNotice.ok ? 'ok' : 'error'}`}
+                          role={backupNotice.ok ? 'status' : 'alert'}
+                        >
+                          {backupNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                          <span>{backupNotice.text}</span>
+                        </div>
+                      )}
+
+                      {/* Rotating History List */}
+                      <div className="backup-history-section">
+                        <div className="backup-history-head">
+                          <strong>历史备份列表</strong>
+                          <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                            单文件脱敏归档（<code>.patchbay-backup.json.gz</code>）
+                          </span>
+                        </div>
+                        {backupList.length === 0 ? (
+                          <div className="backup-history-empty">
+                            暂无本地备份副本。点击上方「立即备份」即可拍下当前数据库与配置快照。
+                          </div>
+                        ) : (
+                          <div className="backup-history-list">
+                            {backupList.map((item) => (
+                              <div key={item.fileName} className="backup-history-row">
+                                <span className={`badge backup-kind-${item.kind}`}>
+                                  {formatBackupKindLabel(item.kind)}
+                                </span>
+                                <div className="backup-history-meta">
+                                  <span className="backup-history-time">
+                                    {formatBackupTime(item.createdAt)}
+                                  </span>
+                                  <code className="backup-history-file ellipsis" title={item.fileName}>
+                                    {item.fileName}
+                                  </code>
+                                </div>
+                                <span className="backup-history-size">
+                                  {formatBytes(item.sizeBytes)}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="ghost backup-restore-row-btn"
+                                  disabled={backupBusy}
+                                  title="校验并还原到此历史备份（还原前自动拍 pre-restore 应急备份）"
+                                  onClick={() => void handleRestoreBackup(item.fileName)}
+                                >
+                                  <RotateCcw size={12} />
+                                  一键恢复
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
-            {/* Tab 5: Remote Access Gateway & Zero-Trust Tunnel Wizard */}
+            {/* Tab 7: Remote Access Gateway & Zero-Trust Tunnel Wizard */}
             {settingsTab === 'remote' && (
-              <RemoteGatewaySettings onDirtyChange={setRemoteGatewayDirty} />
+              <div className={sectionClass('section-remote')} data-settings-section="section-remote">
+                <RemoteGatewaySettings onDirtyChange={setRemoteGatewayDirty} />
+              </div>
             )}
           </div>
 

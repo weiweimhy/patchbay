@@ -1849,7 +1849,8 @@ export class PatchbayCore {
 
   createTerminal(projectId: string, title?: string): TerminalTabInfo {
     const project = this.requireProject(projectId)
-    return this.terminals.create(projectId, project.rootPath, title)
+    const shellPreset = this.settings.get().workbench?.terminalShell ?? 'auto'
+    return this.terminals.create(projectId, project.rootPath, title, shellPreset)
   }
 
   writeTerminal(terminalId: string, data: string): void {

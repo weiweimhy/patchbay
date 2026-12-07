@@ -2,8 +2,11 @@ import fs from 'node:fs'
 import { sanitizeApprovalRulesByProject } from '../approval/ApprovalRuleEngine'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
+  AccentThemeId,
+  AppearanceSettings,
   AutoCompactConfig,
   BackupSettings,
+  ChatBehaviorSettings,
   DesktopCloseBehavior,
   DesktopGuardSettings,
   DesktopNotificationSettings,
@@ -12,9 +15,12 @@ import type {
   PatchbaySettings,
   PluginDockSettings,
   RecentProjectEntry,
+  TerminalShellPreset,
   TtlPolicyConfig,
   TurnWatchdogSettings,
-  VcsKind
+  UiDensity,
+  VcsKind,
+  WorkbenchPreferencesSettings
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 import type { RemoteGatewayConfig } from '@shared/gateway'
@@ -81,6 +87,7 @@ export const DEFAULT_PLUGIN_DOCK: PluginDockSettings = {
 
 export const DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET: Record<ExternalIdePresetId, string[]> = {
   vscode: ['--goto', '{file}:{line}:{col}'],
+  cursor: ['--goto', '{file}:{line}:{col}'],
   antigravity: ['--goto', '{file}:{line}:{col}'],
   rider: ['--line', '{line}', '--column', '{col}', '{file}'],
   custom: ['--goto', '{file}:{line}:{col}']
@@ -124,6 +131,33 @@ export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
   autoEnabled: true,
   keepCount: 7,
   intervalHours: 24
+}
+
+export const CHAT_FONT_SIZE_MIN = 12
+export const CHAT_FONT_SIZE_MAX = 16
+export const CODE_FONT_SIZE_MIN = 11
+export const CODE_FONT_SIZE_MAX = 16
+export const TERMINAL_FONT_SIZE_MIN = 10
+export const TERMINAL_FONT_SIZE_MAX = 20
+
+export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  accentTheme: 'cobalt',
+  uiDensity: 'comfortable',
+  chatFontSize: 13,
+  codeFontSize: 12.5
+}
+
+export const DEFAULT_CHAT_BEHAVIOR_SETTINGS: ChatBehaviorSettings = {
+  sendOnEnter: true,
+  defaultExpandThinking: false,
+  defaultExpandTools: false
+}
+
+export const DEFAULT_WORKBENCH_PREFERENCES: WorkbenchPreferencesSettings = {
+  diffLineWrap: false,
+  diffCollapseUnchanged: false,
+  terminalShell: 'auto',
+  terminalFontSize: 12.5
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -190,11 +224,109 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   pluginDock: DEFAULT_PLUGIN_DOCK,
   externalIde: DEFAULT_EXTERNAL_IDE,
   onboardingCompleted: false,
+  confirmBeforeDeleteSession: true,
   desktop: DEFAULT_DESKTOP_GUARD,
   watchdog: DEFAULT_WATCHDOG_SETTINGS,
   approvalRulesByProject: {},
   backup: DEFAULT_BACKUP_SETTINGS,
-  recentProjects: []
+  recentProjects: [],
+  appearance: DEFAULT_APPEARANCE_SETTINGS,
+  chatBehavior: DEFAULT_CHAT_BEHAVIOR_SETTINGS,
+  workbench: DEFAULT_WORKBENCH_PREFERENCES
+}
+
+function isAccentThemeId(value: unknown): value is AccentThemeId {
+  return value === 'cobalt' || value === 'emerald' || value === 'violet' || value === 'amber'
+}
+
+function isUiDensity(value: unknown): value is UiDensity {
+  return value === 'comfortable' || value === 'compact'
+}
+
+function isTerminalShellPreset(value: unknown): value is TerminalShellPreset {
+  return (
+    value === 'auto' ||
+    value === 'powershell' ||
+    value === 'pwsh' ||
+    value === 'cmd' ||
+    value === 'git-bash'
+  )
+}
+
+function clampHalfStep(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const rounded = Math.round(value * 2) / 2
+  return Math.min(max, Math.max(min, rounded))
+}
+
+export function sanitizeAppearanceSettings(
+  raw?: Partial<AppearanceSettings> | null
+): AppearanceSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  const chatFontSize =
+    typeof input.chatFontSize === 'number' && Number.isFinite(input.chatFontSize)
+      ? Math.min(CHAT_FONT_SIZE_MAX, Math.max(CHAT_FONT_SIZE_MIN, Math.round(input.chatFontSize)))
+      : DEFAULT_APPEARANCE_SETTINGS.chatFontSize
+  return {
+    accentTheme: isAccentThemeId(input.accentTheme)
+      ? input.accentTheme
+      : DEFAULT_APPEARANCE_SETTINGS.accentTheme,
+    uiDensity: isUiDensity(input.uiDensity)
+      ? input.uiDensity
+      : DEFAULT_APPEARANCE_SETTINGS.uiDensity,
+    chatFontSize,
+    codeFontSize: clampHalfStep(
+      input.codeFontSize,
+      CODE_FONT_SIZE_MIN,
+      CODE_FONT_SIZE_MAX,
+      DEFAULT_APPEARANCE_SETTINGS.codeFontSize
+    )
+  }
+}
+
+export function sanitizeChatBehaviorSettings(
+  raw?: Partial<ChatBehaviorSettings> | null
+): ChatBehaviorSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  return {
+    sendOnEnter:
+      typeof input.sendOnEnter === 'boolean'
+        ? input.sendOnEnter
+        : DEFAULT_CHAT_BEHAVIOR_SETTINGS.sendOnEnter,
+    defaultExpandThinking:
+      typeof input.defaultExpandThinking === 'boolean'
+        ? input.defaultExpandThinking
+        : DEFAULT_CHAT_BEHAVIOR_SETTINGS.defaultExpandThinking,
+    defaultExpandTools:
+      typeof input.defaultExpandTools === 'boolean'
+        ? input.defaultExpandTools
+        : DEFAULT_CHAT_BEHAVIOR_SETTINGS.defaultExpandTools
+  }
+}
+
+export function sanitizeWorkbenchPreferences(
+  raw?: Partial<WorkbenchPreferencesSettings> | null
+): WorkbenchPreferencesSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  return {
+    diffLineWrap:
+      typeof input.diffLineWrap === 'boolean'
+        ? input.diffLineWrap
+        : DEFAULT_WORKBENCH_PREFERENCES.diffLineWrap,
+    diffCollapseUnchanged:
+      typeof input.diffCollapseUnchanged === 'boolean'
+        ? input.diffCollapseUnchanged
+        : DEFAULT_WORKBENCH_PREFERENCES.diffCollapseUnchanged,
+    terminalShell: isTerminalShellPreset(input.terminalShell)
+      ? input.terminalShell
+      : DEFAULT_WORKBENCH_PREFERENCES.terminalShell,
+    terminalFontSize: clampHalfStep(
+      input.terminalFontSize,
+      TERMINAL_FONT_SIZE_MIN,
+      TERMINAL_FONT_SIZE_MAX,
+      DEFAULT_WORKBENCH_PREFERENCES.terminalFontSize
+    )
+  }
 }
 
 export function sanitizeBackupSettings(raw?: Partial<BackupSettings> | null): BackupSettings {
@@ -289,7 +421,13 @@ export function sanitizeDesktopGuardSettings(
 }
 
 function isExternalIdePresetId(value: unknown): value is ExternalIdePresetId {
-  return value === 'vscode' || value === 'antigravity' || value === 'rider' || value === 'custom'
+  return (
+    value === 'vscode' ||
+    value === 'cursor' ||
+    value === 'antigravity' ||
+    value === 'rider' ||
+    value === 'custom'
+  )
 }
 
 function sanitizeArgsTemplate(raw: unknown, fallbackPreset: ExternalIdePresetId): string[] {
@@ -412,11 +550,18 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     })(),
     onboardingCompleted:
       typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false,
+    confirmBeforeDeleteSession:
+      typeof input.confirmBeforeDeleteSession === 'boolean'
+        ? input.confirmBeforeDeleteSession
+        : true,
     desktop: sanitizeDesktopGuardSettings(input.desktop),
     watchdog: sanitizeWatchdogSettings(input.watchdog),
     approvalRulesByProject: sanitizeApprovalRulesByProject(input.approvalRulesByProject),
     backup: sanitizeBackupSettings(input.backup),
-    recentProjects: sanitizeRecentProjects(input.recentProjects)
+    recentProjects: sanitizeRecentProjects(input.recentProjects),
+    appearance: sanitizeAppearanceSettings(input.appearance),
+    chatBehavior: sanitizeChatBehaviorSettings(input.chatBehavior),
+    workbench: sanitizeWorkbenchPreferences(input.workbench)
   }
 }
 
@@ -515,7 +660,25 @@ export class SettingsStore {
           }
         : current.backup ?? DEFAULT_BACKUP_SETTINGS,
       recentProjects:
-        patch.recentProjects !== undefined ? patch.recentProjects : current.recentProjects ?? []
+        patch.recentProjects !== undefined ? patch.recentProjects : current.recentProjects ?? [],
+      appearance: patch.appearance
+        ? {
+            ...(current.appearance ?? DEFAULT_APPEARANCE_SETTINGS),
+            ...patch.appearance
+          }
+        : current.appearance ?? DEFAULT_APPEARANCE_SETTINGS,
+      chatBehavior: patch.chatBehavior
+        ? {
+            ...(current.chatBehavior ?? DEFAULT_CHAT_BEHAVIOR_SETTINGS),
+            ...patch.chatBehavior
+          }
+        : current.chatBehavior ?? DEFAULT_CHAT_BEHAVIOR_SETTINGS,
+      workbench: patch.workbench
+        ? {
+            ...(current.workbench ?? DEFAULT_WORKBENCH_PREFERENCES),
+            ...patch.workbench
+          }
+        : current.workbench ?? DEFAULT_WORKBENCH_PREFERENCES
     })
     this.writeAtomic(next)
     this.cached = next

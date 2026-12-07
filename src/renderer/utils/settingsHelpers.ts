@@ -1,15 +1,19 @@
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { RemoteAuditEntry, RemoteGatewayConfig } from '@shared/gateway'
 import type {
+  AccentThemeId,
   AutoCompactOverride,
   CacheCategoryUsage,
   CacheStats,
   DesktopCloseBehavior,
   ExternalIdePresetId,
   PatchbaySettings,
-  TtlPolicyConfig
+  TerminalShellPreset,
+  TtlPolicyConfig,
+  UiDensity
 } from '@shared/types'
 import { formatArgsTemplateLines, parseArgsTemplateLines } from './externalIdeHelpers'
+import type { SettingsTabId } from './workspaceStoreFactory'
 
 export const MIN_AUTO_COMPACT_TOKENS = 1_000
 export const MAX_AUTO_COMPACT_TOKENS = 10_000_000
@@ -19,6 +23,11 @@ export const MIN_GATEWAY_PORT = 1024
 export const MAX_GATEWAY_PORT = 65535
 export const MIN_WATCHDOG_STALL_SECONDS = 30
 export const MAX_WATCHDOG_STALL_SECONDS = 600
+export const MIN_TTL_DAYS = 1
+export const MAX_TTL_DAYS = 730
+export const MIN_CACHE_MAX_DISK_GB = 0.1
+export const MAX_CACHE_MAX_DISK_GB = 50
+export const BYTES_PER_GB = 1024 * 1024 * 1024
 
 export interface SettingsDraftSnapshot {
   defaultEngine: EngineId
@@ -42,6 +51,23 @@ export interface SettingsDraftSnapshot {
   notifDnd: boolean
   watchdogEnabled: boolean
   watchdogStallSeconds: string
+  confirmBeforeDeleteSession: boolean
+  accentTheme: AccentThemeId
+  uiDensity: UiDensity
+  chatFontSize: number
+  codeFontSize: number
+  sendOnEnter: boolean
+  defaultExpandThinking: boolean
+  defaultExpandTools: boolean
+  diffLineWrap: boolean
+  diffCollapseUnchanged: boolean
+  terminalShell: TerminalShellPreset
+  terminalFontSize: number
+  ttlTmpAndTrashDays: string
+  ttlAcceptedBaselinesDays: string
+  ttlPendingBaselinesDays: string
+  ttlCheckpointsAndHandoffDays: string
+  ttlMaxDiskGb: string
 }
 
 export interface DirtySettingsAreas {
@@ -131,10 +157,21 @@ export const CACHE_CATEGORY_META: Record<CacheCategoryUsage['category'], CacheCa
   }
 }
 
+function formatDiskGbInput(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '2'
+  const gb = bytes / BYTES_PER_GB
+  const rounded = Math.round(gb * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
 export function buildSettingsDraftFromSettings(settings: PatchbaySettings): SettingsDraftSnapshot {
   const desktop = settings.desktop
   const notif = desktop?.notifications
   const watchdog = settings.watchdog
+  const appearance = settings.appearance
+  const chatBehavior = settings.chatBehavior
+  const workbench = settings.workbench
+  const ttl = settings.ttl
   return {
     defaultEngine: settings.defaultEngine,
     defaultModel: settings.defaultModel ?? '',
@@ -158,7 +195,24 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     notifSoundEnabled: notif?.soundEnabled ?? false,
     notifDnd: notif?.dnd ?? false,
     watchdogEnabled: watchdog?.enabled ?? true,
-    watchdogStallSeconds: String(watchdog?.stallThresholdSeconds ?? 90)
+    watchdogStallSeconds: String(watchdog?.stallThresholdSeconds ?? 90),
+    confirmBeforeDeleteSession: settings.confirmBeforeDeleteSession !== false,
+    accentTheme: appearance?.accentTheme ?? 'cobalt',
+    uiDensity: appearance?.uiDensity ?? 'comfortable',
+    chatFontSize: appearance?.chatFontSize ?? 13,
+    codeFontSize: appearance?.codeFontSize ?? 12.5,
+    sendOnEnter: chatBehavior?.sendOnEnter !== false,
+    defaultExpandThinking: chatBehavior?.defaultExpandThinking === true,
+    defaultExpandTools: chatBehavior?.defaultExpandTools === true,
+    diffLineWrap: workbench?.diffLineWrap === true,
+    diffCollapseUnchanged: workbench?.diffCollapseUnchanged === true,
+    terminalShell: workbench?.terminalShell ?? 'auto',
+    terminalFontSize: workbench?.terminalFontSize ?? 12.5,
+    ttlTmpAndTrashDays: String(ttl.tmpAndTrashDays),
+    ttlAcceptedBaselinesDays: String(ttl.acceptedBaselinesDays),
+    ttlPendingBaselinesDays: String(ttl.pendingBaselinesDays),
+    ttlCheckpointsAndHandoffDays: String(ttl.checkpointsAndHandoffDays),
+    ttlMaxDiskGb: formatDiskGbInput(ttl.maxDiskBytes)
   }
 }
 
@@ -204,7 +258,24 @@ export function getDirtySettingsAreas(
     baseline.notifSoundEnabled !== current.notifSoundEnabled ||
     baseline.notifDnd !== current.notifDnd ||
     baseline.watchdogEnabled !== current.watchdogEnabled ||
-    baseline.watchdogStallSeconds.trim() !== current.watchdogStallSeconds.trim()
+    baseline.watchdogStallSeconds.trim() !== current.watchdogStallSeconds.trim() ||
+    baseline.confirmBeforeDeleteSession !== current.confirmBeforeDeleteSession ||
+    baseline.accentTheme !== current.accentTheme ||
+    baseline.uiDensity !== current.uiDensity ||
+    baseline.chatFontSize !== current.chatFontSize ||
+    baseline.codeFontSize !== current.codeFontSize ||
+    baseline.sendOnEnter !== current.sendOnEnter ||
+    baseline.defaultExpandThinking !== current.defaultExpandThinking ||
+    baseline.defaultExpandTools !== current.defaultExpandTools ||
+    baseline.diffLineWrap !== current.diffLineWrap ||
+    baseline.diffCollapseUnchanged !== current.diffCollapseUnchanged ||
+    baseline.terminalShell !== current.terminalShell ||
+    baseline.terminalFontSize !== current.terminalFontSize ||
+    baseline.ttlTmpAndTrashDays.trim() !== current.ttlTmpAndTrashDays.trim() ||
+    baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
+    baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
+    baseline.ttlCheckpointsAndHandoffDays.trim() !== current.ttlCheckpointsAndHandoffDays.trim() ||
+    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim()
   const svnChanged = baseline.svnPath.trim() !== current.svnPath.trim()
   const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
   const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
@@ -664,3 +735,296 @@ export function rewriteTunnelCommandPort(
     .replace(new RegExp(`(127\\.0\\.0\\.1|localhost):${fromStr}(?=\\b|\\/|$)`, 'g'), `$1:${toPort}`)
     .replace(new RegExp(`(--local-port\\s+)${fromStr}(?=\\b|$)`, 'g'), `$1${toPort}`)
 }
+
+export function validateTtlDaysInput(
+  raw: string,
+  label: string,
+  min = MIN_TTL_DAYS,
+  max = MAX_TTL_DAYS
+): { valid: boolean; value: number | null; error: string | null } {
+  const trimmed = raw.trim()
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    return {
+      valid: false,
+      value: null,
+      error: `${label}须为 ${min}–${max} 之间的整数（天）。`
+    }
+  }
+  const num = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(num) || num < min || num > max) {
+    return {
+      valid: false,
+      value: null,
+      error: `${label}须在 ${min} 至 ${max} 天之间。`
+    }
+  }
+  return { valid: true, value: num, error: null }
+}
+
+export function validateCacheMaxDiskGbInput(raw: string): {
+  valid: boolean
+  gb: number | null
+  bytes: number | null
+  error: string | null
+} {
+  const trimmed = raw.trim()
+  if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return {
+      valid: false,
+      gb: null,
+      bytes: null,
+      error: `磁盘上限须为 ${MIN_CACHE_MAX_DISK_GB}–${MAX_CACHE_MAX_DISK_GB} 之间的数字（GB）。`
+    }
+  }
+  const gb = Number.parseFloat(trimmed)
+  if (!Number.isFinite(gb) || gb < MIN_CACHE_MAX_DISK_GB || gb > MAX_CACHE_MAX_DISK_GB) {
+    return {
+      valid: false,
+      gb: null,
+      bytes: null,
+      error: `磁盘上限须在 ${MIN_CACHE_MAX_DISK_GB} GB 至 ${MAX_CACHE_MAX_DISK_GB} GB 之间。`
+    }
+  }
+  return {
+    valid: true,
+    gb,
+    bytes: Math.round(gb * BYTES_PER_GB),
+    error: null
+  }
+}
+
+export interface AccentThemeOption {
+  id: AccentThemeId
+  label: string
+  swatch: string
+  description: string
+}
+
+export const ACCENT_THEME_OPTIONS: ReadonlyArray<AccentThemeOption> = [
+  { id: 'cobalt', label: '钴蓝', swatch: '#4f8cff', description: 'Obsidian 默认' },
+  { id: 'emerald', label: '翡翠', swatch: '#34d399', description: '低疲劳护眼' },
+  { id: 'violet', label: '紫罗兰', swatch: '#a78bfa', description: '沉浸聚焦' },
+  { id: 'amber', label: '琥珀', swatch: '#f59e0b', description: '高辨识暖色' }
+]
+
+export interface TerminalShellOption {
+  id: TerminalShellPreset
+  label: string
+  hint: string
+}
+
+export const TERMINAL_SHELL_OPTIONS: ReadonlyArray<TerminalShellOption> = [
+  { id: 'auto', label: '自动默认（Windows PowerShell / 系统 Shell）', hint: '推荐 · 自动注入 UTF-8 环境' },
+  { id: 'powershell', label: 'Windows PowerShell (powershell.exe)', hint: '系统内置 PowerShell 5.1' },
+  { id: 'pwsh', label: 'PowerShell 7 (pwsh.exe)', hint: '未安装时自动回退 Windows PowerShell' },
+  { id: 'cmd', label: '命令提示符 (cmd.exe)', hint: '自动切换代码页至 UTF-8 (chcp 65001)' },
+  { id: 'git-bash', label: 'Git Bash (bash.exe)', hint: '自动探测 Git for Windows 安装路径' }
+]
+
+export interface SettingsSearchEntry {
+  id: string
+  tab: SettingsTabId
+  tabLabel: string
+  sectionId: string
+  title: string
+  description: string
+  keywords: readonly string[]
+}
+
+export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
+  {
+    id: 'appearance',
+    tab: 'general',
+    tabLabel: '常规与外观',
+    sectionId: 'section-appearance',
+    title: '外观、主题色与排版',
+    description: '强调主题色、界面紧凑度、对话字号与代码/Diff 字号',
+    keywords: ['theme', 'accent', 'density', 'font', 'size', '外观', '主题', '强调色', '紧凑', '字体', '字号', '缩放', '排版']
+  },
+  {
+    id: 'chat-interaction',
+    tab: 'general',
+    tabLabel: '常规与外观',
+    sectionId: 'section-chat-behavior',
+    title: '对话与输入交互',
+    description: 'Enter / Ctrl+Enter 发送快捷键、思考与工具默认展开、删会话确认',
+    keywords: ['enter', 'ctrl+enter', 'send', 'thinking', 'tools', 'fold', 'confirm', '发送', '快捷键', '思考', '工具', '展开', '折叠', '删除', '确认']
+  },
+  {
+    id: 'desktop-guard',
+    tab: 'general',
+    tabLabel: '常规与外观',
+    sectionId: 'section-desktop-guard',
+    title: '关闭行为、系统托盘与桌面通知',
+    description: '关闭主窗口策略、托盘驻留、免打扰 DND、审批/完成/报错通知与提示音',
+    keywords: ['close', 'tray', 'notification', 'dnd', 'sound', '关闭', '托盘', '通知', '免打扰', '提示音', '声音']
+  },
+  {
+    id: 'shortcuts',
+    tab: 'general',
+    tabLabel: '常规与外观',
+    sectionId: 'section-shortcuts',
+    title: '键盘快捷键速查',
+    description: '工作台导航、会话搜索、终端直达与 Diff 块跳转快捷键一览',
+    keywords: ['shortcut', 'hotkey', 'keymap', 'keyboard', 'ctrl', 'alt', 'f7', '快捷键', '键位', '热键']
+  },
+  {
+    id: 'agent-defaults',
+    tab: 'agent',
+    tabLabel: 'Agent 与安全',
+    sectionId: 'section-agent-defaults',
+    title: '新建会话全局默认（引擎 · 模型 · 权限模式）',
+    description: '默认 agy / codex 引擎、默认模型 ID 与权限安全档位',
+    keywords: ['agent', 'engine', 'model', 'mode', 'agy', 'codex', 'turbo', 'read-only', '引擎', '模型', '权限', '默认', '只读', '自动']
+  },
+  {
+    id: 'project-defaults',
+    tab: 'agent',
+    tabLabel: 'Agent 与安全',
+    sectionId: 'section-project-defaults',
+    title: '项目默认会话配置',
+    description: '按项目覆盖一键新建会话的默认引擎、模型与权限模式',
+    keywords: ['project', 'override', '项目', '默认', '覆盖', '引擎', '模型']
+  },
+  {
+    id: 'watchdog',
+    tab: 'agent',
+    tabLabel: 'Agent 与安全',
+    sectionId: 'section-watchdog',
+    title: 'Thinking 假死看门狗',
+    description: '流式心跳超时检测与静默告警阈值（30–600 秒）',
+    keywords: ['watchdog', 'stall', 'hang', 'timeout', '看门狗', '假死', '超时', '心跳', '卡死']
+  },
+  {
+    id: 'approval-rules',
+    tab: 'agent',
+    tabLabel: 'Agent 与安全',
+    sectionId: 'section-approval-rules',
+    title: '审批白名单规则',
+    description: '项目级命令/文件自动放行白名单与不可绕过高危硬拦截',
+    keywords: ['approval', 'whitelist', 'allowlist', 'security', 'guard', '审批', '白名单', '安全', '拦截', '放行', '规则']
+  },
+  {
+    id: 'diff-review',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-diff-review',
+    title: 'Diff 与代码审阅偏好',
+    description: '默认自动换行与折叠未改动行，与右栏工具条实时双向同步',
+    keywords: ['diff', 'wrap', 'collapse', 'unchanged', 'review', 'codemirror', '换行', '折叠', '审阅', '代码']
+  },
+  {
+    id: 'terminal-prefs',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-terminal-prefs',
+    title: '集成终端偏好',
+    description: '默认 Shell（PowerShell / pwsh / CMD / Git Bash）与终端字号',
+    keywords: ['terminal', 'shell', 'powershell', 'pwsh', 'cmd', 'bash', 'pty', '终端', '字号']
+  },
+  {
+    id: 'external-ide',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-external-ide',
+    title: '外部 IDE 一键精准定位',
+    description: 'VS Code / Cursor / Antigravity IDE / Rider / 自定义可执行文件与参数模板',
+    keywords: ['ide', 'vscode', 'cursor', 'antigravity', 'rider', 'editor', 'goto', '外部', '编辑器', '定位']
+  },
+  {
+    id: 'cli-env',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-cli-env',
+    title: '本地 CLI 健康探针与 SVN 路径',
+    description: '检测 agy / codex / git / svn 环境、首启向导、导入 CLI 历史与手动指定 svn.exe',
+    keywords: ['cli', 'probe', 'git', 'svn', 'history', 'import', 'onboarding', '探针', '环境', '历史', '导入', '向导']
+  },
+  {
+    id: 'context-compact',
+    tab: 'context',
+    tabLabel: '上下文与压缩',
+    sectionId: 'section-context-compact',
+    title: '全局上下文压缩策略',
+    description: '双阈值自动压缩（Token 上限 / 窗口占比）与按引擎/模型覆写规则',
+    keywords: ['context', 'compact', 'token', 'checkpoint', 'override', '上下文', '压缩', '阈值', '覆写']
+  },
+  {
+    id: 'usage-quota',
+    tab: 'usage',
+    tabLabel: '全局用量与配额',
+    sectionId: 'section-usage',
+    title: '全局用量与配额账本',
+    description: '跨项目 Token 消耗趋势、会话明细、速率配额与 CSV/JSON 导出',
+    keywords: ['usage', 'quota', 'token', 'cost', 'analytics', 'csv', '用量', '配额', '账本', '统计', '导出']
+  },
+  {
+    id: 'cache-ttl',
+    tab: 'cache',
+    tabLabel: '缓存与备份',
+    sectionId: 'section-cache-ttl',
+    title: '私有缓存占用与分级 TTL 策略',
+    description: '可视化容量占用、可调保留天数/磁盘上限与一键清理（永不删账本）',
+    keywords: ['cache', 'ttl', 'cleanup', 'disk', 'trash', 'baseline', '缓存', '清理', '磁盘', '回收', '基线']
+  },
+  {
+    id: 'data-backup',
+    tab: 'cache',
+    tabLabel: '缓存与备份',
+    sectionId: 'section-data-backup',
+    title: '数据备份与安全还原',
+    description: 'SQLite 完整性自检、自动轮转备份、脱敏归档导出与一键恢复',
+    keywords: ['backup', 'restore', 'sqlite', 'export', '备份', '恢复', '还原', '数据库', '归档']
+  },
+  {
+    id: 'remote-gateway',
+    tab: 'remote',
+    tabLabel: '远程访问',
+    sectionId: 'section-remote',
+    title: '本地安全网关与零信任隧道',
+    description: '回环网关端口、设备配对码与吊销、远端安全护栏与审计日志',
+    keywords: ['remote', 'gateway', 'tunnel', 'mobile', 'pwa', 'pair', 'audit', '远程', '网关', '隧道', '手机', '配对', '审计']
+  }
+]
+
+export function searchSettingsCatalog(rawQuery: string): SettingsSearchEntry[] {
+  const tokens = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (tokens.length === 0) return []
+  return SETTINGS_SEARCH_CATALOG.filter((entry) => {
+    const haystack = `${entry.title} ${entry.description} ${entry.tabLabel} ${entry.keywords.join(' ')}`.toLowerCase()
+    return tokens.every((token) => haystack.includes(token))
+  })
+}
+
+export interface ShortcutCheatsheetGroup {
+  group: string
+  items: ReadonlyArray<{ keys: string; desc: string }>
+}
+
+export const PATCHBAY_SHORTCUTS: ReadonlyArray<ShortcutCheatsheetGroup> = [
+  {
+    group: '工作台与导航',
+    items: [
+      { keys: 'Ctrl + ,', desc: '打开设置中心' },
+      { keys: 'Ctrl + B', desc: '折叠 / 展开左侧项目总控栏' },
+      { keys: 'Ctrl + K', desc: '聚焦左侧会话与项目搜索' },
+      { keys: 'Ctrl + J / Ctrl + `', desc: '展开右栏并直达集成终端（已打开则折叠）' },
+      { keys: 'Alt + 1 / 2 / 3', desc: '切至右栏 文件树 / VCS / 终端' },
+      { keys: 'Alt + P', desc: '折叠 / 展开最右侧全局插件栏' }
+    ]
+  },
+  {
+    group: '对话、审阅与终端',
+    items: [
+      { keys: 'Enter / Ctrl+Enter', desc: '发送消息或加入追问队列（可上方切换）' },
+      { keys: 'Ctrl + F', desc: '会话内 / Diff 文件内 / 终端内搜索' },
+      { keys: 'F7 / Shift + F7', desc: 'Diff 视图跳转下一处 / 上一处变更块' },
+      { keys: 'Ctrl + + / - / 0', desc: '终端字号放大 / 缩小 / 恢复默认' },
+      { keys: 'Esc', desc: '关闭当前弹窗、搜索框或右键菜单' }
+    ]
+  }
+]

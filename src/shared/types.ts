@@ -377,6 +377,32 @@ export interface RecentProjectEntry {
   lastOpenedAt: number
 }
 
+export type AccentThemeId = 'cobalt' | 'emerald' | 'violet' | 'amber'
+
+export type UiDensity = 'comfortable' | 'compact'
+
+export type TerminalShellPreset = 'auto' | 'powershell' | 'pwsh' | 'cmd' | 'git-bash'
+
+export interface AppearanceSettings {
+  accentTheme: AccentThemeId
+  uiDensity: UiDensity
+  chatFontSize: number
+  codeFontSize: number
+}
+
+export interface ChatBehaviorSettings {
+  sendOnEnter: boolean
+  defaultExpandThinking: boolean
+  defaultExpandTools: boolean
+}
+
+export interface WorkbenchPreferencesSettings {
+  diffLineWrap: boolean
+  diffCollapseUnchanged: boolean
+  terminalShell: TerminalShellPreset
+  terminalFontSize: number
+}
+
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
@@ -387,12 +413,16 @@ export interface PatchbaySettings {
   pluginDock: PluginDockSettings
   externalIde: ExternalIdeConfig
   onboardingCompleted?: boolean
+  confirmBeforeDeleteSession?: boolean
   remoteGateway?: RemoteGatewayConfig
   desktop?: DesktopGuardSettings
   watchdog?: TurnWatchdogSettings
   approvalRulesByProject?: Record<string, ApprovalRule[]>
   backup?: BackupSettings
   recentProjects?: RecentProjectEntry[]
+  appearance?: AppearanceSettings
+  chatBehavior?: ChatBehaviorSettings
+  workbench?: WorkbenchPreferencesSettings
 }
 
 export interface FileTreeEntry {
@@ -750,7 +780,7 @@ export interface UsageExportResult {
   savedPath?: string
 }
 
-export type ExternalIdePresetId = 'vscode' | 'antigravity' | 'rider' | 'custom'
+export type ExternalIdePresetId = 'vscode' | 'cursor' | 'antigravity' | 'rider' | 'custom'
 
 export interface ExternalIdeConfig {
   preset: ExternalIdePresetId

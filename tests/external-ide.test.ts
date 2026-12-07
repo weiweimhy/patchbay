@@ -85,6 +85,7 @@ describe('P2.5 ExternalIdeService: Presets, Safe Argv Expansion & Launch Guards'
     const existingFiles = new Set([
       'D:\\Scoop\\apps\\vscode\\current\\bin\\code.cmd',
       'D:\\Scoop\\apps\\vscode\\current\\Code.exe',
+      'C:\\Users\\dev\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
       'C:\\Users\\dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe',
       'C:\\Program Files\\JetBrains\\JetBrains Rider 2025.3\\bin\\rider64.exe',
       'C:\\Program Files\\JetBrains\\JetBrains Rider 2026.1\\bin\\rider64.exe'
@@ -126,11 +127,15 @@ describe('P2.5 ExternalIdeService: Presets, Safe Argv Expansion & Launch Guards'
     })
 
     const presets = service.listPresets()
-    expect(presets.map((p) => p.id)).toEqual(['vscode', 'antigravity', 'rider', 'custom'])
+    expect(presets.map((p) => p.id)).toEqual(['vscode', 'cursor', 'antigravity', 'rider', 'custom'])
 
     const vscode = presets.find((p) => p.id === 'vscode')!
     expect(vscode.available).toBe(true)
     expect(vscode.detectedPath).toBe('D:\\Scoop\\apps\\vscode\\current\\Code.exe')
+
+    const cursor = presets.find((p) => p.id === 'cursor')!
+    expect(cursor.available).toBe(true)
+    expect(cursor.detectedPath).toBe('C:\\Users\\dev\\AppData\\Local\\Programs\\cursor\\Cursor.exe')
 
     const agy = presets.find((p) => p.id === 'antigravity')!
     expect(agy.available).toBe(true)

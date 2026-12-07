@@ -1056,6 +1056,8 @@ interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
   foldPreference?: InheritedFoldPreference
+  defaultExpandThinking?: boolean
+  defaultExpandTools?: boolean
   onToggleFold?: (messageId: string, field: 'thinkingOpen' | 'toolsOpen') => void
   expandedCodeBlocks?: Record<number, boolean>
   isSearchMatch?: boolean
@@ -1071,6 +1073,8 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     msg,
     engine,
     foldPreference,
+    defaultExpandThinking = false,
+    defaultExpandTools = false,
     onToggleFold,
     expandedCodeBlocks,
     isSearchMatch = false,
@@ -1292,18 +1296,26 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
           {msg.thinking && (
             <ThinkingFold
               thinking={msg.thinking}
-              open={onToggleFold ? Boolean(foldPreference?.thinkingOpen) : undefined}
+              open={
+                onToggleFold
+                  ? Boolean(foldPreference?.thinkingOpen ?? defaultExpandThinking)
+                  : undefined
+              }
               onToggle={onToggleFold ? handleToggleThinking : undefined}
-              defaultOpen={Boolean(foldPreference?.thinkingOpen)}
+              defaultOpen={Boolean(foldPreference?.thinkingOpen ?? defaultExpandThinking)}
             />
           )}
 
           {msg.toolCalls && msg.toolCalls.length > 0 && (
             <ToolCallsFold
               toolCalls={msg.toolCalls}
-              open={onToggleFold ? Boolean(foldPreference?.toolsOpen) : undefined}
+              open={
+                onToggleFold
+                  ? Boolean(foldPreference?.toolsOpen ?? defaultExpandTools)
+                  : undefined
+              }
               onToggle={onToggleFold ? handleToggleTools : undefined}
-              defaultOpen={Boolean(foldPreference?.toolsOpen)}
+              defaultOpen={Boolean(foldPreference?.toolsOpen ?? defaultExpandTools)}
               onOpenWorkspacePath={onOpenWorkspacePath}
             />
           )}
@@ -1822,6 +1834,9 @@ export const ChatPane: React.FC = () => {
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
+  const defaultExpandThinking = settings?.chatBehavior?.defaultExpandThinking === true
+  const defaultExpandTools = settings?.chatBehavior?.defaultExpandTools === true
+
   const streamTurnKey = streaming ? `${activeSessionId ?? ''}:${streaming.turnId || 'active'}` : null
   const [streamFoldState, setStreamFoldState] = useState<{
     turnKey: string | null
@@ -1835,11 +1850,16 @@ export const ChatPane: React.FC = () => {
   const handleToggleMessageFold = useCallback(
     (messageId: string, field: 'thinkingOpen' | 'toolsOpen') => {
       setFoldStateByMsgId((prev) => {
-        const current = prev[messageId]?.[field] ?? false
-        return updateMessageFoldStateMap(prev, messageId, { [field]: !current })
+        const fallback = field === 'thinkingOpen' ? defaultExpandThinking : defaultExpandTools
+        const current = prev[messageId]?.[field] ?? fallback
+        return updateMessageFoldStateMap(prev, messageId, {
+          thinkingOpen: prev[messageId]?.thinkingOpen ?? defaultExpandThinking,
+          toolsOpen: prev[messageId]?.toolsOpen ?? defaultExpandTools,
+          [field]: !current
+        })
       })
     },
-    []
+    [defaultExpandThinking, defaultExpandTools]
   )
   const [expandedCodeBlocksByMsg, setExpandedCodeBlocksByMsg] = useState<
     Record<string, Record<number, boolean>>
@@ -1850,9 +1870,9 @@ export const ChatPane: React.FC = () => {
   const streamCodeScopeId = streamTurnKey ? `stream:${streamTurnKey}` : null
 
   const streamThinkingOpen =
-    streamFoldState.turnKey === streamTurnKey ? streamFoldState.thinkingOpen : false
+    streamFoldState.turnKey === streamTurnKey ? streamFoldState.thinkingOpen : defaultExpandThinking
   const streamToolsOpen =
-    streamFoldState.turnKey === streamTurnKey ? streamFoldState.toolsOpen : false
+    streamFoldState.turnKey === streamTurnKey ? streamFoldState.toolsOpen : defaultExpandTools
   const isActivelyThinking = Boolean(
     streaming &&
       streaming.thinking &&
@@ -1935,18 +1955,19 @@ export const ChatPane: React.FC = () => {
   const toggleStreamThinking = useCallback(() => {
     setStreamFoldState((prev) => ({
       turnKey: streamTurnKey,
-      thinkingOpen: prev.turnKey === streamTurnKey ? !prev.thinkingOpen : true,
-      toolsOpen: prev.turnKey === streamTurnKey ? prev.toolsOpen : false
+      thinkingOpen:
+        prev.turnKey === streamTurnKey ? !prev.thinkingOpen : !defaultExpandThinking,
+      toolsOpen: prev.turnKey === streamTurnKey ? prev.toolsOpen : defaultExpandTools
     }))
-  }, [streamTurnKey])
+  }, [streamTurnKey, defaultExpandThinking, defaultExpandTools])
 
   const toggleStreamTools = useCallback(() => {
     setStreamFoldState((prev) => ({
       turnKey: streamTurnKey,
-      thinkingOpen: prev.turnKey === streamTurnKey ? prev.thinkingOpen : false,
-      toolsOpen: prev.turnKey === streamTurnKey ? !prev.toolsOpen : true
+      thinkingOpen: prev.turnKey === streamTurnKey ? prev.thinkingOpen : defaultExpandThinking,
+      toolsOpen: prev.turnKey === streamTurnKey ? !prev.toolsOpen : !defaultExpandTools
     }))
-  }, [streamTurnKey])
+  }, [streamTurnKey, defaultExpandThinking, defaultExpandTools])
 
   const throttledStreamingText = useThrottledStreamingText(streaming?.text ?? '')
   const streamExpandedCodeBlocks = streamCodeScopeId
@@ -4246,6 +4267,8 @@ export const ChatPane: React.FC = () => {
                         msg={msg}
                         engine={activeSession.engine}
                         foldPreference={foldStateByMsgId[msg.id]}
+                        defaultExpandThinking={defaultExpandThinking}
+                        defaultExpandTools={defaultExpandTools}
                         onToggleFold={handleToggleMessageFold}
                         expandedCodeBlocks={expandedCodeBlocksByMsg[msg.id]}
                         isSearchMatch={searchMatchIdSet.has(msg.id)}

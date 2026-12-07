@@ -48,7 +48,9 @@ import type {
   SessionUsageSummary,
   StagedAttachment
 } from '@shared/types'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
+import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyImageToClipboard } from '../utils/clipboard'
 import {
@@ -295,6 +297,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const browsingHistoryUneditedRef = useRef<boolean>(false)
 
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(readSendOnEnterPref)
+  const settingsSendOnEnter = useWorkspaceStore((s) => s.settings?.chatBehavior?.sendOnEnter)
+  const settingsChatBehavior = useWorkspaceStore((s) => s.settings?.chatBehavior)
+  const updateSettings = useWorkspaceStore((s) => s.updateSettings)
+  const caps = useRemoteCapabilities()
+
+  useEffect(() => {
+    if (typeof settingsSendOnEnter !== 'boolean') return
+    setSendOnEnter(settingsSendOnEnter)
+    try {
+      window.localStorage.setItem(SEND_KEY_PREF_STORAGE, settingsSendOnEnter ? '1' : '0')
+    } catch {
+      // ignore storage errors
+    }
+  }, [settingsSendOnEnter])
   const [activeToken, setActiveToken] = useState<ActiveToken | null>(null)
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
   const [atLoading, setAtLoading] = useState(false)
@@ -475,7 +491,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   useEffect(() => {
     if (!openPopover) return
     const onPointerDown = (e: MouseEvent) => {
-      if (shellRef.current && shellRef.current.contains(e.target as Node)) return
+      const target = e.target as Node | null
+      if (target && shellRef.current && shellRef.current.contains(target)) return
+      if (target instanceof Element && target.closest('[data-model-picker-submenu="true"]')) return
       setOpenPopover(null)
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -816,6 +834,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         window.localStorage.setItem(SEND_KEY_PREF_STORAGE, next ? '1' : '0')
       } catch {
         // ignore storage errors
+      }
+      if (caps.canModifyHostSettings && settingsChatBehavior) {
+        void updateSettings({
+          chatBehavior: {
+            ...settingsChatBehavior,
+            sendOnEnter: next
+          }
+        }).catch(() => {})
       }
       return next
     })

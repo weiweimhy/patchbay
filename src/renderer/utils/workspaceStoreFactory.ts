@@ -14,7 +14,14 @@ import type {
 import { pruneSelectedSessionIds } from './leftSidebarHelpers'
 import { shouldShowOnboarding } from './onboardingHelpers'
 
-export type SettingsTabId = 'general' | 'context' | 'usage' | 'cache' | 'remote'
+export type SettingsTabId =
+  | 'general'
+  | 'agent'
+  | 'workbench'
+  | 'context'
+  | 'usage'
+  | 'cache'
+  | 'remote'
 
 export interface WorkspaceBootstrapOptions {
   suppressOnboarding?: boolean
@@ -350,7 +357,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     openProjectDefaultsSettings(projectId) {
       set({
-        settingsTab: 'general',
+        settingsTab: 'agent',
         settingsOpen: true,
         settingsFocusProjectId: projectId
       })

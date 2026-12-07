@@ -104,6 +104,7 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
     pluginDock: copy.pluginDock,
     externalIde: copy.externalIde,
     onboardingCompleted: copy.onboardingCompleted ?? false,
+    confirmBeforeDeleteSession: copy.confirmBeforeDeleteSession !== false,
     remoteGateway: {
       enabled: false,
       host: '127.0.0.1',
@@ -118,7 +119,10 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
     desktop: copy.desktop,
     watchdog: copy.watchdog,
     approvalRulesByProject: copy.approvalRulesByProject ?? {},
-    backup: copy.backup ?? DEFAULT_BACKUP_SETTINGS
+    backup: copy.backup ?? DEFAULT_BACKUP_SETTINGS,
+    appearance: copy.appearance,
+    chatBehavior: copy.chatBehavior,
+    workbench: copy.workbench
   }
 }
 

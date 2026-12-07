@@ -27,6 +27,11 @@ export const EXTERNAL_IDE_PRESETS: ReadonlyArray<ExternalIdePresetDefinition> = 
     defaultArgsTemplate: [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET.vscode]
   },
   {
+    id: 'cursor',
+    label: 'Cursor',
+    defaultArgsTemplate: [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET.cursor]
+  },
+  {
     id: 'antigravity',
     label: 'Antigravity IDE',
     defaultArgsTemplate: [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET.antigravity]
@@ -167,6 +172,11 @@ export function resolveNativeIdeExecutable(
       path.win32.join(parentDir, 'Code - Insiders.exe'),
       path.win32.join(dir, 'Code.exe')
     )
+  } else if (stem === 'cursor') {
+    siblingCandidates.push(
+      path.win32.join(parentDir, 'Cursor.exe'),
+      path.win32.join(dir, 'Cursor.exe')
+    )
   } else if (stem === 'antigravity') {
     siblingCandidates.push(
       path.win32.join(parentDir, 'Antigravity.exe'),
@@ -306,6 +316,18 @@ export class ExternalIdeService {
           pathLib.join(programFilesX86, 'Microsoft VS Code', 'Code.exe')
         )
         appendWhere(['code.exe', 'code'])
+      } else if (presetId === 'cursor') {
+        if (localAppData) {
+          candidates.push(
+            pathLib.join(localAppData, 'Programs', 'cursor', 'Cursor.exe'),
+            pathLib.join(localAppData, 'Programs', 'Cursor', 'Cursor.exe')
+          )
+        }
+        candidates.push(
+          pathLib.join(programFiles, 'Cursor', 'Cursor.exe'),
+          pathLib.join(programFilesX86, 'Cursor', 'Cursor.exe')
+        )
+        appendWhere(['cursor.exe', 'cursor'])
       } else if (presetId === 'antigravity') {
         if (localAppData) {
           candidates.push(pathLib.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'))
@@ -342,6 +364,7 @@ export class ExternalIdeService {
       }
     } else {
       if (presetId === 'vscode') appendWhere(['code'])
+      if (presetId === 'cursor') appendWhere(['cursor'])
       if (presetId === 'antigravity') appendWhere(['antigravity'])
       if (presetId === 'rider') appendWhere(['rider'])
     }

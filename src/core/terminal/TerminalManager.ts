@@ -1,8 +1,9 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import type { TerminalEvent } from '@shared/events'
-import type { TerminalTabInfo } from '@shared/types'
+import type { TerminalShellPreset, TerminalTabInfo } from '@shared/types'
 import { terminateProcessTree, terminateProcessTreeSync } from '../utils/processTree'
 import * as pty from '@lydell/node-pty'
 
@@ -47,15 +48,115 @@ interface TerminalInstance {
   proc: pty.IPty
 }
 
-export function resolveDefaultShell(platform: NodeJS.Platform = process.platform): { shell: string; args: string[] } {
-  if (platform === 'win32') {
-    return {
-      shell: 'powershell.exe',
-      args: ['-NoLogo', '-NoExit', '-Command',
-        '$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)']
+const POWERSHELL_UTF8_INIT =
+  '$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)'
+
+export interface ShellResolveDeps {
+  existsSync?: (targetPath: string) => boolean
+  env?: NodeJS.ProcessEnv
+}
+
+function findFirstExisting(
+  candidates: readonly string[],
+  existsSync: (targetPath: string) => boolean
+): string | null {
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) {
+      return candidate
     }
   }
-  return { shell: process.env.SHELL || '/bin/bash', args: [] }
+  return null
+}
+
+function resolveWindowsExecutableFromPath(
+  exeNames: readonly string[],
+  env: NodeJS.ProcessEnv,
+  existsSync: (targetPath: string) => boolean
+): string | null {
+  const rawPath = env.PATH || env.Path || ''
+  const dirs = rawPath
+    .split(';')
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean)
+  for (const dir of dirs) {
+    for (const exe of exeNames) {
+      const full = path.win32.join(dir, exe)
+      if (existsSync(full)) return full
+    }
+  }
+  return null
+}
+
+export function resolveDefaultShell(
+  platform: NodeJS.Platform = process.platform,
+  preset: TerminalShellPreset = 'auto',
+  deps?: ShellResolveDeps
+): { shell: string; args: string[] } {
+  const existsSync = deps?.existsSync ?? fs.existsSync
+  const env = deps?.env ?? process.env
+
+  if (platform === 'win32') {
+    const winPowerShell = {
+      shell: 'powershell.exe',
+      args: ['-NoLogo', '-NoExit', '-Command', POWERSHELL_UTF8_INIT]
+    }
+
+    if (preset === 'cmd') {
+      return {
+        shell: env.ComSpec || 'cmd.exe',
+        args: ['/K', 'chcp 65001 >nul']
+      }
+    }
+
+    if (preset === 'pwsh') {
+      const programFiles = env.ProgramFiles || 'C:\\Program Files'
+      const pwshPath =
+        resolveWindowsExecutableFromPath(['pwsh.exe'], env, existsSync) ??
+        findFirstExisting(
+          [
+            path.win32.join(programFiles, 'PowerShell', '7', 'pwsh.exe'),
+            path.win32.join(programFiles, 'PowerShell', '7-preview', 'pwsh.exe')
+          ],
+          existsSync
+        )
+      if (pwshPath) {
+        return {
+          shell: pwshPath,
+          args: ['-NoLogo', '-NoExit', '-Command', POWERSHELL_UTF8_INIT]
+        }
+      }
+      return winPowerShell
+    }
+
+    if (preset === 'git-bash') {
+      const programFiles = env.ProgramFiles || 'C:\\Program Files'
+      const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
+      const localAppData = env.LOCALAPPDATA || ''
+      const bashPath = findFirstExisting(
+        [
+          path.win32.join(programFiles, 'Git', 'bin', 'bash.exe'),
+          path.win32.join(programFiles, 'Git', 'usr', 'bin', 'bash.exe'),
+          path.win32.join(programFilesX86, 'Git', 'bin', 'bash.exe'),
+          ...(localAppData ? [path.win32.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe')] : [])
+        ],
+        existsSync
+      )
+      if (bashPath) {
+        return {
+          shell: bashPath,
+          args: ['--login', '-i']
+        }
+      }
+      return winPowerShell
+    }
+
+    return winPowerShell
+  }
+
+  if (preset === 'pwsh') {
+    return { shell: 'pwsh', args: ['-NoLogo'] }
+  }
+  return { shell: env.SHELL || '/bin/bash', args: [] }
 }
 
 export function buildTerminalEnv(baseEnv: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
@@ -92,9 +193,14 @@ export class TerminalManager {
       .sort((a, b) => a.createdAt - b.createdAt)
   }
 
-  create(projectId: string, cwd: string, title?: string): TerminalTabInfo {
+  create(
+    projectId: string,
+    cwd: string,
+    title?: string,
+    shellPreset: TerminalShellPreset = 'auto'
+  ): TerminalTabInfo {
     const terminalId = crypto.randomUUID()
-    const { shell, args } = resolveDefaultShell()
+    const { shell, args } = resolveDefaultShell(process.platform, shellPreset)
     const existingCount = this.listByProject(projectId).length
     const tabTitle = title?.trim() || `终端 ${existingCount + 1}`
 

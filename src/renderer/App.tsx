@@ -121,7 +121,28 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId)
+  const appSettings = useWorkspaceStore((s) => s.settings)
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
+
+  // Apply appearance & workbench preferences from persisted settings globally
+  useEffect(() => {
+    if (typeof document === 'undefined' || !appSettings) return
+    const root = document.documentElement
+    const appearance = appSettings.appearance
+    if (appearance) {
+      root.dataset.accent = appearance.accentTheme
+      root.dataset.density = appearance.uiDensity
+      root.style.setProperty('--chat-font-size', `${appearance.chatFontSize}px`)
+      root.style.setProperty('--code-font-size', `${appearance.codeFontSize}px`)
+    }
+    const wb = appSettings.workbench
+    if (wb) {
+      useWorkbenchStore.getState().setEditorPrefs({
+        editorLineWrap: wb.diffLineWrap,
+        diffCollapseUnchanged: wb.diffCollapseUnchanged
+      })
+    }
+  }, [appSettings])
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
   const handleWorkflowEnvelope = useWorkflowStore((s) => s.handleEnvelope)
