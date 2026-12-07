@@ -9,6 +9,7 @@ import {
   Copy,
   CornerDownLeft,
   FileText,
+  Flame,
   Gauge,
   GitFork,
   Hand,
@@ -79,6 +80,14 @@ function renderModeBadgeContent(mode: UnifiedMode): React.ReactNode {
       <>
         <Hand size={10} />
         <span>审批</span>
+      </>
+    )
+  }
+  if (mode === 'turbo') {
+    return (
+      <>
+        <Flame size={10} />
+        <span>完全权限</span>
       </>
     )
   }
@@ -510,9 +519,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                             className={`badge wf-mode-badge ${
                               step.mode === 'read-only'
                                 ? 'wf-mode-readonly'
-                                : step.mode === 'auto'
-                                  ? 'wf-mode-auto'
-                                  : ''
+                                : step.mode === 'turbo'
+                                  ? 'wf-mode-turbo'
+                                  : step.mode === 'auto'
+                                    ? 'wf-mode-auto'
+                                    : ''
                             }`}
                           >
                             {renderModeBadgeContent(step.mode)}
@@ -914,9 +925,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                                   className={`badge wf-mode-badge ${
                                     step.mode === 'read-only'
                                       ? 'wf-mode-readonly'
-                                      : step.mode === 'auto'
-                                        ? 'wf-mode-auto'
-                                        : ''
+                                      : step.mode === 'turbo'
+                                        ? 'wf-mode-turbo'
+                                        : step.mode === 'auto'
+                                          ? 'wf-mode-auto'
+                                          : ''
                                   }`}
                                 >
                                   {renderModeBadgeContent(step.mode)}

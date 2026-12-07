@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
@@ -47,6 +48,7 @@ import type {
   ChatToolCallItem,
   PendingApproval,
   SessionLineage,
+  StagedAttachment,
   SwitchSessionEngineResult
 } from '@shared/types'
 import { handleMarkdownLink } from '../hooks/markdownLink'
@@ -62,7 +64,12 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkflowStore } from '../stores/workflowStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
-import { copyToClipboard } from '../utils/clipboard'
+import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
+import {
+  getCachedSessionAttachmentPreview,
+  loadSessionAttachmentPreview,
+  primeSessionAttachmentPreview
+} from '../utils/attachmentPreviewCache'
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import {
   computeVirtualListPaddingBottom,
@@ -108,7 +115,10 @@ import {
   renderSafeMarkdownHtml,
   type RenderSafeMarkdownOptions
 } from '../utils/safeMarkdown'
-import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
+import {
+  DEFAULT_SWITCH_CONTINUATION_PROMPT,
+  formatHandoffBytes
+} from '../utils/composerHelpers'
 import {
   createFollowUpDrainController,
   MAX_QUEUED_PROMPTS_PER_SESSION,
@@ -118,8 +128,10 @@ import {
 } from '../utils/followUpQueueStore'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
 import { buildTurnOutline, type TurnOutlineItem } from '../utils/turnOutline'
+import { AgentStepsCard } from './AgentStepsCard'
 import { HandoffDrawer } from './HandoffDrawer'
 import { HomeStage } from './HomeStage'
+import { ModalShell } from './ModalShell'
 import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { TurnOutlinePopover } from './TurnOutlinePopover'
@@ -264,9 +276,14 @@ function estimateMessageCardHeight(msg: ChatMessage): number {
   const explicitLines = msg.content.split('\n').length
   const effectiveLines = Math.min(40, Math.max(contentLines, explicitLines))
   const toolExtra = msg.toolCalls && msg.toolCalls.length > 0 ? 42 : 0
+  const stepsExtra = msg.steps && msg.steps.length > 0 ? 28 + msg.steps.length * 30 : 0
   const thinkingExtra = msg.thinking ? 36 : 0
   const warnExtra = msg.warnings && msg.warnings.length > 0 ? 34 : 0
-  return Math.max(64, 48 + effectiveLines * 22 + toolExtra + thinkingExtra + warnExtra)
+  const attachmentExtra = msg.attachments && msg.attachments.length > 0 ? 132 : 0
+  return Math.max(
+    64,
+    48 + effectiveLines * 22 + toolExtra + stepsExtra + thinkingExtra + warnExtra + attachmentExtra
+  )
 }
 
 interface ApprovalRowCardProps {
@@ -831,6 +848,210 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
   }
 )
 
+export interface MessageLightboxItem {
+  att: StagedAttachment
+  src: string
+}
+
+const MessageAttachmentsGallery: React.FC<{
+  sessionId: string
+  attachments: StagedAttachment[]
+  onOpenLightbox?: (items: MessageLightboxItem[], index: number) => void
+}> = memo(({ sessionId, attachments, onOpenLightbox }) => {
+  const [previews, setPreviews] = useState<Record<string, string | null | undefined>>(() => {
+    const initial: Record<string, string | null | undefined> = {}
+    for (const att of attachments) {
+      initial[att.id] = getCachedSessionAttachmentPreview(sessionId, att.absPath)
+    }
+    return initial
+  })
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const nextInitial: Record<string, string | null | undefined> = {}
+    const pending: StagedAttachment[] = []
+    for (const att of attachments) {
+      const cached = getCachedSessionAttachmentPreview(sessionId, att.absPath)
+      nextInitial[att.id] = cached
+      if (cached === undefined) {
+        pending.push(att)
+      }
+    }
+    setPreviews(nextInitial)
+    if (pending.length === 0) return
+
+    const reader = transport.readSessionAttachment?.bind(transport)
+    for (const att of pending) {
+      void loadSessionAttachmentPreview(sessionId, att, reader).then((dataUrl) => {
+        if (cancelled) return
+        setPreviews((prev) =>
+          prev[att.id] === dataUrl ? prev : { ...prev, [att.id]: dataUrl }
+        )
+      })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, attachments])
+
+  const previewableItems = useMemo<MessageLightboxItem[]>(
+    () =>
+      attachments
+        .map((att) => {
+          const src = previews[att.id]
+          return typeof src === 'string' && src ? { att, src } : null
+        })
+        .filter((item): item is MessageLightboxItem => item !== null),
+    [attachments, previews]
+  )
+
+  const handleCopyImage = useCallback(async (att: StagedAttachment, src: string) => {
+    const ok = await copyImageToClipboard(src)
+    if (!ok) {
+      pushToast({
+        tone: 'error',
+        message: '复制图片失败：剪贴板不可用'
+      })
+      return
+    }
+    setCopiedId(att.id)
+    pushToast({
+      id: `msg-img-copy-${att.id}`,
+      tone: 'success',
+      message: `已复制图片：${att.fileName}`,
+      durationMs: 1800
+    })
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedId(null)
+      copyTimerRef.current = null
+    }, 1600)
+  }, [])
+
+  const openAtAttachment = useCallback(
+    (attId: string) => {
+      if (!onOpenLightbox || previewableItems.length === 0) return
+      const idx = previewableItems.findIndex((item) => item.att.id === attId)
+      if (idx >= 0) {
+        onOpenLightbox(previewableItems, idx)
+      }
+    },
+    [onOpenLightbox, previewableItems]
+  )
+
+  const isSingle = attachments.length === 1
+
+  return (
+    <div className={`msg-attachments-grid${isSingle ? ' is-single' : ''}`}>
+      {attachments.map((att) => {
+        const src = previews[att.id]
+        const isCopied = copiedId === att.id
+        if (typeof src === 'string' && src) {
+          return (
+            <div
+              key={att.id}
+              className="msg-attachment-card"
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                useContextMenuStore.getState().openMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  items: [
+                    {
+                      id: 'copy-image',
+                      label: '复制图片',
+                      onSelect: () => {
+                        void handleCopyImage(att, src)
+                      }
+                    },
+                    {
+                      id: 'open-lightbox',
+                      label: '查看大图',
+                      onSelect: () => openAtAttachment(att.id)
+                    },
+                    {
+                      id: 'copy-name',
+                      label: '复制文件名',
+                      onSelect: () => {
+                        void copyToClipboard(att.fileName).then((ok) => {
+                          if (ok) {
+                            pushToast({
+                              id: 'msg-img-name-copied',
+                              tone: 'success',
+                              message: '已复制文件名',
+                              durationMs: 1500
+                            })
+                          }
+                        })
+                      }
+                    }
+                  ]
+                })
+              }}
+            >
+              <button
+                type="button"
+                className="msg-attachment-thumb-btn"
+                title={`点击查看大图：${att.fileName}（${formatHandoffBytes(att.size)}）`}
+                onClick={() => openAtAttachment(att.id)}
+              >
+                <img src={src} alt={att.fileName} className="msg-attachment-img" loading="lazy" />
+              </button>
+              <button
+                type="button"
+                className={`msg-attachment-copy-btn${isCopied ? ' is-copied' : ''}`}
+                title={isCopied ? '已复制图片' : '复制图片到剪贴板'}
+                aria-label={`复制图片 ${att.fileName}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void handleCopyImage(att, src)
+                }}
+              >
+                {isCopied ? <Check size={12} /> : <Copy size={12} />}
+              </button>
+              <span className="msg-attachment-caption ellipsis" title={att.fileName}>
+                {att.fileName}
+              </span>
+            </div>
+          )
+        }
+        if (src === undefined) {
+          return (
+            <div key={att.id} className="msg-attachment-skeleton" title={att.fileName}>
+              <Loader2 size={14} className="spin" />
+              <span className="ellipsis">{att.fileName}</span>
+            </div>
+          )
+        }
+        return (
+          <span
+            key={att.id}
+            className="badge msg-attachment-missing"
+            title={`${att.fileName}（临时图片文件已清理或不存在）`}
+          >
+            <Paperclip size={11} />
+            <span className="ellipsis">{att.fileName}</span>
+          </span>
+        )
+      })}
+    </div>
+  )
+})
+
 interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
@@ -842,6 +1063,7 @@ interface ChatMessageCardProps {
   isSearchPulsing?: boolean
   onReusePrompt?: (text: string) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
+  onOpenAttachmentLightbox?: (items: MessageLightboxItem[], index: number) => void
 }
 
 const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
@@ -855,7 +1077,8 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     isSearchActive = false,
     isSearchPulsing = false,
     onReusePrompt,
-    onOpenWorkspacePath
+    onOpenWorkspacePath,
+    onOpenAttachmentLightbox
   }) => {
     const [copied, setCopied] = useState(false)
     const [checkpointOpen, setCheckpointOpen] = useState(false)
@@ -963,14 +1186,11 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
         <div className={`msg-row user${searchRowClass}`}>
           <div className="msg-bubble-user">
             {msg.attachments && msg.attachments.length > 0 && (
-              <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-                {msg.attachments.map((att) => (
-                  <span key={att.id} className="badge">
-                    <Paperclip size={11} />
-                    {att.fileName}
-                  </span>
-                ))}
-              </div>
+              <MessageAttachmentsGallery
+                sessionId={msg.sessionId}
+                attachments={msg.attachments}
+                onOpenLightbox={onOpenAttachmentLightbox}
+              />
             )}
             <div
               className="md-body"
@@ -1088,6 +1308,10 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             />
           )}
 
+          {msg.steps && msg.steps.length > 0 && (
+            <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
+          )}
+
           <div
             className="md-body"
             data-code-scope-id={msg.id}
@@ -1143,6 +1367,8 @@ export const ChatPane: React.FC = () => {
     usageSummaryBySession,
     liveUsageBySession,
     modelsBySession,
+    modelsByEngine,
+    modelsLoadingByEngine,
     approvalsBySession,
     sendingBySession,
     turnStartedAtBySession,
@@ -1153,6 +1379,7 @@ export const ChatPane: React.FC = () => {
     recoverableErrorBySession,
     stalledBySession,
     loadSession,
+    loadEngineModels,
     sendPrompt,
     setMode,
     respondApproval,
@@ -1208,6 +1435,89 @@ export const ChatPane: React.FC = () => {
   const headerPopoverRootRef = useRef<HTMLDivElement | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
+  const [msgLightbox, setMsgLightbox] = useState<{
+    items: MessageLightboxItem[]
+    index: number
+  } | null>(null)
+  const [msgLightboxCopied, setMsgLightboxCopied] = useState(false)
+  const msgLightboxCopyTimerRef = useRef<number | null>(null)
+
+  const handleOpenAttachmentLightbox = useCallback(
+    (items: MessageLightboxItem[], index: number) => {
+      if (items.length === 0) return
+      setMsgLightboxCopied(false)
+      setMsgLightbox({
+        items,
+        index: Math.max(0, Math.min(index, items.length - 1))
+      })
+    },
+    []
+  )
+
+  const stepMsgLightbox = useCallback((delta: -1 | 1) => {
+    setMsgLightbox((cur) => {
+      if (!cur || cur.items.length <= 1) return cur
+      const nextIndex = (cur.index + delta + cur.items.length) % cur.items.length
+      return { ...cur, index: nextIndex }
+    })
+    setMsgLightboxCopied(false)
+  }, [])
+
+  const handleCopyMsgLightboxImage = useCallback(async () => {
+    const active = msgLightbox ? msgLightbox.items[msgLightbox.index] : null
+    if (!active?.src) return
+    const ok = await copyImageToClipboard(active.src)
+    if (!ok) {
+      pushToast({
+        tone: 'error',
+        message: '复制图片失败：剪贴板不可用'
+      })
+      return
+    }
+    setMsgLightboxCopied(true)
+    pushToast({
+      id: 'chat-lightbox-copied',
+      tone: 'success',
+      message: `已复制图片：${active.att.fileName}`,
+      durationMs: 1800
+    })
+    if (msgLightboxCopyTimerRef.current !== null) {
+      window.clearTimeout(msgLightboxCopyTimerRef.current)
+    }
+    msgLightboxCopyTimerRef.current = window.setTimeout(() => {
+      setMsgLightboxCopied(false)
+      msgLightboxCopyTimerRef.current = null
+    }, 1600)
+  }, [msgLightbox])
+
+  useEffect(() => {
+    setMsgLightbox(null)
+    setMsgLightboxCopied(false)
+  }, [activeSessionId])
+
+  useEffect(() => {
+    return () => {
+      if (msgLightboxCopyTimerRef.current !== null) {
+        window.clearTimeout(msgLightboxCopyTimerRef.current)
+        msgLightboxCopyTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!msgLightbox || msgLightbox.items.length <= 1) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        stepMsgLightbox(-1)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        stepMsgLightbox(1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [msgLightbox, stepMsgLightbox])
   const titleComposingRef = useRef(false)
   const tagComposingRef = useRef(false)
   const [focusSignal, setFocusSignal] = useState(0)
@@ -1663,32 +1973,50 @@ export const ChatPane: React.FC = () => {
       0
     )
   }, [streaming])
+  const streamingStepsSignature = useMemo(() => {
+    if (!streaming || streaming.steps.length === 0) return ''
+    return streaming.steps.map((s) => `${s.status}:${s.title}`).join('|')
+  }, [streaming])
 
   const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
   const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
   const availableModels = useMemo(() => {
     if (!activeSessionId) return []
     const direct = modelsBySession[activeSessionId]
-    if (direct && direct.length > 0) return direct
-    if (!activeSession) return []
-    return collectKnownModelsForEngine(activeSession.engine, sessions, modelsBySession)
-  }, [activeSessionId, activeSession, sessions, modelsBySession])
+    if (!activeSession) return direct ?? []
+    const engineWide = collectKnownModelsForEngine(
+      activeSession.engine,
+      sessions,
+      modelsBySession,
+      modelsByEngine
+    )
+    if (!direct || direct.length === 0) return engineWide
+    const seen = new Set(direct.map((m) => m.id))
+    const merged = [...direct]
+    for (const m of engineWide) {
+      if (m.id && !seen.has(m.id)) {
+        seen.add(m.id)
+        merged.push(m)
+      }
+    }
+    return merged
+  }, [activeSessionId, activeSession, sessions, modelsBySession, modelsByEngine])
+  const activeEngineModelsLoading = activeSession
+    ? Boolean(modelsLoadingByEngine[activeSession.engine])
+    : false
+  const handleEnsureActiveEngineModels = useCallback(() => {
+    if (!activeSession) return
+    void loadEngineModels(activeSession.engine)
+  }, [activeSession, loadEngineModels])
+  const handleRefreshActiveEngineModels = useCallback(() => {
+    if (!activeSession) return
+    void loadEngineModels(activeSession.engine, { refresh: true })
+  }, [activeSession, loadEngineModels])
   const targetEngineModels = useMemo<ModelOption[]>(() => {
     if (!activeSession) return []
     const targetEngine: EngineId = activeSession.engine === 'agy' ? 'codex' : 'agy'
-    const seen = new Set<string>()
-    const collected: ModelOption[] = []
-    for (const s of sessions) {
-      if (s.engine !== targetEngine) continue
-      for (const m of modelsBySession[s.id] ?? []) {
-        if (m.id && !seen.has(m.id)) {
-          seen.add(m.id)
-          collected.push(m)
-        }
-      }
-    }
-    return collected
-  }, [activeSession, sessions, modelsBySession])
+    return collectKnownModelsForEngine(targetEngine, sessions, modelsBySession, modelsByEngine)
+  }, [activeSession, sessions, modelsBySession, modelsByEngine])
   const approvals = useMemo(
     () => (activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []),
     [activeSessionId, approvalsBySession]
@@ -2004,6 +2332,7 @@ export const ChatPane: React.FC = () => {
     streaming?.thinking.length,
     streaming?.toolCalls.length,
     streamingToolSignature,
+    streamingStepsSignature,
     streaming?.warnings.length,
     visibleErrorText,
     pinToBottomNow
@@ -2621,18 +2950,27 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleSend = async () => {
-    if (!activeSession || !promptText.trim() || isSending || runningWorkflow || stagingCount > 0) {
+    if (
+      !activeSession ||
+      (!promptText.trim() && attachments.length === 0) ||
+      isSending ||
+      runningWorkflow ||
+      stagingCount > 0
+    ) {
       return
     }
     const sessionId = activeSession.id
     const submittedRaw = promptText
-    const text = submittedRaw.trim()
+    const text = submittedRaw.trim() || '请查看附带的图片'
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const previewSnapshot: Record<string, string> = {}
     for (const att of currentAttachments) {
       const url = previewUrls[att.id]
-      if (url) previewSnapshot[att.id] = url
+      if (url) {
+        previewSnapshot[att.id] = url
+        primeSessionAttachmentPreview(sessionId, att.absPath, url)
+      }
     }
     isNearBottomRef.current = true
     pushHistory(text, sessionId)
@@ -2939,13 +3277,17 @@ export const ChatPane: React.FC = () => {
       case 'auto':
         if (caps.canUseAutoMode) void handleModeChange('auto')
         break
+      case 'turbo':
+        if (caps.canUseTurboMode) void handleModeChange('turbo')
+        break
       case 'usage':
         openSettingsTab('usage')
         break
       case 'new':
         if (activeProject) {
           const defaults = resolveProjectSessionDefaults(activeProject, settings, {
-            canUseAutoMode: caps.canUseAutoMode
+            canUseAutoMode: caps.canUseAutoMode,
+            canUseTurboMode: caps.canUseTurboMode
           })
           void createSession({
             projectId: activeProject.id,
@@ -3911,6 +4253,7 @@ export const ChatPane: React.FC = () => {
                         isSearchPulsing={searchPulse?.messageId === msg.id}
                         onReusePrompt={handleReusePrompt}
                         onOpenWorkspacePath={handleOpenToolWorkspacePath}
+                        onOpenAttachmentLightbox={handleOpenAttachmentLightbox}
                       />
                     </div>
                   ))}
@@ -3968,6 +4311,14 @@ export const ChatPane: React.FC = () => {
                             open={streamToolsOpen}
                             onToggle={toggleStreamTools}
                             onOpenWorkspacePath={handleOpenToolWorkspacePath}
+                          />
+                        )}
+
+                        {streaming.steps.length > 0 && (
+                          <AgentStepsCard
+                            steps={streaming.steps}
+                            explanation={streaming.stepsExplanation}
+                            isStreaming
                           />
                         )}
 
@@ -4092,6 +4443,9 @@ export const ChatPane: React.FC = () => {
         onPaste={handlePaste}
         history={history}
         models={availableModels}
+        modelsLoading={activeEngineModelsLoading}
+        onEnsureModelsLoaded={handleEnsureActiveEngineModels}
+        onRefreshModels={handleRefreshActiveEngineModels}
         sessionContext={{
           contextUsed,
           contextWindow,
@@ -4107,6 +4461,8 @@ export const ChatPane: React.FC = () => {
         workflowBadgeCount={sessionRuns.length > 0 ? sessionRuns.length : sessionHandoffs.length}
         canUseAutoMode={caps.canUseAutoMode}
         autoModeReason={caps.autoModeReason}
+        canUseTurboMode={caps.canUseTurboMode}
+        turboModeReason={caps.turboModeReason}
         onSend={handleSend}
         onAbort={handleAbortTurn}
         onEnqueue={handleEnqueueFollowUp}
@@ -4158,6 +4514,95 @@ export const ChatPane: React.FC = () => {
         onMarkdownLinkClick={handleMarkdownClick}
         onMarkdownContextMenu={handleMarkdownContextMenu}
       />
+
+      {/* Sent Message Image Attachment Lightbox Preview */}
+      {(() => {
+        const activeItem = msgLightbox ? msgLightbox.items[msgLightbox.index] ?? null : null
+        return (
+          <ModalShell
+            open={Boolean(activeItem)}
+            onClose={() => setMsgLightbox(null)}
+            ariaLabel={
+              activeItem ? `预览会话图片：${activeItem.att.fileName}` : '预览会话图片'
+            }
+            cardClassName="composer-lightbox-card"
+          >
+            {activeItem && msgLightbox && (
+              <>
+                <div className="panel-header composer-lightbox-header">
+                  <div className="composer-lightbox-title-group">
+                    <strong className="ellipsis">{activeItem.att.fileName}</strong>
+                    <span className="badge">{formatHandoffBytes(activeItem.att.size)}</span>
+                    {msgLightbox.items.length > 1 && (
+                      <span className="badge">
+                        {msgLightbox.index + 1} / {msgLightbox.items.length}
+                      </span>
+                    )}
+                  </div>
+                  <div className="composer-lightbox-actions">
+                    {msgLightbox.items.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="上一张 (←)"
+                          aria-label="上一张会话图片"
+                          onClick={() => stepMsgLightbox(-1)}
+                        >
+                          <ChevronLeft size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="下一张 (→)"
+                          aria-label="下一张会话图片"
+                          onClick={() => stepMsgLightbox(1)}
+                        >
+                          <ChevronRight size={14} />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost composer-lightbox-copy-btn"
+                      title="复制图片到剪贴板"
+                      onClick={() => void handleCopyMsgLightboxImage()}
+                    >
+                      {msgLightboxCopied ? (
+                        <>
+                          <Check size={12} style={{ color: 'var(--green)' }} />
+                          <span>已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={12} />
+                          <span>复制图片</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="关闭 (Esc)"
+                      aria-label="关闭图片预览"
+                      onClick={() => setMsgLightbox(null)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+                <div className="composer-lightbox-body">
+                  <img
+                    src={activeItem.src}
+                    alt={activeItem.att.fileName}
+                    className="composer-lightbox-img"
+                  />
+                </div>
+              </>
+            )}
+          </ModalShell>
+        )
+      })()}
     </section>
   )
 }

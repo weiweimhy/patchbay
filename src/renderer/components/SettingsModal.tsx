@@ -146,6 +146,8 @@ export const SettingsModal: React.FC = () => {
     selectSession
   } = useWorkspaceStore()
   const modelsBySession = useChatStore((s) => s.modelsBySession)
+  const modelsByEngine = useChatStore((s) => s.modelsByEngine)
+  const loadEngineModels = useChatStore((s) => s.loadEngineModels)
   const caps = useRemoteCapabilities()
   const isReadOnlyRemote = !caps.canModifyHostSettings
 
@@ -300,14 +302,21 @@ export const SettingsModal: React.FC = () => {
     selectedProjectForDefaults?.defaultMode
   ])
 
+  useEffect(() => {
+    if (!settingsOpen) return
+    void loadEngineModels(defaultEngine)
+    void loadEngineModels(projectDefaultEngine)
+  }, [settingsOpen, defaultEngine, projectDefaultEngine, loadEngineModels])
+
   const globalKnownModels = useMemo(
-    () => collectKnownModelsForEngine(defaultEngine, sessions, modelsBySession),
-    [defaultEngine, sessions, modelsBySession]
+    () => collectKnownModelsForEngine(defaultEngine, sessions, modelsBySession, modelsByEngine),
+    [defaultEngine, sessions, modelsBySession, modelsByEngine]
   )
 
   const projectKnownModels = useMemo(
-    () => collectKnownModelsForEngine(projectDefaultEngine, sessions, modelsBySession),
-    [projectDefaultEngine, sessions, modelsBySession]
+    () =>
+      collectKnownModelsForEngine(projectDefaultEngine, sessions, modelsBySession, modelsByEngine),
+    [projectDefaultEngine, sessions, modelsBySession, modelsByEngine]
   )
 
   const isProjectDefaultsDirty = useMemo(() => {
@@ -1293,6 +1302,7 @@ export const SettingsModal: React.FC = () => {
                           <option value="read-only">只读模式（严禁写文件与执行变更）</option>
                           <option value="approve-edits">审批模式（推荐 · 写操作需人工确认）</option>
                           <option value="auto">自动模式（信任工作区自动执行）</option>
+                          <option value="turbo">完全权限（高风险 · 无沙箱跳过全部审批）</option>
                         </select>
                       </label>
                     </div>
@@ -1414,12 +1424,15 @@ export const SettingsModal: React.FC = () => {
                                   ? '只读'
                                   : defaultMode === 'auto'
                                     ? '自动'
-                                    : '审批'}
+                                    : defaultMode === 'turbo'
+                                      ? '完全权限'
+                                      : '审批'}
                                 ）
                               </option>
                               <option value="read-only">只读模式</option>
                               <option value="approve-edits">审批模式</option>
                               <option value="auto">自动模式</option>
+                              <option value="turbo">完全权限（无沙箱 · 免审批）</option>
                             </select>
                           </label>
                         </div>
@@ -1467,7 +1480,9 @@ export const SettingsModal: React.FC = () => {
                                   ? '审批'
                                   : proj.defaultMode === 'auto'
                                     ? '自动'
-                                    : '继承全局'
+                                    : proj.defaultMode === 'turbo'
+                                      ? '完全权限'
+                                      : '继承全局'
                             return (
                               <button
                                 key={proj.id}
@@ -1798,7 +1813,7 @@ export const SettingsModal: React.FC = () => {
                         />
                         <Bell size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                         <span style={{ color: 'var(--text-0)', fontWeight: 550 }}>
-                          启用窗口失焦原生桌面通知（同会话同类型 3 秒自动防抖去重）
+                          启用原生桌面通知（后台或非当前会话触发，每条审批独立提醒）
                         </span>
                       </label>
                     </div>

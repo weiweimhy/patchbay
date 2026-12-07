@@ -9,6 +9,7 @@ import {
   Cpu,
   FileCode2,
   FileSearch,
+  Flame,
   Folder,
   FolderOpen,
   GitBranch,
@@ -17,7 +18,6 @@ import {
   ImagePlus,
   Loader2,
   Radio,
-  Search,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -42,9 +42,10 @@ import {
   removeReferencedFileFromText,
   validateImageAttachments
 } from '../utils/composerHelpers'
+import { primeSessionAttachmentPreview } from '../utils/attachmentPreviewCache'
 import {
-  buildModelPickerEntries,
   COMPOSER_MODES,
+  detectModelBrand,
   getComposerModeMeta,
   resolveModelDisplay
 } from '../utils/composerPickerHelpers'
@@ -61,6 +62,7 @@ import {
 import { formatPrimaryShortcut } from '../utils/layoutClamp'
 import { summarizeProbeReadiness } from '../utils/onboardingHelpers'
 import { BrandMark } from './BrandMark'
+import { ModelBrandIcon, ModelPickerPopover } from './ModelPickerPopover'
 
 interface PendingQuickImage {
   id: string
@@ -148,6 +150,9 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     setCliHistoryImportOpen
   } = useWorkspaceStore()
   const modelsBySession = useChatStore((s) => s.modelsBySession)
+  const modelsByEngine = useChatStore((s) => s.modelsByEngine)
+  const modelsLoadingByEngine = useChatStore((s) => s.modelsLoadingByEngine)
+  const loadEngineModels = useChatStore((s) => s.loadEngineModels)
   const sendPrompt = useChatStore((s) => s.sendPrompt)
   const openConnectView = useRemoteHostStore((s) => s.openConnectView)
   const caps = useRemoteCapabilities()
@@ -179,9 +184,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
         settings,
         activeProject,
         probe,
-        canUseAutoMode: caps.canUseAutoMode
+        canUseAutoMode: caps.canUseAutoMode,
+        canUseTurboMode: caps.canUseTurboMode
       }),
-    [settings, activeProject, probe, caps.canUseAutoMode]
+    [settings, activeProject, probe, caps.canUseAutoMode, caps.canUseTurboMode]
   )
 
   const [quickPrompt, setQuickPrompt] = useState('')
@@ -193,7 +199,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const [modelTouched, setModelTouched] = useState(false)
   const [quickLaunching, setQuickLaunching] = useState(false)
   const [openPopover, setOpenPopover] = useState<'mode' | 'model' | 'project' | null>(null)
-  const [modelQuery, setModelQuery] = useState('')
   const [pendingImages, setPendingImages] = useState<PendingQuickImage[]>([])
   const [imageDropActive, setImageDropActive] = useState(false)
   const [atToken, setAtToken] = useState<QuickAtToken | null>(null)
@@ -205,7 +210,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const projectSwitcherRef = useRef<HTMLDivElement | null>(null)
   const quickTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const quickFileInputRef = useRef<HTMLInputElement | null>(null)
-  const modelSearchInputRef = useRef<HTMLInputElement | null>(null)
   const quickComposingRef = useRef(false)
   const atReqSeqRef = useRef(0)
   const prevProjectIdRef = useRef<string | null>(activeProject?.id ?? null)
@@ -245,12 +249,14 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     modelTouched
   ])
 
-  // Enforce remote auto-mode guard dynamically
+  // Enforce remote auto/turbo-mode guard dynamically
   useEffect(() => {
-    if (!caps.canUseAutoMode && quickMode === 'auto') {
+    if (!caps.canUseAutoMode && (quickMode === 'auto' || quickMode === 'turbo')) {
       setQuickMode('approve-edits')
+    } else if (!caps.canUseTurboMode && quickMode === 'turbo') {
+      setQuickMode('auto')
     }
-  }, [caps.canUseAutoMode, quickMode])
+  }, [caps.canUseAutoMode, caps.canUseTurboMode, quickMode])
 
   // Close popovers on outside click / Escape
   useEffect(() => {
@@ -287,13 +293,17 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     }
   }, [splitMenuOpen, openPopover])
 
-  // Focus model search input when model popover opens
+  // Ensure models are discovered for the selected Quick Launcher engine
+  useEffect(() => {
+    void loadEngineModels(quickEngine)
+  }, [quickEngine, loadEngineModels])
+
+  // Refresh/ensure models if user opens model picker while list is still empty
   useEffect(() => {
     if (openPopover === 'model') {
-      setModelQuery('')
-      window.requestAnimationFrame(() => modelSearchInputRef.current?.focus())
+      void loadEngineModels(quickEngine)
     }
-  }, [openPopover])
+  }, [openPopover, quickEngine, loadEngineModels])
 
   // Focus manual path input when expanded
   useEffect(() => {
@@ -336,16 +346,20 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     [settings?.recentProjects, projects]
   )
   const knownModels = useMemo<ModelOption[]>(
-    () => collectKnownModelsForEngine(quickEngine, sessions, modelsBySession),
-    [quickEngine, sessions, modelsBySession]
+    () => collectKnownModelsForEngine(quickEngine, sessions, modelsBySession, modelsByEngine),
+    [quickEngine, sessions, modelsBySession, modelsByEngine]
   )
+  const quickModelsLoading = Boolean(modelsLoadingByEngine[quickEngine])
   const modelDisplay = useMemo(
     () => resolveModelDisplay(quickModel, knownModels, quickEngine),
     [quickModel, knownModels, quickEngine]
   )
-  const modelEntries = useMemo(
-    () => buildModelPickerEntries(quickModel, knownModels, quickEngine, modelQuery),
-    [quickModel, knownModels, quickEngine, modelQuery]
+  const modelTriggerBrand = useMemo(
+    () =>
+      quickModel
+        ? detectModelBrand(quickModel, modelDisplay.primary, quickEngine)
+        : 'default',
+    [quickModel, modelDisplay.primary, quickEngine]
   )
   const referencedFiles = useMemo(() => extractReferencedFiles(quickPrompt), [quickPrompt])
 
@@ -482,7 +496,12 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     setQuickLaunching(true)
     const snapshotImages = [...pendingImages]
     try {
-      const effectiveMode = !caps.canUseAutoMode && quickMode === 'auto' ? 'approve-edits' : quickMode
+      const effectiveMode: UnifiedMode =
+        !caps.canUseAutoMode && (quickMode === 'auto' || quickMode === 'turbo')
+          ? 'approve-edits'
+          : !caps.canUseTurboMode && quickMode === 'turbo'
+            ? 'auto'
+            : quickMode
       const created = await createSession({
         projectId: activeProject.id,
         engine: quickEngine,
@@ -498,6 +517,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
             mimeType: img.mimeType,
             base64Data: img.dataUrl
           })
+          primeSessionAttachmentPreview(created.id, staged.absPath, img.dataUrl)
           stagedAttachments.push(staged)
         } catch (err) {
           pushToast({
@@ -1003,63 +1023,22 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
 
             {/* Model Picker Popover */}
             {openPopover === 'model' && (
-              <div
-                className="composer-picker-popover composer-model-popover"
-                role="dialog"
-                aria-label="选择新建会话模型"
-              >
-                <div className="composer-picker-search">
-                  <Search size={12} />
-                  <input
-                    ref={modelSearchInputRef}
-                    type="text"
-                    placeholder="搜索模型或输入自定义模型 ID…"
-                    value={modelQuery}
-                    onChange={(e) => setModelQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && modelEntries.length > 0) {
-                        e.preventDefault()
-                        setQuickModel(modelEntries[0].id)
-                        setModelTouched(true)
-                        setOpenPopover(null)
-                      }
-                    }}
-                  />
-                </div>
-                <div className="composer-picker-list" role="listbox">
-                  {modelEntries.map((entry) => (
-                    <button
-                      key={`${entry.kind}:${entry.id ?? 'default'}`}
-                      type="button"
-                      role="option"
-                      aria-selected={entry.selected}
-                      className={`composer-picker-option ${entry.selected ? 'is-selected' : ''}`}
-                      onClick={() => {
-                        setQuickModel(entry.id)
-                        setModelTouched(true)
-                        setOpenPopover(null)
-                      }}
-                    >
-                      <div className="composer-picker-option-main">
-                        <div className="composer-picker-option-title">
-                          <span>{entry.primary}</span>
-                          {entry.secondary && (
-                            <span className="composer-picker-secondary-badge">
-                              {entry.secondary}
-                            </span>
-                          )}
-                        </div>
-                        {entry.description && (
-                          <span className="composer-picker-option-desc ellipsis">
-                            {entry.description}
-                          </span>
-                        )}
-                      </div>
-                      {entry.selected && <Check size={13} className="composer-picker-check" />}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <ModelPickerPopover
+                engine={quickEngine}
+                selectedModelId={quickModel}
+                models={knownModels}
+                loading={quickModelsLoading}
+                ariaLabel="选择新建会话模型"
+                onSelect={(modelId) => {
+                  setQuickModel(modelId)
+                  setModelTouched(true)
+                  setOpenPopover(null)
+                }}
+                onRefresh={() => {
+                  void loadEngineModels(quickEngine, { refresh: true })
+                }}
+                onClose={() => setOpenPopover(null)}
+              />
             )}
 
             {/* Mode Picker Popover */}
@@ -1071,7 +1050,13 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               >
                 <div className="composer-picker-list">
                   {COMPOSER_MODES.map((item) => {
-                    const disabled = item.id === 'auto' && !caps.canUseAutoMode
+                    const disabled =
+                      (item.id === 'auto' && !caps.canUseAutoMode) ||
+                      (item.id === 'turbo' && !caps.canUseTurboMode)
+                    const disabledReason =
+                      item.id === 'turbo'
+                        ? caps.turboModeReason ?? '远端策略已禁用'
+                        : caps.autoModeReason ?? '远端策略已禁用'
                     const selected = quickMode === item.id
                     return (
                       <button
@@ -1095,6 +1080,8 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                             <Shield size={13} />
                           ) : item.id === 'approve-edits' ? (
                             <Hand size={13} />
+                          ) : item.id === 'turbo' ? (
+                            <Flame size={13} />
                           ) : (
                             <Zap size={13} />
                           )}
@@ -1104,9 +1091,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                             <span>{item.label}</span>
                           </div>
                           <span className="composer-picker-option-desc ellipsis">
-                            {disabled
-                              ? caps.autoModeReason ?? '远端策略已禁用'
-                              : item.shortDescription}
+                            {disabled ? disabledReason : item.shortDescription}
                           </span>
                         </div>
                         {selected && <Check size={13} className="composer-picker-check" />}
@@ -1278,11 +1263,22 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   }`}
                   aria-haspopup="dialog"
                   aria-expanded={openPopover === 'model'}
-                  title="选择模型或输入自定义模型 ID"
+                  title={
+                    quickModel
+                      ? `当前模型：${modelDisplay.primary}${modelDisplay.secondary ? ` ${modelDisplay.secondary}` : ''}`
+                      : '选择模型'
+                  }
                   onClick={() => setOpenPopover((cur) => (cur === 'model' ? null : 'model'))}
                 >
-                  <Cpu size={12} />
+                  {quickModel ? (
+                    <ModelBrandIcon brand={modelTriggerBrand} size={13} />
+                  ) : (
+                    <Cpu size={12} />
+                  )}
                   <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
+                  {modelDisplay.secondary && !modelDisplay.isDefault && (
+                    <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
+                  )}
                   <ChevronDown
                     size={11}
                     className={`composer-picker-chevron${openPopover === 'model' ? ' open' : ''}`}
@@ -1335,6 +1331,8 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                     <Shield size={13} />
                   ) : quickMode === 'approve-edits' ? (
                     <Hand size={13} />
+                  ) : quickMode === 'turbo' ? (
+                    <Flame size={13} />
                   ) : (
                     <Zap size={13} />
                   )}

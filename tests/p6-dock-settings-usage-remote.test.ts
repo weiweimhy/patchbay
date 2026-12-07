@@ -24,6 +24,8 @@ import {
   buildTrendChartModel,
   clampPageToTotal,
   formatContextUsageCell,
+  formatContextWindow,
+  formatTokenCompact,
   resolveBucketDrillDateRange,
   resolveProjectFilterOptions,
   sortUsageRows
@@ -281,8 +283,24 @@ describe('P6.8 GlobalPluginDock, Settings, Gateway, Usage & RemoteHost Hardening
 
     it('formats single-turn context usage cells and sorts rows with null values last', () => {
       expect(formatContextUsageCell(null, null)).toBe('—')
-      expect(formatContextUsageCell(50_000, 200_000)).toBe('50.0k / 200.0k (25%)')
-      expect(formatContextUsageCell(12_000, null)).toBe('12.0k')
+      expect(formatContextUsageCell(50_000, 200_000)).toBe('50k / 200k (25%)')
+      expect(formatContextUsageCell(238_419, 1_048_576)).toBe('238.4k / 1M (23%)')
+      expect(formatContextUsageCell(12_000, null)).toBe('12k')
+
+      expect(formatContextWindow(1_048_576)).toBe('1M')
+      expect(formatContextWindow(2_097_152)).toBe('2M')
+      expect(formatContextWindow(524_288)).toBe('512k')
+      expect(formatContextWindow(131_072)).toBe('128k')
+      expect(formatContextWindow(272_000)).toBe('272k')
+      expect(formatContextWindow(258_400)).toBe('258.4k')
+
+      expect(formatTokenCompact(238_419)).toBe('238.4k')
+      expect(formatTokenCompact(810_157)).toBe('810.2k')
+      expect(formatTokenCompact(36_000)).toBe('36k')
+      expect(formatTokenCompact(512_000)).toBe('512k')
+      expect(formatTokenCompact(999_950)).toBe('1M')
+      expect(formatTokenCompact(100_000_000)).toBe('100M')
+      expect(formatTokenCompact(1_250_000_000)).toBe('1.25B')
 
       const rows = [
         { name: 'B', dur: null as number | null },

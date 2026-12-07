@@ -484,5 +484,17 @@ describe('P7.2 structural wiring & style guards', () => {
     expect(stylesSrc).toContain('.composer-queue-bar {')
     expect(stylesSrc).toContain('.composer-enqueue-btn {')
     expect(stylesSrc).toContain('.composer-queue-pause-banner {')
+    expect(stylesSrc).toContain('.composer-frame.has-queue')
+    expect(stylesSrc).toContain('.composer-context-cap + .composer-queue-bar')
+
+    // Queue bar must live inside the unified composer-frame: context cap -> queue -> composer card
+    const frameIdx = composerSrc.indexOf('className={`composer-frame')
+    const capIdx = composerSrc.indexOf('className="composer-context-cap"')
+    const queueIdx = composerSrc.indexOf('className={`composer-queue-bar')
+    const cardIdx = composerSrc.indexOf('className={`composer-card')
+    expect(frameIdx).toBeGreaterThan(-1)
+    expect(capIdx).toBeGreaterThan(frameIdx)
+    expect(queueIdx).toBeGreaterThan(capIdx)
+    expect(cardIdx).toBeGreaterThan(queueIdx)
   })
 })

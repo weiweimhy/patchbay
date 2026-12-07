@@ -90,8 +90,10 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   const promptComposingRef = useRef(false)
   const sessionModeRef = useRef(session.mode)
   const canUseAutoModeRef = useRef(caps.canUseAutoMode)
+  const canUseTurboModeRef = useRef(caps.canUseTurboMode)
   sessionModeRef.current = session.mode
   canUseAutoModeRef.current = caps.canUseAutoMode
+  canUseTurboModeRef.current = caps.canUseTurboMode
 
   const dedupedModels = useMemo(() => {
     const seen = new Set<string>()
@@ -139,10 +141,13 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
       return
     }
     prevOpenSessionRef.current = { open: true, sessionId: session.id }
-    const initialMode =
-      !canUseAutoModeRef.current && sessionModeRef.current === 'auto'
+    const initialMode: UnifiedMode =
+      !canUseAutoModeRef.current &&
+      (sessionModeRef.current === 'auto' || sessionModeRef.current === 'turbo')
         ? 'approve-edits'
-        : sessionModeRef.current
+        : !canUseTurboModeRef.current && sessionModeRef.current === 'turbo'
+          ? 'auto'
+          : sessionModeRef.current
     setPreview(null)
     setError(null)
     setTitle('')
@@ -158,10 +163,13 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   }, [open, session.id, loadPreview])
 
   useEffect(() => {
-    if (open && !caps.canUseAutoMode && mode === 'auto') {
+    if (!open) return
+    if (!caps.canUseAutoMode && (mode === 'auto' || mode === 'turbo')) {
       setMode('approve-edits')
+    } else if (!caps.canUseTurboMode && mode === 'turbo') {
+      setMode('auto')
     }
-  }, [open, caps.canUseAutoMode, mode])
+  }, [open, caps.canUseAutoMode, caps.canUseTurboMode, mode])
 
   const handleRequestClose = useCallback(async () => {
     if (submitting || closingConfirmRef.current) return
@@ -364,14 +372,25 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
           <label className="switch-field">
             <span>权限模式</span>
             <select
-              value={!caps.canUseAutoMode && mode === 'auto' ? 'approve-edits' : mode}
+              value={
+                !caps.canUseAutoMode && (mode === 'auto' || mode === 'turbo')
+                  ? 'approve-edits'
+                  : !caps.canUseTurboMode && mode === 'turbo'
+                    ? 'auto'
+                    : mode
+              }
               onChange={(e) => setMode(e.target.value as UnifiedMode)}
               disabled={loading || submitting}
             >
               <option value="read-only">只读模式（仅分析不写盘）</option>
               <option value="approve-edits">审批模式（改前弹窗确认）</option>
               <option value="auto" disabled={!caps.canUseAutoMode}>
-                {caps.canUseAutoMode ? '自动模式（自动执行修改）' : '自动模式（远端策略禁用）'}
+                {caps.canUseAutoMode ? '自动模式（工作区内自动执行）' : '自动模式（远端策略禁用）'}
+              </option>
+              <option value="turbo" disabled={!caps.canUseTurboMode}>
+                {caps.canUseTurboMode
+                  ? '完全权限（无沙箱跳过全部审批）'
+                  : '完全权限（远端访问禁用）'}
               </option>
             </select>
           </label>

@@ -10,9 +10,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   CornerDownLeft,
   Download,
   FileCode2,
+  Flame,
   Folder,
   GitBranch,
   GitFork,
@@ -28,7 +30,6 @@ import {
   Play,
   Plus,
   Radio,
-  Search,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -49,6 +50,7 @@ import type {
 } from '@shared/types'
 import { pushToast } from '../stores/toastStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { copyImageToClipboard } from '../utils/clipboard'
 import {
   extractReferencedFiles,
   findFirstEnabledIndex,
@@ -61,14 +63,19 @@ import {
 } from '../utils/composerHelpers'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
-  buildModelPickerEntries,
+  formatContextWindow,
+  formatTokenCompact,
+  formatTokenExact
+} from '../utils/usageReportHelpers'
+import {
   COMPOSER_MODES,
+  detectModelBrand,
   getComposerModeMeta,
-  resolveModelDisplay,
-  type ModelPickerEntry
+  resolveModelDisplay
 } from '../utils/composerPickerHelpers'
 import type { QueuedPromptItem, QueuePauseState } from '../utils/followUpQueueStore'
 import { ModalShell } from './ModalShell'
+import { ModelBrandIcon, ModelPickerPopover } from './ModelPickerPopover'
 
 const SEND_KEY_PREF_STORAGE = 'patchbay.composer.sendOnEnter'
 
@@ -128,18 +135,6 @@ function readSendOnEnterPref(): boolean {
   }
 }
 
-function formatTokenCompact(n: number | null | undefined): string {
-  if (!n || n <= 0) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(Math.round(n))
-}
-
-function formatTokenExact(n: number | null | undefined): string {
-  if (!n || n <= 0) return '0'
-  return Math.round(n).toLocaleString('en-US')
-}
-
 function resolveEffectiveAutoCompact(
   policy: AutoCompactConfig | null | undefined,
   engine: Session['engine'],
@@ -190,6 +185,9 @@ export interface PromptComposerProps {
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void
   history: string[]
   models: ModelOption[]
+  modelsLoading?: boolean
+  onRefreshModels?: () => void
+  onEnsureModelsLoaded?: () => void
   sessionContext?: SessionContextMetrics
   isSending: boolean
   isCompacting?: boolean
@@ -199,6 +197,8 @@ export interface PromptComposerProps {
   workflowBadgeCount: number
   canUseAutoMode: boolean
   autoModeReason: string | null
+  canUseTurboMode?: boolean
+  turboModeReason?: string | null
   onSend: () => void | Promise<void>
   onAbort: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
@@ -244,6 +244,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onPaste,
   history,
   models,
+  modelsLoading = false,
+  onRefreshModels,
+  onEnsureModelsLoaded,
   sessionContext,
   isSending,
   isCompacting = false,
@@ -253,6 +256,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   workflowBadgeCount,
   canUseAutoMode,
   autoModeReason,
+  canUseTurboMode = canUseAutoMode,
+  turboModeReason = null,
   onSend,
   onAbort,
   onModeChange,
@@ -281,11 +286,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const shellRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const modelSearchRef = useRef<HTMLInputElement | null>(null)
   const popupItemRefs = useRef<Array<HTMLDivElement | null>>([])
-  const modelItemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const composingRef = useRef(false)
-  const modelSearchComposingRef = useRef(false)
   const queueEditComposingRef = useRef(false)
   const atRequestSeqRef = useRef(0)
   const historyIdxRef = useRef<number>(-1)
@@ -300,9 +302,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [isDragging, setIsDragging] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
+  const [lightboxCopied, setLightboxCopied] = useState(false)
   const [openPopover, setOpenPopover] = useState<'engine' | 'model' | 'mode' | 'context' | null>(null)
-  const [modelQuery, setModelQuery] = useState('')
-  const [modelHighlightIdx, setModelHighlightIdx] = useState(0)
   const [modeHighlightIdx, setModeHighlightIdx] = useState(0)
   const [queueCollapsed, setQueueCollapsed] = useState(false)
   const [editingQueueItemId, setEditingQueueItemId] = useState<string | null>(null)
@@ -317,11 +318,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     () => resolveModelDisplay(session.model, models, session.engine),
     [session.model, models, session.engine]
   )
-  const modeMeta = useMemo(() => getComposerModeMeta(session.mode), [session.mode])
-  const modelEntries = useMemo(
-    () => buildModelPickerEntries(session.model, models, session.engine, modelQuery),
-    [session.model, models, session.engine, modelQuery]
+  const modelTriggerBrand = useMemo(
+    () =>
+      session.model
+        ? detectModelBrand(session.model, modelDisplay.primary, session.engine)
+        : 'default',
+    [session.model, modelDisplay.primary, session.engine]
   )
+  const modeMeta = useMemo(() => getComposerModeMeta(session.mode), [session.mode])
 
   // Auto-resize textarea smoothly (Cursor / Codex / Antigravity feel)
   const syncTextareaHeight = useCallback(() => {
@@ -342,7 +346,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     browsingHistoryUneditedRef.current = false
     setActiveToken(null)
     setOpenPopover(null)
-    setModelQuery('')
     setAborting(false)
     setLightboxAttachmentId(null)
     setEditingQueueItemId(null)
@@ -424,27 +427,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
   }, [activeToken, openPopover])
 
-  // Sync highlight index when model filter changes
+  // Ensure engine models are loaded when user opens the model picker
   useEffect(() => {
     if (!modelPopoverOpen) return
-    const selectedIdx = modelEntries.findIndex((item) => item.selected)
-    setModelHighlightIdx(selectedIdx >= 0 ? selectedIdx : 0)
-  }, [modelPopoverOpen, modelQuery, modelEntries])
-
-  // Focus model search input when model popover opens
-  useEffect(() => {
-    if (!modelPopoverOpen) return
-    const raf = window.requestAnimationFrame(() => {
-      modelSearchRef.current?.focus()
-    })
-    return () => window.cancelAnimationFrame(raf)
-  }, [modelPopoverOpen])
-
-  // Keep highlighted model option scrolled into view during keyboard navigation
-  useEffect(() => {
-    if (!modelPopoverOpen || modelHighlightIdx < 0) return
-    modelItemRefs.current[modelHighlightIdx]?.scrollIntoView?.({ block: 'nearest' })
-  }, [modelPopoverOpen, modelHighlightIdx])
+    onEnsureModelsLoaded?.()
+  }, [modelPopoverOpen, onEnsureModelsLoaded])
 
   // Register open toolbar popover on shared LIFO modalEscapeStack
   useEffect(() => {
@@ -464,11 +451,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     })
   }, [activeToken])
 
-  const selectModelEntry = useCallback(
-    (entry: ModelPickerEntry) => {
-      void onModelChange(entry.id)
+  const selectModelId = useCallback(
+    (modelId: string | null) => {
+      void onModelChange(modelId)
       setOpenPopover(null)
-      setModelQuery('')
       window.requestAnimationFrame(() => textareaRef.current?.focus())
     },
     [onModelChange]
@@ -477,11 +463,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const selectPermissionMode = useCallback(
     (mode: UnifiedMode) => {
       if (mode === 'auto' && !canUseAutoMode) return
+      if (mode === 'turbo' && !canUseTurboMode) return
       void onModeChange(mode)
       setOpenPopover(null)
       window.requestAnimationFrame(() => textareaRef.current?.focus())
     },
-    [canUseAutoMode, onModeChange]
+    [canUseAutoMode, canUseTurboMode, onModeChange]
   )
 
   // Close open popover on outside click, plus keyboard nav for mode popover (Escape handled by modalEscapeStack)
@@ -539,7 +526,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       setOpenPopover(null)
       return
     }
-    setModelQuery('')
     setOpenPopover('model')
   }
 
@@ -567,6 +553,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         return <Hand size={size} />
       case 'auto':
         return <Zap size={size} />
+      case 'turbo':
+        return <Flame size={size} />
     }
   }
 
@@ -625,9 +613,19 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         id: 'auto',
         command: '/auto',
         label: '切换至自动模式',
-        description: canUseAutoMode ? '允许自动执行修改与命令' : autoModeReason ?? '远端策略已禁用',
-        keywords: ['auto', '自动', 'yolo'],
+        description: canUseAutoMode ? '允许工作区内自动执行修改与常规命令' : autoModeReason ?? '远端策略已禁用',
+        keywords: ['auto', '自动'],
         disabled: !canUseAutoMode
+      },
+      {
+        id: 'turbo',
+        command: '/turbo',
+        label: '切换至完全权限',
+        description: canUseTurboMode
+          ? '无沙箱跳过全部审批，直接执行'
+          : turboModeReason ?? '远端策略已禁用',
+        keywords: ['turbo', 'yolo', 'full', '完全权限', '全权限', '极速', '全放行', 'danger'],
+        disabled: !canUseTurboMode
       },
       {
         id: 'usage',
@@ -652,7 +650,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       isWorkflowRunning,
       workflowOpen,
       canUseAutoMode,
-      autoModeReason
+      autoModeReason,
+      canUseTurboMode,
+      turboModeReason
     ]
   )
 
@@ -939,7 +939,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               durationMs: 2600
             })
           }
-        } else if (value.trim()) {
+        } else if (hasQueueContent) {
           void onSend()
         }
         return
@@ -975,7 +975,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           })
           return
         }
-        if (value.trim()) {
+        if (hasQueueContent) {
           void onSend()
         }
       }
@@ -1110,6 +1110,26 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     onRemoveAttachment(removeId)
   }, [activeLightboxItem, previewableAttachments, lightboxIndex, onRemoveAttachment])
 
+  const handleCopyLightboxImage = useCallback(async () => {
+    if (!activeLightboxItem?.src) return
+    const ok = await copyImageToClipboard(activeLightboxItem.src)
+    if (!ok) {
+      pushToast({
+        tone: 'error',
+        message: '复制图片失败：剪贴板不可用'
+      })
+      return
+    }
+    setLightboxCopied(true)
+    pushToast({
+      id: 'composer-lightbox-copied',
+      tone: 'success',
+      message: '已复制图片到剪贴板',
+      durationMs: 1800
+    })
+    window.setTimeout(() => setLightboxCopied(false), 1600)
+  }, [activeLightboxItem])
+
   const hasQueueableContent = Boolean(value.trim()) || attachments.length > 0
   const canEnqueue =
     Boolean(onEnqueue) &&
@@ -1119,12 +1139,18 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     stagingCount === 0 &&
     hasQueueableContent
   const canSend =
-    Boolean(value.trim()) &&
+    hasQueueableContent &&
     !isSending &&
     !isWorkflowRunning &&
     !isCompacting &&
     stagingCount === 0
-  const isAutoModeDegraded = session.mode === 'auto' && !canUseAutoMode
+  const isAutoModeDegraded =
+    (session.mode === 'auto' && !canUseAutoMode) ||
+    (session.mode === 'turbo' && !canUseTurboMode)
+  const degradedModeReason =
+    session.mode === 'turbo'
+      ? turboModeReason ?? '远端策略禁止完全权限模式，当前执行已降级锁定，建议切换为其他模式'
+      : autoModeReason ?? '远端策略禁止自动模式，当前执行已降级锁定，建议切换为「审批」或「只读」'
 
   // Session-level Context Window & Token Usage derived metrics
   const isContextStale = Boolean(sessionContext?.contextCompactedStale)
@@ -1180,12 +1206,68 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const ringCircumference = 2 * Math.PI * ringRadius
   const ringOffset = ringCircumference * (1 - contextRatio)
 
+  const compactTriggerSummary = useMemo(() => {
+    if (!effectiveCompact.enabled) {
+      return { label: '自动压缩：已关闭', tooltip: undefined as string | undefined }
+    }
+    const ratio =
+      effectiveCompact.contextRatio && effectiveCompact.contextRatio > 0
+        ? effectiveCompact.contextRatio
+        : null
+    const maxTokens =
+      effectiveCompact.maxTokens && effectiveCompact.maxTokens > 0
+        ? effectiveCompact.maxTokens
+        : null
+    const ratioPct = ratio !== null ? Math.round(ratio * 100) : null
+
+    if (ratio === null && maxTokens === null) {
+      return {
+        label: '自动压缩：未设阈值',
+        tooltip: '已开启自动压缩，但当前模型未配置比例或绝对上限'
+      }
+    }
+
+    if (ctxWindow && ctxWindow > 0) {
+      const ratioTokens = ratio !== null ? Math.round(ratio * ctxWindow) : null
+      const effectiveTokens =
+        ratioTokens !== null && maxTokens !== null
+          ? Math.min(ratioTokens, maxTokens)
+          : (maxTokens ?? ratioTokens)!
+      const effectivePct = Math.round(Math.min(1, effectiveTokens / ctxWindow) * 100)
+      const label = `自动压缩：≥${formatTokenCompact(effectiveTokens)} (${effectivePct}%)`
+
+      let tooltip: string
+      if (ratioTokens !== null && maxTokens !== null && ratioPct !== null) {
+        tooltip = `双阈值先到者触发：窗口 ≥ ${ratioPct}% (${formatTokenCompact(ratioTokens)}) 或 用量 ≥ ${formatTokenCompact(maxTokens)}；当前在 ${formatTokenCompact(effectiveTokens)} (${effectivePct}%) 触发`
+      } else if (ratioTokens !== null && ratioPct !== null) {
+        tooltip = `窗口占比 ≥ ${ratioPct}% (${formatTokenCompact(ratioTokens)} / ${formatContextWindow(ctxWindow)}) 时自动压缩`
+      } else {
+        tooltip = `上下文用量 ≥ ${formatTokenCompact(effectiveTokens)} (${effectivePct}%) 时自动压缩`
+      }
+      return { label, tooltip }
+    }
+
+    if (ratioPct !== null && maxTokens !== null) {
+      return {
+        label: `自动压缩：≥${ratioPct}% 或 ${formatTokenCompact(maxTokens)}`,
+        tooltip: '双阈值按先达到者触发自动压缩（首轮响应获取窗口上限后显示具体触发值）'
+      }
+    }
+    if (ratioPct !== null) {
+      return { label: `自动压缩：≥${ratioPct}%`, tooltip: `窗口占比 ≥ ${ratioPct}% 时自动压缩` }
+    }
+    return {
+      label: `自动压缩：≥${formatTokenCompact(maxTokens)}`,
+      tooltip: `上下文用量 ≥ ${formatTokenCompact(maxTokens)} 时自动压缩`
+    }
+  }, [effectiveCompact, ctxWindow])
+
   const contextPillLabel = isCompacting
     ? '压缩中…'
     : isContextStale
       ? '已压缩'
       : hasKnownWindow
-        ? `${formatTokenCompact(ctxUsed)}/${formatTokenCompact(ctxWindow)}`
+        ? `${formatTokenCompact(ctxUsed)}/${formatContextWindow(ctxWindow)}`
         : ctxUsed && ctxUsed > 0
           ? formatTokenCompact(ctxUsed)
           : '上下文'
@@ -1195,7 +1277,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     : isContextStale
       ? `已创建 Checkpoint，下轮对话后更新最新窗口占用 · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}（点击展开详情）`
       : hasKnownWindow
-        ? `当前会话上下文：${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
+        ? `当前会话上下文：${formatTokenCompact(ctxUsed)} / ${formatContextWindow(ctxWindow)} (${contextPct}% · 精确 ${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)}) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
         : `当前会话上下文占用与累计用量（累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}，点击展开详情）`
 
   return (
@@ -1223,14 +1305,23 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
             <div className="ctx-pop-section">
               <div className="ctx-pop-limit-row">
-                <span className="ctx-pop-label">上下文窗口限制</span>
-                <span className={`ctx-pop-value ${contextSeverity}`}>
+                <span className="ctx-pop-label">模型上下文窗口</span>
+                <span
+                  className={`ctx-pop-value ${contextSeverity}`}
+                  title={
+                    !isContextStale && hasKnownWindow && ctxUsed !== null
+                      ? `精确值：${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} tokens`
+                      : !isContextStale && ctxUsed && ctxUsed > 0
+                        ? `精确值：${formatTokenExact(ctxUsed)} tokens`
+                        : undefined
+                  }
+                >
                   {isContextStale
                     ? '已压缩（下轮对话后更新）'
                     : hasKnownWindow
-                      ? `${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)} (${contextPct}%)`
+                      ? `${formatTokenCompact(ctxUsed)} / ${formatContextWindow(ctxWindow)} (${contextPct}%)`
                       : ctxUsed && ctxUsed > 0
-                        ? `${formatTokenExact(ctxUsed)} tokens`
+                        ? `${formatTokenCompact(ctxUsed)} tokens`
                         : '首轮响应后自动上报'}
                 </span>
               </div>
@@ -1244,33 +1335,35 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <span
                     className="ctx-pop-threshold"
                     style={{ left: `${Math.round(compactThresholdRatio * 100)}%` }}
-                    title={`自动压缩触发线：${Math.round(compactThresholdRatio * 100)}%`}
+                    title={compactTriggerSummary.tooltip}
                   />
                 )}
               </div>
 
               <div className="ctx-pop-subrow">
-                <span>
+                <span
+                  title={
+                    !isContextStale && contextRemaining !== null
+                      ? `精确剩余：${formatTokenExact(contextRemaining)} tokens`
+                      : undefined
+                  }
+                >
                   {isContextStale
                     ? '已创建 Checkpoint，下轮对话后更新最新窗口占用'
                     : contextRemaining !== null
-                      ? `剩余可用 ${formatTokenExact(contextRemaining)} tokens`
+                      ? `剩余可用 ${formatTokenCompact(contextRemaining)}`
                       : '尚未获取到模型窗口上限'}
                 </span>
-                <span>
-                  {effectiveCompact.enabled
-                    ? `自动压缩：${effectiveCompact.contextRatio ? `${Math.round(effectiveCompact.contextRatio * 100)}%` : ''}${effectiveCompact.contextRatio && effectiveCompact.maxTokens ? ' / ' : ''}${effectiveCompact.maxTokens ? formatTokenCompact(effectiveCompact.maxTokens) : ''}`
-                    : '自动压缩：已关闭'}
-                </span>
+                <span title={compactTriggerSummary.tooltip}>{compactTriggerSummary.label}</span>
               </div>
             </div>
 
             <div className="ctx-pop-metrics">
-              <div className="ctx-pop-metric">
+              <div className="ctx-pop-metric" title={`精确输入：${formatTokenExact(usage?.inputTokens)} tokens`}>
                 <span>输入 Input</span>
                 <strong>{formatTokenCompact(usage?.inputTokens)}</strong>
               </div>
-              <div className="ctx-pop-metric">
+              <div className="ctx-pop-metric" title={`精确输出：${formatTokenExact(usage?.outputTokens)} tokens`}>
                 <span>输出 Output</span>
                 <strong>{formatTokenCompact(usage?.outputTokens)}</strong>
               </div>
@@ -1278,7 +1371,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 <span>缓存命中</span>
                 <strong>{((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%</strong>
               </div>
-              <div className="ctx-pop-metric">
+              <div
+                className="ctx-pop-metric"
+                title={
+                  (usage?.reasoningTokens ?? 0) > 0
+                    ? `精确思考推理：${formatTokenExact(usage?.reasoningTokens)} tokens`
+                    : `精确会话合计：${formatTokenExact(usage?.totalTokens)} tokens`
+                }
+              >
                 <span>{(usage?.reasoningTokens ?? 0) > 0 ? '思考推理' : '会话合计'}</span>
                 <strong>
                   {(usage?.reasoningTokens ?? 0) > 0
@@ -1411,99 +1511,19 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         )}
         {/* Antigravity-style Model Picker Popover */}
         {modelPopoverOpen && (
-          <div
-            className="composer-picker-popover composer-model-popover"
-            role="listbox"
-            aria-label="切换当前会话模型"
-          >
-            <div className="composer-picker-search">
-              <Search size={12} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
-              <input
-                ref={modelSearchRef}
-                value={modelQuery}
-                onChange={(e) => setModelQuery(e.target.value)}
-                placeholder={`搜索或输入 ${session.engine.toUpperCase()} 模型 ID…`}
-                onCompositionStart={() => {
-                  modelSearchComposingRef.current = true
-                }}
-                onCompositionEnd={() => {
-                  modelSearchComposingRef.current = false
-                }}
-                onKeyDown={(e) => {
-                  if (
-                    modelSearchComposingRef.current ||
-                    e.nativeEvent.isComposing ||
-                    e.keyCode === 229
-                  ) {
-                    return
-                  }
-                  if (e.key === 'ArrowDown' && modelEntries.length > 0) {
-                    e.preventDefault()
-                    setModelHighlightIdx((i) => (i + 1) % modelEntries.length)
-                  } else if (e.key === 'ArrowUp' && modelEntries.length > 0) {
-                    e.preventDefault()
-                    setModelHighlightIdx((i) => (i - 1 + modelEntries.length) % modelEntries.length)
-                  } else if (e.key === 'Enter') {
-                    e.preventDefault()
-                    const target = modelEntries[modelHighlightIdx] ?? modelEntries[0]
-                    if (target) selectModelEntry(target)
-                  }
-                }}
-              />
-              {modelQuery && (
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm"
-                  title="清空"
-                  onClick={() => setModelQuery('')}
-                >
-                  <X size={11} />
-                </button>
-              )}
-            </div>
-
-            <div className="composer-picker-list">
-              {modelEntries.map((entry, idx) => (
-                <button
-                  key={`${entry.kind}:${entry.id ?? 'default'}`}
-                  ref={(el) => {
-                    modelItemRefs.current[idx] = el
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={entry.selected}
-                  className={`composer-picker-option${entry.selected ? ' is-selected' : ''}${
-                    idx === modelHighlightIdx ? ' is-highlighted' : ''
-                  }`}
-                  onMouseEnter={() => setModelHighlightIdx(idx)}
-                  onClick={() => selectModelEntry(entry)}
-                >
-                  <div className="composer-picker-option-main">
-                    <div className="composer-picker-option-title">
-                      <span className="ellipsis">{entry.primary}</span>
-                      {entry.secondary && (
-                        <span className="composer-picker-option-tier">{entry.secondary}</span>
-                      )}
-                    </div>
-                    {entry.description && (
-                      <span className="composer-picker-option-desc ellipsis">
-                        {entry.description}
-                      </span>
-                    )}
-                  </div>
-                  {entry.selected && (
-                    <Check size={13} className="composer-picker-check" aria-hidden="true" />
-                  )}
-                </button>
-              ))}
-            </div>
-
-            {models.length === 0 && !modelQuery && (
-              <div className="composer-picker-footnote">
-                首次发送消息后自动同步可用模型，也可直接输入模型 ID 回车生效
-              </div>
-            )}
-          </div>
+          <ModelPickerPopover
+            engine={session.engine}
+            selectedModelId={session.model}
+            models={models}
+            loading={modelsLoading}
+            ariaLabel="切换当前会话模型"
+            onSelect={selectModelId}
+            onRefresh={onRefreshModels}
+            onClose={() => {
+              setOpenPopover(null)
+              window.requestAnimationFrame(() => textareaRef.current?.focus())
+            }}
+          />
         )}
 
         {/* Antigravity-style Compact Permission Mode Popover */}
@@ -1516,14 +1536,18 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             {isAutoModeDegraded && (
               <div className="composer-mode-degraded-note" role="status">
                 <Lock size={12} style={{ flexShrink: 0 }} />
-                <span>
-                  {autoModeReason ?? '远端策略禁止自动模式，当前执行已降级锁定，建议切换为「审批」或「只读」'}
-                </span>
+                <span>{degradedModeReason}</span>
               </div>
             )}
             <div className="composer-picker-list">
               {COMPOSER_MODES.map((item, idx) => {
-                const disabled = item.id === 'auto' && !canUseAutoMode
+                const disabled =
+                  (item.id === 'auto' && !canUseAutoMode) ||
+                  (item.id === 'turbo' && !canUseTurboMode)
+                const disabledReason =
+                  item.id === 'turbo'
+                    ? turboModeReason ?? '远端策略已禁用'
+                    : autoModeReason ?? '远端策略已禁用'
                 const selected = session.mode === item.id
                 return (
                   <button
@@ -1546,7 +1570,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                         <span>{item.label}</span>
                       </div>
                       <span className="composer-picker-option-desc ellipsis">
-                        {disabled ? autoModeReason ?? '远端策略已禁用' : item.shortDescription}
+                        {disabled ? disabledReason : item.shortDescription}
                       </span>
                     </div>
                     {selected && (
@@ -1663,248 +1687,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           </div>
         )}
 
-        {/* Collapsible Per-Session Follow-up Queue Bar (P7.2) */}
-        {queuedItems.length > 0 && (
-          <div
-            className={`composer-queue-bar${queuePaused ? ' is-paused' : ''}${
-              queueCollapsed ? ' is-collapsed' : ''
-            }`}
-            role="region"
-            aria-label="待发追问队列"
-          >
-            <div className="composer-queue-header">
-              <button
-                type="button"
-                className="composer-queue-toggle"
-                aria-expanded={!queueCollapsed}
-                onClick={() => setQueueCollapsed((v) => !v)}
-              >
-                {queueCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                <ListPlus size={12} className="composer-queue-icon" />
-                <strong>待发队列 ({queuedItems.length})</strong>
-                {queuePaused && (
-                  <span className="composer-queue-paused-pill">
-                    <AlertTriangle size={10} />
-                    <span>已暂停</span>
-                  </span>
-                )}
-              </button>
-
-              <div className="composer-queue-header-actions">
-                {queuePaused && onResumeQueue && (
-                  <button
-                    type="button"
-                    className="composer-queue-resume-btn"
-                    title="解除暂停并恢复队列自动发送"
-                    onClick={() => void onResumeQueue()}
-                  >
-                    <Play size={10} fill="currentColor" />
-                    <span>恢复自动发送</span>
-                  </button>
-                )}
-                {onClearQueue && (
-                  <button
-                    type="button"
-                    className="ghost composer-queue-clear-btn"
-                    title="清空当前会话全部待发追问"
-                    onClick={onClearQueue}
-                  >
-                    清空
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {queuePaused && (
-              <div className="composer-queue-pause-banner" role="status">
-                <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                <span className="ellipsis" title={queuePaused.reason}>
-                  {queuePaused.reason}
-                </span>
-              </div>
-            )}
-
-            {!queueCollapsed && (
-              <div className="composer-queue-list">
-                {queuedItems.map((item, idx) => {
-                  const isEditing = editingQueueItemId === item.id
-                  const isInterrupting = interruptingQueueItemId === item.id
-                  const attCount = item.attachments?.length ?? 0
-                  const attTitle =
-                    attCount > 0
-                      ? item.attachments!.map((a) => a.fileName).join('、')
-                      : undefined
-                  return (
-                    <div
-                      key={item.id}
-                      className={`composer-queue-item${isEditing ? ' is-editing' : ''}`}
-                    >
-                      <span className="composer-queue-index">#{idx + 1}</span>
-                      {isEditing ? (
-                        <div className="composer-queue-edit-wrap">
-                          <textarea
-                            className="composer-queue-edit-input"
-                            rows={2}
-                            autoFocus
-                            value={editingQueueText}
-                            aria-label={`编辑第 ${idx + 1} 条待发追问`}
-                            onChange={(e) => setEditingQueueText(e.target.value)}
-                            onCompositionStart={() => {
-                              queueEditComposingRef.current = true
-                            }}
-                            onCompositionEnd={() => {
-                              queueEditComposingRef.current = false
-                            }}
-                            onKeyDown={(e) => {
-                              if (
-                                queueEditComposingRef.current ||
-                                e.nativeEvent.isComposing ||
-                                e.keyCode === 229
-                              ) {
-                                return
-                              }
-                              if (e.key === 'Escape') {
-                                e.preventDefault()
-                                e.stopPropagation()
-                                cancelEditingQueueItem()
-                              } else if (
-                                e.key === 'Enter' &&
-                                (!e.shiftKey || e.ctrlKey || e.metaKey)
-                              ) {
-                                e.preventDefault()
-                                commitEditingQueueItem(item)
-                              }
-                            }}
-                          />
-                          <div className="composer-queue-edit-actions">
-                            <button
-                              type="button"
-                              className="icon-btn icon-btn-sm"
-                              title="保存修改 (Enter)"
-                              aria-label="保存修改"
-                              onClick={() => commitEditingQueueItem(item)}
-                            >
-                              <Check size={12} style={{ color: 'var(--green)' }} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn icon-btn-sm"
-                              title="取消编辑 (Esc)"
-                              aria-label="取消编辑"
-                              onClick={cancelEditingQueueItem}
-                            >
-                              <X size={12} />
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          <div
-                            className="composer-queue-item-body"
-                            title={item.text || attTitle || ''}
-                            onDoubleClick={() => startEditingQueueItem(item)}
-                          >
-                            <span className="composer-queue-item-text">
-                              {item.text || '（仅图片附件）'}
-                            </span>
-                            {attCount > 0 && (
-                              <span
-                                className="composer-queue-att-badge"
-                                title={`附件：${attTitle}`}
-                              >
-                                <Paperclip size={10} />
-                                <span>{attCount}</span>
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="composer-queue-item-actions">
-                            {onInterruptAndSendQueueItem && (
-                              <button
-                                type="button"
-                                className="composer-queue-cutin-btn"
-                                disabled={
-                                  isWorkflowRunning ||
-                                  isCompacting ||
-                                  interruptingQueueItemId !== null
-                                }
-                                title={
-                                  isSending
-                                    ? '中止当前生成并立即发送此条追问'
-                                    : '立即发送此条追问'
-                                }
-                                aria-label={
-                                  isSending ? '中止当前并立即发送' : '立即发送此条追问'
-                                }
-                                onClick={() => void onInterruptAndSendQueueItem(item.id)}
-                              >
-                                {isInterrupting ? (
-                                  <Loader2 size={11} className="spin" />
-                                ) : (
-                                  <Zap size={11} />
-                                )}
-                                <span>{isSending ? '插队发' : '立即发'}</span>
-                              </button>
-                            )}
-                            {onUpdateQueueItem && (
-                              <button
-                                type="button"
-                                className="icon-btn icon-btn-sm"
-                                title="编辑文本"
-                                aria-label="编辑队列项"
-                                onClick={() => startEditingQueueItem(item)}
-                              >
-                                <Pencil size={11} />
-                              </button>
-                            )}
-                            {onMoveQueueItem && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="icon-btn icon-btn-sm"
-                                  disabled={idx === 0}
-                                  title="上移"
-                                  aria-label="上移队列项"
-                                  onClick={() => onMoveQueueItem(idx, idx - 1)}
-                                >
-                                  <ChevronUp size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-btn icon-btn-sm"
-                                  disabled={idx === queuedItems.length - 1}
-                                  title="下移"
-                                  aria-label="下移队列项"
-                                  onClick={() => onMoveQueueItem(idx, idx + 1)}
-                                >
-                                  <ChevronDown size={12} />
-                                </button>
-                              </>
-                            )}
-                            {onRemoveQueueItem && (
-                              <button
-                                type="button"
-                                className="icon-btn icon-btn-sm composer-queue-delete-btn"
-                                title="删除此条"
-                                aria-label="删除队列项"
-                                onClick={() => onRemoveQueueItem(item.id)}
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Antigravity-style Frame: Attached Execution Context Cap + Floating Composer Card */}
-        <div className={`composer-frame${hostContext || project ? ' has-context-cap' : ''}`}>
+        {/* Antigravity-style Unified Frame: Context Cap + Embedded Follow-up Queue + Floating Composer Card */}
+        <div
+          className={`composer-frame${hostContext || project ? ' has-context-cap' : ''}${
+            queuedItems.length > 0 ? ' has-queue' : ''
+          }${queuedItems.length > 0 && queuePaused ? ' is-queue-paused' : ''}`}
+        >
           {(hostContext || project) && (
             <div className="composer-context-cap" aria-label="当前执行上下文">
               {hostContext &&
@@ -1985,6 +1773,246 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     <span className="composer-cap-dirty-count">{vcsDirtyCount}</span>
                   )}
                 </button>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Per-Session Follow-up Queue Bar (P7.2, integrated inside composer-frame) */}
+          {queuedItems.length > 0 && (
+            <div
+              className={`composer-queue-bar${queuePaused ? ' is-paused' : ''}${
+                queueCollapsed ? ' is-collapsed' : ''
+              }`}
+              role="region"
+              aria-label="待发追问队列"
+            >
+              <div className="composer-queue-header">
+                <button
+                  type="button"
+                  className="composer-queue-toggle"
+                  aria-expanded={!queueCollapsed}
+                  onClick={() => setQueueCollapsed((v) => !v)}
+                >
+                  {queueCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  <ListPlus size={12} className="composer-queue-icon" />
+                  <strong>待发队列 ({queuedItems.length})</strong>
+                  {queuePaused && (
+                    <span className="composer-queue-paused-pill">
+                      <AlertTriangle size={10} />
+                      <span>已暂停</span>
+                    </span>
+                  )}
+                </button>
+
+                <div className="composer-queue-header-actions">
+                  {queuePaused && onResumeQueue && (
+                    <button
+                      type="button"
+                      className="composer-queue-resume-btn"
+                      title="解除暂停并恢复队列自动发送"
+                      onClick={() => void onResumeQueue()}
+                    >
+                      <Play size={10} fill="currentColor" />
+                      <span>恢复自动发送</span>
+                    </button>
+                  )}
+                  {onClearQueue && (
+                    <button
+                      type="button"
+                      className="ghost composer-queue-clear-btn"
+                      title="清空当前会话全部待发追问"
+                      onClick={onClearQueue}
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {queuePaused && (
+                <div className="composer-queue-pause-banner" role="status">
+                  <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                  <span className="ellipsis" title={queuePaused.reason}>
+                    {queuePaused.reason}
+                  </span>
+                </div>
+              )}
+
+              {!queueCollapsed && (
+                <div className="composer-queue-list">
+                  {queuedItems.map((item, idx) => {
+                    const isEditing = editingQueueItemId === item.id
+                    const isInterrupting = interruptingQueueItemId === item.id
+                    const attCount = item.attachments?.length ?? 0
+                    const attTitle =
+                      attCount > 0
+                        ? item.attachments!.map((a) => a.fileName).join('、')
+                        : undefined
+                    return (
+                      <div
+                        key={item.id}
+                        className={`composer-queue-item${isEditing ? ' is-editing' : ''}`}
+                      >
+                        <span className="composer-queue-index">#{idx + 1}</span>
+                        {isEditing ? (
+                          <div className="composer-queue-edit-wrap">
+                            <textarea
+                              className="composer-queue-edit-input"
+                              rows={2}
+                              autoFocus
+                              value={editingQueueText}
+                              aria-label={`编辑第 ${idx + 1} 条待发追问`}
+                              onChange={(e) => setEditingQueueText(e.target.value)}
+                              onCompositionStart={() => {
+                                queueEditComposingRef.current = true
+                              }}
+                              onCompositionEnd={() => {
+                                queueEditComposingRef.current = false
+                              }}
+                              onKeyDown={(e) => {
+                                if (
+                                  queueEditComposingRef.current ||
+                                  e.nativeEvent.isComposing ||
+                                  e.keyCode === 229
+                                ) {
+                                  return
+                                }
+                                if (e.key === 'Escape') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  cancelEditingQueueItem()
+                                } else if (
+                                  e.key === 'Enter' &&
+                                  (!e.shiftKey || e.ctrlKey || e.metaKey)
+                                ) {
+                                  e.preventDefault()
+                                  commitEditingQueueItem(item)
+                                }
+                              }}
+                            />
+                            <div className="composer-queue-edit-actions">
+                              <button
+                                type="button"
+                                className="icon-btn icon-btn-sm"
+                                title="保存修改 (Enter)"
+                                aria-label="保存修改"
+                                onClick={() => commitEditingQueueItem(item)}
+                              >
+                                <Check size={12} style={{ color: 'var(--green)' }} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn icon-btn-sm"
+                                title="取消编辑 (Esc)"
+                                aria-label="取消编辑"
+                                onClick={cancelEditingQueueItem}
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div
+                              className="composer-queue-item-body"
+                              title={item.text || attTitle || ''}
+                              onDoubleClick={() => startEditingQueueItem(item)}
+                            >
+                              <span className="composer-queue-item-text">
+                                {item.text || '（仅图片附件）'}
+                              </span>
+                              {attCount > 0 && (
+                                <span
+                                  className="composer-queue-att-badge"
+                                  title={`附件：${attTitle}`}
+                                >
+                                  <Paperclip size={10} />
+                                  <span>{attCount}</span>
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="composer-queue-item-actions">
+                              {onInterruptAndSendQueueItem && (
+                                <button
+                                  type="button"
+                                  className="composer-queue-cutin-btn"
+                                  disabled={
+                                    isWorkflowRunning ||
+                                    isCompacting ||
+                                    interruptingQueueItemId !== null
+                                  }
+                                  title={
+                                    isSending
+                                      ? '中止当前生成并立即发送此条追问'
+                                      : '立即发送此条追问'
+                                  }
+                                  aria-label={
+                                    isSending ? '中止当前并立即发送' : '立即发送此条追问'
+                                  }
+                                  onClick={() => void onInterruptAndSendQueueItem(item.id)}
+                                >
+                                  {isInterrupting ? (
+                                    <Loader2 size={11} className="spin" />
+                                  ) : (
+                                    <Zap size={11} />
+                                  )}
+                                  <span>{isSending ? '插队发' : '立即发'}</span>
+                                </button>
+                              )}
+                              {onUpdateQueueItem && (
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn-sm"
+                                  title="编辑文本"
+                                  aria-label="编辑队列项"
+                                  onClick={() => startEditingQueueItem(item)}
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                              {onMoveQueueItem && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="icon-btn icon-btn-sm"
+                                    disabled={idx === 0}
+                                    title="上移"
+                                    aria-label="上移队列项"
+                                    onClick={() => onMoveQueueItem(idx, idx - 1)}
+                                  >
+                                    <ChevronUp size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn icon-btn-sm"
+                                    disabled={idx === queuedItems.length - 1}
+                                    title="下移"
+                                    aria-label="下移队列项"
+                                    onClick={() => onMoveQueueItem(idx, idx + 1)}
+                                  >
+                                    <ChevronDown size={12} />
+                                  </button>
+                                </>
+                              )}
+                              {onRemoveQueueItem && (
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn-sm composer-queue-delete-btn"
+                                  title="删除此条"
+                                  aria-label="删除队列项"
+                                  onClick={() => onRemoveQueueItem(item.id)}
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
               )}
             </div>
           )}
@@ -2234,11 +2262,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 title={`切换模型（当前：${session.model ?? `默认模型 (${session.engine.toUpperCase()})`}）`}
                 onClick={toggleModelPopover}
               >
-                <Sparkles
-                  size={13}
-                  className={`composer-model-sparkle ${session.engine}`}
-                  aria-hidden="true"
-                />
+                {session.model ? (
+                  <ModelBrandIcon brand={modelTriggerBrand} size={13} />
+                ) : (
+                  <Sparkles
+                    size={13}
+                    className={`composer-model-sparkle ${session.engine}`}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
                 {modelDisplay.secondary &&
                   !((canSwitchEngineDirectly || onOpenSwitchEngine) && modelDisplay.isDefault) && (
@@ -2281,7 +2313,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 aria-expanded={modePopoverOpen}
                 title={
                   isAutoModeDegraded
-                    ? `权限模式：${modeMeta.label}（${autoModeReason ?? '远端策略禁止自动模式，已降级锁定'}，点击可切换）`
+                    ? `权限模式：${modeMeta.label}（${degradedModeReason}，点击可切换）`
                     : `权限模式：${modeMeta.label}（${modeMeta.shortDescription}，点击切换）`
                 }
                 onClick={toggleModePopover}
@@ -2409,17 +2441,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                         ? '当前会话正在执行跨 Agent 编排，完成后方可发送'
                         : isCompacting
                           ? '正在压缩上下文，完成后方可发送'
-                          : !value.trim() && attachments.length > 0
-                            ? '请先输入说明文字后再发送（暂不支持仅发送图片）'
-                            : sendOnEnter
-                              ? '发送 (Enter)'
-                              : '发送 (Ctrl+Enter)'
+                          : sendOnEnter
+                            ? '发送 (Enter)'
+                            : '发送 (Ctrl+Enter)'
                   }
-                  aria-label={
-                    !value.trim() && attachments.length > 0
-                      ? '请输入说明文字后再发送'
-                      : '发送消息'
-                  }
+                  aria-label="发送消息"
                   onClick={() => void onSend()}
                 >
                   <ArrowUp size={16} strokeWidth={2.4} />
@@ -2475,6 +2501,24 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  className="ghost composer-lightbox-copy-btn"
+                  title="复制图片到剪贴板"
+                  onClick={() => void handleCopyLightboxImage()}
+                >
+                  {lightboxCopied ? (
+                    <>
+                      <Check size={12} style={{ color: 'var(--green)' }} />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={12} />
+                      <span>复制图片</span>
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   className="danger composer-lightbox-remove-btn"

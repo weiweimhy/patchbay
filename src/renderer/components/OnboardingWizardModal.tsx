@@ -551,6 +551,7 @@ export const OnboardingWizardModal: React.FC = () => {
                     <option value="read-only">只读模式（严禁写文件与执行变更）</option>
                     <option value="approve-edits">审批模式（推荐 · 写操作需人工确认）</option>
                     <option value="auto">自动模式（信任工作区自动执行）</option>
+                    <option value="turbo">完全权限（高风险 · 无沙箱跳过全部审批）</option>
                   </select>
                 </label>
               </div>

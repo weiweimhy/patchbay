@@ -580,6 +580,18 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
       const neverExpireSlice = src.slice(neverExpireIdx, neverExpireIdx + 420)
       expect(neverExpireSlice).toContain('disabled: !caps.canManageHostProjects')
       expect(neverExpireSlice).toContain('disabledReason: caps.hostProjectsReason')
+
+      // Project row click & keyboard activation select the project and toggle collapse like groups
+      const projectRowIdx = src.indexOf('sidebar-project-row')
+      expect(projectRowIdx).toBeGreaterThan(0)
+      const projectRowSlice = src.slice(projectRowIdx, projectRowIdx + 2400)
+      expect(projectRowSlice).toContain('aria-expanded={projectExpanded}')
+      expect(projectRowSlice).toMatch(
+        /onClick=\{\(\) => \{\s*if \(isRenamingProject\) return\s*selectProject\(project\.id\)\s*toggleProjectCollapsed\(project\.id\)\s*\}\}/
+      )
+      expect(projectRowSlice).toMatch(
+        /onActivate:\s*\(\) => \{\s*selectProject\(project\.id\)\s*toggleProjectCollapsed\(project\.id\)\s*\}/
+      )
     })
 
     it('narrows :focus-within rules in styles.css and adds sticky board header + status stripes', () => {

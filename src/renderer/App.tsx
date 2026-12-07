@@ -45,6 +45,7 @@ import { useWorkspaceStore } from './stores/workspaceStore'
 import {
   getActiveTransport,
   hasLocalIpcBridge,
+  reportLocalActiveSession,
   subscribeTransportChange,
   transport
 } from './transport/ElectronIpcTransport'
@@ -119,6 +120,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 }) => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
+  const activeSessionId = useWorkspaceStore((s) => s.activeSessionId)
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
@@ -533,6 +535,15 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     }).then(async () => {
       if (cancelled) return
       const ws = useWorkspaceStore.getState()
+      // Proactively discover available CLI models in background so HomeStage / Composer / Settings
+      // show real model options immediately without waiting for the first chat turn.
+      const chatStore = useChatStore.getState()
+      if (!ws.probe || ws.probe.agy.available) {
+        void chatStore.loadEngineModels('agy')
+      }
+      if (!ws.probe || ws.probe.codex.available) {
+        void chatStore.loadEngineModels('codex')
+      }
       const targetProjectId =
         launchParams.projectId && ws.projects.some((p) => p.id === launchParams.projectId)
           ? launchParams.projectId
@@ -616,6 +627,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       }
     }
   }, [applySnapshotSync, handleEnvelope, handleWorkflowEnvelope, refreshWorkspace])
+
+  useEffect(() => {
+    if (!isLocalElectron) return
+    reportLocalActiveSession(activeSessionId ?? null)
+  }, [isLocalElectron, activeSessionId])
 
   useEffect(() => {
     if (!isLocalElectron) return

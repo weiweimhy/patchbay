@@ -439,6 +439,10 @@ describe('P6.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & HandoffDrawer
   describe('P6.5 component & style structural guards', () => {
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
     const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
+    const modelPickerSrc = fs.readFileSync(
+      path.join(rendererRoot, 'components/ModelPickerPopover.tsx'),
+      'utf8'
+    )
     const workflowSrc = fs.readFileSync(path.join(rendererRoot, 'components/WorkflowCanvas.tsx'), 'utf8')
     const switchSrc = fs.readFileSync(path.join(rendererRoot, 'components/SwitchEngineModal.tsx'), 'utf8')
     const drawerSrc = fs.readFileSync(path.join(rendererRoot, 'components/HandoffDrawer.tsx'), 'utf8')
@@ -447,7 +451,9 @@ describe('P6.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & HandoffDrawer
 
     it('wires modalEscapeStack, IME guard, atRequestSeqRef, and viewport max-height in PromptComposer', () => {
       expect(composerSrc).toContain('pushModalEscape')
-      expect(composerSrc).toContain('modelSearchComposingRef')
+      expect(composerSrc).toContain('ModelPickerPopover')
+      expect(modelPickerSrc).toContain('composingRef')
+      expect(modelPickerSrc).toContain('onCompositionStart')
       expect(composerSrc).toContain('atRequestSeqRef')
       expect(composerSrc).toContain('stagingCount')
       expect(composerSrc).toContain('removeSlashTokenFromText')

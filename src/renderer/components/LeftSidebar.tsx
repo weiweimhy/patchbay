@@ -902,7 +902,8 @@ export const LeftSidebar: React.FC = () => {
         }
       }
       const defaults = resolveProjectSessionDefaults(project, settings, {
-        canUseAutoMode: caps.canUseAutoMode
+        canUseAutoMode: caps.canUseAutoMode,
+        canUseTurboMode: caps.canUseTurboMode
       })
       await createSession({
         projectId: project.id,
@@ -1108,7 +1109,9 @@ export const LeftSidebar: React.FC = () => {
         ? '只读'
         : settings?.defaultMode === 'auto'
           ? '自动'
-          : '审批'
+          : settings?.defaultMode === 'turbo'
+            ? '完全权限'
+            : '审批'
 
     const modeHintLabel =
       project.defaultMode === 'read-only'
@@ -1117,14 +1120,17 @@ export const LeftSidebar: React.FC = () => {
           ? '审批'
           : project.defaultMode === 'auto'
             ? '自动'
-            : `继承 (${globalModeLabel})`
+            : project.defaultMode === 'turbo'
+              ? '完全权限'
+              : `继承 (${globalModeLabel})`
 
     const modeChildren: ContextMenuItem[] = (
       [
         { value: null, label: `继承全局（当前：${globalModeLabel}）`, toast: '继承全局默认模式' },
         { value: 'read-only', label: '只读模式', toast: '只读模式' },
         { value: 'approve-edits', label: '审批模式', toast: '审批模式' },
-        { value: 'auto', label: '自动模式', toast: '自动模式' }
+        { value: 'auto', label: '自动模式', toast: '自动模式' },
+        { value: 'turbo', label: '完全权限（无沙箱 · 免审批）', toast: '完全权限' }
       ] as Array<{ value: UnifiedMode | null; label: string; toast: string }>
     ).map((item) => ({
       id: `proj-mode-${item.value ?? 'inherit'}`,
@@ -1929,6 +1935,7 @@ export const LeftSidebar: React.FC = () => {
           className={`tree-row sidebar-project-row ${isSelected ? 'active' : ''} ${
             projectDropCls === 'drop-before' || projectDropCls === 'drop-after' ? projectDropCls : ''
           }`}
+          aria-expanded={projectExpanded}
           tabIndex={isRenamingProject ? -1 : 0}
           data-sidebar-nav-row={isRenamingProject ? undefined : '1'}
           data-nav-key={`proj:${project.id}`}
@@ -1968,7 +1975,9 @@ export const LeftSidebar: React.FC = () => {
             }
           }}
           onClick={() => {
-            if (!isRenamingProject) selectProject(project.id)
+            if (isRenamingProject) return
+            selectProject(project.id)
+            toggleProjectCollapsed(project.id)
           }}
           onContextMenu={(e) => {
             e.preventDefault()
@@ -1977,7 +1986,10 @@ export const LeftSidebar: React.FC = () => {
           }}
           onKeyDown={(e) =>
             handleNavRowKeyDown(e, {
-              onActivate: () => selectProject(project.id),
+              onActivate: () => {
+                selectProject(project.id)
+                toggleProjectCollapsed(project.id)
+              },
               onRename: caps.canManageHostProjects
                 ? () => startInlineEdit({ kind: 'project', id: project.id }, project.name)
                 : undefined,
