@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDownToLine, Eraser, Plus, RotateCw, Terminal as TerminalIcon, X } from 'lucide-react'
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  Plus,
+  RotateCw,
+  Search,
+  Terminal as TerminalIcon,
+  X
+} from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { TerminalEvent } from '@shared/events'
@@ -9,6 +19,8 @@ import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { copyToClipboard } from '../utils/clipboard'
+import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   TERMINAL_BUFFER_MAX_BYTES,
   TERMINAL_MAX_EXITED_BUFFERS,
@@ -17,10 +29,15 @@ import {
 } from '../utils/outputTrim'
 import {
   clampTerminalFontSize,
+  loadPersistedTerminalFontSize,
   resolveTerminalKeyAction,
+  savePersistedTerminalFontSize,
+  searchTerminalBufferLines,
+  stepTerminalMatchIndex,
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_FONT_SIZE_MAX,
-  TERMINAL_FONT_SIZE_MIN
+  TERMINAL_FONT_SIZE_MIN,
+  type TerminalSearchMatch
 } from '../utils/vcsUiHelpers'
 
 interface TerminalPanelProps {
@@ -32,6 +49,8 @@ interface TerminalHandle {
   clear(): void
   scrollToBottom(): void
   focus(): void
+  searchMatches(query: string, caseSensitive: boolean): TerminalSearchMatch[]
+  selectMatch(match: TerminalSearchMatch | null): void
 }
 
 // Obsidian-aligned 16-color ANSI palette (brightBlack tuned for legible dim comments/hints)
@@ -72,12 +91,20 @@ export function clearGlobalTerminalBuffers(): void {
   liveTerminalListeners.clear()
 }
 
+export function clearTerminalReplayBuffer(terminalId: string): void {
+  terminalBuffers.clearContent(terminalId)
+}
+
+export function getTerminalReplayBuffer(terminalId: string): string {
+  return terminalBuffers.getReplay(terminalId)
+}
+
 export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
   if (evt.type === 'data' && evt.data) {
     terminalBuffers.append(evt.terminalId, evt.data)
   } else if (evt.type === 'exit') {
     terminalBuffers.markExited(evt.terminalId, evt.exitCode)
-    useWorkbenchStore.getState().markTerminalExited(evt.projectId, evt.terminalId)
+    useWorkbenchStore.getState().markTerminalExited(evt.projectId, evt.terminalId, evt.exitCode ?? null)
   }
   const subs = liveTerminalListeners.get(evt.terminalId)
   if (subs) {
@@ -89,20 +116,35 @@ export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
   }
 }
 
+function getBrowserStorage(): Storage | null {
+  return typeof window !== 'undefined' ? window.localStorage : null
+}
+
+function hasBlockingModalOpen(): boolean {
+  if (typeof document === 'undefined') return false
+  return Boolean(document.querySelector('[aria-modal="true"], .modal-backdrop'))
+}
+
 interface TerminalSessionHostProps {
   terminal: TerminalTabInfo
+  displayTitle: string
   isActive: boolean
   visible: boolean
   fontSize: number
   registerHandle: (terminalId: string, handle: TerminalHandle | null) => void
+  onRequestFind: () => void
+  onAdjustFontSize: (op: 'in' | 'out' | 'reset') => void
 }
 
 const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   terminal,
+  displayTitle,
   isActive,
   visible,
   fontSize,
-  registerHandle
+  registerHandle,
+  onRequestFind,
+  onAdjustFontSize
 }) => {
   const { openMenu } = useContextMenuStore()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -111,25 +153,31 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   const scheduleFitRef = useRef<(() => void) | null>(null)
   const initialFontSizeRef = useRef(fontSize)
   initialFontSizeRef.current = fontSize
+  const aliveRef = useRef(terminal.alive)
+  aliveRef.current = terminal.alive
+  const onRequestFindRef = useRef(onRequestFind)
+  onRequestFindRef.current = onRequestFind
+  const onAdjustFontSizeRef = useRef(onAdjustFontSize)
+  onAdjustFontSizeRef.current = onAdjustFontSize
 
   const copySelection = useCallback((term: Terminal) => {
     const selected = term.getSelection()
     if (!selected) return
-    void navigator.clipboard
-      .writeText(selected)
-      .then(() => {
+    void copyToClipboard(selected).then((ok) => {
+      if (ok) {
         term.clearSelection()
-      })
-      .catch(() => {
+      } else {
         pushToast({ message: '复制终端选区失败', tone: 'error', durationMs: 2400 })
-      })
+      }
+    })
   }, [])
 
   const pasteClipboard = useCallback((term: Terminal) => {
+    if (!aliveRef.current) return
     void navigator.clipboard
       .readText()
       .then((text) => {
-        if (text) {
+        if (text && aliveRef.current) {
           term.paste(text)
         }
       })
@@ -142,8 +190,10 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     const container = containerRef.current
     if (!container) return
 
+    const initialAlive = aliveRef.current
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: initialAlive,
+      disableStdin: !initialAlive,
       scrollback: TERMINAL_SCROLLBACK_LIMIT,
       fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
       fontSize: initialFontSizeRef.current,
@@ -156,13 +206,33 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     xtermRef.current = term
     fitAddonRef.current = fitAddon
 
+    const clearTerminalAndBuffer = () => {
+      terminalBuffers.clearContent(terminal.terminalId)
+      term.clear()
+    }
+
     registerHandle(terminal.terminalId, {
-      clear: () => term.clear(),
+      clear: clearTerminalAndBuffer,
       scrollToBottom: () => term.scrollToBottom(),
-      focus: () => term.focus()
+      focus: () => term.focus(),
+      searchMatches: (query: string, caseSensitive: boolean) =>
+        searchTerminalBufferLines(term.buffer.active, query, { caseSensitive }),
+      selectMatch: (match: TerminalSearchMatch | null) => {
+        if (!match) {
+          term.clearSelection()
+          return
+        }
+        term.select(match.startCol, match.lineIndex, match.length)
+        const targetTop = Math.max(0, match.lineIndex - Math.floor(Math.max(1, term.rows) / 2))
+        term.scrollToLine(targetTop)
+      }
     })
 
-    // Clipboard shortcut handling: Ctrl+C copies when selection exists, otherwise sends SIGINT (\x03)
+    // Clipboard, search, and zoom shortcut handling:
+    // - Ctrl+C copies when selection exists, otherwise sends SIGINT (\x03)
+    // - Ctrl+Shift+C copies when selection exists and NEVER falls through to SIGINT
+    // - Ctrl+F opens lightweight terminal output search (blocked if a modal is open)
+    // - Ctrl+0 / Ctrl+= / Ctrl+- resets or adjusts terminal font size
     term.attachCustomKeyEventHandler((ev) => {
       const action = resolveTerminalKeyAction({
         type: ev.type,
@@ -178,37 +248,41 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
         copySelection(term)
         return false
       }
+      if (action === 'consume-noop') {
+        ev.preventDefault()
+        return false
+      }
       if (action === 'paste') {
         ev.preventDefault()
-        pasteClipboard(term)
+        if (aliveRef.current) {
+          pasteClipboard(term)
+        }
+        return false
+      }
+      if (action === 'find') {
+        if (hasBlockingModalOpen()) return true
+        ev.preventDefault()
+        ev.stopPropagation()
+        onRequestFindRef.current()
+        return false
+      }
+      if (action === 'font-zoom-in') {
+        ev.preventDefault()
+        onAdjustFontSizeRef.current('in')
+        return false
+      }
+      if (action === 'font-zoom-out') {
+        ev.preventDefault()
+        onAdjustFontSizeRef.current('out')
+        return false
+      }
+      if (action === 'font-reset') {
+        ev.preventDefault()
+        onAdjustFontSizeRef.current('reset')
         return false
       }
       return true
     })
-
-    // Replay bounded buffer on cold mount (stripping any broken leading ANSI fragment if byte-trimmed)
-    const buffered = terminalBuffers.getReplay(terminal.terminalId)
-    if (buffered) {
-      term.write(buffered)
-    }
-
-    const inputDisp = term.onData((data) => {
-      void transport.writeTerminal(terminal.terminalId, data)
-    })
-
-    const listener = (evt: TerminalEvent): void => {
-      if (evt.type === 'data' && evt.data) {
-        term.write(evt.data)
-      } else if (evt.type === 'exit') {
-        term.writeln(`\r\n[终端已退出, code=${evt.exitCode ?? 0}]`)
-      }
-    }
-    let setForId = liveTerminalListeners.get(terminal.terminalId)
-    if (!setForId) {
-      setForId = new Set()
-      liveTerminalListeners.set(terminal.terminalId, setForId)
-    }
-    setForId.add(listener)
 
     let rafId: number | null = null
     let debounceTimer: number | null = null
@@ -249,9 +323,38 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     }
 
     scheduleFitRef.current = scheduleFit
+    // Fit BEFORE replaying buffered output on cold mount to avoid double-wrapping lines
     if (container.clientWidth > 32 && container.clientHeight > 32) {
       performFit()
     }
+
+    // Replay bounded buffer on cold mount (stripping any broken leading ANSI fragment if byte-trimmed)
+    const buffered = terminalBuffers.getReplay(terminal.terminalId)
+    if (buffered) {
+      term.write(buffered)
+    }
+
+    const inputDisp = term.onData((data) => {
+      if (!aliveRef.current) return
+      void transport.writeTerminal(terminal.terminalId, data)
+    })
+
+    const listener = (evt: TerminalEvent): void => {
+      if (evt.type === 'data' && evt.data) {
+        term.write(evt.data)
+      } else if (evt.type === 'exit') {
+        aliveRef.current = false
+        term.options.disableStdin = true
+        term.options.cursorBlink = false
+        term.writeln(`\r\n[终端已退出, code=${evt.exitCode ?? 0}]`)
+      }
+    }
+    let setForId = liveTerminalListeners.get(terminal.terminalId)
+    if (!setForId) {
+      setForId = new Set()
+      liveTerminalListeners.set(terminal.terminalId, setForId)
+    }
+    setForId.add(listener)
 
     const ro = new ResizeObserver(() => {
       scheduleFit()
@@ -276,6 +379,14 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     }
   }, [terminal.terminalId, copySelection, pasteClipboard, registerHandle])
 
+  // Sync exited state changes to xterm options cleanly
+  useEffect(() => {
+    const term = xtermRef.current
+    if (!term) return
+    term.options.disableStdin = !terminal.alive
+    term.options.cursorBlink = terminal.alive
+  }, [terminal.alive])
+
   // Sync font size changes without recreating xterm
   useEffect(() => {
     const term = xtermRef.current
@@ -299,7 +410,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     openMenu({
       x: e.clientX,
       y: e.clientY,
-      title: terminal.title,
+      title: displayTitle,
       items: [
         {
           id: 'term-copy',
@@ -312,7 +423,15 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
           id: 'term-paste',
           label: '粘贴',
           hint: 'Ctrl+V',
+          disabled: !terminal.alive,
+          disabledReason: terminal.alive ? undefined : '终端已退出，无法输入',
           onSelect: () => pasteClipboard(term)
+        },
+        {
+          id: 'term-find',
+          label: '在输出中查找',
+          hint: 'Ctrl+F',
+          onSelect: () => onRequestFindRef.current()
         },
         {
           id: 'term-select-all',
@@ -323,7 +442,10 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
           id: 'term-clear',
           label: '清屏',
           dividerBefore: true,
-          onSelect: () => term.clear()
+          onSelect: () => {
+            terminalBuffers.clearContent(terminal.terminalId)
+            term.clear()
+          }
         }
       ]
     })
@@ -343,16 +465,45 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
 
 export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible = true }) => {
   const caps = useRemoteCapabilities()
-  const { byProject, refreshTerminals, createTerminal, setActiveTerminal, closeTerminal } =
-    useWorkbenchStore()
+  const { openMenu } = useContextMenuStore()
+  const {
+    byProject,
+    refreshTerminals,
+    createTerminal,
+    restartTerminal,
+    setActiveTerminal,
+    setTerminalTitleOverride,
+    closeTerminal
+  } = useWorkbenchStore()
   const state = byProject[projectId]
   const terminals = state?.terminals ?? []
   const activeTerminalId = state?.activeTerminalId ?? null
+  const terminalExitCodes = state?.terminalExitCodes ?? {}
+  const terminalTitleOverrides = state?.terminalTitleOverrides ?? {}
   const activeTerminal = terminals.find((t) => t.terminalId === activeTerminalId) ?? null
-  const [fontSize, setFontSize] = useState<number>(TERMINAL_FONT_SIZE_DEFAULT)
+
+  const [fontSize, setFontSize] = useState<number>(() =>
+    loadPersistedTerminalFontSize(getBrowserStorage())
+  )
   const [creating, setCreating] = useState(false)
   const [restartingId, setRestartingId] = useState<string | null>(null)
+  const [renamingTerminalId, setRenamingTerminalId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false)
+  const [searchMatches, setSearchMatches] = useState<TerminalSearchMatch[]>([])
+  const [searchActiveIndex, setSearchActiveIndex] = useState(-1)
+  const [searchFocusNonce, setSearchFocusNonce] = useState(0)
+
   const handlesRef = useRef<Map<string, TerminalHandle>>(new Map())
+  const tabsStripRef = useRef<HTMLDivElement | null>(null)
+  const renameInputRef = useRef<HTMLInputElement | null>(null)
+  const renameComposingRef = useRef(false)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const searchComposingRef = useRef(false)
+  const activeTerminalIdRef = useRef(activeTerminalId)
+  activeTerminalIdRef.current = activeTerminalId
 
   const registerHandle = useCallback((terminalId: string, handle: TerminalHandle | null) => {
     if (handle) {
@@ -361,6 +512,124 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
       handlesRef.current.delete(terminalId)
     }
   }, [])
+
+  const getActiveHandle = useCallback((): TerminalHandle | undefined => {
+    const id = activeTerminalIdRef.current
+    return id ? handlesRef.current.get(id) : undefined
+  }, [])
+
+  const focusTerminalSoon = useCallback(
+    (targetId?: string | null) => {
+      if (!visible || hasBlockingModalOpen()) return
+      const id = targetId ?? activeTerminalIdRef.current
+      if (!id) return
+      window.requestAnimationFrame(() => {
+        if (hasBlockingModalOpen()) return
+        handlesRef.current.get(id)?.focus()
+      })
+    },
+    [visible]
+  )
+
+  const updateFontSize = useCallback(
+    (updater: (prev: number) => number, focusBack = false) => {
+      setFontSize((prev) => {
+        const next = clampTerminalFontSize(updater(prev))
+        savePersistedTerminalFontSize(getBrowserStorage(), next)
+        return next
+      })
+      if (focusBack) {
+        focusTerminalSoon()
+      }
+    },
+    [focusTerminalSoon]
+  )
+
+  const handleAdjustFontSize = useCallback(
+    (op: 'in' | 'out' | 'reset') => {
+      if (op === 'reset') {
+        updateFontSize(() => TERMINAL_FONT_SIZE_DEFAULT, true)
+      } else if (op === 'in') {
+        updateFontSize((s) => s + 1, true)
+      } else {
+        updateFontSize((s) => s - 1, true)
+      }
+    },
+    [updateFontSize]
+  )
+
+  const openSearchBar = useCallback(() => {
+    if (!activeTerminalIdRef.current) return
+    setSearchOpen(true)
+    setSearchFocusNonce((n) => n + 1)
+  }, [])
+
+  const closeSearchBar = useCallback(() => {
+    setSearchOpen(false)
+    setSearchMatches([])
+    setSearchActiveIndex(-1)
+    getActiveHandle()?.selectMatch(null)
+    focusTerminalSoon()
+  }, [getActiveHandle, focusTerminalSoon])
+
+  const closeSearchBarRef = useRef(closeSearchBar)
+  closeSearchBarRef.current = closeSearchBar
+
+  useEffect(() => {
+    if (!searchOpen) return
+    return pushModalEscape(() => closeSearchBarRef.current())
+  }, [searchOpen])
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const rafId = window.requestAnimationFrame(() => {
+      const input = searchInputRef.current
+      if (!input) return
+      input.focus()
+      input.select()
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [searchOpen, searchFocusNonce])
+
+  // Re-run buffer search whenever query, case sensitivity, visibility, or active terminal changes
+  useEffect(() => {
+    if (!searchOpen || !visible || !activeTerminalId) return
+    const handle = handlesRef.current.get(activeTerminalId)
+    if (!handle || !searchQuery) {
+      setSearchMatches([])
+      setSearchActiveIndex(-1)
+      handle?.selectMatch(null)
+      return
+    }
+    const matches = handle.searchMatches(searchQuery, searchCaseSensitive)
+    setSearchMatches(matches)
+    if (matches.length > 0) {
+      const initialIdx = matches.length - 1
+      setSearchActiveIndex(initialIdx)
+      handle.selectMatch(matches[initialIdx])
+    } else {
+      setSearchActiveIndex(-1)
+      handle.selectMatch(null)
+    }
+  }, [searchOpen, searchQuery, searchCaseSensitive, activeTerminalId, visible])
+
+  const handleStepSearchMatch = useCallback(
+    (direction: 'prev' | 'next') => {
+      const handle = getActiveHandle()
+      if (!handle || !searchQuery) return
+      const freshMatches = handle.searchMatches(searchQuery, searchCaseSensitive)
+      setSearchMatches(freshMatches)
+      if (freshMatches.length === 0) {
+        setSearchActiveIndex(-1)
+        handle.selectMatch(null)
+        return
+      }
+      const nextIdx = stepTerminalMatchIndex(searchActiveIndex, freshMatches.length, direction)
+      setSearchActiveIndex(nextIdx)
+      handle.selectMatch(freshMatches[nextIdx] ?? null)
+    },
+    [getActiveHandle, searchQuery, searchCaseSensitive, searchActiveIndex]
+  )
 
   useEffect(() => {
     if (!caps.canUseTerminal) return
@@ -372,6 +641,23 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
       })
     })
   }, [projectId, refreshTerminals, caps.canUseTerminal])
+
+  // Auto-focus active terminal when visible or switching/creating tabs (unless renaming or searching)
+  useEffect(() => {
+    if (!visible || !activeTerminalId || renamingTerminalId || searchOpen) return
+    focusTerminalSoon(activeTerminalId)
+  }, [visible, activeTerminalId, renamingTerminalId, searchOpen, focusTerminalSoon])
+
+  useEffect(() => {
+    if (!renamingTerminalId) return
+    const rafId = window.requestAnimationFrame(() => {
+      const input = renameInputRef.current
+      if (!input) return
+      input.focus()
+      input.select()
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [renamingTerminalId])
 
   // Prune buffers of exited terminals that are no longer tracked across any project
   useEffect(() => {
@@ -387,11 +673,31 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
     }
   }, [byProject])
 
+  const getDisplayTitle = (t: TerminalTabInfo): string =>
+    terminalTitleOverrides[t.terminalId] ?? t.title
+
+  const beginRename = (t: TerminalTabInfo) => {
+    setRenamingTerminalId(t.terminalId)
+    setRenameDraft(getDisplayTitle(t))
+  }
+
+  const commitRename = (terminalId: string) => {
+    setTerminalTitleOverride(projectId, terminalId, renameDraft)
+    setRenamingTerminalId(null)
+    focusTerminalSoon()
+  }
+
+  const cancelRename = () => {
+    setRenamingTerminalId(null)
+    focusTerminalSoon()
+  }
+
   const handleCreateTerminal = async () => {
     if (creating) return
     setCreating(true)
     try {
-      await createTerminal(projectId)
+      const created = await createTerminal(projectId)
+      focusTerminalSoon(created.terminalId)
     } catch (err) {
       pushToast({
         message: `创建终端失败：${err instanceof Error ? err.message : String(err)}`,
@@ -404,10 +710,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
   }
 
   const handleCloseTerminal = async (terminalId: string) => {
-    terminalBuffers.delete(terminalId)
-    liveTerminalListeners.delete(terminalId)
     try {
       await closeTerminal(projectId, terminalId)
+      terminalBuffers.delete(terminalId)
+      liveTerminalListeners.delete(terminalId)
+      if (renamingTerminalId === terminalId) {
+        setRenamingTerminalId(null)
+      }
     } catch (err) {
       pushToast({
         message: `关闭终端失败：${err instanceof Error ? err.message : String(err)}`,
@@ -417,14 +726,21 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
     }
   }
 
+  const handleCloseOtherTerminals = async (keepTerminalId: string) => {
+    const others = terminals.filter((t) => t.terminalId !== keepTerminalId)
+    for (const target of others) {
+      await handleCloseTerminal(target.terminalId)
+    }
+  }
+
   const handleRestartTerminal = async (target: TerminalTabInfo) => {
     if (restartingId) return
     setRestartingId(target.terminalId)
     try {
-      await createTerminal(projectId)
+      const created = await restartTerminal(projectId, target.terminalId)
       terminalBuffers.delete(target.terminalId)
       liveTerminalListeners.delete(target.terminalId)
-      await closeTerminal(projectId, target.terminalId)
+      focusTerminalSoon(created.terminalId)
     } catch (err) {
       pushToast({
         message: `重启终端失败：${err instanceof Error ? err.message : String(err)}`,
@@ -435,8 +751,6 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
       setRestartingId(null)
     }
   }
-
-  const activeHandle = activeTerminalId ? handlesRef.current.get(activeTerminalId) : undefined
 
   if (!caps.canUseTerminal) {
     return (
@@ -451,13 +765,41 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
     )
   }
 
+  const activeDisplayTitle = activeTerminal ? getDisplayTitle(activeTerminal) : ''
+  const activeExitCode = activeTerminal ? terminalExitCodes[activeTerminal.terminalId] ?? 0 : 0
+
   return (
-    <div className="terminal-panel-root">
+    <div
+      className="terminal-panel terminal-panel-root"
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+          if (hasBlockingModalOpen() || !activeTerminalId) return
+          e.preventDefault()
+          e.stopPropagation()
+          openSearchBar()
+        }
+      }}
+    >
       <div className="terminal-header-bar">
-        <div className="terminal-tabs-strip" role="tablist" aria-label="终端实例列表">
+        <div
+          ref={tabsStripRef}
+          className="terminal-tabs-strip"
+          role="tablist"
+          aria-label="终端实例列表"
+          onWheel={(e) => {
+            const el = tabsStripRef.current
+            if (!el || el.scrollWidth <= el.clientWidth) return
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY
+              e.preventDefault()
+            }
+          }}
+        >
           {terminals.map((t) => {
             const isActive = t.terminalId === activeTerminalId
+            const isRenaming = renamingTerminalId === t.terminalId
             const statusText = t.alive ? '运行中' : '已退出'
+            const displayTitle = getDisplayTitle(t)
             return (
               <div
                 key={t.terminalId}
@@ -473,24 +815,117 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
                     void handleCloseTerminal(t.terminalId)
                   }
                 }}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  openMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    title: displayTitle,
+                    items: [
+                      {
+                        id: 'term-tab-rename',
+                        label: '重命名标签',
+                        onSelect: () => beginRename(t)
+                      },
+                      {
+                        id: 'term-tab-copy-cwd',
+                        label: '复制工作目录',
+                        onSelect: () => {
+                          void copyToClipboard(t.cwd).then((ok) => {
+                            pushToast({
+                              message: ok ? `已复制目录：${t.cwd}` : '复制目录失败',
+                              tone: ok ? 'success' : 'error',
+                              durationMs: 2000
+                            })
+                          })
+                        }
+                      },
+                      {
+                        id: 'term-tab-restart',
+                        label: '重启此终端',
+                        disabled: restartingId === t.terminalId,
+                        onSelect: () => void handleRestartTerminal(t)
+                      },
+                      {
+                        id: 'term-tab-close-others',
+                        label: '关闭其他终端',
+                        dividerBefore: true,
+                        disabled: terminals.length <= 1,
+                        onSelect: () => void handleCloseOtherTerminals(t.terminalId)
+                      },
+                      {
+                        id: 'term-tab-close',
+                        label: '关闭此终端',
+                        danger: true,
+                        onSelect: () => void handleCloseTerminal(t.terminalId)
+                      }
+                    ]
+                  })
+                }}
               >
-                <button
-                  type="button"
-                  className="terminal-tab-main"
-                  title={`${t.title}\nShell: ${t.shell}\n目录: ${t.cwd}\n状态: ${statusText}（中键关闭）`}
-                  onClick={() => setActiveTerminal(projectId, t.terminalId)}
-                >
-                  <span
-                    className={`terminal-status-dot ${t.alive ? 'alive' : 'exited'}`}
-                    aria-label={statusText}
-                  />
-                  <span className="ellipsis terminal-tab-title">{t.title}</span>
-                </button>
+                {isRenaming ? (
+                  <div className="terminal-tab-rename-wrap">
+                    <span
+                      className={`terminal-status-dot ${t.alive ? 'alive' : 'exited'}`}
+                      aria-hidden="true"
+                    />
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      className="terminal-tab-rename-input"
+                      aria-label="重命名终端标签"
+                      value={renameDraft}
+                      maxLength={48}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onCompositionStart={() => {
+                        renameComposingRef.current = true
+                      }}
+                      onCompositionEnd={() => {
+                        renameComposingRef.current = false
+                      }}
+                      onBlur={() => commitRename(t.terminalId)}
+                      onKeyDown={(e) => {
+                        if (renameComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                          return
+                        }
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          commitRename(t.terminalId)
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          cancelRename()
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="terminal-tab-main"
+                    title={`${displayTitle}\nShell: ${t.shell}\n目录: ${t.cwd}\n状态: ${statusText}（双击重命名 · 中键关闭 · 右键更多）`}
+                    onClick={() => {
+                      setActiveTerminal(projectId, t.terminalId)
+                      focusTerminalSoon(t.terminalId)
+                    }}
+                    onDoubleClick={(e) => {
+                      e.preventDefault()
+                      beginRename(t)
+                    }}
+                  >
+                    <span
+                      className={`terminal-status-dot ${t.alive ? 'alive' : 'exited'}`}
+                      aria-label={statusText}
+                    />
+                    <span className="ellipsis terminal-tab-title">{displayTitle}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm terminal-tab-close"
-                  title={`关闭 ${t.title}`}
-                  aria-label={`关闭 ${t.title}`}
+                  title={`关闭 ${displayTitle}`}
+                  aria-label={`关闭 ${displayTitle}`}
                   onClick={() => void handleCloseTerminal(t.terminalId)}
                 >
                   <X size={11} />
@@ -512,27 +947,25 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
 
         {activeTerminal && (
           <div className="terminal-toolbar-actions">
-            {!activeTerminal.alive && (
-              <button
-                type="button"
-                className="primary terminal-action-btn"
-                disabled={restartingId === activeTerminal.terminalId}
-                title="重新启动此终端实例"
-                onClick={() => void handleRestartTerminal(activeTerminal)}
-              >
-                <RotateCw
-                  size={12}
-                  className={restartingId === activeTerminal.terminalId ? 'spin' : undefined}
-                />
-                重启
-              </button>
-            )}
+            <button
+              type="button"
+              className={`icon-btn icon-btn-sm ${searchOpen ? 'is-active' : ''}`}
+              aria-pressed={searchOpen}
+              title="在终端输出中查找 (Ctrl+F)"
+              aria-label="在终端输出中查找"
+              onClick={() => (searchOpen ? closeSearchBar() : openSearchBar())}
+            >
+              <Search size={13} />
+            </button>
             <button
               type="button"
               className="icon-btn icon-btn-sm"
-              title="清屏"
+              title="清屏（同步清空回放缓存）"
               aria-label="清屏"
-              onClick={() => activeHandle?.clear()}
+              onClick={() => {
+                getActiveHandle()?.clear()
+                focusTerminalSoon()
+              }}
             >
               <Eraser size={13} />
             </button>
@@ -541,7 +974,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
               className="icon-btn icon-btn-sm"
               title="回到底部"
               aria-label="回到底部"
-              onClick={() => activeHandle?.scrollToBottom()}
+              onClick={() => {
+                getActiveHandle()?.scrollToBottom()
+                focusTerminalSoon()
+              }}
             >
               <ArrowDownToLine size={13} />
             </button>
@@ -550,22 +986,28 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
                 type="button"
                 className="ghost terminal-font-btn"
                 disabled={fontSize <= TERMINAL_FONT_SIZE_MIN}
-                title="减小字号"
+                title="减小字号 (Ctrl+-)"
                 aria-label="减小终端字号"
-                onClick={() => setFontSize((s) => clampTerminalFontSize(s - 1))}
+                onClick={() => handleAdjustFontSize('out')}
               >
                 A-
               </button>
-              <span className="terminal-font-readout" title="当前终端字号">
+              <button
+                type="button"
+                className="ghost terminal-font-readout"
+                title={`当前字号 ${fontSize}（点击或按 Ctrl+0 重置默认 ${TERMINAL_FONT_SIZE_DEFAULT}）`}
+                aria-label={`重置终端字号为默认 ${TERMINAL_FONT_SIZE_DEFAULT}`}
+                onClick={() => handleAdjustFontSize('reset')}
+              >
                 {fontSize}
-              </span>
+              </button>
               <button
                 type="button"
                 className="ghost terminal-font-btn"
                 disabled={fontSize >= TERMINAL_FONT_SIZE_MAX}
-                title="增大字号"
+                title="增大字号 (Ctrl+=)"
                 aria-label="增大终端字号"
-                onClick={() => setFontSize((s) => clampTerminalFontSize(s + 1))}
+                onClick={() => handleAdjustFontSize('in')}
               >
                 A+
               </button>
@@ -574,10 +1016,94 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
         )}
       </div>
 
+      {searchOpen && activeTerminal && (
+        <div className="terminal-find-bar" role="search" aria-label="终端输出搜索">
+          <div className="terminal-find-input-wrap">
+            <Search size={12} className="terminal-find-icon" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              role="searchbox"
+              className="terminal-find-input"
+              placeholder="搜索终端滚动缓冲区输出..."
+              aria-label="搜索终端输出"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onCompositionStart={() => {
+                searchComposingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                searchComposingRef.current = false
+              }}
+              onKeyDown={(e) => {
+                if (searchComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  handleStepSearchMatch(e.shiftKey ? 'prev' : 'next')
+                }
+              }}
+            />
+            {searchQuery && (
+              <span
+                className={`terminal-find-status ${searchMatches.length === 0 ? 'is-empty' : ''}`}
+                aria-live="polite"
+              >
+                {searchMatches.length > 0
+                  ? `第 ${searchActiveIndex >= 0 ? searchActiveIndex + 1 : 1}/${searchMatches.length} 处`
+                  : '0/0 无匹配'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className={`ghost terminal-find-case-btn ${searchCaseSensitive ? 'is-active' : ''}`}
+            aria-pressed={searchCaseSensitive}
+            title="区分大小写"
+            onClick={() => setSearchCaseSensitive((v) => !v)}
+          >
+            Aa
+          </button>
+          <div className="terminal-find-nav" role="group" aria-label="终端搜索结果导航">
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              disabled={searchMatches.length === 0}
+              title="上一处匹配 (Shift+Enter)"
+              aria-label="上一处匹配"
+              onClick={() => handleStepSearchMatch('prev')}
+            >
+              <ChevronUp size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              disabled={searchMatches.length === 0}
+              title="下一处匹配 (Enter)"
+              aria-label="下一处匹配"
+              onClick={() => handleStepSearchMatch('next')}
+            >
+              <ChevronDown size={13} />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title="关闭搜索 (Esc)"
+            aria-label="关闭终端搜索"
+            onClick={closeSearchBar}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
       {activeTerminal && !activeTerminal.alive && (
         <div className="terminal-exited-banner" role="status">
           <span className="ellipsis">
-            终端「{activeTerminal.title}」已退出（{activeTerminal.shell}）
+            终端「{activeDisplayTitle}」已退出（{activeTerminal.shell} · exit code {activeExitCode}）
           </span>
           <button
             type="button"
@@ -616,10 +1142,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
             <TerminalSessionHost
               key={t.terminalId}
               terminal={t}
+              displayTitle={getDisplayTitle(t)}
               isActive={t.terminalId === activeTerminalId}
               visible={visible}
               fontSize={fontSize}
               registerHandle={registerHandle}
+              onRequestFind={openSearchBar}
+              onAdjustFontSize={handleAdjustFontSize}
             />
           ))}
         </div>

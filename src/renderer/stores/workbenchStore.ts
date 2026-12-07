@@ -40,6 +40,9 @@ import {
 export { makeCommitDiffViewKey, makeDiffViewKey }
 
 export type WorkbenchTabKind = 'files' | 'vcs' | 'terminal' | 'preview' | 'diff'
+export type VcsSubTabKind = 'status' | 'log' | 'history'
+
+export const MAX_VCS_COMMIT_DIFF_CACHE = 15
 
 export interface WorkbenchTab {
   id: string
@@ -75,10 +78,24 @@ export interface ProjectWorkbenchState {
   vcsLog: VcsCommit[]
   vcsLogHasMore: boolean
   vcsError: string | null
+  vcsSubTab: VcsSubTabKind
+  vcsSelectedFiles: string[]
+  vcsCommitMessage: string
+  vcsStatusFilter: string
+  vcsLogSearch: string
+  vcsSelectedCommitRev: string | null
+  vcsUndoBarDismissed: boolean
   vcsFileHistory: { relPath: string; commits: VcsCommit[]; blame: VcsBlameLine[] } | null
+  vcsFileHistoryLoading: boolean
+  vcsFileHistoryError: string | null
+  vcsFileHistoryTargetPath: string | null
+  vcsCommitDiffCache: Record<string, VcsFileDiff[]>
+  vcsCommitDiffCacheOrder: string[]
   lastDiscardBackups: VcsDiscardResult[]
   terminals: TerminalTabInfo[]
   activeTerminalId: string | null
+  terminalExitCodes: Record<string, number | null>
+  terminalTitleOverrides: Record<string, string>
 }
 
 export interface WorkbenchTransportDeps {
@@ -142,10 +159,24 @@ function defaultProjectState(
     vcsLog: [],
     vcsLogHasMore: false,
     vcsError: null,
+    vcsSubTab: 'status',
+    vcsSelectedFiles: [],
+    vcsCommitMessage: '',
+    vcsStatusFilter: '',
+    vcsLogSearch: '',
+    vcsSelectedCommitRev: null,
+    vcsUndoBarDismissed: false,
     vcsFileHistory: null,
+    vcsFileHistoryLoading: false,
+    vcsFileHistoryError: null,
+    vcsFileHistoryTargetPath: null,
+    vcsCommitDiffCache: {},
+    vcsCommitDiffCacheOrder: [],
     lastDiscardBackups: [],
     terminals: [],
-    activeTerminalId: null
+    activeTerminalId: null,
+    terminalExitCodes: {},
+    terminalTitleOverrides: {}
   }
 
   if (!storage || !projectId) return base
@@ -255,14 +286,26 @@ export interface WorkbenchStoreState {
   updateDiffView(projectId: string, key: string, view: FileDiffView, tabId?: string): void
 
   refreshVcs(projectId: string): Promise<void>
+  refreshVcsStatusSilently(projectId: string): Promise<void>
   loadMoreVcsLog(projectId: string, pageSize?: number): Promise<number>
   loadFileHistoryAndBlame(projectId: string, relPath: string): Promise<void>
+  setVcsSubTab(projectId: string, subTab: VcsSubTabKind): void
+  setVcsSelectedFiles(projectId: string, next: string[] | ((prev: string[]) => string[])): void
+  setVcsCommitMessage(projectId: string, message: string): void
+  setVcsStatusFilter(projectId: string, filter: string): void
+  setVcsLogSearch(projectId: string, search: string): void
+  setVcsSelectedCommitRev(projectId: string, rev: string | null): void
+  setVcsUndoBarDismissed(projectId: string, dismissed: boolean): void
+  cacheVcsCommitDiff(projectId: string, rev: string, diffs: VcsFileDiff[]): void
+  touchVcsCommitDiffCache(projectId: string, rev: string): void
   setLastDiscardBackups(projectId: string, backups: VcsDiscardResult[]): void
 
   refreshTerminals(projectId: string): Promise<void>
   createTerminal(projectId: string): Promise<TerminalTabInfo>
+  restartTerminal(projectId: string, oldTerminalId: string): Promise<TerminalTabInfo>
   setActiveTerminal(projectId: string, terminalId: string | null): void
-  markTerminalExited(projectId: string, terminalId: string): void
+  setTerminalTitleOverride(projectId: string, terminalId: string, title: string | null): void
+  markTerminalExited(projectId: string, terminalId: string, exitCode?: number | null): void
   closeTerminal(projectId: string, terminalId: string): Promise<void>
 }
 
@@ -283,6 +326,7 @@ export function createWorkbenchStore(
   const persistThrottleMs = Math.max(0, Math.floor(options?.persistThrottleMs ?? 350))
   const initialEditorPrefs = loadWorkbenchEditorPrefs(storage)
   const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const fileHistorySeqByProject = new Map<string, number>()
 
   let nextNonce = 1
   const allocateNonce = (): number => nextNonce++
@@ -1205,6 +1249,7 @@ export function createWorkbenchStore(
               ...prev,
               vcsKind,
               vcsStatus: [],
+              vcsSelectedFiles: [],
               vcsLog: [],
               vcsLogHasMore: false,
               vcsError: null
@@ -1215,19 +1260,55 @@ export function createWorkbenchStore(
             deps.getVcsStatus(projectId),
             deps.getVcsLog(projectId, { limit: initialLogLimit })
           ])
-          updateProjectState(projectId, (prev) => ({
-            ...prev,
-            vcsKind,
-            vcsStatus,
-            vcsLog,
-            vcsLogHasMore: vcsLog.length >= initialLogLimit,
-            vcsError: null
-          }))
+          const validPaths = new Set(vcsStatus.map((item) => item.relPath))
+          updateProjectState(projectId, (prev) => {
+            const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
+            return {
+              ...prev,
+              vcsKind,
+              vcsStatus,
+              vcsSelectedFiles:
+                prunedSelected.length === prev.vcsSelectedFiles.length
+                  ? prev.vcsSelectedFiles
+                  : prunedSelected,
+              vcsLog,
+              vcsLogHasMore: vcsLog.length >= initialLogLimit,
+              vcsError: null
+            }
+          })
         } catch (err) {
           updateProjectState(projectId, (prev) => ({
             ...prev,
             vcsError: err instanceof Error ? err.message : String(err)
           }))
+        }
+      },
+
+      async refreshVcsStatusSilently(projectId) {
+        try {
+          const current = get().byProject[projectId]
+          const kind =
+            current && current.vcsKind !== 'none'
+              ? current.vcsKind
+              : await deps.getVcsKind(projectId)
+          if (kind === 'none') return
+          const vcsStatus = await deps.getVcsStatus(projectId)
+          const validPaths = new Set(vcsStatus.map((item) => item.relPath))
+          updateProjectState(projectId, (prev) => {
+            const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
+            return {
+              ...prev,
+              vcsKind: kind,
+              vcsStatus,
+              vcsSelectedFiles:
+                prunedSelected.length === prev.vcsSelectedFiles.length
+                  ? prev.vcsSelectedFiles
+                  : prunedSelected,
+              vcsError: null
+            }
+          })
+        } catch {
+          // Silent background status refresh after Diff mutations must not interrupt review flow
         }
       },
 
@@ -1258,20 +1339,122 @@ export function createWorkbenchStore(
       },
 
       async loadFileHistoryAndBlame(projectId, relPath) {
-        const [commits, blame] = await Promise.all([
-          deps.getVcsLog(projectId, { limit: 100, filePath: relPath }),
-          deps.getVcsBlame(projectId, relPath)
-        ])
+        const seq = (fileHistorySeqByProject.get(projectId) ?? 0) + 1
+        fileHistorySeqByProject.set(projectId, seq)
         updateProjectState(projectId, (prev) => ({
           ...prev,
           activeTabId: 'builtin:vcs',
-          vcsFileHistory: { relPath, commits, blame }
+          vcsSubTab: 'history',
+          vcsFileHistoryLoading: true,
+          vcsFileHistoryError: null,
+          vcsFileHistoryTargetPath: relPath
         }))
         options?.onRevealWorkbench?.()
+        try {
+          const [commits, blame] = await Promise.all([
+            deps.getVcsLog(projectId, { limit: 100, filePath: relPath }),
+            deps.getVcsBlame(projectId, relPath)
+          ])
+          if (fileHistorySeqByProject.get(projectId) !== seq) return
+          updateProjectState(projectId, (prev) => ({
+            ...prev,
+            vcsFileHistory: { relPath, commits, blame },
+            vcsFileHistoryLoading: false,
+            vcsFileHistoryError: null,
+            vcsFileHistoryTargetPath: relPath
+          }))
+        } catch (err) {
+          if (fileHistorySeqByProject.get(projectId) === seq) {
+            const message = err instanceof Error ? err.message : String(err)
+            updateProjectState(projectId, (prev) => ({
+              ...prev,
+              vcsFileHistoryLoading: false,
+              vcsFileHistoryError: message
+            }))
+          }
+          throw err
+        }
+      },
+
+      setVcsSubTab(projectId, subTab) {
+        updateProjectState(projectId, (prev) =>
+          prev.vcsSubTab === subTab ? prev : { ...prev, vcsSubTab: subTab }
+        )
+      },
+
+      setVcsSelectedFiles(projectId, next) {
+        updateProjectState(projectId, (prev) => {
+          const resolved = typeof next === 'function' ? next(prev.vcsSelectedFiles) : next
+          return { ...prev, vcsSelectedFiles: resolved }
+        })
+      },
+
+      setVcsCommitMessage(projectId, message) {
+        updateProjectState(projectId, (prev) =>
+          prev.vcsCommitMessage === message ? prev : { ...prev, vcsCommitMessage: message }
+        )
+      },
+
+      setVcsStatusFilter(projectId, filter) {
+        updateProjectState(projectId, (prev) =>
+          prev.vcsStatusFilter === filter ? prev : { ...prev, vcsStatusFilter: filter }
+        )
+      },
+
+      setVcsLogSearch(projectId, search) {
+        updateProjectState(projectId, (prev) =>
+          prev.vcsLogSearch === search ? prev : { ...prev, vcsLogSearch: search }
+        )
+      },
+
+      setVcsSelectedCommitRev(projectId, rev) {
+        updateProjectState(projectId, (prev) =>
+          prev.vcsSelectedCommitRev === rev ? prev : { ...prev, vcsSelectedCommitRev: rev }
+        )
+      },
+
+      setVcsUndoBarDismissed(projectId, dismissed) {
+        updateProjectState(projectId, (prev) =>
+          prev.vcsUndoBarDismissed === dismissed ? prev : { ...prev, vcsUndoBarDismissed: dismissed }
+        )
+      },
+
+      cacheVcsCommitDiff(projectId, rev, diffs) {
+        updateProjectState(projectId, (prev) => {
+          const pinned = prev.vcsSelectedCommitRev ? new Set([prev.vcsSelectedCommitRev]) : undefined
+          const lru = lruPut(
+            prev.vcsCommitDiffCache,
+            prev.vcsCommitDiffCacheOrder,
+            rev,
+            diffs,
+            MAX_VCS_COMMIT_DIFF_CACHE,
+            pinned
+          )
+          return {
+            ...prev,
+            vcsCommitDiffCache: lru.cache,
+            vcsCommitDiffCacheOrder: lru.order
+          }
+        })
+      },
+
+      touchVcsCommitDiffCache(projectId, rev) {
+        updateProjectState(projectId, (prev) => {
+          if (!prev.vcsCommitDiffCache[rev]) return prev
+          return {
+            ...prev,
+            vcsCommitDiffCacheOrder: lruTouch(prev.vcsCommitDiffCacheOrder, rev)
+          }
+        })
       },
 
       setLastDiscardBackups(projectId, backups) {
-        updateProjectState(projectId, (prev) => ({ ...prev, lastDiscardBackups: backups }))
+        const hasRestorable = backups.some((b) => Boolean(b.trashPath))
+        updateProjectState(projectId, (prev) => ({
+          ...prev,
+          lastDiscardBackups: backups,
+          vcsUndoBarDismissed: hasRestorable ? false : prev.vcsUndoBarDismissed
+        }))
       },
 
       async refreshTerminals(projectId) {
@@ -1303,11 +1486,65 @@ export function createWorkbenchStore(
         return created
       },
 
+      async restartTerminal(projectId, oldTerminalId) {
+        const prevProj = get().byProject[projectId]
+        const oldIndex = prevProj?.terminals.findIndex((t) => t.terminalId === oldTerminalId) ?? -1
+        const oldTerm = oldIndex >= 0 ? prevProj?.terminals[oldIndex] : undefined
+        const preservedTitle =
+          prevProj?.terminalTitleOverrides[oldTerminalId] ?? oldTerm?.title ?? null
+
+        const created = await deps.createTerminal(projectId)
+        updateProjectState(projectId, (prev) => {
+          const idx = prev.terminals.findIndex((t) => t.terminalId === oldTerminalId)
+          const terminals =
+            idx >= 0
+              ? prev.terminals.map((t, i) => (i === idx ? created : t))
+              : [...prev.terminals, created]
+          const nextOverrides = { ...prev.terminalTitleOverrides }
+          delete nextOverrides[oldTerminalId]
+          if (preservedTitle && preservedTitle.trim()) {
+            nextOverrides[created.terminalId] = preservedTitle.trim()
+          }
+          const nextExitCodes = { ...prev.terminalExitCodes }
+          delete nextExitCodes[oldTerminalId]
+          return {
+            ...prev,
+            terminals,
+            activeTerminalId:
+              prev.activeTerminalId === oldTerminalId || prev.activeTerminalId === null
+                ? created.terminalId
+                : prev.activeTerminalId,
+            terminalTitleOverrides: nextOverrides,
+            terminalExitCodes: nextExitCodes
+          }
+        })
+
+        try {
+          await deps.closeTerminal(oldTerminalId)
+        } catch {
+          // Old exited terminal may already be cleaned up on host
+        }
+        return created
+      },
+
       setActiveTerminal(projectId, terminalId) {
         updateProjectState(projectId, (prev) => ({ ...prev, activeTerminalId: terminalId }))
       },
 
-      markTerminalExited(projectId, terminalId) {
+      setTerminalTitleOverride(projectId, terminalId, title) {
+        const trimmed = title?.trim() ?? ''
+        updateProjectState(projectId, (prev) => {
+          const nextOverrides = { ...prev.terminalTitleOverrides }
+          if (trimmed) {
+            nextOverrides[terminalId] = trimmed
+          } else {
+            delete nextOverrides[terminalId]
+          }
+          return { ...prev, terminalTitleOverrides: nextOverrides }
+        })
+      },
+
+      markTerminalExited(projectId, terminalId, exitCode) {
         updateProjectState(projectId, (prev) => {
           let changed = false
           const terminals = prev.terminals.map((t) => {
@@ -1317,7 +1554,17 @@ export function createWorkbenchStore(
             }
             return t
           })
-          return changed ? { ...prev, terminals } : prev
+          const hasNewCode =
+            exitCode !== undefined && prev.terminalExitCodes[terminalId] !== exitCode
+          if (!changed && !hasNewCode) return prev
+          return {
+            ...prev,
+            terminals,
+            terminalExitCodes:
+              exitCode !== undefined
+                ? { ...prev.terminalExitCodes, [terminalId]: exitCode }
+                : prev.terminalExitCodes
+          }
         })
       },
 
@@ -1325,13 +1572,19 @@ export function createWorkbenchStore(
         await deps.closeTerminal(terminalId)
         updateProjectState(projectId, (prev) => {
           const terminals = prev.terminals.filter((t) => t.terminalId !== terminalId)
+          const nextOverrides = { ...prev.terminalTitleOverrides }
+          delete nextOverrides[terminalId]
+          const nextExitCodes = { ...prev.terminalExitCodes }
+          delete nextExitCodes[terminalId]
           return {
             ...prev,
             terminals,
             activeTerminalId:
               prev.activeTerminalId === terminalId
                 ? terminals[0]?.terminalId ?? null
-                : prev.activeTerminalId
+                : prev.activeTerminalId,
+            terminalTitleOverrides: nextOverrides,
+            terminalExitCodes: nextExitCodes
           }
         })
       }

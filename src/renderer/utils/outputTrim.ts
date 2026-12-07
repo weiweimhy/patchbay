@@ -269,6 +269,15 @@ export class TerminalBufferRegistry {
     return this.buffers.has(terminalId)
   }
 
+  /**
+   * Clears captured replay content for a terminal (e.g. user clicked Clear Screen)
+   * without deleting exited lifecycle tracking so replay will not resurrect old lines.
+   */
+  clearContent(terminalId: string): void {
+    this.buffers.delete(terminalId)
+    this.truncatedSet.delete(terminalId)
+  }
+
   delete(terminalId: string): void {
     this.buffers.delete(terminalId)
     this.truncatedSet.delete(terminalId)

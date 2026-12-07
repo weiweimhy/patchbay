@@ -1456,6 +1456,7 @@ export const RightWorkbench: React.FC = () => {
     rehydrateDiffTab,
     updateDiffView,
     refreshVcs,
+    refreshVcsStatusSilently,
     loadFileHistoryAndBlame
   } = useWorkbenchStore()
 
@@ -2062,7 +2063,15 @@ export const RightWorkbench: React.FC = () => {
               source: projectScopedSessionId ? 'session' : 'vcs'
             })
           }
-          onOpenBlame={(relPath) => void loadFileHistoryAndBlame(selectedProject.id, relPath)}
+          onOpenBlame={(relPath) =>
+            void loadFileHistoryAndBlame(selectedProject.id, relPath).catch((err) => {
+              pushToast({
+                message: `加载文件历史 / Blame 失败：${err instanceof Error ? err.message : String(err)}`,
+                tone: 'error',
+                durationMs: 3400
+              })
+            })
+          }
           onRevealFile={handleRevealFile}
         />
       )
@@ -2141,7 +2150,15 @@ export const RightWorkbench: React.FC = () => {
               source: projectScopedSessionId ? 'session' : 'vcs'
             })
           }
-          onOpenBlame={() => void loadFileHistoryAndBlame(selectedProject.id, file.relPath)}
+          onOpenBlame={() =>
+            void loadFileHistoryAndBlame(selectedProject.id, file.relPath).catch((err) => {
+              pushToast({
+                message: `加载文件历史 / Blame 失败：${err instanceof Error ? err.message : String(err)}`,
+                tone: 'error',
+                durationMs: 3400
+              })
+            })
+          }
         />
       )
     }
@@ -2260,6 +2277,9 @@ export const RightWorkbench: React.FC = () => {
               activeTab.id
             )
             refreshSessionDiffs(projectScopedSessionId)
+            if (selectedProject.vcsType !== 'none') {
+              void refreshVcsStatusSilently(selectedProject.id)
+            }
           }}
           onRevertHunk={async (hunkIndex) => {
             if (!effectiveSessionId) return
@@ -2274,6 +2294,9 @@ export const RightWorkbench: React.FC = () => {
               activeTab.id
             )
             refreshSessionDiffs(projectScopedSessionId)
+            if (selectedProject.vcsType !== 'none') {
+              void refreshVcsStatusSilently(selectedProject.id)
+            }
           }}
           onAcceptAll={async () => {
             if (!effectiveSessionId) return
@@ -2285,6 +2308,9 @@ export const RightWorkbench: React.FC = () => {
               activeTab.id
             )
             refreshSessionDiffs(projectScopedSessionId)
+            if (selectedProject.vcsType !== 'none') {
+              void refreshVcsStatusSilently(selectedProject.id)
+            }
           }}
           onRevertAll={async () => {
             if (!effectiveSessionId) return
@@ -2296,6 +2322,9 @@ export const RightWorkbench: React.FC = () => {
               activeTab.id
             )
             refreshSessionDiffs(projectScopedSessionId)
+            if (selectedProject.vcsType !== 'none') {
+              void refreshVcsStatusSilently(selectedProject.id)
+            }
           }}
           onUndo={async () => {
             if (!effectiveSessionId) return
@@ -2310,6 +2339,9 @@ export const RightWorkbench: React.FC = () => {
               activeTab.id
             )
             refreshSessionDiffs(projectScopedSessionId)
+            if (selectedProject.vcsType !== 'none') {
+              void refreshVcsStatusSilently(selectedProject.id)
+            }
           }}
           onRefresh={async () => {
             await refreshDiffTab(selectedProject.id, relPath, {

@@ -1,6 +1,17 @@
-import type { VcsCommit, VcsDiscardResult, VcsFileStatus, VcsKind } from '@shared/types'
+import type {
+  VcsCommit,
+  VcsDiscardResult,
+  VcsFileDiff,
+  VcsFileStatus,
+  VcsKind
+} from '@shared/types'
 
 export type VcsStatusGroupKey = 'staged' | 'unstaged' | 'untracked'
+
+export interface VcsStorageLike {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
 
 export type VcsStatusDisplayRow =
   | {
@@ -115,6 +126,87 @@ export function buildVcsStatusRows(
   return rows
 }
 
+export function getVisibleVcsStatusItems(rows: readonly VcsStatusDisplayRow[]): VcsFileStatus[] {
+  const result: VcsFileStatus[] = []
+  for (const row of rows) {
+    if (row.kind === 'item') {
+      result.push(row.item)
+    }
+  }
+  return result
+}
+
+export function getHiddenSelectedVcsPaths(
+  selectedFiles: readonly string[],
+  visiblePaths: readonly string[]
+): string[] {
+  if (selectedFiles.length === 0) return []
+  const visibleSet = new Set(visiblePaths)
+  return selectedFiles.filter((p) => !visibleSet.has(p))
+}
+
+export function toggleSelectVcsPaths(
+  selectedFiles: readonly string[],
+  targetPaths: readonly string[]
+): string[] {
+  if (targetPaths.length === 0) return [...selectedFiles]
+  const selectedSet = new Set(selectedFiles)
+  const allTargetsSelected = targetPaths.every((p) => selectedSet.has(p))
+  if (allTargetsSelected) {
+    const removeSet = new Set(targetPaths)
+    return selectedFiles.filter((p) => !removeSet.has(p))
+  }
+  const next = [...selectedFiles]
+  for (const p of targetPaths) {
+    if (!selectedSet.has(p)) {
+      selectedSet.add(p)
+      next.push(p)
+    }
+  }
+  return next
+}
+
+export function removeHiddenSelectedVcsPaths(
+  selectedFiles: readonly string[],
+  visiblePaths: readonly string[]
+): string[] {
+  const visibleSet = new Set(visiblePaths)
+  return selectedFiles.filter((p) => visibleSet.has(p))
+}
+
+export function findUntrackedSelectedForSvn(
+  selectedFiles: readonly string[],
+  statusItems: readonly VcsFileStatus[],
+  vcsKind: VcsKind
+): VcsFileStatus[] {
+  if (vcsKind !== 'svn' || selectedFiles.length === 0) return []
+  const selectedSet = new Set(selectedFiles)
+  return statusItems.filter((item) => item.status === 'untracked' && selectedSet.has(item.relPath))
+}
+
+export function normalizeVcsRelPath(relPath: string): string {
+  return relPath.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '')
+}
+
+/**
+ * Strictly matches a commit diff entry by normalized relative path to avoid
+ * opening a wrong same-basename file in another directory.
+ */
+export function findExactCommitDiffForPath(
+  diffs: readonly VcsFileDiff[],
+  relPath: string
+): VcsFileDiff | undefined {
+  const targetNorm = normalizeVcsRelPath(relPath)
+  if (!targetNorm) return undefined
+  return diffs.find((d) => normalizeVcsRelPath(d.relPath) === targetNorm)
+}
+
+export function isUncommittedBlameRev(rev: string): boolean {
+  const trimmed = rev.trim()
+  if (!trimmed || trimmed === '-') return true
+  return /^0{7,}$/.test(trimmed)
+}
+
 /**
  * Returns a Chinese explanation if a VCS status entry cannot be safely discarded
  * (matching VcsService.safeRevertFiles guardrails), or `null` if safe to discard.
@@ -168,7 +260,8 @@ export interface DiscardConfirmCopy {
 
 export function buildDiscardConfirmCopy(
   targets: VcsFileStatus[],
-  vcsKind: VcsKind
+  vcsKind: VcsKind,
+  skippedBlocked?: ReadonlyArray<{ item: VcsFileStatus; reason: string }>
 ): DiscardConfirmCopy {
   const untracked = targets.filter((t) => t.status === 'untracked')
   const tracked = targets.filter((t) => t.status !== 'untracked')
@@ -183,15 +276,24 @@ export function buildDiscardConfirmCopy(
   }
 
   const summary = parts.length > 0 ? `${parts.join('；')}。` : `将回撤 ${targets.length} 个文件。`
+  const skippedNotice =
+    skippedBlocked && skippedBlocked.length > 0
+      ? `已自动跳过 ${skippedBlocked.length} 个受保护项（仅回撤其余 ${targets.length} 个可安全项）。`
+      : ''
   const details = targets.map((t) =>
     t.status === 'untracked'
       ? `[未跟踪 → 移入 trash/] ${t.relPath}`
       : `[${getVcsStatusBadge(t.status).code} → 还原至 ${baseLabel}] ${formatVcsDisplayPath(t)}`
   )
+  if (skippedBlocked && skippedBlocked.length > 0) {
+    for (const entry of skippedBlocked) {
+      details.push(`[已跳过受保护项] ${formatVcsDisplayPath(entry.item)}（${entry.reason}）`)
+    }
+  }
 
   return {
     title: '高危操作二次确认 — 安全 Discard',
-    message: `${summary}执行前所有文件都会先备份至 Patchbay 私有 trash/ 目录（绝不污染业务仓库），操作完成后随时可点击顶部持久 Undo 条还原。`,
+    message: `${summary}${skippedNotice}执行前所有文件都会先备份至 Patchbay 私有 trash/ 目录（绝不污染业务仓库），操作完成后随时可点击顶部持久 Undo 条还原。`,
     details,
     confirmLabel: `确认备份并 Discard (${targets.length})`
   }
@@ -240,6 +342,8 @@ export function getCommitSubmitDisabledReason(params: {
   hasStatusItems: boolean
   selectedCount: number
   message: string
+  vcsKind?: VcsKind
+  selectedItems?: readonly VcsFileStatus[]
 }): string | null {
   if (!params.canCommitVcs) {
     return params.commitVcsReason ?? '远端策略已禁用 VCS 提交'
@@ -256,6 +360,12 @@ export function getCommitSubmitDisabledReason(params: {
   }
   if (params.selectedCount === 0) {
     return '请至少勾选 1 个改动文件后再提交'
+  }
+  if (params.vcsKind === 'svn' && params.selectedItems) {
+    const untrackedCount = params.selectedItems.filter((item) => item.status === 'untracked').length
+    if (untrackedCount > 0) {
+      return `所选包含 ${untrackedCount} 个未跟踪文件（未纳入 SVN 版本控制，无法直接提交，请先取消勾选或通过 svn add 纳入版本控制）`
+    }
   }
   if (!hasMessage) {
     return '请输入 Commit Message 后再提交'
@@ -280,13 +390,23 @@ export function getBlameCommitAccentColor(rev: string): string {
   return BLAME_COMMIT_COLORS[hash % BLAME_COMMIT_COLORS.length]
 }
 
-export type TerminalKeyAction = 'copy-selection' | 'paste' | 'passthrough'
+export type TerminalKeyAction =
+  | 'copy-selection'
+  | 'consume-noop'
+  | 'paste'
+  | 'find'
+  | 'font-zoom-in'
+  | 'font-zoom-out'
+  | 'font-reset'
+  | 'passthrough'
 
 /**
- * Determines how xterm should handle clipboard shortcuts:
+ * Determines how xterm should handle clipboard, search, and zoom shortcuts:
  * - Ctrl+C / Cmd+C copies selection when text is selected; sends SIGINT (\x03) when nothing is selected.
- * - Ctrl+Shift+C copies selection (never falls through to SIGINT when shift is held).
+ * - Ctrl+Shift+C copies selection and NEVER falls through to SIGINT when nothing is selected.
  * - Ctrl+V / Cmd+V (and Ctrl+Shift+V) performs structured clipboard paste.
+ * - Ctrl+F / Cmd+F opens lightweight terminal output search.
+ * - Ctrl+0 / Ctrl+= / Ctrl+- resets or adjusts terminal font size.
  */
 export function resolveTerminalKeyAction(input: {
   type: string
@@ -307,11 +427,30 @@ export function resolveTerminalKeyAction(input: {
     if (input.hasSelection) {
       return 'copy-selection'
     }
+    if (input.shiftKey) {
+      return 'consume-noop'
+    }
     return 'passthrough'
   }
 
   if (lower === 'v') {
     return 'paste'
+  }
+
+  if (lower === 'f' && !input.shiftKey) {
+    return 'find'
+  }
+
+  if (input.key === '=' || input.key === '+') {
+    return 'font-zoom-in'
+  }
+
+  if ((input.key === '-' || input.key === '_') && !input.shiftKey) {
+    return 'font-zoom-out'
+  }
+
+  if (input.key === '0' && !input.shiftKey) {
+    return 'font-reset'
   }
 
   return 'passthrough'
@@ -320,9 +459,98 @@ export function resolveTerminalKeyAction(input: {
 export const TERMINAL_FONT_SIZE_MIN = 10
 export const TERMINAL_FONT_SIZE_MAX = 20
 export const TERMINAL_FONT_SIZE_DEFAULT = 12.5
+export const TERMINAL_FONT_SIZE_STORAGE_KEY = 'patchbay.terminal.fontSize.v1'
 
 export function clampTerminalFontSize(size: number): number {
   if (!Number.isFinite(size)) return TERMINAL_FONT_SIZE_DEFAULT
   const rounded = Math.round(size * 2) / 2
   return Math.min(TERMINAL_FONT_SIZE_MAX, Math.max(TERMINAL_FONT_SIZE_MIN, rounded))
+}
+
+export function loadPersistedTerminalFontSize(storage?: VcsStorageLike | null): number {
+  if (!storage) return TERMINAL_FONT_SIZE_DEFAULT
+  try {
+    const raw = storage.getItem(TERMINAL_FONT_SIZE_STORAGE_KEY)
+    if (!raw) return TERMINAL_FONT_SIZE_DEFAULT
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return TERMINAL_FONT_SIZE_DEFAULT
+    return clampTerminalFontSize(parsed)
+  } catch {
+    return TERMINAL_FONT_SIZE_DEFAULT
+  }
+}
+
+export function savePersistedTerminalFontSize(
+  storage: VcsStorageLike | null | undefined,
+  size: number
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(TERMINAL_FONT_SIZE_STORAGE_KEY, String(clampTerminalFontSize(size)))
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+export interface TerminalBufferLineLike {
+  translateToString(trimRight?: boolean): string
+}
+
+export interface TerminalBufferLike {
+  length: number
+  getLine(y: number): TerminalBufferLineLike | undefined
+}
+
+export interface TerminalSearchMatch {
+  lineIndex: number
+  startCol: number
+  length: number
+}
+
+export const TERMINAL_SEARCH_MAX_MATCHES = 5000
+
+/**
+ * Pure zero-dependency substring search across xterm's `buffer.active` lines.
+ */
+export function searchTerminalBufferLines(
+  buffer: TerminalBufferLike,
+  query: string,
+  opts?: { caseSensitive?: boolean; maxMatches?: number }
+): TerminalSearchMatch[] {
+  if (!query) return []
+  const caseSensitive = Boolean(opts?.caseSensitive)
+  const maxMatches = Math.max(1, Math.floor(opts?.maxMatches ?? TERMINAL_SEARCH_MAX_MATCHES))
+  const needle = caseSensitive ? query : query.toLowerCase()
+  const needleLen = query.length
+  const matches: TerminalSearchMatch[] = []
+
+  for (let y = 0; y < buffer.length; y++) {
+    const line = buffer.getLine(y)
+    if (!line) continue
+    const rawText = line.translateToString(true)
+    if (!rawText) continue
+    const haystack = caseSensitive ? rawText : rawText.toLowerCase()
+    let searchFrom = 0
+    while (searchFrom <= haystack.length - needleLen) {
+      const idx = haystack.indexOf(needle, searchFrom)
+      if (idx === -1) break
+      matches.push({ lineIndex: y, startCol: idx, length: needleLen })
+      if (matches.length >= maxMatches) return matches
+      searchFrom = idx + Math.max(1, needleLen)
+    }
+  }
+
+  return matches
+}
+
+export function stepTerminalMatchIndex(
+  currentIndex: number,
+  total: number,
+  direction: 'prev' | 'next'
+): number {
+  if (total <= 0) return -1
+  if (currentIndex < 0 || currentIndex >= total) {
+    return direction === 'prev' ? total - 1 : 0
+  }
+  return direction === 'next' ? (currentIndex + 1) % total : (currentIndex - 1 + total) % total
 }

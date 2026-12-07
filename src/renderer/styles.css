@@ -9142,6 +9142,24 @@ input[type='checkbox'] {
   max-width: 110px;
 }
 
+.terminal-tab-rename-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.terminal-tab-rename-input {
+  width: 96px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  background: var(--bg-0);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  color: var(--text-0);
+}
+
 .terminal-tab-close {
   width: 18px;
   height: 18px;
@@ -9216,8 +9234,84 @@ input[type='checkbox'] {
   font-family: var(--mono);
   font-size: 10.5px;
   color: var(--text-2);
-  padding: 0 3px;
+  padding: 1px 4px;
+  height: 22px;
+  min-width: 28px;
+  cursor: pointer;
   user-select: none;
+}
+
+.terminal-font-readout:hover {
+  color: var(--text-0);
+}
+
+.terminal-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-1);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.terminal-find-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.terminal-find-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-2);
+  pointer-events: none;
+}
+
+.terminal-find-input {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 74px 2px 24px;
+  font-size: 12px;
+}
+
+.terminal-find-status {
+  position: absolute;
+  right: 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.terminal-find-status.is-empty {
+  color: var(--tone-danger-text);
+}
+
+.terminal-find-case-btn {
+  height: 24px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.terminal-find-case-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
+.terminal-find-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .terminal-exited-banner {
@@ -9319,6 +9413,7 @@ input[type='checkbox'] {
   height: 100%;
   min-height: 0;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .vcs-empty-repo {
@@ -9419,6 +9514,47 @@ input[type='checkbox'] {
   min-width: 0;
 }
 
+.vcs-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.vcs-hidden-selected-banner {
+  padding: 5px 10px;
+  background: var(--tone-warn-bg);
+  border-bottom: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vcs-hidden-clear-btn {
+  padding: 1px 6px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.vcs-svn-untracked-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
+  font-size: 11.5px;
+  min-width: 0;
+}
+
 .vcs-subtab-body {
   display: flex;
   flex-direction: column;
@@ -9489,6 +9625,24 @@ input[type='checkbox'] {
   color: var(--tone-info-text);
 }
 
+.vcs-group-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vcs-group-select-btn {
+  padding: 1px 5px;
+  font-size: 10.5px;
+  height: 20px;
+  color: var(--text-2);
+}
+
+.vcs-group-select-btn:hover:not(:disabled) {
+  color: var(--text-0);
+}
+
 .vcs-group-count {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -9513,6 +9667,13 @@ input[type='checkbox'] {
   font-size: 12px;
   min-width: 0;
   flex: 1;
+}
+
+.vcs-protected-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--tone-warn-text);
+  flex-shrink: 0;
 }
 
 .vcs-row-action-btn {
@@ -9607,6 +9768,7 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   cursor: pointer;
   min-width: 0;
 }
@@ -9786,6 +9948,7 @@ input[type='checkbox'] {
   border-radius: var(--radius-md);
   background: var(--bg-0);
   overflow: auto;
+  container-type: inline-size;
 }
 
 .vcs-blame-inner {
@@ -9858,6 +10021,11 @@ input[type='checkbox'] {
   color: var(--accent);
 }
 
+.vcs-blame-rev-btn.is-uncommitted {
+  color: var(--tone-warn-text);
+  font-style: italic;
+}
+
 .vcs-blame-author {
   width: 90px;
   color: var(--text-1);
@@ -9874,6 +10042,59 @@ input[type='checkbox'] {
   padding: 0 10px;
   white-space: pre;
   color: var(--text-0);
+}
+
+/* P6.7: Responsive narrow-width VCS & Blame container rules */
+@container (max-width: 460px) {
+  .vcs-blame-meta-sticky {
+    gap: 5px;
+    padding: 0 6px 0 3px;
+  }
+
+  .vcs-blame-lineno {
+    width: 32px;
+    font-size: 10.5px;
+  }
+
+  .vcs-blame-rev-btn {
+    width: 58px;
+    font-size: 10.5px;
+  }
+
+  .vcs-blame-author,
+  .vcs-blame-date {
+    display: none;
+  }
+}
+
+@container (max-width: 300px) {
+  .vcs-blame-meta-sticky {
+    position: static;
+  }
+}
+
+@container (max-width: 380px) {
+  .vcs-status-row {
+    gap: 5px;
+  }
+
+  .vcs-status-row .row-actions {
+    gap: 2px;
+  }
+
+  .vcs-row-action-btn {
+    font-size: 10.5px;
+    padding: 1px 4px;
+  }
+
+  .vcs-commit-card-header {
+    row-gap: 3px;
+  }
+
+  .vcs-commit-meta {
+    width: 100%;
+    font-size: 10.5px;
+  }
 }
 
 /* ============================================================================

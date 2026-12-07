@@ -1,0 +1,457 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import type { TerminalTabInfo, VcsFileDiff, VcsFileStatus } from '@shared/types'
+import { TerminalBufferRegistry } from '@renderer/utils/outputTrim'
+import {
+  buildDiscardConfirmCopy,
+  buildVcsStatusRows,
+  findExactCommitDiffForPath,
+  findUntrackedSelectedForSvn,
+  getCommitSubmitDisabledReason,
+  getHiddenSelectedVcsPaths,
+  getVisibleVcsStatusItems,
+  isUncommittedBlameRev,
+  loadPersistedTerminalFontSize,
+  partitionDiscardTargets,
+  removeHiddenSelectedVcsPaths,
+  resolveTerminalKeyAction,
+  savePersistedTerminalFontSize,
+  searchTerminalBufferLines,
+  stepTerminalMatchIndex,
+  TERMINAL_FONT_SIZE_DEFAULT,
+  TERMINAL_FONT_SIZE_STORAGE_KEY,
+  toggleSelectVcsPaths,
+  type TerminalBufferLike
+} from '@renderer/utils/vcsUiHelpers'
+
+function createMemoryStorage() {
+  const map = new Map<string, string>()
+  return {
+    map,
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value)
+    },
+    removeItem(key: string) {
+      map.delete(key)
+    }
+  }
+}
+
+describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
+  describe('Filtered visible selection, group toggle & hidden-selection awareness', () => {
+    const items: VcsFileStatus[] = [
+      { relPath: 'src/app.ts', status: 'modified', staged: true },
+      { relPath: 'src/utils.ts', status: 'modified', staged: false },
+      { relPath: 'docs/readme.md', status: 'untracked' }
+    ]
+
+    it('selects and unselects only currently visible filtered items while tracking hidden selections', () => {
+      const filteredRows = buildVcsStatusRows(items, 'git', 'src/')
+      const visible = getVisibleVcsStatusItems(filteredRows).map((i) => i.relPath)
+      expect(visible).toEqual(['src/app.ts', 'src/utils.ts'])
+
+      // Start with a hidden file already selected
+      const initialSelected = ['docs/readme.md']
+      expect(getHiddenSelectedVcsPaths(initialSelected, visible)).toEqual(['docs/readme.md'])
+
+      // Select all visible adds only visible items and preserves existing selection
+      const afterSelectVisible = toggleSelectVcsPaths(initialSelected, visible)
+      expect(afterSelectVisible).toEqual(['docs/readme.md', 'src/app.ts', 'src/utils.ts'])
+      expect(getHiddenSelectedVcsPaths(afterSelectVisible, visible)).toEqual(['docs/readme.md'])
+
+      // Unselect all visible removes only visible items
+      const afterUnselectVisible = toggleSelectVcsPaths(afterSelectVisible, visible)
+      expect(afterUnselectVisible).toEqual(['docs/readme.md'])
+
+      // Clear hidden selected drops only out-of-filter items
+      expect(removeHiddenSelectedVcsPaths(afterSelectVisible, visible)).toEqual([
+        'src/app.ts',
+        'src/utils.ts'
+      ])
+    })
+
+    it('supports per-group select/deselect toggling without clobbering other groups', () => {
+      const selected = ['docs/readme.md']
+      const afterGroupSelect = toggleSelectVcsPaths(selected, ['src/app.ts', 'src/utils.ts'])
+      expect(afterGroupSelect).toEqual(['docs/readme.md', 'src/app.ts', 'src/utils.ts'])
+
+      const afterGroupDeselect = toggleSelectVcsPaths(afterGroupSelect, ['src/app.ts', 'src/utils.ts'])
+      expect(afterGroupDeselect).toEqual(['docs/readme.md'])
+    })
+  })
+
+  describe('SVN untracked commit guard, smart batch Discard, exact path match & uncommitted blame', () => {
+    const items: VcsFileStatus[] = [
+      { relPath: 'src/tracked.ts', status: 'modified', staged: false },
+      { relPath: 'src/new-file.ts', status: 'untracked' },
+      { relPath: 'src/conflict.ts', status: 'conflicted' },
+      { relPath: 'src/protected.ts', status: 'modified', discardBlocked: true }
+    ]
+
+    it('blocks SVN commit when untracked files are selected, while allowing Git commits', () => {
+      const selected = ['src/tracked.ts', 'src/new-file.ts']
+      expect(findUntrackedSelectedForSvn(selected, items, 'svn').map((i) => i.relPath)).toEqual([
+        'src/new-file.ts'
+      ])
+      expect(findUntrackedSelectedForSvn(selected, items, 'git')).toEqual([])
+
+      const svnReason = getCommitSubmitDisabledReason({
+        canCommitVcs: true,
+        commitVcsReason: null,
+        busy: false,
+        hasStatusItems: true,
+        selectedCount: 2,
+        message: 'commit msg',
+        vcsKind: 'svn',
+        selectedItems: items.slice(0, 2)
+      })
+      expect(svnReason).toContain('未纳入 SVN 版本控制')
+
+      const gitReason = getCommitSubmitDisabledReason({
+        canCommitVcs: true,
+        commitVcsReason: null,
+        busy: false,
+        hasStatusItems: true,
+        selectedCount: 2,
+        message: 'commit msg',
+        vcsKind: 'git',
+        selectedItems: items.slice(0, 2)
+      })
+      expect(gitReason).toBeNull()
+    })
+
+    it('partitions smart batch Discard targets and explicitly reports skipped protected items in confirm copy', () => {
+      const part = partitionDiscardTargets(
+        items.map((i) => i.relPath),
+        items
+      )
+      expect(part.discardable.map((i) => i.relPath)).toEqual(['src/tracked.ts', 'src/new-file.ts'])
+      expect(part.blocked.map((b) => b.item.relPath)).toEqual([
+        'src/conflict.ts',
+        'src/protected.ts'
+      ])
+
+      const copy = buildDiscardConfirmCopy(part.discardable, 'git', part.blocked)
+      expect(copy.message).toContain('已自动跳过 2 个受保护项')
+      expect(copy.confirmLabel).toBe('确认备份并 Discard (2)')
+      expect(copy.details.some((d) => d.includes('[已跳过受保护项]') && d.includes('src/conflict.ts'))).toBe(
+        true
+      )
+      expect(copy.details.some((d) => d.includes('[已跳过受保护项]') && d.includes('src/protected.ts'))).toBe(
+        true
+      )
+    })
+
+    it('matches commit file history strictly by normalized relative path (never wrong same-basename file)', () => {
+      const diffs: VcsFileDiff[] = [
+        { relPath: 'packages/a/index.ts', status: 'modified', oldContent: '', newContent: '' },
+        { relPath: 'packages/b/index.ts', status: 'modified', oldContent: '', newContent: '' }
+      ]
+      expect(findExactCommitDiffForPath(diffs, 'packages\\b\\index.ts')?.relPath).toBe(
+        'packages/b/index.ts'
+      )
+      expect(findExactCommitDiffForPath(diffs, 'packages/c/index.ts')).toBeUndefined()
+      expect(findExactCommitDiffForPath([diffs[0]], 'packages/c/index.ts')).toBeUndefined()
+    })
+
+    it('detects uncommitted blame revisions (00000000 / 40-zero / dash / empty)', () => {
+      expect(isUncommittedBlameRev('00000000')).toBe(true)
+      expect(isUncommittedBlameRev('0000000000000000000000000000000000000000')).toBe(true)
+      expect(isUncommittedBlameRev('-')).toBe(true)
+      expect(isUncommittedBlameRev('')).toBe(true)
+      expect(isUncommittedBlameRev('0a1b2c3d')).toBe(false)
+      expect(isUncommittedBlameRev('r1042')).toBe(false)
+    })
+  })
+
+  describe('Terminal shortcuts (Ctrl+Shift+C, Ctrl+F, font zoom), persistence, search & clear buffer', () => {
+    const base = {
+      type: 'keydown',
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false
+    }
+
+    it('never falls through Ctrl+Shift+C without selection to SIGINT, and routes Ctrl+F and font zoom keys', () => {
+      expect(
+        resolveTerminalKeyAction({ ...base, key: 'C', shiftKey: true, hasSelection: false })
+      ).toBe('consume-noop')
+      expect(
+        resolveTerminalKeyAction({ ...base, key: 'C', shiftKey: true, hasSelection: true })
+      ).toBe('copy-selection')
+      expect(
+        resolveTerminalKeyAction({ ...base, key: 'c', shiftKey: false, hasSelection: false })
+      ).toBe('passthrough')
+      expect(resolveTerminalKeyAction({ ...base, key: 'f', hasSelection: false })).toBe('find')
+      expect(
+        resolveTerminalKeyAction({ ...base, key: 'F', shiftKey: true, hasSelection: false })
+      ).toBe('passthrough')
+      expect(resolveTerminalKeyAction({ ...base, key: '=', hasSelection: false })).toBe(
+        'font-zoom-in'
+      )
+      expect(resolveTerminalKeyAction({ ...base, key: '+', shiftKey: true, hasSelection: false })).toBe(
+        'font-zoom-in'
+      )
+      expect(resolveTerminalKeyAction({ ...base, key: '-', hasSelection: false })).toBe(
+        'font-zoom-out'
+      )
+      expect(resolveTerminalKeyAction({ ...base, key: '0', hasSelection: false })).toBe(
+        'font-reset'
+      )
+    })
+
+    it('persists and clamps terminal font size via localStorage safely', () => {
+      const storage = createMemoryStorage()
+      expect(loadPersistedTerminalFontSize(storage)).toBe(TERMINAL_FONT_SIZE_DEFAULT)
+
+      savePersistedTerminalFontSize(storage, 15.5)
+      expect(storage.getItem(TERMINAL_FONT_SIZE_STORAGE_KEY)).toBe('15.5')
+      expect(loadPersistedTerminalFontSize(storage)).toBe(15.5)
+
+      storage.setItem(TERMINAL_FONT_SIZE_STORAGE_KEY, '99')
+      expect(loadPersistedTerminalFontSize(storage)).toBe(20)
+
+      storage.setItem(TERMINAL_FONT_SIZE_STORAGE_KEY, 'not-a-number')
+      expect(loadPersistedTerminalFontSize(storage)).toBe(TERMINAL_FONT_SIZE_DEFAULT)
+    })
+
+    it('searches xterm buffer lines case-insensitively and case-sensitively with index wrap-around', () => {
+      const lines = [
+        'Build started: Patchbay v1.0',
+        'WARN: patchbay cache warmed',
+        'error: PATCHBAY test error'
+      ]
+      const fakeBuffer: TerminalBufferLike = {
+        length: lines.length,
+        getLine: (y) => (lines[y] !== undefined ? { translateToString: () => lines[y] } : undefined)
+      }
+
+      const insensitive = searchTerminalBufferLines(fakeBuffer, 'patchbay')
+      expect(insensitive).toEqual([
+        { lineIndex: 0, startCol: 15, length: 8 },
+        { lineIndex: 1, startCol: 6, length: 8 },
+        { lineIndex: 2, startCol: 7, length: 8 }
+      ])
+
+      const sensitive = searchTerminalBufferLines(fakeBuffer, 'Patchbay', { caseSensitive: true })
+      expect(sensitive).toEqual([{ lineIndex: 0, startCol: 15, length: 8 }])
+
+      const capped = searchTerminalBufferLines(fakeBuffer, 'patchbay', { maxMatches: 2 })
+      expect(capped).toHaveLength(2)
+
+      expect(stepTerminalMatchIndex(-1, 3, 'next')).toBe(0)
+      expect(stepTerminalMatchIndex(2, 3, 'next')).toBe(0)
+      expect(stepTerminalMatchIndex(0, 3, 'prev')).toBe(2)
+      expect(stepTerminalMatchIndex(0, 0, 'next')).toBe(-1)
+    })
+
+    it('clears terminal replay buffer without resurrecting old output or dropping exited lifecycle tracking', () => {
+      const registry = new TerminalBufferRegistry({ maxBytesPerTerminal: 512, maxExitedTerminals: 2 })
+      registry.append('t1', 'line 1\r\nline 2\r\n')
+      expect(registry.getReplay('t1')).toContain('line 1')
+
+      registry.clearContent('t1')
+      expect(registry.getReplay('t1')).toBe('')
+      expect(registry.has('t1')).toBe(false)
+
+      // Subsequent output still appends cleanly
+      registry.append('t1', 'fresh line\r\n')
+      expect(registry.getReplay('t1')).toBe('fresh line\r\n')
+
+      // Exited buffer cleared stays empty on replay
+      registry.markExited('t1', 130)
+      registry.clearContent('t1')
+      expect(registry.getReplay('t1')).toBe('')
+    })
+  })
+
+  describe('workbenchStore hoisted VCS state, silent status refresh, commit LRU & terminal restart-in-place', () => {
+    it('preserves VCS draft/selection/subtab in memory (excluded from localStorage), caches 15 commit diffs, and restarts terminals in place', async () => {
+      const storeModule = '@renderer/stores/workbenchStore'
+      const { createWorkbenchStore, MAX_VCS_COMMIT_DIFF_CACHE } = await import(storeModule)
+      const storage = createMemoryStorage()
+      const onRevealWorkbench = vi.fn()
+
+      const statusList: VcsFileStatus[] = [
+        { relPath: 'a.ts', status: 'modified', staged: false },
+        { relPath: 'b.ts', status: 'modified', staged: false }
+      ]
+      const getVcsStatus = vi
+        .fn()
+        .mockResolvedValueOnce(statusList)
+        .mockResolvedValueOnce([statusList[0]])
+
+      const t1: TerminalTabInfo = {
+        terminalId: 't-1',
+        projectId: 'p1',
+        title: '终端 1',
+        cwd: 'D:/repo',
+        shell: 'pwsh.exe',
+        alive: true,
+        createdAt: 1
+      }
+      const t2: TerminalTabInfo = {
+        terminalId: 't-2',
+        projectId: 'p1',
+        title: '终端 2',
+        cwd: 'D:/repo',
+        shell: 'pwsh.exe',
+        alive: true,
+        createdAt: 2
+      }
+      const t3: TerminalTabInfo = {
+        terminalId: 't-3',
+        projectId: 'p1',
+        title: '终端 3',
+        cwd: 'D:/repo',
+        shell: 'pwsh.exe',
+        alive: true,
+        createdAt: 3
+      }
+      const createTerminal = vi.fn().mockResolvedValueOnce(t1).mockResolvedValueOnce(t2).mockResolvedValueOnce(t3)
+      const closeTerminal = vi.fn(async () => {})
+
+      const getVcsLog = vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('blame failed'))
+      const getVcsBlame = vi.fn().mockResolvedValue([])
+
+      const store = createWorkbenchStore(
+        {
+          listDirectory: vi.fn(async () => []),
+          readProjectFile: vi.fn(),
+          getFileDiff: vi.fn(),
+          getVcsKind: vi.fn(async () => 'git' as const),
+          getVcsStatus,
+          getVcsLog,
+          getVcsCommitDiff: vi.fn(async () => []),
+          getVcsBlame,
+          listTerminals: vi.fn(async () => []),
+          createTerminal,
+          closeTerminal
+        },
+        { storage, persistThrottleMs: 0, onRevealWorkbench }
+      )
+
+      await store.getState().refreshVcs('p1')
+      store.getState().setVcsSubTab('p1', 'status')
+      store.getState().setVcsSelectedFiles('p1', ['a.ts', 'b.ts'])
+      store.getState().setVcsCommitMessage('p1', 'wip: keep my draft')
+      store.getState().setVcsStatusFilter('p1', 'src')
+
+      // VCS transient state must NOT be serialized into lightweight localStorage metadata
+      const persistedRaw = [...storage.map.values()].join('\n')
+      expect(persistedRaw).not.toContain('wip: keep my draft')
+
+      // Silent VCS status refresh after Diff mutation prunes removed files without clearing draft or expanding workbench
+      await store.getState().refreshVcsStatusSilently('p1')
+      expect(store.getState().byProject.p1.vcsSelectedFiles).toEqual(['a.ts'])
+      expect(store.getState().byProject.p1.vcsCommitMessage).toBe('wip: keep my draft')
+      expect(onRevealWorkbench).toHaveBeenCalledTimes(0)
+
+      // Commit diff LRU enforces 15-entry cap
+      for (let i = 0; i < MAX_VCS_COMMIT_DIFF_CACHE + 3; i++) {
+        store.getState().cacheVcsCommitDiff('p1', `rev-${i}`, [])
+      }
+      expect(Object.keys(store.getState().byProject.p1.vcsCommitDiffCache)).toHaveLength(
+        MAX_VCS_COMMIT_DIFF_CACHE
+      )
+      expect(store.getState().byProject.p1.vcsCommitDiffCache['rev-0']).toBeUndefined()
+
+      // loadFileHistoryAndBlame switches to history and records error cleanly on failure
+      await expect(store.getState().loadFileHistoryAndBlame('p1', 'a.ts')).rejects.toThrow(
+        'blame failed'
+      )
+      expect(store.getState().byProject.p1.vcsSubTab).toBe('history')
+      expect(store.getState().byProject.p1.vcsFileHistoryLoading).toBe(false)
+      expect(store.getState().byProject.p1.vcsFileHistoryError).toContain('blame failed')
+      expect(onRevealWorkbench).toHaveBeenCalledTimes(1)
+
+      // Terminal rename, exit code tracking & in-place restart preserving slot order and custom title
+      await store.getState().createTerminal('p1')
+      await store.getState().createTerminal('p1')
+      store.getState().setTerminalTitleOverride('p1', 't-1', '构建服务')
+      store.getState().setActiveTerminal('p1', 't-1')
+      store.getState().markTerminalExited('p1', 't-1', 137)
+      expect(store.getState().byProject.p1.terminalExitCodes['t-1']).toBe(137)
+
+      const restarted = await store.getState().restartTerminal('p1', 't-1')
+      expect(restarted.terminalId).toBe('t-3')
+      expect(
+        store.getState().byProject.p1.terminals.map((t: TerminalTabInfo) => t.terminalId)
+      ).toEqual(['t-3', 't-2'])
+      expect(store.getState().byProject.p1.activeTerminalId).toBe('t-3')
+      expect(store.getState().byProject.p1.terminalTitleOverrides['t-3']).toBe('构建服务')
+      expect(store.getState().byProject.p1.terminalExitCodes['t-1']).toBeUndefined()
+      expect(closeTerminal).toHaveBeenCalledWith('t-1')
+    })
+  })
+
+  describe('P6.7 structural & narrow-width CSS regressions', () => {
+    const vcsPanelSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/VcsPanel.tsx'),
+      'utf8'
+    )
+    const terminalPanelSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/TerminalPanel.tsx'),
+      'utf8'
+    )
+    const stylesCss = fs.readFileSync(path.resolve(__dirname, '../src/renderer/styles.css'), 'utf8')
+
+    it('enforces P6.7 VCS invariants: no history auto-lock effect, SVN confirmAction, exact path match & narrow Blame CSS', () => {
+      expect(vcsPanelSrc).not.toContain('if (state?.vcsFileHistory)')
+      expect(vcsPanelSrc).toContain('确认 SVN 提交至远程仓库')
+      expect(vcsPanelSrc).toContain('findExactCommitDiffForPath(')
+      expect(vcsPanelSrc).toContain('isUncommittedBlameRev(')
+      expect(vcsPanelSrc).toContain('vcs-hidden-selected-banner')
+      expect(vcsPanelSrc).toContain('vcs-protected-icon')
+
+      expect(stylesCss).toContain('.vcs-blame-meta-sticky')
+      expect(stylesCss).toContain('width: max-content;')
+      expect(stylesCss).toMatch(/\.vcs-blame-scroll\s*\{[^}]*container-type:\s*inline-size;/s)
+      expect(stylesCss).toMatch(/@container\s*\(max-width:\s*460px\)\s*\{[\s\S]*?\.vcs-blame-author/s)
+      expect(stylesCss).toMatch(/@container\s*\(max-width:\s*300px\)\s*\{[\s\S]*?\.vcs-blame-meta-sticky\s*\{\s*position:\s*static;/s)
+    })
+
+    it('enforces P6.7 Terminal invariants: live handle lookup, clear buffer, close-after-await, fit-before-replay, single restart banner & search bar', () => {
+      expect(terminalPanelSrc).not.toContain('const activeHandle =')
+      expect(terminalPanelSrc).toContain('terminalBuffers.clearContent(')
+      expect(terminalPanelSrc).toContain('disableStdin:')
+      expect(terminalPanelSrc).toContain('terminal-find-bar')
+      expect(terminalPanelSrc).toContain('pushModalEscape(')
+      expect(terminalPanelSrc).toContain('exit code')
+
+      // Only single restart button in exited banner (no redundant toolbar restart button)
+      expect(terminalPanelSrc).not.toContain('terminal-action-btn')
+      const toolbarIdx = terminalPanelSrc.indexOf('className="terminal-toolbar-actions"')
+      const bannerIdx = terminalPanelSrc.indexOf('className="terminal-exited-banner"')
+      expect(toolbarIdx).toBeGreaterThan(0)
+      expect(bannerIdx).toBeGreaterThan(toolbarIdx)
+      expect(terminalPanelSrc.slice(toolbarIdx, bannerIdx)).not.toContain('handleRestartTerminal')
+      expect(terminalPanelSrc.slice(bannerIdx)).toContain('handleRestartTerminal(activeTerminal)')
+
+      // Cold mount performs fit before replaying buffer
+      const openIdx = terminalPanelSrc.indexOf('term.open(container)')
+      expect(openIdx).toBeGreaterThan(0)
+      const mountSlice = terminalPanelSrc.slice(openIdx)
+      const fitIdx = mountSlice.indexOf('performFit()\n    }')
+      const replayIdx = mountSlice.indexOf('terminalBuffers.getReplay(')
+      expect(fitIdx).toBeGreaterThan(0)
+      expect(replayIdx).toBeGreaterThan(fitIdx)
+
+      // handleCloseTerminal awaits closeTerminal before deleting buffers
+      const closeFnIdx = terminalPanelSrc.indexOf('const handleCloseTerminal')
+      const closeSlice = terminalPanelSrc.slice(closeFnIdx, closeFnIdx + 360)
+      expect(closeSlice.indexOf('await closeTerminal(')).toBeGreaterThan(0)
+      expect(closeSlice.indexOf('terminalBuffers.delete(')).toBeGreaterThan(
+        closeSlice.indexOf('await closeTerminal(')
+      )
+    })
+  })
+})
