@@ -26,7 +26,8 @@ const STATUS_LABEL: Record<Session['status'], string> = {
 const MODE_LABEL: Record<UnifiedMode, string> = {
   'read-only': '只读',
   'approve-edits': '审批',
-  auto: '自动'
+  auto: '自动',
+  turbo: '完全权限'
 }
 
 function formatRelativeTime(ts: number, now = Date.now()): string {
@@ -146,7 +147,8 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
       const targetProject = projects.find((p) => p.id === targetProjectId)
       const defaults = resolveProjectSessionDefaults(targetProject, settings, {
         targetEngine: newEngine,
-        canUseAutoMode: allowedModes.includes('auto')
+        canUseAutoMode: allowedModes.includes('auto'),
+        canUseTurboMode: false
       })
       const safeMode = allowedModes.includes(newMode) ? newMode : 'approve-edits'
       const created = await createSession({
@@ -196,7 +198,8 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const targetProjectId = selectedProjectId ?? projects[0]?.id ?? ''
               const targetProject = projects.find((p) => p.id === targetProjectId)
               const defaults = resolveProjectSessionDefaults(targetProject, settings, {
-                canUseAutoMode: allowedModes.includes('auto')
+                canUseAutoMode: allowedModes.includes('auto'),
+                canUseTurboMode: false
               })
               setNewProjectId(targetProjectId)
               setNewEngine(defaults.engine)

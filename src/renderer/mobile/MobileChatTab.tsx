@@ -16,10 +16,22 @@ import {
 import type { UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type { ChatMessage, PendingApproval } from '@shared/types'
+import { AgentStepsCard } from '../components/AgentStepsCard'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { copyToClipboard } from '../utils/clipboard'
+import { transport } from '../transport/ElectronIpcTransport'
+import {
+  getCachedSessionAttachmentPreview,
+  loadSessionAttachmentPreview
+} from '../utils/attachmentPreviewCache'
+import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
+import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import {
+  formatContextWindow,
+  formatTokenCompact,
+  formatTokenExact
+} from '../utils/usageReportHelpers'
 import {
   MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES,
   MOBILE_CHAT_LOAD_MORE_STEP,
@@ -41,19 +53,14 @@ interface MobileChatTabProps {
 const MODE_LABEL: Record<UnifiedMode, string> = {
   'read-only': '只读',
   'approve-edits': '审批',
-  auto: '自动'
+  auto: '自动',
+  turbo: '完全权限'
 }
 
 const APPROVAL_KIND_LABEL: Record<string, string> = {
   command: '高危命令执行',
   file: '文件写入改动',
   other: '操作审批'
-}
-
-function formatCompactTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
 }
 
 function formatPayloadPreview(payload: unknown): string {
@@ -68,6 +75,36 @@ function formatPayloadPreview(payload: unknown): string {
 
 const MobileMessageCard: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) => {
   const html = useMemo(() => renderSafeMarkdownHtml(msg.content || ''), [msg.content])
+  const [attPreviews, setAttPreviews] = useState<Record<string, string | null | undefined>>(() => {
+    const initial: Record<string, string | null | undefined> = {}
+    for (const att of msg.attachments ?? []) {
+      initial[att.id] = getCachedSessionAttachmentPreview(msg.sessionId, att.absPath)
+    }
+    return initial
+  })
+  const [copiedAttId, setCopiedAttId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const list = msg.attachments ?? []
+    if (list.length === 0) return
+    let cancelled = false
+    const pending = list.filter(
+      (att) => getCachedSessionAttachmentPreview(msg.sessionId, att.absPath) === undefined
+    )
+    if (pending.length === 0) return
+    const reader = transport.readSessionAttachment?.bind(transport)
+    for (const att of pending) {
+      void loadSessionAttachmentPreview(msg.sessionId, att, reader).then((dataUrl) => {
+        if (cancelled) return
+        setAttPreviews((prev) =>
+          prev[att.id] === dataUrl ? prev : { ...prev, [att.id]: dataUrl }
+        )
+      })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [msg.sessionId, msg.attachments])
 
   if (msg.role === 'checkpoint') {
     return (
@@ -114,19 +151,48 @@ const MobileMessageCard: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) =
           </div>
         </details>
       )}
+      {msg.steps && msg.steps.length > 0 && (
+        <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} compact />
+      )}
       {msg.attachments && msg.attachments.length > 0 && (
         <div className="mobile-msg-attachments" aria-label="已发送附件">
-          {msg.attachments.map((att) => (
-            <span key={att.id} className="mobile-msg-attachment-tag" title={att.fileName}>
-              <Paperclip size={12} aria-hidden="true" />
-              <span className="ellipsis mobile-msg-attachment-name">{att.fileName}</span>
-              {att.size > 0 && (
-                <span className="mobile-msg-attachment-size">
-                  {formatByteSize(att.size)}
-                </span>
-              )}
-            </span>
-          ))}
+          {msg.attachments.map((att) => {
+            const src = attPreviews[att.id]
+            if (typeof src === 'string' && src) {
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  className="mobile-msg-attachment-thumb-btn"
+                  title={`点击复制图片：${att.fileName}`}
+                  onClick={() => {
+                    void copyImageToClipboard(src).then((ok) => {
+                      if (ok) {
+                        setCopiedAttId(att.id)
+                        window.setTimeout(() => setCopiedAttId((cur) => (cur === att.id ? null : cur)), 1500)
+                      }
+                    })
+                  }}
+                >
+                  <img src={src} alt={att.fileName} className="mobile-msg-attachment-img" loading="lazy" />
+                  <span className="ellipsis mobile-msg-attachment-caption">
+                    {copiedAttId === att.id ? '已复制图片' : att.fileName}
+                  </span>
+                </button>
+              )
+            }
+            return (
+              <span key={att.id} className="mobile-msg-attachment-tag" title={att.fileName}>
+                <Paperclip size={12} aria-hidden="true" />
+                <span className="ellipsis mobile-msg-attachment-name">{att.fileName}</span>
+                {att.size > 0 && (
+                  <span className="mobile-msg-attachment-size">
+                    {formatByteSize(att.size)}
+                  </span>
+                )}
+              </span>
+            )
+          })}
         </div>
       )}
       {msg.content && <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />}
@@ -337,7 +403,9 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     messages.length,
     streaming?.text?.length,
     streaming?.thinking?.length,
-    streaming?.toolCalls?.length
+    streaming?.toolCalls?.length,
+    streaming?.steps?.length,
+    streaming?.focus
   ])
 
   if (!activeSession) {
@@ -398,13 +466,13 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     e?.preventDefault()
     const targetSessionId = activeSession.id
     const submittedRaw = draft
-    const text = submittedRaw.trim()
+    const currentAttachments = [...attachments]
+    const text = submittedRaw.trim() || (currentAttachments.length > 0 ? '请查看附带的图片' : '')
     if (!text || isSending || readOnlyDegraded) return
     setLocalError(null)
     const effectiveMode = allowedModes.includes(activeSession.mode)
       ? activeSession.mode
       : 'approve-edits'
-    const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const ok = await sendPrompt({
       sessionId: targetSessionId,
@@ -616,8 +684,11 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             })}
           </div>
           {contextPct !== null && (
-            <span className="badge" title={`Context: ${contextUsed} / ${contextWindow}`}>
-              Ctx {formatCompactTokens(contextUsed ?? 0)}/{formatCompactTokens(contextWindow ?? 0)}{' '}
+            <span
+              className="badge"
+              title={`上下文：${formatTokenExact(contextUsed)} / ${formatTokenExact(contextWindow)} tokens`}
+            >
+              Ctx {formatTokenCompact(contextUsed ?? 0)}/{formatContextWindow(contextWindow ?? 0)}{' '}
               ({contextPct}%)
             </span>
           )}
@@ -682,7 +753,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           {streaming && (
             <div className="mobile-msg-card assistant streaming">
               <div className="mobile-msg-meta">
-                <strong>Agent（生成中…）</strong>
+                <strong>Agent（{resolveStreamingPhaseLabel(streaming)}）</strong>
               </div>
               {streaming.thinking && (
                 <details className="mobile-collapsible">
@@ -708,6 +779,14 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
                     ))}
                   </div>
                 </details>
+              )}
+              {Array.isArray(streaming.steps) && streaming.steps.length > 0 && (
+                <AgentStepsCard
+                  steps={streaming.steps}
+                  explanation={streaming.stepsExplanation}
+                  isStreaming
+                  compact
+                />
               )}
               {streamingHtml ? (
                 <div className="md-body" dangerouslySetInnerHTML={{ __html: streamingHtml }} />
