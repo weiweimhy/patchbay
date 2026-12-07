@@ -3,6 +3,8 @@ import path from 'node:path'
 import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, shell, Tray } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
+import type { OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
+import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
 import { ShutdownCoordinator } from './lifecycle/ShutdownCoordinator'
@@ -12,11 +14,14 @@ import {
   type TrayMenuItemSpec
 } from './lifecycle/TrayAndCloseGuard'
 import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
+import { WindowRegistry } from './windows/WindowRegistry'
 
+const MAX_SECONDARY_WINDOWS = 8
+
+const windowRegistry = new WindowRegistry<BrowserWindow>()
 let mainWindow: BrowserWindow | null = null
 let core: PatchbayCore | null = null
 let unregisterIpc: (() => void) | null = null
-let disposePluginGuard: (() => void) | null = null
 let idleTtlTimer: NodeJS.Timeout | null = null
 let trayAndCloseGuard: TrayAndCloseGuard | null = null
 let desktopNotificationService: DesktopNotificationService | null = null
@@ -41,31 +46,29 @@ function createTrayNativeImage(): Electron.NativeImage {
 }
 
 function sendDesktopEvent(event: DesktopHostEvent): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(IPC_DESKTOP_EVENT_CHANNEL, event)
-  }
+  windowRegistry.sendToPrimary(IPC_DESKTOP_EVENT_CHANNEL, event)
 }
 
 function showMainWindow(): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (!mainWindow.isVisible()) mainWindow.show()
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
+  const primary = windowRegistry.getPrimaryWindow()
+  if (primary && !primary.isDestroyed()) {
+    if (!primary.isVisible()) primary.show()
+    if (primary.isMinimized()) primary.restore()
+    primary.focus()
   } else if (BrowserWindow.getAllWindows().length === 0 && core) {
     createMainWindow()
   }
 }
 
 function hideMainWindow(): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.hide()
+  const primary = windowRegistry.getPrimaryWindow()
+  if (primary && !primary.isDestroyed()) {
+    primary.hide()
   }
 }
 
 function isAppFocused(): boolean {
-  return BrowserWindow.getAllWindows().some(
-    (win) => !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused()
-  )
+  return windowRegistry.isAnyWindowFocused()
 }
 
 function buildElectronTrayMenu(template: TrayMenuItemSpec[]): Electron.Menu {
@@ -97,16 +100,62 @@ function resolveWindowIconPath(): string | undefined {
   return undefined
 }
 
-function createMainWindow(): void {
+function attachWindowSecurity(win: BrowserWindow): () => void {
+  // Enforce hard sandbox isolation for all Global Plugin Dock <webview> guests in every window
+  const disposeGuard = installPluginSecurityGuard(win.webContents, {
+    authorizeAttachment: (partition, src) =>
+      core
+        ? core.plugins.authorizeWebviewAttachment(partition, src)
+        : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
+    authorizeNavigation: (currentUrl, targetUrl, partition) =>
+      core
+        ? core.plugins.authorizeGuestNavigation(currentUrl, targetUrl, partition)
+        : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
+    onExternalLink: (url) => {
+      void shell.openExternal(url)
+    }
+  })
+
+  // Prevent accidental external navigation on Markdown / file links
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^(?:https?:\/\/|mailto:)/i.test(url) && !/[\u0000-\u001f\u007f]/.test(url)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    if (devUrl) {
+      try {
+        if (new URL(url).origin === new URL(devUrl).origin) return
+      } catch {
+        // fall through to preventDefault
+      }
+    }
+    event.preventDefault()
+  })
+
+  return disposeGuard
+}
+
+function buildWindowChromeOptions(opts: {
+  width: number
+  height: number
+  minWidth: number
+  minHeight: number
+  title: string
+  webviewTag: boolean
+}): Electron.BrowserWindowConstructorOptions {
   const iconPath = resolveWindowIconPath()
   const isWin = process.platform === 'win32'
   const isMac = process.platform === 'darwin'
-  mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 920,
-    minWidth: 1080,
-    minHeight: 680,
-    title: 'Patchbay',
+  return {
+    width: opts.width,
+    height: opts.height,
+    minWidth: opts.minWidth,
+    minHeight: opts.minHeight,
+    title: opts.title,
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor: '#0b0c0f',
     autoHideMenuBar: true,
@@ -127,48 +176,30 @@ function createMainWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webviewTag: true
+      webviewTag: opts.webviewTag
     }
-  })
+  }
+}
+
+function createMainWindow(): void {
+  const isWin = process.platform === 'win32'
+  mainWindow = new BrowserWindow(
+    buildWindowChromeOptions({
+      width: 1480,
+      height: 920,
+      minWidth: 1080,
+      minHeight: 680,
+      title: 'Patchbay',
+      webviewTag: true
+    })
+  )
 
   if (isWin) {
     mainWindow.setMenuBarVisibility(false)
   }
 
-  // Enforce hard sandbox isolation for all Global Plugin Dock <webview> guests
-  disposePluginGuard = installPluginSecurityGuard(mainWindow.webContents, {
-    authorizeAttachment: (partition, src) =>
-      core
-        ? core.plugins.authorizeWebviewAttachment(partition, src)
-        : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
-    authorizeNavigation: (currentUrl, targetUrl, partition) =>
-      core
-        ? core.plugins.authorizeGuestNavigation(currentUrl, targetUrl, partition)
-        : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
-    onExternalLink: (url) => {
-      void shell.openExternal(url)
-    }
-  })
-
-  // Prevent accidental external navigation on Markdown / file links
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(?:https?:\/\/|mailto:)/i.test(url) && !/[\u0000-\u001f\u007f]/.test(url)) {
-      void shell.openExternal(url)
-    }
-    return { action: 'deny' }
-  })
-
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    const devUrl = process.env['ELECTRON_RENDERER_URL']
-    if (devUrl) {
-      try {
-        if (new URL(url).origin === new URL(devUrl).origin) return
-      } catch {
-        // fall through to preventDefault
-      }
-    }
-    event.preventDefault()
-  })
+  const disposeGuard = attachWindowSecurity(mainWindow)
+  windowRegistry.registerPrimary(mainWindow, disposeGuard)
 
   if (process.env['ELECTRON_RENDERER_URL']) {
     void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -181,12 +212,84 @@ function createMainWindow(): void {
   })
 
   mainWindow.on('closed', () => {
-    if (disposePluginGuard) {
-      disposePluginGuard()
-      disposePluginGuard = null
-    }
     mainWindow = null
+    windowRegistry.destroyAllSecondaryWindows()
   })
+}
+
+function openDetachedWindow(input: OpenDetachedWindowInput): OpenDetachedWindowResult {
+  if (!core) {
+    throw new Error('PatchbayCore 尚未初始化')
+  }
+  const project = core.repo.getProject(input.projectId)
+  if (!project) {
+    throw new Error(`未找到指定项目：${input.projectId}`)
+  }
+
+  const existing = windowRegistry.findSecondaryMatch({
+    role: input.role,
+    projectId: input.projectId,
+    sessionId: input.sessionId ?? null,
+    tab: input.tab ?? null,
+    relPath: input.relPath ?? null
+  })
+  if (existing && !existing.window.isDestroyed()) {
+    if (!existing.window.isVisible()) existing.window.show()
+    if (existing.window.isMinimized()) existing.window.restore()
+    existing.window.focus()
+    return {
+      windowId: existing.id,
+      role: input.role,
+      projectId: input.projectId,
+      reused: true
+    }
+  }
+
+  if (windowRegistry.getSecondaryCount() >= MAX_SECONDARY_WINDOWS) {
+    throw new Error(`已达到独立窗口数量上限（最多 ${MAX_SECONDARY_WINDOWS} 个辅窗），请先关闭部分窗口`)
+  }
+
+  const isWin = process.platform === 'win32'
+  const isWorkbench = input.role === 'workbench'
+  const secondaryWin = new BrowserWindow(
+    buildWindowChromeOptions({
+      width: isWorkbench ? 1160 : 1400,
+      height: isWorkbench ? 820 : 880,
+      minWidth: isWorkbench ? 720 : 1080,
+      minHeight: isWorkbench ? 520 : 680,
+      title: isWorkbench ? `Patchbay · 独立审阅 — ${project.name}` : `Patchbay — ${project.name}`,
+      webviewTag: !isWorkbench
+    })
+  )
+
+  if (isWin) {
+    secondaryWin.setMenuBarVisibility(false)
+  }
+
+  const disposeGuard = attachWindowSecurity(secondaryWin)
+  windowRegistry.registerSecondary(secondaryWin, {
+    role: input.role,
+    projectId: input.projectId,
+    sessionId: input.sessionId ?? null,
+    tab: input.tab ?? null,
+    relPath: input.relPath ?? null,
+    disposeGuard
+  })
+
+  const query = buildWindowLaunchQuery(input)
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) {
+    void secondaryWin.loadURL(buildWindowLaunchUrl(devUrl, input))
+  } else {
+    void secondaryWin.loadFile(path.join(__dirname, '../renderer/index.html'), { query })
+  }
+
+  return {
+    windowId: secondaryWin.id,
+    role: input.role,
+    projectId: input.projectId,
+    reused: false
+  }
 }
 
 function teardownDesktopLifecycle(): void {
@@ -234,10 +337,8 @@ async function shutdownCleanly(): Promise<void> {
     unregisterIpc()
     unregisterIpc = null
   }
-  if (disposePluginGuard) {
-    disposePluginGuard()
-    disposePluginGuard = null
-  }
+  windowRegistry.destroyAllSecondaryWindows()
+  windowRegistry.disposeAllGuards()
   if (core) {
     const instance = core
     await instance.dispose()
@@ -259,13 +360,11 @@ function forceCleanupSync(): void {
     }
     unregisterIpc = null
   }
-  if (disposePluginGuard) {
-    try {
-      disposePluginGuard()
-    } catch {
-      // ignore during forced exit
-    }
-    disposePluginGuard = null
+  try {
+    windowRegistry.destroyAllSecondaryWindows()
+    windowRegistry.disposeAllGuards()
+  } catch {
+    // ignore during forced exit
   }
   if (core) {
     const instance = core
@@ -296,7 +395,10 @@ if (!hasSingleInstanceLock) {
       gatewayStaticDir: path.join(__dirname, '../renderer'),
       appVersion: app.getVersion()
     })
-    unregisterIpc = registerIpcBridge(core, () => mainWindow)
+    unregisterIpc = registerIpcBridge(core, windowRegistry, {
+      openDetachedWindow,
+      focusPrimaryWindow: showMainWindow
+    })
 
     trayAndCloseGuard = new TrayAndCloseGuard({
       hasActiveTasks: () => (core ? core.getActiveTaskSummary().totalActiveCount > 0 : false),

@@ -44,6 +44,8 @@ import type {
   HandoffFileMeta,
   MarkdownExportOptions,
   MarkdownExportResult,
+  OpenDetachedWindowInput,
+  OpenDetachedWindowResult,
   OpenInExternalIdeInput,
   OpenInExternalIdeResult,
   PatchbaySettings,
@@ -350,6 +352,10 @@ export interface IPatchbayTransport {
   revokePairedDevice(deviceId: string): Promise<void>
   probeTunnels(): Promise<TunnelProbeResult>
   listRemoteAuditLogs(limit?: number): Promise<RemoteAuditEntry[]>
+
+  // Multi-Window & Detached Review Workbench (P7.8 - Host Local IPC Only, L3 denied remotely)
+  openDetachedWindow(input: OpenDetachedWindowInput): Promise<OpenDetachedWindowResult>
+  focusPrimaryWindow?(): Promise<void>
 
   // Local Desktop Host One-Way Events (P7.1 - Notification click / sound / Tray DND sync)
   subscribeDesktopEvents?(listener: (event: DesktopHostEvent) => void): () => void

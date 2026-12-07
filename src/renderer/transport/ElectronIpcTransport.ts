@@ -351,6 +351,10 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   listRemoteAuditLogs = (limit?: number) =>
     invoke<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>('listRemoteAuditLogs', limit)
 
+  openDetachedWindow = (input: Parameters<IPatchbayTransport['openDetachedWindow']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['openDetachedWindow']>>('openDetachedWindow', input)
+  focusPrimaryWindow = () => invoke<void>('focusPrimaryWindow')
+
   subscribeDesktopEvents = (
     listener: Parameters<NonNullable<IPatchbayTransport['subscribeDesktopEvents']>>[0]
   ) =>

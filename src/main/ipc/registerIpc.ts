@@ -15,6 +15,8 @@ import {
 import type { PatchbayCore } from '@core/services/PatchbayCore'
 import type {
   MarkdownExportOptions,
+  OpenDetachedWindowInput,
+  OpenDetachedWindowResult,
   RestoreBackupSource,
   UsageAnalyticsQuery,
   UsageExportFormat
@@ -124,34 +126,80 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'listRemoteAuditLogs'
 ])
 
-export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWindow | null): () => void {
+export interface RegisterIpcWindowSource {
+  listAliveWindows(): BrowserWindow[]
+  getPrimaryWindow(): BrowserWindow | null
+  findByWebContents?(webContents: Electron.WebContents): BrowserWindow | null
+  broadcast?(channel: string, ...args: unknown[]): number
+}
+
+export interface RegisterIpcOptions {
+  openDetachedWindow?: (
+    input: OpenDetachedWindowInput
+  ) => Promise<OpenDetachedWindowResult> | OpenDetachedWindowResult
+  focusPrimaryWindow?: () => void
+}
+
+export function registerIpcBridge(
+  core: PatchbayCore,
+  windowSource: (() => BrowserWindow | null) | RegisterIpcWindowSource,
+  options: RegisterIpcOptions = {}
+): () => void {
   const sockets = new Map<string, WebSocket>()
   const closeSockets = () => {
     for (const socket of sockets.values()) socket.terminate()
     sockets.clear()
   }
-  const unsubSession = core.subscribeSessionEvents((envelope) => {
-    const win = getWindow()
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(IPC_SESSION_EVENT_CHANNEL, envelope)
+
+  const getAliveWindows = (): BrowserWindow[] => {
+    if (typeof windowSource === 'function') {
+      const win = windowSource()
+      return win && !win.isDestroyed() && !win.webContents.isDestroyed() ? [win] : []
     }
+    return windowSource.listAliveWindows()
+  }
+
+  const broadcastToWindows = (channel: string, payload: unknown): void => {
+    if (typeof windowSource !== 'function' && typeof windowSource.broadcast === 'function') {
+      windowSource.broadcast(channel, payload)
+      return
+    }
+    for (const win of getAliveWindows()) {
+      try {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.send(channel, payload)
+        }
+      } catch {
+        // Ignore delivery errors on closing windows
+      }
+    }
+  }
+
+  const resolveSenderWindow = (sender: Electron.WebContents): BrowserWindow | null => {
+    if (typeof windowSource === 'function') {
+      return windowSource()
+    }
+    if (typeof windowSource.findByWebContents === 'function') {
+      return windowSource.findByWebContents(sender)
+    }
+    const fromSender = BrowserWindow.fromWebContents(sender)
+    if (!fromSender) return null
+    return windowSource.listAliveWindows().find((w) => w === fromSender) ?? null
+  }
+
+  const unsubSession = core.subscribeSessionEvents((envelope) => {
+    broadcastToWindows(IPC_SESSION_EVENT_CHANNEL, envelope)
   })
 
   const unsubTerminal = core.subscribeTerminalEvents((event) => {
-    const win = getWindow()
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(IPC_TERMINAL_EVENT_CHANNEL, event)
-    }
+    broadcastToWindows(IPC_TERMINAL_EVENT_CHANNEL, event)
   })
 
   const unsubSettings =
     typeof core.subscribeSettingsChanged === 'function'
       ? core.subscribeSettingsChanged((settings) => {
-          const win = getWindow()
-          if (win && !win.isDestroyed()) {
-            const payload: DesktopHostEvent = { type: 'settings.changed', settings }
-            win.webContents.send(IPC_DESKTOP_EVENT_CHANNEL, payload)
-          }
+          const payload: DesktopHostEvent = { type: 'settings.changed', settings }
+          broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
         })
       : () => {}
 
@@ -159,7 +207,7 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
     IPC_INVOKE_CHANNEL,
     async (evt, payload: IpcInvokePayload): Promise<IpcInvokeResponse> => {
       try {
-        const win = getWindow()
+        const win = resolveSenderWindow(evt.sender)
         if (
           !win ||
           win.isDestroyed() ||
@@ -168,6 +216,7 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
         ) {
           return { ok: false, error: 'Unauthorized IPC sender or subframe' }
         }
+        const dialogHost = BrowserWindow.fromWebContents(evt.sender) ?? win
         const { method, args } = payload
 
         if (method === 'remoteHostPair') {
@@ -226,16 +275,14 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
         }
 
         if (method === 'pickDirectory') {
-          const win = getWindow()
-          const res = win
-            ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+          const res = dialogHost
+            ? await dialog.showOpenDialog(dialogHost, { properties: ['openDirectory'] })
             : await dialog.showOpenDialog({ properties: ['openDirectory'] })
           return { ok: true, data: res.canceled ? null : res.filePaths[0] ?? null }
         }
 
         if (method === 'pickExecutable') {
           const title = typeof args[0] === 'string' ? args[0] : '选择可执行文件'
-          const win = getWindow()
           const opts = {
             title,
             properties: ['openFile' as const],
@@ -244,34 +291,32 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
                 ? [{ name: 'Executable', extensions: ['exe', 'cmd', 'bat'] }]
                 : undefined
           }
-          const res = win
-            ? await dialog.showOpenDialog(win, opts)
+          const res = dialogHost
+            ? await dialog.showOpenDialog(dialogHost, opts)
             : await dialog.showOpenDialog(opts)
           return { ok: true, data: res.canceled ? null : res.filePaths[0] ?? null }
         }
 
         if (method === 'pickPluginHtmlFile') {
-          const win = getWindow()
           const opts = {
             title: '选择本地插件 HTML 文件',
             properties: ['openFile' as const],
             filters: [{ name: 'HTML Files', extensions: ['html', 'htm'] }]
           }
-          const res = win
-            ? await dialog.showOpenDialog(win, opts)
+          const res = dialogHost
+            ? await dialog.showOpenDialog(dialogHost, opts)
             : await dialog.showOpenDialog(opts)
           return { ok: true, data: res.canceled ? null : res.filePaths[0] ?? null }
         }
 
         if (method === 'pickCliHistoryFile') {
-          const win = getWindow()
           const opts = {
             title: '选择 CLI 历史会话文件 (.jsonl)',
             properties: ['openFile' as const],
             filters: [{ name: 'JSONL Transcripts (*.jsonl)', extensions: ['jsonl'] }]
           }
-          const res = win
-            ? await dialog.showOpenDialog(win, opts)
+          const res = dialogHost
+            ? await dialog.showOpenDialog(dialogHost, opts)
             : await dialog.showOpenDialog(opts)
           return { ok: true, data: res.canceled ? null : res.filePaths[0] ?? null }
         }
@@ -284,13 +329,12 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
           ]
           const exported = core.exportSessionMarkdown(sessionId, options)
           if (saveToDisk) {
-            const win = getWindow()
             const saveOpts = {
               defaultPath: exported.fileName,
               filters: [{ name: 'Markdown', extensions: ['md'] }]
             }
-            const res = win
-              ? await dialog.showSaveDialog(win, saveOpts)
+            const res = dialogHost
+              ? await dialog.showSaveDialog(dialogHost, saveOpts)
               : await dialog.showSaveDialog(saveOpts)
             if (!res.canceled && res.filePath) {
               fs.writeFileSync(res.filePath, exported.markdown, 'utf8')
@@ -309,7 +353,6 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
           const safeFormat: UsageExportFormat = format === 'json' ? 'json' : 'csv'
           const exported = core.exportUsageReport(query ?? {}, safeFormat)
           if (saveToDisk) {
-            const win = getWindow()
             const saveOpts = {
               defaultPath: exported.fileName,
               filters:
@@ -317,8 +360,8 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
                   ? [{ name: 'JSON', extensions: ['json'] }]
                   : [{ name: 'CSV', extensions: ['csv'] }]
             }
-            const res = win
-              ? await dialog.showSaveDialog(win, saveOpts)
+            const res = dialogHost
+              ? await dialog.showSaveDialog(dialogHost, saveOpts)
               : await dialog.showSaveDialog(saveOpts)
             if (!res.canceled && res.filePath) {
               fs.writeFileSync(res.filePath, exported.content, 'utf8')
@@ -329,15 +372,14 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
         }
 
         if (method === 'exportBackupArchive') {
-          const win = getWindow()
           const defaultName = core.backup.getDefaultExportFileName()
           const saveOpts = {
             title: '导出 Patchbay 本地备份归档',
             defaultPath: defaultName,
             filters: [{ name: 'Patchbay Backup (*.patchbay-backup.json.gz)', extensions: ['gz'] }]
           }
-          const res = win
-            ? await dialog.showSaveDialog(win, saveOpts)
+          const res = dialogHost
+            ? await dialog.showSaveDialog(dialogHost, saveOpts)
             : await dialog.showSaveDialog(saveOpts)
           if (res.canceled || !res.filePath) {
             return {
@@ -365,14 +407,13 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
             const restored = await core.restoreBackupArchive(source)
             return { ok: true, data: restored }
           }
-          const win = getWindow()
           const openOpts = {
             title: '选择 Patchbay 备份归档文件还原',
             properties: ['openFile' as const],
             filters: [{ name: 'Patchbay Backup (*.patchbay-backup.json.gz)', extensions: ['gz'] }]
           }
-          const res = win
-            ? await dialog.showOpenDialog(win, openOpts)
+          const res = dialogHost
+            ? await dialog.showOpenDialog(dialogHost, openOpts)
             : await dialog.showOpenDialog(openOpts)
           if (res.canceled || !res.filePaths[0]) {
             return {
@@ -390,6 +431,39 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
           }
           const restored = await core.restoreBackupArchive({ filePath: res.filePaths[0] })
           return { ok: true, data: restored }
+        }
+
+        if (method === 'openDetachedWindow') {
+          if (!options.openDetachedWindow) {
+            return { ok: false, error: '当前运行环境不支持打开独立窗口' }
+          }
+          const input = args[0] as OpenDetachedWindowInput | undefined
+          if (
+            !input ||
+            typeof input !== 'object' ||
+            (input.role !== 'project' && input.role !== 'workbench') ||
+            typeof input.projectId !== 'string' ||
+            !input.projectId.trim()
+          ) {
+            return { ok: false, error: '无效的独立窗口打开参数' }
+          }
+          const data = await options.openDetachedWindow(input)
+          return { ok: true, data }
+        }
+
+        if (method === 'focusPrimaryWindow') {
+          if (options.focusPrimaryWindow) {
+            options.focusPrimaryWindow()
+          } else {
+            const primary =
+              typeof windowSource === 'function' ? windowSource() : windowSource.getPrimaryWindow()
+            if (primary && !primary.isDestroyed()) {
+              if (!primary.isVisible()) primary.show()
+              if (primary.isMinimized()) primary.restore()
+              primary.focus()
+            }
+          }
+          return { ok: true, data: null }
         }
 
         if (method === 'openExternalUrl') {

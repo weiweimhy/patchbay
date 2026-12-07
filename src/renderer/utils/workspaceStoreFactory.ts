@@ -16,6 +16,12 @@ import { shouldShowOnboarding } from './onboardingHelpers'
 
 export type SettingsTabId = 'general' | 'context' | 'usage' | 'cache' | 'remote'
 
+export interface WorkspaceBootstrapOptions {
+  suppressOnboarding?: boolean
+  initialProjectId?: string | null
+  initialSessionId?: string | null
+}
+
 export interface WorkspaceState {
   projectGroups: ProjectGroup[]
   projects: Project[]
@@ -38,7 +44,7 @@ export interface WorkspaceState {
   loading: boolean
   error: string | null
 
-  bootstrap(): Promise<void>
+  bootstrap(options?: WorkspaceBootstrapOptions): Promise<void>
   reset(): void
   refreshWorkspace(): Promise<void>
   refreshProbe(): Promise<void>
@@ -206,7 +212,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
       })
     },
 
-    async bootstrap() {
+    async bootstrap(options) {
       const request = ++generation
       const syncSeq = ++workspaceSyncSeq
       set({ loading: true, error: null })
@@ -219,7 +225,10 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         if (request !== generation) return
         const firstProjectId = ws.projects[0]?.id ?? null
         const isLocalMode = deps.getTransportMode() === 'local-ipc'
-        const openOnboarding = isLocalMode && shouldShowOnboarding(settings, ws.projects.length)
+        const openOnboarding =
+          !options?.suppressOnboarding &&
+          isLocalMode &&
+          shouldShowOnboarding(settings, ws.projects.length)
         let effectiveSettings = settings
         if (isLocalMode && ws.projects.length > 0 && !settings.onboardingCompleted) {
           try {
@@ -230,14 +239,29 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         }
         if (request !== generation) return
         const validSessionIds = new Set(ws.sessions.map((s) => s.id))
-        const selectedProjectId = ws.projects.some((p) => p.id === get().selectedProjectId)
-          ? get().selectedProjectId
-          : firstProjectId
-        const activeSessionId = ws.sessions.some(
-          (s) => s.id === get().activeSessionId && ws.projects.some((p) => p.id === s.projectId)
-        )
-          ? get().activeSessionId
-          : null
+        const requestedSession =
+          options?.initialSessionId
+            ? ws.sessions.find(
+                (s) => s.id === options.initialSessionId && ws.projects.some((p) => p.id === s.projectId)
+              ) ?? null
+            : null
+        const requestedProjectId =
+          options?.initialProjectId && ws.projects.some((p) => p.id === options.initialProjectId)
+            ? options.initialProjectId
+            : null
+        const selectedProjectId =
+          requestedSession?.projectId ??
+          requestedProjectId ??
+          (ws.projects.some((p) => p.id === get().selectedProjectId)
+            ? get().selectedProjectId
+            : firstProjectId)
+        const activeSessionId =
+          requestedSession?.id ??
+          (ws.sessions.some(
+            (s) => s.id === get().activeSessionId && ws.projects.some((p) => p.id === s.projectId)
+          )
+            ? get().activeSessionId
+            : null)
 
         if (syncSeq === workspaceSyncSeq) {
           set({

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { WsConnectionState } from '@shared/gateway'
+import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
 import { ChatPane } from './components/ChatPane'
 import { CliHistoryImportModal } from './components/CliHistoryImportModal'
 import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
+import { DetachedWorkbenchShell } from './components/DetachedWorkbenchShell'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { LeftSidebar } from './components/LeftSidebar'
 import { OnboardingWizardModal } from './components/OnboardingWizardModal'
@@ -154,14 +156,19 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   } | null>(null)
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth)
+  const launchParams = useMemo(() => parseWindowLaunchParams(readLocationSearch()), [])
+  const isSecondaryWindow = isLocalElectron && isSecondaryWindowParams(launchParams)
+  const isDetachedWorkbench = isLocalElectron && launchParams.windowRole === 'workbench'
   const [stickyMobileLock] = useState<boolean>(() =>
-    detectInitialMobileLock({
-      hasLocalIpc: isLocalElectron,
-      viewportWidth: readViewportWidth(),
-      search: readLocationSearch(),
-      isStandalonePwa: detectStandalonePwa(),
-      isCoarsePointer: detectCoarsePointer()
-    })
+    isSecondaryWindow
+      ? false
+      : detectInitialMobileLock({
+          hasLocalIpc: isLocalElectron,
+          viewportWidth: readViewportWidth(),
+          search: readLocationSearch(),
+          isStandalonePwa: detectStandalonePwa(),
+          isCoarsePointer: detectCoarsePointer()
+        })
   )
   const [manualOverride, setManualOverride] = useState<ViewportViewOverride>(null)
   const [mobileSyncNotice, setMobileSyncNotice] = useState<string | null>(null)
@@ -179,13 +186,15 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     ? remotePluginDockExpanded
     : !pluginDockCollapsed
 
-  const useMobileLayout = shouldUseMobileView({
-    hasLocalIpc: isLocalElectron,
-    viewportWidth,
-    search: readLocationSearch(),
-    manualOverride,
-    stickyMobileLock
-  })
+  const useMobileLayout = isSecondaryWindow
+    ? false
+    : shouldUseMobileView({
+        hasLocalIpc: isLocalElectron,
+        viewportWidth,
+        search: readLocationSearch(),
+        manualOverride,
+        stickyMobileLock
+      })
 
   // Global IDE-grade keyboard shortcuts with IME, repeat, modal-stack, and xterm terminal protection
   useEffect(() => {
@@ -207,6 +216,28 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         modalBlocked: hasBlockingModalOpen()
       })
       if (!action) return
+
+      if (isDetachedWorkbench) {
+        if (
+          action === 'focus-workbench-files' ||
+          action === 'focus-workbench-vcs' ||
+          action === 'focus-workbench-terminal'
+        ) {
+          e.preventDefault()
+          const ws = useWorkspaceStore.getState()
+          const targetProjectId = ws.selectedProjectId ?? launchParams.projectId
+          if (targetProjectId) {
+            const tabId =
+              action === 'focus-workbench-files'
+                ? 'builtin:files'
+                : action === 'focus-workbench-vcs'
+                  ? 'builtin:vcs'
+                  : 'builtin:terminal'
+            useWorkbenchStore.getState().setActiveTab(targetProjectId, tabId)
+          }
+        }
+        return
+      }
 
       e.preventDefault()
 
@@ -280,6 +311,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     return () => window.removeEventListener('keydown', onGlobalKeyDown)
   }, [
     useMobileLayout,
+    isDetachedWorkbench,
+    launchParams.projectId,
     isRemotePluginRestricted,
     toggleLeftCollapsed,
     toggleRightCollapsed,
@@ -466,8 +499,52 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   }
 
   useEffect(() => {
-    void bootstrap()
-  }, [bootstrap])
+    let cancelled = false
+    void bootstrap({
+      suppressOnboarding: isSecondaryWindow,
+      initialProjectId: launchParams.projectId,
+      initialSessionId: launchParams.sessionId
+    }).then(async () => {
+      if (cancelled) return
+      const ws = useWorkspaceStore.getState()
+      const targetProjectId =
+        launchParams.projectId && ws.projects.some((p) => p.id === launchParams.projectId)
+          ? launchParams.projectId
+          : ws.selectedProjectId
+      if (launchParams.sessionId && ws.sessions.some((s) => s.id === launchParams.sessionId)) {
+        await ws.selectSession(launchParams.sessionId)
+      }
+      if (cancelled || !isDetachedWorkbench || !targetProjectId) return
+      const wb = useWorkbenchStore.getState()
+      wb.ensureProject(targetProjectId)
+      if (launchParams.tab === 'diff' && launchParams.relPath) {
+        const scopedSession =
+          launchParams.sessionId &&
+          ws.sessions.some(
+            (s) => s.id === launchParams.sessionId && s.projectId === targetProjectId
+          )
+            ? launchParams.sessionId
+            : null
+        await wb
+          .openDiffTab(targetProjectId, launchParams.relPath, {
+            sessionId: scopedSession,
+            source: scopedSession ? 'session' : 'vcs'
+          })
+          .catch(() => {})
+      } else if (launchParams.tab === 'preview' && launchParams.relPath) {
+        await wb.openFilePreview(targetProjectId, launchParams.relPath).catch(() => {})
+      } else if (launchParams.tab === 'vcs') {
+        wb.setActiveTab(targetProjectId, 'builtin:vcs')
+      } else if (launchParams.tab === 'terminal') {
+        wb.setActiveTab(targetProjectId, 'builtin:terminal')
+      } else if (launchParams.tab === 'files') {
+        wb.setActiveTab(targetProjectId, 'builtin:files')
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [bootstrap, isSecondaryWindow, isDetachedWorkbench, launchParams])
 
   useEffect(() => {
     const unsubSession = transport.subscribeSessionEvents((env) => {
@@ -583,6 +660,15 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         />
         {sharedGlobalHosts}
       </>
+    )
+  }
+
+  if (isDetachedWorkbench) {
+    return (
+      <DetachedWorkbenchShell
+        requestedProjectId={launchParams.projectId}
+        globalHosts={sharedGlobalHosts}
+      />
     )
   }
 

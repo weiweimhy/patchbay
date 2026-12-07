@@ -26,12 +26,14 @@ import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/s
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type {
+  DetachedWindowTab,
   FileContentResult,
   FileDiffSummary,
   FileSearchMatch,
   FileTreeEntry,
   VcsFileStatus
 } from '@shared/types'
+import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
@@ -43,7 +45,7 @@ import {
   type WorkbenchTab
 } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { transport } from '../transport/ElectronIpcTransport'
+import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import {
   findTextMatchesInDoc,
   getFirstVisibleLineNumber,
@@ -1423,10 +1425,15 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   )
 }
 
-export const RightWorkbench: React.FC = () => {
+export interface RightWorkbenchProps {
+  isDetachedWindow?: boolean
+}
+
+export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow = false }) => {
   const { projects, sessions, selectedProjectId, activeSessionId } = useWorkspaceStore()
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const caps = useRemoteCapabilities()
+  const isLocalElectron = hasLocalIpcBridge()
   const {
     byProject,
     editorLineWrap,
@@ -2502,6 +2509,52 @@ export const RightWorkbench: React.FC = () => {
         </div>
 
         <div ref={allTabsWrapRef} className="tab-bar-overflow">
+          {canShowDetachedWindowAction({
+            isLocalElectron,
+            isRemote: caps.isRemote,
+            isDetachedWorkbench: isDetachedWindow,
+            hasProject: Boolean(selectedProject)
+          }) && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm tab-bar-popout-btn"
+              title="在独立窗口弹出审阅（双屏并行审阅 Diff / VCS / 终端，关闭辅窗不影响后台任务）"
+              aria-label="在独立窗口弹出审阅"
+              onClick={() => {
+                if (!selectedProject) return
+                const targetTab: DetachedWindowTab =
+                  activeTab?.kind === 'diff'
+                    ? 'diff'
+                    : activeTab?.kind === 'preview'
+                      ? 'preview'
+                      : activeTab?.kind === 'vcs'
+                        ? 'vcs'
+                        : activeTab?.kind === 'terminal'
+                          ? 'terminal'
+                          : 'files'
+                void transport
+                  .openDetachedWindow({
+                    role: 'workbench',
+                    projectId: selectedProject.id,
+                    sessionId: projectScopedSessionId,
+                    tab: targetTab,
+                    relPath:
+                      activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
+                        ? activeTab.relPath ?? null
+                        : null
+                  })
+                  .catch((err) => {
+                    pushToast({
+                      message: `弹出独立审阅窗失败：${err instanceof Error ? err.message : String(err)}`,
+                      tone: 'error',
+                      durationMs: 3200
+                    })
+                  })
+              }}
+            >
+              <ExternalLink size={12} />
+            </button>
+          )}
           <button
             type="button"
             className={`icon-btn icon-btn-sm tab-bar-overflow-btn ${allTabsMenuOpen ? 'is-active' : ''}`}

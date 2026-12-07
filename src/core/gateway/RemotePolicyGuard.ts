@@ -37,7 +37,7 @@ const hostOnly = new Set([
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
-  'scanCliHistory', 'importCliHistory'
+  'scanCliHistory', 'importCliHistory', 'openDetachedWindow', 'focusPrimaryWindow'
 ])
 const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
 const sessionPatch = new Set(['title', 'groupId', 'model', 'pinned', 'unread', 'tags', 'sortOrder', 'archivedAt'])

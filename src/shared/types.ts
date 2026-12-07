@@ -855,3 +855,23 @@ export interface CliHistoryImportResult {
   errorCount: number
   results: CliHistoryImportedItemResult[]
 }
+
+// ---------------- Multi-Window & Detached Review Workbench (P7.8) ----------------
+
+export type DetachedWindowRole = 'project' | 'workbench'
+export type DetachedWindowTab = 'diff' | 'files' | 'vcs' | 'terminal' | 'preview'
+
+export interface OpenDetachedWindowInput {
+  role: DetachedWindowRole
+  projectId: string
+  sessionId?: string | null
+  tab?: DetachedWindowTab
+  relPath?: string | null
+}
+
+export interface OpenDetachedWindowResult {
+  windowId: number
+  role: DetachedWindowRole
+  projectId: string
+  reused: boolean
+}

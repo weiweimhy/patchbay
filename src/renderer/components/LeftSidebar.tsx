@@ -32,11 +32,13 @@ import {
 } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
+import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useContextMenuStore, type ContextMenuItem } from '../stores/contextMenuStore'
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
+import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import {
   canAcceptDrop,
   collectSidebarTags,
@@ -1139,11 +1141,43 @@ export const LeftSidebar: React.FC = () => {
         disabledReason: caps.hostProjectsReason ?? undefined,
         children: engineChildren
       },
+      ...(canShowDetachedWindowAction({
+        isLocalElectron: hasLocalIpcBridge(),
+        isRemote: caps.isRemote
+      })
+        ? [
+            {
+              id: 'proj-open-new-window',
+              label: '在新窗口打开项目',
+              icon: <ExternalLink size={13} />,
+              dividerBefore: true,
+              onSelect: async () => {
+                try {
+                  const scopedSessionId =
+                    activeSessionId &&
+                    sessions.some((s) => s.id === activeSessionId && s.projectId === project.id)
+                      ? activeSessionId
+                      : null
+                  await transport.openDetachedWindow({
+                    role: 'project',
+                    projectId: project.id,
+                    sessionId: scopedSessionId
+                  })
+                } catch (err) {
+                  reportActionError('在新窗口打开项目失败', err)
+                }
+              }
+            }
+          ]
+        : []),
       {
         id: 'proj-open-ide',
         label: '在外部 IDE 打开',
         icon: <ExternalLink size={13} />,
-        dividerBefore: true,
+        dividerBefore: !canShowDetachedWindowAction({
+          isLocalElectron: hasLocalIpcBridge(),
+          isRemote: caps.isRemote
+        }),
         disabled: !caps.canOpenExternalIde,
         disabledReason: caps.externalIdeReason ?? undefined,
         onSelect: async () => {

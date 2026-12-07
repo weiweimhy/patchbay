@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import {
+  ArrowUpLeft,
   Bell,
   BellOff,
   ChevronRight,
@@ -12,13 +13,14 @@ import {
   ShieldAlert,
   Sparkles
 } from 'lucide-react'
+import { parseWindowLaunchParams } from '@shared/windowParams'
 import { useChatStore } from '../stores/chatStore'
 import { useLayoutStore } from '../stores/layoutStore'
 import { usePluginDockStore } from '../stores/pluginDockStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
+import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import {
   detectTitleBarPlatformMode,
   formatAltShortcut,
@@ -52,6 +54,13 @@ export const TitleBar: React.FC = () => {
   const caps = useRemoteCapabilities()
   const openConnectView = useRemoteHostStore((s) => s.openConnectView)
   const isLocalElectron = hasLocalIpcBridge()
+  const isSecondaryProjectWindow = useMemo(
+    () =>
+      isLocalElectron &&
+      parseWindowLaunchParams(typeof window !== 'undefined' ? window.location?.search : '')
+        .windowRole === 'project',
+    [isLocalElectron]
+  )
 
   const platformHint = useMemo(
     () => (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : ''),
@@ -214,6 +223,15 @@ export const TitleBar: React.FC = () => {
           <span className="brand-name">Patchbay</span>
         </div>
 
+        {isSecondaryProjectWindow && (
+          <span
+            className="detached-workbench-badge"
+            title="当前为独立项目副窗口（关闭本窗口不会退出主窗口或中断后台任务）"
+          >
+            项目副窗
+          </span>
+        )}
+
         <button
           type="button"
           className={`icon-btn titlebar-btn ${!leftCollapsed ? 'is-active' : ''}`}
@@ -264,6 +282,19 @@ export const TitleBar: React.FC = () => {
       </div>
 
       <div className="titlebar-right">
+        {isSecondaryProjectWindow && (
+          <button
+            type="button"
+            className="titlebar-pill-btn detached-return-btn"
+            title="切回并聚焦 Patchbay 主窗口"
+            aria-label="返回主窗"
+            onClick={() => void transport.focusPrimaryWindow?.().catch(() => {})}
+          >
+            <ArrowUpLeft size={13} strokeWidth={2} />
+            <span>返回主窗</span>
+          </button>
+        )}
+
         {pendingApprovals.visible && pendingApprovals.targetSessionId && (
           <button
             type="button"

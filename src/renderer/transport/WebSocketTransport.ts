@@ -1445,5 +1445,12 @@ export class WebSocketTransport implements IPatchbayTransport {
       limit
     )
 
+  openDetachedWindow = (input: Parameters<IPatchbayTransport['openDetachedWindow']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['openDetachedWindow']>>>(
+      'openDetachedWindow',
+      input
+    )
+  focusPrimaryWindow = () => this.invokeRpc<void>('focusPrimaryWindow')
+
   subscribeDesktopEvents = () => () => {}
 }
