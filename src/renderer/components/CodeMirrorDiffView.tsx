@@ -46,6 +46,9 @@ import {
 } from '../utils/codeMirrorShared'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
+  buildAdoptDiskAsBaselineConfirmOptions,
+  buildDiffRevertAllConfirmOptions,
+  canShowAdoptDiskBaselineAction,
   computeMinimalTextChange,
   detectLineEndingOrBomOnlyDiff,
   formatByteSize,
@@ -1076,20 +1079,17 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                     disabled={busy || !hasFileDiff || !allowRevert}
                     title={
                       allowRevert
-                        ? '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
+                        ? view.externalConflict
+                          ? '高危警告：检测到外部手改冲突，全部回撤将覆盖外部修改（自动备份至 trash/）'
+                          : '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
                         : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
                     }
                     onClick={() => {
                       if (!allowRevert) return
                       void (async () => {
-                        const confirmed = await confirmAction({
-                          title: '确认全部回撤（安全护栏）',
-                          message: `即将把 ${relPath} 全部回撤到 Session Baseline。回撤前会自动将当前磁盘版本备份至私有 trash/ 目录，随后可点击 Undo 一键恢复。`,
-                          details: [relPath],
-                          confirmLabel: '确认全部回撤',
-                          cancelLabel: '取消',
-                          tone: 'danger'
-                        })
+                        const confirmed = await confirmAction(
+                          buildDiffRevertAllConfirmOptions(relPath, Boolean(view.externalConflict))
+                        )
                         if (!confirmed) return
                         await runAction(onRevertAll)
                       })()
@@ -1173,15 +1173,45 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       {/* External Disk Conflict Banner */}
       {view.externalConflict && (
         <div className="diff-notice-banner diff-notice-warn">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <AlertTriangle size={13} />
-            检测到外部程序或新 Turn 修改了磁盘文件，已保留旧 Baseline。
+          <span className="diff-notice-warn-text">
+            <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+            <span>
+              检测到外部程序或新 Turn 修改了磁盘文件，已保留旧 Baseline；全部回撤将覆盖外部改动。
+            </span>
           </span>
-          {onRefresh && (
-            <button type="button" disabled={busy} onClick={() => void runAction(onRefresh)}>
-              刷新磁盘视图
-            </button>
-          )}
+          <div className="diff-notice-actions">
+            {onRefresh && (
+              <button type="button" disabled={busy} onClick={() => void runAction(onRefresh)}>
+                刷新磁盘视图
+              </button>
+            )}
+            {canShowAdoptDiskBaselineAction({
+              externalConflict: Boolean(view.externalConflict),
+              canMutateSession,
+              allowRevert,
+              hasAcceptAll: Boolean(onAcceptAll)
+            }) && (
+              <button
+                type="button"
+                className="diff-notice-adopt-btn"
+                disabled={busy}
+                title="保留当前磁盘内容（含外部手改）并确认为新的 Session Baseline"
+                onClick={() => {
+                  if (!allowRevert) return
+                  void (async () => {
+                    const confirmed = await confirmAction(
+                      buildAdoptDiskAsBaselineConfirmOptions(relPath)
+                    )
+                    if (!confirmed) return
+                    await runAction(onAcceptAll)
+                  })()
+                }}
+              >
+                <Check size={12} />
+                采纳当前磁盘为新基线
+              </button>
+            )}
+          </div>
         </div>
       )}
 

@@ -8,6 +8,7 @@ import type {
   VcsFileStatus
 } from '@shared/types'
 import { stripBomAndNormalizeNewlines } from './codeMirrorShared'
+import type { ConfirmActionOptions } from './uiPrimitiveStores'
 
 export type FileIconTone =
   | 'ts'
@@ -837,4 +838,65 @@ export function saveWorkbenchEditorPrefs(
   } catch {
     // Ignore storage quota errors
   }
+}
+
+/**
+ * Builds the ConfirmDialog options for "全部回撤" in CodeMirrorDiffView.
+ * Upgrades to a high-risk external-edit conflict warning when `externalConflict` is true.
+ */
+export function buildDiffRevertAllConfirmOptions(
+  relPath: string,
+  externalConflict: boolean
+): ConfirmActionOptions {
+  if (externalConflict) {
+    return {
+      title: '高危警告：外部手改冲突 — 确认全部回撤',
+      message:
+        '检测到磁盘文件在基线外被外部编辑器/用户修改，全部回撤将覆盖这些外部改动；系统会先将当前磁盘备份至私有 trash/ 以支持 Undo，但更建议先刷新磁盘视图或逐 Hunk 回撤。',
+      details: [
+        relPath,
+        '更安全的做法：先点击「刷新磁盘视图」确认差异，或点击「采纳当前磁盘为新基线」保留外部修改。'
+      ],
+      confirmLabel: '仍要覆盖并全部回撤',
+      cancelLabel: '取消',
+      tone: 'danger'
+    }
+  }
+
+  return {
+    title: '确认全部回撤（安全护栏）',
+    message: `即将把 ${relPath} 全部回撤到 Session Baseline。回撤前会自动将当前磁盘版本备份至私有 trash/ 目录，随后可点击 Undo 一键恢复。`,
+    details: [relPath],
+    confirmLabel: '确认全部回撤',
+    cancelLabel: '取消',
+    tone: 'danger'
+  }
+}
+
+/**
+ * Builds the ConfirmDialog options for "采纳当前磁盘为新基线" in the external conflict banner.
+ */
+export function buildAdoptDiskAsBaselineConfirmOptions(relPath: string): ConfirmActionOptions {
+  return {
+    title: '采纳当前磁盘为新基线',
+    message: `即将把 ${relPath} 当前磁盘内容（含外部编辑器/用户手动修改）确认为新的 Session Baseline，并消除外部冲突告警。不会改写磁盘文件，且仍可通过 Undo 撤销基线更新。`,
+    details: [relPath],
+    confirmLabel: '采纳为新基线',
+    cancelLabel: '取消',
+    tone: 'primary'
+  }
+}
+
+/**
+ * Determines whether the "采纳当前磁盘为新基线" action should be shown in the external conflict banner.
+ */
+export function canShowAdoptDiskBaselineAction(input: {
+  externalConflict: boolean
+  canMutateSession: boolean
+  allowRevert: boolean
+  hasAcceptAll: boolean
+}): boolean {
+  return Boolean(
+    input.externalConflict && input.canMutateSession && input.allowRevert && input.hasAcceptAll
+  )
 }

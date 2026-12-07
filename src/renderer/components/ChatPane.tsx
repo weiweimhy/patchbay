@@ -21,6 +21,7 @@ import {
   FileText,
   GitBranch,
   Hand,
+  ListOrdered,
   Loader2,
   Minimize2,
   Paperclip,
@@ -112,9 +113,11 @@ import {
   type QueuedPromptItem
 } from '../utils/followUpQueueStore'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
+import { buildTurnOutline, type TurnOutlineItem } from '../utils/turnOutline'
 import { HandoffDrawer } from './HandoffDrawer'
 import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
+import { TurnOutlinePopover } from './TurnOutlinePopover'
 import { WorkflowCanvas } from './WorkflowCanvas'
 
 const CHAT_MESSAGE_GAP = 18
@@ -1111,6 +1114,8 @@ export const ChatPane: React.FC = () => {
   const [tagDraft, setTagDraft] = useState('')
   const [tagSubmitting, setTagSubmitting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
+  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
   const [exportOpts, setExportOpts] = useState({
     includeThinking: false,
     includeToolCalls: true,
@@ -1192,23 +1197,27 @@ export const ChatPane: React.FC = () => {
   }, [quickModeOpen])
 
   useEffect(() => {
-    if (!tagsOpen && !exportOpen) return
+    if (!tagsOpen && !exportOpen && !outlineOpen) return
     const onPointerDown = (e: MouseEvent) => {
       if (headerPopoverRootRef.current && headerPopoverRootRef.current.contains(e.target as Node)) {
         return
       }
       setTagsOpen(false)
       setExportOpen(false)
+      setOutlineOpen(false)
     }
-    const popEsc = pushModalEscape(() => {
-      setTagsOpen(false)
-      setExportOpen(false)
-    })
     window.addEventListener('mousedown', onPointerDown, true)
     return () => {
       window.removeEventListener('mousedown', onPointerDown, true)
-      popEsc()
     }
+  }, [tagsOpen, exportOpen, outlineOpen])
+
+  useEffect(() => {
+    if (!tagsOpen && !exportOpen) return
+    return pushModalEscape(() => {
+      setTagsOpen(false)
+      setExportOpen(false)
+    })
   }, [tagsOpen, exportOpen])
 
   const handleComposerError = useCallback(
@@ -1222,6 +1231,7 @@ export const ChatPane: React.FC = () => {
     () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
     [activeSessionId, messagesBySession]
   )
+  const turnOutlineItems = useMemo(() => buildTurnOutline(messages), [messages])
   const seededPromptHistory = useMemo(
     () => messages.filter((m) => m.role === 'user').map((m) => m.content),
     [messages]
@@ -1391,6 +1401,8 @@ export const ChatPane: React.FC = () => {
     setSearchQuery('')
     setActiveSearchIndex(-1)
     setSearchPulse(null)
+    setOutlineOpen(false)
+    setActiveOutlineMessageId(null)
     setInterruptingQueueItemId(null)
     setRestartingStalled(false)
     if (activeSessionId) {
@@ -2025,20 +2037,51 @@ export const ChatPane: React.FC = () => {
     }, SEARCH_PULSE_DURATION_MS)
   }, [])
 
-  const navigateToSearchMatch = useCallback(
-    (targetIdx: number) => {
-      if (targetIdx < 0 || targetIdx >= searchMatches.length) {
-        setActiveSearchIndex(-1)
-        return
-      }
-      const match = searchMatches[targetIdx]!
-      setActiveSearchIndex(targetIdx)
+  useEffect(() => {
+    if (outlineOpen && turnOutlineItems.length === 0) {
+      setOutlineOpen(false)
+    }
+  }, [outlineOpen, turnOutlineItems.length])
+
+  const jumpToMessageIndex = useCallback(
+    (
+      messageIndex: number,
+      messageId: string,
+      align: 'start' | 'center' = 'center',
+      preferSmooth = false
+    ) => {
+      if (messageIndex < 0 || messageIndex >= messages.length) return
       cancelTwoStageBottom()
       pendingRestoreSessionRef.current = null
       isNearBottomRef.current = false
       programmaticScrollRef.current = true
-      scrollToMessageIndex(match.messageIndex, 'center')
-      triggerSearchPulse(match.messageId)
+
+      const container = scrollRef.current
+      let usedSmooth = false
+      if (preferSmooth && container) {
+        const existingNode = container.querySelector<HTMLElement>(
+          `[data-msg-id="${CSS.escape(messageId)}"]`
+        )
+        if (existingNode && typeof container.scrollTo === 'function') {
+          const cRect = container.getBoundingClientRect()
+          const nRect = existingNode.getBoundingClientRect()
+          const itemTop = container.scrollTop + (nRect.top - cRect.top)
+          const desiredTop =
+            align === 'center'
+              ? Math.max(0, itemTop - container.clientHeight / 2 + nRect.height / 2)
+              : Math.max(0, itemTop - 16)
+          if (Math.abs(desiredTop - container.scrollTop) <= Math.max(800, container.clientHeight * 2.5)) {
+            container.scrollTo({ top: desiredTop, behavior: 'smooth' })
+            usedSmooth = true
+          }
+        }
+      }
+
+      if (!usedSmooth) {
+        scrollToMessageIndex(messageIndex, align)
+      }
+      triggerSearchPulse(messageId)
+
       if (programmaticResetRafRef.current !== null) {
         window.cancelAnimationFrame(programmaticResetRafRef.current)
       }
@@ -2063,10 +2106,32 @@ export const ChatPane: React.FC = () => {
       activeSessionId,
       cancelTwoStageBottom,
       captureScrollAnchor,
+      messages.length,
       scrollToMessageIndex,
-      searchMatches,
       triggerSearchPulse
     ]
+  )
+
+  const navigateToSearchMatch = useCallback(
+    (targetIdx: number) => {
+      if (targetIdx < 0 || targetIdx >= searchMatches.length) {
+        setActiveSearchIndex(-1)
+        return
+      }
+      const match = searchMatches[targetIdx]!
+      setActiveSearchIndex(targetIdx)
+      jumpToMessageIndex(match.messageIndex, match.messageId, 'center', false)
+    },
+    [jumpToMessageIndex, searchMatches]
+  )
+
+  const handleSelectOutlineTurn = useCallback(
+    (item: TurnOutlineItem) => {
+      setOutlineOpen(false)
+      setActiveOutlineMessageId(item.messageId)
+      jumpToMessageIndex(item.messageIndex, item.messageId, 'start', true)
+    },
+    [jumpToMessageIndex]
   )
 
   const stepSearchMatch = useCallback(
@@ -2087,6 +2152,7 @@ export const ChatPane: React.FC = () => {
   const openSearch = useCallback(() => {
     setTagsOpen(false)
     setExportOpen(false)
+    setOutlineOpen(false)
     setSearchOpen(true)
     window.requestAnimationFrame(() => {
       searchInputRef.current?.focus()
@@ -3175,6 +3241,33 @@ export const ChatPane: React.FC = () => {
           <div className="chat-header-right">
             <button
               type="button"
+              className={`ghost chat-outline-toggle ${outlineOpen ? 'is-active' : ''}`}
+              disabled={turnOutlineItems.length === 0}
+              title={
+                turnOutlineItems.length === 0
+                  ? '当前会话暂无可跳转轮次'
+                  : `长会话轮次大纲（共 ${turnOutlineItems.length} 轮，支持快筛与键盘跳转）`
+              }
+              aria-label={`大纲（${turnOutlineItems.length}）`}
+              aria-haspopup="listbox"
+              aria-expanded={outlineOpen}
+              onClick={() => {
+                if (turnOutlineItems.length === 0) return
+                const nextOpen = !outlineOpen
+                setOutlineOpen(nextOpen)
+                setTagsOpen(false)
+                setExportOpen(false)
+                if (nextOpen) {
+                  setSearchOpen(false)
+                }
+              }}
+            >
+              <ListOrdered size={13} />
+              <span>大纲（{turnOutlineItems.length}）</span>
+            </button>
+
+            <button
+              type="button"
               className={`icon-btn ${searchOpen ? 'is-active' : ''}`}
               title="搜索当前会话消息 (Ctrl+F)"
               aria-label="搜索当前会话消息"
@@ -3199,6 +3292,7 @@ export const ChatPane: React.FC = () => {
                 setTagsOpen((v) => !v)
                 setExportOpen(false)
                 setSearchOpen(false)
+                setOutlineOpen(false)
               }}
             >
               <Tag size={14} />
@@ -3229,12 +3323,22 @@ export const ChatPane: React.FC = () => {
                 setExportOpen((v) => !v)
                 setTagsOpen(false)
                 setSearchOpen(false)
+                setOutlineOpen(false)
               }}
             >
               <Download size={14} />
             </button>
           </div>
         </div>
+
+        {/* Long-Session Turn Outline Popover (P7.4) */}
+        <TurnOutlinePopover
+          open={outlineOpen}
+          items={turnOutlineItems}
+          activeMessageId={activeOutlineMessageId}
+          onSelect={handleSelectOutlineTurn}
+          onClose={() => setOutlineOpen(false)}
+        />
 
         {/* Lightweight In-Session Search Bar (Ctrl+F) */}
         {searchOpen && (
