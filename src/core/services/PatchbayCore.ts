@@ -30,6 +30,9 @@ import type {
   AddApprovalRuleInput,
   ApprovalAuditEntry,
   ApprovalRule,
+  BackupArchiveInfo,
+  BackupExportResult,
+  BackupStatus,
   CacheStats,
   ChatMessage,
   CreateGlobalPluginInput,
@@ -58,6 +61,8 @@ import type {
   Project,
   ProjectGroup,
   RemoveApprovalRuleInput,
+  RestoreBackupResult,
+  RestoreBackupSource,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -98,6 +103,7 @@ import {
   normalizeRulePattern
 } from '../approval/ApprovalRuleEngine'
 import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
+import { DataBackupService } from '../backup/DataBackupService'
 import { DEFAULT_WATCHDOG_SETTINGS, SettingsStore } from '../config/SettingsStore'
 import { PatchbayDatabase } from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
@@ -126,6 +132,7 @@ export interface PatchbayCoreOptions {
   gatewayStaticDir?: string | null
   gatewayAuthTimeoutMs?: number
   appVersion?: string
+  now?: () => number
   dataRoot?: string
   inMemoryDb?: boolean
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
@@ -199,6 +206,8 @@ export class PatchbayCore {
   public readonly analytics: UsageAnalyticsService
   public readonly externalIde: ExternalIdeService
   public readonly turnWatchdog: TurnWatchdog
+  public readonly backup: DataBackupService
+  private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
@@ -277,6 +286,13 @@ export class PatchbayCore {
     this.externalIde =
       options?.externalIdeService ??
       new ExternalIdeService(this.settings, options?.externalIdeDeps)
+    this.backup = new DataBackupService({
+      paths: this.paths,
+      database: this.database,
+      settings: this.settings,
+      appVersion: options?.appVersion ?? '0.1.0',
+      now: options?.now
+    })
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
@@ -1901,6 +1917,83 @@ export class PatchbayCore {
     return this.externalIde.testLaunch(config)
   }
 
+  // ---------------- Local Data Backup, Integrity Check & Safe Restore (P7.6) ----------------
+
+  getBackupStatus(): BackupStatus {
+    this.assertNotClosing()
+    return this.backup.getStatus()
+  }
+
+  listBackups(): BackupArchiveInfo[] {
+    this.assertNotClosing()
+    return this.backup.listBackups()
+  }
+
+  createBackupNow(): Promise<BackupArchiveInfo> {
+    this.assertNotClosing()
+    return this.backup.createBackupNow()
+  }
+
+  runAutoBackupIfDue(opts?: { force?: boolean }): Promise<BackupArchiveInfo | null> {
+    if (this.disposePromise || this.dbClosed) return Promise.resolve(null)
+    return this.backup.runAutoBackupIfDue(opts)
+  }
+
+  exportBackupArchive(destPath?: string): Promise<BackupExportResult> {
+    this.assertNotClosing()
+    const targetPath =
+      destPath && destPath.trim()
+        ? destPath.trim()
+        : path.join(this.paths.backupsDir, this.backup.getDefaultExportFileName())
+    return this.backup.exportArchiveToPath(targetPath)
+  }
+
+  async restoreBackupArchive(source?: RestoreBackupSource): Promise<RestoreBackupResult> {
+    this.assertNotClosing()
+    if (this.getActiveTaskSummary().totalActiveCount > 0) {
+      throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+    }
+    if (!source || (!source.fileName && !source.filePath)) {
+      throw new Error('未指定待还原的备份文件。')
+    }
+    const result = await this.backup.restoreFromArchive(source)
+    if (result.hotReloaded) {
+      this.modelsBySession.clear()
+      this.rateLimitBySession.clear()
+      this.approvalsBySession.clear()
+      this.sessionApprovalRules.clear()
+      this.recoverableErrorsBySession.clear()
+      this.resolvedApprovals.clear()
+      this.modeVersionBySession.clear()
+      const refreshedSettings = this.settings.get()
+      for (const listener of this.settingsListeners) {
+        try {
+          listener(refreshedSettings)
+        } catch {
+          // Ignore individual listener failures
+        }
+      }
+    }
+    return result
+  }
+
+  startBackupMaintenance(patrolIntervalMs = 30 * 60 * 1000): void {
+    if (this.disposePromise || this.dbClosed || this.database.inMemory) return
+    const runIfIdle = (): void => {
+      if (this.disposePromise || this.dbClosed) return
+      if (this.getActiveTaskSummary().totalActiveCount > 0) return
+      void this.runAutoBackupIfDue().catch(() => {
+        // Non-critical background backup failure never interrupts user workflow
+      })
+    }
+    runIfIdle()
+    if (this.backupPatrolTimer) {
+      clearInterval(this.backupPatrolTimer)
+    }
+    this.backupPatrolTimer = setInterval(runIfIdle, Math.max(60_000, patrolIntervalMs))
+    this.backupPatrolTimer.unref?.()
+  }
+
   private recordEngineQuota(
     engine: EngineId,
     rateLimit: RateLimitInfo,
@@ -1944,6 +2037,10 @@ export class PatchbayCore {
   dispose(): Promise<void> {
     if (!this.disposePromise) {
       this.disposePromise = Promise.resolve().then(async () => {
+        if (this.backupPatrolTimer) {
+          clearInterval(this.backupPatrolTimer)
+          this.backupPatrolTimer = null
+        }
         this.turnWatchdog.dispose()
         await this.gateway.stop()
         this.clearPendingWorkflowApprovals({})
@@ -1951,7 +2048,8 @@ export class PatchbayCore {
           () => this.workflows.dispose(),
           () => this.terminals.disposeAllAsync(),
           () => this.adapters.agy.disposeAll(),
-          () => this.adapters.codex.disposeAll()
+          () => this.adapters.codex.disposeAll(),
+          () => this.backup.waitForIdle()
         ].map(async (cleanup) => cleanup()))
         this.closeDatabase()
       })
@@ -1960,6 +2058,10 @@ export class PatchbayCore {
   }
 
   forceCleanupSync(): void {
+    if (this.backupPatrolTimer) {
+      clearInterval(this.backupPatrolTimer)
+      this.backupPatrolTimer = null
+    }
     this.turnWatchdog.dispose()
     this.gateway.forceStopSync()
     this.clearPendingWorkflowApprovals({})

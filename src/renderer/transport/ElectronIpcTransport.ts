@@ -237,6 +237,16 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   runTtlCleanup = (options?: Parameters<IPatchbayTransport['runTtlCleanup']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['runTtlCleanup']>>('runTtlCleanup', options)
 
+  getBackupStatus = () =>
+    invoke<ReturnType<IPatchbayTransport['getBackupStatus']>>('getBackupStatus')
+  listBackups = () => invoke<ReturnType<IPatchbayTransport['listBackups']>>('listBackups')
+  createBackupNow = () =>
+    invoke<ReturnType<IPatchbayTransport['createBackupNow']>>('createBackupNow')
+  exportBackupArchive = () =>
+    invoke<ReturnType<IPatchbayTransport['exportBackupArchive']>>('exportBackupArchive')
+  restoreBackupArchive = (source?: Parameters<IPatchbayTransport['restoreBackupArchive']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['restoreBackupArchive']>>('restoreBackupArchive', source)
+
   listWorkflowTemplates = () =>
     invoke<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>('listWorkflowTemplates')
   reloadWorkflowTemplates = () =>

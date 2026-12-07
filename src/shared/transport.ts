@@ -16,6 +16,9 @@ import type {
 import type {
   AddApprovalRuleInput,
   ApprovalRule,
+  BackupArchiveInfo,
+  BackupExportResult,
+  BackupStatus,
   CacheStats,
   ChatMessage,
   CreateGlobalPluginInput,
@@ -43,6 +46,8 @@ import type {
   Project,
   ProjectGroup,
   RemoveApprovalRuleInput,
+  RestoreBackupResult,
+  RestoreBackupSource,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -266,6 +271,13 @@ export interface IPatchbayTransport {
   // TTL & Cache Management
   getCacheStats(): Promise<CacheStats>
   runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): Promise<TtlCleanupResult>
+
+  // Local Data Backup, Integrity Check & Safe Restore (P7.6 - Host Local IPC Only, L3 denied remotely)
+  getBackupStatus(): Promise<BackupStatus>
+  listBackups(): Promise<BackupArchiveInfo[]>
+  createBackupNow(): Promise<BackupArchiveInfo>
+  exportBackupArchive(): Promise<BackupExportResult>
+  restoreBackupArchive(source?: RestoreBackupSource): Promise<RestoreBackupResult>
 
   // Cross-Agent Workflow Orchestration & Shared Handoffs (P2.1b)
   listWorkflowTemplates(): Promise<WorkflowTemplate[]>

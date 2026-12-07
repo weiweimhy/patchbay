@@ -35,7 +35,8 @@ const hostWrites = new Set([
 const hostOnly = new Set([
   'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'openExternalUrl', 'getGatewayStatus',
   'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices', 'revokePairedDevice',
-  'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules'
+  'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules',
+  'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive'
 ])
 const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
 const sessionPatch = new Set(['title', 'groupId', 'model', 'pinned', 'unread', 'tags', 'sortOrder', 'archivedAt'])

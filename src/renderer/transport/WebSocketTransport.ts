@@ -1264,6 +1264,22 @@ export class WebSocketTransport implements IPatchbayTransport {
   runTtlCleanup = (options?: Parameters<IPatchbayTransport['runTtlCleanup']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['runTtlCleanup']>>>('runTtlCleanup', options)
 
+  getBackupStatus = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getBackupStatus']>>>('getBackupStatus')
+  listBackups = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listBackups']>>>('listBackups')
+  createBackupNow = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createBackupNow']>>>('createBackupNow')
+  exportBackupArchive = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['exportBackupArchive']>>>(
+      'exportBackupArchive'
+    )
+  restoreBackupArchive = (source?: Parameters<IPatchbayTransport['restoreBackupArchive']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['restoreBackupArchive']>>>(
+      'restoreBackupArchive',
+      source
+    )
+
   listWorkflowTemplates = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>>(
       'listWorkflowTemplates'

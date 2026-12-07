@@ -406,12 +406,17 @@ if (!hasSingleInstanceLock) {
       })
     }
 
-    // Startup idle-time tiered TTL cleanup (never touches pinned/neverExpire or usage_records)
+    // Startup idle-time tiered TTL cleanup & automatic rotating backup patrol
     idleTtlTimer = setTimeout(() => {
       try {
         core?.runTtlCleanup()
       } catch {
         // ignore non-critical background GC error
+      }
+      try {
+        core?.startBackupMaintenance()
+      } catch {
+        // ignore non-critical background backup patrol error
       }
     }, 8000)
 

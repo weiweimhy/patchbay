@@ -15,6 +15,7 @@ import {
 import type { PatchbayCore } from '@core/services/PatchbayCore'
 import type {
   MarkdownExportOptions,
+  RestoreBackupSource,
   UsageAnalyticsQuery,
   UsageExportFormat
 } from '@shared/types'
@@ -84,6 +85,9 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'closeTerminal',
   'getCacheStats',
   'runTtlCleanup',
+  'getBackupStatus',
+  'listBackups',
+  'createBackupNow',
   'listWorkflowTemplates',
   'reloadWorkflowTemplates',
   'startWorkflow',
@@ -307,6 +311,70 @@ export function registerIpcBridge(core: PatchbayCore, getWindow: () => BrowserWi
             }
           }
           return { ok: true, data: exported }
+        }
+
+        if (method === 'exportBackupArchive') {
+          const win = getWindow()
+          const defaultName = core.backup.getDefaultExportFileName()
+          const saveOpts = {
+            title: '导出 Patchbay 本地备份归档',
+            defaultPath: defaultName,
+            filters: [{ name: 'Patchbay Backup (*.patchbay-backup.json.gz)', extensions: ['gz'] }]
+          }
+          const res = win
+            ? await dialog.showSaveDialog(win, saveOpts)
+            : await dialog.showSaveDialog(saveOpts)
+          if (res.canceled || !res.filePath) {
+            return {
+              ok: true,
+              data: {
+                canceled: true,
+                fileName: null,
+                savedPath: null,
+                sizeBytes: 0,
+                createdAt: Date.now()
+              }
+            }
+          }
+          const suffix = '.patchbay-backup.json.gz'
+          const targetPath = res.filePath.toLowerCase().endsWith(suffix)
+            ? res.filePath
+            : `${res.filePath.replace(/\.gz$/i, '')}${suffix}`
+          const exported = await core.exportBackupArchive(targetPath)
+          return { ok: true, data: exported }
+        }
+
+        if (method === 'restoreBackupArchive') {
+          const source = (args[0] ?? undefined) as RestoreBackupSource | undefined
+          if (source && (source.fileName || source.filePath)) {
+            const restored = await core.restoreBackupArchive(source)
+            return { ok: true, data: restored }
+          }
+          const win = getWindow()
+          const openOpts = {
+            title: '选择 Patchbay 备份归档文件还原',
+            properties: ['openFile' as const],
+            filters: [{ name: 'Patchbay Backup (*.patchbay-backup.json.gz)', extensions: ['gz'] }]
+          }
+          const res = win
+            ? await dialog.showOpenDialog(win, openOpts)
+            : await dialog.showOpenDialog(openOpts)
+          if (res.canceled || !res.filePaths[0]) {
+            return {
+              ok: true,
+              data: {
+                restored: false,
+                canceled: true,
+                requiresRestart: false,
+                hotReloaded: false,
+                preRestoreBackup: null,
+                restoredFrom: null,
+                message: '已取消还原'
+              }
+            }
+          }
+          const restored = await core.restoreBackupArchive({ filePath: res.filePaths[0] })
+          return { ok: true, data: restored }
         }
 
         if (method === 'openExternalUrl') {

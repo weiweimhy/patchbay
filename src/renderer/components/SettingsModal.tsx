@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Archive,
   BarChart3,
   Bell,
   Check,
@@ -9,6 +10,8 @@ import {
   ChevronRight,
   Clock,
   Code2,
+  Database,
+  Download,
   Gauge,
   HardDrive,
   Play,
@@ -20,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X
 } from 'lucide-react'
@@ -27,6 +31,9 @@ import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
   ApprovalRuleKind,
   ApprovalRuleMatchType,
+  BackupArchiveInfo,
+  BackupRecordKind,
+  BackupStatus,
   CacheStats,
   DesktopCloseBehavior,
   ExternalIdePresetId,
@@ -80,6 +87,20 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+function formatBackupKindLabel(kind: BackupRecordKind): string {
+  if (kind === 'pre-restore') return '还原前应急'
+  if (kind === 'manual') return '手动备份'
+  return '自动轮转'
+}
+
+function formatBackupTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleString()
+  } catch {
+    return String(ts)
+  }
+}
+
 const FALLBACK_IDE_PRESETS: Array<{ id: ExternalIdePresetId; label: string; subtitle: string }> = [
   { id: 'vscode', label: 'VS Code', subtitle: '自动探测 Code.exe' },
   { id: 'antigravity', label: 'Antigravity IDE', subtitle: '自动探测 Antigravity' },
@@ -96,7 +117,7 @@ const SETTINGS_NAV: Array<{
   { id: 'general', label: '环境与 IDE', hint: 'CLI 探针 · 外部 IDE · SVN', icon: SlidersHorizontal },
   { id: 'context', label: '上下文与压缩', hint: '双阈值自动压缩策略', icon: Gauge },
   { id: 'usage', label: '全局用量与配额', hint: '跨项目账本与配额窗口', icon: BarChart3 },
-  { id: 'cache', label: '缓存与清理', hint: '私有目录与 TTL 治理', icon: HardDrive },
+  { id: 'cache', label: '缓存与备份', hint: '私有目录 · TTL · 数据备份', icon: HardDrive },
   { id: 'remote', label: '远程访问', hint: '本地安全网关与隧道', icon: Radio }
 ]
 
@@ -113,6 +134,7 @@ export const SettingsModal: React.FC = () => {
     setOnboardingOpen,
     updateSettings,
     refreshProbe,
+    refreshWorkspace,
     selectSession
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
@@ -162,6 +184,12 @@ export const SettingsModal: React.FC = () => {
   const [cleaning, setCleaning] = useState(false)
   const [cleanupResult, setCleanupResult] = useState<TtlCleanupResult | null>(null)
   const [pendingWarningsOpen, setPendingWarningsOpen] = useState(true)
+
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null)
+  const [backupList, setBackupList] = useState<BackupArchiveInfo[]>([])
+  const [backupLoading, setBackupLoading] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupNotice, setBackupNotice] = useState<{ ok: boolean; text: string } | null>(null)
 
   const [remoteGatewayDirty, setRemoteGatewayDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -224,6 +252,31 @@ export const SettingsModal: React.FC = () => {
     }
   }, [])
 
+  const loadBackupData = useCallback(async () => {
+    if (isReadOnlyRemote) {
+      setBackupStatus(null)
+      setBackupList([])
+      setBackupLoading(false)
+      return
+    }
+    setBackupLoading(true)
+    try {
+      const [status, list] = await Promise.all([
+        transport.getBackupStatus(),
+        transport.listBackups()
+      ])
+      setBackupStatus(status)
+      setBackupList(list)
+    } catch (err) {
+      setBackupNotice({
+        ok: false,
+        text: `加载备份状态失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setBackupLoading(false)
+    }
+  }, [isReadOnlyRemote])
+
   const refreshIdePresets = useCallback(async () => {
     setProbingIde(true)
     try {
@@ -257,10 +310,12 @@ export const SettingsModal: React.FC = () => {
       setRemoteGatewayDirty(false)
       setSaveMessage(null)
       setCleanupResult(null)
+      setBackupNotice(null)
       void loadCacheStats()
+      void loadBackupData()
       void refreshIdePresets()
     }
-  }, [settingsOpen, settings, hydrateFromSettings, loadCacheStats, refreshIdePresets])
+  }, [settingsOpen, settings, hydrateFromSettings, loadCacheStats, loadBackupData, refreshIdePresets])
 
   // Keep overridesText in sync when editing in visual mode
   const visualRowsValidation = useMemo(() => rowsToOverridesRecord(overrideRows), [overrideRows])
@@ -479,6 +534,131 @@ export const SettingsModal: React.FC = () => {
     [isReadOnlyRemote, ruleMutating, syncSettingsFromCore]
   )
 
+  const handleUpdateBackupPolicy = useCallback(
+    async (patch: Partial<{ autoEnabled: boolean; keepCount: number; intervalHours: number }>) => {
+      if (isReadOnlyRemote || backupBusy) return
+      setBackupBusy(true)
+      setBackupNotice(null)
+      try {
+        const current = settings?.backup ?? { autoEnabled: true, keepCount: 7, intervalHours: 24 }
+        await updateSettings({
+          backup: {
+            ...current,
+            ...patch
+          }
+        })
+        await loadBackupData()
+      } catch (err) {
+        setBackupNotice({
+          ok: false,
+          text: err instanceof Error ? err.message : String(err)
+        })
+      } finally {
+        setBackupBusy(false)
+      }
+    },
+    [isReadOnlyRemote, backupBusy, settings?.backup, updateSettings, loadBackupData]
+  )
+
+  const handleCreateBackupNow = useCallback(async () => {
+    if (isReadOnlyRemote || backupBusy) return
+    setBackupBusy(true)
+    setBackupNotice(null)
+    try {
+      const created = await transport.createBackupNow()
+      await loadBackupData()
+      setBackupNotice({
+        ok: true,
+        text: `已创建本地热备份：${created.fileName}（${formatBytes(created.sizeBytes)}）`
+      })
+    } catch (err) {
+      setBackupNotice({
+        ok: false,
+        text: `立即备份失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setBackupBusy(false)
+    }
+  }, [isReadOnlyRemote, backupBusy, loadBackupData])
+
+  const handleExportBackupArchive = useCallback(async () => {
+    if (isReadOnlyRemote || backupBusy) return
+    setBackupBusy(true)
+    setBackupNotice(null)
+    try {
+      const res = await transport.exportBackupArchive()
+      if (res.canceled || !res.savedPath) {
+        return
+      }
+      setBackupNotice({
+        ok: true,
+        text: `已导出脱敏归档（${formatBytes(res.sizeBytes)}）：${res.savedPath}`
+      })
+    } catch (err) {
+      setBackupNotice({
+        ok: false,
+        text: `导出备份包失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setBackupBusy(false)
+    }
+  }, [isReadOnlyRemote, backupBusy])
+
+  const handleRestoreBackup = useCallback(
+    async (fileName?: string) => {
+      if (isReadOnlyRemote || backupBusy) return
+      const confirmed = await confirmAction({
+        title: fileName ? '确认从此历史备份还原数据？' : '确认从外部备份包还原数据？',
+        message: fileName
+          ? `即将使用「${fileName}」覆盖当前本地数据库与配置文件。`
+          : '即将选择本地 .patchbay-backup.json.gz 归档文件并覆盖当前本地数据库与配置文件。',
+        details: [
+          '还原前将严格校验 gzip 结构、dbSha256、settingsSha256 与 SQLite PRAGMA quick_check。',
+          '所有校验通过后，系统会先为当前运行库自动拍一份 pre-restore 应急备份再执行替换。',
+          '为确保远端安全，备份包不包含也不导入已配对远端设备凭据，远端网关将保持关闭态。'
+        ],
+        confirmLabel: '确认安全还原',
+        tone: 'danger'
+      })
+      if (!confirmed) return
+
+      setBackupBusy(true)
+      setBackupNotice(null)
+      try {
+        const res = await transport.restoreBackupArchive(fileName ? { fileName } : undefined)
+        if (res.canceled) return
+        if (res.hotReloaded) {
+          await Promise.all([refreshWorkspace(), syncSettingsFromCore(), loadCacheStats()])
+          const latestSettings = useWorkspaceStore.getState().settings
+          if (latestSettings) {
+            hydrateFromSettings(latestSettings)
+          }
+        }
+        await loadBackupData()
+        setBackupNotice({
+          ok: res.restored,
+          text: res.message
+        })
+      } catch (err) {
+        setBackupNotice({
+          ok: false,
+          text: `还原失败（当前数据未被修改）：${err instanceof Error ? err.message : String(err)}`
+        })
+      } finally {
+        setBackupBusy(false)
+      }
+    },
+    [
+      isReadOnlyRemote,
+      backupBusy,
+      refreshWorkspace,
+      syncSettingsFromCore,
+      loadCacheStats,
+      hydrateFromSettings,
+      loadBackupData
+    ]
+  )
+
   const handleRequestClose = useCallback(async () => {
     if (saving) return
     if (hasAnyDirty && !isReadOnlyRemote) {
@@ -534,6 +714,7 @@ export const SettingsModal: React.FC = () => {
     setSettingsTab(tab)
     if (tab === 'cache') {
       void loadCacheStats()
+      void loadBackupData()
     }
   }
 
@@ -1976,6 +2157,217 @@ export const SettingsModal: React.FC = () => {
                         )}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Local Data Backup, SQLite Integrity Self-Check & Safe Restore (P7.6) */}
+                <div className="settings-section-head" style={{ marginTop: 18 }}>
+                  <div>
+                    <h3 className="settings-section-title">数据备份与恢复</h3>
+                    <p className="settings-section-desc">
+                      启动与空闲期自动轮转热备至私有 <code>backups/</code> 目录；导出归档自动剥离远端配对凭据并附带 SHA256 校验，还原前强制留存 <code>pre-restore</code> 应急快照。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isReadOnlyRemote || backupLoading || backupBusy}
+                    title={isReadOnlyRemote ? caps.hostSettingsReason ?? '仅本机主机可执行备份管理' : undefined}
+                    onClick={() => void loadBackupData()}
+                  >
+                    <RefreshCw size={12} className={backupLoading ? 'spin' : undefined} />
+                    {backupLoading ? '自检中...' : '重新自检'}
+                  </button>
+                </div>
+
+                {isReadOnlyRemote ? (
+                  <div className="settings-card">
+                    <div className="settings-inline-notice warn">
+                      <AlertTriangle size={14} />
+                      <span>
+                        当前为远程连接模式：本地 SQLite 完整性自检、数据备份导出与安全还原仅支持在主机桌面端直接操作，已禁止远端调用。
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="settings-card backup-manage-card">
+                    {/* SQLite Integrity Status & Summary */}
+                    <div className="backup-status-row">
+                      <div className="backup-integrity-pill-group">
+                        <span
+                          className={`badge ${
+                            backupStatus?.integrity.ok === false
+                              ? 'backup-integrity-bad'
+                              : 'backup-integrity-ok'
+                          }`}
+                        >
+                          <Database size={11} />
+                          {backupLoading && !backupStatus
+                            ? 'SQLite 完整性检测中...'
+                            : backupStatus?.integrity.ok === false
+                              ? 'SQLite 完整性异常 (quick_check 失败)'
+                              : 'SQLite 完整性正常 (PRAGMA quick_check: ok)'}
+                        </span>
+                        {backupStatus && (
+                          <span className="badge">
+                            历史备份：{backupStatus.backupCount} 份 ·{' '}
+                            {formatBytes(backupStatus.totalBytes)}
+                          </span>
+                        )}
+                      </div>
+                      {backupStatus && (
+                        <div className="backup-dir-line">
+                          <span>备份目录：</span>
+                          <code>{backupStatus.backupsDir}</code>
+                        </div>
+                      )}
+                      {backupStatus?.integrity.ok === false && (
+                        <div className="settings-inline-notice error" role="alert">
+                          <AlertTriangle size={13} />
+                          <span>
+                            完整性检查详情：{backupStatus.integrity.details.join('；')}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Auto-Rotation Policy Controls */}
+                    <div className="backup-policy-row">
+                      <label className="settings-checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={settings.backup?.autoEnabled ?? true}
+                          disabled={backupBusy}
+                          onChange={(e) =>
+                            void handleUpdateBackupPolicy({ autoEnabled: e.target.checked })
+                          }
+                        />
+                        <span>启用自动轮转备份</span>
+                      </label>
+                      <div className="backup-policy-selects">
+                        <label className="backup-inline-field">
+                          <span>轮转间隔</span>
+                          <select
+                            value={String(settings.backup?.intervalHours ?? 24)}
+                            disabled={backupBusy || !(settings.backup?.autoEnabled ?? true)}
+                            onChange={(e) =>
+                              void handleUpdateBackupPolicy({
+                                intervalHours: Number.parseInt(e.target.value, 10) || 24
+                              })
+                            }
+                          >
+                            <option value="6">每 6 小时</option>
+                            <option value="12">每 12 小时</option>
+                            <option value="24">每 24 小时（推荐）</option>
+                            <option value="72">每 3 天</option>
+                            <option value="168">每 7 天</option>
+                          </select>
+                        </label>
+                        <label className="backup-inline-field">
+                          <span>保留份数</span>
+                          <select
+                            value={String(settings.backup?.keepCount ?? 7)}
+                            disabled={backupBusy || !(settings.backup?.autoEnabled ?? true)}
+                            onChange={(e) =>
+                              void handleUpdateBackupPolicy({
+                                keepCount: Number.parseInt(e.target.value, 10) || 7
+                              })
+                            }
+                          >
+                            <option value="3">最近 3 份</option>
+                            <option value="5">最近 5 份</option>
+                            <option value="7">最近 7 份（推荐）</option>
+                            <option value="14">最近 14 份</option>
+                            <option value="30">最近 30 份</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Primary Backup / Export / Restore Actions */}
+                    <div className="backup-actions-row">
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={backupBusy}
+                        onClick={() => void handleCreateBackupNow()}
+                      >
+                        <Archive size={13} />
+                        {backupBusy ? '处理中...' : '立即备份'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={backupBusy}
+                        onClick={() => void handleExportBackupArchive()}
+                      >
+                        <Download size={13} />
+                        导出备份包
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={backupBusy}
+                        onClick={() => void handleRestoreBackup()}
+                      >
+                        <Upload size={13} />
+                        从文件还原
+                      </button>
+                    </div>
+
+                    {backupNotice && (
+                      <div
+                        className={`settings-inline-notice ${backupNotice.ok ? 'ok' : 'error'}`}
+                        role={backupNotice.ok ? 'status' : 'alert'}
+                      >
+                        {backupNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                        <span>{backupNotice.text}</span>
+                      </div>
+                    )}
+
+                    {/* Rotating History List */}
+                    <div className="backup-history-section">
+                      <div className="backup-history-head">
+                        <strong>历史备份列表</strong>
+                        <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                          单文件脱敏归档（<code>.patchbay-backup.json.gz</code>）
+                        </span>
+                      </div>
+                      {backupList.length === 0 ? (
+                        <div className="backup-history-empty">
+                          暂无本地备份副本。点击上方「立即备份」即可拍下当前数据库与配置快照。
+                        </div>
+                      ) : (
+                        <div className="backup-history-list">
+                          {backupList.map((item) => (
+                            <div key={item.fileName} className="backup-history-row">
+                              <span className={`badge backup-kind-${item.kind}`}>
+                                {formatBackupKindLabel(item.kind)}
+                              </span>
+                              <div className="backup-history-meta">
+                                <span className="backup-history-time">
+                                  {formatBackupTime(item.createdAt)}
+                                </span>
+                                <code className="backup-history-file ellipsis" title={item.fileName}>
+                                  {item.fileName}
+                                </code>
+                              </div>
+                              <span className="backup-history-size">
+                                {formatBytes(item.sizeBytes)}
+                              </span>
+                              <button
+                                type="button"
+                                className="ghost backup-restore-row-btn"
+                                disabled={backupBusy}
+                                title="校验并还原到此历史备份（还原前自动拍 pre-restore 应急备份）"
+                                onClick={() => void handleRestoreBackup(item.fileName)}
+                              >
+                                <RotateCcw size={12} />
+                                一键恢复
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </>

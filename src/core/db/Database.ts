@@ -1,5 +1,100 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import Database from 'better-sqlite3'
 import type { PatchbayPaths } from '../paths'
+
+export const PENDING_RESTORE_DB_FILENAME = 'pending-restore.db'
+
+const RESTORE_TABLE_INSERT_ORDER = [
+  'project_groups',
+  'projects',
+  'session_groups',
+  'sessions',
+  'usage_records',
+  'diff_baselines',
+  'global_plugins'
+] as const
+
+const RESTORE_TABLE_CLEAR_ORDER = [
+  'paired_devices',
+  'global_plugins',
+  'diff_baselines',
+  'usage_records',
+  'sessions',
+  'session_groups',
+  'projects',
+  'project_groups'
+] as const
+
+export function runQuickCheckOnDatabase(db: Database.Database): { ok: boolean; details: string[] } {
+  try {
+    const raw = db.pragma('quick_check')
+    const rows = Array.isArray(raw) ? raw : [raw]
+    const details = rows
+      .map((row) => {
+        if (typeof row === 'string') return row.trim()
+        if (row && typeof row === 'object') {
+          const obj = row as Record<string, unknown>
+          const val = obj.quick_check ?? Object.values(obj)[0]
+          return typeof val === 'string' ? val.trim() : String(val ?? '').trim()
+        }
+        return String(row ?? '').trim()
+      })
+      .filter((line) => line.length > 0)
+    const ok = details.length === 1 && details[0].toLowerCase() === 'ok'
+    return {
+      ok,
+      details: details.length > 0 ? details : ['PRAGMA quick_check returned empty result']
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      details: [err instanceof Error ? err.message : String(err)]
+    }
+  }
+}
+
+function removeSqliteSidecars(dbFilePath: string): void {
+  for (const suffix of ['-wal', '-shm']) {
+    try {
+      fs.rmSync(`${dbFilePath}${suffix}`, { force: true })
+    } catch {
+      // Ignore cleanup errors for absent sidecars
+    }
+  }
+}
+
+function applyStagedPendingRestore(paths: PatchbayPaths): void {
+  const stagedPath = path.join(paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
+  if (!fs.existsSync(stagedPath)) return
+  let verified = false
+  try {
+    const probe = new Database(stagedPath, { readonly: true })
+    try {
+      verified = runQuickCheckOnDatabase(probe).ok
+    } finally {
+      probe.close()
+    }
+  } catch {
+    verified = false
+  }
+  if (!verified) {
+    try {
+      fs.rmSync(stagedPath, { force: true })
+    } catch {
+      // ignore
+    }
+    return
+  }
+  removeSqliteSidecars(paths.dbPath)
+  fs.copyFileSync(stagedPath, paths.dbPath)
+  removeSqliteSidecars(paths.dbPath)
+  try {
+    fs.rmSync(stagedPath, { force: true })
+  } catch {
+    // ignore
+  }
+}
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS project_groups (
@@ -117,10 +212,13 @@ CREATE INDEX IF NOT EXISTS idx_usage_records_project ON usage_records(project_id
 
 export class PatchbayDatabase {
   public readonly db: Database.Database
+  public readonly inMemory: boolean
 
   constructor(paths: PatchbayPaths, inMemory = false) {
+    this.inMemory = inMemory
     if (!inMemory) {
       paths.ensureBaseDirs()
+      applyStagedPendingRestore(paths)
     }
     this.db = new Database(inMemory ? ':memory:' : paths.dbPath)
     this.db.pragma('foreign_keys = ON')
@@ -128,6 +226,103 @@ export class PatchbayDatabase {
       this.db.pragma('journal_mode = WAL')
     }
     this.migrate()
+  }
+
+  runQuickIntegrityCheck(): { ok: boolean; details: string[] } {
+    return runQuickCheckOnDatabase(this.db)
+  }
+
+  async backupToFile(destPath: string): Promise<void> {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true })
+    try {
+      fs.rmSync(destPath, { force: true })
+    } catch {
+      // ignore
+    }
+    removeSqliteSidecars(destPath)
+    await this.db.backup(destPath)
+  }
+
+  /**
+   * Atomically replaces all user tables from a verified SQLite snapshot inside the live handle.
+   * Never imports `paired_devices` so restored backups cannot inject remote device credentials.
+   */
+  restoreFromFile(srcDbPath: string): void {
+    let attached = false
+    let inTransaction = false
+    this.db.pragma('foreign_keys = OFF')
+    try {
+      this.db.prepare('ATTACH DATABASE ? AS restore_src').run(srcDbPath)
+      attached = true
+      this.db.exec('BEGIN IMMEDIATE')
+      inTransaction = true
+
+      for (const table of RESTORE_TABLE_CLEAR_ORDER) {
+        this.db.exec(`DELETE FROM main."${table}"`)
+      }
+
+      const srcTables = new Set(
+        (
+          this.db
+            .prepare("SELECT name FROM restore_src.sqlite_master WHERE type = 'table'")
+            .all() as Array<{ name: string }>
+        ).map((row) => row.name)
+      )
+
+      for (const table of RESTORE_TABLE_INSERT_ORDER) {
+        if (!srcTables.has(table)) continue
+        const mainCols = (
+          this.db.prepare(`PRAGMA main.table_info("${table}")`).all() as Array<{ name: string }>
+        ).map((c) => c.name)
+        const srcColSet = new Set(
+          (
+            this.db.prepare(`PRAGMA restore_src.table_info("${table}")`).all() as Array<{
+              name: string
+            }>
+          ).map((c) => c.name)
+        )
+        const commonCols = mainCols.filter((col) => srcColSet.has(col))
+        if (commonCols.length === 0) continue
+        const colList = commonCols.map((c) => `"${c}"`).join(', ')
+        this.db.exec(
+          `INSERT INTO main."${table}" (${colList}) SELECT ${colList} FROM restore_src."${table}"`
+        )
+      }
+
+      const fkViolations = this.db.pragma('foreign_key_check') as unknown[]
+      if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+        throw new Error(`还原数据库外键一致性校验失败（${fkViolations.length} 条冲突）`)
+      }
+
+      this.db.exec('COMMIT')
+      inTransaction = false
+    } catch (err) {
+      if (inTransaction) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw err
+    } finally {
+      if (attached) {
+        try {
+          this.db.exec('DETACH DATABASE restore_src')
+        } catch {
+          // ignore detach error
+        }
+      }
+      this.db.pragma('foreign_keys = ON')
+    }
+
+    if (!this.inMemory) {
+      try {
+        this.db.pragma('wal_checkpoint(TRUNCATE)')
+      } catch {
+        // Non-fatal WAL checkpoint hint
+      }
+    }
   }
 
   private migrate(): void {

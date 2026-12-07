@@ -11968,3 +11968,192 @@ input[type='checkbox'] {
   max-width: 160px;
   flex-shrink: 1;
 }
+
+/* P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore */
+.backup-manage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.backup-status-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.backup-integrity-pill-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-integrity-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-border);
+  color: var(--tone-success-text);
+}
+
+.backup-integrity-bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--tone-danger-bg);
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
+}
+
+.backup-dir-line {
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.backup-dir-line code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-1);
+}
+
+.backup-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+}
+
+.backup-policy-selects {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.backup-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.backup-inline-field select {
+  font-size: 12px;
+  padding: 3px 8px;
+}
+
+.backup-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-history-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-0);
+}
+
+.backup-history-empty {
+  padding: 12px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.backup-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.backup-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.backup-kind-auto {
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
+  flex-shrink: 0;
+}
+
+.backup-kind-manual {
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-border);
+  color: var(--tone-success-text);
+  flex-shrink: 0;
+}
+
+.backup-kind-pre-restore {
+  background: var(--tone-warn-bg);
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
+  flex-shrink: 0;
+}
+
+.backup-history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.backup-history-time {
+  font-size: 12px;
+  color: var(--text-0);
+}
+
+.backup-history-file {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.backup-history-size {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-1);
+  flex-shrink: 0;
+}
+
+.backup-restore-row-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}

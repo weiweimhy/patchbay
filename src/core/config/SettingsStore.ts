@@ -3,6 +3,7 @@ import { sanitizeApprovalRulesByProject } from '../approval/ApprovalRuleEngine'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
   AutoCompactConfig,
+  BackupSettings,
   DesktopCloseBehavior,
   DesktopGuardSettings,
   DesktopNotificationSettings,
@@ -112,6 +113,17 @@ export const DEFAULT_WATCHDOG_SETTINGS: TurnWatchdogSettings = {
   stallThresholdSeconds: 90
 }
 
+export const BACKUP_MIN_KEEP_COUNT = 1
+export const BACKUP_MAX_KEEP_COUNT = 50
+export const BACKUP_MIN_INTERVAL_HOURS = 1
+export const BACKUP_MAX_INTERVAL_HOURS = 720
+
+export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
+  autoEnabled: true,
+  keepCount: 7,
+  intervalHours: 24
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
@@ -124,7 +136,31 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   onboardingCompleted: false,
   desktop: DEFAULT_DESKTOP_GUARD,
   watchdog: DEFAULT_WATCHDOG_SETTINGS,
-  approvalRulesByProject: {}
+  approvalRulesByProject: {},
+  backup: DEFAULT_BACKUP_SETTINGS
+}
+
+export function sanitizeBackupSettings(raw?: Partial<BackupSettings> | null): BackupSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  const keepCount =
+    typeof input.keepCount === 'number' && Number.isFinite(input.keepCount)
+      ? Math.min(BACKUP_MAX_KEEP_COUNT, Math.max(BACKUP_MIN_KEEP_COUNT, Math.round(input.keepCount)))
+      : DEFAULT_BACKUP_SETTINGS.keepCount
+  const intervalHours =
+    typeof input.intervalHours === 'number' && Number.isFinite(input.intervalHours)
+      ? Math.min(
+          BACKUP_MAX_INTERVAL_HOURS,
+          Math.max(BACKUP_MIN_INTERVAL_HOURS, Math.round(input.intervalHours))
+        )
+      : DEFAULT_BACKUP_SETTINGS.intervalHours
+  return {
+    autoEnabled:
+      typeof input.autoEnabled === 'boolean'
+        ? input.autoEnabled
+        : DEFAULT_BACKUP_SETTINGS.autoEnabled,
+    keepCount,
+    intervalHours
+  }
 }
 
 export function sanitizeWatchdogSettings(
@@ -315,7 +351,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
       typeof input.onboardingCompleted === 'boolean' ? input.onboardingCompleted : false,
     desktop: sanitizeDesktopGuardSettings(input.desktop),
     watchdog: sanitizeWatchdogSettings(input.watchdog),
-    approvalRulesByProject: sanitizeApprovalRulesByProject(input.approvalRulesByProject)
+    approvalRulesByProject: sanitizeApprovalRulesByProject(input.approvalRulesByProject),
+    backup: sanitizeBackupSettings(input.backup)
   }
 }
 
@@ -406,11 +443,30 @@ export class SettingsStore {
       approvalRulesByProject:
         patch.approvalRulesByProject !== undefined
           ? patch.approvalRulesByProject
-          : current.approvalRulesByProject ?? {}
+          : current.approvalRulesByProject ?? {},
+      backup: patch.backup
+        ? {
+            ...(current.backup ?? DEFAULT_BACKUP_SETTINGS),
+            ...patch.backup
+          }
+        : current.backup ?? DEFAULT_BACKUP_SETTINGS
     })
     this.writeAtomic(next)
     this.cached = next
     return structuredClone(next)
+  }
+
+  replaceAll(nextRaw: Partial<PatchbaySettings>): PatchbaySettings {
+    this.paths.ensureBaseDirs()
+    const next = mergeSettings(nextRaw)
+    this.writeAtomic(next)
+    this.cached = next
+    return structuredClone(next)
+  }
+
+  reload(): PatchbaySettings {
+    this.cached = null
+    return this.get()
   }
 
   private writeAtomic(data: PatchbaySettings): void {

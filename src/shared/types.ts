@@ -302,6 +302,65 @@ export interface TurnWatchdogSettings {
   stallThresholdSeconds: number
 }
 
+export interface BackupSettings {
+  autoEnabled: boolean
+  keepCount: number
+  intervalHours: number
+}
+
+export interface DbIntegrityCheckResult {
+  ok: boolean
+  details: string[]
+  checkedAt: number
+}
+
+export type BackupRecordKind = 'auto' | 'manual' | 'pre-restore'
+
+export interface BackupArchiveInfo {
+  fileName: string
+  absPath: string
+  kind: BackupRecordKind
+  sizeBytes: number
+  createdAt: number
+  appVersion: string | null
+}
+
+export interface BackupStatus {
+  backupsDir: string
+  integrity: DbIntegrityCheckResult
+  lastBackupAt: number | null
+  lastBackupFileName: string | null
+  backupCount: number
+  totalBytes: number
+  autoEnabled: boolean
+  keepCount: number
+  intervalHours: number
+  pendingRestorePath?: string | null
+}
+
+export interface BackupExportResult {
+  canceled: boolean
+  fileName: string | null
+  savedPath: string | null
+  sizeBytes: number
+  createdAt: number
+}
+
+export interface RestoreBackupSource {
+  fileName?: string
+  filePath?: string
+}
+
+export interface RestoreBackupResult {
+  restored: boolean
+  canceled?: boolean
+  requiresRestart: boolean
+  hotReloaded: boolean
+  preRestoreBackup: BackupArchiveInfo | null
+  restoredFrom: string | null
+  message: string
+}
+
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
@@ -315,6 +374,7 @@ export interface PatchbaySettings {
   desktop?: DesktopGuardSettings
   watchdog?: TurnWatchdogSettings
   approvalRulesByProject?: Record<string, ApprovalRule[]>
+  backup?: BackupSettings
 }
 
 export interface FileTreeEntry {
