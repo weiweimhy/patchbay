@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P6.1 已完成（桌面壳层、全局反馈原语与跨面板联动加固），待推进 P6.2`
-- **最新交接**：[handoff/P6.1-shell-primitives-and-shortcuts.md](handoff/P6.1-shell-primitives-and-shortcuts.md)（P6 逐面板深度审计与施工图见 [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md)）
-- **下一步直接执行**：运行 `roadmap-runner` 自动推进 `P6.2`–`P6.9`（零新增依赖、零 Schema 变更、零公开契约破坏），至 `P6.9 [CHECKPOINT]` 后统一开展桌面与移动端实机核验（`M-P5.1`/`M-P5.2`/`M-P6.1`/`M-P6.2`）。
+- **当前阶段**：`P6.2 已完成（LeftSidebar 拖拽/筛选/批量治理与并发加固），待推进 P6.3`
+- **最新交接**：[handoff/P6.2-left-sidebar-governance.md](handoff/P6.2-left-sidebar-governance.md)（P6 逐面板深度审计与施工图见 [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md)）
+- **下一步直接执行**：运行 `roadmap-runner` 自动推进 `P6.3`–`P6.9`（零新增依赖、零 Schema 变更、零公开契约破坏），至 `P6.9 [CHECKPOINT]` 后统一开展桌面与移动端实机核验（`M-P5.1`/`M-P5.2`/`M-P6.1`/`M-P6.2`）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -42,7 +42,7 @@
 | **P3** | 性能治理、加固与开源首版 | 第 7 周 | 5 / 5 *(待 M-P3.3)* | 虚拟滚动/懒回收内存达 `250–350MB`、防孤儿进程与恢复、Windows 边界硬化、NSIS/便携版打包、CI 与 `v0.1.0` | 多会话内存达标、零孤儿进程、CI 全绿、干净 Windows 安装运行 | [06-P3打磨与开源发布施工图](specs/06-P3打磨与开源发布施工图.md) |
 | **P4** | 远程访问与多端协同 *(远期扩展)* | 首版后按需 | 5 / 5 *(待 M-P4.3b)* | `127.0.0.1` HTTP/WS 安全网关与设备配对吊销、零信任隧道 + `WebSocketTransport` 追帧、手机轻量 PWA 与副机 Remote Host | 手机经私网隧道安全审批、弱网按 `seq` 追帧；副机免配环境直连主力机 | [07-P4远程访问与多端施工图](specs/07-P4远程访问与多端施工图.md) |
 | **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 10 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
-| **P6** | 深度体验升级与状态稳定性治理 | 按需连续推进 | 1 / 9 *(待推进 P6.2)* | 根除全仓并发竞态/卸载丢状态/焦点穿透与窄宽截断；补齐会话内与文件/终端内搜索、桌面端会话变更总览、CM6 折叠未改行、左栏分组排序、Workflow 实时耗时、设置/报表防呆与移动端保活零残留（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有 42 套与 P6 新增单测零回归、完成桌面与移动真机核验 | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
+| **P6** | 深度体验升级与状态稳定性治理 | 按需连续推进 | 2 / 9 *(待推进 P6.3)* | 根除全仓并发竞态/卸载丢状态/焦点穿透与窄宽截断；补齐会话内与文件/终端内搜索、桌面端会话变更总览、CM6 折叠未改行、左栏分组排序、Workflow 实时耗时、设置/报表防呆与移动端保活零残留（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有 42 套与 P6 新增单测零回归、完成桌面与移动真机核验 | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 
 ### 推进原则
 
@@ -121,7 +121,7 @@
 ### P6：全工作台深度体验升级、状态稳定性治理与高频审阅效率闭环 *(零新增依赖 / 零 Schema 变更)*
 
 - [x] **P6.1** 桌面壳层、全局反馈原语与跨面板联动加固（`ModalShell` Portal/双周期焦点、`ToastHost` 避让与双暂停优先级、`ContextMenuHost` 外部不回抢焦点、模态态拦截快捷键、``Ctrl+` `` 终端直达、`ensureRightVisible` 联动与 TitleBar 待审批胶囊） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P6.1-shell-primitives-and-shortcuts.md](handoff/P6.1-shell-primitives-and-shortcuts.md)
-- [ ] **P6.2** `LeftSidebar` 左侧总控栏拖拽/筛选/批量治理与并发加固（项目拖拽下沉行级与 `onDragLeave`、筛选态临时折叠不写库、Remote `neverExpire` 门禁、批量幽灵裁剪/可见全选与 `unpin`/`unarchive`/`remove-tag`、`workspaceSyncSeq` 防覆盖、分组排序接线与 `:focus-within`/看板/单项目折叠打磨） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [x] **P6.2** `LeftSidebar` 左侧总控栏拖拽/筛选/批量治理与并发加固（项目拖拽下沉行级与 `onDragLeave`、筛选态临时折叠不写库、Remote `neverExpire` 门禁、批量幽灵裁剪/可见全选与 `unpin`/`unarchive`/`remove-tag`、`workspaceSyncSeq` 防覆盖、分组排序接线与 `:focus-within`/看板/单项目折叠打磨） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run` | 交接: [P6.2-left-sidebar-governance.md](handoff/P6.2-left-sidebar-governance.md)
 - [ ] **P6.3** `ChatPane` 虚拟滚动稳固吸底、会话内搜索与流式渲染稳定性升级（`loadSession` 序号防竞态、两段式追底与会话滚动锚点记忆、流式未闭合代码块保护与展开态跨卸载记忆、流式节流与图片自适应、轻量 `Ctrl+F` 会话内搜索及 Quick Launcher 防丢草稿） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **P6.4** `ChatPane` 审批/工具/压缩/导出与链接链路闭环（`/compact` 防重入与窗口状态重置、`<ApprovalRowCard>` memo 与安全「全部拒绝」、工具报错直展与复制、GFM 自适应围栏导出、`mailto:`/`#anchor` 链接修复、远端 `auto` 降级提示、不可恢复红卡可关与 IME/剪贴板加固） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P6.5** `PromptComposer`、`WorkflowCanvas`、`SwitchEngineModal` 与 `HandoffDrawer` 交互完整性修复（回滚保图、`@file` 加载防误发、模型搜索 IME 与浮窗接入 `modalEscapeStack`、历史提示词种子化与多行翻页；Workflow 实时耗时/展开复制/续跑确认/会话隔离；SwitchEngine 自定义模型防闪退与竞态；HandoffDrawer 切文档清旧与选字防误关） | Spec: [09-P6深度体验升级与状态稳定性施工图.md](specs/09-P6深度体验升级与状态稳定性施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

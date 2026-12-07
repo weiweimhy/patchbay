@@ -174,6 +174,25 @@ export interface SidebarFilterVisibilityInput {
   filteredSessions: ReadonlyArray<Pick<Session, 'id' | 'projectId' | 'groupId'>>
   searchQuery: string
   activeTagFilter: string | null
+  filterCollapsedOverrideIds?: ReadonlySet<string>
+}
+
+export type FilterCollapseNodeKind = 'pg' | 'proj' | 'sg'
+
+export function makeFilterCollapseKey(kind: FilterCollapseNodeKind, id: string): string {
+  return `${kind}:${id}`
+}
+
+export function toggleFilterCollapseOverride(
+  prev: ReadonlySet<string>,
+  kind: FilterCollapseNodeKind,
+  id: string
+): Set<string> {
+  const key = makeFilterCollapseKey(kind, id)
+  const next = new Set(prev)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  return next
 }
 
 export interface SidebarFilterVisibility {
@@ -188,7 +207,7 @@ export interface SidebarFilterVisibility {
 
 /**
  * Compute temporary expand/hide visibility when search or tag filters are active.
- * Persisted `collapsed` flags are never mutated; matching groups auto-expand and 0-hit groups hide.
+ * Persisted `collapsed` flags are never mutated; matching groups auto-expand (unless temporarily collapsed via local overrides) and 0-hit groups hide.
  */
 export function computeSidebarFilterVisibility(
   input: SidebarFilterVisibilityInput
@@ -223,6 +242,7 @@ export function computeSidebarFilterVisibility(
     }
   }
 
+  const overrides = input.filterCollapsedOverrideIds
   const q = input.searchQuery.trim().toLowerCase()
   const matchedProjectsBySession = new Set<string>()
   const matchedSessionGroupIds = new Set<string>()
@@ -238,7 +258,8 @@ export function computeSidebarFilterVisibility(
     const hasHit = matchedSessionGroupIds.has(sg.id)
     if (hasHit) {
       visibleSessionGroupIds.add(sg.id)
-      effectiveSessionGroupExpanded.set(sg.id, true)
+      const isLocallyCollapsed = Boolean(overrides?.has(makeFilterCollapseKey('sg', sg.id)))
+      effectiveSessionGroupExpanded.set(sg.id, !isLocallyCollapsed)
     } else {
       effectiveSessionGroupExpanded.set(sg.id, false)
     }
@@ -257,7 +278,8 @@ export function computeSidebarFilterVisibility(
     )
     if (hasVisibleMember) {
       visibleProjectGroupIds.add(pg.id)
-      effectiveProjectGroupExpanded.set(pg.id, true)
+      const isLocallyCollapsed = Boolean(overrides?.has(makeFilterCollapseKey('pg', pg.id)))
+      effectiveProjectGroupExpanded.set(pg.id, !isLocallyCollapsed)
     } else {
       effectiveProjectGroupExpanded.set(pg.id, false)
     }
@@ -277,6 +299,8 @@ export function computeSidebarFilterVisibility(
 export type DragPayload =
   | { kind: 'project'; id: string }
   | { kind: 'session'; id: string; projectId: string }
+  | { kind: 'project-group'; id: string }
+  | { kind: 'session-group'; id: string; projectId: string }
 
 export type DropTargetKind =
   | 'project-group'
@@ -304,6 +328,19 @@ export function canAcceptDrop(
   target: DropTargetDescriptor
 ): boolean {
   if (!payload) return false
+  if (payload.kind === 'project-group') {
+    // Strictly sibling-only reorder; nesting project groups is forbidden.
+    return target.targetKind === 'project-group' && target.targetId !== payload.id
+  }
+  if (payload.kind === 'session-group') {
+    // Strictly same-project sibling-only reorder; nesting or cross-project move is forbidden.
+    return (
+      target.targetKind === 'session-group' &&
+      Boolean(target.projectId) &&
+      target.projectId === payload.projectId &&
+      target.targetId !== payload.id
+    )
+  }
   if (payload.kind === 'project') {
     if (target.targetKind === 'project-group' || target.targetKind === 'ungrouped-projects') {
       return true
@@ -325,6 +362,58 @@ export function canAcceptDrop(
     return target.targetId !== payload.id
   }
   return false
+}
+
+export function computeProjectGroupReorderIds(
+  projectGroups: ReadonlyArray<Pick<ProjectGroup, 'id' | 'sortOrder' | 'createdAt'>>,
+  draggedId: string,
+  anchorGroupId: string,
+  position: 'before' | 'after' = 'before'
+): string[] | null {
+  if (draggedId === anchorGroupId) return null
+  const ordered = sortProjectGroupsByOrder(projectGroups)
+  const dragged = ordered.find((g) => g.id === draggedId)
+  if (!dragged) return null
+  const remaining = ordered.filter((g) => g.id !== draggedId)
+  const anchorIdx = remaining.findIndex((g) => g.id === anchorGroupId)
+  if (anchorIdx < 0) return null
+  const insertIdx = position === 'after' ? anchorIdx + 1 : anchorIdx
+  remaining.splice(insertIdx, 0, dragged)
+  return remaining.map((g) => g.id)
+}
+
+export function computeSessionGroupReorderIds(
+  sessionGroups: ReadonlyArray<Pick<SessionGroup, 'id' | 'projectId' | 'sortOrder' | 'createdAt'>>,
+  projectId: string,
+  draggedId: string,
+  anchorGroupId: string,
+  position: 'before' | 'after' = 'before'
+): string[] | null {
+  if (draggedId === anchorGroupId) return null
+  const scoped = sortSessionGroupsByOrder(
+    sessionGroups.filter((g) => g.projectId === projectId)
+  )
+  const dragged = scoped.find((g) => g.id === draggedId)
+  if (!dragged) return null
+  const remaining = scoped.filter((g) => g.id !== draggedId)
+  const anchorIdx = remaining.findIndex((g) => g.id === anchorGroupId)
+  if (anchorIdx < 0) return null
+  const insertIdx = position === 'after' ? anchorIdx + 1 : anchorIdx
+  remaining.splice(insertIdx, 0, dragged)
+  return remaining.map((g) => g.id)
+}
+
+export function computeMoveGroupByOffset<
+  T extends { id: string; sortOrder: number; createdAt: number }
+>(groups: ReadonlyArray<T>, groupId: string, delta: -1 | 1): string[] | null {
+  const ordered = [...groups].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+  const idx = ordered.findIndex((g) => g.id === groupId)
+  if (idx < 0) return null
+  const nextIdx = idx + delta
+  if (nextIdx < 0 || nextIdx >= ordered.length) return null
+  const [moved] = ordered.splice(idx, 1)
+  ordered.splice(nextIdx, 0, moved)
+  return ordered.map((g) => g.id)
 }
 
 export function computeProjectReorderItems(
@@ -436,5 +525,184 @@ export function resolveVisibleTagStrip(
   return {
     visibleTags: slice,
     hiddenCount: Math.max(0, allTags.length - slice.length)
+  }
+}
+
+export function pruneSelectedSessionIds(
+  selectedIds: ReadonlyArray<string>,
+  validSessionIds: ReadonlySet<string>
+): string[] {
+  const seen = new Set<string>()
+  const next: string[] = []
+  for (const id of selectedIds) {
+    if (!validSessionIds.has(id) || seen.has(id)) continue
+    seen.add(id)
+    next.push(id)
+  }
+  return next
+}
+
+export function partitionSelectedByVisibility(
+  selectedIds: ReadonlyArray<string>,
+  visibleIds: ReadonlySet<string>
+): { visibleSelectedIds: string[]; hiddenSelectedIds: string[] } {
+  const visibleSelectedIds: string[] = []
+  const hiddenSelectedIds: string[] = []
+  const seen = new Set<string>()
+  for (const id of selectedIds) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    if (visibleIds.has(id)) visibleSelectedIds.push(id)
+    else hiddenSelectedIds.push(id)
+  }
+  return { visibleSelectedIds, hiddenSelectedIds }
+}
+
+export function toggleSelectAllVisibleSessions(
+  currentSelectedIds: ReadonlyArray<string>,
+  visibleIds: ReadonlyArray<string>
+): string[] {
+  if (visibleIds.length === 0) return [...currentSelectedIds]
+  const currentSet = new Set(currentSelectedIds)
+  const allVisibleSelected = visibleIds.every((id) => currentSet.has(id))
+  if (allVisibleSelected) {
+    const visibleSet = new Set(visibleIds)
+    return currentSelectedIds.filter((id) => !visibleSet.has(id))
+  }
+  const next = [...currentSelectedIds]
+  for (const id of visibleIds) {
+    if (!currentSet.has(id)) {
+      currentSet.add(id)
+      next.push(id)
+    }
+  }
+  return next
+}
+
+export function selectCrossProjectBoardSessions(sessions: ReadonlyArray<Session>): Session[] {
+  return sessions
+    .filter(
+      (s) =>
+        !s.archivedAt &&
+        (s.pinned ||
+          s.status === 'running' ||
+          s.status === 'waiting-approval' ||
+          s.status === 'error' ||
+          s.status === 'completed-unread' ||
+          s.unread)
+    )
+    .sort((a, b) => {
+      const priority = (s: Session): number => {
+        if (s.status === 'waiting-approval') return 0
+        if (s.status === 'running') return 1
+        if (s.status === 'error') return 2
+        if (s.status === 'completed-unread' || s.unread) return 3
+        if (s.pinned) return 4
+        return 5
+      }
+      return priority(a) - priority(b) || b.lastActiveAt - a.lastActiveAt
+    })
+}
+
+export function matchesSidebarSessionFilter(
+  session: Pick<Session, 'title' | 'tags' | 'engine' | 'model' | 'archivedAt'>,
+  opts: {
+    showArchived: boolean
+    activeTagFilter: string | null
+    searchQuery: string
+    projectName?: string | null
+  }
+): boolean {
+  if (!opts.showArchived && session.archivedAt) return false
+  if (opts.activeTagFilter && !session.tags.includes(opts.activeTagFilter)) return false
+  const q = opts.searchQuery.trim().toLowerCase()
+  if (!q) return true
+  const engineAlias = session.engine === 'codex' ? 'codex cdx' : 'agy antigravity'
+  const hay = `${session.title} ${session.tags.join(' ')} ${opts.projectName ?? ''} ${engineAlias} ${
+    session.model ?? ''
+  }`.toLowerCase()
+  return hay.includes(q)
+}
+
+export function collectSidebarTags(
+  sessions: ReadonlyArray<Pick<Session, 'tags' | 'archivedAt'>>,
+  showArchived: boolean
+): string[] {
+  const set = new Set<string>()
+  for (const s of sessions) {
+    if (!showArchived && s.archivedAt) continue
+    for (const t of s.tags) set.add(t)
+  }
+  return [...set].sort()
+}
+
+export interface SidebarStorageLike {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+export const SIDEBAR_BOARD_COLLAPSED_KEY = 'patchbay.sidebar.boardCollapsed.v1'
+export const SIDEBAR_COLLAPSED_PROJECTS_KEY = 'patchbay.sidebar.collapsedProjects.v1'
+
+function getDefaultSidebarStorage(): SidebarStorageLike | null {
+  const candidate = (globalThis as { localStorage?: unknown }).localStorage
+  if (
+    candidate &&
+    typeof candidate === 'object' &&
+    typeof (candidate as SidebarStorageLike).getItem === 'function' &&
+    typeof (candidate as SidebarStorageLike).setItem === 'function'
+  ) {
+    return candidate as SidebarStorageLike
+  }
+  return null
+}
+
+export function readSidebarBoardCollapsed(storage?: SidebarStorageLike | null): boolean {
+  const store = storage === undefined ? getDefaultSidebarStorage() : storage
+  if (!store) return false
+  try {
+    return store.getItem(SIDEBAR_BOARD_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writeSidebarBoardCollapsed(
+  collapsed: boolean,
+  storage?: SidebarStorageLike | null
+): void {
+  const store = storage === undefined ? getDefaultSidebarStorage() : storage
+  if (!store) return
+  try {
+    store.setItem(SIDEBAR_BOARD_COLLAPSED_KEY, collapsed ? '1' : '0')
+  } catch {
+    // Ignore storage quota / private-mode write failures
+  }
+}
+
+export function readCollapsedProjectIds(storage?: SidebarStorageLike | null): Set<string> {
+  const store = storage === undefined ? getDefaultSidebarStorage() : storage
+  if (!store) return new Set()
+  try {
+    const raw = store.getItem(SIDEBAR_COLLAPSED_PROJECTS_KEY)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0))
+  } catch {
+    return new Set()
+  }
+}
+
+export function writeCollapsedProjectIds(
+  ids: ReadonlySet<string>,
+  storage?: SidebarStorageLike | null
+): void {
+  const store = storage === undefined ? getDefaultSidebarStorage() : storage
+  if (!store) return
+  try {
+    store.setItem(SIDEBAR_COLLAPSED_PROJECTS_KEY, JSON.stringify([...ids]))
+  } catch {
+    // Ignore storage quota / private-mode write failures
   }
 }

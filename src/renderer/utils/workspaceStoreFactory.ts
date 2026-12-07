@@ -1,0 +1,591 @@
+import { create } from 'zustand'
+import type { EngineId, UnifiedMode } from '@shared/events'
+import type { TransportMode } from '@shared/gateway'
+import type { IPatchbayTransport } from '@shared/transport'
+import type {
+  EnvironmentProbeResult,
+  PatchbaySettings,
+  Project,
+  ProjectGroup,
+  Session,
+  SessionBatchAction,
+  SessionGroup
+} from '@shared/types'
+import { pruneSelectedSessionIds } from './leftSidebarHelpers'
+import { shouldShowOnboarding } from './onboardingHelpers'
+
+export type SettingsTabId = 'general' | 'context' | 'usage' | 'cache' | 'remote'
+
+export interface WorkspaceState {
+  projectGroups: ProjectGroup[]
+  projects: Project[]
+  sessionGroups: SessionGroup[]
+  sessions: Session[]
+  selectedProjectId: string | null
+  activeSessionId: string | null
+  searchQuery: string
+  activeTagFilter: string | null
+  showArchived: boolean
+  batchMode: boolean
+  selectedSessionIds: string[]
+  settings: PatchbaySettings | null
+  probe: EnvironmentProbeResult | null
+  settingsOpen: boolean
+  settingsTab: SettingsTabId
+  onboardingOpen: boolean
+  usageReportOpen: boolean
+  loading: boolean
+  error: string | null
+
+  bootstrap(): Promise<void>
+  reset(): void
+  refreshWorkspace(): Promise<void>
+  refreshProbe(): Promise<void>
+  updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
+  setSettingsOpen(open: boolean): void
+  setSettingsTab(tab: SettingsTabId): void
+  openSettingsTab(tab: SettingsTabId): void
+  setOnboardingOpen(open: boolean): void
+  setUsageReportOpen(open: boolean): void
+
+  selectProject(projectId: string | null): void
+  selectSession(sessionId: string | null): Promise<void>
+  setSearchQuery(query: string): void
+  setActiveTagFilter(tag: string | null): void
+  setShowArchived(show: boolean): void
+  setBatchMode(enabled: boolean): void
+  toggleSessionSelection(sessionId: string): void
+  setSelectedSessionIds(sessionIds: string[]): void
+  clearSessionSelection(): void
+
+  createProjectGroup(name: string, color?: string): Promise<void>
+  updateProjectGroup(
+    id: string,
+    patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>>
+  ): Promise<void>
+  deleteProjectGroup(id: string): Promise<void>
+  reorderProjectGroups(orderedIds: string[]): Promise<void>
+
+  addProject(rootPath: string, groupId?: string | null): Promise<Project>
+  addProjectViaDialog(groupId?: string | null): Promise<Project | null>
+  updateProject(
+    id: string,
+    patch: Partial<Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine'>>
+  ): Promise<void>
+  deleteProject(id: string): Promise<void>
+  reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
+
+  createSessionGroup(projectId: string, name: string): Promise<void>
+  updateSessionGroup(
+    id: string,
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+  ): Promise<void>
+  deleteSessionGroup(id: string): Promise<void>
+  reorderSessionGroups(projectId: string, orderedIds: string[]): Promise<void>
+
+  createSession(input: {
+    projectId: string
+    groupId?: string | null
+    title?: string
+    engine: EngineId
+    model?: string | null
+    mode?: UnifiedMode
+  }): Promise<Session>
+  updateSession(
+    id: string,
+    patch: Partial<
+      Pick<
+        Session,
+        | 'title'
+        | 'groupId'
+        | 'model'
+        | 'mode'
+        | 'pinned'
+        | 'neverExpire'
+        | 'unread'
+        | 'tags'
+        | 'sortOrder'
+        | 'archivedAt'
+      >
+    >
+  ): Promise<void>
+  reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
+  runBatchAction(
+    action: Omit<SessionBatchAction, 'sessionIds'>,
+    overrideSessionIds?: string[]
+  ): Promise<void>
+  runBatchTags(
+    action: 'add-tag' | 'remove-tag',
+    tags: string[],
+    overrideSessionIds?: string[]
+  ): Promise<void>
+  deleteSession(id: string): Promise<void>
+}
+
+export interface WorkspaceStoreDeps {
+  transport: Pick<
+    IPatchbayTransport,
+    | 'getWorkspace'
+    | 'getSettings'
+    | 'probeEnvironment'
+    | 'updateSettings'
+    | 'pickDirectory'
+    | 'createProjectGroup'
+    | 'updateProjectGroup'
+    | 'deleteProjectGroup'
+    | 'reorderProjectGroups'
+    | 'createProject'
+    | 'updateProject'
+    | 'deleteProject'
+    | 'reorderProjects'
+    | 'createSessionGroup'
+    | 'updateSessionGroup'
+    | 'deleteSessionGroup'
+    | 'reorderSessionGroups'
+    | 'createSession'
+    | 'updateSession'
+    | 'reorderSessions'
+    | 'batchSessions'
+    | 'deleteSession'
+  >
+  getTransportMode: () => TransportMode
+}
+
+export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
+  let generation = 0
+  let workspaceSyncSeq = 0
+
+  return create<WorkspaceState>((set, get) => ({
+    projectGroups: [],
+    projects: [],
+    sessionGroups: [],
+    sessions: [],
+    selectedProjectId: null,
+    activeSessionId: null,
+    searchQuery: '',
+    activeTagFilter: null,
+    showArchived: false,
+    batchMode: false,
+    selectedSessionIds: [],
+    settings: null,
+    probe: null,
+    settingsOpen: false,
+    settingsTab: 'general',
+    onboardingOpen: false,
+    usageReportOpen: false,
+    loading: false,
+    error: null,
+
+    reset() {
+      generation++
+      workspaceSyncSeq++
+      set({
+        projectGroups: [],
+        projects: [],
+        sessionGroups: [],
+        sessions: [],
+        selectedProjectId: null,
+        activeSessionId: null,
+        searchQuery: '',
+        activeTagFilter: null,
+        showArchived: false,
+        batchMode: false,
+        selectedSessionIds: [],
+        settings: null,
+        probe: null,
+        settingsOpen: false,
+        settingsTab: 'general',
+        onboardingOpen: false,
+        usageReportOpen: false,
+        loading: false,
+        error: null
+      })
+    },
+
+    async bootstrap() {
+      const request = ++generation
+      const syncSeq = ++workspaceSyncSeq
+      set({ loading: true, error: null })
+      try {
+        const [ws, settings, probe] = await Promise.all([
+          deps.transport.getWorkspace(),
+          deps.transport.getSettings(),
+          deps.transport.probeEnvironment()
+        ])
+        if (request !== generation) return
+        const firstProjectId = ws.projects[0]?.id ?? null
+        const isLocalMode = deps.getTransportMode() === 'local-ipc'
+        const openOnboarding = isLocalMode && shouldShowOnboarding(settings, ws.projects.length)
+        let effectiveSettings = settings
+        if (isLocalMode && ws.projects.length > 0 && !settings.onboardingCompleted) {
+          try {
+            effectiveSettings = await deps.transport.updateSettings({ onboardingCompleted: true })
+          } catch {
+            effectiveSettings = { ...settings, onboardingCompleted: true }
+          }
+        }
+        if (request !== generation) return
+        const validSessionIds = new Set(ws.sessions.map((s) => s.id))
+        const selectedProjectId = ws.projects.some((p) => p.id === get().selectedProjectId)
+          ? get().selectedProjectId
+          : firstProjectId
+        const activeSessionId = ws.sessions.some(
+          (s) => s.id === get().activeSessionId && ws.projects.some((p) => p.id === s.projectId)
+        )
+          ? get().activeSessionId
+          : null
+
+        if (syncSeq === workspaceSyncSeq) {
+          set({
+            projectGroups: ws.projectGroups,
+            projects: ws.projects,
+            sessionGroups: ws.sessionGroups,
+            sessions: ws.sessions,
+            selectedProjectId,
+            activeSessionId,
+            selectedSessionIds: pruneSelectedSessionIds(get().selectedSessionIds, validSessionIds),
+            settings: effectiveSettings,
+            probe,
+            onboardingOpen: openOnboarding,
+            loading: false,
+            error: null
+          })
+        } else {
+          set({
+            settings: effectiveSettings,
+            probe,
+            onboardingOpen: openOnboarding,
+            loading: false,
+            error: null
+          })
+        }
+      } catch (err) {
+        if (request !== generation) return
+        set({
+          loading: false,
+          error: err instanceof Error ? err.message : String(err)
+        })
+      }
+    },
+
+    async refreshWorkspace() {
+      const request = generation
+      const syncSeq = ++workspaceSyncSeq
+      const ws = await deps.transport.getWorkspace()
+      if (request !== generation || syncSeq !== workspaceSyncSeq) return
+      const currentProjectId = get().selectedProjectId
+      const stillHasProject = ws.projects.some((p) => p.id === currentProjectId)
+      const currentSessionId = get().activeSessionId
+      const stillHasSession = ws.sessions.some((s) => s.id === currentSessionId)
+      const validSessionIds = new Set(ws.sessions.map((s) => s.id))
+      set({
+        projectGroups: ws.projectGroups,
+        projects: ws.projects,
+        sessionGroups: ws.sessionGroups,
+        sessions: ws.sessions,
+        selectedProjectId: stillHasProject ? currentProjectId : ws.projects[0]?.id ?? null,
+        activeSessionId: stillHasSession ? currentSessionId : null,
+        selectedSessionIds: pruneSelectedSessionIds(get().selectedSessionIds, validSessionIds),
+        error: null
+      })
+    },
+
+    async refreshProbe() {
+      const probe = await deps.transport.probeEnvironment()
+      set({ probe })
+    },
+
+    async updateSettings(patch) {
+      const settings = await deps.transport.updateSettings(patch)
+      set({ settings })
+    },
+
+    setSettingsOpen(open) {
+      set({ settingsOpen: open })
+    },
+
+    setSettingsTab(tab) {
+      set({ settingsTab: tab })
+    },
+
+    openSettingsTab(tab) {
+      set({ settingsTab: tab, settingsOpen: true })
+    },
+
+    setOnboardingOpen(open) {
+      set({ onboardingOpen: open })
+    },
+
+    setUsageReportOpen(open) {
+      set({ usageReportOpen: open })
+    },
+
+    selectProject(projectId) {
+      // Selecting a project NEVER forces creating or opening a session (Invariant #2)
+      set({ selectedProjectId: projectId })
+    },
+
+    async selectSession(sessionId) {
+      if (!sessionId) {
+        set({ activeSessionId: null })
+        return
+      }
+      const target = get().sessions.find((s) => s.id === sessionId)
+      if (!target) return
+      const needsUnreadClear = target.unread || target.status === 'completed-unread'
+      set((state) => ({
+        activeSessionId: sessionId,
+        selectedProjectId: target.projectId,
+        sessions: needsUnreadClear
+          ? state.sessions.map((s) =>
+              s.id === sessionId
+                ? {
+                    ...s,
+                    unread: false,
+                    status: s.status === 'completed-unread' ? 'idle' : s.status
+                  }
+                : s
+            )
+          : state.sessions
+      }))
+      if (needsUnreadClear) {
+        try {
+          await deps.transport.updateSession(sessionId, { unread: false })
+          await get().refreshWorkspace()
+        } catch (err) {
+          set({ error: err instanceof Error ? err.message : String(err) })
+        }
+      }
+    },
+
+    setSearchQuery(query) {
+      set({ searchQuery: query })
+    },
+
+    setActiveTagFilter(tag) {
+      set({ activeTagFilter: tag })
+    },
+
+    setShowArchived(show) {
+      set({ showArchived: show })
+    },
+
+    setBatchMode(enabled) {
+      const validIds = new Set(get().sessions.map((s) => s.id))
+      set({
+        batchMode: enabled,
+        selectedSessionIds: enabled
+          ? pruneSelectedSessionIds(get().selectedSessionIds, validIds)
+          : []
+      })
+    },
+
+    toggleSessionSelection(sessionId) {
+      const cur = get().selectedSessionIds
+      const next = cur.includes(sessionId)
+        ? cur.filter((id) => id !== sessionId)
+        : [...cur, sessionId]
+      const validIds = new Set(get().sessions.map((s) => s.id))
+      set({ selectedSessionIds: pruneSelectedSessionIds(next, validIds) })
+    },
+
+    setSelectedSessionIds(sessionIds) {
+      const validIds = new Set(get().sessions.map((s) => s.id))
+      set({ selectedSessionIds: pruneSelectedSessionIds(sessionIds, validIds) })
+    },
+
+    clearSessionSelection() {
+      set({ selectedSessionIds: [] })
+    },
+
+    async createProjectGroup(name, color) {
+      await deps.transport.createProjectGroup({ name, color })
+      await get().refreshWorkspace()
+    },
+
+    async updateProjectGroup(id, patch) {
+      await deps.transport.updateProjectGroup(id, patch)
+      await get().refreshWorkspace()
+    },
+
+    async deleteProjectGroup(id) {
+      await deps.transport.deleteProjectGroup(id)
+      await get().refreshWorkspace()
+    },
+
+    async reorderProjectGroups(orderedIds) {
+      if (orderedIds.length === 0) return
+      const prev = get().projectGroups
+      const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]))
+      const fallbackStart = orderedIds.length
+      let fallbackOffset = 0
+      const optimistic = prev.map((g) => {
+        const nextOrder = orderMap.get(g.id)
+        if (nextOrder !== undefined) return { ...g, sortOrder: nextOrder }
+        return { ...g, sortOrder: fallbackStart + fallbackOffset++ }
+      })
+      set({ projectGroups: optimistic })
+      try {
+        await deps.transport.reorderProjectGroups(orderedIds)
+        await get().refreshWorkspace()
+      } catch (err) {
+        set({ projectGroups: prev })
+        throw err
+      }
+    },
+
+    async addProject(rootPath, groupId) {
+      const project = await deps.transport.createProject({ rootPath, groupId })
+      await get().refreshWorkspace()
+      set({ selectedProjectId: project.id })
+      return project
+    },
+
+    async addProjectViaDialog(groupId) {
+      const chosen = await deps.transport.pickDirectory()
+      if (!chosen) return null
+      return get().addProject(chosen, groupId)
+    },
+
+    async updateProject(id, patch) {
+      await deps.transport.updateProject(id, patch)
+      await get().refreshWorkspace()
+    },
+
+    async deleteProject(id) {
+      await deps.transport.deleteProject(id)
+      set((state) => {
+        const removedSessionIds = new Set(
+          state.sessions.filter((s) => s.projectId === id).map((s) => s.id)
+        )
+        return {
+          selectedSessionIds: state.selectedSessionIds.filter((sid) => !removedSessionIds.has(sid))
+        }
+      })
+      await get().refreshWorkspace()
+    },
+
+    async reorderProjects(items) {
+      if (items.length === 0) return
+      const prev = get().projects
+      const patchMap = new Map(items.map((item) => [item.id, item]))
+      const optimistic = prev.map((p) => {
+        const patch = patchMap.get(p.id)
+        return patch ? { ...p, groupId: patch.groupId, sortOrder: patch.sortOrder } : p
+      })
+      set({ projects: optimistic })
+      try {
+        await deps.transport.reorderProjects(items)
+        await get().refreshWorkspace()
+      } catch (err) {
+        set({ projects: prev })
+        throw err
+      }
+    },
+
+    async createSessionGroup(projectId, name) {
+      await deps.transport.createSessionGroup({ projectId, name })
+      await get().refreshWorkspace()
+    },
+
+    async updateSessionGroup(id, patch) {
+      await deps.transport.updateSessionGroup(id, patch)
+      await get().refreshWorkspace()
+    },
+
+    async deleteSessionGroup(id) {
+      await deps.transport.deleteSessionGroup(id)
+      await get().refreshWorkspace()
+    },
+
+    async reorderSessionGroups(projectId, orderedIds) {
+      if (orderedIds.length === 0) return
+      const prev = get().sessionGroups
+      const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]))
+      const fallbackStart = orderedIds.length
+      let fallbackOffset = 0
+      const optimistic = prev.map((g) => {
+        if (g.projectId !== projectId) return g
+        const nextOrder = orderMap.get(g.id)
+        if (nextOrder !== undefined) return { ...g, sortOrder: nextOrder }
+        return { ...g, sortOrder: fallbackStart + fallbackOffset++ }
+      })
+      set({ sessionGroups: optimistic })
+      try {
+        await deps.transport.reorderSessionGroups(projectId, orderedIds)
+        await get().refreshWorkspace()
+      } catch (err) {
+        set({ sessionGroups: prev })
+        throw err
+      }
+    },
+
+    async createSession(input) {
+      const session = await deps.transport.createSession(input)
+      await get().refreshWorkspace()
+      set({ selectedProjectId: session.projectId, activeSessionId: session.id })
+      return session
+    },
+
+    async updateSession(id, patch) {
+      await deps.transport.updateSession(id, patch)
+      await get().refreshWorkspace()
+    },
+
+    async reorderSessions(items) {
+      if (items.length === 0) return
+      const prev = get().sessions
+      const patchMap = new Map(items.map((item) => [item.id, item]))
+      const optimistic = prev.map((s) => {
+        const patch = patchMap.get(s.id)
+        return patch ? { ...s, groupId: patch.groupId, sortOrder: patch.sortOrder } : s
+      })
+      set({ sessions: optimistic })
+      try {
+        await deps.transport.reorderSessions(items)
+        await get().refreshWorkspace()
+      } catch (err) {
+        set({ sessions: prev })
+        throw err
+      }
+    },
+
+    async runBatchAction(action, overrideSessionIds) {
+      const validIds = new Set(get().sessions.map((s) => s.id))
+      const rawIds = overrideSessionIds ?? get().selectedSessionIds
+      const ids = pruneSelectedSessionIds(rawIds, validIds)
+      if (ids.length === 0) return
+      await deps.transport.batchSessions({ ...action, sessionIds: ids })
+      const executed = new Set(ids)
+      set((state) => ({
+        selectedSessionIds: state.selectedSessionIds.filter((id) => !executed.has(id))
+      }))
+      await get().refreshWorkspace()
+    },
+
+    async runBatchTags(action, tags, overrideSessionIds) {
+      const cleanTags = [...new Set(tags.map((t) => t.trim()).filter(Boolean))]
+      if (cleanTags.length === 0) return
+      const validIds = new Set(get().sessions.map((s) => s.id))
+      const rawIds = overrideSessionIds ?? get().selectedSessionIds
+      const ids = pruneSelectedSessionIds(rawIds, validIds)
+      if (ids.length === 0) return
+      for (const tag of cleanTags) {
+        await deps.transport.batchSessions({ action, tag, sessionIds: ids })
+      }
+      const executed = new Set(ids)
+      set((state) => ({
+        selectedSessionIds: state.selectedSessionIds.filter((id) => !executed.has(id))
+      }))
+      await get().refreshWorkspace()
+    },
+
+    async deleteSession(id) {
+      await deps.transport.deleteSession(id)
+      set((state) => ({
+        selectedSessionIds: state.selectedSessionIds.filter((sid) => sid !== id)
+      }))
+      await get().refreshWorkspace()
+    }
+  }))
+}

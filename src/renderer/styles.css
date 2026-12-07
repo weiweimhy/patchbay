@@ -752,7 +752,7 @@ input[type='checkbox'] {
 }
 
 .tree-row:hover .row-actions,
-.tree-row:focus-within .row-actions {
+.tree-row .row-actions:focus-within {
   display: inline-flex;
 }
 
@@ -765,7 +765,9 @@ input[type='checkbox'] {
 }
 
 .tree-row:hover .row-pin-indicator,
-.tree-row:focus-within .row-pin-indicator {
+.tree-row:has(.row-actions:focus-within) .row-pin-indicator,
+.board-item:hover .row-pin-indicator,
+.board-item:has(.row-actions:focus-within) .row-pin-indicator {
   opacity: 0;
 }
 
@@ -817,9 +819,9 @@ input[type='checkbox'] {
 }
 
 .left-sidebar .tree-row:hover .row-actions,
-.left-sidebar .tree-row:focus-within .row-actions,
+.left-sidebar .tree-row .row-actions:focus-within,
 .left-sidebar .board-item:hover .row-actions,
-.left-sidebar .board-item:focus-within .row-actions {
+.left-sidebar .board-item .row-actions:focus-within {
   opacity: 1;
   pointer-events: auto;
 }
@@ -968,13 +970,30 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
   font-size: 11px;
   color: var(--text-1);
+}
+
+.sidebar-batch-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .sidebar-batch-done {
   font-size: 11px;
   padding: 1px 5px;
+  white-space: nowrap;
+}
+
+.sidebar-batch-hidden-warn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .sidebar-batch-actions {
@@ -1007,9 +1026,9 @@ input[type='checkbox'] {
 }
 
 .sidebar-board {
-  padding: 8px 10px;
+  padding: 0 10px 8px;
   border-bottom: 1px solid var(--border-subtle);
-  max-height: 192px;
+  max-height: 196px;
   overflow-y: auto;
   flex-shrink: 0;
 }
@@ -1017,15 +1036,18 @@ input[type='checkbox'] {
 .sidebar-board.is-collapsed {
   max-height: none;
   overflow: visible;
-  padding-bottom: 6px;
+  padding-bottom: 0;
 }
 
 .sidebar-board-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   width: 100%;
-  padding: 0 2px;
-  margin-bottom: 6px;
+  padding: 8px 2px 6px;
+  margin-bottom: 2px;
   border: none;
-  background: transparent;
+  background: var(--bg-0);
   color: var(--text-2);
   font-size: 11px;
   font-weight: 600;
@@ -1037,11 +1059,12 @@ input[type='checkbox'] {
 }
 
 .sidebar-board.is-collapsed .sidebar-board-header {
+  padding-bottom: 8px;
   margin-bottom: 0;
 }
 
 .sidebar-board-header:hover:not(:disabled) {
-  background: transparent;
+  background: var(--bg-0);
   border-color: transparent;
   color: var(--text-1);
 }
@@ -1051,12 +1074,14 @@ input[type='checkbox'] {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .sidebar-board-badges {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
@@ -1068,6 +1093,7 @@ input[type='checkbox'] {
   font-size: 10px;
   font-weight: 600;
   line-height: 1.25;
+  white-space: nowrap;
 }
 
 .sidebar-alert-pill.is-warn {
@@ -1080,6 +1106,18 @@ input[type='checkbox'] {
   background: var(--tone-danger-bg);
   border: 1px solid var(--tone-danger-border);
   color: var(--tone-danger-text);
+}
+
+.sidebar-alert-pill.is-running {
+  background: var(--tone-info-bg);
+  border: 1px solid var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
+.sidebar-alert-pill.is-unread {
+  background: var(--tone-success-bg);
+  border: 1px solid var(--tone-success-border);
+  color: var(--tone-success-text);
 }
 
 .sidebar-board-empty {
@@ -1102,7 +1140,16 @@ input[type='checkbox'] {
   font-size: 12px;
   margin-bottom: 2px;
   flex-shrink: 0;
+  min-width: 0;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.board-item.is-waiting-approval {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+.board-item.is-error {
+  box-shadow: inset 2px 0 0 var(--red);
 }
 
 .board-proj-pill {
@@ -1112,7 +1159,7 @@ input[type='checkbox'] {
   border-radius: 5px;
   background: var(--tone-info-bg);
   color: var(--tone-info-text);
-  max-width: 86px;
+  max-width: 78px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1125,16 +1172,35 @@ input[type='checkbox'] {
 
 .sidebar-tree-header {
   padding: 0 4px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .sidebar-tree-label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sidebar-tree-header-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sidebar-filter-ratio-badge {
+  font-size: 10px;
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
 }
 
 .sidebar-count-badge {
   font-size: 10px;
+  flex-shrink: 0;
 }
 
 .sidebar-project-group-block {
@@ -1169,11 +1235,38 @@ input[type='checkbox'] {
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 
+.sidebar-ungrouped-zone.is-drag-target-hint {
+  border: 1px dashed var(--accent);
+  background: rgba(79, 140, 255, 0.05);
+  padding: 4px;
+}
+
+.sidebar-drop-hint-strip {
+  margin: 4px 6px 2px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--accent);
+  background: rgba(79, 140, 255, 0.06);
+  color: var(--tone-info-text);
+  font-size: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
 .sidebar-project-row {
   height: 34px;
-  padding: 0 8px;
+  padding: 0 8px 0 4px;
   font-weight: 600;
   color: var(--text-0);
+  min-width: 0;
+}
+
+.sidebar-project-toggle-btn {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--text-2);
 }
 
 .sidebar-folder-icon {
@@ -1355,6 +1448,15 @@ input[type='checkbox'] {
   color: var(--text-1);
 }
 
+.sidebar-error-empty-card {
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+}
+
+.sidebar-error-empty-icon {
+  color: var(--tone-danger-text);
+}
+
 .sidebar-empty-icon {
   color: var(--tone-info-text);
   opacity: 0.85;
@@ -1439,10 +1541,19 @@ input[type='checkbox'] {
 .sidebar-footer-buttons {
   display: flex;
   gap: 6px;
+  min-width: 0;
+}
+
+.sidebar-footer-buttons button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sidebar-add-project-btn {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ============================================================================

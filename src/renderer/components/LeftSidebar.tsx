@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -36,19 +38,34 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import {
   canAcceptDrop,
+  collectSidebarTags,
+  computeMoveGroupByOffset,
+  computeProjectGroupReorderIds,
   computeProjectReorderItems,
+  computeSessionGroupReorderIds,
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
+  DEFAULT_COLLAPSED_TAG_LIMIT,
+  makeFilterCollapseKey,
+  matchesSidebarSessionFilter,
   parseSessionTagsInput,
+  partitionSelectedByVisibility,
   PROJECT_GROUP_COLOR_PRESETS,
+  readCollapsedProjectIds,
+  readSidebarBoardCollapsed,
   resolveBatchMoveTargetGroups,
   resolveSessionStatusVisual,
   resolveVisibleTagStrip,
+  selectCrossProjectBoardSessions,
   sortProjectGroupsByOrder,
   sortProjectsByOrder,
   sortSessionGroupsByOrder,
   sortSessionsByOrder,
   summarizeBoardStatusCounts,
+  toggleFilterCollapseOverride,
+  toggleSelectAllVisibleSessions,
+  writeCollapsedProjectIds,
+  writeSidebarBoardCollapsed,
   type DragPayload,
   type DropIndicator,
   type DropPosition
@@ -69,6 +86,13 @@ function computePointerVerticalPosition(e: React.DragEvent<HTMLElement>): 'befor
   const rect = e.currentTarget.getBoundingClientRect()
   const midY = rect.top + rect.height / 2
   return e.clientY < midY ? 'before' : 'after'
+}
+
+function getInlineEditNavKey(target: InlineEditTarget): string {
+  if (target.kind === 'project-group') return `pg:${target.id}`
+  if (target.kind === 'project') return `proj:${target.id}`
+  if (target.kind === 'session-group') return `sg:${target.id}`
+  return `sess:${target.source}:${target.id}`
 }
 
 export const LeftSidebar: React.FC = () => {
@@ -95,9 +119,12 @@ export const LeftSidebar: React.FC = () => {
     setShowArchived,
     setBatchMode,
     toggleSessionSelection,
+    setSelectedSessionIds,
+    clearSessionSelection,
     createProjectGroup,
     updateProjectGroup,
     deleteProjectGroup,
+    reorderProjectGroups,
     addProjectViaDialog,
     addProject,
     updateProject,
@@ -106,10 +133,12 @@ export const LeftSidebar: React.FC = () => {
     createSessionGroup,
     updateSessionGroup,
     deleteSessionGroup,
+    reorderSessionGroups,
     createSession,
     updateSession,
     reorderSessions,
     runBatchAction,
+    runBatchTags,
     deleteSession
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
@@ -117,7 +146,9 @@ export const LeftSidebar: React.FC = () => {
   const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
 
   const sidebarRef = useRef<HTMLElement | null>(null)
+  const inlineEditInputRef = useRef<HTMLInputElement | null>(null)
   const skipNextBlurCommitRef = useRef(false)
+  const committingInlineEditRef = useRef(false)
 
   const [newProjectGroupName, setNewProjectGroupName] = useState('')
   const [showGroupInput, setShowGroupInput] = useState(false)
@@ -138,7 +169,13 @@ export const LeftSidebar: React.FC = () => {
   const [batchTargetGroupId, setBatchTargetGroupId] = useState<string>('')
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null)
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null)
-  const [boardCollapsed, setBoardCollapsed] = useState(false)
+  const [boardCollapsed, setBoardCollapsed] = useState<boolean>(() => readSidebarBoardCollapsed())
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(() =>
+    readCollapsedProjectIds()
+  )
+  const [filterCollapsedOverrideIds, setFilterCollapsedOverrideIds] = useState<Set<string>>(
+    () => new Set()
+  )
   const [tagsExpanded, setTagsExpanded] = useState(false)
   const [inlineEdit, setInlineEdit] = useState<InlineEditTarget | null>(null)
   const [inlineEditValue, setInlineEditValue] = useState('')
@@ -152,6 +189,16 @@ export const LeftSidebar: React.FC = () => {
     }
   }, [workspaceError])
 
+  useEffect(() => {
+    if (settings?.defaultMode && newSessionForProject === null) {
+      setNewSessionMode(
+        !caps.canUseAutoMode && settings.defaultMode === 'auto'
+          ? 'approve-edits'
+          : settings.defaultMode
+      )
+    }
+  }, [settings?.defaultMode, caps.canUseAutoMode, newSessionForProject])
+
   const visibleWorkspaceError =
     workspaceError && workspaceError !== dismissedWorkspaceError ? workspaceError : null
   const bannerError = localError ?? visibleWorkspaceError
@@ -160,6 +207,16 @@ export const LeftSidebar: React.FC = () => {
     const msg = `${prefix}：${getErrorMessage(err)}`
     setLocalError(msg)
     pushToast({ tone: 'error', message: msg })
+  }
+
+  const focusNavRowByKey = (navKey: string) => {
+    requestAnimationFrame(() => {
+      const root = sidebarRef.current
+      if (!root) return
+      const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-nav-key]'))
+      const match = rows.find((el) => el.dataset.navKey === navKey)
+      match?.focus()
+    })
   }
 
   const projectById = useMemo(
@@ -172,77 +229,41 @@ export const LeftSidebar: React.FC = () => {
     [projectGroups]
   )
 
-  const allTags = useMemo(() => {
-    const set = new Set<string>()
-    for (const s of sessions) {
-      for (const t of s.tags) set.add(t)
-    }
-    return [...set].sort()
-  }, [sessions])
+  const allTags = useMemo(
+    () => collectSidebarTags(sessions, showArchived),
+    [sessions, showArchived]
+  )
 
   const tagStrip = useMemo(
-    () => resolveVisibleTagStrip(allTags, activeTagFilter, tagsExpanded),
+    () => resolveVisibleTagStrip(allTags, activeTagFilter, tagsExpanded, DEFAULT_COLLAPSED_TAG_LIMIT),
     [allTags, activeTagFilter, tagsExpanded]
   )
 
-  const selectedSessions = useMemo(
-    () => sessions.filter((s) => selectedSessionIds.includes(s.id)),
-    [sessions, selectedSessionIds]
-  )
-
-  const batchMoveTargets = useMemo(
-    () => resolveBatchMoveTargetGroups(selectedSessions, sessionGroups),
-    [selectedSessions, sessionGroups]
-  )
-
-  const effectiveBatchTargetGroupId = batchMoveTargets.groups.some(
-    (g) => g.id === batchTargetGroupId
-  )
-    ? batchTargetGroupId
-    : ''
-
   // Flat cross-project active / pinned board (Pain point #3: ALWAYS shows [Project Badge] + Engine + Status)
-  const crossProjectBoard = useMemo(() => {
-    return sessions
-      .filter(
-        (s) =>
-          !s.archivedAt &&
-          (s.pinned ||
-            s.status === 'running' ||
-            s.status === 'waiting-approval' ||
-            s.status === 'error' ||
-            s.unread)
-      )
-      .sort((a, b) => {
-        const priority = (s: Session): number => {
-          if (s.status === 'waiting-approval') return 0
-          if (s.status === 'running') return 1
-          if (s.status === 'error') return 2
-          if (s.unread) return 3
-          if (s.pinned) return 4
-          return 5
-        }
-        return priority(a) - priority(b) || b.lastActiveAt - a.lastActiveAt
-      })
-  }, [sessions])
+  const crossProjectBoard = useMemo(
+    () => selectCrossProjectBoardSessions(sessions),
+    [sessions]
+  )
 
   const boardCounts = useMemo(
     () => summarizeBoardStatusCounts(crossProjectBoard),
     [crossProjectBoard]
   )
 
+  const totalScopedSessionsCount = useMemo(
+    () => (showArchived ? sessions.length : sessions.filter((s) => !s.archivedAt).length),
+    [sessions, showArchived]
+  )
+
   const filteredSessions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    return sessions.filter((s) => {
-      if (!showArchived && s.archivedAt) return false
-      if (activeTagFilter && !s.tags.includes(activeTagFilter)) return false
-      if (q) {
-        const proj = projectById.get(s.projectId)
-        const hay = `${s.title} ${s.tags.join(' ')} ${proj?.name ?? ''}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
+    return sessions.filter((s) =>
+      matchesSidebarSessionFilter(s, {
+        showArchived,
+        activeTagFilter,
+        searchQuery,
+        projectName: projectById.get(s.projectId)?.name ?? ''
+      })
+    )
   }, [sessions, showArchived, activeTagFilter, searchQuery, projectById])
 
   const filterVisibility = useMemo(
@@ -253,9 +274,82 @@ export const LeftSidebar: React.FC = () => {
         sessionGroups,
         filteredSessions,
         searchQuery,
-        activeTagFilter
+        activeTagFilter,
+        filterCollapsedOverrideIds
       }),
-    [sortedProjectGroups, projects, sessionGroups, filteredSessions, searchQuery, activeTagFilter]
+    [
+      sortedProjectGroups,
+      projects,
+      sessionGroups,
+      filteredSessions,
+      searchQuery,
+      activeTagFilter,
+      filterCollapsedOverrideIds
+    ]
+  )
+
+  useEffect(() => {
+    if (!filterVisibility.filterActive && filterCollapsedOverrideIds.size > 0) {
+      setFilterCollapsedOverrideIds(new Set())
+    }
+  }, [filterVisibility.filterActive, filterCollapsedOverrideIds.size])
+
+  const visibleFilteredSessionIds = useMemo(
+    () => filteredSessions.map((s) => s.id),
+    [filteredSessions]
+  )
+
+  const visibleFilteredSessionIdSet = useMemo(
+    () => new Set(visibleFilteredSessionIds),
+    [visibleFilteredSessionIds]
+  )
+
+  const { visibleSelectedIds, hiddenSelectedIds } = useMemo(
+    () => partitionSelectedByVisibility(selectedSessionIds, visibleFilteredSessionIdSet),
+    [selectedSessionIds, visibleFilteredSessionIdSet]
+  )
+
+  const visibleSelectedSet = useMemo(
+    () => new Set(visibleSelectedIds),
+    [visibleSelectedIds]
+  )
+
+  const selectedVisibleSessions = useMemo(
+    () => filteredSessions.filter((s) => visibleSelectedSet.has(s.id)),
+    [filteredSessions, visibleSelectedSet]
+  )
+
+  const allVisibleSelected =
+    visibleFilteredSessionIds.length > 0 &&
+    visibleSelectedIds.length === visibleFilteredSessionIds.length
+
+  const batchMoveTargets = useMemo(
+    () => resolveBatchMoveTargetGroups(selectedVisibleSessions, sessionGroups),
+    [selectedVisibleSessions, sessionGroups]
+  )
+
+  const effectiveBatchTargetGroupId = batchMoveTargets.groups.some(
+    (g) => g.id === batchTargetGroupId
+  )
+    ? batchTargetGroupId
+    : ''
+
+  const batchParsedTags = useMemo(
+    () => parseSessionTagsInput(batchTagInput),
+    [batchTagInput]
+  )
+
+  const draggedProjectRecord = useMemo(
+    () => (dragPayload?.kind === 'project' ? projectById.get(dragPayload.id) ?? null : null),
+    [dragPayload, projectById]
+  )
+
+  const draggedSessionRecord = useMemo(
+    () =>
+      dragPayload?.kind === 'session'
+        ? sessions.find((s) => s.id === dragPayload.id) ?? null
+        : null,
+    [dragPayload, sessions]
   )
 
   const clearDragState = () => {
@@ -274,6 +368,89 @@ export const LeftSidebar: React.FC = () => {
       }
       return next
     })
+  }
+
+  const clearDropIfLeaving = (
+    e: React.DragEvent<HTMLElement>,
+    targetKind: DropIndicator['targetKind'],
+    targetId: string
+  ) => {
+    const related = e.relatedTarget as Node | null
+    if (related && e.currentTarget.contains(related)) return
+    setDropIndicator((prev) =>
+      prev && prev.targetKind === targetKind && prev.targetId === targetId ? null : prev
+    )
+  }
+
+  const toggleBoardCollapsed = () => {
+    setBoardCollapsed((prev) => {
+      const next = !prev
+      writeSidebarBoardCollapsed(next)
+      return next
+    })
+  }
+
+  const isProjectExpanded = (projectId: string): boolean => {
+    if (filterVisibility.filterActive) {
+      return !filterCollapsedOverrideIds.has(makeFilterCollapseKey('proj', projectId))
+    }
+    return !collapsedProjectIds.has(projectId)
+  }
+
+  const ensureProjectExpanded = (projectId: string) => {
+    if (filterVisibility.filterActive) {
+      const key = makeFilterCollapseKey('proj', projectId)
+      if (filterCollapsedOverrideIds.has(key)) {
+        setFilterCollapsedOverrideIds((prev) => {
+          const next = new Set(prev)
+          next.delete(key)
+          return next
+        })
+      }
+      return
+    }
+    if (collapsedProjectIds.has(projectId)) {
+      setCollapsedProjectIds((prev) => {
+        const next = new Set(prev)
+        next.delete(projectId)
+        writeCollapsedProjectIds(next)
+        return next
+      })
+    }
+  }
+
+  const toggleProjectCollapsed = (projectId: string) => {
+    if (filterVisibility.filterActive) {
+      setFilterCollapsedOverrideIds((prev) => toggleFilterCollapseOverride(prev, 'proj', projectId))
+      return
+    }
+    setCollapsedProjectIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(projectId)) next.delete(projectId)
+      else next.add(projectId)
+      writeCollapsedProjectIds(next)
+      return next
+    })
+  }
+
+  const toggleProjectGroupCollapse = (pg: ProjectGroup) => {
+    if (filterVisibility.filterActive) {
+      setFilterCollapsedOverrideIds((prev) => toggleFilterCollapseOverride(prev, 'pg', pg.id))
+      return
+    }
+    void updateProjectGroup(pg.id, { collapsed: !pg.collapsed }).catch((err) =>
+      reportActionError('切换项目分组折叠态失败', err)
+    )
+  }
+
+  const toggleSessionGroupCollapse = (sg: SessionGroup) => {
+    if (filterVisibility.filterActive) {
+      setFilterCollapsedOverrideIds((prev) => toggleFilterCollapseOverride(prev, 'sg', sg.id))
+      return
+    }
+    void updateSessionGroup(sg.id, { collapsed: !sg.collapsed }).catch((err) =>
+      reportActionError('切换对话分组折叠态失败', err)
+    )
   }
 
   const moveProjectToGroup = async (projectId: string, targetGroupId: string | null) => {
@@ -311,6 +488,87 @@ export const LeftSidebar: React.FC = () => {
     }
   }
 
+  const handleDropProjectGroup = async (
+    anchorGroupId: string,
+    position: 'before' | 'after' = 'before'
+  ) => {
+    if (!dragPayload || dragPayload.kind !== 'project-group') return
+    const draggedId = dragPayload.id
+    clearDragState()
+    const orderedIds = computeProjectGroupReorderIds(
+      projectGroups,
+      draggedId,
+      anchorGroupId,
+      position
+    )
+    if (!orderedIds) return
+    try {
+      setLocalError(null)
+      await reorderProjectGroups(orderedIds)
+    } catch (err) {
+      reportActionError('项目分组排序失败', err)
+    }
+  }
+
+  const handleMoveProjectGroupByOffset = async (groupId: string, delta: -1 | 1) => {
+    const orderedIds = computeMoveGroupByOffset(sortedProjectGroups, groupId, delta)
+    if (!orderedIds) return
+    try {
+      setLocalError(null)
+      await reorderProjectGroups(orderedIds)
+    } catch (err) {
+      reportActionError('移动项目分组顺序失败', err)
+    }
+  }
+
+  const handleDropSessionGroup = async (
+    projectId: string,
+    anchorGroupId: string,
+    position: 'before' | 'after' = 'before'
+  ) => {
+    if (
+      !dragPayload ||
+      dragPayload.kind !== 'session-group' ||
+      dragPayload.projectId !== projectId
+    ) {
+      return
+    }
+    const draggedId = dragPayload.id
+    clearDragState()
+    const orderedIds = computeSessionGroupReorderIds(
+      sessionGroups,
+      projectId,
+      draggedId,
+      anchorGroupId,
+      position
+    )
+    if (!orderedIds) return
+    try {
+      setLocalError(null)
+      await reorderSessionGroups(projectId, orderedIds)
+    } catch (err) {
+      reportActionError('对话分组排序失败', err)
+    }
+  }
+
+  const handleMoveSessionGroupByOffset = async (
+    projectId: string,
+    groupId: string,
+    delta: -1 | 1
+  ) => {
+    const scoped = sortSessionGroupsByOrder(
+      sessionGroups.filter((g) => g.projectId === projectId)
+    )
+    const orderedIds = computeMoveGroupByOffset(scoped, groupId, delta)
+    if (!orderedIds) return
+    try {
+      setLocalError(null)
+      await reorderSessionGroups(projectId, orderedIds)
+    } catch (err) {
+      reportActionError('移动对话分组顺序失败', err)
+    }
+  }
+
   const handleDropSession = async (
     projectId: string,
     targetGroupId: string | null,
@@ -339,60 +597,133 @@ export const LeftSidebar: React.FC = () => {
 
   const startInlineEdit = (target: InlineEditTarget, initialValue: string) => {
     skipNextBlurCommitRef.current = false
+    committingInlineEditRef.current = false
     setInlineEdit(target)
     setInlineEditValue(initialValue)
   }
 
   const cancelInlineEdit = () => {
+    const prevTarget = inlineEdit
     skipNextBlurCommitRef.current = true
+    committingInlineEditRef.current = false
     setInlineEdit(null)
     setInlineEditValue('')
+    if (prevTarget) {
+      focusNavRowByKey(getInlineEditNavKey(prevTarget))
+    }
   }
 
   const commitInlineEdit = async () => {
     const target = inlineEdit
-    if (!target) return
+    if (!target || committingInlineEditRef.current) return
     const raw = inlineEditValue
-    setInlineEdit(null)
-    setInlineEditValue('')
+    const navKey = getInlineEditNavKey(target)
 
-    try {
-      setLocalError(null)
-      if (target.kind === 'project-group') {
-        const nextName = raw.trim()
-        const existing = projectGroups.find((g) => g.id === target.id)
-        if (!nextName || !existing || nextName === existing.name) return
+    const closeAndRestoreFocus = () => {
+      skipNextBlurCommitRef.current = true
+      setInlineEdit(null)
+      setInlineEditValue('')
+      focusNavRowByKey(navKey)
+    }
+
+    if (target.kind === 'project-group') {
+      const nextName = raw.trim()
+      const existing = projectGroups.find((g) => g.id === target.id)
+      if (!nextName || !existing || nextName === existing.name) {
+        closeAndRestoreFocus()
+        return
+      }
+      committingInlineEditRef.current = true
+      try {
+        setLocalError(null)
         await updateProjectGroup(target.id, { name: nextName })
+        closeAndRestoreFocus()
+      } catch (err) {
+        reportActionError('保存修改失败', err)
+        requestAnimationFrame(() => inlineEditInputRef.current?.focus())
+      } finally {
+        committingInlineEditRef.current = false
+      }
+      return
+    }
+
+    if (target.kind === 'project') {
+      const nextName = raw.trim()
+      const existing = projects.find((p) => p.id === target.id)
+      if (!nextName || !existing || nextName === existing.name) {
+        closeAndRestoreFocus()
         return
       }
-      if (target.kind === 'project') {
-        const nextName = raw.trim()
-        const existing = projects.find((p) => p.id === target.id)
-        if (!nextName || !existing || nextName === existing.name) return
+      committingInlineEditRef.current = true
+      try {
+        setLocalError(null)
         await updateProject(target.id, { name: nextName })
+        closeAndRestoreFocus()
+      } catch (err) {
+        reportActionError('保存修改失败', err)
+        requestAnimationFrame(() => inlineEditInputRef.current?.focus())
+      } finally {
+        committingInlineEditRef.current = false
+      }
+      return
+    }
+
+    if (target.kind === 'session-group') {
+      const nextName = raw.trim()
+      const existing = sessionGroups.find((g) => g.id === target.id)
+      if (!nextName || !existing || nextName === existing.name) {
+        closeAndRestoreFocus()
         return
       }
-      if (target.kind === 'session-group') {
-        const nextName = raw.trim()
-        const existing = sessionGroups.find((g) => g.id === target.id)
-        if (!nextName || !existing || nextName === existing.name) return
+      committingInlineEditRef.current = true
+      try {
+        setLocalError(null)
         await updateSessionGroup(target.id, { name: nextName })
+        closeAndRestoreFocus()
+      } catch (err) {
+        reportActionError('保存修改失败', err)
+        requestAnimationFrame(() => inlineEditInputRef.current?.focus())
+      } finally {
+        committingInlineEditRef.current = false
+      }
+      return
+    }
+
+    if (target.kind === 'session') {
+      const nextTitle = raw.trim()
+      const existing = sessions.find((s) => s.id === target.id)
+      if (!nextTitle || !existing || nextTitle === existing.title) {
+        closeAndRestoreFocus()
         return
       }
-      if (target.kind === 'session') {
-        const nextTitle = raw.trim()
-        const existing = sessions.find((s) => s.id === target.id)
-        if (!nextTitle || !existing || nextTitle === existing.title) return
+      committingInlineEditRef.current = true
+      try {
+        setLocalError(null)
         await updateSession(target.id, { title: nextTitle })
-        return
+        closeAndRestoreFocus()
+      } catch (err) {
+        reportActionError('保存修改失败', err)
+        requestAnimationFrame(() => inlineEditInputRef.current?.focus())
+      } finally {
+        committingInlineEditRef.current = false
       }
-      if (target.kind === 'session-tags') {
-        const tags = parseSessionTagsInput(raw)
+      return
+    }
+
+    if (target.kind === 'session-tags') {
+      const tags = parseSessionTagsInput(raw)
+      committingInlineEditRef.current = true
+      try {
+        setLocalError(null)
         await updateSession(target.id, { tags })
         pushToast({ tone: 'success', message: '已更新会话标签' })
+        closeAndRestoreFocus()
+      } catch (err) {
+        reportActionError('保存修改失败', err)
+        requestAnimationFrame(() => inlineEditInputRef.current?.focus())
+      } finally {
+        committingInlineEditRef.current = false
       }
-    } catch (err) {
-      reportActionError('保存修改失败', err)
     }
   }
 
@@ -419,13 +750,17 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const handleConfirmBatchDelete = async () => {
-    if (!caps.canDeleteResources || selectedSessionIds.length === 0) return
-    const count = selectedSessionIds.length
+    if (!caps.canDeleteResources || visibleSelectedIds.length === 0) return
+    const targetIds = [...visibleSelectedIds]
+    const count = targetIds.length
     const confirmed = await confirmAction({
       title: '批量删除会话',
-      message: `确认批量删除已选 ${count} 个会话？`,
+      message: `确认批量删除当前可见的 ${count} 个已选会话？`,
       details: [
         '此操作不可撤销，选中会话及其临时基线缓存将被删除',
+        ...(hiddenSelectedIds.length > 0
+          ? [`另有 ${hiddenSelectedIds.length} 个被当前筛选隐藏的已选会话不会受影响`]
+          : []),
         'SQLite 中的 Token 账本记录会永久保留'
       ],
       confirmLabel: `删除 ${count} 个会话`,
@@ -434,10 +769,28 @@ export const LeftSidebar: React.FC = () => {
     if (!confirmed) return
     try {
       setLocalError(null)
-      await runBatchAction({ action: 'delete' })
+      await runBatchAction({ action: 'delete' }, targetIds)
       pushToast({ tone: 'info', message: `已批量删除 ${count} 个会话` })
     } catch (err) {
       reportActionError('批量删除失败', err)
+    }
+  }
+
+  const handleBatchTagsSubmit = async (action: 'add-tag' | 'remove-tag') => {
+    if (visibleSelectedIds.length === 0 || batchParsedTags.length === 0) return
+    try {
+      setLocalError(null)
+      await runBatchTags(action, batchParsedTags, visibleSelectedIds)
+      setBatchTagInput('')
+      pushToast({
+        tone: 'success',
+        message:
+          action === 'add-tag'
+            ? `已为 ${visibleSelectedIds.length} 个会话添加 ${batchParsedTags.length} 个标签`
+            : `已从 ${visibleSelectedIds.length} 个会话移除 ${batchParsedTags.length} 个标签`
+      })
+    } catch (err) {
+      reportActionError(action === 'add-tag' ? '批量打标签失败' : '批量移除标签失败', err)
     }
   }
 
@@ -519,13 +872,23 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const openNewSessionForm = (project: Project, presetGroupId = '') => {
+    ensureProjectExpanded(project.id)
+    setNewSessionGroupForProject(null)
     setNewSessionForProject(project.id)
     setNewSessionGroupId(presetGroupId)
     setNewSessionEngine(project.defaultEngine)
     setNewSessionModel('')
-    if (!caps.canUseAutoMode && newSessionMode === 'auto') {
-      setNewSessionMode('approve-edits')
-    }
+    const preferredMode = settings?.defaultMode ?? 'approve-edits'
+    setNewSessionMode(
+      !caps.canUseAutoMode && preferredMode === 'auto' ? 'approve-edits' : preferredMode
+    )
+  }
+
+  const openNewSessionGroupForm = (projectId: string) => {
+    ensureProjectExpanded(projectId)
+    setNewSessionForProject(null)
+    setNewSessionGroupForProject(projectId)
+    setNewSessionGroupName('')
   }
 
   const handleSubmitNewSession = async (project: Project) => {
@@ -600,6 +963,8 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const openProjectGroupContextMenu = (pg: ProjectGroup, x: number, y: number) => {
+    const pgIndex = sortedProjectGroups.findIndex((g) => g.id === pg.id)
+    const isExpanded = filterVisibility.effectiveProjectGroupExpanded.get(pg.id) ?? !pg.collapsed
     const items: ContextMenuItem[] = [
       {
         id: 'pg-rename',
@@ -635,16 +1000,24 @@ export const LeftSidebar: React.FC = () => {
       },
       {
         id: 'pg-toggle-collapse',
-        label: pg.collapsed ? '展开分组' : '折叠分组',
-        icon: pg.collapsed ? <ChevronDown size={13} /> : <ChevronRight size={13} />,
-        onSelect: async () => {
-          try {
-            setLocalError(null)
-            await updateProjectGroup(pg.id, { collapsed: !pg.collapsed })
-          } catch (err) {
-            reportActionError('切换分组折叠态失败', err)
-          }
-        }
+        label: isExpanded ? '折叠分组' : '展开分组',
+        icon: isExpanded ? <ChevronRight size={13} /> : <ChevronDown size={13} />,
+        onSelect: () => toggleProjectGroupCollapse(pg)
+      },
+      {
+        id: 'pg-move-up',
+        label: '上移分组',
+        icon: <ArrowUp size={13} />,
+        dividerBefore: true,
+        disabled: pgIndex <= 0,
+        onSelect: () => void handleMoveProjectGroupByOffset(pg.id, -1)
+      },
+      {
+        id: 'pg-move-down',
+        label: '下移分组',
+        icon: <ArrowDown size={13} />,
+        disabled: pgIndex < 0 || pgIndex >= sortedProjectGroups.length - 1,
+        onSelect: () => void handleMoveProjectGroupByOffset(pg.id, 1)
       },
       {
         id: 'pg-delete',
@@ -661,6 +1034,7 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const openProjectContextMenu = (project: Project, x: number, y: number) => {
+    const projectExpanded = isProjectExpanded(project.id)
     const moveChildren: ContextMenuItem[] = [
       {
         id: 'proj-move-ungrouped',
@@ -730,10 +1104,13 @@ export const LeftSidebar: React.FC = () => {
         id: 'proj-new-session-group',
         label: '新建对话分组（单层）',
         icon: <FolderPlus size={13} />,
-        onSelect: () => {
-          setNewSessionGroupForProject(project.id)
-          setNewSessionGroupName('')
-        }
+        onSelect: () => openNewSessionGroupForm(project.id)
+      },
+      {
+        id: 'proj-toggle-collapse',
+        label: projectExpanded ? '折叠项目会话' : '展开项目会话',
+        icon: projectExpanded ? <ChevronRight size={13} /> : <ChevronDown size={13} />,
+        onSelect: () => toggleProjectCollapsed(project.id)
       },
       {
         id: 'proj-move-group',
@@ -787,7 +1164,23 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const openSessionGroupContextMenu = (sg: SessionGroup, x: number, y: number) => {
+    const parentProject = projectById.get(sg.projectId)
+    const sameProjectGroups = sortSessionGroupsByOrder(
+      sessionGroups.filter((g) => g.projectId === sg.projectId)
+    )
+    const sgIndex = sameProjectGroups.findIndex((g) => g.id === sg.id)
+    const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
     const items: ContextMenuItem[] = [
+      ...(parentProject
+        ? [
+            {
+              id: 'sg-new-session',
+              label: '在此组新建会话',
+              icon: <Plus size={13} />,
+              onSelect: () => openNewSessionForm(parentProject, sg.id)
+            }
+          ]
+        : []),
       {
         id: 'sg-rename',
         label: '重命名分组',
@@ -797,16 +1190,24 @@ export const LeftSidebar: React.FC = () => {
       },
       {
         id: 'sg-toggle-collapse',
-        label: sg.collapsed ? '展开分组' : '折叠分组',
-        icon: sg.collapsed ? <ChevronDown size={13} /> : <ChevronRight size={13} />,
-        onSelect: async () => {
-          try {
-            setLocalError(null)
-            await updateSessionGroup(sg.id, { collapsed: !sg.collapsed })
-          } catch (err) {
-            reportActionError('切换对话分组折叠态失败', err)
-          }
-        }
+        label: isExpanded ? '折叠分组' : '展开分组',
+        icon: isExpanded ? <ChevronRight size={13} /> : <ChevronDown size={13} />,
+        onSelect: () => toggleSessionGroupCollapse(sg)
+      },
+      {
+        id: 'sg-move-up',
+        label: '上移分组',
+        icon: <ArrowUp size={13} />,
+        dividerBefore: true,
+        disabled: sgIndex <= 0,
+        onSelect: () => void handleMoveSessionGroupByOffset(sg.projectId, sg.id, -1)
+      },
+      {
+        id: 'sg-move-down',
+        label: '下移分组',
+        icon: <ArrowDown size={13} />,
+        disabled: sgIndex < 0 || sgIndex >= sameProjectGroups.length - 1,
+        onSelect: () => void handleMoveSessionGroupByOffset(sg.projectId, sg.id, 1)
       },
       {
         id: 'sg-delete',
@@ -903,6 +1304,8 @@ export const LeftSidebar: React.FC = () => {
         icon: <ShieldCheck size={13} />,
         checked: session.neverExpire,
         hint: session.neverExpire ? '已豁免' : undefined,
+        disabled: !caps.canManageHostProjects,
+        disabledReason: caps.hostProjectsReason ?? undefined,
         onSelect: async () => {
           try {
             setLocalError(null)
@@ -947,12 +1350,14 @@ export const LeftSidebar: React.FC = () => {
     openMenu({ x, y, title: session.title, items })
   }
 
-  const moveRowFocus = (currentEl: HTMLElement, delta: 1 | -1) => {
+  const getAllNavRows = (): HTMLElement[] => {
     const root = sidebarRef.current
-    if (!root) return
-    const rows = Array.from(
-      root.querySelectorAll<HTMLElement>('[data-sidebar-nav-row="1"]')
-    )
+    if (!root) return []
+    return Array.from(root.querySelectorAll<HTMLElement>('[data-sidebar-nav-row="1"]'))
+  }
+
+  const moveRowFocus = (currentEl: HTMLElement, delta: 1 | -1) => {
+    const rows = getAllNavRows()
     const idx = rows.indexOf(currentEl)
     if (idx < 0) return
     const nextIdx = idx + delta
@@ -962,12 +1367,37 @@ export const LeftSidebar: React.FC = () => {
     }
   }
 
+  const focusBoundaryRow = (edge: 'first' | 'last') => {
+    const rows = getAllNavRows()
+    if (rows.length === 0) return
+    const target = edge === 'first' ? rows[0] : rows[rows.length - 1]
+    target.focus()
+    target.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  const focusFirstTreeResultRow = () => {
+    const root = sidebarRef.current
+    if (!root) return
+    const firstTreeRow =
+      root.querySelector<HTMLElement>('.sidebar-tree-scroll [data-sidebar-nav-row="1"]') ??
+      root.querySelector<HTMLElement>('[data-sidebar-nav-row="1"]')
+    if (firstTreeRow) {
+      firstTreeRow.focus()
+      firstTreeRow.scrollIntoView?.({ block: 'nearest' })
+    }
+  }
+
   const handleNavRowKeyDown = (
     e: React.KeyboardEvent<HTMLDivElement>,
     handlers: {
       onActivate: () => void
       onRename?: () => void
       onContextMenuAt?: (x: number, y: number) => void
+      isExpanded?: boolean
+      onExpand?: () => void
+      onCollapse?: () => void
+      parentNavKey?: string | null
+      onDelete?: () => void
     }
   ) => {
     if (e.nativeEvent.isComposing) return
@@ -985,6 +1415,34 @@ export const LeftSidebar: React.FC = () => {
       moveRowFocus(e.currentTarget, -1)
       return
     }
+    if (e.key === 'Home') {
+      e.preventDefault()
+      focusBoundaryRow('first')
+      return
+    }
+    if (e.key === 'End') {
+      e.preventDefault()
+      focusBoundaryRow('last')
+      return
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      if (handlers.isExpanded && handlers.onCollapse) {
+        handlers.onCollapse()
+      } else if (handlers.parentNavKey) {
+        focusNavRowByKey(handlers.parentNavKey)
+      }
+      return
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      if (handlers.isExpanded === false && handlers.onExpand) {
+        handlers.onExpand()
+      } else if (handlers.isExpanded === true) {
+        moveRowFocus(e.currentTarget, 1)
+      }
+      return
+    }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       handlers.onActivate()
@@ -993,6 +1451,11 @@ export const LeftSidebar: React.FC = () => {
     if (e.key === 'F2' && handlers.onRename) {
       e.preventDefault()
       handlers.onRename()
+      return
+    }
+    if (e.key === 'Delete' && handlers.onDelete) {
+      e.preventDefault()
+      handlers.onDelete()
       return
     }
     if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && handlers.onContextMenuAt) {
@@ -1004,6 +1467,7 @@ export const LeftSidebar: React.FC = () => {
 
   const renderInlineRenameInput = (ariaLabel: string) => (
     <input
+      ref={inlineEditInputRef}
       className="sidebar-inline-rename-input"
       aria-label={ariaLabel}
       value={inlineEditValue}
@@ -1052,6 +1516,7 @@ export const LeftSidebar: React.FC = () => {
       >
         <div className="sidebar-inline-tag-row">
           <input
+            ref={inlineEditInputRef}
             aria-label={`编辑会话 ${session.title} 的标签`}
             placeholder="输入标签，逗号或空格分隔…"
             value={inlineEditValue}
@@ -1131,6 +1596,7 @@ export const LeftSidebar: React.FC = () => {
       inlineEdit.source === 'tree'
     const dropCls = dropClassFor('session', s.id)
     const canDrag = !batchMode && !isRenaming && s.archivedAt === null
+    const parentNavKey = s.groupId ? `sg:${s.groupId}` : `proj:${s.projectId}`
 
     return (
       <React.Fragment key={s.id}>
@@ -1140,6 +1606,7 @@ export const LeftSidebar: React.FC = () => {
           } ${dropCls}`}
           tabIndex={isRenaming ? -1 : 0}
           data-sidebar-nav-row={isRenaming ? undefined : '1'}
+          data-nav-key={`sess:tree:${s.id}`}
           draggable={canDrag}
           onDragStart={(e) => {
             if (!canDrag) return
@@ -1149,6 +1616,14 @@ export const LeftSidebar: React.FC = () => {
           }}
           onDragEnd={clearDragState}
           onDragOver={(e) => {
+            // Reject project / group payloads explicitly without bubbling to parent project/group drop zones
+            if (
+              dragPayload &&
+              dragPayload.kind !== 'session'
+            ) {
+              e.stopPropagation()
+              return
+            }
             if (
               s.archivedAt !== null ||
               !canAcceptDrop(dragPayload, {
@@ -1164,7 +1639,12 @@ export const LeftSidebar: React.FC = () => {
             const pos: DropPosition = computePointerVerticalPosition(e)
             updateDropIndicator({ targetKind: 'session', targetId: s.id, position: pos })
           }}
+          onDragLeave={(e) => clearDropIfLeaving(e, 'session', s.id)}
           onDrop={(e) => {
+            if (dragPayload && dragPayload.kind !== 'session') {
+              e.stopPropagation()
+              return
+            }
             if (
               s.archivedAt !== null ||
               !canAcceptDrop(dragPayload, {
@@ -1189,10 +1669,15 @@ export const LeftSidebar: React.FC = () => {
             handleNavRowKeyDown(e, {
               onActivate: () => {
                 if (batchMode) toggleSessionSelection(s.id)
-                else void selectSession(s.id)
+                else
+                  void selectSession(s.id).catch((err) =>
+                    reportActionError('切换会话失败', err)
+                  )
               },
               onRename: () => startInlineEdit({ kind: 'session', id: s.id, source: 'tree' }, s.title),
-              onContextMenuAt: (x, y) => openSessionContextMenu(s, 'tree', x, y)
+              onContextMenuAt: (x, y) => openSessionContextMenu(s, 'tree', x, y),
+              parentNavKey,
+              onDelete: caps.canDeleteResources ? () => void handleConfirmDeleteSession(s) : undefined
             })
           }
           onClick={() => {
@@ -1200,13 +1685,14 @@ export const LeftSidebar: React.FC = () => {
             if (batchMode) {
               toggleSessionSelection(s.id)
             } else {
-              void selectSession(s.id)
+              void selectSession(s.id).catch((err) => reportActionError('切换会话失败', err))
             }
           }}
         >
           {batchMode && (
             <input
               type="checkbox"
+              tabIndex={-1}
               checked={isChecked}
               onChange={() => toggleSessionSelection(s.id)}
               onClick={(e) => e.stopPropagation()}
@@ -1244,6 +1730,7 @@ export const LeftSidebar: React.FC = () => {
             <div className="row-actions">
               <button
                 type="button"
+                tabIndex={-1}
                 className={`icon-btn icon-btn-sm ${s.pinned ? 'is-pinned-action' : ''}`}
                 title={s.pinned ? '取消 Pin' : 'Pin 到跨项目看板（免 TTL 自动清理）'}
                 aria-label={s.pinned ? '取消 Pin' : 'Pin 到跨项目看板'}
@@ -1258,6 +1745,7 @@ export const LeftSidebar: React.FC = () => {
               </button>
               <button
                 type="button"
+                tabIndex={-1}
                 className="icon-btn icon-btn-sm"
                 title={
                   caps.canDeleteResources
@@ -1287,6 +1775,10 @@ export const LeftSidebar: React.FC = () => {
     }
     const isSelected = project.id === selectedProjectId
     const isRenamingProject = inlineEdit?.kind === 'project' && inlineEdit.id === project.id
+    const isProjectFormOpen =
+      newSessionForProject === project.id || newSessionGroupForProject === project.id
+    const canDragProject = !isRenamingProject && !batchMode && !isProjectFormOpen
+    const projectExpanded = isProjectExpanded(project.id)
     const projSessionGroups = sortSessionGroupsByOrder(
       sessionGroups.filter((g) => g.projectId === project.id)
     )
@@ -1295,29 +1787,17 @@ export const LeftSidebar: React.FC = () => {
     )
     const ungroupedSessions = projSessions.filter((s) => !s.groupId)
     const projectDropCls = dropClassFor('project', project.id)
+    const showUngroupSessionHint =
+      draggedSessionRecord !== null &&
+      draggedSessionRecord.projectId === project.id &&
+      draggedSessionRecord.groupId !== null
 
     return (
       <div
         key={project.id}
         className={`sidebar-project-block ${projectDropCls === 'drop-into' ? 'drop-into' : ''}`}
-        draggable={!isRenamingProject}
-        onDragStart={(e) => {
-          if (isRenamingProject) return
-          e.stopPropagation()
-          e.dataTransfer.effectAllowed = 'move'
-          setDragPayload({ kind: 'project', id: project.id })
-        }}
-        onDragEnd={clearDragState}
         onDragOver={(e) => {
           if (
-            dragPayload?.kind === 'project' &&
-            canAcceptDrop(dragPayload, { targetKind: 'project', targetId: project.id })
-          ) {
-            e.preventDefault()
-            e.stopPropagation()
-            const pos = computePointerVerticalPosition(e)
-            updateDropIndicator({ targetKind: 'project', targetId: project.id, position: pos })
-          } else if (
             dragPayload?.kind === 'session' &&
             canAcceptDrop(dragPayload, {
               targetKind: 'project',
@@ -1330,16 +1810,9 @@ export const LeftSidebar: React.FC = () => {
             updateDropIndicator({ targetKind: 'project', targetId: project.id, position: 'into' })
           }
         }}
+        onDragLeave={(e) => clearDropIfLeaving(e, 'project', project.id)}
         onDrop={(e) => {
           if (
-            dragPayload?.kind === 'project' &&
-            canAcceptDrop(dragPayload, { targetKind: 'project', targetId: project.id })
-          ) {
-            e.preventDefault()
-            e.stopPropagation()
-            const pos = computePointerVerticalPosition(e)
-            void handleDropProject(project.groupId, project.id, pos)
-          } else if (
             dragPayload?.kind === 'session' &&
             canAcceptDrop(dragPayload, {
               targetKind: 'project',
@@ -1359,6 +1832,42 @@ export const LeftSidebar: React.FC = () => {
           }`}
           tabIndex={isRenamingProject ? -1 : 0}
           data-sidebar-nav-row={isRenamingProject ? undefined : '1'}
+          data-nav-key={`proj:${project.id}`}
+          draggable={canDragProject}
+          onDragStart={(e) => {
+            if (!canDragProject) return
+            e.stopPropagation()
+            e.dataTransfer.effectAllowed = 'move'
+            setDragPayload({ kind: 'project', id: project.id })
+          }}
+          onDragEnd={clearDragState}
+          onDragOver={(e) => {
+            if (
+              dragPayload?.kind === 'project' &&
+              canAcceptDrop(dragPayload, { targetKind: 'project', targetId: project.id })
+            ) {
+              e.preventDefault()
+              e.stopPropagation()
+              const pos = computePointerVerticalPosition(e)
+              updateDropIndicator({ targetKind: 'project', targetId: project.id, position: pos })
+            }
+          }}
+          onDragLeave={(e) => {
+            if (dragPayload?.kind === 'project') {
+              clearDropIfLeaving(e, 'project', project.id)
+            }
+          }}
+          onDrop={(e) => {
+            if (
+              dragPayload?.kind === 'project' &&
+              canAcceptDrop(dragPayload, { targetKind: 'project', targetId: project.id })
+            ) {
+              e.preventDefault()
+              e.stopPropagation()
+              const pos = computePointerVerticalPosition(e)
+              void handleDropProject(project.groupId, project.id, pos)
+            }
+          }}
           onClick={() => {
             if (!isRenamingProject) selectProject(project.id)
           }}
@@ -1373,10 +1882,33 @@ export const LeftSidebar: React.FC = () => {
               onRename: caps.canManageHostProjects
                 ? () => startInlineEdit({ kind: 'project', id: project.id }, project.name)
                 : undefined,
-              onContextMenuAt: (x, y) => openProjectContextMenu(project, x, y)
+              onContextMenuAt: (x, y) => openProjectContextMenu(project, x, y),
+              isExpanded: projectExpanded,
+              onExpand: () => toggleProjectCollapsed(project.id),
+              onCollapse: () => toggleProjectCollapsed(project.id),
+              parentNavKey: project.groupId ? `pg:${project.groupId}` : null,
+              onDelete: caps.canDeleteResources ? () => void handleConfirmDeleteProject(project) : undefined
             })
           }
         >
+          <button
+            type="button"
+            tabIndex={-1}
+            className="icon-btn icon-btn-sm sidebar-project-toggle-btn"
+            aria-label={projectExpanded ? '折叠项目会话' : '展开项目会话'}
+            aria-expanded={projectExpanded}
+            title={projectExpanded ? '折叠项目会话' : '展开项目会话'}
+            onClick={(e) => {
+              e.stopPropagation()
+              toggleProjectCollapsed(project.id)
+            }}
+          >
+            {projectExpanded ? (
+              <ChevronDown size={12} className="sidebar-chevron" />
+            ) : (
+              <ChevronRight size={12} className="sidebar-chevron" />
+            )}
+          </button>
           {isSelected ? (
             <FolderOpen size={14} className="sidebar-folder-icon is-open" />
           ) : (
@@ -1389,6 +1921,11 @@ export const LeftSidebar: React.FC = () => {
               {project.name}
             </span>
           )}
+          {!isRenamingProject && !projectExpanded && projSessions.length > 0 && (
+            <span className="badge sidebar-count-badge" title={`项目内 ${projSessions.length} 个会话`}>
+              {projSessions.length}
+            </span>
+          )}
           {!isRenamingProject && project.vcsType !== 'none' && (
             <span className={`pill-vcs ${project.vcsType}`}>{project.vcsType.toUpperCase()}</span>
           )}
@@ -1396,20 +1933,24 @@ export const LeftSidebar: React.FC = () => {
             <div className="row-actions">
               <button
                 type="button"
+                tabIndex={-1}
                 className="icon-btn icon-btn-sm"
                 title="新建对话分组（单层）"
                 aria-label="新建对话分组"
                 onClick={(e) => {
                   e.stopPropagation()
-                  setNewSessionGroupForProject(
-                    newSessionGroupForProject === project.id ? null : project.id
-                  )
+                  if (newSessionGroupForProject === project.id) {
+                    setNewSessionGroupForProject(null)
+                  } else {
+                    openNewSessionGroupForm(project.id)
+                  }
                 }}
               >
                 <FolderPlus size={13} />
               </button>
               <button
                 type="button"
+                tabIndex={-1}
                 className="icon-btn icon-btn-sm"
                 title="在此项目下新建会话"
                 aria-label="在此项目下新建会话"
@@ -1467,7 +2008,11 @@ export const LeftSidebar: React.FC = () => {
                 e.preventDefault()
                 e.stopPropagation()
                 setNewSessionForProject(null)
-              } else if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'BUTTON') {
+              } else if (
+                e.key === 'Enter' &&
+                (e.target as HTMLElement).tagName !== 'BUTTON' &&
+                (e.target as HTMLElement).tagName !== 'SELECT'
+              ) {
                 e.preventDefault()
                 void handleSubmitNewSession(project)
               }
@@ -1534,125 +2079,203 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
 
-        {/* Single-layer Session Groups inside this Project */}
-        {projSessionGroups.map((sg) => {
-          if (filterVisibility.filterActive && !filterVisibility.visibleSessionGroupIds.has(sg.id)) {
-            return null
-          }
-          const groupSessions = projSessions.filter((s) => s.groupId === sg.id)
-          const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
-          const isRenamingSg = inlineEdit?.kind === 'session-group' && inlineEdit.id === sg.id
-          const sgDropCls = dropClassFor('session-group', sg.id)
+        {projectExpanded && (
+          <>
+            {/* Single-layer Session Groups inside this Project */}
+            {projSessionGroups.map((sg) => {
+              if (filterVisibility.filterActive && !filterVisibility.visibleSessionGroupIds.has(sg.id)) {
+                return null
+              }
+              const groupSessions = projSessions.filter((s) => s.groupId === sg.id)
+              const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
+              const isRenamingSg = inlineEdit?.kind === 'session-group' && inlineEdit.id === sg.id
+              const canDragSg = !isRenamingSg && !batchMode
+              const sgDropCls = dropClassFor('session-group', sg.id)
 
-          return (
-            <div
-              key={sg.id}
-              className={`sidebar-session-group-wrap ${sgDropCls}`}
-              onDragOver={(e) => {
-                if (
-                  !canAcceptDrop(dragPayload, {
-                    targetKind: 'session-group',
-                    targetId: sg.id,
-                    projectId: project.id
-                  })
-                ) {
-                  return
-                }
-                e.preventDefault()
-                e.stopPropagation()
-                updateDropIndicator({
-                  targetKind: 'session-group',
-                  targetId: sg.id,
-                  position: 'into'
-                })
-              }}
-              onDrop={(e) => {
-                if (
-                  !canAcceptDrop(dragPayload, {
-                    targetKind: 'session-group',
-                    targetId: sg.id,
-                    projectId: project.id
-                  })
-                ) {
-                  return
-                }
-                e.preventDefault()
-                e.stopPropagation()
-                void handleDropSession(project.id, sg.id)
-              }}
-            >
-              <div
-                className="tree-row sidebar-group-row"
-                tabIndex={isRenamingSg ? -1 : 0}
-                data-sidebar-nav-row={isRenamingSg ? undefined : '1'}
-                onClick={() => {
-                  if (isRenamingSg) return
-                  void updateSessionGroup(sg.id, { collapsed: !sg.collapsed }).catch((err) =>
-                    reportActionError('切换对话分组折叠态失败', err)
-                  )
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  openSessionGroupContextMenu(sg, e.clientX, e.clientY)
-                }}
-                onKeyDown={(e) =>
-                  handleNavRowKeyDown(e, {
-                    onActivate: () =>
-                      void updateSessionGroup(sg.id, { collapsed: !sg.collapsed }).catch((err) =>
-                        reportActionError('切换对话分组折叠态失败', err)
-                      ),
-                    onRename: () => startInlineEdit({ kind: 'session-group', id: sg.id }, sg.name),
-                    onContextMenuAt: (x, y) => openSessionGroupContextMenu(sg, x, y)
-                  })
-                }
-              >
-                {isExpanded ? (
-                  <ChevronDown size={13} className="sidebar-chevron" />
-                ) : (
-                  <ChevronRight size={13} className="sidebar-chevron" />
-                )}
-                {isRenamingSg ? (
-                  renderInlineRenameInput('重命名对话分组')
-                ) : (
-                  <span className="ellipsis sidebar-group-name">{sg.name}</span>
-                )}
-                {!isRenamingSg && <span className="badge sidebar-count-badge">{groupSessions.length}</span>}
-                {!isRenamingSg && (
-                  <div className="row-actions">
-                    <button
-                      type="button"
-                      className="icon-btn icon-btn-sm"
-                      disabled={!caps.canDeleteResources}
-                      aria-label="删除对话分组"
-                      title={
-                        caps.canDeleteResources
-                          ? '删除分组（组内会话退回未分组，不删数据）'
-                          : caps.deleteResourcesReason ?? '远端策略禁止删除'
-                      }
-                      onClick={(e) => {
+              return (
+                <div
+                  key={sg.id}
+                  className={`sidebar-session-group-wrap ${sgDropCls === 'drop-into' ? 'drop-into' : ''}`}
+                  onDragOver={(e) => {
+                    if (
+                      dragPayload?.kind === 'session' &&
+                      canAcceptDrop(dragPayload, {
+                        targetKind: 'session-group',
+                        targetId: sg.id,
+                        projectId: project.id
+                      })
+                    ) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      updateDropIndicator({
+                        targetKind: 'session-group',
+                        targetId: sg.id,
+                        position: 'into'
+                      })
+                    }
+                  }}
+                  onDragLeave={(e) => clearDropIfLeaving(e, 'session-group', sg.id)}
+                  onDrop={(e) => {
+                    if (
+                      dragPayload?.kind === 'session' &&
+                      canAcceptDrop(dragPayload, {
+                        targetKind: 'session-group',
+                        targetId: sg.id,
+                        projectId: project.id
+                      })
+                    ) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      void handleDropSession(project.id, sg.id)
+                    }
+                  }}
+                >
+                  <div
+                    className={`tree-row sidebar-group-row ${
+                      sgDropCls === 'drop-before' || sgDropCls === 'drop-after' ? sgDropCls : ''
+                    }`}
+                    tabIndex={isRenamingSg ? -1 : 0}
+                    data-sidebar-nav-row={isRenamingSg ? undefined : '1'}
+                    data-nav-key={`sg:${sg.id}`}
+                    draggable={canDragSg}
+                    onDragStart={(e) => {
+                      if (!canDragSg) return
+                      e.stopPropagation()
+                      e.dataTransfer.effectAllowed = 'move'
+                      setDragPayload({ kind: 'session-group', id: sg.id, projectId: project.id })
+                    }}
+                    onDragEnd={clearDragState}
+                    onDragOver={(e) => {
+                      if (
+                        dragPayload?.kind === 'session-group' &&
+                        canAcceptDrop(dragPayload, {
+                          targetKind: 'session-group',
+                          targetId: sg.id,
+                          projectId: project.id
+                        })
+                      ) {
+                        e.preventDefault()
                         e.stopPropagation()
-                        void handleConfirmDeleteSessionGroup(sg)
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
+                        const pos = computePointerVerticalPosition(e)
+                        updateDropIndicator({
+                          targetKind: 'session-group',
+                          targetId: sg.id,
+                          position: pos
+                        })
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (dragPayload?.kind === 'session-group') {
+                        clearDropIfLeaving(e, 'session-group', sg.id)
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (
+                        dragPayload?.kind === 'session-group' &&
+                        canAcceptDrop(dragPayload, {
+                          targetKind: 'session-group',
+                          targetId: sg.id,
+                          projectId: project.id
+                        })
+                      ) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        const pos = computePointerVerticalPosition(e)
+                        void handleDropSessionGroup(project.id, sg.id, pos)
+                      }
+                    }}
+                    onClick={() => {
+                      if (isRenamingSg) return
+                      toggleSessionGroupCollapse(sg)
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      openSessionGroupContextMenu(sg, e.clientX, e.clientY)
+                    }}
+                    onKeyDown={(e) =>
+                      handleNavRowKeyDown(e, {
+                        onActivate: () => toggleSessionGroupCollapse(sg),
+                        onRename: () => startInlineEdit({ kind: 'session-group', id: sg.id }, sg.name),
+                        onContextMenuAt: (x, y) => openSessionGroupContextMenu(sg, x, y),
+                        isExpanded,
+                        onExpand: () => toggleSessionGroupCollapse(sg),
+                        onCollapse: () => toggleSessionGroupCollapse(sg),
+                        parentNavKey: `proj:${project.id}`,
+                        onDelete: caps.canDeleteResources
+                          ? () => void handleConfirmDeleteSessionGroup(sg)
+                          : undefined
+                      })
+                    }
+                  >
+                    {isExpanded ? (
+                      <ChevronDown size={13} className="sidebar-chevron" />
+                    ) : (
+                      <ChevronRight size={13} className="sidebar-chevron" />
+                    )}
+                    {isRenamingSg ? (
+                      renderInlineRenameInput('重命名对话分组')
+                    ) : (
+                      <span className="ellipsis sidebar-group-name">{sg.name}</span>
+                    )}
+                    {!isRenamingSg && <span className="badge sidebar-count-badge">{groupSessions.length}</span>}
+                    {!isRenamingSg && (
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="icon-btn icon-btn-sm"
+                          aria-label="在此组新建会话"
+                          title="在此组新建会话"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openNewSessionForm(project, sg.id)
+                          }}
+                        >
+                          <Plus size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="icon-btn icon-btn-sm"
+                          disabled={!caps.canDeleteResources}
+                          aria-label="删除对话分组"
+                          title={
+                            caps.canDeleteResources
+                              ? '删除分组（组内会话退回未分组，不删数据）'
+                              : caps.deleteResourcesReason ?? '远端策略禁止删除'
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void handleConfirmDeleteSessionGroup(sg)
+                          }}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-              {isExpanded && groupSessions.map(renderSessionRow)}
-            </div>
-          )
-        })}
+                  {isExpanded && groupSessions.map(renderSessionRow)}
+                </div>
+              )
+            })}
 
-        {/* Ungrouped sessions flat under project */}
-        {ungroupedSessions.map(renderSessionRow)}
+            {/* Ungrouped sessions flat under project */}
+            {ungroupedSessions.map(renderSessionRow)}
+
+            {showUngroupSessionHint && (
+              <div className="sidebar-drop-hint-strip">拖放到此处移回项目未分组</div>
+            )}
+          </>
+        )}
       </div>
     )
   }
 
   const ungroupedProjects = sortProjectsByOrder(projects.filter((p) => !p.groupId))
   const ungroupedDropCls = dropClassFor('ungrouped-projects', 'ungrouped')
+  const showUngroupProjectHint =
+    draggedProjectRecord !== null && draggedProjectRecord.groupId !== null
 
   return (
     <aside ref={sidebarRef} className="panel left-sidebar">
@@ -1663,11 +2286,16 @@ export const LeftSidebar: React.FC = () => {
           <input
             data-sidebar-search="1"
             className="sidebar-search-input"
-            placeholder="搜索会话… (Ctrl+K)"
+            placeholder="搜索会话/引擎/模型… (Ctrl+K)"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                focusFirstTreeResultRow()
+                return
+              }
               if (e.key === 'Escape') {
                 if (searchQuery) {
                   e.preventDefault()
@@ -1753,9 +2381,9 @@ export const LeftSidebar: React.FC = () => {
       )}
 
       {/* Tag Filter Pills & Batch Panel */}
-      {(allTags.length > 0 || batchMode) && (
+      {(allTags.length > 0 || Boolean(activeTagFilter) || batchMode) && (
         <div className="sidebar-tag-strip">
-          {allTags.length > 0 && (
+          {(allTags.length > 0 || Boolean(activeTagFilter)) && (
             <div className={`sidebar-tag-pills ${tagsExpanded ? 'is-expanded' : ''}`}>
               <button
                 type="button"
@@ -1774,6 +2402,16 @@ export const LeftSidebar: React.FC = () => {
                   #{tag}
                 </button>
               ))}
+              {activeTagFilter && !allTags.includes(activeTagFilter) && (
+                <button
+                  type="button"
+                  className="tag-pill active"
+                  title="当前标签不在可见会话中，点击清除"
+                  onClick={() => setActiveTagFilter(null)}
+                >
+                  #{activeTagFilter} ×
+                </button>
+              )}
               {tagStrip.hiddenCount > 0 && (
                 <button
                   type="button"
@@ -1783,7 +2421,7 @@ export const LeftSidebar: React.FC = () => {
                   +{tagStrip.hiddenCount}
                 </button>
               )}
-              {tagsExpanded && allTags.length > 5 && (
+              {tagsExpanded && allTags.length > DEFAULT_COLLAPSED_TAG_LIMIT && (
                 <button
                   type="button"
                   className="tag-pill sidebar-tag-more"
@@ -1798,21 +2436,56 @@ export const LeftSidebar: React.FC = () => {
           {batchMode && (
             <div className="sidebar-batch-panel">
               <div className="sidebar-batch-header">
-                <span>已选 {selectedSessionIds.length} 个会话</span>
-                <button
-                  type="button"
-                  className="ghost sidebar-batch-done"
-                  onClick={() => setBatchMode(false)}
-                >
-                  完成
-                </button>
+                <span className="ellipsis">已选 {visibleSelectedIds.length} 个会话</span>
+                <div className="sidebar-batch-header-actions">
+                  <button
+                    type="button"
+                    className="ghost sidebar-batch-done"
+                    disabled={visibleFilteredSessionIds.length === 0}
+                    onClick={() =>
+                      setSelectedSessionIds(
+                        toggleSelectAllVisibleSessions(selectedSessionIds, visibleFilteredSessionIds)
+                      )
+                    }
+                  >
+                    {allVisibleSelected ? '取消全选' : '全选可见'}
+                  </button>
+                  {selectedSessionIds.length > 0 && (
+                    <button
+                      type="button"
+                      className="ghost sidebar-batch-done"
+                      onClick={() => clearSessionSelection()}
+                    >
+                      清空
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ghost sidebar-batch-done"
+                    onClick={() => setBatchMode(false)}
+                  >
+                    完成
+                  </button>
+                </div>
               </div>
+              {hiddenSelectedIds.length > 0 && (
+                <div className="sidebar-batch-hint sidebar-batch-hidden-warn">
+                  <span>另有 {hiddenSelectedIds.length} 个已选项被筛选隐藏（操作仅作用于可见项）</span>
+                  <button
+                    type="button"
+                    className="ghost sidebar-batch-done"
+                    onClick={() => setSelectedSessionIds(visibleSelectedIds)}
+                  >
+                    剔除隐藏
+                  </button>
+                </div>
+              )}
               <div className="sidebar-batch-actions">
                 <button
                   type="button"
-                  disabled={selectedSessionIds.length === 0}
+                  disabled={visibleSelectedIds.length === 0}
                   onClick={() =>
-                    void runBatchAction({ action: 'pin' }).catch((err) =>
+                    void runBatchAction({ action: 'pin' }, visibleSelectedIds).catch((err) =>
                       reportActionError('批量置顶失败', err)
                     )
                   }
@@ -1821,9 +2494,20 @@ export const LeftSidebar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedSessionIds.length === 0}
+                  disabled={visibleSelectedIds.length === 0}
                   onClick={() =>
-                    void runBatchAction({ action: 'archive' }).catch((err) =>
+                    void runBatchAction({ action: 'unpin' }, visibleSelectedIds).catch((err) =>
+                      reportActionError('批量取消置顶失败', err)
+                    )
+                  }
+                >
+                  取消 Pin
+                </button>
+                <button
+                  type="button"
+                  disabled={visibleSelectedIds.length === 0}
+                  onClick={() =>
+                    void runBatchAction({ action: 'archive' }, visibleSelectedIds).catch((err) =>
                       reportActionError('批量归档失败', err)
                     )
                   }
@@ -1832,8 +2516,19 @@ export const LeftSidebar: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  disabled={visibleSelectedIds.length === 0}
+                  onClick={() =>
+                    void runBatchAction({ action: 'unarchive' }, visibleSelectedIds).catch((err) =>
+                      reportActionError('批量恢复归档失败', err)
+                    )
+                  }
+                >
+                  恢复归档
+                </button>
+                <button
+                  type="button"
                   className="danger"
-                  disabled={selectedSessionIds.length === 0 || !caps.canDeleteResources}
+                  disabled={visibleSelectedIds.length === 0 || !caps.canDeleteResources}
                   title={
                     caps.canDeleteResources ? undefined : caps.deleteResourcesReason ?? undefined
                   }
@@ -1844,37 +2539,34 @@ export const LeftSidebar: React.FC = () => {
               </div>
               <div className="sidebar-batch-row">
                 <input
-                  placeholder="批量打标签"
+                  placeholder="标签（逗号/空格分隔）"
                   value={batchTagInput}
                   onChange={(e) => setBatchTagInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return
                     if (
                       e.key === 'Enter' &&
-                      selectedSessionIds.length > 0 &&
-                      batchTagInput.trim()
+                      visibleSelectedIds.length > 0 &&
+                      batchParsedTags.length > 0
                     ) {
                       e.preventDefault()
-                      void runBatchAction({ action: 'add-tag', tag: batchTagInput.trim() })
-                        .then(() => setBatchTagInput(''))
-                        .catch((err) => reportActionError('批量打标签失败', err))
+                      void handleBatchTagsSubmit('add-tag')
                     }
                   }}
                 />
                 <button
                   type="button"
-                  disabled={selectedSessionIds.length === 0 || !batchTagInput.trim()}
-                  onClick={async () => {
-                    try {
-                      setLocalError(null)
-                      await runBatchAction({ action: 'add-tag', tag: batchTagInput.trim() })
-                      setBatchTagInput('')
-                    } catch (err) {
-                      reportActionError('批量打标签失败', err)
-                    }
-                  }}
+                  disabled={visibleSelectedIds.length === 0 || batchParsedTags.length === 0}
+                  onClick={() => void handleBatchTagsSubmit('add-tag')}
                 >
                   打标
+                </button>
+                <button
+                  type="button"
+                  disabled={visibleSelectedIds.length === 0 || batchParsedTags.length === 0}
+                  onClick={() => void handleBatchTagsSubmit('remove-tag')}
+                >
+                  移除
                 </button>
               </div>
               <div className="sidebar-batch-row">
@@ -1892,14 +2584,17 @@ export const LeftSidebar: React.FC = () => {
                 </select>
                 <button
                   type="button"
-                  disabled={selectedSessionIds.length === 0}
+                  disabled={visibleSelectedIds.length === 0}
                   onClick={async () => {
                     try {
                       setLocalError(null)
-                      await runBatchAction({
-                        action: 'move-group',
-                        groupId: effectiveBatchTargetGroupId || null
-                      })
+                      await runBatchAction(
+                        {
+                          action: 'move-group',
+                          groupId: effectiveBatchTargetGroupId || null
+                        },
+                        visibleSelectedIds
+                      )
                     } catch (err) {
                       reportActionError('批量移动分组失败', err)
                     }
@@ -1922,12 +2617,12 @@ export const LeftSidebar: React.FC = () => {
           type="button"
           className="sidebar-board-header"
           aria-expanded={!boardCollapsed}
-          onClick={() => setBoardCollapsed((prev) => !prev)}
+          onClick={toggleBoardCollapsed}
         >
           <span className="sidebar-board-title">
             {boardCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
             <Pin size={11} />
-            活跃 / PIN 看板
+            <span className="ellipsis">活跃 / PIN 看板</span>
           </span>
           <span className="sidebar-board-badges">
             {boardCounts.waitingApproval > 0 && (
@@ -1938,6 +2633,16 @@ export const LeftSidebar: React.FC = () => {
             {boardCounts.error > 0 && (
               <span className="sidebar-alert-pill is-danger" title="运行报错的会话数">
                 {boardCounts.error} 报错
+              </span>
+            )}
+            {boardCounts.running > 0 && (
+              <span className="sidebar-alert-pill is-running" title="运行中的会话数">
+                {boardCounts.running} 运行
+              </span>
+            )}
+            {boardCounts.unread > 0 && (
+              <span className="sidebar-alert-pill is-unread" title="未读会话数">
+                {boardCounts.unread} 未读
               </span>
             )}
             <span className="badge sidebar-count-badge">{crossProjectBoard.length}</span>
@@ -1959,14 +2664,25 @@ export const LeftSidebar: React.FC = () => {
                 inlineEdit?.kind === 'session-tags' &&
                 inlineEdit.id === s.id &&
                 inlineEdit.source === 'board'
+              const statusStripeCls =
+                s.status === 'waiting-approval'
+                  ? 'is-waiting-approval'
+                  : s.status === 'error'
+                    ? 'is-error'
+                    : ''
               return (
                 <React.Fragment key={s.id}>
                   <div
-                    className={`board-item ${s.id === activeSessionId ? 'active' : ''}`}
+                    className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${statusStripeCls}`}
                     tabIndex={isRenamingBoard ? -1 : 0}
                     data-sidebar-nav-row={isRenamingBoard ? undefined : '1'}
+                    data-nav-key={`sess:board:${s.id}`}
                     onClick={() => {
-                      if (!isRenamingBoard) void selectSession(s.id)
+                      if (!isRenamingBoard) {
+                        void selectSession(s.id).catch((err) =>
+                          reportActionError('切换会话失败', err)
+                        )
+                      }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault()
@@ -1975,10 +2691,16 @@ export const LeftSidebar: React.FC = () => {
                     }}
                     onKeyDown={(e) =>
                       handleNavRowKeyDown(e, {
-                        onActivate: () => void selectSession(s.id),
+                        onActivate: () =>
+                          void selectSession(s.id).catch((err) =>
+                            reportActionError('切换会话失败', err)
+                          ),
                         onRename: () =>
                           startInlineEdit({ kind: 'session', id: s.id, source: 'board' }, s.title),
-                        onContextMenuAt: (x, y) => openSessionContextMenu(s, 'board', x, y)
+                        onContextMenuAt: (x, y) => openSessionContextMenu(s, 'board', x, y),
+                        onDelete: caps.canDeleteResources
+                          ? () => void handleConfirmDeleteSession(s)
+                          : undefined
                       })
                     }
                   >
@@ -2000,9 +2722,15 @@ export const LeftSidebar: React.FC = () => {
                       </span>
                     )}
                     {!isRenamingBoard && s.pinned && (
+                      <span className="row-pin-indicator" title="已固定到看板">
+                        <Pin size={11} fill="currentColor" />
+                      </span>
+                    )}
+                    {!isRenamingBoard && s.pinned && (
                       <div className="row-actions">
                         <button
                           type="button"
+                          tabIndex={-1}
                           className="icon-btn icon-btn-sm is-pinned-action"
                           title="取消置顶（移出看板）"
                           aria-label="取消置顶"
@@ -2032,13 +2760,43 @@ export const LeftSidebar: React.FC = () => {
             <Layers size={11} />
             工作区项目
           </span>
-          <span className="badge sidebar-count-badge">{projects.length}</span>
+          <span className="sidebar-tree-header-badges">
+            {filterVisibility.filterActive && (
+              <span
+                className="badge sidebar-filter-ratio-badge"
+                title={`当前筛选命中 ${filteredSessions.length} / ${totalScopedSessionsCount} 个会话`}
+              >
+                {filteredSessions.length}/{totalScopedSessionsCount}
+              </span>
+            )}
+            <span className="badge sidebar-count-badge">{projects.length}</span>
+          </span>
         </div>
 
         {loading && projects.length === 0 ? (
           <div className="sidebar-empty-card">
             <RefreshCw size={16} className="spin" />
             <div className="sidebar-empty-title">正在加载工作区…</div>
+          </div>
+        ) : projects.length === 0 && !loading && bannerError ? (
+          <div className="sidebar-empty-card sidebar-error-empty-card" role="alert">
+            <AlertCircle size={20} className="sidebar-error-empty-icon" />
+            <div className="sidebar-empty-title">加载工作区失败</div>
+            <div className="sidebar-empty-desc">{bannerError}</div>
+            <div className="sidebar-empty-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setLocalError(null)
+                  setDismissedWorkspaceError(null)
+                  void refreshWorkspace().catch((err) => reportActionError('重试加载工作区失败', err))
+                }}
+              >
+                <RefreshCw size={13} />
+                重试加载
+              </button>
+            </div>
           </div>
         ) : projects.length === 0 ? (
           <div className="sidebar-empty-card">
@@ -2111,52 +2869,100 @@ export const LeftSidebar: React.FC = () => {
               const isExpanded =
                 filterVisibility.effectiveProjectGroupExpanded.get(pg.id) ?? !pg.collapsed
               const isRenamingPg = inlineEdit?.kind === 'project-group' && inlineEdit.id === pg.id
+              const canDragPg = !isRenamingPg && !batchMode
               const pgDropCls = dropClassFor('project-group', pg.id)
 
               return (
                 <div
                   key={pg.id}
-                  className={`sidebar-project-group-block ${pgDropCls}`}
+                  className={`sidebar-project-group-block ${pgDropCls === 'drop-into' ? 'drop-into' : ''}`}
                   onDragOver={(e) => {
                     if (
-                      !canAcceptDrop(dragPayload, {
+                      dragPayload?.kind === 'project' &&
+                      canAcceptDrop(dragPayload, {
                         targetKind: 'project-group',
                         targetId: pg.id
                       })
                     ) {
-                      return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      updateDropIndicator({
+                        targetKind: 'project-group',
+                        targetId: pg.id,
+                        position: 'into'
+                      })
                     }
-                    e.preventDefault()
-                    e.stopPropagation()
-                    updateDropIndicator({
-                      targetKind: 'project-group',
-                      targetId: pg.id,
-                      position: 'into'
-                    })
                   }}
+                  onDragLeave={(e) => clearDropIfLeaving(e, 'project-group', pg.id)}
                   onDrop={(e) => {
                     if (
-                      !canAcceptDrop(dragPayload, {
+                      dragPayload?.kind === 'project' &&
+                      canAcceptDrop(dragPayload, {
                         targetKind: 'project-group',
                         targetId: pg.id
                       })
                     ) {
-                      return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      void handleDropProject(pg.id)
                     }
-                    e.preventDefault()
-                    e.stopPropagation()
-                    void handleDropProject(pg.id)
                   }}
                 >
                   <div
-                    className="tree-row sidebar-project-group-row"
+                    className={`tree-row sidebar-project-group-row ${
+                      pgDropCls === 'drop-before' || pgDropCls === 'drop-after' ? pgDropCls : ''
+                    }`}
                     tabIndex={isRenamingPg ? -1 : 0}
                     data-sidebar-nav-row={isRenamingPg ? undefined : '1'}
+                    data-nav-key={`pg:${pg.id}`}
+                    draggable={canDragPg}
+                    onDragStart={(e) => {
+                      if (!canDragPg) return
+                      e.stopPropagation()
+                      e.dataTransfer.effectAllowed = 'move'
+                      setDragPayload({ kind: 'project-group', id: pg.id })
+                    }}
+                    onDragEnd={clearDragState}
+                    onDragOver={(e) => {
+                      if (
+                        dragPayload?.kind === 'project-group' &&
+                        canAcceptDrop(dragPayload, {
+                          targetKind: 'project-group',
+                          targetId: pg.id
+                        })
+                      ) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        const pos = computePointerVerticalPosition(e)
+                        updateDropIndicator({
+                          targetKind: 'project-group',
+                          targetId: pg.id,
+                          position: pos
+                        })
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (dragPayload?.kind === 'project-group') {
+                        clearDropIfLeaving(e, 'project-group', pg.id)
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (
+                        dragPayload?.kind === 'project-group' &&
+                        canAcceptDrop(dragPayload, {
+                          targetKind: 'project-group',
+                          targetId: pg.id
+                        })
+                      ) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        const pos = computePointerVerticalPosition(e)
+                        void handleDropProjectGroup(pg.id, pos)
+                      }
+                    }}
                     onClick={() => {
                       if (isRenamingPg) return
-                      void updateProjectGroup(pg.id, { collapsed: !pg.collapsed }).catch((err) =>
-                        reportActionError('切换项目分组折叠态失败', err)
-                      )
+                      toggleProjectGroupCollapse(pg)
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault()
@@ -2165,13 +2971,16 @@ export const LeftSidebar: React.FC = () => {
                     }}
                     onKeyDown={(e) =>
                       handleNavRowKeyDown(e, {
-                        onActivate: () =>
-                          void updateProjectGroup(pg.id, { collapsed: !pg.collapsed }).catch(
-                            (err) => reportActionError('切换项目分组折叠态失败', err)
-                          ),
+                        onActivate: () => toggleProjectGroupCollapse(pg),
                         onRename: () =>
                           startInlineEdit({ kind: 'project-group', id: pg.id }, pg.name),
-                        onContextMenuAt: (x, y) => openProjectGroupContextMenu(pg, x, y)
+                        onContextMenuAt: (x, y) => openProjectGroupContextMenu(pg, x, y),
+                        isExpanded,
+                        onExpand: () => toggleProjectGroupCollapse(pg),
+                        onCollapse: () => toggleProjectGroupCollapse(pg),
+                        onDelete: caps.canDeleteResources
+                          ? () => void handleConfirmDeleteProjectGroup(pg)
+                          : undefined
                       })
                     }
                   >
@@ -2196,6 +3005,7 @@ export const LeftSidebar: React.FC = () => {
                       <div className="row-actions">
                         <button
                           type="button"
+                          tabIndex={-1}
                           className="icon-btn icon-btn-sm"
                           disabled={!caps.canDeleteResources}
                           aria-label="删除项目分组"
@@ -2225,7 +3035,9 @@ export const LeftSidebar: React.FC = () => {
 
             {/* Ungrouped projects drop zone */}
             <div
-              className={`sidebar-ungrouped-zone ${ungroupedDropCls}`}
+              className={`sidebar-ungrouped-zone ${ungroupedDropCls} ${
+                showUngroupProjectHint ? 'is-drag-target-hint' : ''
+              }`}
               onDragOver={(e) => {
                 if (
                   !canAcceptDrop(dragPayload, {
@@ -2243,6 +3055,7 @@ export const LeftSidebar: React.FC = () => {
                   position: 'into'
                 })
               }}
+              onDragLeave={(e) => clearDropIfLeaving(e, 'ungrouped-projects', 'ungrouped')}
               onDrop={(e) => {
                 if (
                   !canAcceptDrop(dragPayload, {
@@ -2258,6 +3071,9 @@ export const LeftSidebar: React.FC = () => {
               }}
             >
               {ungroupedProjects.map(renderProjectNode)}
+              {showUngroupProjectHint && (
+                <div className="sidebar-drop-hint-strip">拖放到此处移回「未分组」</div>
+              )}
             </div>
           </>
         )}
