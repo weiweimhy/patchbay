@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Code2,
   Copy,
   CornerUpLeft,
@@ -23,6 +24,7 @@ import {
   Minimize2,
   Paperclip,
   RotateCcw,
+  Search,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -58,9 +60,15 @@ import {
   formatApprovalPayloadPreview,
   formatSettledToolErrorsSummary,
   isLongAssistantMessage,
+  MAX_SCROLL_ANCHOR_SESSIONS,
   resolveApprovalRiskMeta,
   resolveInheritedFoldOnSettle,
+  searchChatMessages,
+  SessionScrollAnchorCache,
+  shouldCaptureChatSearchShortcut,
   shouldShowScrollToBottom,
+  stepChatSearchIndex,
+  updateExpandedCodeBlockMap,
   type InheritedFoldPreference,
   type PendingFoldInheritance
 } from '../utils/chatPaneHelpers'
@@ -73,7 +81,7 @@ import {
   summarizeToolBatch,
   summarizeToolCall
 } from '../utils/chatProcessSummary'
-import { pushModalEscape } from '../utils/modalEscapeStack'
+import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
   formatCollapsibleOutput,
   TOOL_ARGS_COLLAPSE_CHARS,
@@ -81,7 +89,10 @@ import {
   TOOL_OUTPUT_COLLAPSE_CHARS,
   TOOL_OUTPUT_COLLAPSE_LINES
 } from '../utils/outputTrim'
-import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import {
+  renderSafeMarkdownHtml,
+  type RenderSafeMarkdownOptions
+} from '../utils/safeMarkdown'
 import { DEFAULT_SWITCH_CONTINUATION_PROMPT } from '../utils/composerHelpers'
 import { COMPOSER_MODES, getComposerModeMeta } from '../utils/composerPickerHelpers'
 import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
@@ -91,6 +102,64 @@ import { SwitchEngineModal } from './SwitchEngineModal'
 import { WorkflowCanvas } from './WorkflowCanvas'
 
 const CHAT_MESSAGE_GAP = 18
+const STREAMING_RENDER_THROTTLE_MS = 80
+const SEARCH_PULSE_DURATION_MS = 1500
+
+/**
+ * Leading + trailing ~80ms throttle for high-frequency streaming text so Markdown
+ * re-parsing stays smooth while immediately flushing on reset/empty.
+ */
+function useThrottledStreamingText(text: string, intervalMs = STREAMING_RENDER_THROTTLE_MS): string {
+  const [throttled, setThrottled] = useState(text)
+  const lastEmitAtRef = useRef(0)
+  const timerRef = useRef<number | null>(null)
+  const latestRef = useRef(text)
+  latestRef.current = text
+
+  useEffect(() => {
+    // Immediate sync when stream clears or restarts with a shorter turn
+    if (!text || text.length < throttled.length) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      lastEmitAtRef.current = Date.now()
+      setThrottled(text)
+      return
+    }
+
+    const now = Date.now()
+    const elapsed = now - lastEmitAtRef.current
+    if (elapsed >= intervalMs) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      lastEmitAtRef.current = now
+      setThrottled(text)
+      return
+    }
+
+    if (timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        lastEmitAtRef.current = Date.now()
+        setThrottled(latestRef.current)
+      }, Math.max(16, intervalMs - elapsed))
+    }
+  }, [text, intervalMs, throttled.length])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+  }, [])
+
+  return text ? throttled : ''
+}
 
 type OpenWorkspacePathHandler = (
   rawPath: string,
@@ -161,8 +230,8 @@ const STARTER_PROMPTS = [
   }
 ] as const
 
-function renderMarkdownHtml(md: string): string {
-  return renderSafeMarkdownHtml(md)
+function renderMarkdownHtml(md: string, opts?: RenderSafeMarkdownOptions): string {
+  return renderSafeMarkdownHtml(md, opts)
 }
 
 function estimateMessageCardHeight(msg: ChatMessage): number {
@@ -469,12 +538,26 @@ interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
   inheritedFold?: InheritedFoldPreference
+  expandedCodeBlocks?: Record<number, boolean>
+  isSearchMatch?: boolean
+  isSearchActive?: boolean
+  isSearchPulsing?: boolean
   onReusePrompt?: (text: string) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
 }
 
 const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
-  ({ msg, engine, inheritedFold, onReusePrompt, onOpenWorkspacePath }) => {
+  ({
+    msg,
+    engine,
+    inheritedFold,
+    expandedCodeBlocks,
+    isSearchMatch = false,
+    isSearchActive = false,
+    isSearchPulsing = false,
+    onReusePrompt,
+    onOpenWorkspacePath
+  }) => {
     const [copied, setCopied] = useState(false)
     const [checkpointOpen, setCheckpointOpen] = useState(false)
     const copyTimerRef = useRef<number | null>(null)
@@ -490,10 +573,15 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     const renderedHtml = useMemo(
       () =>
         renderMarkdownHtml(
-          msg.role === 'checkpoint' && msg.checkpoint ? msg.checkpoint.summaryMarkdown : msg.content
+          msg.role === 'checkpoint' && msg.checkpoint ? msg.checkpoint.summaryMarkdown : msg.content,
+          expandedCodeBlocks ? { expandedCodeBlocks } : undefined
         ),
-      [msg.role, msg.checkpoint, msg.content]
+      [msg.role, msg.checkpoint, msg.content, expandedCodeBlocks]
     )
+
+    const searchRowClass = `${isSearchMatch ? ' is-search-match' : ''}${
+      isSearchActive ? ' is-search-active' : ''
+    }${isSearchPulsing ? ' is-search-pulse' : ''}`
 
     const showBottomCopy = useMemo(
       () => msg.role === 'assistant' && isLongAssistantMessage(msg.content),
@@ -521,7 +609,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     if (msg.role === 'checkpoint' && msg.checkpoint) {
       const checkpointFileName = extractFileBaseName(msg.checkpoint.filePath)
       return (
-        <div className="msg-row checkpoint">
+        <div className={`msg-row checkpoint${searchRowClass}`}>
           <div className="msg-card checkpoint">
             <div className="msg-meta">
               <span className="checkpoint-meta-title">
@@ -546,6 +634,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               {checkpointOpen && (
                 <div
                   className="md-body checkpoint-fold-body"
+                  data-code-scope-id={msg.id}
                   dangerouslySetInnerHTML={{ __html: renderedHtml }}
                 />
               )}
@@ -557,7 +646,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
 
     if (msg.role === 'user') {
       return (
-        <div className="msg-row user">
+        <div className={`msg-row user${searchRowClass}`}>
           <div className="msg-bubble-user">
             {msg.attachments && msg.attachments.length > 0 && (
               <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
@@ -569,7 +658,11 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 ))}
               </div>
             )}
-            <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+            <div
+              className="md-body"
+              data-code-scope-id={msg.id}
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
           </div>
           <div className="msg-user-footer">
             <span>{timeLabel}</span>
@@ -593,7 +686,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
 
     if (msg.role === 'system') {
       return (
-        <div className="msg-row system">
+        <div className={`msg-row system${searchRowClass}`}>
           <div className="msg-card system">
             <div className="msg-header">
               <div className="msg-header-left">
@@ -604,14 +697,18 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 <span>· {timeLabel}</span>
               </div>
             </div>
-            <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+            <div
+              className="md-body"
+              data-code-scope-id={msg.id}
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
           </div>
         </div>
       )
     }
 
     return (
-      <div className="msg-row assistant">
+      <div className={`msg-row assistant${searchRowClass}`}>
         <div className="msg-article-assistant">
           <div className="msg-header">
             <div className="msg-header-left">
@@ -661,7 +758,11 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             />
           )}
 
-          <div className="md-body" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+          <div
+            className="md-body"
+            data-code-scope-id={msg.id}
+            dangerouslySetInnerHTML={{ __html: renderedHtml }}
+          />
 
           {showBottomCopy && (
             <div className="msg-assistant-footer">
@@ -870,12 +971,35 @@ export const ChatPane: React.FC = () => {
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const isNearBottomRef = useRef(true)
+  const scrollAnchorBySessionRef = useRef(new SessionScrollAnchorCache(MAX_SCROLL_ANCHOR_SESSIONS))
+  const programmaticScrollRef = useRef(false)
+  const programmaticResetRafRef = useRef<number | null>(null)
+  const twoStageBottomActiveRef = useRef(false)
+  const twoStageBottomRafRef = useRef<number | null>(null)
+  const restoreScrollRafRef = useRef<number | null>(null)
+  const pendingRestoreSessionRef = useRef<string | null>(null)
+  const lastScrollTopRef = useRef(0)
 
+  // In-session lightweight Ctrl+F search state
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchIncludeTools, setSearchIncludeTools] = useState(true)
+  const [searchIncludeThinking, setSearchIncludeThinking] = useState(true)
+  const [activeSearchIndex, setActiveSearchIndex] = useState(-1)
+  const [searchPulse, setSearchPulse] = useState<{ messageId: string; nonce: number } | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const searchComposingRef = useRef(false)
+  const searchPulseTimerRef = useRef<number | null>(null)
+
+  const activeProjectId = activeProject?.id ?? null
+  const activeProjectDefaultEngine = activeProject?.defaultEngine
   useEffect(() => {
-    if (activeProject) {
-      setQuickEngine(activeProject.defaultEngine)
+    if (activeProjectId && activeProjectDefaultEngine) {
+      setQuickEngine(activeProjectDefaultEngine)
     }
-  }, [activeProject])
+    // Narrowed to project ID so background workspace refreshes never reset manual Quick Launcher engine choice
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProjectId])
 
   useEffect(() => {
     if (!caps.canUseAutoMode && quickMode === 'auto') {
@@ -886,6 +1010,10 @@ export const ChatPane: React.FC = () => {
   useEffect(() => {
     clearChatNotice()
     setDismissedErrorKey(null)
+    setSearchOpen(false)
+    setSearchQuery('')
+    setActiveSearchIndex(-1)
+    setSearchPulse(null)
     if (activeSessionId) {
       void loadSession(activeSessionId)
       void loadSessionWorkflows(activeSessionId)
@@ -933,6 +1061,13 @@ export const ChatPane: React.FC = () => {
   const [inheritedFoldByMsgId, setInheritedFoldByMsgId] = useState<
     Record<string, InheritedFoldPreference>
   >({})
+  const [expandedCodeBlocksByMsg, setExpandedCodeBlocksByMsg] = useState<
+    Record<string, Record<number, boolean>>
+  >({})
+  const pendingStreamCodeScopeRef = useRef<
+    Record<string, { scopeId: string; prevLastAssistantId: string | null }>
+  >({})
+  const streamCodeScopeId = streamTurnKey ? `stream:${streamTurnKey}` : null
 
   const streamThinkingOpen =
     streamFoldState.turnKey === streamTurnKey ? streamFoldState.thinkingOpen : false
@@ -966,7 +1101,25 @@ export const ChatPane: React.FC = () => {
       thinkingOpen: streamThinkingOpen,
       toolsOpen: streamToolsOpen
     }
-  }, [activeSessionId, streaming, streamTurnKey, streamThinkingOpen, streamToolsOpen, latestAssistantMessageId])
+    if (streamCodeScopeId) {
+      const existingCode = pendingStreamCodeScopeRef.current[activeSessionId]
+      pendingStreamCodeScopeRef.current[activeSessionId] = {
+        scopeId: streamCodeScopeId,
+        prevLastAssistantId:
+          existingCode && existingCode.scopeId === streamCodeScopeId
+            ? existingCode.prevLastAssistantId
+            : latestAssistantMessageId
+      }
+    }
+  }, [
+    activeSessionId,
+    streaming,
+    streamTurnKey,
+    streamCodeScopeId,
+    streamThinkingOpen,
+    streamToolsOpen,
+    latestAssistantMessageId
+  ])
 
   useEffect(() => {
     if (!activeSessionId || streaming) return
@@ -978,6 +1131,25 @@ export const ChatPane: React.FC = () => {
         [resolved.messageId]: resolved.preference
       }))
       delete pendingFoldInheritBySessionRef.current[activeSessionId]
+    }
+    const pendingCode = pendingStreamCodeScopeRef.current[activeSessionId]
+    if (pendingCode) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i]
+        if (msg?.role === 'assistant') {
+          if (msg.id !== pendingCode.prevLastAssistantId) {
+            setExpandedCodeBlocksByMsg((prev) => {
+              const streamPrefs = prev[pendingCode.scopeId]
+              if (!streamPrefs) return prev
+              const next = { ...prev, [msg.id]: { ...streamPrefs } }
+              delete next[pendingCode.scopeId]
+              return next
+            })
+            delete pendingStreamCodeScopeRef.current[activeSessionId]
+          }
+          break
+        }
+      }
     }
   }, [activeSessionId, streaming, messages])
 
@@ -997,9 +1169,19 @@ export const ChatPane: React.FC = () => {
     }))
   }, [streamTurnKey])
 
+  const throttledStreamingText = useThrottledStreamingText(streaming?.text ?? '')
+  const streamExpandedCodeBlocks = streamCodeScopeId
+    ? expandedCodeBlocksByMsg[streamCodeScopeId]
+    : undefined
   const streamingRenderedHtml = useMemo(
-    () => (streaming?.text ? renderMarkdownHtml(streaming.text) : ''),
-    [streaming?.text]
+    () =>
+      streaming?.text && throttledStreamingText
+        ? renderMarkdownHtml(throttledStreamingText, {
+            streaming: true,
+            expandedCodeBlocks: streamExpandedCodeBlocks
+          })
+        : '',
+    [streaming?.text, throttledStreamingText, streamExpandedCodeBlocks]
   )
   const streamingToolSignature = useMemo(() => {
     if (!streaming || streaming.toolCalls.length === 0) return 0
@@ -1091,6 +1273,8 @@ export const ChatPane: React.FC = () => {
   const {
     range: messageRange,
     onScroll: onVirtualScroll,
+    syncScrollNow: syncVirtualScrollNow,
+    scrollToIndex: scrollToMessageIndex,
     measureElement: measureMessageEl,
     resetMeasurements: resetMessageMeasurements
   } = useVariableVirtualList({
@@ -1114,19 +1298,181 @@ export const ChatPane: React.FC = () => {
     CHAT_MESSAGE_GAP
   )
 
+  const cancelScrollAnimations = useCallback(() => {
+    if (programmaticResetRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticResetRafRef.current)
+      programmaticResetRafRef.current = null
+    }
+    if (twoStageBottomRafRef.current !== null) {
+      window.cancelAnimationFrame(twoStageBottomRafRef.current)
+      twoStageBottomRafRef.current = null
+    }
+    if (restoreScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(restoreScrollRafRef.current)
+      restoreScrollRafRef.current = null
+    }
+    programmaticScrollRef.current = false
+    twoStageBottomActiveRef.current = false
+  }, [])
+
   useEffect(() => {
-    resetMessageMeasurements()
-    isNearBottomRef.current = true
+    return () => {
+      cancelScrollAnimations()
+      if (searchPulseTimerRef.current !== null) {
+        window.clearTimeout(searchPulseTimerRef.current)
+        searchPulseTimerRef.current = null
+      }
+    }
+  }, [cancelScrollAnimations])
+
+  const captureScrollAnchor = useCallback((sessionId: string | null) => {
+    if (!sessionId) return
+    const el = scrollRef.current
+    if (!el) return
+    const atBottom = isNearBottomRef.current
+    let topMessageId: string | null = null
+    let topOffsetPx = 0
+    if (!atBottom) {
+      const containerRect = el.getBoundingClientRect()
+      const nodes = el.querySelectorAll<HTMLElement>('[data-msg-id]')
+      for (const node of nodes) {
+        const rect = node.getBoundingClientRect()
+        if (rect.bottom > containerRect.top + 1) {
+          topMessageId = node.dataset.msgId ?? null
+          topOffsetPx = Math.max(0, Math.round(containerRect.top - rect.top))
+          break
+        }
+      }
+    }
+    scrollAnchorBySessionRef.current.set(sessionId, {
+      atBottom,
+      topMessageId,
+      topOffsetPx,
+      scrollTop: el.scrollTop
+    })
+  }, [])
+
+  const pinToBottomNow = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    programmaticScrollRef.current = true
+    el.scrollTop = el.scrollHeight
+    lastScrollTopRef.current = el.scrollTop
+    syncVirtualScrollNow()
     setShowScrollBottom(false)
-  }, [activeSessionId, resetMessageMeasurements])
+    if (activeSessionId) {
+      scrollAnchorBySessionRef.current.set(activeSessionId, {
+        atBottom: true,
+        topMessageId: null,
+        topOffsetPx: 0,
+        scrollTop: el.scrollTop
+      })
+    }
+    if (programmaticResetRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticResetRafRef.current)
+    }
+    programmaticResetRafRef.current = window.requestAnimationFrame(() => {
+      programmaticResetRafRef.current = null
+      programmaticScrollRef.current = false
+    })
+  }, [activeSessionId, syncVirtualScrollNow])
+
+  useEffect(() => {
+    cancelScrollAnimations()
+    resetMessageMeasurements()
+    lastScrollTopRef.current = 0
+    const savedAnchor = activeSessionId
+      ? scrollAnchorBySessionRef.current.get(activeSessionId)
+      : undefined
+    if (activeSessionId && savedAnchor && !savedAnchor.atBottom) {
+      isNearBottomRef.current = false
+      pendingRestoreSessionRef.current = activeSessionId
+    } else {
+      isNearBottomRef.current = true
+      pendingRestoreSessionRef.current = null
+      setShowScrollBottom(false)
+    }
+  }, [activeSessionId, cancelScrollAnimations, resetMessageMeasurements])
+
+  // Restore saved non-bottom reading position once the session's messages are available
+  useEffect(() => {
+    if (!activeSessionId || pendingRestoreSessionRef.current !== activeSessionId) return
+    if (messages.length === 0) return
+    const savedAnchor = scrollAnchorBySessionRef.current.get(activeSessionId)
+    pendingRestoreSessionRef.current = null
+    if (!savedAnchor || savedAnchor.atBottom) {
+      isNearBottomRef.current = true
+      pinToBottomNow()
+      return
+    }
+
+    const el = scrollRef.current
+    if (!el) return
+    const targetIdx = savedAnchor.topMessageId
+      ? messages.findIndex((m) => m.id === savedAnchor.topMessageId)
+      : -1
+
+    programmaticScrollRef.current = true
+    if (targetIdx >= 0) {
+      scrollToMessageIndex(targetIdx, 'start')
+      restoreScrollRafRef.current = window.requestAnimationFrame(() => {
+        restoreScrollRafRef.current = null
+        const container = scrollRef.current
+        if (!container) {
+          programmaticScrollRef.current = false
+          return
+        }
+        const anchorNode = savedAnchor.topMessageId
+          ? container.querySelector<HTMLElement>(
+              `[data-msg-id="${CSS.escape(savedAnchor.topMessageId)}"]`
+            )
+          : null
+        if (anchorNode) {
+          const cRect = container.getBoundingClientRect()
+          const nRect = anchorNode.getBoundingClientRect()
+          const exactTop = container.scrollTop + (nRect.top - cRect.top) + savedAnchor.topOffsetPx
+          container.scrollTop = Math.max(0, exactTop)
+        } else if (savedAnchor.topOffsetPx > 0) {
+          container.scrollTop = Math.max(0, container.scrollTop + savedAnchor.topOffsetPx)
+        }
+        lastScrollTopRef.current = container.scrollTop
+        syncVirtualScrollNow()
+        setShowScrollBottom(
+          shouldShowScrollToBottom({
+            scrollHeight: container.scrollHeight,
+            scrollTop: container.scrollTop,
+            clientHeight: container.clientHeight
+          })
+        )
+        programmaticScrollRef.current = false
+      })
+    } else {
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      el.scrollTop = Math.min(savedAnchor.scrollTop, maxTop)
+      lastScrollTopRef.current = el.scrollTop
+      syncVirtualScrollNow()
+      setShowScrollBottom(
+        shouldShowScrollToBottom({
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight
+        })
+      )
+      programmaticResetRafRef.current = window.requestAnimationFrame(() => {
+        programmaticResetRafRef.current = null
+        programmaticScrollRef.current = false
+      })
+    }
+  }, [activeSessionId, messages, pinToBottomNow, scrollToMessageIndex, syncVirtualScrollNow])
 
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
+    if (activeSessionId && pendingRestoreSessionRef.current === activeSessionId) {
+      return
+    }
     if (isNearBottomRef.current) {
-      el.scrollTop = el.scrollHeight
-      onVirtualScroll()
-      setShowScrollBottom(false)
+      pinToBottomNow()
     } else {
       setShowScrollBottom(
         shouldShowScrollToBottom({
@@ -1139,6 +1485,7 @@ export const ChatPane: React.FC = () => {
   }, [
     activeSessionId,
     messages.length,
+    messageRange.totalHeight,
     isSending,
     streaming?.text.length,
     streaming?.thinking.length,
@@ -1146,16 +1493,216 @@ export const ChatPane: React.FC = () => {
     streamingToolSignature,
     streaming?.warnings.length,
     visibleErrorText,
-    onVirtualScroll
+    pinToBottomNow
   ])
 
+  const cancelTwoStageBottom = useCallback(() => {
+    if (twoStageBottomRafRef.current !== null) {
+      window.cancelAnimationFrame(twoStageBottomRafRef.current)
+      twoStageBottomRafRef.current = null
+    }
+    twoStageBottomActiveRef.current = false
+    programmaticScrollRef.current = false
+  }, [])
+
+  // Two-stage bottom chase: stage 1 jumps near the tail to mount & measure real heights,
+  // stage 2 converges cleanly to the true bottom without smooth-scroll self-interruption.
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    cancelScrollAnimations()
+    pendingRestoreSessionRef.current = null
     isNearBottomRef.current = true
+    twoStageBottomActiveRef.current = true
+    programmaticScrollRef.current = true
     setShowScrollBottom(false)
+
+    // Stage 1: jump near tail so virtualizer mounts bottom messages & triggers ResizeObserver
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distance > el.clientHeight * 1.2) {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight)
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
+    lastScrollTopRef.current = el.scrollTop
+    syncVirtualScrollNow()
+
+    // Stage 2: converge over up to 4 frames as newly mounted items finish height measurement
+    let remainingFrames = 4
+    let prevScrollHeight = el.scrollHeight
+    const converge = () => {
+      twoStageBottomRafRef.current = null
+      const container = scrollRef.current
+      if (!container || !twoStageBottomActiveRef.current) return
+      container.scrollTop = container.scrollHeight
+      lastScrollTopRef.current = container.scrollTop
+      syncVirtualScrollNow()
+      const settled = Math.abs(container.scrollHeight - prevScrollHeight) <= 1
+      prevScrollHeight = container.scrollHeight
+      remainingFrames -= 1
+      if (remainingFrames > 0 && !settled) {
+        twoStageBottomRafRef.current = window.requestAnimationFrame(converge)
+      } else {
+        twoStageBottomActiveRef.current = false
+        programmaticScrollRef.current = false
+        setShowScrollBottom(false)
+        if (activeSessionId) {
+          scrollAnchorBySessionRef.current.set(activeSessionId, {
+            atBottom: true,
+            topMessageId: null,
+            topOffsetPx: 0,
+            scrollTop: container.scrollTop
+          })
+        }
+      }
+    }
+    twoStageBottomRafRef.current = window.requestAnimationFrame(converge)
+  }, [activeSessionId, cancelScrollAnimations, syncVirtualScrollNow])
+
+  // Lightweight in-session search (Ctrl+F)
+  const searchMatches = useMemo(
+    () =>
+      searchOpen
+        ? searchChatMessages(messages, searchQuery, {
+            includeThinking: searchIncludeThinking,
+            includeToolCalls: searchIncludeTools
+          })
+        : [],
+    [searchOpen, messages, searchQuery, searchIncludeThinking, searchIncludeTools]
+  )
+  const searchMatchIdSet = useMemo(
+    () => new Set(searchMatches.map((m) => m.messageId)),
+    [searchMatches]
+  )
+  const activeSearchMatch =
+    activeSearchIndex >= 0 && activeSearchIndex < searchMatches.length
+      ? searchMatches[activeSearchIndex] ?? null
+      : null
+
+  const triggerSearchPulse = useCallback((messageId: string) => {
+    setSearchPulse({ messageId, nonce: Date.now() })
+    if (searchPulseTimerRef.current !== null) {
+      window.clearTimeout(searchPulseTimerRef.current)
+    }
+    searchPulseTimerRef.current = window.setTimeout(() => {
+      setSearchPulse(null)
+      searchPulseTimerRef.current = null
+    }, SEARCH_PULSE_DURATION_MS)
   }, [])
+
+  const navigateToSearchMatch = useCallback(
+    (targetIdx: number) => {
+      if (targetIdx < 0 || targetIdx >= searchMatches.length) {
+        setActiveSearchIndex(-1)
+        return
+      }
+      const match = searchMatches[targetIdx]!
+      setActiveSearchIndex(targetIdx)
+      cancelTwoStageBottom()
+      pendingRestoreSessionRef.current = null
+      isNearBottomRef.current = false
+      programmaticScrollRef.current = true
+      scrollToMessageIndex(match.messageIndex, 'center')
+      triggerSearchPulse(match.messageId)
+      if (programmaticResetRafRef.current !== null) {
+        window.cancelAnimationFrame(programmaticResetRafRef.current)
+      }
+      programmaticResetRafRef.current = window.requestAnimationFrame(() => {
+        programmaticResetRafRef.current = null
+        programmaticScrollRef.current = false
+        const el = scrollRef.current
+        if (el) {
+          lastScrollTopRef.current = el.scrollTop
+          setShowScrollBottom(
+            shouldShowScrollToBottom({
+              scrollHeight: el.scrollHeight,
+              scrollTop: el.scrollTop,
+              clientHeight: el.clientHeight
+            })
+          )
+          captureScrollAnchor(activeSessionId)
+        }
+      })
+    },
+    [
+      activeSessionId,
+      cancelTwoStageBottom,
+      captureScrollAnchor,
+      scrollToMessageIndex,
+      searchMatches,
+      triggerSearchPulse
+    ]
+  )
+
+  const stepSearchMatch = useCallback(
+    (direction: 1 | -1) => {
+      if (searchMatches.length === 0) return
+      const nextIdx = stepChatSearchIndex(activeSearchIndex, searchMatches.length, direction)
+      navigateToSearchMatch(nextIdx)
+    },
+    [activeSearchIndex, navigateToSearchMatch, searchMatches.length]
+  )
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
+    setActiveSearchIndex(-1)
+    setSearchPulse(null)
+  }, [])
+
+  const openSearch = useCallback(() => {
+    setTagsOpen(false)
+    setExportOpen(false)
+    setSearchOpen(true)
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    })
+  }, [])
+
+  // Auto-jump to first match when search query or scope toggles change
+  useEffect(() => {
+    if (!searchOpen) return
+    if (searchMatches.length === 0) {
+      setActiveSearchIndex(-1)
+      return
+    }
+    navigateToSearchMatch(0)
+    // Only auto-jump when query/scope/session changes, not on every background message append
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchOpen, searchQuery, searchIncludeTools, searchIncludeThinking])
+
+  // Register Esc with modalEscapeStack when in-session search bar is open
+  useEffect(() => {
+    if (!searchOpen) return
+    return pushModalEscape(() => closeSearch())
+  }, [searchOpen, closeSearch])
+
+  // Domain-guarded Ctrl/Cmd+F shortcut for in-session search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
+      if (e.key.toLowerCase() !== 'f') return
+      const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
+        | HTMLElement
+        | null
+      const hasBlockingModal =
+        Boolean(document.querySelector('[aria-modal="true"], .modal-backdrop')) ||
+        getModalEscapeStackSize() > (searchOpen ? 1 : 0)
+      const allowed = shouldCaptureChatSearchShortcut({
+        hasActiveSession: Boolean(activeSessionId),
+        hasBlockingModal,
+        targetInCodeMirror: Boolean(targetEl?.closest('.cm-editor, [data-diff-view]')),
+        targetInTerminal: Boolean(targetEl?.closest('.xterm, .terminal-panel')),
+        targetInModal: Boolean(targetEl?.closest('[aria-modal="true"], .modal-backdrop'))
+      })
+      if (!allowed) return
+      e.preventDefault()
+      e.stopPropagation()
+      openSearch()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [activeSessionId, openSearch, searchOpen])
 
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
@@ -1225,6 +1772,15 @@ export const ChatPane: React.FC = () => {
           ? `展开全部代码${suffix}`
           : `收起代码${suffix}`
         collapseBtn.setAttribute('aria-expanded', String(!nextCollapsed))
+        const scopeEl = collapseBtn.closest<HTMLElement>('[data-code-scope-id]')
+        const scopeId = scopeEl?.dataset.codeScopeId
+        const rawIdx = collapseBtn.dataset.codeIndex
+        const blockIndex = rawIdx !== undefined ? Number.parseInt(rawIdx, 10) : Number.NaN
+        if (scopeId && Number.isFinite(blockIndex)) {
+          setExpandedCodeBlocksByMsg((prev) =>
+            updateExpandedCodeBlockMap(prev, scopeId, blockIndex, !nextCollapsed)
+          )
+        }
       }
       return
     }
@@ -1511,12 +2067,15 @@ export const ChatPane: React.FC = () => {
         setQuickPrompt('')
       }
       if (text) {
-        void sendPrompt({
+        const ok = await sendPrompt({
           sessionId: created.id,
           text,
           mode: created.mode,
           model: created.model
         })
+        if (!ok) {
+          setPromptText(text, created.id)
+        }
       }
     } catch (err) {
       pushToast({
@@ -1815,12 +2374,30 @@ export const ChatPane: React.FC = () => {
           <div className="chat-header-right">
             <button
               type="button"
+              className={`icon-btn ${searchOpen ? 'is-active' : ''}`}
+              title="搜索当前会话消息 (Ctrl+F)"
+              aria-label="搜索当前会话消息"
+              aria-expanded={searchOpen}
+              onClick={() => {
+                if (searchOpen) {
+                  closeSearch()
+                } else {
+                  openSearch()
+                }
+              }}
+            >
+              <Search size={14} />
+            </button>
+
+            <button
+              type="button"
               className={`icon-btn ${tagsOpen ? 'is-active' : ''}`}
               title="管理会话标签"
               aria-expanded={tagsOpen}
               onClick={() => {
                 setTagsOpen((v) => !v)
                 setExportOpen(false)
+                setSearchOpen(false)
               }}
             >
               <Tag size={14} />
@@ -1844,12 +2421,123 @@ export const ChatPane: React.FC = () => {
               onClick={() => {
                 setExportOpen((v) => !v)
                 setTagsOpen(false)
+                setSearchOpen(false)
               }}
             >
               <Download size={14} />
             </button>
           </div>
         </div>
+
+        {/* Lightweight In-Session Search Bar (Ctrl+F) */}
+        {searchOpen && (
+          <div className="chat-search-bar" role="search" aria-label="会话内消息搜索">
+            <div className="chat-search-input-wrap">
+              <Search size={13} className="chat-search-icon" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="chat-search-input"
+                placeholder="搜索会话消息（Enter 下一条 / Shift+Enter 上一条）..."
+                value={searchQuery}
+                aria-label="搜索当前会话消息内容"
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onCompositionStart={() => {
+                  searchComposingRef.current = true
+                }}
+                onCompositionEnd={() => {
+                  searchComposingRef.current = false
+                }}
+                onKeyDown={(e) => {
+                  if (searchComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                    return
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    stepSearchMatch(e.shiftKey ? -1 : 1)
+                  }
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title="清空搜索词"
+                  aria-label="清空搜索词"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setActiveSearchIndex(-1)
+                    setSearchPulse(null)
+                    searchInputRef.current?.focus()
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+
+            <span className="chat-search-count" aria-live="polite">
+              {searchQuery.trim()
+                ? searchMatches.length > 0 && activeSearchIndex >= 0
+                  ? `第 ${activeSearchIndex + 1}/${searchMatches.length} 条`
+                  : '无匹配'
+                : '输入关键词'}
+            </span>
+
+            <div className="chat-search-toggles">
+              <button
+                type="button"
+                className={`ghost chat-search-scope-btn${searchIncludeTools ? ' is-active' : ''}`}
+                aria-pressed={searchIncludeTools}
+                title="同时匹配工具调用名称"
+                onClick={() => setSearchIncludeTools((v) => !v)}
+              >
+                工具
+              </button>
+              <button
+                type="button"
+                className={`ghost chat-search-scope-btn${searchIncludeThinking ? ' is-active' : ''}`}
+                aria-pressed={searchIncludeThinking}
+                title="同时匹配思考过程文本"
+                onClick={() => setSearchIncludeThinking((v) => !v)}
+              >
+                思考
+              </button>
+            </div>
+
+            <div className="chat-search-nav">
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title="上一条匹配 (Shift+Enter)"
+                aria-label="上一条匹配"
+                disabled={searchMatches.length === 0}
+                onClick={() => stepSearchMatch(-1)}
+              >
+                <ChevronUp size={13} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title="下一条匹配 (Enter)"
+                aria-label="下一条匹配"
+                disabled={searchMatches.length === 0}
+                onClick={() => stepSearchMatch(1)}
+              >
+                <ChevronDown size={13} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title="关闭搜索 (Esc)"
+                aria-label="关闭会话搜索"
+                onClick={closeSearch}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* On-demand Tags Bar */}
         {tagsOpen && (
@@ -2195,18 +2883,47 @@ export const ChatPane: React.FC = () => {
         <div
           className="scroll-area chat-messages"
           ref={scrollRef}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              cancelTwoStageBottom()
+              isNearBottomRef.current = false
+            }
+          }}
+          onTouchStart={() => {
+            if (twoStageBottomActiveRef.current) {
+              cancelTwoStageBottom()
+            }
+          }}
           onScroll={() => {
             const el = scrollRef.current
             if (el) {
-              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
-              isNearBottomRef.current = nearBottom
-              setShowScrollBottom(
-                shouldShowScrollToBottom({
-                  scrollHeight: el.scrollHeight,
-                  scrollTop: el.scrollTop,
-                  clientHeight: el.clientHeight
-                })
-              )
+              const prevTop = lastScrollTopRef.current
+              const curTop = el.scrollTop
+              const nearBottom = el.scrollHeight - curTop - el.clientHeight <= 80
+
+              if (programmaticScrollRef.current || twoStageBottomActiveRef.current) {
+                // Only yield bottom lock if user explicitly dragged scrollbar upward
+                if (curTop < prevTop - 24 && !nearBottom) {
+                  cancelTwoStageBottom()
+                  isNearBottomRef.current = false
+                }
+              } else {
+                const scrolledUp = curTop < prevTop - 1
+                if (nearBottom) {
+                  isNearBottomRef.current = true
+                } else if (scrolledUp) {
+                  isNearBottomRef.current = false
+                }
+                setShowScrollBottom(
+                  shouldShowScrollToBottom({
+                    scrollHeight: el.scrollHeight,
+                    scrollTop: curTop,
+                    clientHeight: el.clientHeight
+                  })
+                )
+                captureScrollAnchor(activeSessionId)
+              }
+              lastScrollTopRef.current = curTop
             }
             onVirtualScroll()
           }}
@@ -2261,11 +2978,15 @@ export const ChatPane: React.FC = () => {
                   }}
                 >
                   {visibleMessages.map((msg) => (
-                    <div key={msg.id} ref={measureMessageEl(msg.id)}>
+                    <div key={msg.id} data-msg-id={msg.id} ref={measureMessageEl(msg.id)}>
                       <ChatMessageCard
                         msg={msg}
                         engine={activeSession.engine}
                         inheritedFold={inheritedFoldByMsgId[msg.id]}
+                        expandedCodeBlocks={expandedCodeBlocksByMsg[msg.id]}
+                        isSearchMatch={searchMatchIdSet.has(msg.id)}
+                        isSearchActive={activeSearchMatch?.messageId === msg.id}
+                        isSearchPulsing={searchPulse?.messageId === msg.id}
                         onReusePrompt={handleReusePrompt}
                         onOpenWorkspacePath={handleOpenToolWorkspacePath}
                       />
@@ -2331,6 +3052,7 @@ export const ChatPane: React.FC = () => {
                         {streamingRenderedHtml.length > 0 && (
                           <div
                             className="md-body"
+                            data-code-scope-id={streamCodeScopeId ?? undefined}
                             dangerouslySetInnerHTML={{
                               __html: streamingRenderedHtml
                             }}

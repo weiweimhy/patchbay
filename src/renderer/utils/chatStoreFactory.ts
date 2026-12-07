@@ -14,6 +14,63 @@ import { clampRendererToolText, TOOL_OUTPUT_HARD_CAP_CHARS } from './outputTrim'
 
 const MAX_STREAMING_WARNINGS = 100
 const MAX_TOOL_ARGS_CHARS = 4096
+const OPTIMISTIC_USER_PREFIX = 'optimistic-user-'
+const OPTIMISTIC_MATCH_CLOCK_SKEW_MS = 5000
+
+function mergeUnpersistedOptimisticMessages(
+  existing: ChatMessage[],
+  incoming: ChatMessage[]
+): ChatMessage[] {
+  if (existing.length === 0) return incoming
+
+  let trailingStart = existing.length
+  while (
+    trailingStart > 0 &&
+    existing[trailingStart - 1]!.id.startsWith(OPTIMISTIC_USER_PREFIX)
+  ) {
+    trailingStart--
+  }
+  if (trailingStart === existing.length) return incoming
+
+  const trailingOptimistic = existing.slice(trailingStart)
+  const prevPersistedIds = new Set<string>()
+  for (let i = 0; i < trailingStart; i++) {
+    const id = existing[i]!.id
+    if (!id.startsWith(OPTIMISTIC_USER_PREFIX)) {
+      prevPersistedIds.add(id)
+    }
+  }
+
+  const candidateNewUsers = incoming.filter(
+    (m) => m.role === 'user' && !prevPersistedIds.has(m.id)
+  )
+  const consumedIndices = new Set<number>()
+  const unpersisted: ChatMessage[] = []
+
+  for (const opt of trailingOptimistic) {
+    let matchedIdx = -1
+    for (let i = 0; i < candidateNewUsers.length; i++) {
+      if (consumedIndices.has(i)) continue
+      const candidate = candidateNewUsers[i]!
+      if (candidate.content !== opt.content) continue
+      if (
+        prevPersistedIds.size === 0 &&
+        candidate.createdAt < opt.createdAt - OPTIMISTIC_MATCH_CLOCK_SKEW_MS
+      ) {
+        continue
+      }
+      matchedIdx = i
+      break
+    }
+    if (matchedIdx >= 0) {
+      consumedIndices.add(matchedIdx)
+    } else {
+      unpersisted.push(opt)
+    }
+  }
+
+  return unpersisted.length > 0 ? [...incoming, ...unpersisted] : incoming
+}
 
 export interface StreamingTurnState {
   turnId: string
@@ -86,6 +143,8 @@ export function createChatStore(deps: ChatStoreDeps) {
   const epochs = new Map<string, string>()
   const snapshotVersions = new Map<string, number>()
   const approvalVersions = new Map<string, number>()
+  const loadSeqBySession = new Map<string, number>()
+  const localSendErrorBySession = new Set<string>()
   let generation = 0
   return create<ChatState>((set, get) => ({
     messagesBySession: {},
@@ -107,6 +166,8 @@ export function createChatStore(deps: ChatStoreDeps) {
       epochs.clear()
       snapshotVersions.clear()
       approvalVersions.clear()
+      loadSeqBySession.clear()
+      localSendErrorBySession.clear()
       set({
         messagesBySession: {},
         streamingBySession: {},
@@ -126,6 +187,8 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async loadSession(sessionId) {
       const request = generation
+      const seq = (loadSeqBySession.get(sessionId) ?? 0) + 1
+      loadSeqBySession.set(sessionId, seq)
       const version = snapshotVersions.get(sessionId)
       const approvalVer = approvalVersions.get(sessionId) ?? 0
       const [messages, runtime, usageSummary] = await Promise.all([
@@ -134,11 +197,28 @@ export function createChatStore(deps: ChatStoreDeps) {
         transport.getSessionUsageSummary(sessionId)
       ])
       const recoverableError = runtime.recoverableError ?? null
-      if (request !== generation || version !== snapshotVersions.get(sessionId)) return
+      if (
+        request !== generation ||
+        seq !== loadSeqBySession.get(sessionId) ||
+        version !== snapshotVersions.get(sessionId)
+      ) {
+        return
+      }
       set((state) => {
         const approvalsStale = (approvalVersions.get(sessionId) ?? 0) !== approvalVer
+        const nextMessages = state.sendingBySession[sessionId]
+          ? mergeUnpersistedOptimisticMessages(state.messagesBySession[sessionId] ?? [], messages)
+          : messages
+        const nextErrorBySession = recoverableError
+          ? {
+              ...state.errorBySession,
+              [sessionId]: state.errorBySession[sessionId] ?? recoverableError.message
+            }
+          : !localSendErrorBySession.has(sessionId) && state.errorBySession[sessionId] != null
+            ? { ...state.errorBySession, [sessionId]: null }
+            : state.errorBySession
         return {
-          messagesBySession: { ...state.messagesBySession, [sessionId]: messages },
+          messagesBySession: { ...state.messagesBySession, [sessionId]: nextMessages },
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
           approvalsBySession: approvalsStale
@@ -149,12 +229,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             ...state.recoverableErrorBySession,
             [sessionId]: recoverableError
           },
-          errorBySession: recoverableError
-            ? {
-                ...state.errorBySession,
-                [sessionId]: state.errorBySession[sessionId] ?? recoverableError.message
-              }
-            : state.errorBySession
+          errorBySession: nextErrorBySession
         }
       })
     },
@@ -163,10 +238,17 @@ export function createChatStore(deps: ChatStoreDeps) {
       if (!messages || !runtime || workspace === null) return
       if (reason !== 'seq-ahead' && hostEpochId && epochs.get(sessionId) === hostEpochId && latestSeq < (get().lastSeqBySession[sessionId] ?? 0)) return
       snapshotVersions.set(sessionId, (snapshotVersions.get(sessionId) ?? 0) + 1)
+      loadSeqBySession.set(sessionId, (loadSeqBySession.get(sessionId) ?? 0) + 1)
       if (hostEpochId) epochs.set(sessionId, hostEpochId)
       const status = workspace?.sessions.find(s => s.id === sessionId)?.status
       set((state) => {
         const recoverableError = runtime ? (runtime.recoverableError ?? null) : state.recoverableErrorBySession[sessionId] ?? null
+        const nextErrorBySession =
+          recoverableError === null &&
+          !localSendErrorBySession.has(sessionId) &&
+          state.errorBySession[sessionId] != null
+            ? { ...state.errorBySession, [sessionId]: null }
+            : state.errorBySession
         return {
           sendingBySession: { ...state.sendingBySession, [sessionId]: status === 'running' || status === 'waiting-approval' },
           turnStartedAtBySession: {
@@ -193,6 +275,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             ...state.recoverableErrorBySession,
             [sessionId]: recoverableError
           },
+          errorBySession: nextErrorBySession,
           streamingBySession: { ...state.streamingBySession, [sessionId]: undefined }
         }
       })
@@ -231,6 +314,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'turn.started':
+            localSendErrorBySession.delete(sessionId)
             return {
               lastSeqBySession: nextLastSeq,
               sendingBySession: { ...state.sendingBySession, [sessionId]: true },
@@ -361,6 +445,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'error': {
+            localSendErrorBySession.delete(sessionId)
             const isRecoverableCrash = Boolean(
               event.fatal ||
                 event.recoverable ||
@@ -399,7 +484,8 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     async sendPrompt(input) {
-      const optimisticId = `optimistic-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      localSendErrorBySession.delete(input.sessionId)
+      const optimisticId = `${OPTIMISTIC_USER_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const optimisticMsg: ChatMessage = {
         id: optimisticId,
         sessionId: input.sessionId,
@@ -423,6 +509,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         await transport.sendPrompt(input)
       } catch (err) {
         if (generation !== request) return false
+        localSendErrorBySession.add(input.sessionId)
         set((state) => ({
           messagesBySession: {
             ...state.messagesBySession,
@@ -473,6 +560,7 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async resumeSession(sessionId) {
       if (get().resumingBySession[sessionId]) return false
+      localSendErrorBySession.delete(sessionId)
       set((state) => ({
         resumingBySession: { ...state.resumingBySession, [sessionId]: true }
       }))

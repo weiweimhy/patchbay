@@ -370,3 +370,203 @@ export function resolveInheritedFoldOnSettle(
   }
   return null
 }
+
+export const MAX_SCROLL_ANCHOR_SESSIONS = 20
+
+export interface SessionScrollAnchor {
+  atBottom: boolean
+  topMessageId: string | null
+  topOffsetPx: number
+  scrollTop: number
+}
+
+/**
+ * Bounded LRU cache of per-session scroll anchors (most recent 20 sessions by default)
+ * so switching back to a non-bottom session restores the user's exact reading position.
+ */
+export class SessionScrollAnchorCache {
+  private readonly entries = new Map<string, SessionScrollAnchor>()
+  private readonly maxEntries: number
+
+  constructor(maxEntries = MAX_SCROLL_ANCHOR_SESSIONS) {
+    this.maxEntries = Math.max(1, Math.floor(maxEntries))
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  get(sessionId: string): SessionScrollAnchor | undefined {
+    const existing = this.entries.get(sessionId)
+    if (!existing) return undefined
+    // Refresh LRU recency
+    this.entries.delete(sessionId)
+    this.entries.set(sessionId, existing)
+    return existing
+  }
+
+  set(sessionId: string, anchor: SessionScrollAnchor): void {
+    if (this.entries.has(sessionId)) {
+      this.entries.delete(sessionId)
+    }
+    this.entries.set(sessionId, {
+      atBottom: Boolean(anchor.atBottom),
+      topMessageId: anchor.topMessageId,
+      topOffsetPx: Number.isFinite(anchor.topOffsetPx) ? Math.max(0, anchor.topOffsetPx) : 0,
+      scrollTop: Number.isFinite(anchor.scrollTop) ? Math.max(0, anchor.scrollTop) : 0
+    })
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value
+      if (oldestKey === undefined) break
+      this.entries.delete(oldestKey)
+    }
+  }
+
+  delete(sessionId: string): void {
+    this.entries.delete(sessionId)
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+
+  keys(): string[] {
+    return [...this.entries.keys()]
+  }
+}
+
+export interface ChatSearchMatch {
+  messageIndex: number
+  messageId: string
+  matchedFields: Array<'content' | 'thinking' | 'toolCalls'>
+}
+
+export interface ChatSearchOptions {
+  includeThinking?: boolean
+  includeToolCalls?: boolean
+}
+
+/**
+ * Pure in-memory search across session messages matching content (plus checkpoint summary),
+ * and optionally toolCall names and thinking traces.
+ */
+export function searchChatMessages(
+  messages: ReadonlyArray<
+    Pick<ChatMessage, 'id' | 'role' | 'content' | 'thinking' | 'toolCalls' | 'checkpoint'>
+  >,
+  rawQuery: string,
+  options?: ChatSearchOptions
+): ChatSearchMatch[] {
+  const needle = rawQuery.trim().toLowerCase()
+  if (!needle || messages.length === 0) return []
+
+  const includeThinking = options?.includeThinking ?? true
+  const includeToolCalls = options?.includeToolCalls ?? true
+  const matches: ChatSearchMatch[] = []
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]!
+    const matchedFields: Array<'content' | 'thinking' | 'toolCalls'> = []
+
+    const primaryText =
+      msg.role === 'checkpoint' && msg.checkpoint
+        ? `${msg.checkpoint.checkpointId}\n${msg.checkpoint.summaryMarkdown}\n${msg.content}`
+        : msg.content
+    if (primaryText && primaryText.toLowerCase().includes(needle)) {
+      matchedFields.push('content')
+    }
+
+    if (includeThinking && msg.thinking && msg.thinking.toLowerCase().includes(needle)) {
+      matchedFields.push('thinking')
+    }
+
+    if (
+      includeToolCalls &&
+      msg.toolCalls &&
+      msg.toolCalls.some((tc) => tc.name && tc.name.toLowerCase().includes(needle))
+    ) {
+      matchedFields.push('toolCalls')
+    }
+
+    if (matchedFields.length > 0) {
+      matches.push({
+        messageIndex: i,
+        messageId: msg.id,
+        matchedFields
+      })
+    }
+  }
+
+  return matches
+}
+
+/**
+ * Circular next/previous index stepper for in-session search navigation.
+ */
+export function stepChatSearchIndex(
+  currentIndex: number,
+  totalMatches: number,
+  direction: 1 | -1
+): number {
+  if (!Number.isFinite(totalMatches) || totalMatches <= 0) return -1
+  const count = Math.floor(totalMatches)
+  if (!Number.isFinite(currentIndex) || currentIndex < 0 || currentIndex >= count) {
+    return direction === 1 ? 0 : count - 1
+  }
+  return (Math.floor(currentIndex) + direction + count) % count
+}
+
+export interface ChatSearchShortcutContext {
+  hasActiveSession: boolean
+  hasBlockingModal: boolean
+  targetInCodeMirror: boolean
+  targetInTerminal: boolean
+  targetInModal: boolean
+}
+
+/**
+ * Domain guard deciding whether ChatPane should intercept Ctrl/Cmd+F for in-session search.
+ */
+export function shouldCaptureChatSearchShortcut(ctx: ChatSearchShortcutContext): boolean {
+  if (!ctx.hasActiveSession) return false
+  if (ctx.hasBlockingModal || ctx.targetInModal) return false
+  if (ctx.targetInCodeMirror || ctx.targetInTerminal) return false
+  return true
+}
+
+export const MAX_EXPANDED_CODE_SCOPE_ENTRIES = 200
+
+export function makeCodeBlockKey(scopeId: string, blockIndex: number): string {
+  return `${scopeId}:${blockIndex}`
+}
+
+/**
+ * Updates per-message/scope code block expand states while bounding total tracked scopes.
+ */
+export function updateExpandedCodeBlockMap(
+  prev: Record<string, Record<number, boolean>>,
+  scopeId: string,
+  blockIndex: number,
+  expanded: boolean,
+  maxScopes = MAX_EXPANDED_CODE_SCOPE_ENTRIES
+): Record<string, Record<number, boolean>> {
+  const prevScope = prev[scopeId]
+  if (prevScope && prevScope[blockIndex] === expanded) {
+    return prev
+  }
+  const next: Record<string, Record<number, boolean>> = {
+    ...prev,
+    [scopeId]: {
+      ...(prevScope ?? {}),
+      [blockIndex]: expanded
+    }
+  }
+  const keys = Object.keys(next)
+  if (keys.length > maxScopes) {
+    const excess = keys.length - maxScopes
+    for (let i = 0; i < excess; i++) {
+      delete next[keys[i]!]
+    }
+  }
+  return next
+}

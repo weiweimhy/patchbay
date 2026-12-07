@@ -33,6 +33,7 @@ export interface VirtualListResult {
   scrollTop: number
   viewportHeight: number
   onScroll: () => void
+  syncScrollNow: () => void
   scrollToIndex: (index: number, align?: 'start' | 'center' | 'end') => void
   measureElement: (key: string) => (el: HTMLElement | null) => void
   resetMeasurements: () => void
@@ -52,6 +53,18 @@ function useScrollViewport(externalRef?: RefObject<HTMLDivElement | null>, fallb
     if (el.clientHeight > 0) {
       setViewportHeight((prev) => (prev === el.clientHeight ? prev : el.clientHeight))
     }
+  }, [scrollRef])
+
+  const resetScrollTop = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    const el = scrollRef.current
+    if (el) {
+      el.scrollTop = 0
+    }
+    setScrollTop(0)
   }, [scrollRef])
 
   const onScroll = useCallback(() => {
@@ -84,7 +97,7 @@ function useScrollViewport(externalRef?: RefObject<HTMLDivElement | null>, fallb
     }
   }, [scrollRef, syncScrollNow])
 
-  return { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow }
+  return { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow, resetScrollTop }
 }
 
 /**
@@ -99,7 +112,7 @@ export function useFixedVirtualList(options: UseFixedVirtualListOptions): Virtua
     scrollContainerRef
   } = options
 
-  const { scrollRef, scrollTop, viewportHeight, onScroll } = useScrollViewport(
+  const { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow } = useScrollViewport(
     scrollContainerRef,
     fallbackViewportHeight
   )
@@ -130,8 +143,9 @@ export function useFixedVirtualList(options: UseFixedVirtualListOptions): Virtua
         target = Math.max(0, top - vh + itemHeight)
       }
       el.scrollTop = target
+      syncScrollNow()
     },
-    [scrollRef, itemCount, itemHeight, viewportHeight]
+    [scrollRef, itemCount, itemHeight, viewportHeight, syncScrollNow]
   )
 
   const noopMeasure = useCallback(() => () => undefined, [])
@@ -143,6 +157,7 @@ export function useFixedVirtualList(options: UseFixedVirtualListOptions): Virtua
     scrollTop,
     viewportHeight,
     onScroll,
+    syncScrollNow,
     scrollToIndex,
     measureElement: noopMeasure,
     resetMeasurements: noopReset
@@ -163,19 +178,56 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
     scrollContainerRef
   } = options
 
-  const { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow } = useScrollViewport(
-    scrollContainerRef,
-    fallbackViewportHeight
-  )
+  const { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow, resetScrollTop } =
+    useScrollViewport(scrollContainerRef, fallbackViewportHeight)
 
   const measuredByKeyRef = useRef<Map<string, number>>(new Map())
   const observedElsRef = useRef<Map<HTMLElement, string>>(new Map())
   const observedByKeyRef = useRef<Map<string, HTMLElement>>(new Map())
   const measureCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map())
   const observerRef = useRef<ResizeObserver | null>(null)
+  const calibrationRafRef = useRef<number | null>(null)
   const latestOptionsRef = useRef({ itemCount, getItemKey, estimateSize, gap })
   latestOptionsRef.current = { itemCount, getItemKey, estimateSize, gap }
   const [measureVersion, setMeasureVersion] = useState(0)
+
+  const cancelPendingCalibration = useCallback(() => {
+    if (calibrationRafRef.current !== null) {
+      window.cancelAnimationFrame(calibrationRafRef.current)
+      calibrationRafRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      cancelPendingCalibration()
+    }
+  }, [cancelPendingCalibration])
+
+  // Prune ghost measured keys when list shrinks or optimistic keys are replaced by persisted IDs
+  useEffect(() => {
+    const measured = measuredByKeyRef.current
+    if (measured.size === 0) return
+    if (itemCount === 0) {
+      measured.clear()
+      setMeasureVersion((v) => v + 1)
+      return
+    }
+    const activeKeys = new Set<string>()
+    for (let i = 0; i < itemCount; i++) {
+      activeKeys.add(getItemKey(i))
+    }
+    let pruned = false
+    for (const key of [...measured.keys()]) {
+      if (!activeKeys.has(key)) {
+        measured.delete(key)
+        pruned = true
+      }
+    }
+    if (pruned) {
+      setMeasureVersion((v) => v + 1)
+    }
+  }, [itemCount, getItemKey])
 
   const applyHeightChanges = useCallback(
     (changes: HeightChangeEntry[]) => {
@@ -271,9 +323,11 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
   )
 
   const resetMeasurements = useCallback(() => {
+    cancelPendingCalibration()
     measuredByKeyRef.current.clear()
+    resetScrollTop()
     setMeasureVersion((v) => v + 1)
-  }, [])
+  }, [cancelPendingCalibration, resetScrollTop])
 
   const measuredByIndex = useMemo(() => {
     const map = new Map<number, number>()
@@ -304,31 +358,91 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
     [itemCount, estimateSize, measuredByIndex, scrollTop, viewportHeight, overscan, gap]
   )
 
-  const scrollToIndex = useCallback(
-    (index: number, align: 'start' | 'center' | 'end' = 'start') => {
-      const el = scrollRef.current
-      if (!el || itemCount === 0) return
-      const clamped = Math.max(0, Math.min(itemCount - 1, index))
+  const computeScrollTargetForIndex = useCallback(
+    (index: number, align: 'start' | 'center' | 'end', vh: number): number | null => {
+      const opts = latestOptionsRef.current
+      if (opts.itemCount === 0) return null
+      const clamped = Math.max(0, Math.min(opts.itemCount - 1, index))
       let offset = 0
       let targetSize = 48
       for (let i = 0; i <= clamped; i++) {
-        const size = measuredByKeyRef.current.get(getItemKey(i)) ?? estimateSize(i)
+        const size = measuredByKeyRef.current.get(opts.getItemKey(i)) ?? opts.estimateSize(i)
         if (i === clamped) {
           targetSize = size
         } else {
-          offset += size + gap
+          offset += size + opts.gap
         }
       }
-      const vh = el.clientHeight || viewportHeight
-      let target = offset
       if (align === 'center') {
-        target = Math.max(0, offset - vh / 2 + targetSize / 2)
-      } else if (align === 'end') {
-        target = Math.max(0, offset - vh + targetSize)
+        return Math.max(0, offset - vh / 2 + targetSize / 2)
       }
-      el.scrollTop = target
+      if (align === 'end') {
+        return Math.max(0, offset - vh + targetSize)
+      }
+      return Math.max(0, offset)
     },
-    [scrollRef, itemCount, getItemKey, estimateSize, gap, viewportHeight]
+    []
+  )
+
+  const scrollToIndex = useCallback(
+    (index: number, align: 'start' | 'center' | 'end' = 'start') => {
+      const el = scrollRef.current
+      const opts = latestOptionsRef.current
+      if (!el || opts.itemCount === 0) return
+      cancelPendingCalibration()
+
+      const clamped = Math.max(0, Math.min(opts.itemCount - 1, index))
+      const targetKey = opts.getItemKey(clamped)
+      const vh = el.clientHeight || viewportHeight
+      const initialTarget = computeScrollTargetForIndex(clamped, align, vh)
+      if (initialTarget === null) return
+
+      el.scrollTop = initialTarget
+      syncScrollNow()
+
+      // Second-pass calibration after target window items mount and ResizeObserver measures them
+      let remainingPasses = 2
+      const calibrate = () => {
+        calibrationRafRef.current = null
+        const container = scrollRef.current
+        if (!container) return
+        const currentOpts = latestOptionsRef.current
+        if (clamped >= currentOpts.itemCount || currentOpts.getItemKey(clamped) !== targetKey) {
+          return
+        }
+        const currentVh = container.clientHeight || viewportHeight
+        const mountedNode = observedByKeyRef.current.get(targetKey)
+        let desiredTop: number | null = null
+        if (mountedNode && container.contains(mountedNode)) {
+          const cRect = container.getBoundingClientRect()
+          const mRect = mountedNode.getBoundingClientRect()
+          const itemTopInScroll = container.scrollTop + (mRect.top - cRect.top)
+          const itemHeight = mRect.height
+          if (align === 'center') {
+            desiredTop = Math.max(0, itemTopInScroll - currentVh / 2 + itemHeight / 2)
+          } else if (align === 'end') {
+            desiredTop = Math.max(0, itemTopInScroll - currentVh + itemHeight)
+          } else {
+            desiredTop = Math.max(0, itemTopInScroll)
+          }
+        } else {
+          desiredTop = computeScrollTargetForIndex(clamped, align, currentVh)
+        }
+
+        if (desiredTop !== null && Math.abs(container.scrollTop - desiredTop) > 1) {
+          container.scrollTop = desiredTop
+          syncScrollNow()
+        }
+
+        remainingPasses -= 1
+        if (remainingPasses > 0 && !mountedNode) {
+          calibrationRafRef.current = window.requestAnimationFrame(calibrate)
+        }
+      }
+
+      calibrationRafRef.current = window.requestAnimationFrame(calibrate)
+    },
+    [scrollRef, viewportHeight, cancelPendingCalibration, computeScrollTargetForIndex, syncScrollNow]
   )
 
   return {
@@ -337,6 +451,7 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
     scrollTop,
     viewportHeight,
     onScroll,
+    syncScrollNow,
     scrollToIndex,
     measureElement,
     resetMeasurements
