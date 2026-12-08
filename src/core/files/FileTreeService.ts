@@ -197,12 +197,16 @@ export function parseWorkspaceLink(projectRoot: string, rawHref: string): Resolv
   if (/^file:/i.test(pathPart)) {
     if (!/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(pathPart)) return denied
     pathPart = pathPart.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:\/)/i, '')
-  } else if (/^[a-z][a-z0-9+.-]*:/i.test(pathPart) && !/^[a-z]:[\\/]/i.test(pathPart)) {
+  } else if (
+    /^[a-z][a-z0-9+.-]*:/i.test(pathPart) &&
+    !/^[a-z]:[\\/]/i.test(pathPart) &&
+    !/^[a-z0-9_.-]+\.[a-z0-9_-]{1,12}:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/i.test(pathPart)
+  ) {
     return denied
   }
 
-  // Handle trailing :10 or :10-20 (avoid stripping Windows drive colon C:\)
-  const colonLineMatch = pathPart.match(/^(.+?):(\d+)(?:-(\d+))?$/)
+  // Handle trailing :10, :10:4, or :10-20 (avoid stripping Windows drive colon C:\)
+  const colonLineMatch = pathPart.match(/^(.+?):(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/)
   if (colonLineMatch && startLine === undefined) {
     pathPart = colonLineMatch[1]
     startLine = Number.parseInt(colonLineMatch[2], 10)
@@ -428,7 +432,46 @@ export class FileTreeService {
   }
 
   resolveLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
-    return parseWorkspaceLink(projectRoot, rawHref)
+    const parsed = parseWorkspaceLink(projectRoot, rawHref)
+    if (!parsed.isWorkspaceFile || !parsed.relPath) {
+      return parsed
+    }
+
+    try {
+      const exactAbs = resolveSafeProjectPath(projectRoot, parsed.relPath)
+      if (fs.existsSync(exactAbs) && fs.statSync(exactAbs).isFile()) {
+        return parsed
+      }
+    } catch {
+      return { isWorkspaceFile: false }
+    }
+
+    // Fallback for bare filenames or partial relative paths (e.g. `ChatPane.tsx`, `utils/chatPaneHelpers.ts`)
+    const trimmed = rawHref.trim()
+    const isAbsoluteInput = /^(?:file:|\/|[a-z]:[\\/])/i.test(trimmed)
+    if (!isAbsoluteInput) {
+      const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
+      const candidates = this.searchFiles(projectRoot, needle, 40)
+      const exactMatch = candidates.find((c) => {
+        const lowerRel = c.relPath.toLowerCase()
+        return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
+      })
+      if (exactMatch) {
+        try {
+          const matchedAbs = resolveSafeProjectPath(projectRoot, exactMatch.relPath)
+          if (fs.existsSync(matchedAbs) && fs.statSync(matchedAbs).isFile()) {
+            return {
+              ...parsed,
+              relPath: exactMatch.relPath
+            }
+          }
+        } catch {
+          // Ignore symlink/containment failures and fall back to parsed result
+        }
+      }
+    }
+
+    return parsed
   }
 
   stageImageAttachment(input: {

@@ -158,7 +158,19 @@ export function formatSessionMarkdown(input: {
       )
     }
 
-    lines.push(msg.content.trim() || '_（无文本内容）_', '')
+    if (msg.content.trim()) {
+      lines.push(msg.content.trim(), '')
+    } else if (msg.questions && msg.questions.length > 0) {
+      for (const q of msg.questions) {
+        lines.push(`**${q.question}**`, '')
+        q.options.forEach((opt, idx) => {
+          lines.push(`- [${idx + 1}] ${opt}`)
+        })
+        lines.push('')
+      }
+    } else {
+      lines.push('_（无文本内容）_', '')
+    }
   }
 
   const datePart = new Date().toISOString().slice(0, 10)

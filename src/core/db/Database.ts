@@ -298,6 +298,7 @@ export class PatchbayDatabase {
 
       this.db.exec('COMMIT')
       inTransaction = false
+      this.migrateAgyUsageInputTokens()
     } catch (err) {
       if (inTransaction) {
         try {
@@ -331,6 +332,25 @@ export class PatchbayDatabase {
     this.db.exec(SCHEMA_SQL)
     this.migrateProjectsDefaultColumns()
     this.migrateSessionsLineageColumns()
+    this.migrateAgyUsageInputTokens()
+  }
+
+  /**
+   * Idempotently normalizes historical `agy` usage rows recorded before `normalizeAgyUsage`,
+   * where `input_tokens` stored uncached input only (`input + cached_read + cached_write + output = total`).
+   * Once updated, `input_tokens` includes cached tokens so the WHERE clause no longer matches.
+   */
+  private migrateAgyUsageInputTokens(): void {
+    this.db
+      .prepare(
+        `UPDATE usage_records
+         SET input_tokens = input_tokens + cached_read_tokens + cached_write_tokens
+         WHERE engine = 'agy'
+           AND (cached_read_tokens > 0 OR cached_write_tokens > 0)
+           AND total_tokens > 0
+           AND (input_tokens + cached_read_tokens + cached_write_tokens + output_tokens) = total_tokens`
+      )
+      .run()
   }
 
   private migrateProjectsDefaultColumns(): void {

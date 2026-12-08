@@ -46,6 +46,8 @@ export function formatWatchdogActivityLabel(event: UnifiedEvent): string | null 
   switch (event.type) {
     case 'turn.started':
       return '正在启动回合'
+    case 'turn.steered':
+      return '已注入运行中补充指令'
     case 'thinking.delta':
       return '正在思考'
     case 'text.delta':
@@ -69,6 +71,11 @@ export function formatWatchdogActivityLabel(event: UnifiedEvent): string | null 
       }
       const doneCount = event.steps.filter((s) => s.status === 'done').length
       return `更新步骤（${doneCount}/${event.steps.length}）`
+    }
+    case 'questions.updated': {
+      return event.questions.length > 1
+        ? `等待确认 ${event.questions.length} 个问题`
+        : '等待确认问题'
     }
     case 'tool.call': {
       const cleanName = event.name.replace(/\s+/g, ' ').trim()

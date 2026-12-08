@@ -150,7 +150,8 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
 export const DEFAULT_CHAT_BEHAVIOR_SETTINGS: ChatBehaviorSettings = {
   sendOnEnter: true,
   defaultExpandThinking: false,
-  defaultExpandTools: false
+  defaultExpandTools: false,
+  autoTagNewSessions: true
 }
 
 export const DEFAULT_WORKBENCH_PREFERENCES: WorkbenchPreferencesSettings = {
@@ -300,7 +301,11 @@ export function sanitizeChatBehaviorSettings(
     defaultExpandTools:
       typeof input.defaultExpandTools === 'boolean'
         ? input.defaultExpandTools
-        : DEFAULT_CHAT_BEHAVIOR_SETTINGS.defaultExpandTools
+        : DEFAULT_CHAT_BEHAVIOR_SETTINGS.defaultExpandTools,
+    autoTagNewSessions:
+      typeof input.autoTagNewSessions === 'boolean'
+        ? input.autoTagNewSessions
+        : DEFAULT_CHAT_BEHAVIOR_SETTINGS.autoTagNewSessions
   }
 }
 
