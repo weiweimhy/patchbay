@@ -10,6 +10,7 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
+import { isSideChatSession } from '../utils/chatSelectionHelpers'
 import {
   detectTitleBarPlatformMode,
   formatAltShortcut,
@@ -68,15 +69,20 @@ export const TitleBar: React.FC = () => {
     [projects, activeSession, selectedProjectId]
   )
 
+  const visibleSessions = useMemo(
+    () => sessions.filter((s) => !isSideChatSession(s)),
+    [sessions]
+  )
+
   const pendingApprovals = useMemo(
     () =>
       selectTitleBarPendingApprovals({
-        sessions,
+        sessions: visibleSessions,
         approvalsBySession,
         activeSessionId,
         leftCollapsed
       }),
-    [sessions, approvalsBySession, activeSessionId, leftCollapsed]
+    [visibleSessions, approvalsBySession, activeSessionId, leftCollapsed]
   )
 
   const targetApprovalProjectName = useMemo(() => {

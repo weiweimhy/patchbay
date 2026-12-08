@@ -1,4 +1,5 @@
 import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
+import { isSideChatSession, SIDE_CHAT_SESSION_TAG } from './chatSelectionHelpers'
 
 export interface ProjectGroupColorPreset {
   id: string
@@ -678,6 +679,7 @@ export function selectCrossProjectBoardSessions(sessions: ReadonlyArray<Session>
     .filter(
       (s) =>
         !s.archivedAt &&
+        !isSideChatSession(s) &&
         (s.pinned ||
           s.status === 'running' ||
           s.status === 'waiting-approval' ||
@@ -707,6 +709,7 @@ export function matchesSidebarSessionFilter(
     projectName?: string | null
   }
 ): boolean {
+  if (isSideChatSession(session)) return false
   if (!opts.showArchived && session.archivedAt) return false
   if (opts.activeTagFilter && !session.tags.includes(opts.activeTagFilter)) return false
   const q = opts.searchQuery.trim().toLowerCase()
@@ -724,8 +727,11 @@ export function collectSidebarTags(
 ): string[] {
   const set = new Set<string>()
   for (const s of sessions) {
+    if (isSideChatSession(s)) continue
     if (!showArchived && s.archivedAt) continue
-    for (const t of s.tags) set.add(t)
+    for (const t of s.tags) {
+      if (t !== SIDE_CHAT_SESSION_TAG) set.add(t)
+    }
   }
   return [...set].sort()
 }
@@ -798,5 +804,130 @@ export function writeCollapsedProjectIds(
     store.setItem(SIDEBAR_COLLAPSED_PROJECTS_KEY, JSON.stringify([...ids]))
   } catch {
     // Ignore storage quota / private-mode write failures
+  }
+}
+
+export interface ActiveSidebarPath {
+  activeProjectGroupIds: Set<string>
+  activeProjectId: string | null
+  activeSessionGroupId: string | null
+  activeSessionId: string | null
+}
+
+/**
+ * Resolve the active ancestor path in the sidebar tree for subtle indent-guide highlighting.
+ * - `activeProjectId` & `activeSessionGroupId` trace the active session's parent chain.
+ * - `activeProjectGroupIds` covers both the active session's project group and the selected project's group.
+ */
+export function computeActiveSidebarPath(input: {
+  activeSessionId: string | null
+  selectedProjectId: string | null
+  sessions: ReadonlyArray<Pick<Session, 'id' | 'projectId' | 'groupId'>>
+  projects: ReadonlyArray<Pick<Project, 'id' | 'groupId'>>
+}): ActiveSidebarPath {
+  const activeProjectGroupIds = new Set<string>()
+  const projectGroupByProjectId = new Map<string, string | null>()
+  for (const p of input.projects) {
+    projectGroupByProjectId.set(p.id, p.groupId)
+  }
+
+  let activeProjectId: string | null = null
+  let activeSessionGroupId: string | null = null
+  let resolvedActiveSessionId: string | null = null
+
+  if (input.activeSessionId) {
+    const activeSession = input.sessions.find((s) => s.id === input.activeSessionId)
+    if (activeSession) {
+      resolvedActiveSessionId = activeSession.id
+      activeProjectId = activeSession.projectId
+      activeSessionGroupId = activeSession.groupId
+      const pgId = projectGroupByProjectId.get(activeSession.projectId) ?? null
+      if (pgId) activeProjectGroupIds.add(pgId)
+    }
+  }
+
+  if (input.selectedProjectId) {
+    const selectedPgId = projectGroupByProjectId.get(input.selectedProjectId) ?? null
+    if (selectedPgId) activeProjectGroupIds.add(selectedPgId)
+  }
+
+  return {
+    activeProjectGroupIds,
+    activeProjectId,
+    activeSessionGroupId,
+    activeSessionId: resolvedActiveSessionId
+  }
+}
+
+export interface RevealSessionPlan {
+  projectGroupIdToExpand: string | null
+  projectIdToExpand: string | null
+  sessionGroupIdToExpand: string | null
+  filterOverrideKeysToClear: string[]
+  shouldClearFilter: boolean
+  shouldEnableShowArchived: boolean
+}
+
+/**
+ * Compute all expand / filter-reset actions required to reveal a session in the workspace tree
+ * (used when activating a session from the top cross-project active/PIN board).
+ */
+export function computeRevealSessionPlan(input: {
+  session: Pick<Session, 'id' | 'projectId' | 'groupId' | 'archivedAt'>
+  projects: ReadonlyArray<Pick<Project, 'id' | 'groupId'>>
+  projectGroups: ReadonlyArray<Pick<ProjectGroup, 'id' | 'collapsed'>>
+  sessionGroups: ReadonlyArray<Pick<SessionGroup, 'id' | 'collapsed'>>
+  collapsedProjectIds: ReadonlySet<string>
+  filterActive: boolean
+  filterCollapsedOverrideIds: ReadonlySet<string>
+  isSessionInFilteredTree: boolean
+  showArchived: boolean
+}): RevealSessionPlan {
+  const { session } = input
+  const project = input.projects.find((p) => p.id === session.projectId) ?? null
+  const pgId = project?.groupId ?? null
+  const sgId = session.groupId
+
+  const shouldEnableShowArchived = session.archivedAt !== null && !input.showArchived
+  const shouldClearFilter = input.filterActive && !input.isSessionInFilteredTree
+  const filterOverrideKeysToClear: string[] = []
+
+  if (input.filterActive && !shouldClearFilter) {
+    if (pgId) {
+      const pgKey = makeFilterCollapseKey('pg', pgId)
+      if (input.filterCollapsedOverrideIds.has(pgKey)) {
+        filterOverrideKeysToClear.push(pgKey)
+      }
+    }
+    const projKey = makeFilterCollapseKey('proj', session.projectId)
+    if (input.filterCollapsedOverrideIds.has(projKey)) {
+      filterOverrideKeysToClear.push(projKey)
+    }
+    if (sgId) {
+      const sgKey = makeFilterCollapseKey('sg', sgId)
+      if (input.filterCollapsedOverrideIds.has(sgKey)) {
+        filterOverrideKeysToClear.push(sgKey)
+      }
+    }
+    return {
+      projectGroupIdToExpand: null,
+      projectIdToExpand: null,
+      sessionGroupIdToExpand: null,
+      filterOverrideKeysToClear,
+      shouldClearFilter,
+      shouldEnableShowArchived
+    }
+  }
+
+  const projectGroup = pgId ? input.projectGroups.find((g) => g.id === pgId) ?? null : null
+  const sessionGroup = sgId ? input.sessionGroups.find((g) => g.id === sgId) ?? null : null
+
+  return {
+    projectGroupIdToExpand: projectGroup?.collapsed ? projectGroup.id : null,
+    projectIdToExpand: input.collapsedProjectIds.has(session.projectId) ? session.projectId : null,
+    sessionGroupIdToExpand: sessionGroup?.collapsed ? sessionGroup.id : null,
+    filterOverrideKeysToClear,
+    shouldClearFilter,
+    shouldEnableShowArchived
   }
 }

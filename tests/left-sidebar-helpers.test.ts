@@ -4,10 +4,13 @@ import { describe, expect, it } from 'vitest'
 import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
 import {
   canAcceptDrop,
+  computeActiveSidebarPath,
   computeProjectReorderItems,
+  computeRevealSessionPlan,
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
   formatCollapsedStatusSummaryTooltip,
+  makeFilterCollapseKey,
   parseSessionTagsInput,
   resolveBatchMoveTargetGroups,
   resolveEffectiveSessionStatus,
@@ -407,6 +410,172 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
     })
   })
 
+  describe('computeActiveSidebarPath (tree guide active branch tracing)', () => {
+    const projects = [
+      makeProject({ id: 'p-1', groupId: 'pg-1' }),
+      makeProject({ id: 'p-2', groupId: 'pg-2' }),
+      makeProject({ id: 'p-3', groupId: null })
+    ]
+    const sessions = [
+      makeSession({ id: 's-grouped', projectId: 'p-1', groupId: 'sg-1' }),
+      makeSession({ id: 's-ungrouped', projectId: 'p-3', groupId: null })
+    ]
+
+    it('traces project group, project, and session group for an active grouped session', () => {
+      const pathRes = computeActiveSidebarPath({
+        activeSessionId: 's-grouped',
+        selectedProjectId: 'p-1',
+        sessions,
+        projects
+      })
+      expect(pathRes.activeSessionId).toBe('s-grouped')
+      expect(pathRes.activeSessionGroupId).toBe('sg-1')
+      expect(pathRes.activeProjectId).toBe('p-1')
+      expect([...pathRes.activeProjectGroupIds]).toEqual(['pg-1'])
+    })
+
+    it('traces only project branch for an ungrouped active session', () => {
+      const pathRes = computeActiveSidebarPath({
+        activeSessionId: 's-ungrouped',
+        selectedProjectId: 'p-3',
+        sessions,
+        projects
+      })
+      expect(pathRes.activeSessionId).toBe('s-ungrouped')
+      expect(pathRes.activeSessionGroupId).toBeNull()
+      expect(pathRes.activeProjectId).toBe('p-3')
+      expect(pathRes.activeProjectGroupIds.size).toBe(0)
+    })
+
+    it('keeps project child branch quiet when only a project is selected with no active session', () => {
+      const pathRes = computeActiveSidebarPath({
+        activeSessionId: null,
+        selectedProjectId: 'p-2',
+        sessions,
+        projects
+      })
+      expect(pathRes.activeSessionId).toBeNull()
+      expect(pathRes.activeProjectId).toBeNull()
+      expect(pathRes.activeSessionGroupId).toBeNull()
+      expect([...pathRes.activeProjectGroupIds]).toEqual(['pg-2'])
+    })
+
+    it('includes both active session project group and separately selected project group', () => {
+      const pathRes = computeActiveSidebarPath({
+        activeSessionId: 's-grouped',
+        selectedProjectId: 'p-2',
+        sessions,
+        projects
+      })
+      expect(pathRes.activeProjectId).toBe('p-1')
+      expect(pathRes.activeSessionGroupId).toBe('sg-1')
+      expect(pathRes.activeProjectGroupIds).toEqual(new Set(['pg-1', 'pg-2']))
+    })
+  })
+
+  describe('computeRevealSessionPlan (board click auto-expand & reveal)', () => {
+    const projectGroups = [
+      makeProjectGroup({ id: 'pg-collapsed', collapsed: true }),
+      makeProjectGroup({ id: 'pg-open', collapsed: false })
+    ]
+    const projects = [
+      makeProject({ id: 'p-collapsed', groupId: 'pg-collapsed' }),
+      makeProject({ id: 'p-open', groupId: 'pg-open' })
+    ]
+    const sessionGroups = [
+      makeSessionGroup({ id: 'sg-collapsed', projectId: 'p-collapsed', collapsed: true }),
+      makeSessionGroup({ id: 'sg-open', projectId: 'p-open', collapsed: false })
+    ]
+
+    it('plans expanding all collapsed ancestors (project group, project, session group)', () => {
+      const session = makeSession({
+        id: 's-hidden',
+        projectId: 'p-collapsed',
+        groupId: 'sg-collapsed'
+      })
+      const plan = computeRevealSessionPlan({
+        session,
+        projects,
+        projectGroups,
+        sessionGroups,
+        collapsedProjectIds: new Set(['p-collapsed']),
+        filterActive: false,
+        filterCollapsedOverrideIds: new Set(),
+        isSessionInFilteredTree: true,
+        showArchived: false
+      })
+      expect(plan).toEqual({
+        projectGroupIdToExpand: 'pg-collapsed',
+        projectIdToExpand: 'p-collapsed',
+        sessionGroupIdToExpand: 'sg-collapsed',
+        filterOverrideKeysToClear: [],
+        shouldClearFilter: false,
+        shouldEnableShowArchived: false
+      })
+    })
+
+    it('clears filter collapse overrides when filter is active and session matches filter', () => {
+      const session = makeSession({
+        id: 's-match',
+        projectId: 'p-collapsed',
+        groupId: 'sg-collapsed'
+      })
+      const overrides = new Set([
+        makeFilterCollapseKey('pg', 'pg-collapsed'),
+        makeFilterCollapseKey('proj', 'p-collapsed'),
+        makeFilterCollapseKey('sg', 'sg-collapsed')
+      ])
+      const plan = computeRevealSessionPlan({
+        session,
+        projects,
+        projectGroups,
+        sessionGroups,
+        collapsedProjectIds: new Set(['p-collapsed']),
+        filterActive: true,
+        filterCollapsedOverrideIds: overrides,
+        isSessionInFilteredTree: true,
+        showArchived: false
+      })
+      expect(plan.shouldClearFilter).toBe(false)
+      expect(plan.projectGroupIdToExpand).toBeNull()
+      expect(plan.projectIdToExpand).toBeNull()
+      expect(plan.sessionGroupIdToExpand).toBeNull()
+      expect(plan.filterOverrideKeysToClear).toEqual([
+        'pg:pg-collapsed',
+        'proj:p-collapsed',
+        'sg:sg-collapsed'
+      ])
+    })
+
+    it('resets active filter, expands collapsed persisted ancestors, and enables archived view if needed', () => {
+      const session = makeSession({
+        id: 's-archived',
+        projectId: 'p-collapsed',
+        groupId: 'sg-collapsed',
+        archivedAt: 999
+      })
+      const plan = computeRevealSessionPlan({
+        session,
+        projects,
+        projectGroups,
+        sessionGroups,
+        collapsedProjectIds: new Set(['p-collapsed']),
+        filterActive: true,
+        filterCollapsedOverrideIds: new Set(),
+        isSessionInFilteredTree: false,
+        showArchived: false
+      })
+      expect(plan).toEqual({
+        projectGroupIdToExpand: 'pg-collapsed',
+        projectIdToExpand: 'p-collapsed',
+        sessionGroupIdToExpand: 'sg-collapsed',
+        filterOverrideKeysToClear: [],
+        shouldClearFilter: true,
+        shouldEnableShowArchived: true
+      })
+    })
+  })
+
   describe('Repository-wide static guardrails for renderer dialogs & LeftSidebar wiring', () => {
     it('forbids native window.confirm, window.alert, and window.prompt across all src/renderer/ files', () => {
       const rendererDir = path.resolve(__dirname, '../src/renderer')
@@ -440,11 +609,21 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       expect(sidebarSrc).toContain('openProjectContextMenu')
       expect(sidebarSrc).toContain('openSessionGroupContextMenu')
       expect(sidebarSrc).toContain('openSessionContextMenu')
+      expect(sidebarSrc).toContain("id: 'sess-copy-id'")
+      expect(sidebarSrc).toContain("id: 'sess-copy-external-id'")
+      expect(sidebarSrc).toContain('copyToClipboard(session.id)')
       expect(sidebarSrc).toContain('confirmBeforeDeleteSession')
       expect(sidebarSrc).toContain("label: '不再提示'")
       expect(sidebarSrc).toContain('resolveSessionRowStatusMeta')
       expect(sidebarSrc).toContain('sidebar-status-tag')
       expect(sidebarSrc).toContain('sidebar-collapsed-status-group')
+      expect(sidebarSrc).toContain('computeActiveSidebarPath')
+      expect(sidebarSrc).toContain('computeRevealSessionPlan')
+      expect(sidebarSrc).toContain('revealSessionInTree')
+      expect(sidebarSrc).toContain('sidebar-project-children')
+      expect(sidebarSrc).toContain('sidebar-session-group-children')
+      expect(sidebarSrc).toContain('is-active-branch')
+      expect(sidebarSrc).toContain('is-reveal-flash')
 
       const statusBarSrc = fs.readFileSync(
         path.resolve(__dirname, '../src/renderer/components/StatusBar.tsx'),

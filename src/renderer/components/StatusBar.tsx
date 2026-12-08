@@ -6,6 +6,7 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
 import { formatPrimaryShortcut } from '../utils/layoutClamp'
+import { isSideChatSession } from '../utils/chatSelectionHelpers'
 import { resolveEffectiveSessionStatus, resolveSessionStatusVisual } from '../utils/leftSidebarHelpers'
 
 export const StatusBar: React.FC = () => {
@@ -54,7 +55,7 @@ export const StatusBar: React.FC = () => {
   const runningSessions = useMemo(
     () =>
       sessions.filter((s) => {
-        if (s.archivedAt) return false
+        if (s.archivedAt || isSideChatSession(s)) return false
         const eff = resolveEffectiveSessionStatus(s, sendingBySession)
         return resolveSessionStatusVisual(eff).dotClass === 'running'
       }),
@@ -64,7 +65,7 @@ export const StatusBar: React.FC = () => {
   const unreadSessions = useMemo(
     () =>
       sessions.filter((s) => {
-        if (s.archivedAt) return false
+        if (s.archivedAt || isSideChatSession(s)) return false
         const eff = resolveEffectiveSessionStatus(s, sendingBySession)
         return resolveSessionStatusVisual(eff).dotClass === 'completed-unread'
       }),

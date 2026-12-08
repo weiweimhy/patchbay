@@ -8,6 +8,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerDownRight,
   ExternalLink,
   Folder,
@@ -44,11 +45,20 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import {
+  formatSessionTagTooltip,
+  mergeSessionTagSuggestions,
+  RECOMMENDED_SESSION_TAGS
+} from '@shared/sessionTags'
+import { isSideChatSession } from '../utils/chatSelectionHelpers'
+import { copyToClipboard } from '../utils/clipboard'
+import {
   canAcceptDrop,
   collectSidebarTags,
+  computeActiveSidebarPath,
   computeMoveGroupByOffset,
   computeProjectGroupReorderIds,
   computeProjectReorderItems,
+  computeRevealSessionPlan,
   computeSessionGroupReorderIds,
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
@@ -188,6 +198,12 @@ export const LeftSidebar: React.FC = () => {
   const [tagsExpanded, setTagsExpanded] = useState(false)
   const [inlineEdit, setInlineEdit] = useState<InlineEditTarget | null>(null)
   const [inlineEditValue, setInlineEditValue] = useState('')
+  const [pendingReveal, setPendingReveal] = useState<{
+    sessionId: string
+    focusRow: boolean
+    requestedAt: number
+  } | null>(null)
+  const [highlightedSessionId, setHighlightedSessionId] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const [dismissedWorkspaceError, setDismissedWorkspaceError] = useState<string | null>(null)
   const [submittingForm, setSubmittingForm] = useState(false)
@@ -266,11 +282,13 @@ export const LeftSidebar: React.FC = () => {
 
   const effectiveSessions = useMemo(
     () =>
-      sessions.map((s) => {
-        const eff = resolveEffectiveSessionStatus(s, sendingBySession)
-        if (eff.status === s.status && eff.unread === s.unread) return s
-        return { ...s, status: eff.status, unread: eff.unread }
-      }),
+      sessions
+        .filter((s) => !isSideChatSession(s))
+        .map((s) => {
+          const eff = resolveEffectiveSessionStatus(s, sendingBySession)
+          if (eff.status === s.status && eff.unread === s.unread) return s
+          return { ...s, status: eff.status, unread: eff.unread }
+        }),
     [sessions, sendingBySession]
   )
 
@@ -338,6 +356,125 @@ export const LeftSidebar: React.FC = () => {
     () => new Set(visibleFilteredSessionIds),
     [visibleFilteredSessionIds]
   )
+
+  const activeSidebarPath = useMemo(
+    () =>
+      computeActiveSidebarPath({
+        activeSessionId,
+        selectedProjectId,
+        sessions: effectiveSessions,
+        projects
+      }),
+    [activeSessionId, selectedProjectId, effectiveSessions, projects]
+  )
+
+  useEffect(() => {
+    if (!pendingReveal) return
+    const elapsed = Date.now() - pendingReveal.requestedAt
+    if (elapsed > 2500) {
+      setPendingReveal(null)
+      return
+    }
+    let cancelled = false
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return
+      const root = sidebarRef.current
+      if (!root) return
+      const targetKey = `sess:tree:${pendingReveal.sessionId}`
+      const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-nav-key]'))
+      const match = rows.find((el) => el.dataset.navKey === targetKey)
+      if (!match) return
+      match.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      if (pendingReveal.focusRow) {
+        match.focus({ preventScroll: true })
+      }
+      setHighlightedSessionId(pendingReveal.sessionId)
+      setPendingReveal(null)
+    })
+    const expireTimer = window.setTimeout(() => {
+      setPendingReveal((prev) =>
+        prev && prev.requestedAt === pendingReveal.requestedAt ? null : prev
+      )
+    }, Math.max(0, 2500 - elapsed))
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(rafId)
+      window.clearTimeout(expireTimer)
+    }
+  }, [
+    pendingReveal,
+    collapsedProjectIds,
+    projectGroups,
+    sessionGroups,
+    filterCollapsedOverrideIds,
+    filteredSessions,
+    showArchived
+  ])
+
+  useEffect(() => {
+    if (!highlightedSessionId) return
+    const timer = window.setTimeout(() => {
+      setHighlightedSessionId(null)
+    }, 900)
+    return () => window.clearTimeout(timer)
+  }, [highlightedSessionId])
+
+  const revealSessionInTree = (session: Session, options?: { focusRow?: boolean }) => {
+    const plan = computeRevealSessionPlan({
+      session,
+      projects,
+      projectGroups,
+      sessionGroups,
+      collapsedProjectIds,
+      filterActive: filterVisibility.filterActive,
+      filterCollapsedOverrideIds,
+      isSessionInFilteredTree: visibleFilteredSessionIdSet.has(session.id),
+      showArchived
+    })
+
+    if (plan.shouldEnableShowArchived) {
+      setShowArchived(true)
+    }
+    if (plan.shouldClearFilter) {
+      setSearchQuery('')
+      setActiveTagFilter(null)
+    }
+    if (plan.filterOverrideKeysToClear.length > 0) {
+      setFilterCollapsedOverrideIds((prev) => {
+        const next = new Set(prev)
+        for (const key of plan.filterOverrideKeysToClear) {
+          next.delete(key)
+        }
+        return next
+      })
+    }
+    if (plan.projectGroupIdToExpand) {
+      void updateProjectGroup(plan.projectGroupIdToExpand, { collapsed: false }).catch((err) =>
+        reportActionError('展开项目分组失败', err)
+      )
+    }
+    if (plan.projectIdToExpand) {
+      setCollapsedProjectIds((prev) => {
+        if (!prev.has(plan.projectIdToExpand!)) return prev
+        const next = new Set(prev)
+        next.delete(plan.projectIdToExpand!)
+        writeCollapsedProjectIds(next)
+        return next
+      })
+    }
+    if (plan.sessionGroupIdToExpand) {
+      void updateSessionGroup(plan.sessionGroupIdToExpand, { collapsed: false }).catch((err) =>
+        reportActionError('展开对话分组失败', err)
+      )
+    }
+
+    setHighlightedSessionId(null)
+    setPendingReveal({
+      sessionId: session.id,
+      focusRow: Boolean(options?.focusRow),
+      requestedAt: Date.now()
+    })
+  }
 
   const { visibleSelectedIds, hiddenSelectedIds } = useMemo(
     () => partitionSelectedByVisibility(selectedSessionIds, visibleFilteredSessionIdSet),
@@ -1479,6 +1616,41 @@ export const LeftSidebar: React.FC = () => {
         }
       },
       {
+        id: 'sess-copy-id',
+        label: '复制会话 ID',
+        icon: <Copy size={13} />,
+        hint: session.id.slice(0, 8),
+        dividerBefore: true,
+        onSelect: async () => {
+          const ok = await copyToClipboard(session.id)
+          pushToast({
+            message: ok ? `已复制会话 ID：${session.id}` : '复制会话 ID 失败',
+            tone: ok ? 'success' : 'error',
+            durationMs: 2200
+          })
+        }
+      },
+      ...(session.externalSessionId
+        ? [
+            {
+              id: 'sess-copy-external-id',
+              label: '复制底层会话 ID',
+              icon: <Copy size={13} />,
+              hint: session.externalSessionId.slice(0, 8),
+              onSelect: async () => {
+                const extId = session.externalSessionId
+                if (!extId) return
+                const ok = await copyToClipboard(extId)
+                pushToast({
+                  message: ok ? `已复制底层会话 ID：${extId}` : '复制底层会话 ID 失败',
+                  tone: ok ? 'success' : 'error',
+                  durationMs: 2200
+                })
+              }
+            } satisfies ContextMenuItem
+          ]
+        : []),
+      {
         id: 'sess-archive',
         label: session.archivedAt ? '恢复归档' : '归档会话',
         icon: session.archivedAt ? <ArchiveRestore size={13} /> : <Archive size={13} />,
@@ -1664,6 +1836,7 @@ export const LeftSidebar: React.FC = () => {
 
   const renderInlineTagEditor = (session: Session) => {
     const parsedTags = parseSessionTagsInput(inlineEditValue)
+    const tagSuggestions = mergeSessionTagSuggestions(allTags, 6)
     return (
       <div
         className="sidebar-inline-tag-editor"
@@ -1681,7 +1854,7 @@ export const LeftSidebar: React.FC = () => {
           <input
             ref={inlineEditInputRef}
             aria-label={`编辑会话 ${session.title} 的标签`}
-            placeholder="输入标签，逗号或空格分隔…"
+            placeholder="点选推荐标签或输入自定义标签…"
             value={inlineEditValue}
             autoFocus
             onChange={(e) => setInlineEditValue(e.target.value)}
@@ -1709,28 +1882,27 @@ export const LeftSidebar: React.FC = () => {
             取消
           </button>
         </div>
-        {allTags.length > 0 && (
-          <div className="sidebar-inline-tag-suggestions">
-            {allTags.slice(0, 12).map((tag) => {
-              const active = parsedTags.includes(tag)
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  className={`tag-pill ${active ? 'active' : ''}`}
-                  onClick={() => {
-                    const next = active
-                      ? parsedTags.filter((t) => t !== tag)
-                      : [...parsedTags, tag]
-                    setInlineEditValue(next.join(', '))
-                  }}
-                >
-                  #{tag}
-                </button>
-              )
-            })}
-          </div>
-        )}
+        <div className="sidebar-inline-tag-suggestions" aria-label="推荐与已有标签">
+          {tagSuggestions.map(({ tag }) => {
+            const active = parsedTags.includes(tag)
+            return (
+              <button
+                key={tag}
+                type="button"
+                className={`tag-pill ${active ? 'active' : ''}`}
+                title={formatSessionTagTooltip(tag)}
+                onClick={() => {
+                  const next = active
+                    ? parsedTags.filter((t) => t !== tag)
+                    : [...parsedTags, tag]
+                  setInlineEditValue(next.join(', '))
+                }}
+              >
+                #{tag}
+              </button>
+            )
+          })}
+        </div>
       </div>
     )
   }
@@ -1812,7 +1984,7 @@ export const LeftSidebar: React.FC = () => {
         <div
           className={`tree-row sidebar-session-row ${isActive ? 'active' : ''} ${statusMeta.rowClass} ${
             s.archivedAt ? 'is-archived' : ''
-          } ${dropCls}`}
+          } ${highlightedSessionId === s.id ? 'is-reveal-flash' : ''} ${dropCls}`}
           tabIndex={isRenaming ? -1 : 0}
           data-sidebar-nav-row={isRenaming ? undefined : '1'}
           data-nav-key={`sess:tree:${s.id}`}
@@ -2006,6 +2178,9 @@ export const LeftSidebar: React.FC = () => {
     const projSessionGroups = sortSessionGroupsByOrder(
       sessionGroups.filter((g) => g.projectId === project.id)
     )
+    const visibleProjSessionGroups = filterVisibility.filterActive
+      ? projSessionGroups.filter((sg) => filterVisibility.visibleSessionGroupIds.has(sg.id))
+      : projSessionGroups
     const projSessions = sortSessionsByOrder(
       filteredSessions.filter((s) => s.projectId === project.id)
     )
@@ -2016,6 +2191,9 @@ export const LeftSidebar: React.FC = () => {
       draggedSessionRecord !== null &&
       draggedSessionRecord.projectId === project.id &&
       draggedSessionRecord.groupId !== null
+    const hasVisibleProjectChildren =
+      visibleProjSessionGroups.length > 0 || ungroupedSessions.length > 0 || showUngroupSessionHint
+    const isActiveProjectBranch = activeSidebarPath.activeProjectId === project.id
 
     return (
       <div
@@ -2227,24 +2405,26 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
 
-        {projectExpanded && (
-          <>
+        {projectExpanded && hasVisibleProjectChildren && (
+          <div
+            className={`sidebar-project-children ${isActiveProjectBranch ? 'is-active-branch' : ''}`}
+          >
             {/* Single-layer Session Groups inside this Project */}
-            {projSessionGroups.map((sg) => {
-              if (filterVisibility.filterActive && !filterVisibility.visibleSessionGroupIds.has(sg.id)) {
-                return null
-              }
+            {visibleProjSessionGroups.map((sg) => {
               const groupSessions = projSessions.filter((s) => s.groupId === sg.id)
               const groupStatusCounts = summarizeBoardStatusCounts(groupSessions)
               const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
               const isRenamingSg = inlineEdit?.kind === 'session-group' && inlineEdit.id === sg.id
               const canDragSg = !isRenamingSg && !batchMode
               const sgDropCls = dropClassFor('session-group', sg.id)
+              const isActiveSessionGroupBranch = activeSidebarPath.activeSessionGroupId === sg.id
 
               return (
                 <div
                   key={sg.id}
-                  className={`sidebar-session-group-wrap ${sgDropCls === 'drop-into' ? 'drop-into' : ''}`}
+                  className={`sidebar-session-group-wrap ${
+                    isActiveSessionGroupBranch ? 'is-active-branch' : ''
+                  } ${sgDropCls === 'drop-into' ? 'drop-into' : ''}`}
                   onDragOver={(e) => {
                     if (
                       dragPayload?.kind === 'session' &&
@@ -2405,7 +2585,15 @@ export const LeftSidebar: React.FC = () => {
                       </div>
                     )}
                   </div>
-                  {isExpanded && groupSessions.map(renderSessionRow)}
+                  {isExpanded && groupSessions.length > 0 && (
+                    <div
+                      className={`sidebar-session-group-children ${
+                        isActiveSessionGroupBranch ? 'is-active-branch' : ''
+                      }`}
+                    >
+                      {groupSessions.map(renderSessionRow)}
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -2416,7 +2604,7 @@ export const LeftSidebar: React.FC = () => {
             {showUngroupSessionHint && (
               <div className="sidebar-drop-hint-strip">拖放到此处移回项目未分组</div>
             )}
-          </>
+          </div>
         )}
       </div>
     )
@@ -2567,6 +2755,7 @@ export const LeftSidebar: React.FC = () => {
                   key={tag}
                   type="button"
                   className={`tag-pill ${activeTagFilter === tag ? 'active' : ''}`}
+                  title={formatSessionTagTooltip(tag)}
                   onClick={() => setActiveTagFilter(activeTagFilter === tag ? null : tag)}
                 >
                   #{tag}
@@ -2739,6 +2928,27 @@ export const LeftSidebar: React.FC = () => {
                   移除
                 </button>
               </div>
+              <div className="sidebar-inline-tag-suggestions" aria-label="推荐预设标签">
+                {RECOMMENDED_SESSION_TAGS.map((preset) => {
+                  const active = batchParsedTags.includes(preset.id)
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`tag-pill ${active ? 'active' : ''}`}
+                      title={formatSessionTagTooltip(preset.id)}
+                      onClick={() => {
+                        const next = active
+                          ? batchParsedTags.filter((t) => t !== preset.id)
+                          : [...batchParsedTags, preset.id]
+                        setBatchTagInput(next.join(', '))
+                      }}
+                    >
+                      #{preset.id}
+                    </button>
+                  )
+                })}
+              </div>
               <div className="sidebar-batch-row">
                 <select
                   aria-label="选择批量移动的目标对话分组"
@@ -2847,6 +3057,7 @@ export const LeftSidebar: React.FC = () => {
                     data-nav-key={`sess:board:${s.id}`}
                     onClick={() => {
                       if (!isRenamingBoard) {
+                        revealSessionInTree(s, { focusRow: false })
                         void selectSession(s.id).catch((err) =>
                           reportActionError('切换会话失败', err)
                         )
@@ -2859,10 +3070,12 @@ export const LeftSidebar: React.FC = () => {
                     }}
                     onKeyDown={(e) =>
                       handleNavRowKeyDown(e, {
-                        onActivate: () =>
+                        onActivate: () => {
+                          revealSessionInTree(s, { focusRow: true })
                           void selectSession(s.id).catch((err) =>
                             reportActionError('切换会话失败', err)
-                          ),
+                          )
+                        },
                         onRename: () =>
                           startInlineEdit({ kind: 'session', id: s.id, source: 'board' }, s.title),
                         onContextMenuAt: (x, y) => openSessionContextMenu(s, 'board', x, y),
@@ -3060,11 +3273,14 @@ export const LeftSidebar: React.FC = () => {
               const isRenamingPg = inlineEdit?.kind === 'project-group' && inlineEdit.id === pg.id
               const canDragPg = !isRenamingPg && !batchMode
               const pgDropCls = dropClassFor('project-group', pg.id)
+              const isActiveProjectGroupBranch = activeSidebarPath.activeProjectGroupIds.has(pg.id)
 
               return (
                 <div
                   key={pg.id}
-                  className={`sidebar-project-group-block ${pgDropCls === 'drop-into' ? 'drop-into' : ''}`}
+                  className={`sidebar-project-group-block ${
+                    isActiveProjectGroupBranch ? 'is-active-branch' : ''
+                  } ${pgDropCls === 'drop-into' ? 'drop-into' : ''}`}
                   onDragOver={(e) => {
                     if (
                       dragPayload?.kind === 'project' &&
@@ -3214,8 +3430,12 @@ export const LeftSidebar: React.FC = () => {
                       </div>
                     )}
                   </div>
-                  {isExpanded && (
-                    <div className="sidebar-project-group-children">
+                  {isExpanded && visibleMemberCount > 0 && (
+                    <div
+                      className={`sidebar-project-group-children ${
+                        isActiveProjectGroupBranch ? 'is-active-branch' : ''
+                      }`}
+                    >
                       {members.map(renderProjectNode)}
                     </div>
                   )}
