@@ -6,14 +6,17 @@ import {
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
 import type {
+  AgentQuestionItem,
   AgentStepItem,
   AgentStepStatus,
   ModelOption,
   RateLimitInfo,
   RateLimitWindow,
+  ToolMutationScope,
   UnifiedMode,
   UnifiedUsage
 } from '@shared/events'
+import { classifyAgyToolCall, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
 import type { StagedAttachment } from '@shared/types'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
@@ -47,6 +50,8 @@ interface AgySessionRuntime {
   latestContextWindow?: number
   lastStepsSignature?: string
   lastFocusText?: string
+  lastQuestionsSignature?: string
+  toolMutations?: Map<string, ToolMutationScope>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingAgyApproval>
 }
@@ -136,6 +141,55 @@ function toNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
+/**
+ * Normalizes `agy acp` `session/prompt` usage into Patchbay's unified inclusive-input convention
+ * (matching OpenAI/Codex where `inputTokens` includes cached read/write input tokens).
+ *
+ * Verified against live `agy acp` payloads: `raw.inputTokens` reports uncached input only, and
+ * `raw.totalTokens === raw.inputTokens + raw.cachedReadTokens + raw.cachedWriteTokens + raw.outputTokens`
+ * (with `thoughtTokens` already included in `outputTokens`). If a future `agy` release switches to
+ * inclusive `inputTokens` (`raw.inputTokens + raw.outputTokens === raw.totalTokens`), this preserves
+ * it without double-counting.
+ */
+export function normalizeAgyUsage(
+  raw: unknown,
+  latestContextUsed?: number,
+  latestContextWindow?: number
+): UnifiedUsage | undefined {
+  const rawUsage = asRecord(raw)
+  const hasUsage = Object.keys(rawUsage).length > 0 || latestContextUsed !== undefined
+  if (!hasUsage) return undefined
+
+  const rawInput = Math.max(0, toNum(rawUsage.inputTokens))
+  const outputTokens = Math.max(0, toNum(rawUsage.outputTokens))
+  const cachedReadTokens = Math.max(0, toNum(rawUsage.cachedReadTokens))
+  const cachedWriteTokens = Math.max(0, toNum(rawUsage.cachedWriteTokens))
+  const reasoningTokens = Math.max(0, toNum(rawUsage.thoughtTokens))
+  const rawTotal = Math.max(0, toNum(rawUsage.totalTokens))
+
+  const cachedTotal = cachedReadTokens + cachedWriteTokens
+  const alreadyInclusive =
+    cachedTotal > 0 &&
+    rawTotal > 0 &&
+    rawInput >= cachedTotal &&
+    rawInput + outputTokens === rawTotal
+  const inputTokens =
+    cachedTotal > 0 && !alreadyInclusive ? rawInput + cachedTotal : rawInput
+  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens
+
+  return {
+    engine: 'agy',
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    reasoningTokens,
+    totalTokens,
+    contextUsed: latestContextUsed ?? (totalTokens > 0 ? totalTokens : undefined),
+    contextWindow: latestContextWindow
+  }
+}
+
 function toNonEmptyString(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined
 }
@@ -143,6 +197,9 @@ function toNonEmptyString(v: unknown): string | undefined {
 const MAX_AGENT_STEPS = 50
 const MAX_AGENT_STEP_TITLE_CHARS = 240
 const MAX_AGENT_FOCUS_CHARS = 160
+const MAX_AGENT_QUESTIONS = 12
+const MAX_AGENT_QUESTION_OPTIONS = 16
+const MAX_AGENT_QUESTION_TEXT_CHARS = 500
 
 export function normalizeAgentStepStatus(raw: unknown): AgentStepStatus {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/[\s-]+/g, '_') : ''
@@ -217,6 +274,66 @@ export function isAgyFocusToolUpdate(update: Record<string, unknown>): boolean {
   const name = typeof update.name === 'string' ? update.name.trim().toLowerCase() : ''
   const title = typeof update.title === 'string' ? update.title.trim().toLowerCase() : ''
   return name === 'update_focus' || title === 'run update_focus' || title === 'update_focus'
+}
+
+export function isAgyQuestionToolUpdate(update: Record<string, unknown>): boolean {
+  const name = typeof update.name === 'string' ? update.name.trim().toLowerCase() : ''
+  const title = typeof update.title === 'string' ? update.title.trim().toLowerCase() : ''
+  return (
+    name === 'ask_question' ||
+    title === 'run ask_question' ||
+    title === 'ask_question'
+  )
+}
+
+function normalizeQuestionOptionText(raw: unknown): string | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed ? clampBoundedText(trimmed, MAX_AGENT_QUESTION_TEXT_CHARS) : null
+  }
+  const rec = asRecord(raw)
+  const label = toNonEmptyString(rec.label) ?? toNonEmptyString(rec.title) ?? toNonEmptyString(rec.text)
+  const desc = toNonEmptyString(rec.description)
+  if (!label) return null
+  const combined = desc ? `${label} — ${desc}` : label
+  return clampBoundedText(combined, MAX_AGENT_QUESTION_TEXT_CHARS)
+}
+
+export function extractAgyQuestionsUpdate(
+  update: Record<string, unknown>
+): AgentQuestionItem[] | null {
+  if (!isAgyQuestionToolUpdate(update)) return null
+  const input = parseMaybeJsonObject(update.rawInput ?? update.args)
+  const rawList = Array.isArray(input.questions) ? input.questions : null
+  if (!rawList || rawList.length === 0) return null
+  const result: AgentQuestionItem[] = []
+  for (const item of rawList) {
+    if (result.length >= MAX_AGENT_QUESTIONS) break
+    const rec = asRecord(item)
+    const question =
+      toNonEmptyString(rec.question) ??
+      toNonEmptyString(rec.prompt) ??
+      toNonEmptyString(rec.title)
+    if (!question) continue
+    const rawOptions = Array.isArray(rec.options) ? rec.options : []
+    const options: string[] = []
+    for (const opt of rawOptions) {
+      if (options.length >= MAX_AGENT_QUESTION_OPTIONS) break
+      const text = normalizeQuestionOptionText(opt)
+      if (text) options.push(text)
+    }
+    const id = toNonEmptyString(rec.id)
+    const header = toNonEmptyString(rec.header)
+    const isMultiSelect = Boolean(rec.is_multi_select ?? rec.isMultiSelect)
+    result.push({
+      ...(id ? { id: clampBoundedText(id, 80) } : {}),
+      ...(header ? { header: clampBoundedText(header, 120) } : {}),
+      question: clampBoundedText(question, MAX_AGENT_QUESTION_TEXT_CHARS),
+      options,
+      ...(isMultiSelect ? { isMultiSelect: true } : {})
+    })
+  }
+  return result.length > 0 ? result : null
 }
 
 export function extractAgyStepsUpdate(
@@ -298,6 +415,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private readonly closedGenerations = new Map<string, number>()
   private disposed = false
   public readonly engine = 'agy' as const
+  // Verified against Antigravity ACP Server 1.5.26: ACP v1 blocks session/prompt until turn end
+  // and does not expose a public session/steer RPC yet. Keep false until ACP exposes steering.
+  public readonly supportsSteer = false
   private readonly sessions = new Map<string, AgySessionRuntime>()
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
@@ -525,6 +645,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
     runtime.hasActiveTurn = true
     runtime.lastStepsSignature = undefined
     runtime.lastFocusText = undefined
+    runtime.lastQuestionsSignature = undefined
+    runtime.toolMutations?.clear()
     runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
       runtime.terminalErrorEmitted = true
       this.retireRuntime(runtime)
@@ -554,24 +676,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
         )
       )
 
-      const rawUsage = asRecord(res.usage)
-      const hasUsage =
-        Object.keys(rawUsage).length > 0 || runtime.latestContextUsed !== undefined
-      const usage: UnifiedUsage | undefined = hasUsage
-        ? {
-            engine: 'agy',
-            inputTokens: toNum(rawUsage.inputTokens),
-            outputTokens: toNum(rawUsage.outputTokens),
-            cachedReadTokens: toNum(rawUsage.cachedReadTokens),
-            cachedWriteTokens: toNum(rawUsage.cachedWriteTokens),
-            reasoningTokens: toNum(rawUsage.thoughtTokens),
-            totalTokens:
-              toNum(rawUsage.totalTokens) ||
-              toNum(rawUsage.inputTokens) + toNum(rawUsage.outputTokens),
-            contextUsed: runtime.latestContextUsed ?? (toNum(rawUsage.totalTokens) || undefined),
-            contextWindow: runtime.latestContextWindow
-          }
-        : undefined
+      const usage = normalizeAgyUsage(
+        res.usage,
+        runtime.latestContextUsed,
+        runtime.latestContextWindow
+      )
 
       if (usage) {
         callbacks.onEvent(params.sessionId, { type: 'usage.updated', usage })
@@ -987,6 +1096,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
           }
           break
         }
+        if (isAgyQuestionToolUpdate(update)) {
+          const questions = extractAgyQuestionsUpdate(update)
+          if (questions) {
+            this.emitQuestionsIfChanged(runtime, questions)
+          }
+          break
+        }
         const callId =
           typeof update.toolCallId === 'string'
             ? update.toolCallId
@@ -1018,13 +1134,19 @@ export class AgyAcpAdapter implements IAgentAdapter {
             : typeof update.rawOutput === 'string'
               ? update.rawOutput
               : JSON.stringify(update.rawOutput)
+        const mutationCache = (runtime.toolMutations ??= new Map<string, ToolMutationScope>())
+        const prevMutation = mutationCache.get(callId)
+        const nextMutation = classifyAgyToolCall(update, { hasExisting: prevMutation !== undefined })
+        const mutation = mergeToolMutationScopes(prevMutation, nextMutation)
+        mutationCache.set(callId, mutation)
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'tool.call',
           callId,
           name,
           argsPreview: clampBoundedText(args, TOOL_ARGS_CORE_MAX_CHARS),
           outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS),
-          status
+          status,
+          mutation
         })
         break
       }
@@ -1045,6 +1167,19 @@ export class AgyAcpAdapter implements IAgentAdapter {
       type: 'steps.updated',
       steps,
       explanation
+    })
+  }
+
+  private emitQuestionsIfChanged(
+    runtime: AgySessionRuntime,
+    questions: AgentQuestionItem[]
+  ): void {
+    const signature = JSON.stringify(questions)
+    if (runtime.lastQuestionsSignature === signature) return
+    runtime.lastQuestionsSignature = signature
+    runtime.callbacks.onEvent(runtime.sessionId, {
+      type: 'questions.updated',
+      questions
     })
   }
 

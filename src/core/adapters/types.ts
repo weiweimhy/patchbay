@@ -25,10 +25,26 @@ export interface AgentAdapterCallbacks {
   onExternalSessionId?(sessionId: string, externalSessionId: string): void
 }
 
+export interface AgentSteerParams {
+  sessionId: string
+  text: string
+  attachments?: StagedAttachment[]
+}
+
+export interface AgentSteerResult {
+  accepted: boolean
+  turnId?: string
+  reason?: 'no-active-turn' | 'not-steerable' | 'unsupported' | 'error'
+  errorMessage?: string
+}
+
 export interface IAgentAdapter {
   readonly engine: EngineId
+  /** True when the underlying CLI/protocol natively supports non-destructive mid-turn steering. */
+  readonly supportsSteer?: boolean
   ensureSession(params: AgentStartSessionParams, callbacks: AgentAdapterCallbacks): Promise<string>
   sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void>
+  steerTurn?(params: AgentSteerParams): Promise<AgentSteerResult>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
   abortTurn(sessionId: string): Promise<void>

@@ -4,7 +4,16 @@ import {
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
-import type { AgentStepItem, AgentStepStatus, ModelOption, UnifiedMode, UnifiedUsage } from '@shared/events'
+import type {
+  AgentStepItem,
+  AgentStepStatus,
+  ModelOption,
+  ToolMutationScope,
+  UnifiedMode,
+  UnifiedUsage
+} from '@shared/events'
+import { classifyCodexItem, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
+import type { StagedAttachment } from '@shared/types'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
 import type { InitializeParams } from './generated/InitializeParams'
@@ -20,12 +29,16 @@ import type { ThreadStartParams } from './generated/v2/ThreadStartParams'
 import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification'
 import type { TurnPlanUpdatedNotification } from './generated/v2/TurnPlanUpdatedNotification'
 import type { TurnStartParams } from './generated/v2/TurnStartParams'
+import type { TurnSteerParams } from './generated/v2/TurnSteerParams'
+import type { TurnSteerResponse } from './generated/v2/TurnSteerResponse'
 import type { UserInput } from './generated/v2/UserInput'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
   AgentPromptParams,
   AgentStartSessionParams,
+  AgentSteerParams,
+  AgentSteerResult,
   IAgentAdapter
 } from '../types'
 
@@ -46,6 +59,7 @@ interface CodexSessionRuntime {
   activeTurnId: string | null
   startingTurnPromise?: Promise<void>
   turnUsageByTurnId: Map<string, UnifiedUsage>
+  toolMutations?: Map<string, ToolMutationScope>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingCodexApproval>
   pendingTurnResolve?: () => void
@@ -149,9 +163,51 @@ export function extractCodexPlanSteps(
   return { steps, explanation }
 }
 
+export function buildCodexUserInputs(
+  text: string,
+  attachments?: readonly StagedAttachment[]
+): UserInput[] {
+  const inputs: UserInput[] = []
+  if (text.length > 0 || !attachments || attachments.length === 0) {
+    inputs.push({ type: 'text', text, text_elements: [] })
+  }
+  if (attachments && attachments.length > 0) {
+    for (const att of attachments) {
+      if (att.mimeType.startsWith('image/')) {
+        inputs.push({ type: 'localImage', path: att.absPath })
+      } else {
+        inputs.push({
+          type: 'text',
+          text: `[Attached file: ${att.fileName} at ${att.absPath}]`,
+          text_elements: []
+        })
+      }
+    }
+  }
+  return inputs
+}
+
+export function classifyCodexSteerError(
+  err: unknown
+): 'no-active-turn' | 'not-steerable' | 'error' {
+  const message = err instanceof Error ? err.message : String(err ?? '')
+  if (/activeTurnNotSteerable|not[\s_-]?steerable|review|compact/i.test(message)) {
+    return 'not-steerable'
+  }
+  if (
+    /no active turn|expectedTurnId|expected_turn_id|turn.*not found|turn.*mismatch|does not match|already completed|not running|no turn in progress/i.test(
+      message
+    )
+  ) {
+    return 'no-active-turn'
+  }
+  return 'error'
+}
+
 export class CodexAppServerAdapter implements IAgentAdapter {
   private readonly abortRequested = new Set<string>()
   public readonly engine = 'codex' as const
+  public readonly supportsSteer = true
   private readonly sessions = new Map<string, CodexSessionRuntime>()
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
@@ -330,20 +386,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.mode = effectiveMode
 
     const policy = mapModeToCodexPolicy(effectiveMode, params.cwd)
-    const inputs: UserInput[] = [{ type: 'text', text: params.text, text_elements: [] }]
-    if (params.attachments && params.attachments.length > 0) {
-      for (const att of params.attachments) {
-        if (att.mimeType.startsWith('image/')) {
-          inputs.push({ type: 'localImage', path: att.absPath })
-        } else {
-          inputs.push({
-            type: 'text',
-            text: `[Attached file: ${att.fileName} at ${att.absPath}]`,
-            text_elements: []
-          })
-        }
-      }
-    }
+    const inputs = buildCodexUserInputs(params.text, params.attachments)
 
     const turnPromise = new Promise<void>((resolve, reject) => {
       runtime.pendingTurnResolve = resolve
@@ -403,6 +446,40 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       runtime.startingTurnPromise = undefined
       runtime.activeTurnId = null
       runtime.client.stopHeartbeat()
+    }
+  }
+
+  async steerTurn(params: AgentSteerParams): Promise<AgentSteerResult> {
+    const runtime = this.sessions.get(params.sessionId)
+    if (!runtime || !runtime.client.isRunning()) {
+      return { accepted: false, reason: 'no-active-turn', errorMessage: '当前没有运行中的 Codex 回合。' }
+    }
+    // If turn/start is still awaiting acknowledgement, wait briefly for activeTurnId to land.
+    if (!runtime.activeTurnId && runtime.startingTurnPromise) {
+      await runtime.startingTurnPromise
+    }
+    const expectedTurnId = runtime.activeTurnId
+    if (!expectedTurnId || !runtime.client.isRunning()) {
+      return { accepted: false, reason: 'no-active-turn', errorMessage: '当前回合已结束或尚未启动。' }
+    }
+    const trimmed = params.text.trim()
+    const hasAttachments = Boolean(params.attachments && params.attachments.length > 0)
+    if (!trimmed && !hasAttachments) {
+      return { accepted: false, reason: 'error', errorMessage: '补充内容不能为空。' }
+    }
+    const steerParams: TurnSteerParams = {
+      threadId: runtime.threadId,
+      expectedTurnId,
+      input: buildCodexUserInputs(trimmed, params.attachments)
+    }
+    try {
+      const raw = asRecord(await runtime.client.request('turn/steer', steerParams, 15_000)) as Partial<TurnSteerResponse>
+      const turnId = typeof raw.turnId === 'string' && raw.turnId ? raw.turnId : expectedTurnId
+      return { accepted: true, turnId }
+    } catch (err) {
+      const reason = classifyCodexSteerError(err)
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      return { accepted: false, reason, errorMessage }
     }
   }
 
@@ -574,6 +651,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const turnId = typeof turn.id === 'string' ? turn.id : crypto.randomUUID()
         if (runtime.activeTurnId !== turnId) {
           runtime.activeTurnId = turnId
+          runtime.toolMutations?.clear()
           if (this.abortRequested.has(runtime.sessionId)) void this.abortTurn(runtime.sessionId)
           runtime.callbacks.onEvent(runtime.sessionId, { type: 'turn.started', turnId })
         }
@@ -624,6 +702,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
               : String(item.status ?? '') === 'failed'
                 ? 'error'
                 : 'done'
+          const mutationCache = (runtime.toolMutations ??= new Map<string, ToolMutationScope>())
+          const prevMutation = mutationCache.get(callId)
+          const mutation = mergeToolMutationScopes(prevMutation, classifyCodexItem(item))
+          mutationCache.set(callId, mutation)
           runtime.callbacks.onEvent(runtime.sessionId, {
             type: 'tool.call',
             callId,
@@ -633,7 +715,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
               TOOL_ARGS_CORE_MAX_CHARS
             ),
             outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS),
-            status
+            status,
+            mutation
           })
         }
         break
@@ -754,6 +837,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const stopReason = typeof turn.status === 'string' ? turn.status : 'completed'
         const completedUsage = runtime.turnUsageByTurnId.get(turnId)
         runtime.turnUsageByTurnId.delete(turnId)
+        runtime.toolMutations?.clear()
         runtime.activeTurnId = null
         runtime.client.stopHeartbeat()
         runtime.callbacks.onEvent(runtime.sessionId, {
