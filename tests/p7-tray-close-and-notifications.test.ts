@@ -28,6 +28,7 @@ import {
 } from '../src/main/lifecycle/DesktopNotificationService'
 import {
   APP_DISPLAY_NAME,
+  cleanupStaleElectronStartMenuShortcut,
   ensureWindowsToastIdentity,
   materializeNotificationIcon,
   WINDOWS_APP_USER_MODEL_ID
@@ -812,6 +813,105 @@ describe('Windows toast identity & session-level focus tracking', () => {
     expect(regCalls).toHaveLength(0)
   })
 
+  it('removes stale Start Menu Electron.lnk only when it claims Patchbay AUMID and targets electron.exe', () => {
+    const tmpDir = makeTempDir('patchbay-win-shortcut-')
+    const programsDir = path.join(tmpDir, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+    const shortcutPath = path.join(programsDir, 'Electron.lnk')
+    fs.mkdirSync(programsDir, { recursive: true })
+
+    // Missing shortcut -> no-op
+    expect(
+      cleanupStaleElectronStartMenuShortcut({
+        platform: 'win32',
+        appDataDir: tmpDir,
+        readShortcutLink: () => ({
+          target: 'E:\\apps\\patchbay\\node_modules\\electron\\dist\\electron.exe',
+          appUserModelId: WINDOWS_APP_USER_MODEL_ID
+        })
+      })
+    ).toMatchObject({ removed: false, reason: 'missing' })
+
+    // Foreign Electron shortcut -> must be preserved
+    fs.writeFileSync(shortcutPath, 'dummy')
+    expect(
+      cleanupStaleElectronStartMenuShortcut({
+        platform: 'win32',
+        appDataDir: tmpDir,
+        readShortcutLink: () => ({
+          target: 'C:\\other\\electron.exe',
+          appUserModelId: 'com.other.app'
+        })
+      })
+    ).toMatchObject({ removed: false, reason: 'foreign-shortcut' })
+    expect(fs.existsSync(shortcutPath)).toBe(true)
+
+    // Non-electron target with Patchbay AUMID -> must be preserved
+    expect(
+      cleanupStaleElectronStartMenuShortcut({
+        platform: 'win32',
+        appDataDir: tmpDir,
+        readShortcutLink: () => ({
+          target: 'C:\\Program Files\\Patchbay\\Patchbay.exe',
+          appUserModelId: WINDOWS_APP_USER_MODEL_ID
+        })
+      })
+    ).toMatchObject({ removed: false, reason: 'foreign-shortcut' })
+    expect(fs.existsSync(shortcutPath)).toBe(true)
+
+    // Owned unbranded Electron.lnk -> removed cleanly
+    expect(
+      cleanupStaleElectronStartMenuShortcut({
+        platform: 'win32',
+        appDataDir: tmpDir,
+        readShortcutLink: () => ({
+          target: 'E:\\apps\\patchbay\\node_modules\\electron\\dist\\electron.exe',
+          appUserModelId: WINDOWS_APP_USER_MODEL_ID
+        })
+      })
+    ).toMatchObject({ removed: true, reason: 'removed', shortcutPath })
+    expect(fs.existsSync(shortcutPath)).toBe(false)
+
+    // Non-win32 -> no-op
+    expect(
+      cleanupStaleElectronStartMenuShortcut({
+        platform: 'darwin',
+        appDataDir: tmpDir
+      })
+    ).toMatchObject({ removed: false, reason: 'non-win32' })
+  })
+
+  it('ships a standard Windows multi-resolution resources/icon.ico (DIB32 for 16-128px, PNG for 256px)', () => {
+    const icoBuf = fs.readFileSync(path.resolve(__dirname, '..', 'resources', 'icon.ico'))
+    expect(icoBuf.readUInt16LE(0)).toBe(0)
+    expect(icoBuf.readUInt16LE(2)).toBe(1)
+    const count = icoBuf.readUInt16LE(4)
+    expect(count).toBeGreaterThanOrEqual(6)
+
+    const sizes: number[] = []
+    for (let i = 0; i < count; i++) {
+      const off = 6 + i * 16
+      const w = icoBuf[off] || 256
+      const h = icoBuf[off + 1] || 256
+      const imgSize = icoBuf.readUInt32LE(off + 8)
+      const imgOff = icoBuf.readUInt32LE(off + 12)
+      expect(w).toBe(h)
+      sizes.push(w)
+
+      if (w >= 256) {
+        // 256x256 PNG signature
+        expect(icoBuf.subarray(imgOff, imgOff + 4).toString('hex')).toBe('89504e47')
+      } else {
+        // Standard 32-bit BITMAPINFOHEADER (header size = 40)
+        expect(icoBuf.readUInt32LE(imgOff)).toBe(40)
+        expect(icoBuf.readInt32LE(imgOff + 4)).toBe(w)
+        expect(icoBuf.readInt32LE(imgOff + 8)).toBe(h * 2)
+        expect(icoBuf.readUInt16LE(imgOff + 14)).toBe(32)
+        expect(imgSize).toBeGreaterThan(40)
+      }
+    }
+    expect(sizes).toEqual(expect.arrayContaining([16, 24, 32, 48, 64, 128, 256]))
+  })
+
   it('tracks activeSessionId per window in WindowRegistry and ignores detached workbench windows for session focus', () => {
     const makeWin = (id: number, focused: boolean): ManagedWindowLike => ({
       id,
@@ -929,7 +1029,10 @@ describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => 
     expect(mainSrc).toContain('new DesktopNotificationService')
     expect(mainSrc).toContain('app.setName(APP_DISPLAY_NAME)')
     expect(mainSrc).toContain('app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID)')
+    expect(mainSrc).toContain('cleanupOwnedElectronShortcut()')
     expect(mainSrc).toContain('ensureWindowsToastIdentity')
+    expect(mainSrc).toContain("resolveResourceAssetPath('icon.ico')")
+    expect(mainSrc).toContain("resolveResourceAssetPath('icon.png')")
     expect(mainSrc).toContain('isSessionFocused')
     expect(mainSrc).toContain("mainWindow.on('close'")
     expect(mainSrc).toContain('trayAndCloseGuard?.markQuitting()')

@@ -15,7 +15,9 @@ import {
 } from './lifecycle/TrayAndCloseGuard'
 import {
   APP_DISPLAY_NAME,
+  cleanupStaleElectronStartMenuShortcut,
   ensureWindowsToastIdentity,
+  materializeNotificationIcon,
   WINDOWS_APP_USER_MODEL_ID
 } from './lifecycle/WindowsAppIdentity'
 import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
@@ -118,15 +120,46 @@ function buildElectronTrayMenu(template: TrayMenuItemSpec[]): Electron.Menu {
   )
 }
 
-function resolveWindowIconPath(): string | undefined {
+function resolveResourceAssetPath(filename: string): string | undefined {
   const candidates = [
-    path.join(__dirname, '../../resources/icon.png'),
-    path.join(app.getAppPath(), 'resources/icon.png')
+    path.join(__dirname, '../../resources', filename),
+    path.join(app.getAppPath(), 'resources', filename)
   ]
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate
   }
   return undefined
+}
+
+function resolveNotificationIconSourcePath(): string | undefined {
+  return resolveResourceAssetPath('icon.png')
+}
+
+function resolveWindowIconPath(): string | undefined {
+  if (process.platform === 'win32') {
+    const icoPath = resolveResourceAssetPath('icon.ico')
+    if (icoPath) {
+      if (icoPath.toLowerCase().includes('.asar')) {
+        return (
+          materializeNotificationIcon(
+            icoPath,
+            path.join(app.getPath('appData'), 'patchbay', 'app-icon.ico')
+          ) ?? icoPath
+        )
+      }
+      return icoPath
+    }
+  }
+  return resolveResourceAssetPath('icon.png')
+}
+
+function cleanupOwnedElectronShortcut(): void {
+  if (process.platform !== 'win32') return
+  cleanupStaleElectronStartMenuShortcut({
+    appDataDir: app.getPath('appData'),
+    appUserModelId: WINDOWS_APP_USER_MODEL_ID,
+    readShortcutLink: (shortcutPath) => shell.readShortcutLink(shortcutPath)
+  })
 }
 
 function attachWindowSecurity(win: BrowserWindow): () => void {
@@ -466,10 +499,12 @@ if (!hasSingleInstanceLock) {
       buildContextMenu: buildElectronTrayMenu
     })
 
+    cleanupOwnedElectronShortcut()
+
     const toastIdentity = ensureWindowsToastIdentity({
       appUserModelId: WINDOWS_APP_USER_MODEL_ID,
       displayName: APP_DISPLAY_NAME,
-      sourceIconPath: resolveWindowIconPath(),
+      sourceIconPath: resolveNotificationIconSourcePath(),
       targetIconPath: path.join(app.getPath('appData'), 'patchbay', 'app-icon.png')
     })
     const notificationIcon = createNotificationIcon(toastIdentity.iconPath)
@@ -490,14 +525,21 @@ if (!hasSingleInstanceLock) {
         }
       },
       isNotificationSupported: () => Notification.isSupported(),
-      createNotification: (options) =>
-        new Notification({
+      createNotification: (options) => {
+        const instance = new Notification({
           ...(options.id ? { id: options.id } : {}),
           title: options.title,
           body: options.body,
           silent: options.silent,
           ...(notificationIcon ? { icon: notificationIcon } : {})
-        }),
+        })
+        if (process.platform === 'win32' && !app.isPackaged) {
+          setTimeout(() => {
+            cleanupOwnedElectronShortcut()
+          }, 1500)
+        }
+        return instance
+      },
       onNotificationClicked: (payload) => {
         showMainWindow()
         sendDesktopEvent({

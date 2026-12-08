@@ -10,6 +10,27 @@ export interface WindowsIdentityFsOps {
   readFileSync: (filePath: string) => Buffer
   mkdirSync: (dirPath: string, options: { recursive: boolean }) => void
   writeFileSync: (filePath: string, data: Buffer) => void
+  unlinkSync?: (filePath: string) => void
+}
+
+export interface WindowsShortcutDetails {
+  target?: string
+  appUserModelId?: string
+  icon?: string
+}
+
+export interface CleanupStaleElectronShortcutOptions {
+  appDataDir?: string
+  appUserModelId?: string
+  platform?: NodeJS.Platform
+  fsOps?: WindowsIdentityFsOps
+  readShortcutLink?: (shortcutPath: string) => WindowsShortcutDetails
+}
+
+export interface CleanupStaleElectronShortcutResult {
+  shortcutPath: string | undefined
+  removed: boolean
+  reason: 'non-win32' | 'missing' | 'unreadable' | 'foreign-shortcut' | 'removed' | 'unlink-failed'
 }
 
 export interface EnsureWindowsToastIdentityOptions {
@@ -37,6 +58,9 @@ const DEFAULT_FS_OPS: WindowsIdentityFsOps = {
   },
   writeFileSync: (p, data) => {
     fs.writeFileSync(p, data)
+  },
+  unlinkSync: (p) => {
+    fs.unlinkSync(p)
   }
 }
 
@@ -160,5 +184,68 @@ export function ensureWindowsToastIdentity(
     displayName,
     iconPath,
     registryUpdated
+  }
+}
+
+/**
+ * Removes an auto-generated `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Electron.lnk`
+ * shortcut ONLY when it explicitly claims Patchbay's AUMID and targets `electron.exe`.
+ *
+ * Why: Electron's Windows notification activator can create `Electron.lnk` with an empty
+ * icon (`electron.exe,0`) bound to `dev.patchbay.desktop`. Once present, Windows Taskbar
+ * matches the AUMID to `Electron.lnk` and overrides `BrowserWindow`'s custom icon with
+ * the default Electron atom icon. Toast identity is already registered in HKCU
+ * `AppUserModelId\dev.patchbay.desktop` (`DisplayName` + `IconUri`), so removing this
+ * stale unbranded shortcut restores the Patchbay taskbar icon without breaking toasts.
+ */
+export function cleanupStaleElectronStartMenuShortcut(
+  options: CleanupStaleElectronShortcutOptions = {}
+): CleanupStaleElectronShortcutResult {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32' || !options.appDataDir) {
+    return { shortcutPath: undefined, removed: false, reason: 'non-win32' }
+  }
+
+  const appUserModelId = options.appUserModelId ?? WINDOWS_APP_USER_MODEL_ID
+  const fsOps = options.fsOps ?? DEFAULT_FS_OPS
+  const shortcutPath = path.join(
+    options.appDataDir,
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Electron.lnk'
+  )
+
+  if (!fsOps.existsSync(shortcutPath)) {
+    return { shortcutPath, removed: false, reason: 'missing' }
+  }
+
+  if (!options.readShortcutLink) {
+    return { shortcutPath, removed: false, reason: 'unreadable' }
+  }
+
+  let details: WindowsShortcutDetails
+  try {
+    details = options.readShortcutLink(shortcutPath)
+  } catch {
+    return { shortcutPath, removed: false, reason: 'unreadable' }
+  }
+
+  const shortcutAumid = (details.appUserModelId ?? '').trim().toLowerCase()
+  const targetBase = path.win32.basename((details.target ?? '').trim()).toLowerCase()
+  const isOwnedElectronShortcut =
+    shortcutAumid === appUserModelId.toLowerCase() && targetBase === 'electron.exe'
+
+  if (!isOwnedElectronShortcut) {
+    return { shortcutPath, removed: false, reason: 'foreign-shortcut' }
+  }
+
+  const unlink = fsOps.unlinkSync ?? ((p: string) => fs.unlinkSync(p))
+  try {
+    unlink(shortcutPath)
+    return { shortcutPath, removed: true, reason: 'removed' }
+  } catch {
+    return { shortcutPath, removed: false, reason: 'unlink-failed' }
   }
 }
