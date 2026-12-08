@@ -3,12 +3,21 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { IAgentAdapter } from '@core/adapters/types'
+import type { AgentAdapterCallbacks, IAgentAdapter } from '@core/adapters/types'
+import { AgyAcpAdapter } from '@core/adapters/agy/AgyAcpAdapter'
+import { CodexAppServerAdapter } from '@core/adapters/codex/CodexAppServerAdapter'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { PatchbayDatabase } from '@core/db/Database'
 import { PatchbayRepository } from '@core/db/repositories'
 import { BaselineManager } from '@core/diff/BaselineManager'
 import { DiffService } from '@core/diff/DiffService'
+import { TurnBaselineTracker } from '@core/diff/TurnBaselineTracker'
+import {
+  classifyAgyToolCall,
+  classifyCodexItem,
+  isProvablyReadOnlyCommand
+} from '@core/diff/toolMutationClassifier'
+import type { UnifiedEvent } from '@shared/events'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { VcsService } from '@core/vcs/VcsService'
@@ -32,7 +41,7 @@ function initGitRepo(): string {
 }
 
 function createFakeAdapter(
-  onPrompt: (sessionId: string) => void | Promise<void>
+  onPrompt: (sessionId: string, callbacks: AgentAdapterCallbacks) => void | Promise<void>
 ): IAgentAdapter {
   return {
     engine: 'agy',
@@ -41,7 +50,7 @@ function createFakeAdapter(
     },
     async sendPrompt(params, callbacks) {
       callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't-1' })
-      await onPrompt(params.sessionId)
+      await onPrompt(params.sessionId, callbacks)
       callbacks.onEvent(params.sessionId, {
         type: 'turn.completed',
         turnId: 't-1',
@@ -293,5 +302,430 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
     const bigDiffs = await core.listSessionDiffs(sess.id)
     expect(bigDiffs).toHaveLength(1)
     expect(bigDiffs[0]).toMatchObject({ relPath: 'big.bin', statsSkipped: true })
+  })
+
+  it('classifies read-only commands, AGY tool calls, and Codex items accurately', () => {
+    // Read-only shell commands (including compound PowerShell/Git inspections)
+    expect(
+      isProvablyReadOnlyCommand('git status --short; Write-Output "---LOG---"; git log -n 5 --stat')
+    ).toBe(true)
+    expect(isProvablyReadOnlyCommand('git diff --stat src/renderer/')).toBe(true)
+    expect(isProvablyReadOnlyCommand('rg -n "foo" src/ | Select-Object -First 20')).toBe(true)
+    expect(isProvablyReadOnlyCommand('git -c core.quotepath=false status --porcelain 2>&1')).toBe(true)
+
+    // Potentially mutating shell commands
+    expect(isProvablyReadOnlyCommand('git status --short > status.txt')).toBe(false)
+    expect(isProvablyReadOnlyCommand('git diff --output=out.patch')).toBe(false)
+    expect(isProvablyReadOnlyCommand('npm run build')).toBe(false)
+    expect(isProvablyReadOnlyCommand('node -e "require(\'fs\').writeFileSync(\'a\', \'b\')"')).toBe(false)
+    expect(isProvablyReadOnlyCommand('Get-Content a.txt | Where-Object { Remove-Item $_ }')).toBe(false)
+    expect(isProvablyReadOnlyCommand('echo $(touch pwn)')).toBe(false)
+
+    // AGY tool calls
+    expect(
+      classifyAgyToolCall({
+        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
+        rawInput: { Path: 'E:\\apps\\patchbay\\src\\renderer\\styles.css', StartLine: 1, EndLine: 80 }
+      })
+    ).toEqual({ kind: 'none' })
+    expect(
+      classifyAgyToolCall({
+        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
+        rawInput: { Path: 'E:\\apps\\patchbay\\src\\renderer\\styles.css', Target: 'a', Replacement: 'b' }
+      })
+    ).toEqual({ kind: 'paths', paths: ['E:/apps/patchbay/src/renderer/styles.css'] })
+    expect(
+      classifyAgyToolCall(
+        { title: 'File /E:/apps/patchbay/src/renderer/styles.css', status: 'completed' },
+        { hasExisting: true }
+      )
+    ).toBeNull()
+    expect(
+      classifyAgyToolCall({ name: 'invoke_subagent', rawInput: { TypeName: 'research' } })
+    ).toEqual({ kind: 'none' })
+    expect(
+      classifyAgyToolCall({ name: 'invoke_subagent', rawInput: { TypeName: 'self' } })
+    ).toEqual({ kind: 'broad' })
+
+    // Codex items
+    expect(classifyCodexItem({ type: 'webSearch', query: 'electron' })).toEqual({ kind: 'none' })
+    expect(
+      classifyCodexItem({
+        type: 'fileChange',
+        changes: [
+          { path: 'src/a.ts', kind: { type: 'update', move_path: 'src/b.ts' }, diff: '' }
+        ]
+      })
+    ).toEqual({ kind: 'paths', paths: ['src/a.ts', 'src/b.ts'] })
+    expect(
+      classifyCodexItem({
+        type: 'commandExecution',
+        command: 'some-read-helper',
+        commandActions: [{ type: 'read', command: 'some-read-helper', name: 'cat', path: 'a.ts' }]
+      })
+    ).toEqual({ kind: 'none' })
+    expect(
+      classifyCodexItem({ type: 'mcpToolCall', tool: 'query', readOnlyHint: true })
+    ).toEqual({ kind: 'none' })
+    expect(
+      classifyCodexItem({ type: 'mcpToolCall', tool: 'mutate', readOnlyHint: false })
+    ).toEqual({ kind: 'broad' })
+  })
+
+  it('does not attribute external workspace edits to a read-only turn, pure Q&A turn, or unrelated targeted edit turn', async () => {
+    const repoDir = initGitRepo()
+    const stylesPath = path.join(repoDir, 'styles.css')
+    const chatPanePath = path.join(repoDir, 'ChatPane.tsx')
+    const ownedPath = path.join(repoDir, 'owned.ts')
+    const scriptOutPath = path.join(repoDir, 'generated.ts')
+
+    fs.writeFileSync(stylesPath, 'a'.repeat(230 * 1024), 'utf8')
+    fs.writeFileSync(chatPanePath, 'b'.repeat(220 * 1024), 'utf8')
+    fs.writeFileSync(ownedPath, 'export const v = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    // Scenario 1: Read-only inspection turn while external process modifies >200KB files
+    const coreReadOnly = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-ro-ext-data-'),
+      adapters: {
+        agy: createFakeAdapter((sid, cb) => {
+          cb.onEvent(sid, {
+            type: 'tool.call',
+            callId: 'c-1',
+            name: 'git status --short; Write-Output "---LOG---"; git log -n 5 --stat',
+            argsPreview: '{"CommandLine":"git status --short; Write-Output \\"---LOG---\\"; git log -n 5 --stat"}',
+            status: 'done',
+            mutation: { kind: 'none' }
+          })
+          cb.onEvent(sid, {
+            type: 'tool.call',
+            callId: 'c-2',
+            name: 'git diff --stat src/renderer/',
+            argsPreview: '{"CommandLine":"git diff --stat src/renderer/"}',
+            status: 'done',
+            mutation: { kind: 'none' }
+          })
+          // External agent/editor mutates two >200KB files during this read-only turn
+          fs.writeFileSync(stylesPath, 'a'.repeat(230 * 1024) + '\n/* external edit */\n', 'utf8')
+          fs.writeFileSync(chatPanePath, 'b'.repeat(220 * 1024) + '\n// external edit\n', 'utf8')
+        })
+      }
+    })
+    cores.push(coreReadOnly)
+    const proj1 = coreReadOnly.createProject({ rootPath: repoDir, name: 'ExternalEditRepo' })
+    const sess1 = coreReadOnly.createSession({ projectId: proj1.id, engine: 'agy', mode: 'turbo' })
+
+    const emittedEvents: UnifiedEvent[] = []
+    coreReadOnly.subscribeSessionEvents((env) => {
+      if (env.sessionId === sess1.id) emittedEvents.push(env.event)
+    })
+
+    await coreReadOnly.sendPrompt({ sessionId: sess1.id, text: '现在这里的颜色会不会太多了' })
+
+    expect(await coreReadOnly.listSessionDiffs(sess1.id)).toEqual([])
+    expect(coreReadOnly.baselines.listBaselines(sess1.id)).toEqual([])
+    // Internal mutation metadata is stripped before emitting to UI/transport
+    const toolEvent = emittedEvents.find((e) => e.type === 'tool.call')
+    expect(toolEvent && 'mutation' in toolEvent).toBe(false)
+
+    // Scenario 2: Pure Q&A turn (0 tool calls) with requireToolEvidence=true ignores external edits
+    const dataRoot2 = makeTempDir('patchbay-qa-tracker-data-')
+    const paths2 = createPatchbayPaths(dataRoot2)
+    const settings2 = new SettingsStore(paths2)
+    settings2.init()
+    const db2 = new PatchbayDatabase(paths2, true)
+    const repo2 = new PatchbayRepository(db2.db)
+    const vcs2 = new VcsService(paths2, settings2)
+    const baselines2 = new BaselineManager(paths2, repo2)
+    const tracker2 = new TurnBaselineTracker(vcs2, baselines2, paths2.dataRoot)
+    const proj2 = repo2.createProject({ name: 'QaRepo', rootPath: repoDir, vcsType: 'git' })
+    const sess2 = repo2.createSession({ projectId: proj2.id, engine: 'agy', mode: 'turbo' })
+
+    await tracker2.begin(sess2.id, proj2, () => false, { requireToolEvidence: true })
+    fs.writeFileSync(stylesPath, 'a'.repeat(230 * 1024) + '\n/* external edit 2 */\n', 'utf8')
+    await tracker2.discover(sess2.id)
+    tracker2.end(sess2.id)
+    expect(baselines2.listBaselines(sess2.id)).toEqual([])
+    db2.close()
+
+    // Scenario 3: Targeted edit_file turn attributes ONLY owned.ts and ignores concurrent external edit to styles.css
+    const coreTargeted = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-targeted-data-'),
+      adapters: {
+        agy: createFakeAdapter((sid, cb) => {
+          cb.onEvent(sid, {
+            type: 'tool.call',
+            callId: 'c-edit',
+            name: `File /${ownedPath.replace(/\\/g, '/')}`,
+            argsPreview: JSON.stringify({ Path: ownedPath }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [ownedPath] }
+          })
+          fs.writeFileSync(ownedPath, 'export const v = 2\n', 'utf8')
+          fs.writeFileSync(stylesPath, 'a'.repeat(230 * 1024) + '\n/* external edit 3 */\n', 'utf8')
+        })
+      }
+    })
+    cores.push(coreTargeted)
+    const proj3 = coreTargeted.createProject({ rootPath: repoDir, name: 'TargetedRepo' })
+    const sess3 = coreTargeted.createSession({ projectId: proj3.id, engine: 'agy', mode: 'turbo' })
+    await coreTargeted.sendPrompt({ sessionId: sess3.id, text: '只改 owned.ts' })
+
+    const targetedDiffs = await coreTargeted.listSessionDiffs(sess3.id)
+    expect(targetedDiffs.map((d) => d.relPath)).toEqual(['owned.ts'])
+
+    // Scenario 4: Broad mutating shell command captures workspace file generated by script
+    const coreBroad = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-broad-data-'),
+      adapters: {
+        agy: createFakeAdapter((sid, cb) => {
+          cb.onEvent(sid, {
+            type: 'tool.call',
+            callId: 'c-cmd',
+            name: 'node generate.js',
+            argsPreview: '{"CommandLine":"node generate.js"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          fs.writeFileSync(scriptOutPath, 'export const generated = true\n', 'utf8')
+        })
+      }
+    })
+    cores.push(coreBroad)
+    const proj4 = coreBroad.createProject({ rootPath: repoDir, name: 'BroadRepo' })
+    const sess4 = coreBroad.createSession({ projectId: proj4.id, engine: 'agy', mode: 'turbo' })
+    await coreBroad.sendPrompt({ sessionId: sess4.id, text: '运行脚本生成文件' })
+
+    const broadDiffs = await coreBroad.listSessionDiffs(sess4.id)
+    expect(broadDiffs.map((d) => d.relPath)).toEqual(['generated.ts'])
+  })
+
+  it('preserves read-only mutation scope across AgyAcpAdapter tool_call -> tool_call_update and CodexAppServerAdapter item lifecycle', () => {
+    const agy = new AgyAcpAdapter()
+    const agyEvents: UnifiedEvent[] = []
+    const agyRuntime = {
+      sessionId: 's-agy',
+      callbacks: { onEvent: (_sid: string, ev: UnifiedEvent) => agyEvents.push(ev) }
+    }
+    const handleAgyUpdate = (
+      agy as unknown as { handleSessionUpdate: (rt: unknown, params: unknown) => void }
+    ).handleSessionUpdate.bind(agy)
+
+    handleAgyUpdate(agyRuntime, {
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-ro',
+        kind: 'read',
+        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
+        status: 'in_progress',
+        rawInput: { Path: 'E:\\apps\\patchbay\\src\\renderer\\styles.css', StartLine: 1, EndLine: 50 }
+      }
+    })
+    // Completion update omits kind & rawInput, only sends title + status + rawOutput
+    handleAgyUpdate(agyRuntime, {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-ro',
+        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
+        status: 'completed',
+        rawOutput: 'body {}'
+      }
+    })
+
+    expect(agyEvents).toHaveLength(2)
+    expect(agyEvents[0]).toMatchObject({ type: 'tool.call', mutation: { kind: 'none' } })
+    expect(agyEvents[1]).toMatchObject({ type: 'tool.call', mutation: { kind: 'none' } })
+
+    const codex = new CodexAppServerAdapter()
+    const codexEvents: UnifiedEvent[] = []
+    const codexRuntime = {
+      sessionId: 's-codex',
+      activeTurnId: 'turn-1',
+      turnUsageByTurnId: new Map(),
+      callbacks: { onEvent: (_sid: string, ev: UnifiedEvent) => codexEvents.push(ev) }
+    }
+    const handleCodexNotif = (
+      codex as unknown as {
+        handleNotification: (rt: unknown, method: string, params: unknown) => void
+      }
+    ).handleNotification.bind(codex)
+
+    handleCodexNotif(codexRuntime, 'item/completed', {
+      item: {
+        type: 'fileChange',
+        id: 'fc-1',
+        status: 'completed',
+        changes: [{ path: 'src/a.ts', kind: { type: 'update', move_path: null }, diff: '@@' }]
+      }
+    })
+    expect(codexEvents).toHaveLength(1)
+    expect(codexEvents[0]).toMatchObject({
+      type: 'tool.call',
+      mutation: { kind: 'paths', paths: ['src/a.ts'] }
+    })
+  })
+
+  it('keeps per-session Review diffs working across concurrent sessions on the same project with per-file ownership and contested read-only guard', async () => {
+    const repoDir = initGitRepo()
+    const fileA = path.join(repoDir, 'layoutStore.ts')
+    const fileB = path.join(repoDir, 'safeMarkdown.ts')
+    const sharedFile = path.join(repoDir, 'styles.css')
+    fs.writeFileSync(fileA, 'export const a = 1\n', 'utf8')
+    fs.writeFileSync(fileB, 'export const b = 1\n', 'utf8')
+    fs.writeFileSync(sharedFile, 'body { color: #111; }\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const releaseBySession = new Map<string, () => void>()
+    const startedSessions = new Set<string>()
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      async ensureSession() {
+        return 'ext'
+      },
+      async sendPrompt(params, callbacks) {
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${params.sessionId}` })
+        startedSessions.add(params.sessionId)
+        await new Promise<void>((resolve) => {
+          releaseBySession.set(params.sessionId, resolve)
+        })
+        if (params.text === 'edit-A') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'a-1',
+            name: `File /${fileA.replace(/\\/g, '/')}`,
+            argsPreview: JSON.stringify({ Path: fileA }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [fileA] }
+          })
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'a-shared',
+            name: `File /${sharedFile.replace(/\\/g, '/')}`,
+            argsPreview: JSON.stringify({ Path: sharedFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [sharedFile] }
+          })
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'a-build',
+            name: 'npm run build',
+            argsPreview: '{"CommandLine":"npm run build"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          fs.writeFileSync(fileA, 'export const a = 2\n', 'utf8')
+          fs.writeFileSync(sharedFile, 'body { color: #222; }\n', 'utf8')
+        } else if (params.text === 'edit-B') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'b-1',
+            name: `File /${fileB.replace(/\\/g, '/')}`,
+            argsPreview: JSON.stringify({ Path: fileB }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [fileB] }
+          })
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'b-shared',
+            name: `File /${sharedFile.replace(/\\/g, '/')}`,
+            argsPreview: JSON.stringify({ Path: sharedFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [sharedFile] }
+          })
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'b-build',
+            name: 'npm run build',
+            argsPreview: '{"CommandLine":"npm run build"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          fs.writeFileSync(fileB, 'export const b = 2\n', 'utf8')
+          fs.writeFileSync(sharedFile, 'body { color: #333; }\n', 'utf8')
+        } else if (params.text === 'read-only-C') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'c-ro',
+            name: 'git status --short',
+            argsPreview: '{"CommandLine":"git status --short"}',
+            status: 'done',
+            mutation: { kind: 'none' }
+          })
+        }
+        callbacks.onEvent(params.sessionId, {
+          type: 'turn.completed',
+          turnId: `t-${params.sessionId}`,
+          stopReason: 'end_turn'
+        })
+      },
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn() {},
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-concurrent-review-data-'),
+      adapters: { agy: adapter }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ rootPath: repoDir, name: 'ConcurrentRepo' })
+    const sessA = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sessB = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sessC = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+
+    const pA = core.sendPrompt({ sessionId: sessA.id, text: 'edit-A' })
+    const pB = core.sendPrompt({ sessionId: sessB.id, text: 'edit-B' })
+    const pC = core.sendPrompt({ sessionId: sessC.id, text: 'read-only-C' })
+
+    while (startedSessions.size < 3) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    releaseBySession.get(sessA.id)?.()
+    releaseBySession.get(sessB.id)?.()
+    releaseBySession.get(sessC.id)?.()
+    await Promise.all([pA, pB, pC])
+
+    const diffsA = await core.listSessionDiffs(sessA.id)
+    const diffsB = await core.listSessionDiffs(sessB.id)
+    const diffsC = await core.listSessionDiffs(sessC.id)
+
+    // Read-only sibling gets zero Review items
+    expect(diffsC).toEqual([])
+
+    // Each editing session sees its own disjoint file + the shared file, NEVER stealing the sibling's disjoint file
+    expect(diffsA.map((d) => d.relPath).sort()).toEqual(['layoutStore.ts', 'styles.css'])
+    expect(diffsB.map((d) => d.relPath).sort()).toEqual(['safeMarkdown.ts', 'styles.css'])
+
+    // Disjoint files keep full writable session baselines (canMutate: true)
+    const viewA = await core.getFileDiff(proj.id, 'layoutStore.ts', {
+      sessionId: sessA.id,
+      source: 'session'
+    })
+    expect(viewA.canMutate).toBe(true)
+    expect(viewA.baselineContent).toBe('export const a = 1\n')
+
+    const viewB = await core.getFileDiff(proj.id, 'safeMarkdown.ts', {
+      sessionId: sessB.id,
+      source: 'session'
+    })
+    expect(viewB.canMutate).toBe(true)
+    expect(viewB.baselineContent).toBe('export const b = 1\n')
+
+    // Concurrently-edited shared file is surfaced in Review as read-only (canMutate: false) to prevent clobbering sibling edits
+    const sharedViewA = await core.getFileDiff(proj.id, 'styles.css', {
+      sessionId: sessA.id,
+      source: 'session'
+    })
+    expect(sharedViewA.canMutate).toBe(false)
+    expect(sharedViewA.baselineState).toBe('unavailable')
   })
 })

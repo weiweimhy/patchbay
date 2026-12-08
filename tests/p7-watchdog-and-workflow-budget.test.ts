@@ -24,6 +24,10 @@ import {
 } from '@core/services/TurnWatchdog'
 import { createChatStore } from '@renderer/utils/chatStoreFactory'
 import {
+  findLatestUserMessage,
+  resolveTrailingUnansweredUserMessage
+} from '@renderer/utils/chatPaneHelpers'
+import {
   buildSettingsDraftFromSettings,
   getDirtySettingsAreas,
   isSettingsDraftDirty,
@@ -337,6 +341,177 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
 
     releaseHungSend()
   })
+
+  it('supports in-place retryMessageId without duplicating trailing user message or wiping externalSessionId', async () => {
+    const dataRoot = makeTempDir('patchbay-retry-data-')
+    const projectDir = makeTempDir('patchbay-retry-proj-')
+    let attempt = 0
+    const receivedPrompts: AgentPromptParams[] = []
+
+    const retryAdapter = createScriptedAdapter('agy', async (params, callbacks) => {
+      receivedPrompts.push(params)
+      attempt += 1
+      callbacks.onExternalSessionId?.(params.sessionId, 'ext-agy-keep-cache')
+      if (attempt === 1) {
+        // Simulate 0-output abort before any reply
+        return
+      }
+      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${attempt}` })
+      callbacks.onEvent(params.sessionId, { type: 'text.delta', text: '已重试成功回复' })
+      callbacks.onEvent(params.sessionId, {
+        type: 'turn.completed',
+        turnId: `t-${attempt}`,
+        stopReason: 'end_turn'
+      })
+    })
+    const codexMock = createScriptedAdapter('codex', async () => {})
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: retryAdapter.adapter, codex: codexMock.adapter }
+    })
+    activeCores.push(core)
+
+    const project = core.createProject({ name: 'RetryProj', rootPath: projectDir })
+    const session = core.createSession({ projectId: project.id, title: '重试测试', engine: 'agy' })
+
+    // Turn 1: simulate unanswered user message left behind after 0-output abort
+    await core.sendPrompt({ sessionId: session.id, text: '设置中应该对应的修改' })
+    await core.abortTurn(session.id)
+
+    const afterAbort = core.getSessionMessages(session.id)
+    expect(afterAbort).toHaveLength(1)
+    expect(afterAbort[0]!.role).toBe('user')
+    const unansweredId = afterAbort[0]!.id
+    expect(resolveTrailingUnansweredUserMessage(afterAbort)?.id).toBe(unansweredId)
+    expect(core.repo.getSession(session.id)?.externalSessionId).toBe('ext-agy-keep-cache')
+
+    // Reject combining rewindFromMessageId and retryMessageId
+    await expect(
+      core.sendPrompt({
+        sessionId: session.id,
+        text: '设置中应该对应的修改',
+        rewindFromMessageId: unansweredId,
+        retryMessageId: unansweredId
+      })
+    ).rejects.toThrow('不能同时指定编辑重发节点与原位重试消息')
+
+    // Turn 2: retryMessageId replaces the trailing unanswered user bubble and preserves externalSessionId
+    await core.sendPrompt({
+      sessionId: session.id,
+      text: '设置中应该对应的修改',
+      retryMessageId: unansweredId
+    })
+
+    expect(receivedPrompts[1]?.externalSessionId).toBe('ext-agy-keep-cache')
+    const afterRetry = core.getSessionMessages(session.id)
+    expect(afterRetry.map((m) => m.role)).toEqual(['user', 'assistant'])
+    expect(afterRetry[0]!.content).toBe('设置中应该对应的修改')
+    expect(afterRetry[1]!.content).toBe('已重试成功回复')
+    expect(resolveTrailingUnansweredUserMessage(afterRetry)).toBeNull()
+    expect(findLatestUserMessage(afterRetry)?.content).toBe('设置中应该对应的修改')
+  })
+
+  it('replaces trailing user bubble optimistically on retryMessageId and restores it on transport failure', async () => {
+    const initialUserMsg = {
+      id: 'u-dangling',
+      sessionId: 's-retry',
+      role: 'user' as const,
+      content: '原位重试内容',
+      createdAt: 1000
+    }
+    let failSend = true
+    const store = createChatStore({
+      transport: {
+        getSessionMessages: async () => [initialUserMsg],
+        getSessionRuntime: async () => ({
+          sessionId: 's-retry',
+          engine: 'agy',
+          status: 'idle',
+          models: [],
+          rateLimit: undefined,
+          pendingApprovals: [],
+          recoverableError: null,
+          stalledSince: null,
+          lastActivityAt: null,
+          lastActivityLabel: null,
+          supportsSteer: false
+        }),
+        getSessionUsageSummary: async () => ({
+          sessionId: 's-retry',
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          latestContextUsed: null,
+          latestContextWindow: null,
+          cacheHitRate: 0,
+          turnCount: 0
+        }),
+        sendPrompt: async () => {
+          if (failSend) throw new Error('代理连接失败')
+        },
+        setSessionMode: async () => ({
+          id: 's-retry',
+          projectId: 'p1',
+          groupId: null,
+          title: 't',
+          engine: 'agy',
+          externalSessionId: null,
+          model: null,
+          mode: 'approve-edits',
+          status: 'idle',
+          unread: false,
+          pinned: false,
+          neverExpire: false,
+          sortOrder: 0,
+          tags: [],
+          lastActiveAt: 1000,
+          archivedAt: null,
+          createdAt: 1000,
+          parentSessionId: null,
+          handoffPath: null
+        }),
+        respondApproval: async () => {},
+        abortTurn: async () => {},
+        resumeSession: async () => ({
+          sessionId: 's-retry',
+          engine: 'agy',
+          status: 'idle',
+          models: [],
+          rateLimit: undefined,
+          pendingApprovals: [],
+          recoverableError: null
+        }),
+        triggerCompact: async () => {}
+      },
+      refreshWorkspace: async () => {}
+    })
+
+    await store.getState().loadSession('s-retry')
+    expect(store.getState().messagesBySession['s-retry']).toHaveLength(1)
+
+    const ok = await store.getState().sendPrompt({
+      sessionId: 's-retry',
+      text: '原位重试内容',
+      retryMessageId: 'u-dangling'
+    })
+    expect(ok).toBe(false)
+    // Original unanswered user message must be restored intact instead of vanishing
+    expect(store.getState().messagesBySession['s-retry']).toEqual([initialUserMsg])
+    expect(store.getState().errorBySession['s-retry']).toContain('代理连接失败')
+
+    failSend = false
+    const ok2 = await store.getState().sendPrompt({
+      sessionId: 's-retry',
+      text: '原位重试内容',
+      retryMessageId: 'u-dangling'
+    })
+    expect(ok2).toBe(true)
+  })
 })
 
 describe('P7.3 UI & CSS wiring invariants', () => {
@@ -345,19 +520,34 @@ describe('P7.3 UI & CSS wiring invariants', () => {
   const settingsSrc = fs.readFileSync(path.join(rendererRoot, 'components/SettingsModal.tsx'), 'utf8')
   const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
 
-  it('wires non-blocking watchdog alert in ChatPane without setInterval in body and watchdog settings', () => {
+  it('wires inline Antigravity-style watchdog & retry cards inside chat-live-tail without setInterval in body', () => {
     const chatBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))
     expect(chatBody).not.toContain('setInterval')
-    expect(chatBody).toContain('chat-watchdog-banner')
+    const scrollWrapIdx = chatBody.indexOf('className="chat-scroll-wrap"')
+    const liveTailIdx = chatBody.indexOf('className="chat-live-tail"')
+    const watchdogIdx = chatBody.indexOf('className="chat-watchdog-banner"')
+    const unansweredIdx = chatBody.indexOf('className="chat-unanswered-card"')
+
+    expect(scrollWrapIdx).toBeGreaterThan(0)
+    expect(liveTailIdx).toBeGreaterThan(scrollWrapIdx)
+    // Watchdog banner & unanswered retry card must render inline inside the conversation stream tail, not pinned at the top
+    expect(watchdogIdx).toBeGreaterThan(liveTailIdx)
+    expect(unansweredIdx).toBeGreaterThan(liveTailIdx)
+
     expect(chatBody).toContain('继续等待')
     expect(chatBody).toContain('强制中止')
-    expect(chatBody).toContain('中止并一键 Resume')
+    expect(chatBody).toContain('中止并恢复')
+    expect(chatBody).toContain('中止并重试')
     expect(chatBody).toContain('handleAbortAndResumeFromWatchdog')
+    expect(chatBody).toContain('handleAbortAndRetryFromWatchdog')
+    expect(chatBody).toContain('handleRetryLastUserMessage')
+    expect(chatBody).toContain('上一条消息尚未收到回复')
 
     expect(settingsSrc).toContain('Thinking 假死看门狗')
     expect(settingsSrc).toContain('watchdogStallSeconds')
     expect(settingsSrc).toContain('validateWatchdogStallSeconds')
 
     expect(stylesSrc).toContain('.chat-watchdog-banner {')
+    expect(stylesSrc).toContain('.chat-unanswered-card {')
   })
 })

@@ -124,6 +124,11 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['listUsageRecords']>>('listUsageRecords', sessionId)
   sendPrompt = (input: Parameters<IPatchbayTransport['sendPrompt']>[0]) =>
     invoke<void>('sendPrompt', input)
+  steerSession = (input: Parameters<NonNullable<IPatchbayTransport['steerSession']>>[0]) =>
+    invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['steerSession']>>>>(
+      'steerSession',
+      input
+    )
   setSessionMode = (sessionId: string, mode: Parameters<IPatchbayTransport['setSessionMode']>[1]) =>
     invoke<ReturnType<IPatchbayTransport['setSessionMode']>>('setSessionMode', sessionId, mode)
   respondApproval = (input: Parameters<IPatchbayTransport['respondApproval']>[0]) =>

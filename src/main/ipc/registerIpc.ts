@@ -54,6 +54,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'getSessionUsageSummary',
   'listUsageRecords',
   'sendPrompt',
+  'steerSession',
   'setSessionMode',
   'respondApproval',
   'listSessionApprovalRules',

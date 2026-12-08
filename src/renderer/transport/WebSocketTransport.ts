@@ -1035,6 +1035,13 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.trackSession(input.sessionId)
     return this.invokeRpc<void>('sendPrompt', input)
   }
+  steerSession = (input: Parameters<NonNullable<IPatchbayTransport['steerSession']>>[0]) => {
+    this.trackSession(input.sessionId)
+    return this.invokeRpc<Awaited<ReturnType<NonNullable<IPatchbayTransport['steerSession']>>>>(
+      'steerSession',
+      input
+    )
+  }
   setSessionMode = (sessionId: string, mode: Parameters<IPatchbayTransport['setSessionMode']>[1]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['setSessionMode']>>>(
       'setSessionMode',

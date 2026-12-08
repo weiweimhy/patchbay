@@ -16,7 +16,7 @@ const readOnly = new Set([
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])
 const controlled = new Set([
-  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
+  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'abortTurn',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
   'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -102,6 +102,13 @@ export class RemotePolicyGuard {
           return deny('L1')
         }
         if (
+          method === 'sendPrompt' &&
+          input.retryMessageId != null &&
+          (typeof input.retryMessageId !== 'string' || !input.retryMessageId.trim())
+        ) {
+          return deny('L1')
+        }
+        if (
           method === 'forkSessionFromMessage' &&
           (typeof input.sourceSessionId !== 'string' || typeof input.upToMessageId !== 'string')
         ) {
@@ -114,6 +121,17 @@ export class RemotePolicyGuard {
         }
         if (input.mode == null && inheritedMode === 'turbo') {
           return allow('L1', [{ ...input, mode: 'auto' }])
+        }
+        break
+      }
+      case 'steerSession': {
+        if (
+          !record(input) ||
+          typeof input.sessionId !== 'string' ||
+          !input.sessionId.trim() ||
+          typeof input.text !== 'string'
+        ) {
+          return deny('L1')
         }
         break
       }

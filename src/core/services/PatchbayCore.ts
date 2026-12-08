@@ -1,4 +1,5 @@
 import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
+import { classifyFallbackToolCallEvent } from '../diff/toolMutationClassifier'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -9,6 +10,7 @@ import {
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../utils/OutputRingBuffer'
 import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from '../utils/sessionTitle'
+import { deriveSessionTagFromPrompt, SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type {
   EngineId,
   EventEnvelope,
@@ -81,6 +83,8 @@ import type {
   SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment,
+  SteerTurnInput,
+  SteerTurnResult,
   SwitchSessionEngineInput,
   SwitchSessionEngineResult,
   TerminalTabInfo,
@@ -171,6 +175,7 @@ interface ActiveTurnBuffer {
   steps: NonNullable<ChatMessage['steps']>
   stepsExplanation?: string
   focus?: string
+  questions: NonNullable<ChatMessage['questions']>
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
   latestUsage?: UnifiedUsage
@@ -813,7 +818,8 @@ export class PatchbayCore {
       recoverableError: this.recoverableErrorsBySession.get(sessionId) ?? null,
       pendingApprovals: approvals ? [...approvals.values()] : [],
       stalledSince: watchdogState?.stalledSince ?? null,
-      lastActivityLabel: watchdogState?.lastActivityLabel ?? null
+      lastActivityLabel: watchdogState?.lastActivityLabel ?? null,
+      supportsSteer: session ? Boolean(this.adapters[session.engine]?.supportsSteer) : false
     }
   }
 
@@ -942,6 +948,128 @@ export class PatchbayCore {
     return updated
   }
 
+  private validateSessionAttachments(
+    sessionId: string,
+    attachments: readonly StagedAttachment[] | undefined
+  ): void {
+    for (const attachment of attachments ?? []) {
+      if (typeof attachment?.absPath !== 'string' || !path.isAbsolute(attachment.absPath)) {
+        throw new Error('附件不属于当前会话')
+      }
+      let resolvedAttachmentPath: string
+      try {
+        resolvedAttachmentPath = resolveSafeProjectPath(
+          this.paths.sessionTmpDir(sessionId),
+          attachment.absPath
+        )
+      } catch {
+        throw new Error('附件不属于当前会话')
+      }
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(resolvedAttachmentPath)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          throw new Error(
+            `附件「${attachment.fileName || '未知文件'}」已失效或被清理，请从输入框移除后重试`
+          )
+        }
+        throw err
+      }
+      if (!stat.isFile()) {
+        throw new Error('附件不属于当前会话')
+      }
+    }
+  }
+
+  async steerSession(input: SteerTurnInput): Promise<SteerTurnResult> {
+    this.assertNotClosing()
+    this.assertSessionAvailable(input.sessionId)
+    if (this.resumingSessions.has(input.sessionId)) {
+      return {
+        accepted: false,
+        reason: 'not-steerable',
+        errorMessage: '当前会话正在恢复，暂不可运行中补充。'
+      }
+    }
+    if (this.compactingSessions.has(input.sessionId)) {
+      return {
+        accepted: false,
+        reason: 'not-steerable',
+        errorMessage: '当前正在执行上下文压缩，暂不可运行中补充。'
+      }
+    }
+    const session = this.repo.getSession(input.sessionId)
+    if (!session) {
+      return {
+        accepted: false,
+        reason: 'session-unavailable',
+        errorMessage: `Session not found: ${input.sessionId}`
+      }
+    }
+    const adapter = this.adapters[session.engine]
+    if (!adapter?.supportsSteer || typeof adapter.steerTurn !== 'function') {
+      return {
+        accepted: false,
+        reason: 'unsupported',
+        errorMessage: '当前引擎暂不支持运行中无损补充。'
+      }
+    }
+    const turnBuffer = this.activeTurns.get(session.id)
+    if (!turnBuffer || turnBuffer.aborted) {
+      return {
+        accepted: false,
+        reason: 'no-active-turn',
+        errorMessage: '当前没有运行中的回合。'
+      }
+    }
+    const trimmedText = typeof input.text === 'string' ? input.text.trim() : ''
+    const attachments =
+      input.attachments && input.attachments.length > 0 ? input.attachments : undefined
+    if (!trimmedText && !attachments) {
+      return {
+        accepted: false,
+        reason: 'error',
+        errorMessage: '补充内容不能为空。'
+      }
+    }
+    this.validateSessionAttachments(session.id, attachments)
+
+    const result = await adapter.steerTurn({
+      sessionId: session.id,
+      text: trimmedText,
+      attachments
+    })
+    if (!result.accepted) {
+      return result
+    }
+
+    const steeredMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      sessionId: session.id,
+      role: 'user',
+      content: trimmedText,
+      attachments,
+      steered: true,
+      createdAt: Date.now()
+    }
+    this.messageStore.appendMessage(session.id, steeredMessage)
+    this.turnWatchdog.recordActivity(session.id, '已注入运行中补充指令')
+    this.emitSessionEvent(session.id, {
+      type: 'turn.steered',
+      messageId: steeredMessage.id,
+      text: steeredMessage.content,
+      attachments: steeredMessage.attachments,
+      turnId: result.turnId,
+      createdAt: steeredMessage.createdAt
+    })
+    return {
+      accepted: true,
+      turnId: result.turnId,
+      messageId: steeredMessage.id
+    }
+  }
+
   async sendPrompt(
     input: {
       sessionId: string
@@ -951,6 +1079,7 @@ export class PatchbayCore {
       thoughtLevel?: string | null
       attachments?: StagedAttachment[]
       rewindFromMessageId?: string
+      retryMessageId?: string
     },
     opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
   ): Promise<void> {
@@ -985,37 +1114,15 @@ export class PatchbayCore {
     const project = this.repo.getProject(session.projectId)
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
-    for (const attachment of input.attachments ?? []) {
-      if (typeof attachment?.absPath !== 'string' || !path.isAbsolute(attachment.absPath)) {
-        throw new Error('附件不属于当前会话')
-      }
-      let resolvedAttachmentPath: string
-      try {
-        resolvedAttachmentPath = resolveSafeProjectPath(
-          this.paths.sessionTmpDir(session.id),
-          attachment.absPath
-        )
-      } catch {
-        throw new Error('附件不属于当前会话')
-      }
-      let stat: fs.Stats
-      try {
-        stat = fs.statSync(resolvedAttachmentPath)
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-          throw new Error(
-            `附件「${attachment.fileName || '未知文件'}」已失效或被清理，请从输入框移除后重试`
-          )
-        }
-        throw err
-      }
-      if (!stat.isFile()) {
-        throw new Error('附件不属于当前会话')
-      }
-    }
+    this.validateSessionAttachments(session.id, input.attachments)
 
     const rewindFromMessageId = input.rewindFromMessageId?.trim() || null
+    const retryMessageId = input.retryMessageId?.trim() || null
+    if (rewindFromMessageId && retryMessageId) {
+      throw new Error('不能同时指定编辑重发节点与原位重试消息。')
+    }
     let rewindPrefixMessages: ChatMessage[] | null = null
+    let retryPrefixMessages: ChatMessage[] | null = null
     if (rewindFromMessageId) {
       const existingMessages = this.messageStore.readMessages(session.id)
       const rewindIndex = existingMessages.findIndex((m) => m.id === rewindFromMessageId)
@@ -1026,6 +1133,12 @@ export class PatchbayCore {
         throw new Error('仅支持从用户消息节点编辑重发。')
       }
       rewindPrefixMessages = existingMessages.slice(0, rewindIndex)
+    } else if (retryMessageId) {
+      const existingMessages = this.messageStore.readMessages(session.id)
+      const trailingMsg = existingMessages[existingMessages.length - 1]
+      if (trailingMsg && trailingMsg.id === retryMessageId && trailingMsg.role === 'user') {
+        retryPrefixMessages = existingMessages.slice(0, -1)
+      }
     }
 
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
@@ -1038,6 +1151,7 @@ export class PatchbayCore {
       text: '',
       thinking: '',
       steps: [],
+      questions: [],
       toolCalls: [],
       warnings: []
     }
@@ -1057,6 +1171,16 @@ export class PatchbayCore {
         attachments: input.attachments,
         createdAt: Date.now()
       }
+
+      const autoTagEnabled = this.settings.get().chatBehavior?.autoTagNewSessions !== false
+      const isSideChatSession = session.tags.includes(SIDE_CHAT_INTERNAL_TAG)
+      const hasVisibleSessionTags = session.tags.some((t) => t !== SIDE_CHAT_INTERNAL_TAG)
+      const isEligibleFirstUserTurnForAutoTag =
+        autoTagEnabled &&
+        rewindPrefixMessages === null &&
+        !isSideChatSession &&
+        !hasVisibleSessionTags &&
+        this.messageStore.readMessages(session.id).every((m) => m.role !== 'user')
 
       let resolvedPrompt: { promptText: string; injected: boolean }
       if (rewindPrefixMessages !== null) {
@@ -1102,18 +1226,35 @@ export class PatchbayCore {
         // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
         resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(session, input.text)
 
-        // Persist clean user message immediately
-        this.messageStore.appendMessage(session.id, newUserMessage)
+        // Persist clean user message immediately (replacing trailing unanswered user bubble on retry)
+        if (retryPrefixMessages !== null) {
+          this.messageStore.saveMessages(session.id, [...retryPrefixMessages, newUserMessage])
+        } else {
+          this.messageStore.appendMessage(session.id, newUserMessage)
+        }
       }
 
-      // Auto-derive a concise local title from the first user prompt when the session still uses the default placeholder
+      // Auto-derive a concise local title & curated type tag from the first user prompt
       const derivedTitle = isDefaultSessionTitle(session.title)
         ? deriveSessionTitleFromPrompt(input.text)
         : null
-      if (derivedTitle) {
-        const titledSession = this.repo.updateSession(session.id, { title: derivedTitle })
-        this.messageStore.writeMeta(titledSession)
-        this.emitSessionEvent(session.id, { type: 'session.meta', title: derivedTitle })
+      const derivedTag = isEligibleFirstUserTurnForAutoTag
+        ? deriveSessionTagFromPrompt(input.text)
+        : null
+      if (derivedTitle || derivedTag) {
+        const nextTags = derivedTag
+          ? [...new Set([...session.tags, derivedTag])]
+          : undefined
+        const patchedSession = this.repo.updateSession(session.id, {
+          ...(derivedTitle ? { title: derivedTitle } : {}),
+          ...(nextTags ? { tags: nextTags } : {})
+        })
+        this.messageStore.writeMeta(patchedSession)
+        this.emitSessionEvent(session.id, {
+          type: 'session.meta',
+          ...(derivedTitle ? { title: derivedTitle } : {}),
+          ...(nextTags ? { tags: patchedSession.tags } : {})
+        })
       }
 
       if (onAccepted) {
@@ -1127,7 +1268,10 @@ export class PatchbayCore {
 
       await this.closingBaselines.get(session.id)
       if (cancelled()) return
-      await this.turnBaselines.begin(session.id, project, cancelled)
+      const turnAdapter = this.adapters[session.engine]
+      const requireToolEvidence =
+        turnAdapter instanceof AgyAcpAdapter || turnAdapter instanceof CodexAppServerAdapter
+      await this.turnBaselines.begin(session.id, project, cancelled, { requireToolEvidence })
       this.assertNotClosing()
       if (cancelled()) return
 
@@ -1442,6 +1586,7 @@ export class PatchbayCore {
         turn.text.length > 0 ||
         turn.thinking.length > 0 ||
         turn.steps.length > 0 ||
+        turn.questions.length > 0 ||
         turn.toolCalls.length > 0 ||
         turn.warnings.length > 0
       const stopLower = stopReason.toLowerCase()
@@ -1459,6 +1604,7 @@ export class PatchbayCore {
           thinking: turn.thinking || undefined,
           steps: turn.steps.length > 0 ? turn.steps : undefined,
           stepsExplanation: turn.steps.length > 0 ? turn.stepsExplanation : undefined,
+          questions: turn.questions.length > 0 ? turn.questions : undefined,
           toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
           warnings: warnings.length > 0 ? warnings : undefined,
           usage,
@@ -2322,13 +2468,30 @@ export class PatchbayCore {
         }
         break
       }
+      case 'questions.updated': {
+        if (turn) {
+          turn.questions = event.questions.slice(0, 12).map((q) => ({
+            ...(q.id ? { id: q.id.slice(0, 80) } : {}),
+            ...(q.header ? { header: q.header.slice(0, 120) } : {}),
+            question: q.question.slice(0, 500),
+            options: q.options.slice(0, 16).map((opt) => opt.slice(0, 500)),
+            ...(q.isMultiSelect ? { isMultiSelect: true } : {})
+          }))
+        }
+        break
+      }
       case 'tool.call': {
+        const mutation =
+          event.mutation ??
+          classifyFallbackToolCallEvent({ name: event.name, argsPreview: event.argsPreview })
+        this.turnBaselines.recordToolActivity(sessionId, mutation)
+        const { mutation: _dropMutation, ...publicEvent } = event
         const boundedEvent = {
-          ...event,
-          argsPreview: fitToolPreview(event.argsPreview, TOOL_ARGS_CORE_MAX_CHARS),
-          outputPreview: event.outputPreview === undefined
+          ...publicEvent,
+          argsPreview: fitToolPreview(publicEvent.argsPreview, TOOL_ARGS_CORE_MAX_CHARS),
+          outputPreview: publicEvent.outputPreview === undefined
             ? undefined
-            : fitToolPreview(event.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS)
+            : fitToolPreview(publicEvent.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS)
         }
         if (turn) {
           const { type, ...item } = boundedEvent

@@ -351,7 +351,7 @@ export class LocalGatewayServer {
         data = policyGuard.redactSettings(core.getSettings())
       } else {
         this.validateVcsOperands(method, args)
-        if (method === 'sendPrompt' && input.attachments != null) {
+        if ((method === 'sendPrompt' || method === 'steerSession') && input.attachments != null) {
           const tmp = core.paths.sessionTmpDir(input.sessionId as string)
           if (!Array.isArray(input.attachments)) throw new Error()
           for (const attachment of input.attachments) {
