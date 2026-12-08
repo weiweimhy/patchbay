@@ -3688,17 +3688,17 @@ input[type='checkbox'] {
    ============================================================================ */
 
 .session-changes-dock {
-  padding: 6px 18px 2px;
+  padding: 4px 18px 0;
   flex-shrink: 0;
 }
 
 .session-changes-strip {
-  max-width: 820px;
+  max-width: 780px;
   width: 100%;
   margin: 0 auto;
-  background: rgba(22, 25, 32, 0.88);
+  background: rgba(22, 25, 32, 0.72);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: 12px;
   overflow: hidden;
   transition: border-color 0.14s ease, background 0.14s ease;
 }
@@ -3713,22 +3713,23 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  min-height: 36px;
-  padding: 4px 8px 4px 10px;
+  gap: 8px;
+  min-height: 30px;
+  padding: 3px 6px 3px 9px;
 }
 
 .session-changes-summary-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  padding: 4px 6px;
+  height: 22px;
+  padding: 0 6px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-1);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
@@ -3818,15 +3819,16 @@ input[type='checkbox'] {
 .session-changes-review-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 7px;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: rgba(255, 255, 255, 0.055);
   color: var(--text-0);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 550;
-  line-height: 1.3;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
@@ -13867,10 +13869,22 @@ input[type='checkbox'] {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 6px 0;
+  padding: 6px 2px;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
   max-height: calc(100% - 32px);
   overflow-y: auto;
   scrollbar-width: none;
+  transition:
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.turn-rail-track:hover,
+.turn-rail-track:focus-within {
+  background: rgba(255, 255, 255, 0.028);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.045);
 }
 
 .turn-rail-track::-webkit-scrollbar {
@@ -13886,8 +13900,8 @@ input[type='checkbox'] {
 }
 
 .turn-rail-dot-btn {
-  width: 22px;
-  height: 15px;
+  width: 18px;
+  height: 14px;
   padding: 0;
   margin: 0;
   border: none;
@@ -13898,14 +13912,27 @@ input[type='checkbox'] {
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
+  transition: height 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.turn-rail-dot-btn.is-active {
+  height: 20px;
 }
 
 .turn-rail-track.is-dense .turn-rail-dot-btn {
   height: 11px;
 }
 
+.turn-rail-track.is-dense .turn-rail-dot-btn.is-active {
+  height: 16px;
+}
+
 .turn-rail-track.is-ultra-dense .turn-rail-dot-btn {
-  height: 9px;
+  height: 8px;
+}
+
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn.is-active {
+  height: 13px;
 }
 
 .turn-rail-dot-btn:focus-visible {
@@ -13913,85 +13940,169 @@ input[type='checkbox'] {
 }
 
 .turn-rail-dot {
-  width: 5.5px;
-  height: 5.5px;
+  width: 4px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(186, 196, 214, 0.2);
   transition:
-    width 140ms ease,
-    height 140ms ease,
-    background-color 140ms ease,
-    box-shadow 140ms ease,
-    transform 140ms ease;
+    width 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease,
+    box-shadow 160ms ease,
+    opacity 160ms ease;
+}
+
+:where(.turn-rail-track:hover) .turn-rail-dot,
+:where(.turn-rail-track:focus-within) .turn-rail-dot {
+  background: rgba(196, 206, 224, 0.32);
 }
 
 .turn-rail-track.is-dense .turn-rail-dot {
-  width: 5px;
-  height: 5px;
+  width: 3.5px;
+  height: 3.5px;
 }
 
 .turn-rail-track.is-ultra-dense .turn-rail-dot {
-  width: 4.5px;
-  height: 4.5px;
+  width: 3px;
+  height: 3px;
 }
 
 .turn-rail-dot-btn.is-hovered .turn-rail-dot,
-.turn-rail-dot-btn:hover .turn-rail-dot,
-.turn-rail-dot-btn:focus-visible .turn-rail-dot {
-  width: 8px;
+.turn-rail-dot-btn:hover .turn-rail-dot {
+  width: 4px;
   height: 8px;
-  background: rgba(255, 255, 255, 0.74);
+  background: rgba(208, 216, 230, 0.64);
+}
+
+.turn-rail-dot-btn:focus-visible .turn-rail-dot {
+  width: 4px;
+  height: 8px;
+  background: rgba(208, 216, 230, 0.64);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.turn-rail-track.is-dense .turn-rail-dot-btn.is-hovered .turn-rail-dot,
+.turn-rail-track.is-dense .turn-rail-dot-btn:hover .turn-rail-dot,
+.turn-rail-track.is-dense .turn-rail-dot-btn:focus-visible .turn-rail-dot {
+  width: 3.5px;
+  height: 7px;
+}
+
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn.is-hovered .turn-rail-dot,
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn:hover .turn-rail-dot,
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn:focus-visible .turn-rail-dot {
+  width: 3.5px;
+  height: 6px;
 }
 
 .turn-rail-dot-btn.is-active .turn-rail-dot {
-  width: 7.5px;
-  height: 7.5px;
-  background: #ffffff;
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.34);
+  width: 3.5px;
+  height: 14px;
+  background: rgba(202, 210, 224, 0.54);
+  box-shadow: none;
+}
+
+.turn-rail-track.is-dense .turn-rail-dot-btn.is-active .turn-rail-dot {
+  width: 3.5px;
+  height: 11px;
+}
+
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn.is-active .turn-rail-dot {
+  width: 3px;
+  height: 9px;
 }
 
 .turn-rail-dot-btn.is-active.is-hovered .turn-rail-dot,
 .turn-rail-dot-btn.is-active:hover .turn-rail-dot,
 .turn-rail-dot-btn.is-active:focus-visible .turn-rail-dot {
-  width: 8.5px;
-  height: 8.5px;
-  background: #ffffff;
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
+  width: 4px;
+  height: 16px;
+  background: rgba(220, 227, 240, 0.78);
+  box-shadow: none;
+}
+
+.turn-rail-track.is-dense .turn-rail-dot-btn.is-active.is-hovered .turn-rail-dot,
+.turn-rail-track.is-dense .turn-rail-dot-btn.is-active:hover .turn-rail-dot,
+.turn-rail-track.is-dense .turn-rail-dot-btn.is-active:focus-visible .turn-rail-dot {
+  width: 3.5px;
+  height: 12.5px;
+}
+
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn.is-active.is-hovered .turn-rail-dot,
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn.is-active:hover .turn-rail-dot,
+.turn-rail-track.is-ultra-dense .turn-rail-dot-btn.is-active:focus-visible .turn-rail-dot {
+  width: 3.5px;
+  height: 10.5px;
 }
 
 .turn-rail-dot-btn.has-error .turn-rail-dot {
-  background: rgba(248, 113, 113, 0.52);
+  background: rgba(235, 118, 118, 0.4);
+}
+
+:where(.turn-rail-track:hover) .turn-rail-dot-btn.has-error .turn-rail-dot,
+:where(.turn-rail-track:focus-within) .turn-rail-dot-btn.has-error .turn-rail-dot {
+  background: rgba(239, 126, 126, 0.56);
 }
 
 .turn-rail-dot-btn.has-error.is-hovered .turn-rail-dot,
 .turn-rail-dot-btn.has-error:hover .turn-rail-dot,
+.turn-rail-dot-btn.has-error:focus-visible .turn-rail-dot {
+  background: rgba(244, 132, 132, 0.74);
+}
+
 .turn-rail-dot-btn.has-error.is-active .turn-rail-dot {
-  background: var(--red);
-  box-shadow: 0 0 8px rgba(248, 113, 113, 0.44);
+  background: rgba(242, 122, 122, 0.72);
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.11);
+}
+
+.turn-rail-dot-btn.has-error.is-active.is-hovered .turn-rail-dot,
+.turn-rail-dot-btn.has-error.is-active:hover .turn-rail-dot,
+.turn-rail-dot-btn.has-error.is-active:focus-visible .turn-rail-dot {
+  background: rgba(248, 136, 136, 0.86);
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.15);
 }
 
 .turn-rail-dot-btn.has-checkpoint:not(.has-error) .turn-rail-dot {
-  background: rgba(167, 139, 250, 0.56);
+  background: rgba(167, 139, 250, 0.38);
+}
+
+:where(.turn-rail-track:hover) .turn-rail-dot-btn.has-checkpoint:not(.has-error) .turn-rail-dot,
+:where(.turn-rail-track:focus-within) .turn-rail-dot-btn.has-checkpoint:not(.has-error) .turn-rail-dot {
+  background: rgba(177, 152, 252, 0.52);
 }
 
 .turn-rail-dot-btn.has-checkpoint:not(.has-error).is-hovered .turn-rail-dot,
 .turn-rail-dot-btn.has-checkpoint:not(.has-error):hover .turn-rail-dot,
+.turn-rail-dot-btn.has-checkpoint:not(.has-error):focus-visible .turn-rail-dot {
+  background: rgba(188, 168, 252, 0.72);
+}
+
 .turn-rail-dot-btn.has-checkpoint:not(.has-error).is-active .turn-rail-dot {
-  background: #c4b5fd;
-  box-shadow: 0 0 8px rgba(167, 139, 250, 0.44);
+  background: rgba(184, 162, 252, 0.7);
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.11);
+}
+
+.turn-rail-dot-btn.has-checkpoint:not(.has-error).is-active.is-hovered .turn-rail-dot,
+.turn-rail-dot-btn.has-checkpoint:not(.has-error).is-active:hover .turn-rail-dot,
+.turn-rail-dot-btn.has-checkpoint:not(.has-error).is-active:focus-visible .turn-rail-dot {
+  background: rgba(198, 180, 254, 0.84);
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.15);
 }
 
 .turn-rail-dot-btn.is-streaming .turn-rail-dot {
-  animation: turn-rail-pulse 1.5s ease-in-out infinite;
+  background: color-mix(in srgb, var(--accent) 68%, rgba(202, 210, 224, 0.54));
+  animation: turn-rail-pulse 2s ease-in-out infinite;
 }
 
 @keyframes turn-rail-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(79, 140, 255, 0.55);
+    opacity: 0.72;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 26%, transparent);
   }
   50% {
-    box-shadow: 0 0 0 5px rgba(79, 140, 255, 0);
+    opacity: 1;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 0%, transparent);
   }
 }
 
@@ -14118,6 +14229,12 @@ input[type='checkbox'] {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .turn-rail-track,
+  .turn-rail-dot-btn,
+  .turn-rail-dot {
+    transition: none;
+  }
+
   .turn-rail-dot-btn.is-streaming .turn-rail-dot,
   .turn-rail-preview-card {
     animation: none;
