@@ -1,4 +1,5 @@
 import type {
+  AgentQuestionItem,
   AgentStepItem,
   AgentStepStatus,
   EngineId,
@@ -160,6 +161,7 @@ export interface PluginDockSettings {
 
 export type ChatStepStatus = AgentStepStatus
 export type ChatStepItem = AgentStepItem
+export type ChatQuestionItem = AgentQuestionItem
 
 export interface ChatToolCallItem {
   callId: string
@@ -187,6 +189,7 @@ export interface ChatMessage {
   thinking?: string
   steps?: ChatStepItem[]
   stepsExplanation?: string
+  questions?: ChatQuestionItem[]
   toolCalls?: ChatToolCallItem[]
   warnings?: string[]
   attachments?: StagedAttachment[]
@@ -194,7 +197,30 @@ export interface ChatMessage {
   durationMs?: number
   checkpoint?: ChatCheckpointItem
   feedback?: ChatMessageFeedback | null
+  /** Marks a user message injected mid-turn via native engine steering (e.g. Codex turn/steer). */
+  steered?: boolean
   createdAt: number
+}
+
+export type SteerRejectReason =
+  | 'no-active-turn'
+  | 'not-steerable'
+  | 'unsupported'
+  | 'session-unavailable'
+  | 'error'
+
+export interface SteerTurnInput {
+  sessionId: string
+  text: string
+  attachments?: StagedAttachment[]
+}
+
+export interface SteerTurnResult {
+  accepted: boolean
+  turnId?: string
+  messageId?: string
+  reason?: SteerRejectReason
+  errorMessage?: string
 }
 
 export interface PendingApproval {
@@ -396,6 +422,7 @@ export interface ChatBehaviorSettings {
   sendOnEnter: boolean
   defaultExpandThinking: boolean
   defaultExpandTools: boolean
+  autoTagNewSessions?: boolean
 }
 
 export interface WorkbenchPreferencesSettings {
@@ -658,6 +685,8 @@ export interface SessionRuntimeState {
   recoverableError?: SessionRecoverableError | null
   stalledSince?: number | null
   lastActivityLabel?: string | null
+  /** True when the session's underlying adapter supports non-destructive mid-turn steering. */
+  supportsSteer?: boolean
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState

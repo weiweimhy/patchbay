@@ -1,3 +1,5 @@
+import type { StagedAttachment } from './types'
+
 export type EngineId = 'agy' | 'codex'
 
 export type UnifiedMode = 'read-only' | 'approve-edits' | 'auto' | 'turbo'
@@ -9,6 +11,14 @@ export type AgentStepStatus = 'pending' | 'in_progress' | 'done' | 'skipped' | '
 export interface AgentStepItem {
   title: string
   status: AgentStepStatus
+}
+
+export interface AgentQuestionItem {
+  id?: string
+  header?: string
+  question: string
+  options: string[]
+  isMultiSelect?: boolean
 }
 
 export interface ModelOption {
@@ -50,20 +60,35 @@ export interface UnifiedUsage {
   contextWindow?: number
 }
 
+export type ToolMutationScope =
+  | { kind: 'none' }
+  | { kind: 'paths'; paths: string[] }
+  | { kind: 'broad' }
+
 export type UnifiedEvent =
   | {
       type: 'session.meta'
       title?: string
+      tags?: string[]
       models?: ModelOption[]
       rateLimit?: RateLimitInfo
       commands?: EngineCommandOption[]
       messagesRewound?: boolean
     }
   | { type: 'turn.started'; turnId: string }
+  | {
+      type: 'turn.steered'
+      messageId: string
+      text: string
+      attachments?: StagedAttachment[]
+      turnId?: string
+      createdAt: number
+    }
   | { type: 'text.delta'; text: string }
   | { type: 'thinking.delta'; text: string }
   | { type: 'steps.updated'; steps: AgentStepItem[]; explanation?: string }
   | { type: 'focus.updated'; focus: string }
+  | { type: 'questions.updated'; questions: AgentQuestionItem[] }
   | {
       type: 'tool.call'
       callId: string
@@ -71,6 +96,7 @@ export type UnifiedEvent =
       argsPreview: string
       status: 'running' | 'done' | 'error'
       outputPreview?: string
+      mutation?: ToolMutationScope
     }
   | {
       type: 'approval.request'

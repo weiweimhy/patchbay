@@ -66,6 +66,8 @@ import type {
   SessionRuntimeState,
   SessionUsageSummary,
   StagedAttachment,
+  SteerTurnInput,
+  SteerTurnResult,
   SwitchSessionEngineInput,
   SwitchSessionEngineResult,
   TerminalTabInfo,
@@ -190,7 +192,9 @@ export interface IPatchbayTransport {
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
     rewindFromMessageId?: string
+    retryMessageId?: string
   }): Promise<void>
+  steerSession?(input: SteerTurnInput): Promise<SteerTurnResult>
   setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session>
   respondApproval(input: {
     sessionId: string
