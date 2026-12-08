@@ -97,6 +97,7 @@ export type UnifiedEvent =
       status: 'running' | 'done' | 'error'
       outputPreview?: string
       mutation?: ToolMutationScope
+      mayMutateFiles?: boolean
     }
   | {
       type: 'approval.request'

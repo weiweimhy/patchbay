@@ -106,6 +106,13 @@ export class BaselineManager {
     return !!this.repo.getDiffBaseline(sessionId, normalizeRelPath(rel))
   }
 
+  hasPendingRecord(sessionId: string, rel: string): boolean {
+    const rec = this.repo.getDiffBaseline(sessionId, normalizeRelPath(rel))
+    return Boolean(
+      rec && (rec.status === 'modified' || rec.status === 'added' || rec.status === 'deleted')
+    )
+  }
+
   baselineInfo(sessionId: string, rel: string): { size: number; state: DiffBaselineState } {
     const record = this.repo.getDiffBaseline(sessionId, rel)
     if (record?.baselineBlobPath) {
@@ -218,6 +225,10 @@ export class BaselineManager {
           ? crypto.createHash('sha256').update(content).digest('hex')
           : crypto.createHash('sha256').update(content, 'utf8').digest('hex')
     this.lastSeenDiskHash.set(this.key(sessionId, relPath), hash)
+  }
+
+  clearObservedDiskContent(sessionId: string, relPath: string): void {
+    this.lastSeenDiskHash.delete(this.key(sessionId, relPath))
   }
 
   hasExternalConflict(

@@ -58,6 +58,10 @@ import {
   stepMatchIndex
 } from '../utils/codeMirrorShared'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
+import {
+  classifySessionDiffRefreshTrigger,
+  LIVE_DIFF_REFRESH_DEBOUNCE_MS
+} from '../utils/chatPaneHelpers'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
   buildFileTreeDisplayRows,
@@ -539,6 +543,13 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                     <span className="file-tree-changed-stats">
                       {item.statsSkipped ? (
                         <span className="badge">大文件</span>
+                      ) : !item.hasBaseline ? (
+                        <span
+                          className="badge"
+                          title="并发修改或缺少会话基线，仅只读审阅"
+                        >
+                          只读
+                        </span>
                       ) : (
                         <>
                           {item.addedLineCount > 0 && (
@@ -1567,18 +1578,54 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     refreshSessionDiffs(projectScopedSessionId)
   }, [projectScopedSessionId, refreshSessionDiffs])
 
-  // Auto-refresh session changed-files overview when a turn completes for the active project session
+  // Auto-refresh session changed-files overview (and active session Diff tab) on mutating tool completions and turn end
   useEffect(() => {
-    if (!projectScopedSessionId) return
-    return transport.subscribeSessionEvents((envelope) => {
-      if (
-        envelope.sessionId === projectScopedSessionId &&
-        (envelope.event.type === 'turn.completed' || envelope.event.type === 'error')
-      ) {
-        refreshSessionDiffs(projectScopedSessionId, { force: true })
+    if (!projectScopedSessionId || !selectedProjectId) return
+    let liveTimer: ReturnType<typeof setTimeout> | null = null
+    const triggerRefresh = () => {
+      void refreshStoreSessionDiffs(projectScopedSessionId, { force: true }).then(() => {
+        const projState = useWorkbenchStore.getState().byProject[selectedProjectId]
+        const curTab = projState?.tabs.find((t) => t.id === projState.activeTabId)
+        if (
+          curTab &&
+          curTab.kind === 'diff' &&
+          !curTab.commitRev &&
+          curTab.relPath &&
+          (curTab.baselineSource ?? 'session') === 'session' &&
+          (curTab.baselineSessionId ?? projectScopedSessionId) === projectScopedSessionId
+        ) {
+          void refreshDiffTab(selectedProjectId, curTab.relPath, {
+            sessionId: projectScopedSessionId,
+            source: 'session'
+          }).catch(() => {})
+        }
+      })
+    }
+    const unsubscribe = transport.subscribeSessionEvents((envelope) => {
+      if (envelope.sessionId !== projectScopedSessionId) return
+      const trigger = classifySessionDiffRefreshTrigger(envelope.event)
+      if (!trigger) return
+      if (trigger === 'immediate') {
+        if (liveTimer !== null) {
+          clearTimeout(liveTimer)
+          liveTimer = null
+        }
+        triggerRefresh()
+        return
       }
+      if (liveTimer !== null) {
+        clearTimeout(liveTimer)
+      }
+      liveTimer = setTimeout(() => {
+        liveTimer = null
+        triggerRefresh()
+      }, LIVE_DIFF_REFRESH_DEBOUNCE_MS)
     })
-  }, [projectScopedSessionId, refreshSessionDiffs])
+    return () => {
+      if (liveTimer !== null) clearTimeout(liveTimer)
+      unsubscribe()
+    }
+  }, [projectScopedSessionId, selectedProjectId, refreshStoreSessionDiffs, refreshDiffTab])
 
   // Close "All Tabs" dropdown on Escape or outside click
   useEffect(() => {
@@ -2239,6 +2286,13 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                       <span className="file-tree-changed-stats">
                         {item.statsSkipped ? (
                           <span className="badge">大文件</span>
+                        ) : !item.hasBaseline ? (
+                          <span
+                            className="badge"
+                            title="并发修改或缺少会话基线，仅只读审阅"
+                          >
+                            只读
+                          </span>
                         ) : (
                           <>
                             {item.addedLineCount > 0 && (

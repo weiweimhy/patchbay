@@ -745,6 +745,7 @@ export class PatchbayCore {
   async deleteSession(id: string): Promise<void> {
     if (!this.repo.getSession(id)) return
     this.deletingSessions.add(id)
+    this.closingBaselines.delete(id)
     this.turnBaselines.end(id)
     this.turnWatchdog.endTurn(id)
     const turn = this.activeTurns.get(id)
@@ -1136,8 +1137,17 @@ export class PatchbayCore {
     } else if (retryMessageId) {
       const existingMessages = this.messageStore.readMessages(session.id)
       const trailingMsg = existingMessages[existingMessages.length - 1]
+      const prevMsg = existingMessages[existingMessages.length - 2]
       if (trailingMsg && trailingMsg.id === retryMessageId && trailingMsg.role === 'user') {
         retryPrefixMessages = existingMessages.slice(0, -1)
+      } else if (
+        prevMsg &&
+        prevMsg.id === retryMessageId &&
+        prevMsg.role === 'user' &&
+        trailingMsg &&
+        trailingMsg.role === 'assistant'
+      ) {
+        retryPrefixMessages = existingMessages.slice(0, -2)
       }
     }
 
@@ -1328,6 +1338,7 @@ export class PatchbayCore {
       if (this.activeTurns.get(session.id) === turnBuffer) {
         this.activeTurns.delete(session.id)
         this.turnWatchdog.endTurn(session.id)
+        this.finalizeTurnBaselines(session.id)
         if (!this.dbClosed && this.repo.getSession(session.id)) {
           this.messageStore.writeMeta(this.repo.updateSession(session.id, {
             status: 'error', lastActiveAt: Date.now()
@@ -1340,6 +1351,9 @@ export class PatchbayCore {
       if (turnBuffer.aborted && this.activeTurns.get(session.id) === turnBuffer) {
         this.activeTurns.delete(session.id)
         this.turnWatchdog.endTurn(session.id)
+      }
+      if (this.activeTurns.get(session.id) !== turnBuffer) {
+        this.finalizeTurnBaselines(session.id)
       }
     }
   }
@@ -1645,6 +1659,7 @@ export class PatchbayCore {
     const turn = this.activeTurns.get(sessionId)
     if (turn) {
       turn.aborted = true
+      this.finalizeTurnBaselines(sessionId)
       this.finalizeTurnOnce(project, sessionId, turn, 'cancelled', turn.assistantMessageId, turn.latestUsage)
       if (turn.settled) this.activeTurns.delete(sessionId)
       this.emitSessionEvent(sessionId, {
@@ -1653,6 +1668,8 @@ export class PatchbayCore {
         stopReason: 'cancelled',
         usage: turn.latestUsage
       })
+    } else {
+      this.finalizeTurnBaselines(sessionId)
     }
     await this.adapters[session.engine].abortTurn(sessionId)
     if (this.repo.getSession(sessionId) && !this.recoverableErrorsBySession.has(sessionId) && (!this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn)) {
@@ -1809,6 +1826,20 @@ export class PatchbayCore {
   }
 
   // ---------------- Full-File Inline Diff & Baseline ----------------
+
+  private finalizeTurnBaselines(sessionId: string): Promise<void> {
+    const existing = this.closingBaselines.get(sessionId)
+    if (existing) return existing
+    const closing = Promise.resolve(this.turnBaselines.discover(sessionId)).finally(() => {
+      if (this.closingBaselines.get(sessionId) === closing) {
+        this.closingBaselines.delete(sessionId)
+        this.turnBaselines.end(sessionId)
+      }
+    })
+    this.closingBaselines.set(sessionId, closing)
+    void closing.catch(() => {})
+    return closing
+  }
 
   listSessionDiffs(sessionId: string): FileDiffSummary[] | Promise<FileDiffSummary[]> {
     const session = this.repo.getSession(sessionId)
@@ -2488,13 +2519,14 @@ export class PatchbayCore {
         const { mutation: _dropMutation, ...publicEvent } = event
         const boundedEvent = {
           ...publicEvent,
+          mayMutateFiles: mutation.kind !== 'none',
           argsPreview: fitToolPreview(publicEvent.argsPreview, TOOL_ARGS_CORE_MAX_CHARS),
           outputPreview: publicEvent.outputPreview === undefined
             ? undefined
             : fitToolPreview(publicEvent.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS)
         }
         if (turn) {
-          const { type, ...item } = boundedEvent
+          const { type, mayMutateFiles: _dropMayMutate, ...item } = boundedEvent
           const idx = turn.toolCalls.findIndex((t) => t.callId === item.callId)
           if (idx >= 0) turn.toolCalls[idx] = item
           else turn.toolCalls.push(item)
@@ -2652,14 +2684,7 @@ export class PatchbayCore {
       }
       case 'turn.completed': {
         this.turnWatchdog.endTurn(sessionId)
-        const closing = Promise.resolve(this.turnBaselines.discover(sessionId)).finally(() => {
-          if (this.closingBaselines.get(sessionId) === closing) {
-            this.closingBaselines.delete(sessionId)
-            this.turnBaselines.end(sessionId)
-          }
-        })
-        this.closingBaselines.set(sessionId, closing)
-        void closing.catch(() => {})
+        this.finalizeTurnBaselines(sessionId)
         const session = this.repo.getSession(sessionId)
         const usage = event.usage ?? turn?.latestUsage
         this.finalizeTurnOnce(project, sessionId, turn, event.stopReason, event.turnId, event.usage)
@@ -2702,6 +2727,7 @@ export class PatchbayCore {
           this.activeTurns.delete(sessionId)
           this.approvalsBySession.delete(sessionId)
           this.turnWatchdog.endTurn(sessionId)
+          this.finalizeTurnBaselines(sessionId)
           this.recoverableErrorsBySession.set(sessionId, {
             message: event.message,
             code: event.code ?? 'unknown',

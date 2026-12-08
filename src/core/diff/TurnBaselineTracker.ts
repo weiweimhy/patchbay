@@ -24,6 +24,11 @@ interface DirtyPreimage {
   bytes: Buffer | null | undefined
 }
 
+interface RecordedTurnBaseline {
+  writable: boolean
+  status: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>
+}
+
 interface TurnOrigin {
   project: Project
   files: Map<string, string>
@@ -39,6 +44,7 @@ interface TurnOrigin {
   sawToolActivity: boolean
   hasBroadWrite: boolean
   touchedPathKeys: Set<string>
+  recordedInTurn: Map<string, RecordedTurnBaseline>
 }
 
 function toPathMatchKey(relPath: string): string {
@@ -126,12 +132,67 @@ async function inventoryAsync(
 export class TurnBaselineTracker {
   private readonly origins = new Map<string, TurnOrigin>()
   private readonly activeSessionsByProject = new Map<string, Set<string>>()
+  private readonly discoverQueues = new Map<string, Promise<void>>()
 
   constructor(
     private readonly vcs: VcsService,
     private readonly baselines: BaselineManager,
     private readonly privateRoot: string
   ) {}
+
+  private async capturePreimage(
+    projectRoot: string,
+    relPath: string,
+    cancelled: () => boolean,
+    budget: { totalBytes: number }
+  ): Promise<DirtyPreimage | null> {
+    try {
+      const { absPath } = resolveProjectFile(projectRoot, relPath)
+      let stat: fs.BigIntStats | null = null
+      try {
+        stat = await fs.promises.lstat(absPath, { bigint: true })
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return null
+      }
+      if (cancelled()) return null
+
+      if (!stat) {
+        return {
+          exists: false,
+          statKey: null,
+          sha256: null,
+          bytes: null
+        }
+      }
+      if (!stat.isFile()) return null
+
+      const size = Number(stat.size)
+      const statKey = statFingerprint(stat)
+      if (
+        Number.isFinite(size) &&
+        size <= MAX_PREIMAGE_FILE_BYTES &&
+        budget.totalBytes + size <= MAX_PREIMAGE_TOTAL_BYTES
+      ) {
+        const bytes = await fs.promises.readFile(absPath)
+        if (cancelled()) return null
+        budget.totalBytes += bytes.length
+        return {
+          exists: true,
+          statKey,
+          sha256: sha256(bytes),
+          bytes
+        }
+      }
+      return {
+        exists: true,
+        statKey,
+        sha256: null,
+        bytes: undefined
+      }
+    } catch {
+      return null
+    }
+  }
 
   async begin(
     id: string,
@@ -161,7 +222,8 @@ export class TurnBaselineTracker {
       requireToolEvidence: Boolean(opts?.requireToolEvidence),
       sawToolActivity: false,
       hasBroadWrite: false,
-      touchedPathKeys: new Set()
+      touchedPathKeys: new Set(),
+      recordedInTurn: new Map()
     }
 
     const linkOverlappingSiblings = () => {
@@ -190,6 +252,15 @@ export class TurnBaselineTracker {
       origin.files = scan.files
       origin.complete = scan.complete
       if (!cancelled()) {
+        const budget = { totalBytes: 0 }
+        for (const rec of this.baselines.listBaselines(id)) {
+          if (rec.status !== 'accepted' && rec.status !== 'reverted') continue
+          if (cancelled()) break
+          const pre = await this.capturePreimage(project.rootPath, rec.relPath, cancelled, budget)
+          if (pre) origin.dirtyPreimages.set(rec.relPath, pre)
+        }
+      }
+      if (!cancelled()) {
         this.origins.set(id, origin)
         linkOverlappingSiblings()
       } else {
@@ -211,7 +282,7 @@ export class TurnBaselineTracker {
       }
       origin.reliableStatus = true
       origin.complete = true
-      let preimageTotalBytes = 0
+      const budget = { totalBytes: 0 }
       for (const change of changes) {
         for (const file of [change.relPath, change.origPath]) {
           if (!file) continue
@@ -220,57 +291,18 @@ export class TurnBaselineTracker {
             return
           }
           try {
-            const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
+            const { relPath } = resolveProjectFile(project.rootPath, file)
             if (origin.dirty.has(relPath)) continue
             origin.dirty.add(relPath)
-            if (this.baselines.hasRecord(id, relPath)) continue
+            if (this.baselines.hasPendingRecord(id, relPath)) continue
 
-            let stat: fs.BigIntStats | null = null
-            try {
-              stat = await fs.promises.lstat(absPath, { bigint: true })
-            } catch (err) {
-              if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') continue
-            }
+            const pre = await this.capturePreimage(project.rootPath, relPath, cancelled, budget)
             if (cancelled()) {
               this.removeActive(project.id, id)
               return
             }
-
-            if (!stat) {
-              origin.dirtyPreimages.set(relPath, {
-                exists: false,
-                statKey: null,
-                sha256: null,
-                bytes: null
-              })
-            } else if (stat.isFile()) {
-              const size = Number(stat.size)
-              const statKey = statFingerprint(stat)
-              if (
-                Number.isFinite(size) &&
-                size <= MAX_PREIMAGE_FILE_BYTES &&
-                preimageTotalBytes + size <= MAX_PREIMAGE_TOTAL_BYTES
-              ) {
-                const bytes = await fs.promises.readFile(absPath)
-                if (cancelled()) {
-                  this.removeActive(project.id, id)
-                  return
-                }
-                preimageTotalBytes += bytes.length
-                origin.dirtyPreimages.set(relPath, {
-                  exists: true,
-                  statKey,
-                  sha256: sha256(bytes),
-                  bytes
-                })
-              } else {
-                origin.dirtyPreimages.set(relPath, {
-                  exists: true,
-                  statKey,
-                  sha256: null,
-                  bytes: undefined
-                })
-              }
+            if (pre) {
+              origin.dirtyPreimages.set(relPath, pre)
             }
           } catch {
             /* Unreadable dirty files have no trustworthy preimage. */
@@ -314,14 +346,15 @@ export class TurnBaselineTracker {
     }
   }
 
-  private getDiscoveryScope(origin: TurnOrigin): 'none' | 'paths' | 'broad' {
-    const hasSiblingWriteActivity =
-      origin.broadWriteOverlap || origin.siblingTouchedPathKeys.size > 0
+  private getDiscoveryScope(
+    origin: TurnOrigin
+  ): 'none' | 'paths' | 'broad' | 'broad-overlap' {
     if (origin.hasBroadWrite) {
-      // R2-04: When sibling sessions also wrote concurrently on the same project,
-      // narrow attribution strictly to paths this session explicitly edited.
-      if (hasSiblingWriteActivity) {
-        return origin.touchedPathKeys.size > 0 ? 'paths' : 'none'
+      // When sibling sessions also ran broad shell/subagent commands on the same project,
+      // keep explicit disjoint edits writable, never steal sibling-owned files, and surface
+      // unclaimed command outputs as read-only review items instead of silently dropping them.
+      if (origin.broadWriteOverlap) {
+        return 'broad-overlap'
       }
       return 'broad'
     }
@@ -343,17 +376,54 @@ export class TurnBaselineTracker {
     return origin.siblingTouchedPathKeys.has(toPathMatchKey(relPath))
   }
 
+  private writeTurnBaseline(
+    id: string,
+    origin: TurnOrigin,
+    file: string,
+    bytes: Buffer | null | undefined,
+    opts?: {
+      statusOverride?: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>
+      forceReadOnly?: boolean
+    }
+  ): void {
+    if (this.origins.get(id) !== origin) return
+    const contested = this.isContestedPath(origin, file)
+    const mustBeReadOnly = contested || Boolean(opts?.forceReadOnly)
+
+    if (this.baselines.hasPendingRecord(id, file)) {
+      const prev = origin.recordedInTurn.get(file)
+      if (prev?.writable && mustBeReadOnly) {
+        const downgradedStatus: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'> =
+          prev.status === 'deleted' ? 'deleted' : 'modified'
+        this.baselines.writeBaselineBytes(id, file, null, downgradedStatus)
+        origin.recordedInTurn.set(file, { writable: false, status: downgradedStatus })
+      }
+      return
+    }
+
+    const effectiveBytes = mustBeReadOnly ? undefined : bytes
+    const status: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'> =
+      effectiveBytes === null
+        ? 'added'
+        : opts?.statusOverride === 'deleted'
+          ? 'deleted'
+          : 'modified'
+    this.baselines.writeBaselineBytes(id, file, effectiveBytes ?? null, status)
+    this.baselines.clearObservedDiskContent(id, file)
+    origin.recordedInTurn.set(file, {
+      writable: effectiveBytes !== undefined,
+      status
+    })
+  }
+
   discover(id: string): void | Promise<void> {
     const origin = this.origins.get(id)
     if (!origin) return
     const scope = this.getDiscoveryScope(origin)
     if (scope === 'none') return
-    if (origin.project.vcsType === 'none' && origin.files.size <= 200) {
-      const record = (file: string, bytes: Buffer | null | undefined) => {
-        if (this.origins.get(id) !== origin || this.baselines.hasRecord(id, file)) return
-        if (scope === 'paths' && !this.isTouchedPath(origin, file)) return
-        this.baselines.writeBaselineBytes(id, file, bytes ?? null, bytes === null ? 'added' : 'modified')
-      }
+
+    const prevQueue = this.discoverQueues.get(id)
+    if (!prevQueue && origin.project.vcsType === 'none' && origin.files.size <= 200) {
       const current = new Map<string, string>()
       const queue = [origin.project.rootPath]
       let truncated = false
@@ -376,16 +446,57 @@ export class TurnBaselineTracker {
         }
       }
       if (!truncated) {
+        const recordNonVcs = (file: string, curExists: boolean) => {
+          const touched = this.isTouchedPath(origin, file)
+          const contested = this.isContestedPath(origin, file)
+          if (scope === 'paths' && !touched) return
+          if (!touched && contested) return
+          const forceReadOnly = scope === 'broad-overlap' && !touched
+          const pre = origin.dirtyPreimages.get(file)
+          if (pre) {
+            if (!curExists) {
+              this.writeTurnBaseline(id, origin, file, pre.bytes, {
+                statusOverride: 'deleted',
+                forceReadOnly
+              })
+            } else if (!pre.exists) {
+              this.writeTurnBaseline(id, origin, file, null, { forceReadOnly })
+            } else {
+              this.writeTurnBaseline(id, origin, file, pre.bytes, {
+                statusOverride: 'modified',
+                forceReadOnly
+              })
+            }
+            return
+          }
+          this.writeTurnBaseline(id, origin, file, undefined, {
+            statusOverride: curExists ? 'modified' : 'deleted',
+            forceReadOnly
+          })
+        }
         for (const [file, stat] of current) {
-          if (origin.files.get(file) !== stat) record(file, undefined)
+          if (origin.files.get(file) !== stat) recordNonVcs(file, true)
         }
         for (const [file, stat] of origin.files) {
-          if (stat !== 'special' && !current.has(file)) record(file, undefined)
+          if (stat !== 'special' && !current.has(file)) recordNonVcs(file, false)
         }
         return
       }
     }
-    return this.discoverAsync(id, origin)
+
+    const next = (prevQueue ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => {
+        if (this.origins.get(id) !== origin) return
+        return this.discoverAsync(id, origin)
+      })
+      .finally(() => {
+        if (this.discoverQueues.get(id) === next) {
+          this.discoverQueues.delete(id)
+        }
+      })
+    this.discoverQueues.set(id, next)
+    return next
   }
 
   private async discoverAsync(id: string, origin: TurnOrigin): Promise<void> {
@@ -396,16 +507,10 @@ export class TurnBaselineTracker {
     const record = (
       file: string,
       bytes: Buffer | null | undefined,
-      statusOverride?: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>
+      statusOverride?: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>,
+      forceReadOnly = false
     ) => {
-      if (this.origins.get(id) !== origin || this.baselines.hasRecord(id, file)) return
-      // R2-04: If an overlapping sibling session also edited the exact same file,
-      // still surface it for read-only review without attaching a potentially stale writable baseline.
-      const contested = this.isContestedPath(origin, file)
-      const effectiveBytes = contested ? undefined : bytes
-      const status: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'> =
-        effectiveBytes === null ? 'added' : statusOverride === 'deleted' ? 'deleted' : 'modified'
-      this.baselines.writeBaselineBytes(id, file, effectiveBytes ?? null, status)
+      this.writeTurnBaseline(id, origin, file, bytes, { statusOverride, forceReadOnly })
     }
 
     if (project.vcsType === 'none') {
@@ -417,8 +522,26 @@ export class TurnBaselineTracker {
         if (stat !== 'special' && !current.files.has(file)) changed.add(file)
       }
       for (const file of changed) {
-        if (scope === 'paths' && !this.isTouchedPath(origin, file)) continue
-        record(file, undefined)
+        const currentScope = this.getDiscoveryScope(origin)
+        if (currentScope === 'none') return
+        const touched = this.isTouchedPath(origin, file)
+        const contested = this.isContestedPath(origin, file)
+        if (currentScope === 'paths' && !touched) continue
+        if (!touched && contested) continue
+        const forceReadOnly = currentScope === 'broad-overlap' && !touched
+        const curExists = current.files.has(file)
+        const pre = origin.dirtyPreimages.get(file)
+        if (pre) {
+          if (!curExists) {
+            record(file, pre.bytes, 'deleted', forceReadOnly)
+          } else if (!pre.exists) {
+            record(file, null, 'added', forceReadOnly)
+          } else {
+            record(file, pre.bytes, 'modified', forceReadOnly)
+          }
+        } else {
+          record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
+        }
       }
       return
     }
@@ -460,11 +583,22 @@ export class TurnBaselineTracker {
     }
 
     for (const file of changed) {
-      if (this.origins.get(id) !== origin || this.baselines.hasRecord(id, file)) continue
+      if (this.origins.get(id) !== origin) return
       const currentScope = this.getDiscoveryScope(origin)
       if (currentScope === 'none') return
-      if (currentScope === 'paths' && !this.isTouchedPath(origin, file)) continue
-      if (!this.isTouchedPath(origin, file) && this.isContestedPath(origin, file)) continue
+      const touched = this.isTouchedPath(origin, file)
+      const contested = this.isContestedPath(origin, file)
+      if (currentScope === 'paths' && !touched) continue
+      if (!touched && contested) continue
+      const forceReadOnly = currentScope === 'broad-overlap' && !touched
+
+      if (this.baselines.hasPendingRecord(id, file)) {
+        const prev = origin.recordedInTurn.get(file)
+        if (prev?.writable && (contested || forceReadOnly)) {
+          record(file, undefined, prev.status, true)
+        }
+        continue
+      }
 
       let absPath: string
       try {
@@ -477,7 +611,7 @@ export class TurnBaselineTracker {
       if (curStat && !curExists) continue
 
       if (!origin.reliableStatus) {
-        record(file, undefined, curExists ? 'modified' : 'deleted')
+        record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
         continue
       }
 
@@ -498,11 +632,11 @@ export class TurnBaselineTracker {
           }
         }
         if (!curExists) {
-          record(file, pre.bytes, 'deleted')
+          record(file, pre.bytes, 'deleted', forceReadOnly)
         } else if (!pre.exists) {
-          record(file, null, 'added')
+          record(file, null, 'added', forceReadOnly)
         } else {
-          record(file, pre.bytes, 'modified')
+          record(file, pre.bytes, 'modified', forceReadOnly)
         }
         continue
       }
@@ -524,12 +658,12 @@ export class TurnBaselineTracker {
           if (!curExists) continue
           // Confirmed newly created file only if untracked/added and not previously dirty
           const confirmedNew = entry?.status === 'untracked' || entry?.status === 'added'
-          record(file, confirmedNew && origin.complete ? null : undefined)
+          record(file, confirmedNew && origin.complete ? null : undefined, undefined, forceReadOnly)
         } else if (bytes !== undefined) {
           if (await diskMatchesBytes(bytes)) continue
-          record(file, bytes, curExists ? 'modified' : 'deleted')
+          record(file, bytes, curExists ? 'modified' : 'deleted', forceReadOnly)
         } else {
-          record(file, undefined, curExists ? 'modified' : 'deleted')
+          record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
         }
       } else if (project.vcsType === 'svn') {
         const entry = statusByPath.get(file)
@@ -537,14 +671,14 @@ export class TurnBaselineTracker {
           if (!curExists) continue
           const base = await this.vcs.getFileBaseContent(project.rootPath, file, 'BASE', 'svn')
           if (base !== null && (await diskMatchesBytes(base))) continue
-          record(file, base === null ? null : undefined)
+          record(file, base === null ? null : undefined, undefined, forceReadOnly)
         } else {
           const bytes = await this.vcs.getFileBaseContent(project.rootPath, file, 'BASE', 'svn')
           if (bytes !== null && (await diskMatchesBytes(bytes))) continue
-          record(file, bytes ?? undefined, curExists ? 'modified' : 'deleted')
+          record(file, bytes ?? undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
         }
       } else {
-        record(file, undefined, curExists ? 'modified' : 'deleted')
+        record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
       }
     }
   }
@@ -559,6 +693,7 @@ export class TurnBaselineTracker {
       }
     }
     this.origins.delete(id)
+    this.discoverQueues.delete(id)
   }
 
   private removeActive(projectId: string, sessionId: string): void {

@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Copy,
   CornerDownRight,
+  FileDiff,
   Loader2,
   Lock,
   MessagesSquare,
@@ -25,8 +26,14 @@ import type { UnifiedMode } from '@shared/events'
 import type { ChatMessage, Project, Session } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
 import { pushToast } from '../stores/toastStore'
+import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import {
+  classifySessionDiffRefreshTrigger,
+  LIVE_DIFF_REFRESH_DEBOUNCE_MS,
+  summarizePendingSessionDiffs
+} from '../utils/chatPaneHelpers'
 import { copyToClipboard } from '../utils/clipboard'
 import {
   buildQuotePreview,
@@ -80,8 +87,13 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const setDrawerWidth = useSideChatStore((s) => s.setDrawerWidth)
 
   const sessions = useWorkspaceStore((s) => s.sessions)
+  const selectedProjectId = useWorkspaceStore((s) => s.selectedProjectId)
+  const selectProject = useWorkspaceStore((s) => s.selectProject)
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
   const selectSession = useWorkspaceStore((s) => s.selectSession)
+  const sessionDiffsBySession = useWorkbenchStore((s) => s.sessionDiffsBySession)
+  const refreshSessionDiffs = useWorkbenchStore((s) => s.refreshSessionDiffs)
+  const openDiffTab = useWorkbenchStore((s) => s.openDiffTab)
 
   const messagesBySession = useChatStore((s) => s.messagesBySession)
   const streamingBySession = useChatStore((s) => s.streamingBySession)
@@ -118,6 +130,67 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const errorText = sideSessionId ? errorBySession[sideSessionId] ?? null : null
 
   const [creatingSession, setCreatingSession] = useState(false)
+  const [openingSideReview, setOpeningSideReview] = useState(false)
+
+  const sideSessionDiffs = sideSessionId ? sessionDiffsBySession[sideSessionId] : undefined
+  const sidePendingDiffs = useMemo(
+    () => summarizePendingSessionDiffs(sideSessionDiffs),
+    [sideSessionDiffs]
+  )
+
+  useEffect(() => {
+    if (!isOpen || !sideSessionId) return
+    void refreshSessionDiffs(sideSessionId)
+  }, [isOpen, sideSessionId, refreshSessionDiffs])
+
+  useEffect(() => {
+    if (!isOpen || !sideSessionId) return
+    let liveTimer: ReturnType<typeof setTimeout> | null = null
+    const unsubscribe = transport.subscribeSessionEvents((envelope) => {
+      if (envelope.sessionId !== sideSessionId) return
+      const trigger = classifySessionDiffRefreshTrigger(envelope.event)
+      if (!trigger) return
+      if (trigger === 'immediate') {
+        if (liveTimer !== null) {
+          clearTimeout(liveTimer)
+          liveTimer = null
+        }
+        void refreshSessionDiffs(sideSessionId, { force: true })
+        return
+      }
+      if (liveTimer !== null) clearTimeout(liveTimer)
+      liveTimer = setTimeout(() => {
+        liveTimer = null
+        void refreshSessionDiffs(sideSessionId, { force: true })
+      }, LIVE_DIFF_REFRESH_DEBOUNCE_MS)
+    })
+    return () => {
+      if (liveTimer !== null) clearTimeout(liveTimer)
+      unsubscribe()
+    }
+  }, [isOpen, sideSessionId, refreshSessionDiffs])
+
+  const handleOpenSideReview = useCallback(async () => {
+    if (!mainProject || !sideSessionId || !sidePendingDiffs.firstRelPath) return
+    setOpeningSideReview(true)
+    try {
+      if (selectedProjectId !== mainProject.id) {
+        selectProject(mainProject.id)
+      }
+      await openDiffTab(mainProject.id, sidePendingDiffs.firstRelPath, {
+        sessionId: sideSessionId,
+        source: 'session'
+      })
+    } catch (err) {
+      pushToast({
+        message: `打开侧边会话变更审阅失败：${err instanceof Error ? err.message : String(err)}`,
+        tone: 'error',
+        durationMs: 3200
+      })
+    } finally {
+      setOpeningSideReview(false)
+    }
+  }, [mainProject, sideSessionId, sidePendingDiffs.firstRelPath, selectedProjectId, selectProject, openDiffTab])
   const [promoting, setPromoting] = useState(false)
   const [resizing, setResizing] = useState(false)
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
@@ -794,6 +867,39 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           </div>
         )}
       </div>
+
+      {/* Side Chat Pending Changes Review Strip */}
+      {mainProject && sideSessionId && sidePendingDiffs.fileCount > 0 && sidePendingDiffs.firstRelPath && (
+        <div className="session-changes-dock" aria-label="侧边会话待审阅变更">
+          <div className="session-changes-strip">
+            <div className="session-changes-bar">
+              <div className="session-changes-summary-btn" style={{ cursor: 'default' }}>
+                <span className="session-changes-count">
+                  {sidePendingDiffs.fileCount} 个文件变更
+                </span>
+                {(sidePendingDiffs.totalAdded > 0 || sidePendingDiffs.totalRemoved > 0) && (
+                  <span className="session-changes-totals">
+                    <span className="session-changes-stat-add">+{sidePendingDiffs.totalAdded}</span>
+                    <span className="session-changes-stat-del">-{sidePendingDiffs.totalRemoved}</span>
+                  </span>
+                )}
+              </div>
+              <div className="session-changes-actions">
+                <button
+                  type="button"
+                  className="session-changes-review-btn"
+                  disabled={openingSideReview}
+                  title="在右侧工作台打开侧边会话变更 Diff 审阅"
+                  onClick={() => void handleOpenSideReview()}
+                >
+                  {openingSideReview ? <Loader2 size={13} className="spin" /> : <FileDiff size={13} />}
+                  <span>Review</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Side Chat Composer */}
       <div className="side-chat-composer">

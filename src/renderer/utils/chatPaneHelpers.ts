@@ -1,3 +1,4 @@
+import type { UnifiedEvent } from '@shared/events'
 import type {
   ChatMessage,
   ChatToolCallItem,
@@ -840,6 +841,29 @@ export function summarizePendingSessionDiffs(
   }
 }
 
+export const LIVE_DIFF_REFRESH_DEBOUNCE_MS = 350
+
+/**
+ * Decides whether an incoming session event should trigger a session diff refresh:
+ * - `turn.completed` / `error`: immediate refresh (flushes final discover & cleanup)
+ * - mutating `tool.call` completion: debounced live refresh (Antigravity-style incremental Review bar)
+ */
+export function classifySessionDiffRefreshTrigger(
+  event: UnifiedEvent
+): 'immediate' | 'debounced' | null {
+  if (event.type === 'turn.completed' || event.type === 'error') {
+    return 'immediate'
+  }
+  if (
+    event.type === 'tool.call' &&
+    (event.status === 'done' || event.status === 'error') &&
+    event.mayMutateFiles !== false
+  ) {
+    return 'debounced'
+  }
+  return null
+}
+
 export function splitRelPathForDisplay(relPath: string): { baseName: string; dirPath: string } {
   const normalized = relPath.replace(/\\/g, '/')
   const idx = normalized.lastIndexOf('/')
@@ -852,9 +876,91 @@ export function splitRelPathForDisplay(relPath: string): { baseName: string; dir
   }
 }
 
-function hasRetryableUserPayload(msg: ChatMessage | undefined): msg is ChatMessage {
+export type TrailingRetryReason = 'unanswered' | 'inline-error' | 'aborted' | 'empty-assistant'
+
+export interface TrailingRetryContext {
+  /** The user message whose prompt/attachments should be resent on retry. */
+  userMessage: ChatMessage
+  /** The failed/interrupted trailing assistant message, if one was persisted. */
+  assistantMessage: ChatMessage | null
+  /** Classification driving retry card copy and follow-up queue auto-pause. */
+  reason: TrailingRetryReason
+  /** Concise error summary extracted from an inline CLI warning/error line. */
+  errorSummary: string | null
+  /**
+   * Whether `retryMessageId` should replace the trailing `[user]` or `[user, failedAssistant]`
+   * in-place. Set to false when the partial assistant turn already ran tool calls or produced
+   * substantive reply content so retrying never erases prior work from chat history.
+   */
+  replaceTrailingInPlace: boolean
+}
+
+const CLI_WARNING_LINE_RE = /^⚠️?\s+(.+)$/
+const RETRYABLE_CLI_ERROR_RE =
+  /(?:please\s+try\s+again|try\s+again(?:\s+later)?|network\s+(?:issue|error)|connection\s+(?:reset|closed|refused|lost|timed?\s*out|failed)|request\s+timed?\s*out|timed?\s*out|rate\s+limit|too\s+many\s+requests|temporarily\s+unavailable|service\s+unavailable|server\s+(?:error|issue|overloaded)|internal\s+(?:server\s+)?error|model\s+(?:capacity|overloaded|unavailable)|failed\s+to\s+(?:construct|connect|fetch|send|stream|complete)|unexpected\s+eof|econnreset|econnrefused|etimedout|请稍后重试|请重试|网络异常|连接失败|服务暂不可用)/i
+const STANDALONE_TRANSIENT_ERROR_RE =
+  /(?:there\s+was\s+a\s+network\s+issue|network\s+(?:issue|error)|connection\s+(?:reset|closed|refused|lost|timed?\s*out|failed)|request\s+timed?\s*out|rate\s+limit|too\s+many\s+requests|temporarily\s+unavailable|service\s+unavailable|internal\s+(?:server\s+)?error|overloaded)/i
+const STANDALONE_RETRY_CUE_RE = /(?:please\s+try\s+again|try\s+again(?:\s+later)?|请稍后重试|请重试)/i
+
+function hasRetryableUserPayload(msg: ChatMessage | undefined): boolean {
   if (!msg || msg.role !== 'user') return false
   return msg.content.trim().length > 0 || Boolean(msg.attachments && msg.attachments.length > 0)
+}
+
+/**
+ * Detects inline CLI error/retry messages emitted inside assistant text (e.g. `agy acp` emitting
+ * `\n⚠ There was a network issue connecting to the server, please try again.\n` and completing
+ * with `stopReason: 'end_turn'`).
+ */
+export function extractInlineAssistantError(
+  content: string
+): { summary: string; isPureError: boolean } | null {
+  const trimmed = content.trim()
+  if (!trimmed) return null
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+
+  if (lines.length === 0) return null
+
+  // Case 1: Pure CLI inline warning/error output (1–3 lines, all prefixed with ⚠)
+  if (lines.length <= 3 && lines.every((line) => CLI_WARNING_LINE_RE.test(line))) {
+    const summary = lines
+      .map((line) => line.replace(CLI_WARNING_LINE_RE, '$1').trim())
+      .filter(Boolean)
+      .join(' ')
+    if (summary) {
+      return { summary, isPureError: true }
+    }
+  }
+
+  // Case 2: Substantive partial output ending with a CLI `⚠ <retryable error>` line outside code fences
+  if (lines.length > 1) {
+    const lastLine = lines[lines.length - 1]!
+    const match = CLI_WARNING_LINE_RE.exec(lastLine)
+    const fenceCount = (trimmed.match(/```/g) ?? []).length
+    if (match && fenceCount % 2 === 0) {
+      const candidate = match[1]!.trim()
+      if (RETRYABLE_CLI_ERROR_RE.test(candidate)) {
+        return { summary: candidate, isPureError: false }
+      }
+    }
+  }
+
+  // Case 3: Short standalone transient network/server retry prompt without `⚠`
+  if (
+    trimmed.length <= 280 &&
+    !trimmed.includes('```') &&
+    !/^#{1,6}\s/m.test(trimmed) &&
+    STANDALONE_TRANSIENT_ERROR_RE.test(trimmed) &&
+    STANDALONE_RETRY_CUE_RE.test(trimmed)
+  ) {
+    return { summary: trimmed, isPureError: true }
+  }
+
+  return null
 }
 
 /**
@@ -866,7 +972,80 @@ export function resolveTrailingUnansweredUserMessage(
 ): ChatMessage | null {
   if (messages.length === 0) return null
   const last = messages[messages.length - 1]
-  return hasRetryableUserPayload(last) ? last : null
+  return last && hasRetryableUserPayload(last) ? last : null
+}
+
+/**
+ * Resolves whether the conversation ends in a retryable state:
+ * - Unanswered trailing user message (0-output abort/crash)
+ * - Trailing assistant turn that emitted an inline CLI error/retry prompt (e.g. `⚠ There was a network issue...`)
+ * - Trailing assistant turn interrupted/aborted by the user
+ * - Trailing empty assistant turn (e.g. thinking-only with no text/tools/steps/questions)
+ */
+export function resolveTrailingRetryContext(
+  messages: readonly ChatMessage[]
+): TrailingRetryContext | null {
+  if (messages.length === 0) return null
+  const last = messages[messages.length - 1]
+  if (!last) return null
+  if (hasRetryableUserPayload(last)) {
+    return {
+      userMessage: last,
+      assistantMessage: null,
+      reason: 'unanswered',
+      errorSummary: null,
+      replaceTrailingInPlace: true
+    }
+  }
+
+  if (last.role !== 'assistant' || messages.length < 2) {
+    return null
+  }
+
+  const prev = messages[messages.length - 2]
+  if (!prev || !hasRetryableUserPayload(prev)) {
+    return null
+  }
+
+  const hasToolCalls = Boolean(last.toolCalls && last.toolCalls.length > 0)
+  const hasQuestions = Boolean(last.questions && last.questions.length > 0)
+  const hasSteps = Boolean(last.steps && last.steps.length > 0)
+
+  const inlineError = extractInlineAssistantError(last.content)
+  if (inlineError) {
+    return {
+      userMessage: prev,
+      assistantMessage: last,
+      reason: 'inline-error',
+      errorSummary: inlineError.summary,
+      replaceTrailingInPlace: inlineError.isPureError && !hasToolCalls && !hasQuestions
+    }
+  }
+
+  const isAborted = Boolean(
+    last.warnings?.some((w) => w.includes('本回合已被用户中止') || w.includes('已被用户中止'))
+  )
+  if (isAborted) {
+    return {
+      userMessage: prev,
+      assistantMessage: last,
+      reason: 'aborted',
+      errorSummary: null,
+      replaceTrailingInPlace: !hasToolCalls && !hasQuestions && last.content.trim().length === 0
+    }
+  }
+
+  if (last.content.trim().length === 0 && !hasToolCalls && !hasQuestions && !hasSteps) {
+    return {
+      userMessage: prev,
+      assistantMessage: last,
+      reason: 'empty-assistant',
+      errorSummary: null,
+      replaceTrailingInPlace: true
+    }
+  }
+
+  return null
 }
 
 /**
@@ -875,7 +1054,7 @@ export function resolveTrailingUnansweredUserMessage(
 export function findLatestUserMessage(messages: readonly ChatMessage[]): ChatMessage | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]
-    if (hasRetryableUserPayload(msg)) return msg
+    if (msg && hasRetryableUserPayload(msg)) return msg
   }
   return null
 }

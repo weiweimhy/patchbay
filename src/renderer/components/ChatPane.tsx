@@ -91,18 +91,21 @@ import {
   resolveApprovalRiskMeta,
   resolveCanResumeSession,
   resolveInheritedFoldOnSettle,
-  resolveTrailingUnansweredUserMessage,
+  resolveTrailingRetryContext,
   searchChatMessages,
   SessionScrollAnchorCache,
   shouldCaptureChatSearchShortcut,
   shouldShowScrollToBottom,
   splitRelPathForDisplay,
   stepChatSearchIndex,
+  LIVE_DIFF_REFRESH_DEBOUNCE_MS,
+  classifySessionDiffRefreshTrigger,
   summarizePendingSessionDiffs,
   updateExpandedCodeBlockMap,
   updateMessageFoldStateMap,
   type InheritedFoldPreference,
-  type PendingFoldInheritance
+  type PendingFoldInheritance,
+  type TrailingRetryContext
 } from '../utils/chatPaneHelpers'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import {
@@ -1177,6 +1180,9 @@ interface ChatMessageCardProps {
   isActiveQuestionMessage?: boolean
   onExpandQuestionDock?: () => void
   onReusePrompt?: (msg: ChatMessage) => void
+  onRetryTurn?: () => void
+  retryDisabled?: boolean
+  isRetrying?: boolean
   onForkFromMessage?: (messageId: string) => void
   onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
@@ -1202,6 +1208,9 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     isActiveQuestionMessage = false,
     onExpandQuestionDock,
     onReusePrompt,
+    onRetryTurn,
+    retryDisabled = false,
+    isRetrying = false,
     onForkFromMessage,
     onSetFeedback,
     onOpenWorkspacePath,
@@ -1497,6 +1506,18 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
             </button>
+            {onRetryTurn && (
+              <button
+                type="button"
+                className="msg-footer-icon-btn"
+                title="重试本轮消息"
+                aria-label="重试本轮消息"
+                disabled={retryDisabled || isRetrying}
+                onClick={onRetryTurn}
+              >
+                {isRetrying ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />}
+              </button>
+            )}
             {onForkFromMessage && (
               <button
                 type="button"
@@ -2675,13 +2696,34 @@ export const ChatPane: React.FC = () => {
     !canResumeSession && currentErrorKey && dismissedErrorKey === currentErrorKey
       ? null
       : displayErrorText
-  const trailingUnansweredUserMessage = useMemo(
-    () => resolveTrailingUnansweredUserMessage(messages),
+  const trailingRetryContext = useMemo(
+    () => resolveTrailingRetryContext(messages),
     [messages]
   )
+  const latestAssistantRetryTarget = useMemo<TrailingRetryContext | null>(() => {
+    if (trailingRetryContext?.assistantMessage) return trailingRetryContext
+    if (messages.length < 2) return null
+    const last = messages[messages.length - 1]
+    const prev = messages[messages.length - 2]
+    if (
+      last?.role === 'assistant' &&
+      prev?.role === 'user' &&
+      (prev.content.trim().length > 0 || Boolean(prev.attachments && prev.attachments.length > 0))
+    ) {
+      return {
+        userMessage: prev,
+        assistantMessage: last,
+        reason: 'inline-error',
+        errorSummary: null,
+        replaceTrailingInPlace: false
+      }
+    }
+    return null
+  }, [trailingRetryContext, messages])
+  const errorRetryTarget = trailingRetryContext ?? (visibleErrorText ? latestAssistantRetryTarget : null)
   const currentUnansweredKey =
-    activeSessionId && trailingUnansweredUserMessage
-      ? `${activeSessionId}:${trailingUnansweredUserMessage.id}`
+    activeSessionId && trailingRetryContext
+      ? `${activeSessionId}:${trailingRetryContext.userMessage.id}:${trailingRetryContext.assistantMessage?.id ?? 'unanswered'}`
       : null
   const showUnansweredRetryCard = Boolean(
     activeSession &&
@@ -2692,7 +2734,7 @@ export const ChatPane: React.FC = () => {
       !isCompacting &&
       !restartingStalled &&
       approvals.length === 0 &&
-      trailingUnansweredUserMessage &&
+      trailingRetryContext &&
       (!currentUnansweredKey || dismissedUnansweredKey !== currentUnansweredKey)
   )
 
@@ -2730,6 +2772,11 @@ export const ChatPane: React.FC = () => {
         activeSessionId,
         '上一轮执行报错，待发队列已自动暂停'
       )
+    } else if (trailingRetryContext?.reason === 'inline-error') {
+      drainControllerRef.current?.pauseIfBlocked(
+        activeSessionId,
+        '上一轮返回异常重试提示，待发队列已自动暂停'
+      )
     }
   }, [
     activeSessionId,
@@ -2737,7 +2784,8 @@ export const ChatPane: React.FC = () => {
     activeQueuePaused,
     approvals.length,
     recoverableError,
-    sessionError
+    sessionError,
+    trailingRetryContext?.reason
   ])
 
   const errorKindLabel =
@@ -3494,14 +3542,31 @@ export const ChatPane: React.FC = () => {
 
   useEffect(() => {
     if (!activeSessionId) return
-    return transport.subscribeSessionEvents((envelope) => {
-      if (
-        envelope.sessionId === activeSessionId &&
-        (envelope.event.type === 'turn.completed' || envelope.event.type === 'error')
-      ) {
+    let liveTimer: ReturnType<typeof setTimeout> | null = null
+    const unsubscribe = transport.subscribeSessionEvents((envelope) => {
+      if (envelope.sessionId !== activeSessionId) return
+      const trigger = classifySessionDiffRefreshTrigger(envelope.event)
+      if (!trigger) return
+      if (trigger === 'immediate') {
+        if (liveTimer !== null) {
+          clearTimeout(liveTimer)
+          liveTimer = null
+        }
         void refreshSessionDiffs(activeSessionId, { force: true })
+        return
       }
+      if (liveTimer !== null) {
+        clearTimeout(liveTimer)
+      }
+      liveTimer = setTimeout(() => {
+        liveTimer = null
+        void refreshSessionDiffs(activeSessionId, { force: true })
+      }, LIVE_DIFF_REFRESH_DEBOUNCE_MS)
     })
+    return () => {
+      if (liveTimer !== null) clearTimeout(liveTimer)
+      unsubscribe()
+    }
   }, [activeSessionId, refreshSessionDiffs])
 
   useEffect(() => {
@@ -4415,8 +4480,8 @@ export const ChatPane: React.FC = () => {
       if (!resumed) return
       await loadSession(sessionId)
       const latestMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
-      const trailingUser = resolveTrailingUnansweredUserMessage(latestMessages)
-      const retryTarget = trailingUser ?? fallbackUserMsg
+      const trailingRetry = resolveTrailingRetryContext(latestMessages)
+      const retryTarget = trailingRetry?.userMessage ?? fallbackUserMsg
       if (!retryTarget) {
         showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可继续发送指令。', 4500)
         return
@@ -4429,7 +4494,7 @@ export const ChatPane: React.FC = () => {
         mode: activeSession.mode,
         model: activeSession.model,
         attachments: retryTarget.attachments?.length ? retryTarget.attachments : undefined,
-        retryMessageId: trailingUser ? trailingUser.id : undefined
+        retryMessageId: trailingRetry?.replaceTrailingInPlace ? trailingRetry.userMessage.id : undefined
       })
       if (ok) {
         showChatNotice('success', '已重启底层 CLI 并重新发送上一条消息。', 3200)
@@ -4455,7 +4520,8 @@ export const ChatPane: React.FC = () => {
   ])
 
   const handleRetryLastUserMessage = useCallback(
-    async (opts?: { resumeFirst?: boolean }) => {
+    async (opts?: { resumeFirst?: boolean; target?: TrailingRetryContext | null }) => {
+      const targetContext = opts?.target ?? errorRetryTarget ?? trailingRetryContext
       if (
         !activeSession ||
         isSending ||
@@ -4463,7 +4529,7 @@ export const ChatPane: React.FC = () => {
         isCompacting ||
         restartingStalled ||
         retryingLastPrompt ||
-        !trailingUnansweredUserMessage
+        !targetContext
       ) {
         return
       }
@@ -4474,13 +4540,17 @@ export const ChatPane: React.FC = () => {
           const resumed = await resumeSession(sessionId)
           if (!resumed) return
         }
-        let targetMsg = trailingUnansweredUserMessage
+        let targetMsg = targetContext.userMessage
+        let replaceInPlace = targetContext.replaceTrailingInPlace
         if (targetMsg.id.startsWith('__optimistic_user__')) {
           await loadSession(sessionId)
-          const refreshed = resolveTrailingUnansweredUserMessage(
+          const refreshed = resolveTrailingRetryContext(
             useChatStore.getState().messagesBySession[sessionId] ?? []
           )
-          if (refreshed) targetMsg = refreshed
+          if (refreshed) {
+            targetMsg = refreshed.userMessage
+            replaceInPlace = refreshed.replaceTrailingInPlace
+          }
         }
         isNearBottomRef.current = true
         drainControllerRef.current?.markSessionRunning(sessionId)
@@ -4490,7 +4560,7 @@ export const ChatPane: React.FC = () => {
           mode: activeSession.mode,
           model: activeSession.model,
           attachments: targetMsg.attachments?.length ? targetMsg.attachments : undefined,
-          retryMessageId: targetMsg.id
+          retryMessageId: replaceInPlace ? targetMsg.id : undefined
         })
       } catch (err) {
         showChatNotice(
@@ -4508,7 +4578,8 @@ export const ChatPane: React.FC = () => {
       isCompacting,
       restartingStalled,
       retryingLastPrompt,
-      trailingUnansweredUserMessage,
+      errorRetryTarget,
+      trailingRetryContext,
       resumeSession,
       loadSession,
       sendPrompt,
@@ -5801,6 +5872,13 @@ export const ChatPane: React.FC = () => {
                     const isPendingTruncate =
                       activeEditResendStats !== null &&
                       absoluteIdx > activeEditResendStats.targetIndex
+                    const canRetryThisAssistant =
+                      !isSending &&
+                      !streaming &&
+                      !isResuming &&
+                      !isCompacting &&
+                      !restartingStalled &&
+                      latestAssistantRetryTarget?.assistantMessage?.id === msg.id
                     return (
                     <div key={msg.id} data-msg-id={msg.id} ref={measureMessageEl(msg.id)}>
                       <ChatMessageCard
@@ -5821,6 +5899,13 @@ export const ChatPane: React.FC = () => {
                         isActiveQuestionMessage={activePendingQuestions?.messageId === msg.id}
                         onExpandQuestionDock={handleExpandQuestionDock}
                         onReusePrompt={handleReusePrompt}
+                        onRetryTurn={
+                          canRetryThisAssistant
+                            ? () => void handleRetryLastUserMessage({ target: latestAssistantRetryTarget })
+                            : undefined
+                        }
+                        retryDisabled={retryingLastPrompt || isResuming || isSending}
+                        isRetrying={retryingLastPrompt && canRetryThisAssistant}
                         onForkFromMessage={handleForkFromMessage}
                         onSetFeedback={handleSetMessageFeedback}
                         onOpenWorkspacePath={handleOpenToolWorkspacePath}
@@ -6025,7 +6110,7 @@ export const ChatPane: React.FC = () => {
                       </div>
 
                       <div className="chat-error-actions">
-                        {canResumeSession && trailingUnansweredUserMessage ? (
+                        {canResumeSession && errorRetryTarget ? (
                           <>
                             <button
                               type="button"
@@ -6045,8 +6130,13 @@ export const ChatPane: React.FC = () => {
                               type="button"
                               className="primary chat-watchdog-btn"
                               disabled={isResuming || isSending || retryingLastPrompt}
-                              title="重启底层 CLI 并一键重发上一条未回复消息"
-                              onClick={() => void handleRetryLastUserMessage({ resumeFirst: true })}
+                              title="重启底层 CLI 并一键重发上一条消息"
+                              onClick={() =>
+                                void handleRetryLastUserMessage({
+                                  resumeFirst: true,
+                                  target: errorRetryTarget
+                                })
+                              }
                             >
                               {retryingLastPrompt ? (
                                 <Loader2 size={12} className="spin" />
@@ -6073,13 +6163,15 @@ export const ChatPane: React.FC = () => {
                           </button>
                         ) : (
                           <>
-                            {trailingUnansweredUserMessage && (
+                            {errorRetryTarget && (
                               <button
                                 type="button"
                                 className="primary chat-watchdog-btn"
                                 disabled={isSending || retryingLastPrompt}
-                                title="一键重发上一条未回复消息"
-                                onClick={() => void handleRetryLastUserMessage()}
+                                title="一键重发上一条消息"
+                                onClick={() =>
+                                  void handleRetryLastUserMessage({ target: errorRetryTarget })
+                                }
                               >
                                 {retryingLastPrompt ? (
                                   <Loader2 size={12} className="spin" />
@@ -6104,16 +6196,34 @@ export const ChatPane: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Inline Antigravity-style Unanswered Turn Retry Card */}
-                  {showUnansweredRetryCard && trailingUnansweredUserMessage && (
+                  {/* Inline Antigravity-style Unanswered / Failed Turn Retry Card */}
+                  {showUnansweredRetryCard && trailingRetryContext && (
                     <div className="chat-unanswered-card" role="status">
                       <div className="chat-unanswered-main">
                         <span className="chat-unanswered-title">
                           <AlertTriangle size={13} style={{ flexShrink: 0 }} />
-                          <strong>上一条消息尚未收到回复</strong>
+                          <strong>
+                            {trailingRetryContext.reason === 'inline-error'
+                              ? '本回合因网络或服务异常中断'
+                              : trailingRetryContext.reason === 'aborted'
+                                ? '上一轮回复已中止'
+                                : trailingRetryContext.reason === 'empty-assistant'
+                                  ? '上一轮回复未生成正文'
+                                  : '上一条消息尚未收到回复'}
+                          </strong>
                         </span>
                         <span className="chat-unanswered-desc">
-                          可能因回合中止、网络或代理中断导致，可直接一键重发并保留上下文。
+                          {trailingRetryContext.reason === 'inline-error'
+                            ? trailingRetryContext.replaceTrailingInPlace
+                              ? '底层返回异常重试提示，可直接一键重试并保留会话上下文。'
+                              : '检测到回复末尾出现异常重试提示，可直接一键重试（将保留上方已生成的输出记录）。'
+                            : trailingRetryContext.reason === 'aborted'
+                              ? trailingRetryContext.replaceTrailingInPlace
+                                ? '本回合已被中止，可直接一键重试或编辑后重发。'
+                                : '已保留上方部分输出，可直接一键重试或编辑后重发。'
+                              : trailingRetryContext.reason === 'empty-assistant'
+                                ? '底层引擎未返回有效正文，可直接一键重试并保留上下文。'
+                                : '可能因回合中止、网络或代理中断导致，可直接一键重发并保留上下文。'}
                         </span>
                       </div>
                       <div className="chat-watchdog-actions">
@@ -6122,7 +6232,7 @@ export const ChatPane: React.FC = () => {
                           className="ghost chat-watchdog-btn"
                           disabled={retryingLastPrompt || isResuming}
                           title="将上一条消息与附件回填到输入框修改后重发"
-                          onClick={() => handleReusePrompt(trailingUnansweredUserMessage)}
+                          onClick={() => handleReusePrompt(trailingRetryContext.userMessage)}
                         >
                           编辑重发
                         </button>
@@ -6132,7 +6242,12 @@ export const ChatPane: React.FC = () => {
                             className="ghost chat-watchdog-btn"
                             disabled={retryingLastPrompt || isResuming}
                             title="先重启底层 CLI 连接，再重发上一条消息（适合网络/代理刚恢复时）"
-                            onClick={() => void handleRetryLastUserMessage({ resumeFirst: true })}
+                            onClick={() =>
+                              void handleRetryLastUserMessage({
+                                resumeFirst: true,
+                                target: trailingRetryContext
+                              })
+                            }
                           >
                             {retryingLastPrompt && isResuming ? (
                               <Loader2 size={12} className="spin" />
@@ -6146,8 +6261,14 @@ export const ChatPane: React.FC = () => {
                           type="button"
                           className="primary chat-watchdog-btn"
                           disabled={retryingLastPrompt || isResuming}
-                          title="原位一键重发上一条未回复消息"
-                          onClick={() => void handleRetryLastUserMessage()}
+                          title={
+                            trailingRetryContext.replaceTrailingInPlace
+                              ? '原位一键重发上一条消息'
+                              : '重新发送上一条消息（保留上方已有记录）'
+                          }
+                          onClick={() =>
+                            void handleRetryLastUserMessage({ target: trailingRetryContext })
+                          }
                         >
                           {retryingLastPrompt ? (
                             <Loader2 size={12} className="spin" />
@@ -6251,6 +6372,13 @@ export const ChatPane: React.FC = () => {
                       <span className="session-changes-file-stats">
                         {item.statsSkipped ? (
                           <span className="session-changes-stat-muted">大文件</span>
+                        ) : !item.hasBaseline ? (
+                          <span
+                            className="session-changes-stat-muted"
+                            title="并发修改或缺少会话基线，仅只读审阅"
+                          >
+                            只读
+                          </span>
                         ) : (
                           <>
                             {item.addedLineCount > 0 && (

@@ -24,7 +24,9 @@ import {
 } from '@core/services/TurnWatchdog'
 import { createChatStore } from '@renderer/utils/chatStoreFactory'
 import {
+  extractInlineAssistantError,
   findLatestUserMessage,
+  resolveTrailingRetryContext,
   resolveTrailingUnansweredUserMessage
 } from '@renderer/utils/chatPaneHelpers'
 import {
@@ -511,6 +513,250 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
       retryMessageId: 'u-dangling'
     })
     expect(ok2).toBe(true)
+  })
+
+  it('detects inline CLI retryable errors on trailing assistant turns and avoids false positives', () => {
+    const userMsg = {
+      id: 'u-1',
+      sessionId: 's-1',
+      role: 'user' as const,
+      content: '修复一下这个问题，最好还原antigravity的体验',
+      createdAt: 1000
+    }
+
+    // Real agy acp network issue emitted inside assistant message after thinking
+    const networkErrMsg = {
+      id: 'a-net',
+      sessionId: 's-1',
+      role: 'assistant' as const,
+      content: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      thinking: 'Long reasoning before network drop...',
+      createdAt: 2000
+    }
+    const netCtx = resolveTrailingRetryContext([userMsg, networkErrMsg])
+    expect(netCtx).not.toBeNull()
+    expect(netCtx?.reason).toBe('inline-error')
+    expect(netCtx?.userMessage.id).toBe('u-1')
+    expect(netCtx?.assistantMessage?.id).toBe('a-net')
+    expect(netCtx?.replaceTrailingInPlace).toBe(true)
+    expect(netCtx?.errorSummary).toContain('network issue connecting to the server')
+
+    // Real agy acp executor error
+    const execErrMsg = {
+      id: 'a-exec',
+      sessionId: 's-1',
+      role: 'assistant' as const,
+      content: '\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n',
+      createdAt: 2000
+    }
+    const execCtx = resolveTrailingRetryContext([userMsg, execErrMsg])
+    expect(execCtx?.reason).toBe('inline-error')
+    expect(execCtx?.replaceTrailingInPlace).toBe(true)
+
+    // Partial output with tool calls + trailing ⚠ network error must NOT replace in-place (preserves tool history)
+    const partialToolErrMsg = {
+      id: 'a-tools',
+      sessionId: 's-1',
+      role: 'assistant' as const,
+      content: '已修改文件并准备验证。\n\n⚠ There was a network issue connecting to the server, please try again.\n',
+      toolCalls: [{ callId: 'tc-1', name: 'edit_file', argsPreview: 'src/a.ts', status: 'done' as const }],
+      createdAt: 2000
+    }
+    const partialCtx = resolveTrailingRetryContext([userMsg, partialToolErrMsg])
+    expect(partialCtx?.reason).toBe('inline-error')
+    expect(partialCtx?.replaceTrailingInPlace).toBe(false)
+
+    // Aborted thinking-only turn -> retryable in-place
+    const abortedThinkingMsg = {
+      id: 'a-abort',
+      sessionId: 's-1',
+      role: 'assistant' as const,
+      content: '',
+      thinking: 'Thinking before user clicked stop',
+      warnings: ['本回合已被用户中止，已保留已生成的部分内容。'],
+      createdAt: 2000
+    }
+    const abortCtx = resolveTrailingRetryContext([userMsg, abortedThinkingMsg])
+    expect(abortCtx?.reason).toBe('aborted')
+    expect(abortCtx?.replaceTrailingInPlace).toBe(true)
+
+    // Thinking-only empty assistant turn -> retryable in-place
+    const emptyAssistantMsg = {
+      id: 'a-empty',
+      sessionId: 's-1',
+      role: 'assistant' as const,
+      content: '   ',
+      thinking: 'Only thinking emitted',
+      createdAt: 2000
+    }
+    const emptyCtx = resolveTrailingRetryContext([userMsg, emptyAssistantMsg])
+    expect(emptyCtx?.reason).toBe('empty-assistant')
+    expect(emptyCtx?.replaceTrailingInPlace).toBe(true)
+
+    // Normal Markdown report containing ⚠ in prose must NOT false-positive
+    const normalReportMsg = {
+      id: 'a-ok',
+      sessionId: 's-1',
+      role: 'assistant' as const,
+      content: '**结论：定位完成**\n\n- ⚠ 注意：这里只是普通提示说明。\n\n已经全部修复并通过测试。',
+      createdAt: 2000
+    }
+    expect(extractInlineAssistantError(normalReportMsg.content)).toBeNull()
+    expect(resolveTrailingRetryContext([userMsg, normalReportMsg])).toBeNull()
+  })
+
+  it('replaces trailing [user, failedAssistant] in-place on retryMessageId in PatchbayCore and chatStore', async () => {
+    const dataRoot = makeTempDir('patchbay-inline-retry-data-')
+    const projectDir = makeTempDir('patchbay-inline-retry-proj-')
+    let attempt = 0
+    const receivedPrompts: AgentPromptParams[] = []
+
+    const adapter = createScriptedAdapter('agy', async (params, callbacks) => {
+      receivedPrompts.push(params)
+      attempt += 1
+      callbacks.onExternalSessionId?.(params.sessionId, 'ext-agy-inline-retry')
+      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${attempt}` })
+      if (attempt === 1) {
+        callbacks.onEvent(params.sessionId, { type: 'thinking.delta', text: 'Analyzing...' })
+        callbacks.onEvent(params.sessionId, {
+          type: 'text.delta',
+          text: '\n⚠ There was a network issue connecting to the server, please try again.\n'
+        })
+      } else {
+        callbacks.onEvent(params.sessionId, { type: 'text.delta', text: '重试成功，已修复问题。' })
+      }
+      callbacks.onEvent(params.sessionId, {
+        type: 'turn.completed',
+        turnId: `t-${attempt}`,
+        stopReason: 'end_turn'
+      })
+    })
+    const codexMock = createScriptedAdapter('codex', async () => {})
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: adapter.adapter, codex: codexMock.adapter }
+    })
+    activeCores.push(core)
+
+    const project = core.createProject({ name: 'InlineRetryProj', rootPath: projectDir })
+    const session = core.createSession({ projectId: project.id, title: '内联错误重试测试', engine: 'agy' })
+
+    // Turn 1 fails with inline ⚠ network issue
+    await core.sendPrompt({ sessionId: session.id, text: '修复这个问题' })
+    const afterFail = core.getSessionMessages(session.id)
+    expect(afterFail.map((m) => m.role)).toEqual(['user', 'assistant'])
+    const retryCtx = resolveTrailingRetryContext(afterFail)
+    expect(retryCtx?.reason).toBe('inline-error')
+    expect(retryCtx?.replaceTrailingInPlace).toBe(true)
+
+    // Turn 2 retries in-place with retryMessageId pointing to the preceding user message
+    await core.sendPrompt({
+      sessionId: session.id,
+      text: retryCtx!.userMessage.content,
+      retryMessageId: retryCtx!.userMessage.id
+    })
+
+    expect(receivedPrompts[1]?.externalSessionId).toBe('ext-agy-inline-retry')
+    const afterRetry = core.getSessionMessages(session.id)
+    expect(afterRetry.map((m) => m.role)).toEqual(['user', 'assistant'])
+    expect(afterRetry[0]!.content).toBe('修复这个问题')
+    expect(afterRetry[1]!.content).toBe('重试成功，已修复问题。')
+    expect(resolveTrailingRetryContext(afterRetry)).toBeNull()
+
+    // Store optimistic trim + rollback when retrying [user, failedAssistant]
+    const initialPair = [
+      { id: 'u-err', sessionId: 's-pair', role: 'user' as const, content: '重试我', createdAt: 1000 },
+      {
+        id: 'a-err',
+        sessionId: 's-pair',
+        role: 'assistant' as const,
+        content: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+        createdAt: 2000
+      }
+    ]
+    let seenOptimisticMessages: string[] = []
+    const store = createChatStore({
+      transport: {
+        getSessionMessages: async () => initialPair,
+        getSessionRuntime: async () => ({
+          sessionId: 's-pair',
+          engine: 'agy',
+          status: 'idle',
+          models: [],
+          rateLimit: undefined,
+          pendingApprovals: [],
+          recoverableError: null,
+          stalledSince: null,
+          lastActivityAt: null,
+          lastActivityLabel: null,
+          supportsSteer: false
+        }),
+        getSessionUsageSummary: async () => ({
+          sessionId: 's-pair',
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          latestContextUsed: null,
+          latestContextWindow: null,
+          cacheHitRate: 0,
+          turnCount: 0
+        }),
+        sendPrompt: async () => {
+          seenOptimisticMessages = (store.getState().messagesBySession['s-pair'] ?? []).map((m) => m.role)
+          throw new Error('网络仍未恢复')
+        },
+        setSessionMode: async () => ({
+          id: 's-pair',
+          projectId: 'p1',
+          groupId: null,
+          title: 't',
+          engine: 'agy',
+          externalSessionId: null,
+          model: null,
+          mode: 'approve-edits',
+          status: 'idle',
+          unread: false,
+          pinned: false,
+          neverExpire: false,
+          sortOrder: 0,
+          tags: [],
+          lastActiveAt: 1000,
+          archivedAt: null,
+          createdAt: 1000,
+          parentSessionId: null,
+          handoffPath: null
+        }),
+        respondApproval: async () => {},
+        abortTurn: async () => {},
+        resumeSession: async () => ({
+          sessionId: 's-pair',
+          engine: 'agy',
+          status: 'idle',
+          models: [],
+          rateLimit: undefined,
+          pendingApprovals: [],
+          recoverableError: null
+        }),
+        triggerCompact: async () => {}
+      },
+      refreshWorkspace: async () => {}
+    })
+    await store.getState().loadSession('s-pair')
+    const ok = await store.getState().sendPrompt({
+      sessionId: 's-pair',
+      text: '重试我',
+      retryMessageId: 'u-err'
+    })
+    expect(ok).toBe(false)
+    // Optimistically replaced both [user, failedAssistant] with single optimistic [user]
+    expect(seenOptimisticMessages).toEqual(['user'])
+    // Rolled back cleanly to original pair on send failure
+    expect(store.getState().messagesBySession['s-pair']).toEqual(initialPair)
   })
 })
 

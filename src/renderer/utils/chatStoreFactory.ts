@@ -825,8 +825,17 @@ export function createChatStore(deps: ChatStoreDeps) {
           }
         } else if (retryMessageId) {
           const lastMsg = currentMessages[currentMessages.length - 1]
+          const prevMsg = currentMessages[currentMessages.length - 2]
           if (lastMsg && lastMsg.id === retryMessageId && lastMsg.role === 'user') {
             baseMessages = currentMessages.slice(0, -1)
+          } else if (
+            prevMsg &&
+            prevMsg.id === retryMessageId &&
+            prevMsg.role === 'user' &&
+            lastMsg &&
+            lastMsg.role === 'assistant'
+          ) {
+            baseMessages = currentMessages.slice(0, -2)
           }
         }
         return {

@@ -12,6 +12,7 @@ import {
   ImagePlus,
   Loader2,
   Paperclip,
+  RotateCcw,
   ShieldAlert,
   Terminal,
   ThumbsDown,
@@ -37,7 +38,7 @@ import {
   getCachedSessionAttachmentPreview,
   loadSessionAttachmentPreview
 } from '../utils/attachmentPreviewCache'
-import { formatRelativeMessageTime } from '../utils/chatPaneHelpers'
+import { formatRelativeMessageTime, resolveTrailingRetryContext } from '../utils/chatPaneHelpers'
 import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
 import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
@@ -621,6 +622,47 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       }),
     [messages, isSending, streaming]
   )
+  const trailingRetryContext = useMemo(
+    () => resolveTrailingRetryContext(messages),
+    [messages]
+  )
+  const [retryingTurn, setRetryingTurn] = useState(false)
+  const showMobileRetryCard = Boolean(
+    activeSession &&
+      trailingRetryContext &&
+      !isSending &&
+      !streaming &&
+      !isResuming &&
+      !recoverableError &&
+      approvals.length === 0
+  )
+
+  const handleRetryTrailingTurn = async (): Promise<void> => {
+    if (!activeSession || !trailingRetryContext || isSending || isResuming || retryingTurn || readOnlyDegraded) {
+      return
+    }
+    const targetSessionId = activeSession.id
+    setRetryingTurn(true)
+    setLocalError(null)
+    try {
+      const effectiveMode = allowedModes.includes(activeSession.mode)
+        ? activeSession.mode
+        : 'approve-edits'
+      const targetMsg = trailingRetryContext.userMessage
+      const ok = await sendPrompt({
+        sessionId: targetSessionId,
+        text: targetMsg.content,
+        mode: effectiveMode,
+        attachments: targetMsg.attachments?.length ? targetMsg.attachments : undefined,
+        retryMessageId: trailingRetryContext.replaceTrailingInPlace ? targetMsg.id : undefined
+      })
+      if (ok && activeSessionIdRef.current === targetSessionId) {
+        scrollToBottom('smooth')
+      }
+    } finally {
+      setRetryingTurn(false)
+    }
+  }
   const [questionDockCollapsed, setQuestionDockCollapsed] = useState(false)
   useEffect(() => {
     setQuestionDockCollapsed(false)
@@ -1105,6 +1147,36 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
               ) : (
                 <div className="mobile-muted-hint">等待 Agent 输出…</div>
               )}
+            </div>
+          )}
+
+          {showMobileRetryCard && trailingRetryContext && (
+            <div className="mobile-error-banner" role="status">
+              <div>
+                <strong>
+                  {trailingRetryContext.reason === 'inline-error'
+                    ? '本回合因网络或服务异常中断'
+                    : trailingRetryContext.reason === 'aborted'
+                      ? '上一轮回复已中止'
+                      : trailingRetryContext.reason === 'empty-assistant'
+                        ? '上一轮回复未生成正文'
+                        : '上一条消息尚未收到回复'}
+                </strong>
+              </div>
+              <button
+                type="button"
+                className="primary mobile-touch-btn"
+                style={{ marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                disabled={retryingTurn || readOnlyDegraded}
+                onClick={() => void handleRetryTrailingTurn()}
+              >
+                {retryingTurn ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <RotateCcw size={14} />
+                )}
+                <span>{retryingTurn ? '重试中…' : '重试'}</span>
+              </button>
             </div>
           )}
 

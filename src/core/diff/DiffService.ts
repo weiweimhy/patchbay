@@ -204,10 +204,13 @@ export class DiffService {
       }
 
       scannedBytes += pairBytes
+      const hasReliableBaseline = snap?.state === 'snapshot' || snap?.state === 'confirmed-new'
       const baselineContent = snap?.state === 'snapshot' ? snap.content : ''
       const diskContent = diskBuf && !isLikelyBinaryBuffer(diskBuf) ? diskBuf.toString('utf8') : ''
       const binary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(snap?.rawBytes ?? null)
-      const hunks = binary ? [] : computeDiffHunks(baselineContent, diskContent)
+      // Avoid inflating +N line counts with the entire file when baseline is unavailable (e.g. concurrent read-only guard).
+      const hunks =
+        binary || !hasReliableBaseline ? [] : computeDiffHunks(baselineContent, diskContent)
       const addedLineCount = hunks.reduce((sum, h) => sum + h.addedLines.length, 0)
       const removedLineCount = hunks.reduce((sum, h) => sum + h.removedLines.length, 0)
       const externalConflict = this.baselines.hasExternalConflict(sessionId, rec.relPath, diskBuf)
@@ -215,7 +218,7 @@ export class DiffService {
       results.push({
         relPath: rec.relPath,
         status: rec.status,
-        hasBaseline: snap?.state === 'snapshot' || snap?.state === 'confirmed-new',
+        hasBaseline: hasReliableBaseline,
         externalConflict,
         hunkCount: hunks.length,
         addedLineCount,

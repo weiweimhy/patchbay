@@ -21,7 +21,10 @@ import type { UnifiedEvent } from '@shared/events'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { VcsService } from '@core/vcs/VcsService'
-import { summarizePendingSessionDiffs } from '@renderer/utils/chatPaneHelpers'
+import {
+  classifySessionDiffRefreshTrigger,
+  summarizePendingSessionDiffs
+} from '@renderer/utils/chatPaneHelpers'
 
 const tempDirs: string[] = []
 const cores: PatchbayCore[] = []
@@ -727,5 +730,531 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
     })
     expect(sharedViewA.canMutate).toBe(false)
     expect(sharedViewA.baselineState).toBe('unavailable')
+    // Unavailable baseline should not inflate +N line counts with the full file
+    const sharedSummaryA = diffsA.find((d) => d.relPath === 'styles.css')
+    expect(sharedSummaryA).toMatchObject({
+      hasBaseline: false,
+      addedLineCount: 0,
+      removedLineCount: 0
+    })
+  })
+
+  it('re-surfaces Review diffs on subsequent edits after Accept All or Revert All without false conflict or stale baseline', async () => {
+    const repoDir = initGitRepo()
+    const appFile = path.join(repoDir, 'app.ts')
+    const untouchedFile = path.join(repoDir, 'untouched.ts')
+    const createdFile = path.join(repoDir, 'created.ts')
+    fs.writeFileSync(appFile, 'export const v = 1\n', 'utf8')
+    fs.writeFileSync(untouchedFile, 'export const u = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      async ensureSession() {
+        return 'ext'
+      },
+      async sendPrompt(params, callbacks) {
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${params.text}` })
+        if (params.text === 'turn1') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'c1',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: appFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [appFile] }
+          })
+          fs.writeFileSync(appFile, 'export const v = 2\n', 'utf8')
+        } else if (params.text === 'turn2') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'c2',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: appFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [appFile] }
+          })
+          fs.writeFileSync(appFile, 'export const v = 3\n', 'utf8')
+        } else if (params.text === 'turn3') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'c3',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: appFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [appFile] }
+          })
+          fs.writeFileSync(appFile, 'export const v = 4\n', 'utf8')
+        } else if (params.text === 'create1' || params.text === 'create2') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: `cr-${params.text}`,
+            name: 'write_file',
+            argsPreview: JSON.stringify({ Path: createdFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [createdFile] }
+          })
+          fs.writeFileSync(createdFile, `// ${params.text}\n`, 'utf8')
+        }
+        callbacks.onEvent(params.sessionId, {
+          type: 'turn.completed',
+          turnId: `t-${params.text}`,
+          stopReason: 'end_turn'
+        })
+      },
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn() {},
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-reedit-review-data-'),
+      adapters: { agy: adapter }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ rootPath: repoDir, name: 'ReeditRepo' })
+    const sess = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+
+    // Turn 1: v1 -> v2, then Accept All
+    await core.sendPrompt({ sessionId: sess.id, text: 'turn1' })
+    expect(summarizePendingSessionDiffs(await core.listSessionDiffs(sess.id)).fileCount).toBe(1)
+    await core.acceptAllDiff(sess.id, 'app.ts')
+    expect(summarizePendingSessionDiffs(await core.listSessionDiffs(sess.id)).fileCount).toBe(0)
+
+    // Turn 2: v2 -> v3 -> Review MUST resurface with v2 as baseline and NO false external conflict
+    await core.sendPrompt({ sessionId: sess.id, text: 'turn2' })
+    const diffs2 = await core.listSessionDiffs(sess.id)
+    const pending2 = summarizePendingSessionDiffs(diffs2)
+    expect(pending2.fileCount).toBe(1)
+    expect(pending2.files[0]).toMatchObject({
+      relPath: 'app.ts',
+      status: 'modified',
+      hasBaseline: true,
+      externalConflict: false
+    })
+    const view2 = await core.getFileDiff(proj.id, 'app.ts', {
+      sessionId: sess.id,
+      source: 'session'
+    })
+    expect(view2.canMutate).toBe(true)
+    expect(view2.baselineContent).toBe('export const v = 2\n')
+    expect(view2.diskContent).toBe('export const v = 3\n')
+
+    // Revert All back to v2, then Turn 3: v2 -> v4 -> Review MUST resurface again
+    await core.revertAllDiff(sess.id, 'app.ts')
+    expect(fs.readFileSync(appFile, 'utf8')).toBe('export const v = 2\n')
+    expect(summarizePendingSessionDiffs(await core.listSessionDiffs(sess.id)).fileCount).toBe(0)
+
+    await core.sendPrompt({ sessionId: sess.id, text: 'turn3' })
+    const pending3 = summarizePendingSessionDiffs(await core.listSessionDiffs(sess.id))
+    expect(pending3.fileCount).toBe(1)
+    const view3 = await core.getFileDiff(proj.id, 'app.ts', {
+      sessionId: sess.id,
+      source: 'session'
+    })
+    expect(view3.canMutate).toBe(true)
+    expect(view3.baselineContent).toBe('export const v = 2\n')
+    expect(view3.diskContent).toBe('export const v = 4\n')
+
+    // Recreating a reverted newly-added file resurfaces as confirmed-new
+    await core.sendPrompt({ sessionId: sess.id, text: 'create1' })
+    await core.revertAllDiff(sess.id, 'created.ts')
+    expect(fs.existsSync(createdFile)).toBe(false)
+
+    await core.sendPrompt({ sessionId: sess.id, text: 'create2' })
+    const viewCreated = await core.getFileDiff(proj.id, 'created.ts', {
+      sessionId: sess.id,
+      source: 'session'
+    })
+    expect(viewCreated.canMutate).toBe(true)
+    expect(viewCreated.baselineState).toBe('confirmed-new')
+    expect(viewCreated.diskContent).toBe('// create2\n')
+  })
+
+  it('cleans up active turn tracking on abortTurn/error while preserving Review for flushed edits and preventing ghost overlap', async () => {
+    const repoDir = initGitRepo()
+    const fileA = path.join(repoDir, 'a.ts')
+    const fileB = path.join(repoDir, 'b.ts')
+    fs.writeFileSync(fileA, 'export const a = 1\n', 'utf8')
+    fs.writeFileSync(fileB, 'export const b = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    let releaseAbortWait: (() => void) | null = null
+    let abortStarted = false
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      async ensureSession() {
+        return 'ext'
+      },
+      async sendPrompt(params, callbacks) {
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${params.text}` })
+        if (params.text === 'will-abort') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'ab-1',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: fileA }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [fileA] }
+          })
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'ab-cmd',
+            name: 'run_command',
+            argsPreview: '{"CommandLine":"npm run build"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          fs.writeFileSync(fileA, 'export const a = 2\n', 'utf8')
+          abortStarted = true
+          await new Promise<void>((resolve) => {
+            releaseAbortWait = resolve
+          })
+          return
+        }
+        if (params.text === 'will-error') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'err-cmd',
+            name: 'run_command',
+            argsPreview: '{"CommandLine":"node script.js"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          callbacks.onEvent(params.sessionId, {
+            type: 'error',
+            message: 'process crashed',
+            fatal: true,
+            code: 'process-exited'
+          })
+          return
+        }
+        if (params.text === 'subsequent-broad') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'b-cmd',
+            name: 'run_command',
+            argsPreview: '{"CommandLine":"node gen.js"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          fs.writeFileSync(fileB, 'export const b = 2\n', 'utf8')
+          callbacks.onEvent(params.sessionId, {
+            type: 'turn.completed',
+            turnId: `t-${params.text}`,
+            stopReason: 'end_turn'
+          })
+        }
+      },
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn() {
+        releaseAbortWait?.()
+      },
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-abort-ghost-data-'),
+      adapters: { agy: adapter }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ rootPath: repoDir, name: 'GhostRepo' })
+    const sessAbort = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sessErr = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sessNext = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+
+    const pAbort = core.sendPrompt({ sessionId: sessAbort.id, text: 'will-abort' })
+    while (!abortStarted) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    await core.abortTurn(sessAbort.id)
+    await pAbort
+
+    // Flushed edit before abort MUST still surface in Review
+    const abortedDiffs = await core.listSessionDiffs(sessAbort.id)
+    expect(abortedDiffs.map((d) => d.relPath)).toEqual(['a.ts'])
+
+    // Session ending with fatal error must also release tracker ownership
+    await core.sendPrompt({ sessionId: sessErr.id, text: 'will-error' })
+
+    // Subsequent session running a broad command must NOT see ghost siblings and must get a full writable baseline
+    await core.sendPrompt({ sessionId: sessNext.id, text: 'subsequent-broad' })
+    const nextDiffs = await core.listSessionDiffs(sessNext.id)
+    expect(nextDiffs.map((d) => d.relPath)).toEqual(['b.ts'])
+    const nextView = await core.getFileDiff(proj.id, 'b.ts', {
+      sessionId: sessNext.id,
+      source: 'session'
+    })
+    expect(nextView.canMutate).toBe(true)
+    expect(nextView.baselineContent).toBe('export const b = 1\n')
+  })
+
+  it('surfaces shell/broad-command edits during concurrent sessions and downgrades mid-turn baselines if a sibling later touches the same file', async () => {
+    const repoDir = initGitRepo()
+    const genFile = path.join(repoDir, 'gen.ts')
+    const otherFile = path.join(repoDir, 'other.ts')
+    const sharedFile = path.join(repoDir, 'shared.ts')
+    fs.writeFileSync(genFile, 'export const g = 1\n', 'utf8')
+    fs.writeFileSync(otherFile, 'export const o = 1\n', 'utf8')
+    fs.writeFileSync(sharedFile, 'export const s = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const gates = new Map<string, () => void>()
+    const reached = new Set<string>()
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      async ensureSession() {
+        return 'ext'
+      },
+      async sendPrompt(params, callbacks) {
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${params.text}` })
+        if (params.text === 'broad-writer') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'bw-1',
+            name: 'run_command',
+            argsPreview: '{"CommandLine":"node codegen.js"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          fs.writeFileSync(genFile, 'export const g = 2\n', 'utf8')
+          reached.add('broad-writer')
+          await new Promise<void>((r) => gates.set('broad-writer', r))
+        } else if (params.text === 'path-writer') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'pw-1',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: otherFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [otherFile] }
+          })
+          fs.writeFileSync(otherFile, 'export const o = 2\n', 'utf8')
+          reached.add('path-writer')
+          await new Promise<void>((r) => gates.set('path-writer', r))
+        } else if (params.text === 'broad-tester') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'bt-1',
+            name: 'run_command',
+            argsPreview: '{"CommandLine":"npm test"}',
+            status: 'done',
+            mutation: { kind: 'broad' }
+          })
+          reached.add('broad-tester')
+          await new Promise<void>((r) => gates.set('broad-tester', r))
+        } else if (params.text === 'midturn-A') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'ma-1',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: sharedFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [sharedFile] }
+          })
+          fs.writeFileSync(sharedFile, 'export const s = 2\n', 'utf8')
+          reached.add('midturn-A')
+          await new Promise<void>((r) => gates.set('midturn-A', r))
+        } else if (params.text === 'midturn-B') {
+          reached.add('midturn-B-start')
+          await new Promise<void>((r) => gates.set('midturn-B-edit', r))
+          callbacks.onEvent(params.sessionId, {
+            type: 'tool.call',
+            callId: 'mb-1',
+            name: 'edit_file',
+            argsPreview: JSON.stringify({ Path: sharedFile }),
+            status: 'done',
+            mutation: { kind: 'paths', paths: [sharedFile] }
+          })
+          fs.writeFileSync(sharedFile, 'export const s = 3\n', 'utf8')
+          reached.add('midturn-B-done')
+        }
+        callbacks.onEvent(params.sessionId, {
+          type: 'turn.completed',
+          turnId: `t-${params.text}`,
+          stopReason: 'end_turn'
+        })
+      },
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn() {},
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-broad-parallel-data-'),
+      adapters: { agy: adapter }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ rootPath: repoDir, name: 'BroadParallelRepo' })
+
+    // Case 1: broad-writer + path-writer concurrently -> broad-writer keeps writable gen.ts and never steals other.ts
+    const sBroad = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sPath = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const p1 = core.sendPrompt({ sessionId: sBroad.id, text: 'broad-writer' })
+    const p2 = core.sendPrompt({ sessionId: sPath.id, text: 'path-writer' })
+    while (!reached.has('broad-writer') || !reached.has('path-writer')) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    gates.get('broad-writer')?.()
+    gates.get('path-writer')?.()
+    await Promise.all([p1, p2])
+
+    expect((await core.listSessionDiffs(sBroad.id)).map((d) => d.relPath)).toEqual(['gen.ts'])
+    expect((await core.listSessionDiffs(sPath.id)).map((d) => d.relPath)).toEqual(['other.ts'])
+    expect(
+      (await core.getFileDiff(proj.id, 'gen.ts', { sessionId: sBroad.id, source: 'session' })).canMutate
+    ).toBe(true)
+
+    // Case 2: broad-writer + broad-tester concurrently -> unclaimed gen.ts surfaces as read-only instead of disappearing
+    fs.writeFileSync(genFile, 'export const g = 1\n', 'utf8')
+    reached.clear()
+    const sBroad2 = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sTest = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const p3 = core.sendPrompt({ sessionId: sBroad2.id, text: 'broad-writer' })
+    const p4 = core.sendPrompt({ sessionId: sTest.id, text: 'broad-tester' })
+    while (!reached.has('broad-writer') || !reached.has('broad-tester')) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    gates.get('broad-writer')?.()
+    gates.get('broad-tester')?.()
+    await Promise.all([p3, p4])
+
+    const broad2Diffs = await core.listSessionDiffs(sBroad2.id)
+    expect(broad2Diffs.map((d) => d.relPath)).toEqual(['gen.ts'])
+    expect(broad2Diffs[0]).toMatchObject({ hasBaseline: false, addedLineCount: 0, removedLineCount: 0 })
+    expect(
+      (await core.getFileDiff(proj.id, 'gen.ts', { sessionId: sBroad2.id, source: 'session' })).canMutate
+    ).toBe(false)
+
+    // Case 3: mid-turn live discover captures writable baseline for A, then sibling B edits same file -> A downgrades to read-only
+    reached.clear()
+    const sMidA = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sMidB = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const pMidA = core.sendPrompt({ sessionId: sMidA.id, text: 'midturn-A' })
+    const pMidB = core.sendPrompt({ sessionId: sMidB.id, text: 'midturn-B' })
+    while (!reached.has('midturn-A') || !reached.has('midturn-B-start')) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    // Live mid-turn refresh while only A has touched shared.ts -> immediately surfaces as writable!
+    const liveA = await core.listSessionDiffs(sMidA.id)
+    expect(liveA.map((d) => d.relPath)).toEqual(['shared.ts'])
+    expect(
+      (await core.getFileDiff(proj.id, 'shared.ts', { sessionId: sMidA.id, source: 'session' })).canMutate
+    ).toBe(true)
+
+    // Now B also edits shared.ts before A ends
+    gates.get('midturn-B-edit')?.()
+    while (!reached.has('midturn-B-done')) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    gates.get('midturn-A')?.()
+    await Promise.all([pMidA, pMidB])
+
+    // On close, A's shared.ts is safely downgraded to read-only so A cannot clobber B's edit
+    const finalViewA = await core.getFileDiff(proj.id, 'shared.ts', {
+      sessionId: sMidA.id,
+      source: 'session'
+    })
+    expect(finalViewA.canMutate).toBe(false)
+    expect(finalViewA.baselineState).toBe('unavailable')
+  })
+
+  it('emits mayMutateFiles on tool.call events and drives live Review refresh trigger classification', async () => {
+    const repoDir = initGitRepo()
+    const fileA = path.join(repoDir, 'live.ts')
+    fs.writeFileSync(fileA, 'export const x = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      async ensureSession() {
+        return 'ext'
+      },
+      async sendPrompt(params, callbacks) {
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't-live' })
+        callbacks.onEvent(params.sessionId, {
+          type: 'tool.call',
+          callId: 'ro-1',
+          name: 'read_file',
+          argsPreview: JSON.stringify({ Path: fileA }),
+          status: 'done',
+          mutation: { kind: 'none' }
+        })
+        callbacks.onEvent(params.sessionId, {
+          type: 'tool.call',
+          callId: 'wr-1',
+          name: 'edit_file',
+          argsPreview: JSON.stringify({ Path: fileA }),
+          status: 'done',
+          mutation: { kind: 'paths', paths: [fileA] }
+        })
+        fs.writeFileSync(fileA, 'export const x = 2\n', 'utf8')
+        callbacks.onEvent(params.sessionId, {
+          type: 'turn.completed',
+          turnId: 't-live',
+          stopReason: 'end_turn'
+        })
+      },
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn() {},
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-live-signal-data-'),
+      adapters: { agy: adapter }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ rootPath: repoDir, name: 'LiveSignalRepo' })
+    const sess = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+
+    const seenEvents: UnifiedEvent[] = []
+    const unsub = core.subscribeSessionEvents((env) => {
+      if (env.sessionId === sess.id) seenEvents.push(env.event)
+    })
+    try {
+      await core.sendPrompt({ sessionId: sess.id, text: 'edit' })
+    } finally {
+      unsub()
+    }
+
+    const roEvent = seenEvents.find((e) => e.type === 'tool.call' && e.callId === 'ro-1')
+    const wrEvent = seenEvents.find((e) => e.type === 'tool.call' && e.callId === 'wr-1')
+    const endEvent = seenEvents.find((e) => e.type === 'turn.completed')
+
+    expect(roEvent && roEvent.type === 'tool.call' ? roEvent.mayMutateFiles : null).toBe(false)
+    expect(wrEvent && wrEvent.type === 'tool.call' ? wrEvent.mayMutateFiles : null).toBe(true)
+    expect(classifySessionDiffRefreshTrigger(roEvent!)).toBeNull()
+    expect(classifySessionDiffRefreshTrigger(wrEvent!)).toBe('debounced')
+    expect(classifySessionDiffRefreshTrigger(endEvent!)).toBe('immediate')
   })
 })
