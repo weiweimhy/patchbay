@@ -396,24 +396,14 @@ const ComposerTokenSpeedCap: React.FC<{
     }> = []
 
     if (snapshot.mode === 'waiting-first-token') {
-      if (snapshot.elapsedMs != null) {
-        items.push({
-          key: 'wait',
-          label: '已等',
-          value: formatSpeedDuration(snapshot.elapsedMs),
-          priority: 1,
-          tone: 'waiting'
-        })
-      }
       if (snapshot.lastTurnTokensPerSec != null) {
         items.push({
           key: 'last-turn',
           label: '上轮',
           value: `${formatTokenSpeedNumber(snapshot.lastTurnTokensPerSec)}/s`,
-          priority: 2
+          priority: 1
         })
-      }
-      if (items.length === 0) {
+      } else {
         items.push({ key: 'trend', value: '速度趋势', priority: 1, tone: 'muted' })
       }
       return items
@@ -438,14 +428,6 @@ const ComposerTokenSpeedCap: React.FC<{
           label: '首字',
           value: formatSpeedDuration(snapshot.ttftMs),
           priority: 2
-        })
-      }
-      if (snapshot.elapsedMs != null) {
-        items.push({
-          key: 'elapsed',
-          label: '耗时',
-          value: formatSpeedDuration(snapshot.elapsedMs),
-          priority: 1
         })
       }
       if (
@@ -2685,8 +2667,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
-          {/* Live Generating / Compacting Status Strip */}
-          {(isSending || isCompacting) && (
+          {/* Live Compacting / Aborting / First-turn Generating Status Strip (omitted when telemetry cap + bottom stop/queue already cover active streaming) */}
+          {(isCompacting || (isSending && (aborting || !showTokenSpeedCap))) && (
             <div className="composer-status-strip" role="status">
               <div className="composer-status-strip-main">
                 <Loader2 size={12} className="spin composer-status-spinner" />
@@ -2700,15 +2682,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     : '正在压缩上下文并生成 Checkpoint…'}
                 </span>
               </div>
-              {isSending && (
+              {isSending && !aborting && (
                 <button
                   type="button"
                   className="composer-status-stop-btn"
                   disabled={aborting}
                   onClick={() => void handleAbortClick()}
                 >
-                  {aborting ? <Loader2 size={11} className="spin" /> : <Square size={10} fill="currentColor" />}
-                  <span>{aborting ? '中断中…' : '停止'}</span>
+                  <Square size={10} fill="currentColor" />
+                  <span>停止</span>
                 </button>
               )}
             </div>
@@ -2859,9 +2841,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             rows={1}
             className="composer-textarea"
             placeholder={
-              isCollaborationModeActive && activeCollaborationMode.command
-                ? `${activeCollaborationMode.title} (${activeCollaborationMode.command})：输入目标任务，自动附带指令发送…`
-                : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
+              isSending
+                ? onEnqueue
+                  ? '正在生成中，可继续输入追问并加入待发队列（Shift+Enter 换行）…'
+                  : '正在生成中，可提前起草下一条指令…'
+                : isCollaborationModeActive && activeCollaborationMode.command
+                  ? `${activeCollaborationMode.title} (${activeCollaborationMode.command})：输入目标任务，自动附带指令发送…`
+                  : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
             }
             value={value}
             onChange={handleTextChange}
