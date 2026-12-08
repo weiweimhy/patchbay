@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P7 自动阶段全部闭环（已完成 P7.1–P7.8 [CHECKPOINT]，待人工实机核验 M-P7.1 / M-P7.2）`
-- **最新交接**：[handoff/P7.8-multi-window-and-p7-closure.md](handoff/P7.8-multi-window-and-p7-closure.md)（P7 施工图见 [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md)）
-- **下一步直接执行**：开展 `P7` 人工实机核验（`M-P7.1` / `M-P7.2`），确认运行守护、数据备份/导入与多窗口审阅手感。
+- **当前阶段**：`待启动 R1.1（P0–P7 自动阶段已全部闭环，进入发布前全量代码审查与质量收敛循环 R）`
+- **最新交接**：[handoff/P7.8-multi-window-and-p7-closure.md](handoff/P7.8-multi-window-and-p7-closure.md)（发布审查施工图见 [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md)，问题台账见 [reviews/release-review-ledger.md](reviews/release-review-ledger.md)）
+- **下一步直接执行**：启动 `roadmap-runner` 自动推进 `R1.1`（全仓 8 维度代码审查 → 落盘问题台账 → 按台账修复并补回归测试 → 独立对抗复审 → 未达标自动循环直至满足发布标准）。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -30,6 +30,7 @@
 | `M-P6.2` | P6.9 | P6 移动端真机核验：配对页软键盘完整可滚与零草稿残留退出、横屏看 Diff 锁定移动态、二段确认琥珀色不丢高亮、切 Tab 保活待发图片与滚动位、输入直点发送无漂移及审批浮层折叠 | 待真机实测 |
 | `M-P7.1` | P7.8 | P7 运行守护实机核验：运行中关窗保护弹窗与托盘最小化/恢复、窗口失焦 OS 原生通知点击直达与 DND 静默、追问队列连续发送与异常暂停、看门狗告警与 Workflow 预算熔断、长会话轮次大纲跳转与项目审批白名单放行/高危拦截 | 待手测 |
 | `M-P7.2` | P7.8 | P7 数据与多窗实机核验：`.patchbay-backup.json.gz` 导出与安全还原往返、扫描导入本机真实 `codex`/`agy` 历史且零脏文本泄漏、右键新窗口打开项目与独立弹出审阅窗双屏并行互不干扰 | 待手测 |
+| `M-R.FINAL` | R.FINAL | 发布前最终人工签收：审阅 `docs/reviews/release-readiness-report.md` 已知局限清单，在干净 Windows 环境运行 `dist:win` 生成的 NSIS/便携版安装包并抽检双引擎核心链路，确认后打 Tag 发版 | 待终审实机 |
 
 ---
 
@@ -46,6 +47,7 @@
 | **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 10 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 | **P6** | 深度体验升级与状态稳定性治理 | 按需连续推进 | 9 / 9 *(待 M-P6.1/6.2)* | 根除全仓并发竞态/卸载丢状态/焦点穿透与窄宽截断；补齐会话内与文件/终端内搜索、桌面端会话变更总览、CM6 折叠未改行、左栏分组排序、Workflow 实时耗时、设置/报表防呆与移动端保活零残留（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有 42 套与 P6 新增单测零回归、完成桌面与移动真机核验 | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 按需连续推进 | 8 / 8 *(待 M-P7.1/7.2)* | 基于主流 AI 客户端社区痛点补齐关窗保护与系统托盘、OS 原生通知/DND、运行中追问队列、Thinking 假死看门狗与 Workflow 预算熔断、长会话轮次大纲与外部手改回撤强护栏、项目/会话级审批白名单与高危硬拦截、本地轮转备份与安全还原、本机 CLI 历史干净导入及多窗口/独立审阅窗（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有全部静态与功能单测零回归、完成 P7 实机核验 `M-P7.1`/`M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 | 发布前自动收敛 | 0 / 15 *(未达标自动循环，上限 4 轮)* | 由 `agy` 按 8 大维度（正确性/安全/数据恢复/并发/资源性能/Windows跨端/交互/发布工程）全量审查全仓代码，发现写入台账、按台账修复并补回归测试、独立对抗复审，未达标自动循环直至清零 `P0` 与 `P1-Core` | `Open P0 == 0`、`Open P1-Core == 0`、`fixed-pending-verify == 0`、`P1-NonCore` 豁免 `≤ 3`、`typecheck` + `test:run` + `build` + `pack:dir` 全绿、11 条系统不变量零违背、产出发布总评并经 `R.FINAL [CHECKPOINT]` 交人工终审 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ### 推进原则
 
@@ -143,6 +145,24 @@
 - [x] **P7.6** 本地数据自动轮转备份、SQLite 完整性自检与一键导出/还原（`PRAGMA quick_check`、`better-sqlite3` 热备轮转至私有 `backups/`、`.patchbay-backup.json.gz` 脱敏剔除 `remote_devices` 与 SHA256 校验、还原前拍 `pre-restore` 应急备份与 `SettingsModal` 管理卡片及远端禁止） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P7.6-data-backup-and-restore.md](handoff/P7.6-data-backup-and-restore.md)
 - [x] **P7.7** 本机 CLI（`agy` / `codex`）历史会话只读扫描与干净导入（`CliHistoryImportService` 只读扫描与凭据黑名单跳过、剥离 `<system-reminder>`/`<environment_context>`/compaction 脏块、去重落库为只读参考会话及 `CliHistoryImportModal` 批量导入向导） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P7.7-cli-history-import.md](handoff/P7.7-cli-history-import.md)
 - [x] **P7.8** [CHECKPOINT] 多窗口 / 独立弹出审阅窗口与 P7 全工作台回归收口（`WindowRegistry` 共享单一 `PatchbayCore` 多窗与安全事件广播、右键「在新窗口打开项目」与右栏「独立审阅窗」弹出、辅窗关闭不触发主窗退出及全量回归收口） *(收口暂停见 `M-P7.1` / `M-P7.2`)* | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P7.8-multi-window-and-p7-closure.md](handoff/P7.8-multi-window-and-p7-closure.md)
+
+### R：发布前全量代码审查、缺陷修复与收敛闭环 *(`agy` 8 维度全仓审计 → 落盘台账 → 按台账修复 → 独立复审 → 未达标自动循环至发布标准，上限 4 轮)*
+
+- [ ] **R1.1** Round 1 全仓审查 1/7：只读审计 `src/shared/`、`src/main/`、`src/preload/`、打包配置、CI 与 `scripts/`，将核实发现写入 `docs/reviews/release-review-ledger.md` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.2** Round 1 全仓审查 2/7：只读审计 `src/core/` 引擎协议适配（不含 `codex/generated/`）、会话编排、SQLite 持久化与备份/导入模块，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.3** Round 1 全仓审查 3/7：只读审计 `src/core/` Diff/VCS、远端安全网关、审批规则、插件/文件/终端/压缩导出模块，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.4** Round 1 全仓审查 4/7：只读审计 `src/renderer/` 壳层、IPC/WS 传输、Zustand Stores、Hooks、左栏与全局交互原语，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.5** Round 1 全仓审查 5/7：只读审计 `src/renderer/` 对话中栏、输入编排、追问队列、Workflow、切引擎、流式渲染与 Markdown 链接模块，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.6** Round 1 全仓审查 6/7：只读审计 `src/renderer/` 右侧独立工作台、CM6 内联 Diff、VCS 与持久化终端模块，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.7** Round 1 全仓审查 7/7：只读审计 `src/renderer/` 设置/插件/报表/导入/远端弹窗、移动端 PWA、CSS 冲突与 `tests/` 覆盖盲区，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [ ] **R1.8** Round 1 台账去重定级、执行 `npm run pack:dir` 打包校验原生模块完整性，并按修复体量核对后续修复队列 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run build`
+- [ ] **R1.F1** Round 1 缺陷修复 1/3：按台账修复 Main/Shared/Core/工程构建层全部 `open` 的 `P0` 与 `P1-Core` 缺陷，补回归单测并置为 `fixed-pending-verify` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **R1.F2** Round 1 缺陷修复 2/3：按台账修复 Renderer 壳层/传输/状态/左栏/对话/编排层全部 `open` 的 `P0` 与 `P1-Core` 缺陷，补回归单测并置为 `fixed-pending-verify` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **R1.F3** Round 1 缺陷修复 3/3：按台账修复 Renderer 右栏/Diff/VCS/终端/弹窗/移动端/样式层全部 `open` 的 `P0` 与 `P1-Core` 缺陷，补回归单测并置为 `fixed-pending-verify` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **R1.V1** Round 1 独立复审 1/2：对抗式复核 Main/Shared/Core/工程层全部 `fixed-pending-verify` 修复与调用方回归，更新台账为 `verified-closed` 或打回 `open` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [ ] **R1.V2** Round 1 独立复审 2/2：对抗式复核 Renderer/移动端/样式层全部 `fixed-pending-verify` 修复与跨面板回归，更新台账为 `verified-closed` 或打回 `open` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [ ] **R1.G** Round 1 发布门禁总评与自动循环调度：核算 5 大发布标准与 `pack:dir`，达标放行至 `R.FINAL`，未达标则在 `R.FINAL` 前动态追加 `R2.*` 修复与复审循环（上限 4 轮） | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **R.FINAL** [CHECKPOINT] 发布就绪收口：冻结 `docs/reviews/release-readiness-report.md`、执行全量构建与 `pack:dir` 终验并停机等待最终发版签收 *(签收项见 `M-R.FINAL`)* | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 
 ---
 

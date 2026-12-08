@@ -69,4 +69,6 @@
 | 规划或执行 P5 全工作台面板体验精修 | [docs/specs/08-P5全工作台面板体验精修施工图.md](docs/specs/08-P5全工作台面板体验精修施工图.md) |
 | 规划或执行 P6 深度体验升级与状态稳定性治理 | [docs/specs/09-P6深度体验升级与状态稳定性施工图.md](docs/specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | 规划或执行 P7 防事故守护、长程运行效率与多窗审阅闭环 | [docs/specs/10-P7防事故守护与长程运行效率施工图.md](docs/specs/10-P7防事故守护与长程运行效率施工图.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md](docs/handoff/P6.9-mobile-pwa-hardening-and-p6-closure.md) |
+| 执行发布前全量代码审查、台账修复与收敛闭环（阶段 R） | [docs/specs/11-发布前全量代码审查与收敛施工图.md](docs/specs/11-发布前全量代码审查与收敛施工图.md) |
+| 查看当前发布审查缺陷台账与收敛进度 | [docs/reviews/release-review-ledger.md](docs/reviews/release-review-ledger.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/P7.8-multi-window-and-p7-closure.md](docs/handoff/P7.8-multi-window-and-p7-closure.md) |
