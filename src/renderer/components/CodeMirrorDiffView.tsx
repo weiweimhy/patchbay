@@ -31,7 +31,7 @@ import {
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { getOriginalDoc, originalDocChangeEffect, unifiedMergeView } from '@codemirror/merge'
 import { oneDark } from '@codemirror/theme-one-dark'
-import type { DiffBaselineSource, FileDiffSummary, FileDiffView } from '@shared/types'
+import type { DiffBaselineSource, DiffHunk, FileDiffSummary, FileDiffView } from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
 import { pushToast } from '../stores/toastStore'
 import {
@@ -44,6 +44,12 @@ import {
   setReadOnlySearchHighlightsEffect,
   stepMatchIndex
 } from '../utils/codeMirrorShared'
+import {
+  createInlineHunkControlsExtension,
+  setInlineHunkControlsEffect,
+  type InlineHunkControlsConfig,
+  type InlineHunkWidgetRenderArgs
+} from '../utils/diffInlineHunkControls'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
   buildAdoptDiskAsBaselineConfirmOptions,
@@ -59,6 +65,166 @@ import {
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 
 const setFocusLineEffect = StateEffect.define<number | null>()
+
+interface InlineHunkActionCallbacks {
+  onSelectHunk: (idx: number) => void
+  onAcceptHunk: (hunk: DiffHunk, idx: number) => void
+  onRevertHunk: (hunk: DiffHunk, idx: number) => void
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+function createInlineActionIcon(kind: 'accept' | 'revert'): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', '12')
+  svg.setAttribute('height', '12')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '2.5')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.classList.add('cm-inline-hunk-btn-icon')
+
+  if (kind === 'accept') {
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', 'M20 6 9 17l-5-5')
+    svg.appendChild(path)
+  } else {
+    const path1 = document.createElementNS(SVG_NS, 'path')
+    path1.setAttribute('d', 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8')
+    const path2 = document.createElementNS(SVG_NS, 'path')
+    path2.setAttribute('d', 'M3 3v5h5')
+    svg.appendChild(path1)
+    svg.appendChild(path2)
+  }
+
+  return svg
+}
+
+function renderInlineHunkBarDOM(
+  args: InlineHunkWidgetRenderArgs,
+  callbacksRef: { current: InlineHunkActionCallbacks }
+): HTMLElement {
+  const {
+    hunk,
+    displayIdx,
+    isActive,
+    busy,
+    allowRevert,
+    revertDisabledReason,
+    canAccept,
+    canRevert
+  } = args
+
+  const bar = document.createElement('div')
+  bar.className = isActive ? 'cm-inline-hunk-bar is-active' : 'cm-inline-hunk-bar'
+  bar.setAttribute('role', 'toolbar')
+  bar.setAttribute('aria-label', `改动块 #${hunk.index + 1} 操作`)
+  bar.dataset.hunkIndex = String(hunk.index)
+  bar.dataset.hunkId = hunk.id
+
+  const inner = document.createElement('div')
+  inner.className = 'cm-inline-hunk-bar-inner'
+
+  const capsule = document.createElement('div')
+  capsule.className = 'cm-inline-hunk-capsule'
+
+  const metaBtn = document.createElement('button')
+  metaBtn.type = 'button'
+  metaBtn.className = 'cm-inline-hunk-meta'
+  metaBtn.title = `改动块 #${hunk.index + 1}（L${hunk.newStart} · 点击聚焦）`
+
+  const indexSpan = document.createElement('span')
+  indexSpan.className = 'cm-inline-hunk-index'
+  indexSpan.textContent = `#${hunk.index + 1}`
+  metaBtn.appendChild(indexSpan)
+
+  if (hunk.oldLines > 0) {
+    const delSpan = document.createElement('span')
+    delSpan.className = 'cm-inline-hunk-stat cm-inline-hunk-stat--del'
+    delSpan.textContent = `-${hunk.oldLines}`
+    metaBtn.appendChild(delSpan)
+  }
+
+  if (hunk.newLines > 0) {
+    const addSpan = document.createElement('span')
+    addSpan.className = 'cm-inline-hunk-stat cm-inline-hunk-stat--add'
+    addSpan.textContent = `+${hunk.newLines}`
+    metaBtn.appendChild(addSpan)
+  }
+
+  metaBtn.addEventListener('mousedown', (e) => {
+    e.stopPropagation()
+  })
+  metaBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    callbacksRef.current.onSelectHunk(displayIdx)
+  })
+  capsule.appendChild(metaBtn)
+
+  const divider = document.createElement('span')
+  divider.className = 'cm-inline-hunk-divider'
+  divider.setAttribute('aria-hidden', 'true')
+  capsule.appendChild(divider)
+
+  const actions = document.createElement('div')
+  actions.className = 'cm-inline-hunk-actions'
+
+  if (canRevert) {
+    const revertBtn = document.createElement('button')
+    revertBtn.type = 'button'
+    revertBtn.className = 'cm-inline-hunk-btn cm-inline-hunk-btn--revert'
+    revertBtn.disabled = busy || !allowRevert
+    revertBtn.title = allowRevert
+      ? '撤回此改动块（恢复至 Baseline，可 Undo · Alt+Backspace）'
+      : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+    revertBtn.setAttribute('aria-label', `撤回改动块 #${hunk.index + 1}`)
+    revertBtn.appendChild(createInlineActionIcon('revert'))
+    const label = document.createElement('span')
+    label.textContent = '撤回'
+    revertBtn.appendChild(label)
+    revertBtn.addEventListener('mousedown', (e) => {
+      e.stopPropagation()
+    })
+    revertBtn.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!allowRevert) return
+      callbacksRef.current.onRevertHunk(hunk, displayIdx)
+    })
+    actions.appendChild(revertBtn)
+  }
+
+  if (canAccept) {
+    const acceptBtn = document.createElement('button')
+    acceptBtn.type = 'button'
+    acceptBtn.className = 'cm-inline-hunk-btn cm-inline-hunk-btn--accept'
+    acceptBtn.disabled = busy
+    acceptBtn.title = '接受此改动块（合并进 Baseline · Alt+Enter）'
+    acceptBtn.setAttribute('aria-label', `接受改动块 #${hunk.index + 1}`)
+    acceptBtn.appendChild(createInlineActionIcon('accept'))
+    const label = document.createElement('span')
+    label.textContent = '接受'
+    acceptBtn.appendChild(label)
+    acceptBtn.addEventListener('mousedown', (e) => {
+      e.stopPropagation()
+    })
+    acceptBtn.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      callbacksRef.current.onAcceptHunk(hunk, displayIdx)
+    })
+    actions.appendChild(acceptBtn)
+  }
+
+  capsule.appendChild(actions)
+  inner.appendChild(capsule)
+  bar.appendChild(inner)
+  return bar
+}
 
 const hunkFocusLineField = StateField.define<DecorationSet>({
   create() {
@@ -220,6 +386,40 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const shouldSkipEditor = isContentOmitted || isBinary
   const hunkCount = view.hunks.length
   const displayHunkCount = view.totalHunkCount ?? hunkCount
+  const canMutateSession =
+    !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionId) && view.canMutate
+
+  const inlineHunkControlsConfig = useMemo<InlineHunkControlsConfig>(
+    () => ({
+      enabled: canMutateSession && !shouldSkipEditor && view.hunks.length > 0,
+      hunks: view.hunks,
+      activeHunkIndex,
+      busy,
+      allowRevert,
+      revertDisabledReason,
+      canAccept: Boolean(onAcceptHunk),
+      canRevert: Boolean(onRevertHunk)
+    }),
+    [
+      canMutateSession,
+      shouldSkipEditor,
+      view.hunks,
+      activeHunkIndex,
+      busy,
+      allowRevert,
+      revertDisabledReason,
+      onAcceptHunk,
+      onRevertHunk
+    ]
+  )
+  const inlineHunkConfigRef = useRef<InlineHunkControlsConfig>(inlineHunkControlsConfig)
+  inlineHunkConfigRef.current = inlineHunkControlsConfig
+
+  const inlineHunkCallbacksRef = useRef<InlineHunkActionCallbacks>({
+    onSelectHunk: () => {},
+    onAcceptHunk: () => {},
+    onRevertHunk: () => {}
+  })
 
   const normalizedDiskText = useMemo(
     () => (shouldSkipEditor ? '' : normalizeDocNewlines(view.diskContent)),
@@ -313,6 +513,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         wrapCompartment.of(initial.lineWrap ? EditorView.lineWrapping : []),
         hunkFocusLineField,
         readOnlySearchHighlightField,
+        createInlineHunkControlsExtension(inlineHunkConfigRef.current, (args) =>
+          renderInlineHunkBarDOM(args, inlineHunkCallbacksRef)
+        ),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         mergeCompartment.of(
@@ -458,6 +661,15 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     })
     return () => window.cancelAnimationFrame(rafId)
   }, [relPath, view.baselineContent, view.diskContent, shouldSkipEditor])
+
+  // Sync per-hunk inline accept/revert controls inside CM6 without remounting EditorView
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView || shouldSkipEditor) return
+    editorView.dispatch({
+      effects: setInlineHunkControlsEffect.of(inlineHunkControlsConfig)
+    })
+  }, [inlineHunkControlsConfig, shouldSkipEditor])
 
   // Sync read-only search highlight decorations in CM6
   useEffect(() => {
@@ -631,9 +843,6 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     [activeHunkIndex, view.hunks.length, scrollToHunk]
   )
 
-  const canMutateSession =
-    !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionId) && view.canMutate
-
   const runAction = useCallback(
     async (fn?: () => Promise<void> | void) => {
       if (!fn || busy) return
@@ -649,6 +858,22 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     },
     [busy]
   )
+
+  inlineHunkCallbacksRef.current = {
+    onSelectHunk: (idx) => {
+      setActiveHunkIndex(idx)
+    },
+    onAcceptHunk: (hunk, idx) => {
+      if (!onAcceptHunk) return
+      setActiveHunkIndex(idx)
+      void runAction(() => onAcceptHunk(hunk.index))
+    },
+    onRevertHunk: (hunk, idx) => {
+      if (!onRevertHunk || !allowRevert) return
+      setActiveHunkIndex(idx)
+      void runAction(() => onRevertHunk(hunk.index))
+    }
+  }
 
   // Keyboard navigation: F7/Shift+F7 (hunk nav), Ctrl+F/Ctrl+G (read-only find/goto), Alt+Enter/Alt+Backspace (review)
   useEffect(() => {
@@ -876,6 +1101,13 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                             <span className="diff-file-switcher-stats">
                               {item.statsSkipped ? (
                                 <span className="badge">大文件</span>
+                              ) : !item.hasBaseline ? (
+                                <span
+                                  className="badge"
+                                  title="并发修改或缺少会话基线，仅只读审阅"
+                                >
+                                  只读
+                                </span>
                               ) : (
                                 <>
                                   <span className="diff-stat-add">+{item.addedLineCount}</span>
@@ -987,10 +1219,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Baseline switcher, Hunk navigation & Session review actions */}
+        {/* Row 2: Baseline switcher, session context & compact quick-jump hunk pills */}
         {((!readOnlyCommitDiff && onChangeBaselineSource) ||
-          (!shouldSkipEditor && hunkCount > 0) ||
-          canMutateSession) && (
+          (!shouldSkipEditor && view.hunks.length > 0)) && (
           <div className="diff-toolbar-row diff-toolbar-row--secondary">
             <div className="diff-toolbar-left">
               {!readOnlyCommitDiff && onChangeBaselineSource && (
@@ -1035,80 +1266,32 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               )}
             </div>
 
-            <div className="diff-toolbar-right">
-              {!shouldSkipEditor && hunkCount > 0 && (
-                <div className="diff-hunk-nav" role="group" aria-label="Hunk 块导航">
+            {!shouldSkipEditor && view.hunks.length > 0 && (
+              <div
+                ref={hunkStripRef}
+                className="diff-hunk-jump-strip"
+                role="navigation"
+                aria-label="改动块快速定位"
+              >
+                <span className="diff-hunk-jump-label">定位</span>
+                {view.hunks.map((h, idx) => (
                   <button
+                    key={h.id}
                     type="button"
-                    className="icon-btn icon-btn-sm"
-                    title="上一块改动 (Shift+F7)"
-                    aria-label="上一块改动"
-                    onClick={() => navigateHunk('prev')}
-                  >
-                    <ChevronUp size={13} />
-                  </button>
-                  <span className="diff-hunk-nav-label">
-                    第 {activeHunkIndex >= 0 ? activeHunkIndex + 1 : '—'}/{hunkCount} 块
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn icon-btn-sm"
-                    title="下一块改动 (F7)"
-                    aria-label="下一块改动"
-                    onClick={() => navigateHunk('next')}
-                  >
-                    <ChevronDown size={13} />
-                  </button>
-                </div>
-              )}
-
-              {canMutateSession && (
-                <>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy || !hasFileDiff}
-                    onClick={() => void runAction(onAcceptAll)}
-                  >
-                    <Check size={12} />
-                    全部接受
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={busy || !hasFileDiff || !allowRevert}
-                    title={
-                      allowRevert
-                        ? view.externalConflict
-                          ? '高危警告：检测到外部手改冲突，全部回撤将覆盖外部修改（自动备份至 trash/）'
-                          : '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
-                        : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
-                    }
-                    onClick={() => {
-                      if (!allowRevert) return
-                      void (async () => {
-                        const confirmed = await confirmAction(
-                          buildDiffRevertAllConfirmOptions(relPath, Boolean(view.externalConflict))
-                        )
-                        if (!confirmed) return
-                        await runAction(onRevertAll)
-                      })()
+                    className={`diff-hunk-chip ${activeHunkIndex === idx ? 'active' : ''}`}
+                    onClick={() => scrollToHunk(idx)}
+                    onContextMenu={(e) => {
+                      if (!onHeaderContextMenu) return
+                      onHeaderContextMenu(e, h.newStart)
                     }}
+                    title={`跳转到改动块 #${h.index + 1}（L${h.newStart} · -${h.oldLines}/+${h.newLines}）；右键可在外部 IDE 打开`}
                   >
-                    <RotateCcw size={12} />
-                    全部回撤
+                    <span className="diff-hunk-chip-idx">#{h.index + 1}</span>
+                    <span className="diff-hunk-chip-line">L{h.newStart}</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy || !view.canUndo}
-                    onClick={() => void runAction(onUndo)}
-                  >
-                    <Undo2 size={12} />
-                    Undo
-                  </button>
-                </>
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1212,70 +1395,6 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Per-Hunk Control Strip (clickable for smooth navigation; accept/revert when mutable) */}
-      {!shouldSkipEditor && view.hunks.length > 0 && (
-        <div ref={hunkStripRef} className="diff-hunk-strip">
-          <span
-            className="diff-hunk-strip-label"
-            title={
-              canMutateSession
-                ? '聚焦 Diff 时可用 F7/Shift+F7 切块，Alt+Enter 接受当前块，Alt+Backspace 回撤当前块'
-                : 'F7/Shift+F7 切换改动块'
-            }
-          >
-            {canMutateSession ? '逐块审阅：' : '改动块：'}
-          </span>
-          {view.hunks.map((h, idx) => (
-            <div
-              key={h.id}
-              className={`diff-hunk-chip ${activeHunkIndex === idx ? 'active' : ''}`}
-              onContextMenu={(e) => {
-                if (!onHeaderContextMenu) return
-                onHeaderContextMenu(e, h.newStart)
-              }}
-              title="点击平滑定位到此 Hunk；右键可在外部 IDE 打开"
-            >
-              <button
-                type="button"
-                className="diff-hunk-chip-jump"
-                onClick={() => scrollToHunk(idx)}
-              >
-                #{h.index + 1} (L{h.newStart} -{h.oldLines}/+{h.newLines})
-              </button>
-              {canMutateSession && (
-                <>
-                  <button
-                    type="button"
-                    className="ghost diff-hunk-accept-btn"
-                    disabled={busy}
-                    title="接受此 Hunk（合并进 Baseline · Alt+Enter）"
-                    onClick={() => void runAction(() => onAcceptHunk!(h.index))}
-                  >
-                    ✓
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost diff-hunk-revert-btn"
-                    disabled={busy || !allowRevert}
-                    title={
-                      allowRevert
-                        ? '回撤此 Hunk（反向写回磁盘，可 Undo · Alt+Backspace）'
-                        : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
-                    }
-                    onClick={() => {
-                      if (!allowRevert) return
-                      void runAction(() => onRevertHunk!(h.index))
-                    }}
-                  >
-                    ↩
-                  </button>
-                </>
-              )}
-            </div>
-          ))}
         </div>
       )}
 
@@ -1407,6 +1526,101 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
             onHeaderContextMenuRef.current(e, lineNo)
           }}
         />
+      )}
+
+      {/* Docked Bottom Review Bar: Hunk stepper & file-level Accept/Revert/Undo */}
+      {((!shouldSkipEditor && hunkCount > 0) || canMutateSession) && (
+        <div className="diff-footer-bar" role="toolbar" aria-label="Diff 底部审阅操作栏">
+          <div className="diff-footer-left">
+            {!shouldSkipEditor && hunkCount > 0 && (
+              <div className="diff-hunk-nav" role="group" aria-label="Hunk 块导航">
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm diff-hunk-nav-btn"
+                  title="上一块改动 (Shift+F7)"
+                  aria-label="上一块改动"
+                  onClick={() => navigateHunk('prev')}
+                >
+                  <ChevronUp size={13} />
+                </button>
+                <span className="diff-hunk-nav-label">
+                  第 {activeHunkIndex >= 0 ? activeHunkIndex + 1 : '—'}/{hunkCount} 块
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm diff-hunk-nav-btn"
+                  title="下一块改动 (F7)"
+                  aria-label="下一块改动"
+                  onClick={() => navigateHunk('next')}
+                >
+                  <ChevronDown size={13} />
+                </button>
+              </div>
+            )}
+
+            {canMutateSession && hunkCount > 0 ? (
+              <span className="diff-footer-hint">
+                <kbd>Alt+Enter</kbd> 接受 · <kbd>Alt+⌫</kbd> 撤回
+              </span>
+            ) : !canMutateSession && hunkCount > 0 ? (
+              <span className="diff-footer-hint">只读对比 · F7 切换改动块</span>
+            ) : null}
+          </div>
+
+          {canMutateSession && (
+            <div className="diff-footer-right">
+              <button
+                type="button"
+                className="diff-footer-btn diff-footer-btn--undo"
+                disabled={busy || !view.canUndo}
+                title="撤销上一次审阅写回操作"
+                onClick={() => void runAction(onUndo)}
+              >
+                <Undo2 size={13} />
+                <span>Undo</span>
+              </button>
+
+              <span className="diff-footer-sep" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="diff-footer-btn diff-footer-btn--revert"
+                disabled={busy || !hasFileDiff || !allowRevert}
+                title={
+                  allowRevert
+                    ? view.externalConflict
+                      ? '高危警告：检测到外部手改冲突，全部回撤将覆盖外部修改（自动备份至 trash/）'
+                      : '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
+                    : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+                }
+                onClick={() => {
+                  if (!allowRevert) return
+                  void (async () => {
+                    const confirmed = await confirmAction(
+                      buildDiffRevertAllConfirmOptions(relPath, Boolean(view.externalConflict))
+                    )
+                    if (!confirmed) return
+                    await runAction(onRevertAll)
+                  })()
+                }}
+              >
+                <RotateCcw size={13} />
+                <span>全部回撤</span>
+              </button>
+
+              <button
+                type="button"
+                className="diff-footer-btn diff-footer-btn--accept"
+                disabled={busy || !hasFileDiff}
+                title="接受当前文件的全部改动并更新 Session Baseline"
+                onClick={() => void runAction(onAcceptAll)}
+              >
+                <Check size={13} />
+                <span>全部接受</span>
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   )

@@ -501,6 +501,67 @@ export function resolveHunkAnchorLine(
   return Math.min(Math.max(1, rawStart || 1), safeDocLines)
 }
 
+export interface InlineHunkWidgetPlacement {
+  pos: number
+  side: number
+  anchorLine: number
+}
+
+/**
+ * Computes the CM6 block-widget anchor position and `side` for a DiffHunk's inline
+ * accept/revert toolbar so it sits directly at the TAIL (bottom) of the hunk:
+ * - Modified / inserted hunks (`newLines > 0`): `pos = doc.line(endLine).to`, `side: 1`
+ *   (`BlockType.WidgetAfter`), directly below the last changed line.
+ * - Pure deletions (`newLines === 0 && oldLines > 0`) within doc bounds:
+ *   `pos = doc.line(anchorLine).from`, `side: 0` (`BlockType.WidgetBefore`), which
+ *   sorts immediately AFTER CM6's `cm-deletedChunk` widget (`side: -1`) and above the
+ *   following unchanged line.
+ * - Pure deletions past the last line (EOF without trailing newline):
+ *   `pos = docLength`, `side: 1`.
+ */
+export function resolveInlineHunkWidgetPlacement(
+  hunk: Pick<DiffHunk, 'newStart' | 'newLines' | 'oldLines'>,
+  docLines: number,
+  getLineBounds: (lineNumber: number) => { from: number; to: number },
+  docLength: number
+): InlineHunkWidgetPlacement {
+  const safeDocLines = Math.max(1, Math.floor(docLines || 1))
+  const safeDocLength = Math.max(0, Math.floor(docLength || 0))
+  const rawStart = Number.isFinite(hunk.newStart) ? Math.floor(hunk.newStart) : 1
+
+  // Pure deletion (no new lines in disk doc)
+  if (hunk.newLines <= 0) {
+    if (hunk.oldLines > 0 && rawStart > safeDocLines) {
+      return {
+        pos: safeDocLength,
+        side: 1,
+        anchorLine: safeDocLines
+      }
+    }
+
+    const anchorLine = resolveHunkAnchorLine(hunk, safeDocLines)
+    const rawPos = getLineBounds(anchorLine).from
+    const pos = Math.min(Math.max(0, rawPos), safeDocLength)
+    return {
+      pos,
+      side: 0,
+      anchorLine
+    }
+  }
+
+  // Modification or pure insertion: anchor right after the last changed line
+  const startLine = resolveHunkAnchorLine(hunk, safeDocLines)
+  const endLine = Math.min(safeDocLines, Math.max(startLine, startLine + hunk.newLines - 1))
+  const rawPos = getLineBounds(endLine).to
+  const pos = Math.min(Math.max(0, rawPos), safeDocLength)
+
+  return {
+    pos,
+    side: 1,
+    anchorLine: endLine
+  }
+}
+
 /**
  * Resolves the previous or next changed file in the current session's diff list.
  */
