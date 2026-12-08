@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   deriveQuickApprovalRuleDraft,
   evaluateApproval,
@@ -72,6 +72,10 @@ class ApprovalMockAdapter implements IAgentAdapter {
     await new Promise<void>((resolve) => {
       this.pendingTurnResolvers.set(params.sessionId, resolve)
     })
+  }
+
+  hasActiveTurn(sessionId: string): boolean {
+    return this.callbacksBySession.has(sessionId) && this.pendingTurnResolvers.has(sessionId)
   }
 
   emitApproval(
@@ -540,7 +544,7 @@ describe('P7.5 SettingsStore, PatchbayCore auto-allow/audit & RemotePolicyGuard'
 
     // Start local turn
     const turnPromise = core.sendPrompt({ sessionId: session.id, text: 'run tests and edit UI' })
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(adapter.hasActiveTurn(session.id)).toBe(true), { timeout: 5000 })
 
     // 1) Matching session file rule -> auto-allowed immediately
     adapter.emitApproval(session.id, {
@@ -566,7 +570,7 @@ describe('P7.5 SettingsStore, PatchbayCore auto-allow/audit & RemotePolicyGuard'
       rawPayload: { command: 'git push origin main' }
     })
 
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(adapter.approvalResponses).toHaveLength(2), { timeout: 5000 })
 
     expect(adapter.approvalResponses).toEqual([
       { sessionId: session.id, requestId: 'req-file-ok', decision: 'allow' },
@@ -611,7 +615,7 @@ describe('P7.5 SettingsStore, PatchbayCore auto-allow/audit & RemotePolicyGuard'
       { sessionId: session.id, text: 'remote run' },
       { isRemoteTriggered: true }
     )
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(adapter.hasActiveTurn(session.id)).toBe(true), { timeout: 5000 })
     adapter.emitApproval(session.id, {
       requestId: 'req-remote-blocked',
       kind: 'command',

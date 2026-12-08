@@ -118,7 +118,12 @@ async function conversation(options: HeartbeatOptions = {}) {
   const agent = engine()
   const core = host({ adapters: { agy: agent.adapter } })
   const project = core.createProject({ rootPath: tempDir() })
-  const { id } = core.createSession({ projectId: project.id, engine: 'agy', mode: 'approve-edits' })
+  const { id } = core.createSession({
+    projectId: project.id,
+    engine: 'agy',
+    mode: 'approve-edits',
+    title: 'ws-sync-session'
+  })
   await core.sendPrompt({ sessionId: id, text: 'persisted test message' })
   const { port } = await core.gateway.start({ port: 0 })
   const { transport, wire } = link(core, options)

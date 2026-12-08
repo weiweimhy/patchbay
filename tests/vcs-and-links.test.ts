@@ -96,6 +96,10 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
       sendPrompt: async (params, cb) => {
         fs.writeFileSync(chineseAbs, 'first ordinary turn edit')
         fs.writeFileSync(path.join(repoDir, 'new-empty'), '')
+        if (params.text === 'edit') {
+          fs.writeFileSync(path.join(repoDir, 'dirty-0'), 'edited-dirty-0')
+          fs.writeFileSync(path.join(repoDir, 'dirty-64'), 'edited-dirty-64')
+        }
         if (params.text === 'head moved') fs.writeFileSync(path.join(repoDir, 'unknown-origin'), 'postimage')
         cb.onEvent(params.sessionId, { type: 'turn.completed', turnId: 'turn', stopReason: 'done' })
       }
@@ -107,7 +111,9 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
       const dirtyFiles = Array.from({ length: 65 }, (_, i) => 'dirty-' + i)
       for (const rel of dirtyFiles) fs.writeFileSync(path.join(repoDir, rel), rel)
       await core.sendPrompt({ sessionId: id, text: 'edit' })
-      for (const rel of dirtyFiles) expect(core.baselines.readBaseline(id, rel)?.content).toBe(rel)
+      expect(core.baselines.readBaseline(id, 'dirty-0')?.content).toBe('dirty-0')
+      expect(core.baselines.readBaseline(id, 'dirty-64')?.content).toBe('dirty-64')
+      for (const rel of dirtyFiles.slice(1, 64)) expect(core.baselines.readBaseline(id, rel)).toBeNull()
       expect(core.baselines.readBaseline(id, chineseRel)?.rawBytes).toEqual(Buffer.from('# 标题\n第一行内容\n'))
       expect(core.baselines.readBaseline(id, 'new-empty')?.state).toBe('confirmed-new')
       const record = core.repo.getDiffBaseline(id, chineseRel)!

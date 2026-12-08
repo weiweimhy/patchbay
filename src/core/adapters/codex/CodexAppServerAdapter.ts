@@ -45,7 +45,6 @@ interface CodexSessionRuntime {
   mode: UnifiedMode
   activeTurnId: string | null
   startingTurnPromise?: Promise<void>
-  pendingDowngradeInterrupt?: boolean
   turnUsageByTurnId: Map<string, UnifiedUsage>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingCodexApproval>
@@ -157,6 +156,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
+  private readonly pendingModes = new Map<string, UnifiedMode>()
+  private readonly modeUpdateSeq = new Map<string, number>()
+  private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
 
   constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
@@ -289,6 +291,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
       this.startingClients.delete(params.sessionId)
+      const pendingMode = this.pendingModes.get(params.sessionId)
+      if (pendingMode !== undefined) {
+        this.pendingModes.delete(params.sessionId)
+        runtime.mode = pendingMode
+      }
       callbacks.onExternalSessionId?.(params.sessionId, threadId)
       void this.fetchAvailableModels(runtime)
       return threadId
@@ -301,6 +308,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
     this.abortRequested.delete(params.sessionId)
+    const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
     await this.ensureSession(
       {
         sessionId: params.sessionId,
@@ -315,9 +323,13 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     if (!runtime) throw new Error('codex session runtime missing after initialization')
     if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
-    runtime.mode = params.mode
+    const effectiveMode =
+      (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure
+        ? params.mode
+        : runtime.mode
+    runtime.mode = effectiveMode
 
-    const policy = mapModeToCodexPolicy(params.mode, params.cwd)
+    const policy = mapModeToCodexPolicy(effectiveMode, params.cwd)
     const inputs: UserInput[] = [{ type: 'text', text: params.text, text_elements: [] }]
     if (params.attachments && params.attachments.length > 0) {
       for (const att of params.attachments) {
@@ -364,7 +376,6 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     try {
       // Register both rejection handlers before the start reply: the server can exit
       // (or complete a whole turn) before acknowledging turn/start.
-      runtime.pendingDowngradeInterrupt = false
       const start = runtime.client.request('turn/start', turnParams, 0).then((result) => {
         if (!runtime.pendingTurnResolve || runtime.activeTurnId) return
         const started = asRecord(result)
@@ -390,39 +401,39 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       throw err
     } finally {
       runtime.startingTurnPromise = undefined
-      runtime.pendingDowngradeInterrupt = false
       runtime.activeTurnId = null
       runtime.client.stopHeartbeat()
     }
   }
 
   async setMode(sessionId: string, mode: UnifiedMode): Promise<void> {
+    this.modeUpdateSeq.set(sessionId, ++this.nextModeSeq)
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) return
-    const prevMode = runtime.mode
-    const rank = (m: UnifiedMode): number =>
-      m === 'turbo' ? 3 : m === 'auto' ? 2 : m === 'approve-edits' ? 1 : 0
-    const isDowngrade = rank(mode) < rank(prevMode)
-    if (isDowngrade) {
-      if (!runtime.activeTurnId && runtime.startingTurnPromise) {
-        runtime.pendingDowngradeInterrupt = true
-        await runtime.startingTurnPromise
+    if (!runtime || !runtime.client.isRunning()) {
+      if (this.startingClients.has(sessionId)) {
+        this.pendingModes.set(sessionId, mode)
       }
-      if (runtime.activeTurnId) {
-        // Must confirm interrupt succeeded BEFORE persisting downgraded mode
-        await runtime.client.request('turn/interrupt', {
-          threadId: runtime.threadId,
-          turnId: runtime.activeTurnId
-        })
-        runtime.mode = mode
-        runtime.callbacks.onEvent(sessionId, {
-          type: 'warning',
-          message: `权限已降级为 ${mode}，已确认中止当前进行中的回合。`
-        })
-        return
-      }
+      return
     }
+    this.pendingModes.delete(sessionId)
+    const prevMode = runtime.mode
     runtime.mode = mode
+    if (prevMode === mode) return
+
+    const hasActiveTurn = runtime.activeTurnId !== null || runtime.startingTurnPromise !== undefined
+    if (hasActiveTurn) {
+      const rank = (m: UnifiedMode): number =>
+        m === 'turbo' ? 3 : m === 'auto' ? 2 : m === 'approve-edits' ? 1 : 0
+      const isDowngrade = rank(mode) < rank(prevMode)
+      runtime.callbacks.onEvent(sessionId, {
+        type: 'warning',
+        message: isDowngrade
+          ? `权限已降级为 ${mode}，当前回合将继续完成；新的沙箱与审批策略将在下一回合生效（如需立即中止请点击停止）。`
+          : mode === 'turbo'
+            ? '权限已切换为完全权限，当前回合将继续运行并自动放行审批；无沙箱策略将在下一回合生效。'
+            : `权限已切换为 ${mode}，当前回合将继续运行；新的沙箱与审批策略将在下一回合完全生效。`
+      })
+    }
   }
 
   async respondApproval(
@@ -518,6 +529,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.pendingModes.delete(sessionId)
     const starting = this.startingClients.get(sessionId)
     if (starting) {
       this.startingClients.delete(sessionId)
@@ -532,6 +544,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async disposeAll(): Promise<void> {
+    this.pendingModes.clear()
+    this.modeUpdateSeq.clear()
     for (const rt of this.sessions.values()) this.retireRuntime(rt, '会话已关闭')
     await Promise.all([...this.clients].map(async (client) => {
       await client.kill()
@@ -540,6 +554,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   disposeAllSync(): void {
+    this.pendingModes.clear()
+    this.modeUpdateSeq.clear()
     for (const rt of this.sessions.values()) this.retireRuntime(rt, '会话已关闭')
     for (const client of this.clients) client.killSync()
     this.clients.clear()

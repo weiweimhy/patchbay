@@ -40,6 +40,7 @@ interface AgySessionRuntime {
   externalSessionId: string
   mode: UnifiedMode
   turboProcess: boolean
+  availableModes: string[]
   supportsImagePrompt: boolean
   confirmedModel: string | null
   latestContextUsed?: number
@@ -103,12 +104,28 @@ export function mapModeToAgyAcp(mode: UnifiedMode): string {
     case 'read-only':
       return 'plan'
     case 'auto':
-    case 'turbo':
       return 'auto'
+    case 'turbo':
     case 'approve-edits':
     default:
       return 'default'
   }
+}
+
+export function isAgyAutoModeUnavailableError(message: string): boolean {
+  return /auto mode is not available|needs the os terminal sandbox|may not be rolled out/i.test(
+    message
+  )
+}
+
+function buildAgyAutoFallbackModes(availableModes: readonly string[]): string[] {
+  if (availableModes.length === 0) {
+    return ['accept-edits', 'default']
+  }
+  const candidates: string[] = []
+  if (availableModes.includes('accept-edits')) candidates.push('accept-edits')
+  if (availableModes.includes('default')) candidates.push('default')
+  return candidates.length > 0 ? candidates : ['default']
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -286,6 +303,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
   // Includes clients that are still handshaking or waiting for their tree to exit.
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
   private readonly pendingModes = new Map<string, UnifiedMode>()
+  private readonly modeUpdateSeq = new Map<string, number>()
+  private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
@@ -415,6 +434,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         externalSessionId,
         mode: params.mode,
         turboProcess: wantTurbo,
+        availableModes: this.extractAvailableModes(sessionResult),
         supportsImagePrompt: extractAgyImagePromptCapability(initResult),
         confirmedModel: null,
         callbacks,
@@ -474,6 +494,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
     this.abortRequested.delete(params.sessionId)
+    const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
     await this.ensureSession(
       {
         sessionId: params.sessionId,
@@ -489,7 +510,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
 
-    if (runtime.mode !== params.mode) {
+    if (
+      (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
+      runtime.mode !== params.mode
+    ) {
       await this.applyMode(runtime, params.mode)
     }
 
@@ -575,6 +599,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async setMode(sessionId: string, mode: UnifiedMode): Promise<void> {
+    this.modeUpdateSeq.set(sessionId, ++this.nextModeSeq)
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning()) {
       if (this.startingClients.has(sessionId)) {
@@ -585,10 +610,19 @@ export class AgyAcpAdapter implements IAgentAdapter {
     this.pendingModes.delete(sessionId)
     const wantTurbo = mode === 'turbo'
     if (runtime.turboProcess !== wantTurbo) {
-      const { cwd, externalSessionId, confirmedModel, callbacks, hasActiveTurn, turboProcess: wasTurbo } = runtime
-      if (hasActiveTurn) {
-        runtime.client.notify('session/cancel', { sessionId: externalSessionId })
+      if (runtime.hasActiveTurn) {
+        // Never kill an active turn to swap CLI process flags; apply ACP mode + runtime lock
+        // live now, and let ensureSession respawn with the new process flags on the next turn.
+        await this.applyMode(runtime, mode)
+        runtime.callbacks.onEvent(sessionId, {
+          type: 'warning',
+          message: wantTurbo
+            ? '权限已切换为完全权限，当前回合将继续运行并自动放行审批；无沙箱进程将在下一回合自动切换。'
+            : `权限已切换为 ${mode}，当前回合将继续运行；沙箱隔离进程将在下一回合自动切回（如需立即中止请点击停止）。`
+        })
+        return
       }
+      const { cwd, externalSessionId, confirmedModel, callbacks } = runtime
       const expectedGen = (this.closedGenerations.get(sessionId) ?? 0) + 1
       await this.closeSession(sessionId)
       if (this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== expectedGen) {
@@ -604,12 +638,6 @@ export class AgyAcpAdapter implements IAgentAdapter {
         },
         callbacks
       )
-      if (hasActiveTurn && wasTurbo && !wantTurbo) {
-        callbacks.onEvent(sessionId, {
-          type: 'warning',
-          message: `权限已从完全权限降级为 ${mode}，已中止当前回合以切换回沙箱进程。`
-        })
-      }
       return
     }
     await this.applyMode(runtime, mode)
@@ -762,6 +790,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   async disposeAll(): Promise<void> {
     this.disposed = true
     this.pendingModes.clear()
+    this.modeUpdateSeq.clear()
     for (const rt of this.sessions.values()) {
       this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
       this.retireRuntime(rt)
@@ -775,6 +804,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   disposeAllSync(): void {
     this.disposed = true
     this.pendingModes.clear()
+    this.modeUpdateSeq.clear()
     for (const rt of this.sessions.values()) {
       this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
       this.retireRuntime(rt)
@@ -785,6 +815,21 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   private async applyMode(runtime: AgySessionRuntime, mode: UnifiedMode): Promise<void> {
     const acpMode = mapModeToAgyAcp(mode)
+
+    // In sandboxed `auto` mode, if agy explicitly omits `auto` from advertised availableModes,
+    // immediately fall back to a stricter writable mode instead of failing the session.
+    if (
+      mode === 'auto' &&
+      runtime.availableModes.length > 0 &&
+      !runtime.availableModes.includes('auto')
+    ) {
+      const applied = await this.tryApplyAutoFallback(
+        runtime,
+        '当前 agy 会话未开放 auto 模式'
+      )
+      if (applied) return
+    }
+
     try {
       await runtime.client.request('session/set_mode', {
         sessionId: runtime.externalSessionId,
@@ -792,11 +837,40 @@ export class AgyAcpAdapter implements IAgentAdapter {
       })
       runtime.mode = mode
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err)
+      // Only fall back for `auto` when agy reports Auto mode is unavailable (sandbox/rollout);
+      // never silently weaken `read-only` (`plan`) or swallow unrelated transport errors.
+      if (mode === 'auto' && isAgyAutoModeUnavailableError(errMsg)) {
+        const applied = await this.tryApplyAutoFallback(runtime, errMsg)
+        if (applied) return
+      }
       // Only silently tolerate on initial startup; explicit downgrade/change MUST surface failure
-      throw new Error(
-        `agy 切换权限模式至 ${mode} 失败：${err instanceof Error ? err.message : String(err)}`
-      )
+      throw new Error(`agy 切换权限模式至 ${mode} 失败：${errMsg}`)
     }
+  }
+
+  private async tryApplyAutoFallback(
+    runtime: AgySessionRuntime,
+    reason: string
+  ): Promise<boolean> {
+    const fallbackCandidates = buildAgyAutoFallbackModes(runtime.availableModes)
+    for (const fallbackModeId of fallbackCandidates) {
+      try {
+        await runtime.client.request('session/set_mode', {
+          sessionId: runtime.externalSessionId,
+          modeId: fallbackModeId
+        })
+        runtime.mode = 'auto'
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'warning',
+          message: `agy 当前环境不可用 auto 模式（${reason}），已自动回退为 ${fallbackModeId} 模式继续执行。`
+        })
+        return true
+      } catch {
+        // Try next stricter fallback mode
+      }
+    }
+    return false
   }
 
   private handleSessionUpdate(runtime: AgySessionRuntime, rawParams: unknown): void {
@@ -845,6 +919,31 @@ export class AgyAcpAdapter implements IAgentAdapter {
             contextWindow: runtime.latestContextWindow
           }
         })
+        break
+      }
+      case 'available_commands_update': {
+        const rawList = Array.isArray(update.availableCommands)
+          ? update.availableCommands
+          : Array.isArray(update.available_commands)
+            ? update.available_commands
+            : []
+        const commands = rawList
+          .map((item) => {
+            const rec = asRecord(item)
+            const name = typeof rec.name === 'string' ? rec.name.trim() : ''
+            const description =
+              typeof rec.description === 'string' && rec.description.trim()
+                ? rec.description.trim()
+                : undefined
+            return name ? { name, description } : null
+          })
+          .filter((c): c is { name: string; description: string | undefined } => c !== null)
+        if (commands.length > 0) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'session.meta',
+            commands
+          })
+        }
         break
       }
       case 'session_info_update':
@@ -1023,6 +1122,27 @@ export class AgyAcpAdapter implements IAgentAdapter {
       summary: allowOpt ? toolTitle : `${toolTitle}（未提供一次性允许选项，放行将取消请求）`,
       rawPayload: { kind, summary: toolTitle }
     })
+  }
+
+  private extractAvailableModes(sessionResult: Record<string, unknown>): string[] {
+    const modesObj = asRecord(sessionResult.modes)
+    const list = Array.isArray(modesObj.availableModes)
+      ? modesObj.availableModes
+      : Array.isArray(sessionResult.availableModes)
+        ? sessionResult.availableModes
+        : []
+    const result: string[] = []
+    for (const item of list) {
+      const rec = asRecord(item)
+      const id =
+        typeof rec.id === 'string'
+          ? rec.id
+          : typeof rec.modeId === 'string'
+            ? rec.modeId
+            : ''
+      if (id && !result.includes(id)) result.push(id)
+    }
+    return result
   }
 
   private extractAvailableModels(sessionResult: Record<string, unknown>): ModelOption[] {

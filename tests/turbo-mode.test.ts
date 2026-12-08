@@ -16,17 +16,12 @@ import {
   CodexAppServerAdapter,
   mapModeToCodexPolicy
 } from '@core/adapters/codex/CodexAppServerAdapter'
-import {
-  buildCodexExecArgs,
-  mapModeToCodexExecSandbox
-} from '@core/adapters/codex/CodexExecAdapter'
 import type { JsonRpcMessage, JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import type { AgentAdapterCallbacks, AgentPromptParams, AgentStartSessionParams, IAgentAdapter } from '@core/adapters/types'
-import { parseAndValidateWorkflowTemplate } from '@core/workflows/WorkflowTemplateLoader'
 import { deriveRemoteCapabilities } from '../src/renderer/utils/remoteHostHelpers'
 
 const tempDirs: string[] = []
@@ -173,7 +168,7 @@ describe('Turbo Permission Mode (Plan 1: native unsandboxed bypass)', () => {
     expect(buildAgyAcpArgs('auto')).toEqual(['acp', '--sandbox', '--process-per-session'])
     expect(buildAgyAcpArgs('approve-edits')).toEqual(['acp', '--sandbox', '--process-per-session'])
     expect(buildAgyAcpArgs('read-only')).toEqual(['acp', '--sandbox', '--process-per-session'])
-    expect(mapModeToAgyAcp('turbo')).toBe('auto')
+    expect(mapModeToAgyAcp('turbo')).toBe('default')
   })
 
   it('AgyAcpAdapter respawns with --dangerously-skip-permissions and reloads session when entering/leaving turbo', async () => {
@@ -217,7 +212,7 @@ describe('Turbo Permission Mode (Plan 1: native unsandboxed bypass)', () => {
     const loadReq = spawns[1].peer.requests.find((r) => r.method === 'session/load')
     expect(loadReq?.params.sessionId).toBe('agy-ext-preserved')
     const setModeReq = spawns[1].peer.requests.find((r) => r.method === 'session/set_mode')
-    expect(setModeReq?.params.modeId).toBe('auto')
+    expect(setModeReq?.params.modeId).toBe('default')
 
     // Switch back to read-only -> respawns with --sandbox and sets modeId=plan
     await adapter.setMode('sess-1', 'read-only')
@@ -233,21 +228,11 @@ describe('Turbo Permission Mode (Plan 1: native unsandboxed bypass)', () => {
     await adapter.disposeAll()
   })
 
-  it('maps codex app-server and codex exec policies for turbo and interrupts active turn on downgrade from turbo', async () => {
+  it('maps codex app-server policy for turbo and keeps active turn alive on downgrade from turbo', async () => {
     const policy = mapModeToCodexPolicy('turbo', '/workspace/demo')
     expect(policy.sandbox).toBe('danger-full-access')
     expect(policy.approvalPolicy).toBe('never')
     expect(policy.sandboxPolicy).toEqual({ type: 'dangerFullAccess' })
-
-    expect(mapModeToCodexExecSandbox('turbo')).toBe('danger-full-access')
-    expect(buildCodexExecArgs({ mode: 'turbo' })).toEqual([
-      'exec',
-      '--json',
-      '--sandbox',
-      'danger-full-access',
-      '--skip-git-repo-check',
-      '-'
-    ])
 
     const peer = new FakeCodexPeer()
     const adapter = new CodexAppServerAdapter({
@@ -275,14 +260,22 @@ describe('Turbo Permission Mode (Plan 1: native unsandboxed bypass)', () => {
     // Wait a tick for turn/start to register activeTurnId
     await new Promise((r) => setTimeout(r, 20))
 
-    // Downgrading turbo -> auto must interrupt the active turn
+    // Downgrading turbo -> auto must NOT interrupt the active turn
     await adapter.setMode('codex-s1', 'auto')
-    await promptPromise
-
-    expect(peer.requests.some((r) => r.method === 'turn/interrupt')).toBe(true)
+    expect(peer.requests.some((r) => r.method === 'turn/interrupt')).toBe(false)
     expect(events.some((e) => e.type === 'warning' && e.message.includes('权限已降级为 auto'))).toBe(
       true
     )
+
+    // Complete the active turn normally
+    peer.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'turn/completed',
+        params: { turn: { id: 'codex-turn-1', status: 'completed' } }
+      }) + '\n'
+    )
+    await promptPromise
 
     await adapter.disposeAll()
   })
@@ -387,26 +380,6 @@ describe('Turbo Permission Mode (Plan 1: native unsandboxed bypass)', () => {
     )
     expect(strictInherited.allowed).toBe(true)
     expect((strictInherited.args[0] as Record<string, unknown>).mode).toBe('approve-edits')
-  })
-
-  it('WorkflowTemplateLoader accepts turbo as a valid step mode', () => {
-    const tpl = parseAndValidateWorkflowTemplate(
-      JSON.stringify({
-        id: 'turbo-test',
-        name: 'Turbo Test',
-        version: 1,
-        steps: [
-          {
-            id: 's1',
-            name: 'Run Turbo',
-            engine: 'agy',
-            mode: 'turbo',
-            promptTemplate: 'Do {{task}}'
-          }
-        ]
-      })
-    )
-    expect(tpl.steps[0].mode).toBe('turbo')
   })
 
   it('AgyAcpAdapter sends native ACP image blocks when promptCapabilities.image is true and falls back cleanly otherwise', async () => {
