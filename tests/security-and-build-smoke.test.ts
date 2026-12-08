@@ -11,7 +11,6 @@ import {
   CodexAppServerAdapter,
   mapModeToCodexPolicy
 } from '@core/adapters/codex/CodexAppServerAdapter'
-import { buildCodexExecArgs } from '@core/adapters/codex/CodexExecAdapter'
 import type { JsonRpcMessage, JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
 import { PatchbayDatabase } from '@core/db/Database'
 import { PatchbayRepository } from '@core/db/repositories'
@@ -169,21 +168,13 @@ function createMockHostAndGuest(initialGuestUrl: string) {
 }
 
 describe('P3.2.3 Security Gate Regressions', () => {
-  it('hard-enforces read-only mode lock across AgyAcpAdapter, CodexAppServerAdapter, and CodexExecAdapter', async () => {
+  it('hard-enforces read-only mode lock across AgyAcpAdapter and CodexAppServerAdapter', async () => {
     expect(mapModeToAgyAcp('read-only')).toBe('plan')
     expect(mapModeToCodexPolicy('read-only', 'D:\\repo')).toEqual({
       sandbox: 'read-only',
       approvalPolicy: 'on-request',
       sandboxPolicy: { type: 'readOnly', networkAccess: false }
     })
-    expect(buildCodexExecArgs({ mode: 'read-only' })).toEqual([
-      'exec',
-      '--json',
-      '--sandbox',
-      'read-only',
-      '--skip-git-repo-check',
-      '-'
-    ])
 
     // 1. Live AgyAcpAdapter read-only permission interception
     const agyChild = new ScriptedRpcChild((msg, self) => {

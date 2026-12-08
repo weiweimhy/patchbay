@@ -6,7 +6,6 @@ import { PassThrough } from 'node:stream'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ModelOption, UnifiedEvent } from '@shared/events'
 import { CodexAppServerAdapter } from '@core/adapters/codex/CodexAppServerAdapter'
-import { buildCodexExecArgs } from '@core/adapters/codex/CodexExecAdapter'
 import type { JsonRpcMessage, JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
 import { ModelDiscoveryService, parseAgyModelsOutput } from '@core/services/ModelDiscoveryService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
@@ -459,17 +458,5 @@ describe('Codex model/list & engine-level model cache', () => {
       model: 'gpt-6.2-sol',
       thoughtLevel: 'xhigh'
     })
-    expect(buildCodexExecArgs({ mode: 'read-only', model: 'gpt-6.2-sol::high' })).toEqual([
-      'exec',
-      '--json',
-      '--sandbox',
-      'read-only',
-      '--skip-git-repo-check',
-      '--model',
-      'gpt-6.2-sol',
-      '-c',
-      'model_reasoning_effort="high"',
-      '-'
-    ])
   })
 })

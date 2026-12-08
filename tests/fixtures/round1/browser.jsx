@@ -8,7 +8,7 @@ import { RemotePairingGate } from '../../../src/renderer/mobile/RemotePairingGat
 import { saveStoredMobileCredential } from '../../../src/renderer/mobile/mobileCredentials'
 import { useWorkspaceStore as workspace } from '../../../src/renderer/stores/workspaceStore'
 import { useChatStore as chat } from '../../../src/renderer/stores/chatStore'
-import { useWorkflowStore as workflow } from '../../../src/renderer/stores/workflowStore'
+import { useHandoffStore as handoff } from '../../../src/renderer/stores/handoffStore'
 import { exchangePairingCode } from '../../../src/renderer/utils/remoteHostHelpers'
 import { createDesktopGatewaySocket, pairDesktopGateway, setActiveTransport } from '../../../src/renderer/transport/ElectronIpcTransport'
 import { WebSocketTransport } from '../../../src/renderer/transport/WebSocketTransport'
@@ -127,10 +127,7 @@ window.checkMobile = async () => {
   await fresh
   check(workspace.getState().selectedProjectId === 'one' && !workspace.getState().activeSessionId, 'bootstrap validates ownership')
 
-  workflow.getState().resetSessionCursor('one', 500, 'old')
-  workflow.getState().resetSessionCursor('one', 0, 'new')
-  workflow.getState().handleEnvelope({ sessionId: 'one', seq: 1, event: { type: 'text.delta', text: 'new' } })
-  check(workflow.getState().lastSeqBySession.one === 1, 'workflow cursor reset on epoch change')
+  handoff.setState({ handoffsBySession: { one: [{ sessionId: 'one', fileName: 'h.md', filePath: '/tmp/h.md', size: 1, updatedAt: 1 }] } })
   return true
 }
 
@@ -140,5 +137,5 @@ window.checkSignOut = async credential => {
   ;(await until(() => button('test logout'), 'mobile gateway authentication')).click()
   await until(() => !button('test logout'), 'teardown')
   check(!workspace.getState().projects.length && !Object.keys(chat.getState().messagesBySession).length &&
-    !Object.keys(workflow.getState().lastSeqBySession).length, 'logout clears business stores')
+    !Object.keys(handoff.getState().handoffsBySession).length, 'logout clears business stores')
 }

@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CodexExecAdapter } from '@core/adapters/codex/CodexExecAdapter'
 import type { IAgentAdapter } from '@core/adapters/types'
 import { AutoCompactService, evaluateAutoCompact } from '@core/compact/AutoCompactService'
 import { DEFAULT_AUTO_COMPACT, DEFAULT_TTL_POLICY, SettingsStore } from '@core/config/SettingsStore'
@@ -19,8 +18,6 @@ import { TtlCleanupService } from '@core/ttl/TtlCleanupService'
 import { GitProvider } from '@core/vcs/GitProvider'
 import { decodeXmlEntities, parseSvnStatusXml } from '@core/vcs/SvnProvider'
 import { VcsService } from '@core/vcs/VcsService'
-import { WorkflowOrchestrator } from '@core/workflows/WorkflowOrchestrator'
-import { parseAndValidateWorkflowTemplate, WorkflowTemplateLoader } from '@core/workflows/WorkflowTemplateLoader'
 import type { UnifiedEvent } from '@shared/events'
 
 const temps: string[] = []
@@ -151,6 +148,8 @@ describe('Baseline mutations and history', () => {
       await expect(diff[op](id, root, 'binary', 0)).rejects.toThrow(/二进制/)
     }
     expect(fs.readFileSync(file)).toEqual(bytes)
+    // Mutate binary file after verifying writeback guards so listSessionDiffs exercises real binary changes
+    fs.writeFileSync(file, Buffer.from([0, 0xfe, 0xff, 0x01]))
     const deleted = path.join(root, 'deleted')
     fs.writeFileSync(deleted, 'first\nsecond\n')
     diff.captureBaseline(id, root, 'deleted')
@@ -332,97 +331,6 @@ function scriptedAdapter(sendPrompt: IAgentAdapter['sendPrompt']): IAgentAdapter
     compactSession: async () => ({ method: 'mock' }), closeSession: async () => {}, disposeAll: async () => {}
   }
 }
-
-function step(id: string, fields: Record<string, unknown> = {}) {
-  return { id, name: id, mode: 'read-only', engine: 'agy', promptTemplate: id, ...fields }
-}
-function workflowTemplate(steps: ReturnType<typeof step>[]) {
-  return { id: 'boundary', name: '边界', version: 1, steps }
-}
-async function startWorkflow(steps: ReturnType<typeof step>[], adapter: IAgentAdapter) {
-  const { paths, repo, id } = fixture()
-  paths.ensureBaseDirs()
-  fs.writeFileSync(path.join(paths.workflowsDir, 'boundary.json'), JSON.stringify(workflowTemplate(steps)))
-  const workflow = new WorkflowOrchestrator({
-    repo, templateLoader: new WorkflowTemplateLoader(paths), handoffs: new HandoffStore(paths),
-    adapters: { agy: adapter, codex: scriptedAdapter(async () => {}) },
-    codexExec: new CodexExecAdapter(), emitEvent: () => {}
-  })
-  const run = await workflow.startWorkflow({ sessionId: id, templateId: 'boundary', taskPrompt: '检查' })
-  return { workflow, runId: run.runId }
-}
-
-describe('Workflow execution boundaries', () => {
-  it.each([
-    ['duplicate ID', workflowTemplate([step('a'), step('a')]), /重复步骤 id/],
-    ['output collision', workflowTemplate([step('a', { outputFileName: 'Out.md' }), step('b', { outputFileName: 'OUT.md' })]), /重复的 outputFileName/],
-    ['overlong ID', workflowTemplate([step('x'.repeat(65))]), /id 非法/],
-    ['invalid mode', workflowTemplate([step('a', { mode: 'sometimes' })]), /mode 必须/],
-    ['invalid boolean', workflowTemplate([step('a', { continueOnError: 1 })]), /布尔值/],
-    ['wrong version', { ...workflowTemplate([step('a')]), version: '1' }, /version/]
-  ] as const)('rejects %s during template loading', (_, template, message) => {
-    expect(() => parseAndValidateWorkflowTemplate(JSON.stringify(template))).toThrow(message)
-  })
-
-  it.each([true, false])('continues beyond a failed parallel batch only when continueOnError=%s', async allow => {
-    const calls: string[] = []
-    const adapter = scriptedAdapter(async p => {
-      calls.push(p.text)
-      if (p.text === 'fail') throw new Error('step failed')
-    })
-    const { workflow, runId } = await startWorkflow([
-      step('fail', { parallelGroup: 'p', continueOnError: allow }),
-      step('sibling', { parallelGroup: 'p' }), step('next')
-    ], adapter)
-    try {
-      const result = await workflow.waitForRun(runId)
-      expect(result?.status).toBe(allow ? 'completed' : 'failed')
-      expect(result?.steps.map(s => s.status)).toEqual(['failed', 'completed', allow ? 'completed' : 'skipped'])
-      expect(calls.some(p => p === 'next')).toBe(allow)
-    } finally { await workflow.dispose() }
-  })
-
-  it('aborts the active adapter step and never executes skipped downstream steps', async () => {
-    let release!: () => void
-    const running = new Promise<void>(resolve => { release = resolve })
-    let started!: () => void
-    const entered = new Promise<void>(resolve => { started = resolve })
-    const calls: string[] = []
-    const adapter = scriptedAdapter(async p => {
-      calls.push(p.text)
-      started()
-      await running
-    })
-    adapter.abortTurn = vi.fn(async () => { release() })
-    const { workflow, runId } = await startWorkflow([step('running'), step('next')], adapter)
-    try {
-      await entered
-      const result = await workflow.abortWorkflow(runId)
-      expect(result.status).toBe('aborted')
-      expect(result.steps.map(s => s.status)).toEqual(['aborted', 'skipped'])
-      expect(adapter.abortTurn).toHaveBeenCalledTimes(1)
-      expect(calls).toEqual(['running'])
-    } finally { release(); await workflow.dispose() }
-  })
-
-  it('retries only the failed step with the original upstream handoff', async () => {
-    const calls: string[] = []
-    const adapter = scriptedAdapter(async (p, cb) => {
-      calls.push(p.text)
-      if (p.text === 'draft') cb.onEvent(p.sessionId, { type: 'text.delta', text: '原始交接' })
-      else if (calls.length === 2) throw new Error('retry me')
-    })
-    const { workflow, runId } = await startWorkflow([
-      step('draft'), step('review', { promptTemplate: 'review {{step:draft}}' })
-    ], adapter)
-    try {
-      expect((await workflow.waitForRun(runId))?.status).toBe('failed')
-      await workflow.retryStep(runId, 'review')
-      expect((await workflow.waitForRun(runId))?.status).toBe('completed')
-      expect(calls).toEqual(['draft', 'review 原始交接', 'review 原始交接'])
-    } finally { await workflow.dispose() }
-  })
-})
 
 it.each(['read-only', 'approve-edits'] as const)('enforces current DB mode when a %s session requests approval', async mode => {
   const events: UnifiedEvent[] = []

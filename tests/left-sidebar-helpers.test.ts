@@ -7,8 +7,11 @@ import {
   computeProjectReorderItems,
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
+  formatCollapsedStatusSummaryTooltip,
   parseSessionTagsInput,
   resolveBatchMoveTargetGroups,
+  resolveEffectiveSessionStatus,
+  resolveSessionRowStatusMeta,
   resolveSessionStatusVisual,
   resolveVisibleTagStrip,
   sortProjectGroupsByOrder,
@@ -263,6 +266,57 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
         unread: 1
       })
     })
+
+    it('derives prominent row classes, badges, live sending overlay, and collapsed summary tooltips', () => {
+      expect(
+        resolveEffectiveSessionStatus({ id: 's-1', status: 'idle', unread: true }, { 's-1': true })
+      ).toEqual({ status: 'running', unread: false })
+      // waiting-approval takes precedence over optimistic sending state
+      expect(
+        resolveEffectiveSessionStatus(
+          { id: 's-2', status: 'waiting-approval', unread: false },
+          { 's-2': true }
+        )
+      ).toEqual({ status: 'waiting-approval', unread: false })
+
+      expect(resolveSessionRowStatusMeta({ status: 'running', unread: false })).toMatchObject({
+        dotClass: 'running',
+        rowClass: 'is-running',
+        badgeText: '运行中',
+        isRunning: true,
+        isUnread: false
+      })
+      expect(resolveSessionRowStatusMeta({ status: 'completed-unread', unread: true })).toMatchObject({
+        dotClass: 'completed-unread',
+        rowClass: 'is-completed-unread',
+        badgeText: '未读',
+        isRunning: false,
+        isUnread: true
+      })
+      expect(resolveSessionRowStatusMeta({ status: 'idle', unread: true })).toMatchObject({
+        dotClass: 'completed-unread',
+        rowClass: 'is-completed-unread',
+        badgeText: '未读',
+        isUnread: true
+      })
+      expect(resolveSessionRowStatusMeta({ status: 'idle', unread: false })).toMatchObject({
+        dotClass: 'idle',
+        rowClass: '',
+        badgeText: null,
+        isRunning: false,
+        isUnread: false
+      })
+
+      expect(
+        formatCollapsedStatusSummaryTooltip({
+          total: 5,
+          waitingApproval: 1,
+          running: 2,
+          unread: 1,
+          error: 1
+        })
+      ).toBe('1 个待审批 · 2 个运行中 · 1 个已完成未读 · 1 个运行报错')
+    })
   })
 
   describe('Drag & Drop validation and deterministic sortOrder calculation', () => {
@@ -388,6 +442,16 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       expect(sidebarSrc).toContain('openSessionContextMenu')
       expect(sidebarSrc).toContain('confirmBeforeDeleteSession')
       expect(sidebarSrc).toContain("label: '不再提示'")
+      expect(sidebarSrc).toContain('resolveSessionRowStatusMeta')
+      expect(sidebarSrc).toContain('sidebar-status-tag')
+      expect(sidebarSrc).toContain('sidebar-collapsed-status-group')
+
+      const statusBarSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/StatusBar.tsx'),
+        'utf8'
+      )
+      expect(statusBarSrc).toContain('statusbar-running-btn')
+      expect(statusBarSrc).toContain('statusbar-unread-btn')
     })
   })
 })

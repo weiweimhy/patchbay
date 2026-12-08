@@ -215,7 +215,6 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
       isSessionSending: () => sending,
       getPendingApprovalCount: () => 0,
       hasBlockingError: () => false,
-      isWorkflowRunning: () => false,
       isCompacting: () => false,
       sendQueuedPrompt,
       abortTurn: vi.fn(async () => {
@@ -283,7 +282,6 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
       isSessionSending: () => sendingErr,
       getPendingApprovalCount: () => 0,
       hasBlockingError: () => hasErr,
-      isWorkflowRunning: () => false,
       isCompacting: () => false,
       sendQueuedPrompt: sendErr,
       abortTurn: async () => {},
@@ -315,7 +313,6 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
       isSessionSending: () => sendingAbort,
       getPendingApprovalCount: () => 0,
       hasBlockingError: () => false,
-      isWorkflowRunning: () => false,
       isCompacting: () => false,
       sendQueuedPrompt: sendAbort,
       abortTurn: async () => {
@@ -352,7 +349,6 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
       isSessionSending: () => sendingAppr,
       getPendingApprovalCount: () => approvalsCount,
       hasBlockingError: () => false,
-      isWorkflowRunning: () => false,
       isCompacting: () => false,
       sendQueuedPrompt: sendAppr,
       abortTurn: async () => {},
@@ -394,7 +390,6 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
       isSessionSending: () => sending,
       getPendingApprovalCount: () => 0,
       hasBlockingError: () => false,
-      isWorkflowRunning: () => false,
       isCompacting: () => false,
       abortTurn: async (sid) => {
         order.push(`abort:${sid}`)
@@ -442,7 +437,6 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
       isSessionSending: () => failSending,
       getPendingApprovalCount: () => 0,
       hasBlockingError: () => false,
-      isWorkflowRunning: () => false,
       isCompacting: () => false,
       sendQueuedPrompt: async () => false,
       abortTurn: async () => {},

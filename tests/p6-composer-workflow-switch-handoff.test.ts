@@ -1,8 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
-import type { WorkflowRunState, WorkflowStepRunState } from '@shared/events'
-import type { HandoffFileContent, StagedAttachment } from '@shared/types'
+import { describe, expect, it } from 'vitest'
+import type { StagedAttachment } from '@shared/types'
 import {
   extractClipboardImageFiles,
   extractReferencedFiles,
@@ -19,11 +18,6 @@ import {
   validateImageAttachments,
   type ImageFileLike
 } from '@renderer/utils/composerHelpers'
-import {
-  computeRetryResetImpact,
-  truncateWorkflowTaskSummary
-} from '@renderer/utils/workflowEventReducer'
-import { createWorkflowStore } from '@renderer/utils/workflowStoreFactory'
 
 function makeAttachment(id: string, fileName = `${id}.png`, size = 1024): StagedAttachment {
   return {
@@ -35,42 +29,7 @@ function makeAttachment(id: string, fileName = `${id}.png`, size = 1024): Staged
   }
 }
 
-function makeStep(
-  stepId: string,
-  status: WorkflowStepRunState['status']
-): WorkflowStepRunState {
-  return {
-    stepId,
-    name: `Step ${stepId}`,
-    engine: 'agy',
-    executor: 'adapter',
-    mode: 'approve-edits',
-    parallelGroup: null,
-    status,
-    startedAt: status === 'pending' ? null : 1000,
-    completedAt: status === 'completed' ? 2000 : null,
-    durationMs: status === 'completed' ? 1000 : null,
-    outputFileName: null,
-    warnings: []
-  }
-}
-
-function makeRun(runId: string, sessionId = 'sess-1'): WorkflowRunState {
-  return {
-    runId,
-    sessionId,
-    projectId: 'proj-1',
-    templateId: 'tpl-1',
-    templateName: 'Plan & Review',
-    taskPrompt: 'Implement P6.5 workflow isolation',
-    status: 'completed',
-    startedAt: 1000,
-    completedAt: 3000,
-    steps: [makeStep('s1', 'completed'), makeStep('s2', 'completed')]
-  }
-}
-
-describe('P6.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & HandoffDrawer integrity', () => {
+describe('P6.5 PromptComposer, SwitchEngineModal & HandoffDrawer integrity', () => {
   describe('failed-send rollback preserves attachment previewUrls and attachment validation', () => {
     it('protects in-flight submitting previewUrls and restores both attachments and previews on send failure', () => {
       const att1 = makeAttachment('att-1', 'shot.png', 2048)
@@ -282,160 +241,6 @@ describe('P6.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & HandoffDrawer
     })
   })
 
-  describe('workflowStoreFactory session isolation, error surfacing & HandoffDrawer stale-clear', () => {
-    it('isolates launcher form per session, defaults launcherCollapsed when runs exist, and surfaces template/load errors', async () => {
-      const listTemplatesMock = vi.fn().mockRejectedValueOnce(new Error('yaml/json syntax broken'))
-      const listRunsMock = vi
-        .fn()
-        .mockResolvedValueOnce([makeRun('run-1', 'sess-1')])
-        .mockRejectedValueOnce(new Error('db read timeout'))
-      const listHandoffsMock = vi.fn().mockResolvedValue([])
-
-      const store = createWorkflowStore({
-        transport: {
-          listWorkflowTemplates: listTemplatesMock,
-          reloadWorkflowTemplates: vi.fn().mockResolvedValue([]),
-          listWorkflowRuns: listRunsMock,
-          listSessionHandoffs: listHandoffsMock,
-          readSessionHandoff: vi.fn().mockRejectedValue(new Error('unused')),
-          startWorkflow: vi.fn().mockResolvedValue(makeRun('run-2', 'sess-1')),
-          retryWorkflowStep: vi.fn().mockResolvedValue(makeRun('run-1', 'sess-1')),
-          abortWorkflow: vi.fn().mockResolvedValue(makeRun('run-1', 'sess-1'))
-        },
-        refreshWorkspace: vi.fn().mockResolvedValue(undefined),
-        loadChatSession: vi.fn().mockResolvedValue(undefined)
-      })
-
-      // Session form isolation
-      store.getState().setSessionTaskPrompt('sess-1', 'Task A')
-      store.getState().setSessionTaskPrompt('sess-2', 'Task B')
-      store.getState().setSessionSelectedTemplateId('sess-1', 'tpl-a')
-      store.getState().setSessionSelectedTemplateId('sess-2', 'tpl-b')
-      expect(store.getState().taskPromptBySession['sess-1']).toBe('Task A')
-      expect(store.getState().taskPromptBySession['sess-2']).toBe('Task B')
-      expect(store.getState().selectedTemplateIdBySession['sess-1']).toBe('tpl-a')
-      expect(store.getState().selectedTemplateIdBySession['sess-2']).toBe('tpl-b')
-
-      // Template load error is captured and clearable
-      await store.getState().loadTemplates(false)
-      expect(store.getState().templatesError).toContain('yaml/json syntax broken')
-      store.getState().clearTemplatesError()
-      expect(store.getState().templatesError).toBeNull()
-
-      // Existing historical runs default launcherCollapsedBySession[sess-1] to true
-      await store.getState().loadSessionWorkflows('sess-1')
-      expect(store.getState().launcherCollapsedBySession['sess-1']).toBe(true)
-
-      // Session workflow load failure records actionErrorBySession instead of throwing unhandled
-      await store.getState().loadSessionWorkflows('sess-2')
-      expect(store.getState().actionErrorBySession['sess-2']).toContain('db read timeout')
-    })
-
-    it('clears previous drawerHandoff immediately on switch, ignores stale responses, and retains drawerTarget for retry on error', async () => {
-      let resolveDocA!: (v: HandoffFileContent) => void
-      let resolveDocB!: (v: HandoffFileContent) => void
-      let rejectDocC!: (err: Error) => void
-
-      const readMock = vi
-        .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise<HandoffFileContent>((resolve) => {
-              resolveDocA = resolve
-            })
-        )
-        .mockImplementationOnce(
-          () =>
-            new Promise<HandoffFileContent>((resolve) => {
-              resolveDocB = resolve
-            })
-        )
-        .mockImplementationOnce(
-          () =>
-            new Promise<HandoffFileContent>((_resolve, reject) => {
-              rejectDocC = reject
-            })
-        )
-
-      const store = createWorkflowStore({
-        transport: {
-          listWorkflowTemplates: vi.fn().mockResolvedValue([]),
-          reloadWorkflowTemplates: vi.fn().mockResolvedValue([]),
-          listWorkflowRuns: vi.fn().mockResolvedValue([]),
-          listSessionHandoffs: vi.fn().mockResolvedValue([]),
-          readSessionHandoff: readMock,
-          startWorkflow: vi.fn().mockResolvedValue(makeRun('run-1')),
-          retryWorkflowStep: vi.fn().mockResolvedValue(makeRun('run-1')),
-          abortWorkflow: vi.fn().mockResolvedValue(makeRun('run-1'))
-        },
-        refreshWorkspace: vi.fn().mockResolvedValue(undefined),
-        loadChatSession: vi.fn().mockResolvedValue(undefined)
-      })
-
-      const pA = store.getState().openHandoffDrawer('sess-1', 'doc-a.md')
-      resolveDocA({
-        sessionId: 'sess-1',
-        fileName: 'doc-a.md',
-        filePath: '/tmp/doc-a.md',
-        size: 10,
-        updatedAt: 1000,
-        content: '# Doc A'
-      })
-      await pA
-      expect(store.getState().drawerHandoff?.fileName).toBe('doc-a.md')
-
-      // Switching to doc-b must immediately clear doc-a so user never copies stale content
-      const pB = store.getState().openHandoffDrawer('sess-1', 'doc-b.md')
-      expect(store.getState().drawerHandoff).toBeNull()
-      expect(store.getState().drawerTarget).toEqual({ sessionId: 'sess-1', fileName: 'doc-b.md' })
-      expect(store.getState().drawerLoading).toBe(true)
-
-      // Switching again to doc-c before doc-b resolves makes doc-b stale
-      const pC = store.getState().openHandoffDrawer('sess-1', 'doc-c.md')
-      resolveDocB({
-        sessionId: 'sess-1',
-        fileName: 'doc-b.md',
-        filePath: '/tmp/doc-b.md',
-        size: 20,
-        updatedAt: 2000,
-        content: '# Doc B'
-      })
-      await pB
-      expect(store.getState().drawerHandoff).toBeNull()
-      expect(store.getState().drawerTarget).toEqual({ sessionId: 'sess-1', fileName: 'doc-c.md' })
-
-      // Failure keeps drawerHandoff null and retains drawerTarget for retry button
-      rejectDocC(new Error('ENOENT missing handoff'))
-      await pC
-      expect(store.getState().drawerHandoff).toBeNull()
-      expect(store.getState().drawerError).toContain('ENOENT')
-      expect(store.getState().drawerTarget).toEqual({ sessionId: 'sess-1', fileName: 'doc-c.md' })
-    })
-
-    it('computes retry reset impact accurately and truncates workflow run task prompt summaries', () => {
-      const steps: WorkflowStepRunState[] = [
-        makeStep('s1', 'completed'),
-        makeStep('s2', 'completed'),
-        makeStep('s3', 'failed'),
-        makeStep('s4', 'pending')
-      ]
-      expect(computeRetryResetImpact(steps, 's1')).toEqual({
-        needsConfirm: true,
-        targetCompleted: true,
-        downstreamResetCount: 2
-      })
-      expect(computeRetryResetImpact(steps, 's3')).toEqual({
-        needsConfirm: false,
-        targetCompleted: false,
-        downstreamResetCount: 0
-      })
-
-      expect(truncateWorkflowTaskSummary('  修复   多行\n任务标题超长测试字符串一二三四五六七八九十  ', 12)).toBe(
-        '修复 多行 任务标题超…'
-      )
-    })
-  })
-
   describe('P6.5 component & style structural guards', () => {
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
     const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
@@ -443,7 +248,6 @@ describe('P6.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & HandoffDrawer
       path.join(rendererRoot, 'components/ModelPickerPopover.tsx'),
       'utf8'
     )
-    const workflowSrc = fs.readFileSync(path.join(rendererRoot, 'components/WorkflowCanvas.tsx'), 'utf8')
     const switchSrc = fs.readFileSync(path.join(rendererRoot, 'components/SwitchEngineModal.tsx'), 'utf8')
     const drawerSrc = fs.readFileSync(path.join(rendererRoot, 'components/HandoffDrawer.tsx'), 'utf8')
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
@@ -459,14 +263,6 @@ describe('P6.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & HandoffDrawer
       expect(composerSrc).toContain('removeSlashTokenFromText')
       expect(composerSrc).toContain('resolveHistoryNavigation')
       expect(stylesSrc).toContain('max-height: min(380px, 52vh);')
-    })
-
-    it('wires live duration child component, step error copy, preview expand, and retry confirm in WorkflowCanvas', () => {
-      expect(workflowSrc).toContain('const LiveDurationText:')
-      expect(workflowSrc).toContain('confirmAction(')
-      expect(workflowSrc).toContain('copyToClipboard(')
-      expect(workflowSrc).toContain('wf-step-preview-toggle')
-      expect(workflowSrc).toContain('cachedReadTokens')
     })
 
     it('wires SwitchEngineModal previewReqIdRef race guard, dirty-close confirm, Ctrl+Enter IME guard, and autoSend fallback', () => {

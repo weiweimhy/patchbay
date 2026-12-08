@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
-import type { WorkflowRunState } from '@shared/events'
+import { describe, expect, it } from 'vitest'
 import type { StagedAttachment } from '@shared/types'
 import {
   DEFAULT_SWITCH_CONTINUATION_PROMPT,
@@ -18,7 +17,6 @@ import {
   type PersistedDraftMap,
   type StorageLike
 } from '@renderer/utils/composerHelpers'
-import { createWorkflowStore } from '@renderer/utils/workflowStoreFactory'
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>()
@@ -33,37 +31,7 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   }
 }
 
-function makeWorkflowRun(runId: string, status: WorkflowRunState['status']): WorkflowRunState {
-  return {
-    runId,
-    sessionId: 'sess-1',
-    projectId: 'proj-1',
-    templateId: 'tpl-1',
-    templateName: 'Plan & Review',
-    taskPrompt: 'Implement P5.5',
-    status,
-    startedAt: 1000,
-    completedAt: status === 'running' ? null : 2000,
-    steps: [
-      {
-        stepId: 's1',
-        name: 'Implement',
-        engine: 'agy',
-        executor: 'adapter',
-        mode: 'approve-edits',
-        parallelGroup: null,
-        status: status === 'running' ? 'running' : 'failed',
-        startedAt: 1000,
-        completedAt: status === 'running' ? null : 1800,
-        durationMs: 800,
-        outputFileName: null,
-        warnings: []
-      }
-    ]
-  }
-}
-
-describe('P5.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & Single HandoffDrawer', () => {
+describe('P5.5 PromptComposer, SwitchEngineModal & Single HandoffDrawer', () => {
   describe('draft localStorage persistence with LRU 30 cap and session isolation', () => {
     it('enforces LRU max 30 sessions, evicts oldest entries, deletes empty drafts, and keeps sessions isolated', () => {
       const storage = createMemoryStorage()
@@ -207,74 +175,9 @@ describe('P5.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & Single Handof
     })
   })
 
-  describe('workflowStore re-entrancy guards for retry and abort', () => {
-    it('locks retryingStepKeyBySession and abortingRunIdBySession against duplicate rapid clicks and releases on settle/error', async () => {
-      let resolveRetry!: (run: WorkflowRunState) => void
-      let resolveAbort!: (run: WorkflowRunState) => void
-      const retryMock = vi.fn(
-        () =>
-          new Promise<WorkflowRunState>((resolve) => {
-            resolveRetry = resolve
-          })
-      )
-      const abortMock = vi.fn(
-        () =>
-          new Promise<WorkflowRunState>((resolve) => {
-            resolveAbort = resolve
-          })
-      )
-
-      const store = createWorkflowStore({
-        transport: {
-          listWorkflowTemplates: vi.fn().mockResolvedValue([]),
-          reloadWorkflowTemplates: vi.fn().mockResolvedValue([]),
-          listWorkflowRuns: vi.fn().mockResolvedValue([]),
-          listSessionHandoffs: vi.fn().mockResolvedValue([]),
-          readSessionHandoff: vi.fn().mockRejectedValue(new Error('not used')),
-          startWorkflow: vi.fn().mockResolvedValue(makeWorkflowRun('run-1', 'running')),
-          retryWorkflowStep: retryMock,
-          abortWorkflow: abortMock
-        },
-        refreshWorkspace: vi.fn().mockResolvedValue(undefined),
-        loadChatSession: vi.fn().mockResolvedValue(undefined)
-      })
-
-      const p1 = store.getState().retryWorkflowStep('sess-1', 'run-1', 's1')
-      expect(store.getState().retryingStepKeyBySession['sess-1']).toBe('run-1:s1')
-
-      // Second concurrent click while first is in flight must be ignored
-      const p2 = store.getState().retryWorkflowStep('sess-1', 'run-1', 's1')
-      expect(retryMock).toHaveBeenCalledTimes(1)
-
-      resolveRetry(makeWorkflowRun('run-1', 'running'))
-      await Promise.all([p1, p2])
-      expect(store.getState().retryingStepKeyBySession['sess-1']).toBeNull()
-
-      // Abort re-entrancy guard
-      const a1 = store.getState().abortWorkflow('sess-1', 'run-1')
-      expect(store.getState().abortingRunIdBySession['sess-1']).toBe('run-1')
-      const a2 = store.getState().abortWorkflow('sess-1', 'run-1')
-      expect(abortMock).toHaveBeenCalledTimes(1)
-
-      resolveAbort(makeWorkflowRun('run-1', 'aborted'))
-      await Promise.all([a1, a2])
-      expect(store.getState().abortingRunIdBySession['sess-1']).toBeNull()
-
-      // Lock releases even on error
-      retryMock.mockRejectedValueOnce(new Error('retry boom'))
-      await store.getState().retryWorkflowStep('sess-1', 'run-1', 's1')
-      expect(store.getState().retryingStepKeyBySession['sess-1']).toBeNull()
-      expect(store.getState().actionErrorBySession['sess-1']).toContain('retry boom')
-    })
-  })
-
   describe('Single HandoffDrawer & Obsidian visual unification architectural regression', () => {
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-    const workflowSrc = fs.readFileSync(
-      path.join(rendererRoot, 'components/WorkflowCanvas.tsx'),
-      'utf8'
-    )
     const switchSrc = fs.readFileSync(
       path.join(rendererRoot, 'components/SwitchEngineModal.tsx'),
       'utf8'
@@ -289,22 +192,18 @@ describe('P5.5 PromptComposer, WorkflowCanvas, SwitchEngineModal & Single Handof
     )
     const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
 
-    it('consolidates HandoffDrawer into a single component mounted in ChatPane and removed from WorkflowCanvas', () => {
+    it('consolidates HandoffDrawer into a single component mounted in ChatPane', () => {
       expect(handoffDrawerSrc).toContain('export const HandoffDrawer:')
       expect(handoffDrawerSrc).toContain('pushModalEscape')
       expect(handoffDrawerSrc).toContain('pushToast')
       expect(chatPaneSrc).toContain('<HandoffDrawer')
       expect(chatPaneSrc).not.toContain('drawerHandoffHtml')
       expect(chatPaneSrc).not.toContain('wf-drawer-backdrop')
-      expect(workflowSrc).not.toContain('wf-drawer-backdrop')
-      expect(workflowSrc).not.toContain('renderSafeMarkdownHtml')
     })
 
-    it('replaces raw Unicode emojis with lucide-react icons in WorkflowCanvas and SwitchEngineModal', () => {
+    it('replaces raw Unicode emojis with lucide-react icons in SwitchEngineModal', () => {
       const forbiddenEmojiRe = /[🔒✋⚡📄⚠▶■]/u
-      expect(workflowSrc).not.toMatch(forbiddenEmojiRe)
       expect(switchSrc).not.toMatch(forbiddenEmojiRe)
-      expect(workflowSrc).toContain('lucide-react')
       expect(switchSrc).toContain('lucide-react')
       expect(switchSrc).toContain('ModalShell')
       expect(switchSrc).toContain('confirmAction')

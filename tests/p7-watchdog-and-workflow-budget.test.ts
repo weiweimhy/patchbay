@@ -2,7 +2,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CodexExecAdapter } from '@core/adapters/codex/CodexExecAdapter'
 import type {
   AgentAdapterCallbacks,
   AgentPromptParams,
@@ -16,9 +15,6 @@ import {
   WATCHDOG_MAX_THRESHOLD_SECONDS,
   WATCHDOG_MIN_THRESHOLD_SECONDS
 } from '@core/config/SettingsStore'
-import { PatchbayDatabase } from '@core/db/Database'
-import { PatchbayRepository } from '@core/db/repositories'
-import { HandoffStore } from '@core/handoff/HandoffStore'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
@@ -26,11 +22,6 @@ import {
   TurnWatchdog,
   type TurnStallPayload
 } from '@core/services/TurnWatchdog'
-import { WorkflowOrchestrator } from '@core/workflows/WorkflowOrchestrator'
-import {
-  parseAndValidateWorkflowTemplate,
-  WorkflowTemplateLoader
-} from '@core/workflows/WorkflowTemplateLoader'
 import { createChatStore } from '@renderer/utils/chatStoreFactory'
 import {
   buildSettingsDraftFromSettings,
@@ -348,271 +339,13 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
   })
 })
 
-describe('P7.3 WorkflowTemplateLoader & WorkflowOrchestrator budget/step circuit breaker', () => {
-  function setupWorkflowFixtures() {
-    const dataRoot = makeTempDir('patchbay-p73-wf-data-')
-    const projectDir = makeTempDir('patchbay-p73-wf-repo-')
-    const paths = createPatchbayPaths(dataRoot)
-    paths.ensureBaseDirs()
-    const db = new PatchbayDatabase(paths, true)
-    const repo = new PatchbayRepository(db.db)
-    const handoffs = new HandoffStore(paths)
-    const templateLoader = new WorkflowTemplateLoader(paths)
-
-    const project = repo.createProject({
-      name: 'BudgetRepo',
-      rootPath: projectDir,
-      vcsType: 'none',
-      defaultEngine: 'agy'
-    })
-    const session = repo.createSession({
-      projectId: project.id,
-      title: '预算熔断测试',
-      engine: 'agy',
-      mode: 'approve-edits'
-    })
-    return { paths, db, repo, handoffs, templateLoader, project, session }
-  }
-
-  it('validates maxTotalTokens and maxStepsExecuted in WorkflowTemplateLoader and configures builtin defaults', () => {
-    const { templateLoader, db } = setupWorkflowFixtures()
-    try {
-      const builtins = templateLoader.listTemplates()
-      expect(builtins).toHaveLength(2)
-      for (const tpl of builtins) {
-        expect(tpl.maxTotalTokens).toBe(400000)
-        expect(tpl.maxStepsExecuted).toBe(12)
-      }
-
-      const validCustom = parseAndValidateWorkflowTemplate(
-        JSON.stringify({
-          id: 'budget-ok',
-          name: 'Valid Budget',
-          version: 1,
-          maxTotalTokens: 50000,
-          maxStepsExecuted: 5,
-          steps: [{ id: 's1', name: 'S1', engine: 'agy', mode: 'read-only', promptTemplate: '{{task}}' }]
-        })
-      )
-      expect(validCustom.maxTotalTokens).toBe(50000)
-      expect(validCustom.maxStepsExecuted).toBe(5)
-
-      const nullCustom = parseAndValidateWorkflowTemplate(
-        JSON.stringify({
-          id: 'budget-null',
-          name: 'Null Budget',
-          version: 1,
-          maxTotalTokens: null,
-          maxStepsExecuted: null,
-          steps: [{ id: 's1', name: 'S1', engine: 'agy', mode: 'read-only', promptTemplate: '{{task}}' }]
-        })
-      )
-      expect(nullCustom.maxTotalTokens).toBeNull()
-      expect(nullCustom.maxStepsExecuted).toBeNull()
-
-      for (const bad of [
-        { maxTotalTokens: 0 },
-        { maxTotalTokens: -100 },
-        { maxTotalTokens: 12.5 },
-        { maxTotalTokens: '1000' },
-        { maxStepsExecuted: 0 },
-        { maxStepsExecuted: -2 },
-        { maxStepsExecuted: 1.5 }
-      ]) {
-        expect(() =>
-          parseAndValidateWorkflowTemplate(
-            JSON.stringify({
-              id: 'budget-bad',
-              name: 'Bad Budget',
-              version: 1,
-              ...bad,
-              steps: [{ id: 's1', name: 'S1', engine: 'agy', mode: 'read-only', promptTemplate: '{{task}}' }]
-            })
-          )
-        ).toThrow(/正整数/)
-      }
-    } finally {
-      db.close()
-    }
-  })
-
-  it('aborts workflow and skips remaining steps when maxTotalTokens is reached before the next batch', async () => {
-    const { paths, db, repo, handoffs, templateLoader, session } = setupWorkflowFixtures()
-    fs.writeFileSync(
-      path.join(paths.workflowsDir, 'three-steps.json'),
-      JSON.stringify({
-        id: 'three-steps',
-        name: '三步流水线',
-        version: 1,
-        maxTotalTokens: 2000,
-        maxStepsExecuted: 10,
-        steps: [
-          { id: 's1', name: '第一步', engine: 'agy', mode: 'read-only', promptTemplate: '{{task}}' },
-          { id: 's2', name: '第二步', engine: 'agy', mode: 'read-only', promptTemplate: '{{step:s1}}' },
-          { id: 's3', name: '第三步', engine: 'agy', mode: 'read-only', promptTemplate: '{{step:s2}}' }
-        ]
-      }),
-      'utf8'
-    )
-    templateLoader.reload()
-
-    const executedSteps: string[] = []
-    const events: UnifiedEvent[] = []
-    const agyMock = createScriptedAdapter('agy', async (params, callbacks) => {
-      const stepId = params.sessionId.split(':')[2]
-      executedSteps.push(stepId)
-      callbacks.onEvent(params.sessionId, { type: 'text.delta', text: `out-${stepId}` })
-      callbacks.onEvent(params.sessionId, {
-        type: 'turn.completed',
-        turnId: `t-${stepId}`,
-        stopReason: 'end_turn',
-        usage: makeUsage('agy', 1200, 1000) // 2200 tokens > 2000 budget
-      })
-    })
-
-    const orchestrator = new WorkflowOrchestrator({
-      repo,
-      handoffs,
-      templateLoader,
-      adapters: { agy: agyMock.adapter, codex: createScriptedAdapter('codex', async () => {}).adapter },
-      codexExec: new CodexExecAdapter(),
-      emitEvent: (_sid, ev) => events.push(ev)
-    })
-
-    try {
-      const initial = await orchestrator.startWorkflow({
-        sessionId: session.id,
-        templateId: 'three-steps',
-        taskPrompt: '测试 Token 熔断'
-      })
-      const finalRun = (await orchestrator.waitForRun(initial.runId))!
-
-      expect(executedSteps).toEqual(['s1'])
-      expect(finalRun.status).toBe('aborted')
-      expect(finalRun.totalTokensUsed).toBe(2200)
-      expect(finalRun.stepsExecuted).toBe(1)
-      expect(finalRun.budgetExceededReason).toContain('Token 预算上限')
-      expect(finalRun.steps.map((s) => s.status)).toEqual(['completed', 'skipped', 'skipped'])
-
-      const lastWfEvent = [...events]
-        .reverse()
-        .find((e): e is Extract<UnifiedEvent, { type: 'workflow.updated' }> => e.type === 'workflow.updated')
-      expect(lastWfEvent?.run.status).toBe('aborted')
-      expect(lastWfEvent?.run.budgetExceededReason).toContain('Token 预算上限')
-    } finally {
-      await orchestrator.dispose()
-      db.close()
-    }
-  })
-
-  it('trips maxStepsExecuted across initial run + retryWorkflowStep cumulative counter and allows manual retry of skipped step', async () => {
-    const { paths, db, repo, handoffs, templateLoader, session } = setupWorkflowFixtures()
-    fs.writeFileSync(
-      path.join(paths.workflowsDir, 'retry-budget.json'),
-      JSON.stringify({
-        id: 'retry-budget',
-        name: '累计步数测试',
-        version: 1,
-        steps: [
-          { id: 's1', name: '第一步', engine: 'agy', mode: 'read-only', promptTemplate: '{{task}}' },
-          { id: 's2', name: '第二步', engine: 'agy', mode: 'read-only', promptTemplate: '{{step:s1}}' },
-          { id: 's3', name: '第三步', engine: 'agy', mode: 'read-only', promptTemplate: '{{step:s2}}' }
-        ]
-      }),
-      'utf8'
-    )
-    templateLoader.reload()
-
-    let failStep2Once = true
-    const executedSteps: string[] = []
-    const agyMock = createScriptedAdapter('agy', async (params, callbacks) => {
-      const stepId = params.sessionId.split(':')[2]
-      executedSteps.push(stepId)
-      if (stepId === 's2' && failStep2Once) {
-        failStep2Once = false
-        callbacks.onEvent(params.sessionId, {
-          type: 'turn.completed',
-          turnId: 't-s2-fail',
-          stopReason: 'failed',
-          usage: makeUsage('agy', 100, 50)
-        })
-        return
-      }
-      callbacks.onEvent(params.sessionId, { type: 'text.delta', text: `ok-${stepId}` })
-      callbacks.onEvent(params.sessionId, {
-        type: 'turn.completed',
-        turnId: `t-${stepId}`,
-        stopReason: 'end_turn',
-        usage: makeUsage('agy', 100, 50)
-      })
-    })
-
-    const orchestrator = new WorkflowOrchestrator({
-      repo,
-      handoffs,
-      templateLoader,
-      adapters: { agy: agyMock.adapter, codex: createScriptedAdapter('codex', async () => {}).adapter },
-      codexExec: new CodexExecAdapter(),
-      emitEvent: () => {}
-    })
-
-    try {
-      // Reject invalid runtime budget overrides
-      await expect(
-        orchestrator.startWorkflow({
-          sessionId: session.id,
-          templateId: 'retry-budget',
-          taskPrompt: 'invalid',
-          maxStepsExecuted: 0
-        })
-      ).rejects.toThrow(/正整数/)
-
-      // maxStepsExecuted = 3:
-      // Run 1: s1 ok (1), s2 fails (2) -> run fails
-      const run1 = await orchestrator.startWorkflow({
-        sessionId: session.id,
-        templateId: 'retry-budget',
-        taskPrompt: '测试累计步数熔断',
-        maxStepsExecuted: 3,
-        maxTotalTokens: null
-      })
-      const afterRun1 = (await orchestrator.waitForRun(run1.runId))!
-      expect(afterRun1.status).toBe('failed')
-      expect(afterRun1.stepsExecuted).toBe(2)
-      expect(afterRun1.totalTokensUsed).toBe(300)
-
-      // Retry from s2: s2 executes (cumulative stepsExecuted = 3 >= 3) -> trips BEFORE s3!
-      await orchestrator.retryStep(run1.runId, 's2')
-      const afterRetry1 = (await orchestrator.waitForRun(run1.runId))!
-      expect(afterRetry1.status).toBe('aborted')
-      expect(afterRetry1.stepsExecuted).toBe(3)
-      expect(afterRetry1.totalTokensUsed).toBe(450)
-      expect(afterRetry1.budgetExceededReason).toContain('累计执行步数上限')
-      expect(afterRetry1.steps.map((s) => s.status)).toEqual(['completed', 'completed', 'skipped'])
-
-      // Manual user-confirmed continuation from skipped s3 executes s3 and completes
-      await orchestrator.retryStep(run1.runId, 's3')
-      const afterManualContinue = (await orchestrator.waitForRun(run1.runId))!
-      expect(afterManualContinue.status).toBe('completed')
-      expect(afterManualContinue.stepsExecuted).toBe(4)
-      expect(afterManualContinue.totalTokensUsed).toBe(600)
-      expect(afterManualContinue.budgetExceededReason).toBeNull()
-      expect(executedSteps).toEqual(['s1', 's2', 's2', 's3'])
-    } finally {
-      await orchestrator.dispose()
-      db.close()
-    }
-  })
-})
-
 describe('P7.3 UI & CSS wiring invariants', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
   const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-  const workflowSrc = fs.readFileSync(path.join(rendererRoot, 'components/WorkflowCanvas.tsx'), 'utf8')
   const settingsSrc = fs.readFileSync(path.join(rendererRoot, 'components/SettingsModal.tsx'), 'utf8')
   const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
 
-  it('wires non-blocking watchdog alert in ChatPane without setInterval in body, workflow budget UI, and watchdog settings', () => {
+  it('wires non-blocking watchdog alert in ChatPane without setInterval in body and watchdog settings', () => {
     const chatBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))
     expect(chatBody).not.toContain('setInterval')
     expect(chatBody).toContain('chat-watchdog-banner')
@@ -621,18 +354,10 @@ describe('P7.3 UI & CSS wiring invariants', () => {
     expect(chatBody).toContain('中止并一键 Resume')
     expect(chatBody).toContain('handleAbortAndResumeFromWatchdog')
 
-    expect(workflowSrc).toContain('wf-budget-config-wrap')
-    expect(workflowSrc).toContain('wf-budget-progress')
-    expect(workflowSrc).toContain('wf-budget-exceeded-banner')
-    expect(workflowSrc).toContain('maxTotalTokens')
-    expect(workflowSrc).toContain('maxStepsExecuted')
-    expect(workflowSrc).not.toMatch(/[🔒✋⚡📄⚠▶■]/u)
-
     expect(settingsSrc).toContain('Thinking 假死看门狗')
     expect(settingsSrc).toContain('watchdogStallSeconds')
     expect(settingsSrc).toContain('validateWatchdogStallSeconds')
 
     expect(stylesSrc).toContain('.chat-watchdog-banner {')
-    expect(stylesSrc).toContain('.wf-budget-exceeded-banner {')
   })
 })

@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { CodexExecAdapter, CodexExecError } from '@core/adapters/codex/CodexExecAdapter'
 import { JsonRpcStdioClient } from '@core/adapters/JsonRpcStdioClient'
 import {
   clampBoundedText, fitToolPreview, MAX_TURN_WARNINGS, OutputRingBuffer,
@@ -267,59 +266,6 @@ describe('bounded process output', () => {
     expect(received).toEqual(['abc... [truncated 2 chars]', '二', 'end'])
     expect(client.getRecentStderr()).toEqual(['二', 'end'])
     expect(client.getStderrStats()).toEqual({ lineCount: 2, totalBytes: 6, droppedLines: 1, truncatedLines: 1 })
-  })
-
-  function startMockExec() {
-    const child = Object.assign(new EventEmitter(), {
-      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, kill: () => true
-    })
-    const events: UnifiedEvent[] = []
-    const run = new CodexExecAdapter(() => child).execute({
-      prompt: 'inspect', cwd: '.', mode: 'read-only', sessionId: 'test-session'
-    }, { onEvent: (_, event) => events.push(event) })
-    return { child, events, run }
-  }
-
-  it('bounds warning history and 40 KiB tool output without failing on configWarning', async () => {
-    const { child, events, run } = startMockExec()
-    for (let i = 0; i < 120; i++) child.stderr.write(`warning ${i}\n`)
-    const output = 'x'.repeat(40 * 1024)
-    child.stdout.write(JSON.stringify({ type: 'configWarning', summary: 'legacy config' }) + '\n')
-    child.stdout.write(JSON.stringify({ type: 'item.completed', item: {
-      id: 'tool', type: 'command_execution', command: 'a'.repeat(3000), aggregated_output: output
-    } }) + '\n')
-    child.emit('close', 0, null)
-    const result = await run
-    expect(result.exitCode).toBe(0)
-    expect(result.warnings).toHaveLength(MAX_TURN_WARNINGS)
-    expect(result.warnings[0]).toBe('warning 21')
-    expect(result.warnings.at(-1)).toBe('legacy config')
-    expect(events).toContainEqual({ type: 'warning', message: 'legacy config' })
-    expect(events.some(e => e.type === 'error')).toBe(false)
-    expect(events.find(e => e.type === 'tool.call')).toMatchObject({
-      status: 'done',
-      argsPreview: 'a'.repeat(2048) + '\n... [truncated 952 chars]',
-      outputPreview: 'x'.repeat(16_384) + '\n... [truncated 24576 chars]'
-    })
-  })
-
-  it.each([10, 3000])('bounds the full stderr ring on process error (line size %i)', async (size) => {
-    const { child, run } = startMockExec()
-    for (let i = 0; i < 120; i++) child.stderr.write(`${i}:warn:${'中'.repeat(size)}\n`)
-    child.emit('error', new Error('mock child error'))
-    const error: unknown = await run.catch(e => e)
-    expect(error).toBeInstanceOf(CodexExecError)
-    if (!(error instanceof CodexExecError)) throw error
-    const tail = error.stderrTail
-    expect(tail.length).toBe(size === 10 ? 50 : 5)
-    expect(tail[0]).toMatch(new RegExp(`^${120 - tail.length}:warn:`))
-    expect(tail.at(-1)).toMatch(/^119:warn:/)
-    expect(tail.reduce((n, s) => n + Buffer.byteLength(s), 0)).toBeLessThanOrEqual(32 * 1024)
-    expect(error.warnings).toHaveLength(100)
-    if (size === 3000) {
-      expect(tail.at(-1)).toContain('... [truncated')
-      expect(error.warnings.at(-1)).toBe(tail.at(-1))
-    }
   })
 })
 

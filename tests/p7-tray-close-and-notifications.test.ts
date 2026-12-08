@@ -226,7 +226,6 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
     let summary: ActiveTaskSummary = opts?.summary ?? {
       runningCount: 0,
       waitingApprovalCount: 0,
-      activeWorkflowCount: 0,
       totalActiveCount: 0
     }
     let mainHidden = opts?.hiddenInitially ?? false
@@ -299,7 +298,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
   it('allows immediate close without prompting when closeBehavior=ask and no active tasks exist', () => {
     const ctx = setupGuard({
       desktop: { closeBehavior: 'ask', trayEnabled: true },
-      summary: { runningCount: 0, waitingApprovalCount: 0, activeWorkflowCount: 0, totalActiveCount: 0 }
+      summary: { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 }
     })
     ctx.guard.syncWithSettings()
     expect(ctx.guard.hasTray()).toBe(true)
@@ -316,7 +315,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
   it('prompts when tasks are active under closeBehavior=ask and persists "remember tray" choice', async () => {
     const ctx = setupGuard({
       desktop: { closeBehavior: 'ask', trayEnabled: false },
-      summary: { runningCount: 2, waitingApprovalCount: 1, activeWorkflowCount: 1, totalActiveCount: 3 },
+      summary: { runningCount: 2, waitingApprovalCount: 1, totalActiveCount: 3 },
       promptResult: { action: 'tray', remember: true }
     })
 
@@ -337,7 +336,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
   it('persists "remember quit" choice and triggers safe quit with tray teardown', async () => {
     const ctx = setupGuard({
       desktop: { closeBehavior: 'ask', trayEnabled: true },
-      summary: { runningCount: 1, waitingApprovalCount: 0, activeWorkflowCount: 0, totalActiveCount: 1 },
+      summary: { runningCount: 1, waitingApprovalCount: 0, totalActiveCount: 1 },
       promptResult: { action: 'quit', remember: true }
     })
     ctx.guard.syncWithSettings()
@@ -355,7 +354,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
   it('does not persist preference or close when user cancels active-task close prompt', async () => {
     const ctx = setupGuard({
       desktop: { closeBehavior: 'ask', trayEnabled: true },
-      summary: { runningCount: 1, waitingApprovalCount: 0, activeWorkflowCount: 0, totalActiveCount: 1 },
+      summary: { runningCount: 1, waitingApprovalCount: 0, totalActiveCount: 1 },
       promptResult: { action: 'cancel', remember: true }
     })
 
@@ -372,7 +371,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
   it('hides directly to tray when closeBehavior=tray and trayEnabled=true, and quits directly when closeBehavior=quit', () => {
     const trayCtx = setupGuard({
       desktop: { closeBehavior: 'tray', trayEnabled: true },
-      summary: { runningCount: 0, waitingApprovalCount: 0, activeWorkflowCount: 0, totalActiveCount: 0 }
+      summary: { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 }
     })
     const evt1 = createCloseEvent()
     trayCtx.guard.handleWindowClose(evt1)
@@ -382,7 +381,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
 
     const quitCtx = setupGuard({
       desktop: { closeBehavior: 'quit', trayEnabled: true },
-      summary: { runningCount: 2, waitingApprovalCount: 1, activeWorkflowCount: 0, totalActiveCount: 3 }
+      summary: { runningCount: 2, waitingApprovalCount: 1, totalActiveCount: 3 }
     })
     quitCtx.guard.syncWithSettings()
     const evt2 = createCloseEvent()
@@ -396,13 +395,13 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
   it('builds tray status menu, restores window on click/double-click, toggles DND, and destroys tray on safe quit', async () => {
     const ctx = setupGuard({
       desktop: { closeBehavior: 'ask', trayEnabled: true },
-      summary: { runningCount: 2, waitingApprovalCount: 1, activeWorkflowCount: 0, totalActiveCount: 3 }
+      summary: { runningCount: 2, waitingApprovalCount: 1, totalActiveCount: 3 }
     })
     ctx.guard.syncWithSettings()
 
     const fakeTray = ctx.fakeTrays[0]!
     expect(fakeTray.getTooltip()).toContain('运行中 2 · 待审批 1')
-    expect(formatTrayStatusSummary({ runningCount: 2, waitingApprovalCount: 1, activeWorkflowCount: 0, totalActiveCount: 3 })).toBe(
+    expect(formatTrayStatusSummary({ runningCount: 2, waitingApprovalCount: 1, totalActiveCount: 3 })).toBe(
       '运行中 2 · 待审批 1'
     )
 

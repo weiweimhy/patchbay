@@ -453,5 +453,13 @@ describe('P6.4 structural regressions: ApprovalRowCard, safe deny-all, degraded 
     expect(stylesSrc).toContain('.msg-user-time {')
     expect(stylesSrc).toContain('.msg-user-actions {')
     expect(stylesSrc).toContain('.composer-mode-degraded-badge {')
+
+    // User message footer anchors timestamp at the trailing right edge while hover actions expand on its left
+    const footerStart = chatPaneSrc.indexOf('<div className="msg-user-footer">')
+    const actionsPos = chatPaneSrc.indexOf('msg-user-actions', footerStart)
+    const timePos = chatPaneSrc.indexOf('<span className="msg-user-time">', footerStart)
+    expect(footerStart).toBeGreaterThan(-1)
+    expect(actionsPos).toBeGreaterThan(footerStart)
+    expect(timePos).toBeGreaterThan(actionsPos)
   })
 })

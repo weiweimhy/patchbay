@@ -18,11 +18,7 @@ import { PatchbayCore } from '../src/core/services/PatchbayCore'
 import { GitProvider } from '../src/core/vcs/GitProvider'
 import { SvnProvider } from '../src/core/vcs/SvnProvider'
 import { VcsService } from '../src/core/vcs/VcsService'
-import { WorkflowOrchestrator } from '../src/core/workflows/WorkflowOrchestrator'
-import { WorkflowTemplateLoader } from '../src/core/workflows/WorkflowTemplateLoader'
-import { CodexExecAdapter } from '../src/core/adapters/codex/CodexExecAdapter'
 import { createChatStore } from '../src/renderer/utils/chatStoreFactory'
-import type { WorkflowTemplate } from '@shared/types'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -283,97 +279,6 @@ describe('Round 2 Audit Fixes (R2-01 ~ R2-29)', () => {
     expect(core.listUsageRecords(sess.id).some((u) => u.totalTokens === 125)).toBe(true)
 
     await core.dispose()
-  })
-
-  it('R2-08, R2-09, R2-24, R2-25: workflow renderPrompt preserves $& literally, truncates long filenames uniquely, blocks deleted-session retry, and catches persistence failure safely', async () => {
-    const dataRoot = makeTempDir('pb-r2-wf-data-')
-    const projDir = makeTempDir('pb-r2-wf-proj-')
-    const paths = createPatchbayPaths(dataRoot)
-    const db = new PatchbayDatabase(paths, true)
-    const repo = new PatchbayRepository(db.db)
-    const handoffs = new HandoffStore(paths)
-    const templates = new WorkflowTemplateLoader(paths)
-    const seenPrompts: string[] = []
-
-    const fakeAdapter: IAgentAdapter = {
-      engine: 'agy',
-      async ensureSession() { return 'ext' },
-      async sendPrompt(params, callbacks) {
-        seenPrompts.push(params.text)
-        callbacks.onEvent(params.sessionId, { type: 'text.delta', text: 'output for ' + params.sessionId })
-        callbacks.onEvent(params.sessionId, { type: 'turn.completed', turnId: 't1', stopReason: 'end_turn' })
-      },
-      async setMode() {},
-      async respondApproval() {},
-      async abortTurn() {},
-      async compactSession() { return { method: 'mock' } },
-      async closeSession() {},
-      async disposeAll() {}
-    }
-
-    const longPrefix = 'a'.repeat(110)
-    const customTemplate: WorkflowTemplate = {
-      id: 'r2-custom',
-      name: 'R2 Custom',
-      description: 'test',
-      builtin: true,
-      version: 1,
-      steps: [
-        {
-          id: 'step-alpha',
-          name: 'Alpha',
-          engine: 'agy',
-          mode: 'read-only',
-          promptTemplate: 'Task={{task}} Project={{projectName}}',
-          outputFileName: `${longPrefix}-first.md`
-        },
-        {
-          id: 'step-beta',
-          name: 'Beta',
-          engine: 'agy',
-          mode: 'read-only',
-          promptTemplate: 'Prev={{step:step-alpha}} Task={{task}}',
-          outputFileName: `${longPrefix}-second.md`
-        }
-      ]
-    }
-    vi.spyOn(templates, 'getTemplate').mockReturnValue(customTemplate)
-
-    const orchestrator = new WorkflowOrchestrator({
-      repo,
-      handoffs,
-      templateLoader: templates,
-      adapters: { agy: fakeAdapter, codex: fakeAdapter },
-      codexExec: new CodexExecAdapter(),
-      emitEvent: () => {}
-    })
-
-    const proj = repo.createProject({ name: 'MyProj', rootPath: projDir, vcsType: 'none' })
-    const sess = repo.createSession({ projectId: proj.id, engine: 'agy', mode: 'read-only' })
-
-    const started = await orchestrator.startWorkflow({
-      sessionId: sess.id,
-      templateId: 'r2-custom',
-      taskPrompt: 'Explain $& and {{projectName}} literally'
-    })
-    await new Promise((r) => setTimeout(r, 80))
-
-    // R2-24: $& and {{projectName}} inside user task are preserved verbatim
-    expect(seenPrompts[0]).toBe('Task=Explain $& and {{projectName}} literally Project=MyProj')
-
-    // R2-25: Both long filenames produce distinct handoff files
-    const finished = orchestrator.getRun(started.runId)!
-    expect(finished.status).toBe('completed')
-    expect(finished.steps[0].outputFileName).not.toBe(finished.steps[1].outputFileName)
-    expect(handoffs.list(sess.id)).toHaveLength(2)
-
-    // R2-09: Deleted session cannot retry workflow
-    repo.deleteSession(sess.id)
-    await expect(orchestrator.retryStep(started.runId, 'step-beta')).rejects.toThrow(/会话不存在/)
-    orchestrator.purgeSessionRuns(sess.id)
-    expect(orchestrator.getRun(started.runId)).toBeNull()
-
-    db.close()
   })
 
   it('R2-19: Codex legacy execCommandApproval & applyPatchApproval respond with ReviewDecision enum', async () => {

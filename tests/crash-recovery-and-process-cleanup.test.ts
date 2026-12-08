@@ -337,7 +337,6 @@ describe('PatchbayCore recovery and shutdown', () => {
     })
     const bad = vi.spyOn(agy, 'disposeAll').mockImplementation(() => { throw new Error('cleanup fault') })
     const other = vi.spyOn(codex, 'disposeAll')
-    const workflows = vi.spyOn(core.workflows, 'dispose')
     const database = vi.spyOn(core.database, 'close')
     const disposed = core.dispose()
     expect(core.dispose()).toBe(disposed)
@@ -346,7 +345,7 @@ describe('PatchbayCore recovery and shutdown', () => {
     release.resolve()
     await disposed
     await core.dispose()
-    for (const spy of [bad, other, workflows, terminal, database]) expect(spy).toHaveBeenCalledTimes(1)
+    for (const spy of [bad, other, terminal, database]) expect(spy).toHaveBeenCalledTimes(1)
   })
 
   it('emergency cleanup synchronously visits PTY, exec, both RPC adapters and SQLite', async () => {
@@ -355,7 +354,6 @@ describe('PatchbayCore recovery and shutdown', () => {
     const { core } = createCore({ adapters: { agy, codex } })
     const spies = [
       vi.spyOn(core.terminals, 'disposeAllSync'),
-      vi.spyOn(core.codexExec, 'disposeAllSync'),
       vi.spyOn(agy, 'disposeAllSync').mockImplementation(() => { throw new Error('fault') }),
       vi.spyOn(codex, 'disposeAllSync')
     ]

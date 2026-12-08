@@ -5,9 +5,12 @@ import type { ChatMessage } from '@shared/types'
 import {
   buildTurnOutline,
   extractTurnOutlineTitle,
+  extractTurnReplyPreview,
   filterTurnOutline,
+  formatTurnOutlineSmartTime,
   formatTurnOutlineTime,
   isErrorLikeWarning,
+  resolveActiveTurnMessageId,
   stepTurnOutlineIndex
 } from '@renderer/utils/turnOutline'
 import {
@@ -215,6 +218,47 @@ describe('P7.4 Turn Outline aggregation, filtering & keyboard stepping', () => {
     expect(formatTurnOutlineTime(0)).toBe('')
     expect(formatTurnOutlineTime(Number.NaN)).toBe('')
     expect(formatTurnOutlineTime(1_700_000_000_000)).toMatch(/^\d{2}:\d{2}$/)
+
+    // Smart hover-card timestamp: same day -> HH:mm, same year -> M月D日 HH:mm, prior year -> YYYY年M月D日 HH:mm
+    const now = new Date(2026, 11, 8, 15, 30).getTime()
+    expect(formatTurnOutlineSmartTime(new Date(2026, 11, 8, 11, 2).getTime(), now)).toBe('11:02')
+    expect(formatTurnOutlineSmartTime(new Date(2026, 11, 7, 20, 53).getTime(), now)).toBe(
+      '12月7日 20:53'
+    )
+    expect(formatTurnOutlineSmartTime(new Date(2025, 4, 3, 9, 5).getTime(), now)).toBe(
+      '2025年5月3日 09:05'
+    )
+    expect(formatTurnOutlineSmartTime(0, now)).toBe('')
+  })
+
+  it('extracts clean reply previews and resolves active turn id from scroll position', () => {
+    expect(
+      extractTurnReplyPreview('## 结论\n**彻底删掉**旧模板，并保留 [文档](file:///a.md) 与 `code`。')
+    ).toBe('结论 彻底删掉旧模板，并保留 文档 与 code。')
+
+    const longReply = '这是一段很长的回复摘要'.repeat(20)
+    const clipped = extractTurnReplyPreview(longReply, 40)
+    expect(clipped.length).toBeLessThanOrEqual(40)
+    expect(clipped.endsWith('…')).toBe(true)
+
+    const outline = buildTurnOutline([
+      makeMsg({ id: 'u-1', role: 'user', content: '第一轮提问' }),
+      makeMsg({ id: 'a-1', role: 'assistant', content: '第一轮回答' }),
+      makeMsg({ id: 'u-2', role: 'user', content: '第二轮提问' }),
+      makeMsg({ id: 'a-2', role: 'assistant', content: '第二轮回答' }),
+      makeMsg({ id: 'u-3', role: 'user', content: '第三轮提问' })
+    ])
+    expect(outline[0]?.replyPreview).toBe('第一轮回答')
+    expect(outline[1]?.replyPreview).toBe('第二轮回答')
+    expect(outline[2]?.replyPreview).toBe('')
+
+    expect(resolveActiveTurnMessageId([], 0, false)).toBeNull()
+    expect(resolveActiveTurnMessageId(outline, 0, true)).toBe('u-3')
+    expect(resolveActiveTurnMessageId(outline, 0, false)).toBe('u-1')
+    expect(resolveActiveTurnMessageId(outline, 1, false)).toBe('u-1')
+    expect(resolveActiveTurnMessageId(outline, 2, false)).toBe('u-2')
+    expect(resolveActiveTurnMessageId(outline, 3, false)).toBe('u-2')
+    expect(resolveActiveTurnMessageId(outline, 4, false)).toBe('u-3')
   })
 })
 
@@ -303,8 +347,8 @@ describe('P7.4 static wiring & zero-regression guards', () => {
     path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
     'utf8'
   )
-  const popoverSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/components/TurnOutlinePopover.tsx'),
+  const railSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/TurnMinimapRail.tsx'),
     'utf8'
   )
   const diffViewSrc = fs.readFileSync(
@@ -316,21 +360,23 @@ describe('P7.4 static wiring & zero-regression guards', () => {
     'utf8'
   )
 
-  it('wires TurnOutlinePopover into ChatPane with modalEscapeStack, keyboard nav & zero setInterval in ChatPane body', () => {
+  it('wires Antigravity-style TurnMinimapRail into ChatPane with hover preview, scroll tracking & zero setInterval in ChatPane body', () => {
     const chatPaneBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))
     expect(chatPaneBody).not.toContain('setInterval')
     expect(chatPaneBody).toContain('buildTurnOutline(messages)')
-    expect(chatPaneBody).toContain('大纲（{turnOutlineItems.length}）')
-    expect(chatPaneBody).toContain('turnOutlineItems.length > 0 &&')
-    expect(chatPaneBody).toContain('<TurnOutlinePopover')
+    expect(chatPaneBody).toContain('resolveActiveTurnMessageId(')
+    expect(chatPaneBody).toContain('<TurnMinimapRail')
+    expect(chatPaneBody).not.toContain('<TurnOutlinePopover')
+    expect(chatPaneBody).not.toContain('chat-outline-toggle')
     expect(chatPaneBody).toContain('scrollToMessageIndex(')
     expect(chatPaneBody).toContain('triggerSearchPulse(')
 
-    expect(popoverSrc).toContain('pushModalEscape(')
-    expect(popoverSrc).toContain("e.key === 'ArrowDown'")
-    expect(popoverSrc).toContain("e.key === 'ArrowUp'")
-    expect(popoverSrc).toContain("e.key === 'Enter'")
-    expect(popoverSrc).toContain('isComposing')
+    expect(railSrc).toContain('turn-rail-anchor')
+    expect(railSrc).toContain('turn-rail-preview-card')
+    expect(railSrc).toContain('formatTurnOutlineSmartTime(')
+    expect(railSrc).toContain('{hoveredItem.turnNumber} of {items.length}')
+    expect(railSrc).toContain("'ArrowDown'")
+    expect(railSrc).toContain("'ArrowUp'")
   })
 
   it('wires external conflict strong revert guard & adopt-disk-as-baseline in CodeMirrorDiffView without breaking existing guards', () => {
@@ -343,8 +389,8 @@ describe('P7.4 static wiring & zero-regression guards', () => {
     expect(diffViewSrc).toContain('if (!allowRevert) return')
     expect(diffViewSrc).toContain('confirmAction(')
 
-    expect(stylesSrc).toContain('.chat-outline-toggle {')
-    expect(stylesSrc).toContain('.turn-outline-popover {')
+    expect(stylesSrc).toContain('.turn-rail-anchor {')
+    expect(stylesSrc).toContain('.turn-rail-preview-card {')
     expect(stylesSrc).toContain('.diff-notice-adopt-btn {')
   })
 })

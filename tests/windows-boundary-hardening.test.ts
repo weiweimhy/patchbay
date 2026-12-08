@@ -17,7 +17,6 @@ import { buildTerminalEnv, resolveDefaultShell, TerminalManager } from '@core/te
 import { isGitRepo } from '@core/vcs/GitProvider'
 import { isSvnRepo, SvnProvider } from '@core/vcs/SvnProvider'
 import { VcsService } from '@core/vcs/VcsService'
-import { WorkflowTemplateLoader } from '@core/workflows/WorkflowTemplateLoader'
 
 const temps: string[] = []
 const databases: PatchbayDatabase[] = []
@@ -198,17 +197,12 @@ describe('UTF-8 and line endings', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(old)
   })
 
-  it('reads BOM-prefixed settings, workflow, message history and session metadata', () => {
+  it('reads BOM-prefixed settings, message history and session metadata', () => {
     const { paths, settings, id } = fixture()
     paths.ensureSessionDirs(id)
     const writeJson = (file: string, value: unknown) => fs.writeFileSync(file, '\uFEFF' + JSON.stringify(value))
     writeJson(paths.settingsPath, { svnPath: 'C:\\工具 目录\\svn.exe' })
     expect(settings.init().svnPath).toBe('C:\\工具 目录\\svn.exe')
-    const template = { id: 'bom', name: '中文', version: 1, steps: [
-      { id: 'review', name: '检查', engine: 'agy', mode: 'read-only', promptTemplate: '{{task}}' }
-    ] }
-    writeJson(path.join(paths.workflowsDir, '中文 模板.json'), template)
-    expect(new WorkflowTemplateLoader(paths).getTemplate('bom')).toMatchObject(template)
     const messages = [{ role: 'user', content: '任务' }]
     writeJson(paths.sessionMessagesPath(id), messages)
     writeJson(paths.sessionMetaPath(id), { sessionId: id })
