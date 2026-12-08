@@ -391,6 +391,119 @@ describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
       expect(store.getState().byProject.p1.terminalExitCodes['t-1']).toBeUndefined()
       expect(closeTerminal).toHaveBeenCalledWith('t-1')
     })
+
+    it('auto-creates a single terminal via ensureTerminal when empty, reuses existing/backend terminals, deduplicates concurrent calls, and respects shouldCreate/manual create', async () => {
+      const storeModule = '@renderer/stores/workbenchStore'
+      const { createWorkbenchStore } = await import(storeModule)
+
+      const makeTerm = (id: string, projectId = 'p1'): TerminalTabInfo => ({
+        terminalId: id,
+        projectId,
+        title: `终端 ${id}`,
+        cwd: 'D:/repo',
+        shell: 'pwsh.exe',
+        alive: true,
+        createdAt: 1
+      })
+
+      let resolveFirstList!: (items: TerminalTabInfo[]) => void
+      const firstListPromise = new Promise<TerminalTabInfo[]>((resolve) => {
+        resolveFirstList = resolve
+      })
+
+      const listTerminals = vi
+        .fn()
+        // p1: concurrent ensureTerminal calls see empty backend -> single auto-create
+        .mockReturnValueOnce(firstListPromise)
+        // p2: backend already has a persistent terminal -> must NOT auto-create
+        .mockResolvedValueOnce([makeTerm('p2-existing', 'p2')])
+        // p3: user navigates away during refresh -> shouldCreate returns false -> skip create
+        .mockResolvedValueOnce([])
+        // p4: manual createTerminal started while listTerminals is in flight -> skip auto-create
+        .mockImplementationOnce(async () => {
+          return []
+        })
+        // p1: after closing last terminal, re-entering terminal tab auto-creates again
+        .mockResolvedValueOnce([])
+
+      let resolveManualCreate!: (t: TerminalTabInfo) => void
+      const manualCreatePromise = new Promise<TerminalTabInfo>((resolve) => {
+        resolveManualCreate = resolve
+      })
+
+      const createTerminal = vi
+        .fn()
+        .mockResolvedValueOnce(makeTerm('t-auto-1', 'p1'))
+        .mockReturnValueOnce(manualCreatePromise)
+        .mockResolvedValueOnce(makeTerm('t-auto-2', 'p1'))
+
+      const closeTerminal = vi.fn(async () => {})
+
+      const store = createWorkbenchStore({
+        listDirectory: vi.fn(async () => []),
+        readProjectFile: vi.fn(),
+        getFileDiff: vi.fn(),
+        getVcsKind: vi.fn(async () => 'git' as const),
+        getVcsStatus: vi.fn(async () => []),
+        getVcsLog: vi.fn(async () => []),
+        getVcsCommitDiff: vi.fn(async () => []),
+        getVcsBlame: vi.fn(async () => []),
+        listTerminals,
+        createTerminal,
+        closeTerminal
+      })
+
+      // 1) Concurrent ensureTerminal (e.g., React StrictMode double mount) deduplicates to 1 list + 1 create
+      const p1First = store.getState().ensureTerminal('p1', { shouldCreate: () => false })
+      const p1Second = store.getState().ensureTerminal('p1', { shouldCreate: () => true })
+      resolveFirstList([])
+      const [r1, r2] = await Promise.all([p1First, p1Second])
+      expect(r1?.terminalId).toBe('t-auto-1')
+      expect(r2?.terminalId).toBe('t-auto-1')
+      expect(listTerminals).toHaveBeenCalledTimes(1)
+      expect(createTerminal).toHaveBeenCalledTimes(1)
+      expect(store.getState().byProject.p1.terminals).toHaveLength(1)
+
+      // Calling ensureTerminal when already populated returns existing without extra IPC
+      const r3 = await store.getState().ensureTerminal('p1')
+      expect(r3?.terminalId).toBe('t-auto-1')
+      expect(listTerminals).toHaveBeenCalledTimes(1)
+      expect(createTerminal).toHaveBeenCalledTimes(1)
+
+      // 2) Backend already has a persistent terminal -> reuses it without creating another
+      const p2Res = await store.getState().ensureTerminal('p2')
+      expect(p2Res?.terminalId).toBe('p2-existing')
+      expect(createTerminal).toHaveBeenCalledTimes(1)
+      expect(store.getState().byProject.p2.terminals.map((t: TerminalTabInfo) => t.terminalId)).toEqual([
+        'p2-existing'
+      ])
+
+      // 3) User switches away before refresh finishes -> shouldCreate() is false -> does not spawn PTY
+      const p3Res = await store.getState().ensureTerminal('p3', { shouldCreate: () => false })
+      expect(p3Res).toBeNull()
+      expect(createTerminal).toHaveBeenCalledTimes(1)
+      expect(store.getState().byProject.p3?.terminals ?? []).toHaveLength(0)
+
+      // 4) Manual createTerminal in flight during ensureTerminal refresh -> does not double-create
+      const manualTask = store.getState().createTerminal('p4')
+      const ensureP4 = store.getState().ensureTerminal('p4')
+      const p4EnsureResult = await ensureP4
+      expect(p4EnsureResult).toBeNull()
+      resolveManualCreate(makeTerm('t-manual-p4', 'p4'))
+      await manualTask
+      expect(createTerminal).toHaveBeenCalledTimes(2)
+      expect(store.getState().byProject.p4.terminals).toHaveLength(1)
+
+      // 5) Closing last terminal stays empty (no auto-respawn inside closeTerminal),
+      //    and subsequent explicit ensureTerminal re-creates a new terminal
+      await store.getState().closeTerminal('p1', 't-auto-1')
+      expect(store.getState().byProject.p1.terminals).toHaveLength(0)
+      expect(createTerminal).toHaveBeenCalledTimes(2)
+
+      const p1Reentered = await store.getState().ensureTerminal('p1')
+      expect(p1Reentered?.terminalId).toBe('t-auto-2')
+      expect(store.getState().byProject.p1.terminals).toHaveLength(1)
+    })
   })
 
   describe('P6.7 structural & narrow-width CSS regressions', () => {
@@ -452,6 +565,16 @@ describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
       expect(closeSlice.indexOf('terminalBuffers.delete(')).toBeGreaterThan(
         closeSlice.indexOf('await closeTerminal(')
       )
+
+      // Auto-create on terminal tab activation while keeping + 新建 unchanged
+      const rightWorkbenchSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/RightWorkbench.tsx'),
+        'utf8'
+      )
+      expect(terminalPanelSrc).toContain('ensureTerminal(projectId')
+      expect(terminalPanelSrc).toContain('activateNonce')
+      expect(rightWorkbenchSrc).toContain('handleSelectPrimaryTab')
+      expect(rightWorkbenchSrc).toContain('activateNonce={terminalActivateNonceByProject[pid] ?? 0}')
     })
   })
 })

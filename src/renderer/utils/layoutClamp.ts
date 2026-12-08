@@ -184,7 +184,8 @@ export function formatAltShortcut(keyLabel: string, platformOrUa?: string | null
 export interface DraggablePaneBudgetInput extends EffectivePaneWidthsInput {
   pane: 'left' | 'right' | 'plugin'
   minWidth: number
-  maxWidth: number
+  /** Optional static upper cap. Omit for panes bounded only by available viewport space. */
+  maxWidth?: number
 }
 
 /**
@@ -198,7 +199,9 @@ export function computeMaxDraggablePaneWidth(input: DraggablePaneBudgetInput): n
 
   let otherFloor = 0
   if (input.pane !== 'left' && !input.leftCollapsed) {
-    otherFloor += Math.min(eff.leftWidth, LEFT_SOFT_MIN_WIDTH)
+    // Left compresses after right in computeEffectivePaneWidths, so dragging right cannot shrink left below its effective width.
+    otherFloor +=
+      input.pane === 'right' ? eff.leftWidth : Math.min(eff.leftWidth, LEFT_SOFT_MIN_WIDTH)
   }
   if (input.pane !== 'right' && !input.rightCollapsed) {
     otherFloor += Math.min(eff.rightWidth, RIGHT_SOFT_MIN_WIDTH)
@@ -208,7 +211,11 @@ export function computeMaxDraggablePaneWidth(input: DraggablePaneBudgetInput): n
   }
 
   const availableForPane = Math.max(0, maxSideBudget - otherFloor)
-  return Math.max(input.minWidth, Math.min(input.maxWidth, availableForPane))
+  const bounded =
+    typeof input.maxWidth === 'number' && Number.isFinite(input.maxWidth)
+      ? Math.min(input.maxWidth, availableForPane)
+      : availableForPane
+  return Math.max(input.minWidth, bounded)
 }
 
 export type TitleBarPlatformMode = 'win-overlay' | 'mac-inset' | 'standard'
@@ -237,6 +244,7 @@ export type GlobalShortcutAction =
   | 'toggle-plugin-dock'
   | 'focus-workbench-files'
   | 'focus-workbench-vcs'
+  | 'focus-workbench-diff'
   | 'focus-workbench-terminal'
   | null
 
@@ -271,6 +279,7 @@ export function resolveGlobalShortcut(input: GlobalShortcutKeyInput): GlobalShor
     if (key === '1') return 'focus-workbench-files'
     if (key === '2') return 'focus-workbench-vcs'
     if (key === '3') return 'focus-workbench-terminal'
+    if (key === '4') return 'focus-workbench-diff'
     return null
   }
 

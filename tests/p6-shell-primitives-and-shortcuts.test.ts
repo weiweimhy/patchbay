@@ -221,10 +221,12 @@ describe('P6.1 Desktop Shell, Global Primitives, Focus Stack & Cross-Panel Linka
       expect(resolveGlobalShortcut({ ...altBase, key: '1' })).toBe('focus-workbench-files')
       expect(resolveGlobalShortcut({ ...altBase, key: '2' })).toBe('focus-workbench-vcs')
       expect(resolveGlobalShortcut({ ...altBase, key: '3' })).toBe('focus-workbench-terminal')
+      expect(resolveGlobalShortcut({ ...altBase, key: '4' })).toBe('focus-workbench-diff')
 
       expect(resolveGlobalShortcut({ ...altBase, key: 'p', inTerminal: true })).toBeNull()
       expect(resolveGlobalShortcut({ ...altBase, key: '1', inTerminal: true })).toBeNull()
       expect(resolveGlobalShortcut({ ...altBase, key: '3', inTerminal: true })).toBeNull()
+      expect(resolveGlobalShortcut({ ...altBase, key: '4', inTerminal: true })).toBeNull()
     })
 
     it('transitions Ctrl+` directly to builtin:terminal or collapses when already focused on terminal', () => {

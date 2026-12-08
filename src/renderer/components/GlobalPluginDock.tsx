@@ -1475,16 +1475,6 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                     <Settings2 size={13} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="ghost"
-                  title="折叠面板（保留活跃插件状态）"
-                  onClick={() =>
-                    isRemoteRestricted ? setRemoteExpanded(false) : void setCollapsed(true)
-                  }
-                >
-                  <PanelRightClose size={14} />
-                </button>
               </div>
             </div>
 
@@ -1639,7 +1629,8 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
             <button
               type="button"
               className="plugin-rail-btn"
-              title={isExpanded ? '折叠全局插件面板' : '展开全局插件面板'}
+              title={isExpanded ? '折叠全局插件面板（保留活跃插件状态）' : '展开全局插件面板'}
+              aria-label={isExpanded ? '折叠全局插件面板' : '展开全局插件面板'}
               onClick={handleToggleCollapse}
             >
               {isExpanded ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}

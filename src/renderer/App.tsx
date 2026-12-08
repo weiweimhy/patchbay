@@ -32,7 +32,6 @@ import {
   LEFT_MAX_WIDTH,
   LEFT_MIN_WIDTH,
   resolveEffectiveRightCollapsed,
-  RIGHT_MAX_WIDTH,
   RIGHT_MIN_WIDTH,
   useLayoutStore
 } from './stores/layoutStore'
@@ -256,6 +255,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         if (
           action === 'focus-workbench-files' ||
           action === 'focus-workbench-vcs' ||
+          action === 'focus-workbench-diff' ||
           action === 'focus-workbench-terminal'
         ) {
           e.preventDefault()
@@ -267,7 +267,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
                 ? 'builtin:files'
                 : action === 'focus-workbench-vcs'
                   ? 'builtin:vcs'
-                  : 'builtin:terminal'
+                  : action === 'focus-workbench-diff'
+                    ? 'builtin:diff'
+                    : 'builtin:terminal'
             useWorkbenchStore.getState().setActiveTab(targetProjectId, tabId)
           }
         }
@@ -334,6 +336,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       } else if (
         action === 'focus-workbench-files' ||
         action === 'focus-workbench-vcs' ||
+        action === 'focus-workbench-diff' ||
         action === 'focus-workbench-terminal'
       ) {
         ensureRightVisible()
@@ -344,7 +347,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
               ? 'builtin:files'
               : action === 'focus-workbench-vcs'
                 ? 'builtin:vcs'
-                : 'builtin:terminal'
+                : action === 'focus-workbench-diff'
+                  ? 'builtin:diff'
+                  : 'builtin:terminal'
           useWorkbenchStore.getState().setActiveTab(projectId, tabId)
         }
       }
@@ -497,8 +502,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         pluginDockWidth,
         hasPluginDockResizer: !isRemotePluginRestricted,
         pluginRailVisible,
-        minWidth: RIGHT_MIN_WIDTH,
-        maxWidth: RIGHT_MAX_WIDTH
+        minWidth: RIGHT_MIN_WIDTH
       }),
     [
       viewportWidth,
@@ -590,6 +594,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           .catch(() => {})
       } else if (launchParams.tab === 'preview' && launchParams.relPath) {
         await wb.openFilePreview(targetProjectId, launchParams.relPath).catch(() => {})
+      } else if (launchParams.tab === 'diff' || launchParams.tab === 'preview') {
+        wb.setActiveTab(targetProjectId, 'builtin:diff')
       } else if (launchParams.tab === 'vcs') {
         wb.setActiveTab(targetProjectId, 'builtin:vcs')
       } else if (launchParams.tab === 'terminal') {

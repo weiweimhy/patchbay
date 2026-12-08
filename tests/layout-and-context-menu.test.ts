@@ -11,11 +11,13 @@ import {
 import {
   CENTER_MIN_WIDTH,
   computeEffectivePaneWidths,
+  computeMaxDraggablePaneWidth,
   computeResizerKeyAction,
   detectTitleBarPlatformMode,
   RESIZER_KEY_SHIFT_STEP,
   RESIZER_KEY_STEP,
-  resolveGlobalShortcut
+  resolveGlobalShortcut,
+  RIGHT_SOFT_MIN_WIDTH
 } from '@renderer/utils/layoutClamp'
 import { PLUGIN_DOCK_RAIL_WIDTH } from '@renderer/utils/pluginDockHelpers'
 
@@ -123,6 +125,55 @@ describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', (
       expect(res.pluginDockWidth).toBe(360)
       expect(res.centerWidth).toBe(1920 - res.chromeWidth - 300 - 500 - 360)
       expect(res.totalWidth).toBe(1920)
+    })
+
+    it('allows right workbench width to grow beyond 860px up to full available viewport budget without dead drag zone', () => {
+      const baseInput = {
+        viewportWidth: 1920,
+        leftWidth: 268,
+        rightWidth: 460,
+        leftCollapsed: false,
+        rightCollapsed: false,
+        pluginDockExpanded: false,
+        pluginDockWidth: 360,
+        pluginRailVisible: true
+      }
+
+      const maxRightOpen = computeMaxDraggablePaneWidth({
+        ...baseInput,
+        pane: 'right',
+        minWidth: RIGHT_SOFT_MIN_WIDTH
+      })
+      // 1920 - 49 (chrome) - 320 (center) - 268 (left) = 1283
+      expect(maxRightOpen).toBe(1283)
+
+      const renderedAtMax = computeEffectivePaneWidths({
+        ...baseInput,
+        rightWidth: maxRightOpen
+      })
+      expect(renderedAtMax.rightWidth).toBe(maxRightOpen)
+      expect(renderedAtMax.centerWidth).toBe(CENTER_MIN_WIDTH)
+      expect(renderedAtMax.totalWidth).toBe(1920)
+
+      // With left sidebar collapsed on a 2560px display, right panel can expand even wider
+      const maxRightWide = computeMaxDraggablePaneWidth({
+        ...baseInput,
+        viewportWidth: 2560,
+        leftCollapsed: true,
+        pane: 'right',
+        minWidth: RIGHT_SOFT_MIN_WIDTH
+      })
+      // 2560 - 48 (chrome without left resizer) - 320 (center) = 2192
+      expect(maxRightWide).toBe(2192)
+
+      // layoutStore and App must not enforce a static RIGHT_MAX_WIDTH ceiling
+      const layoutStoreSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/stores/layoutStore.ts'),
+        'utf8'
+      )
+      const appSrc = fs.readFileSync(path.resolve(__dirname, '../src/renderer/App.tsx'), 'utf8')
+      expect(layoutStoreSrc).not.toContain('RIGHT_MAX_WIDTH')
+      expect(appSrc).not.toContain('RIGHT_MAX_WIDTH')
     })
   })
 
@@ -341,8 +392,8 @@ describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', (
       expect(statusBarSrc).toContain('statusbar-dnd-btn')
       expect(statusBarSrc).toContain('setSettingsOpen(true)')
 
-      expect(chatPaneSrc).toContain('chat-more-menu')
-      expect(chatPaneSrc).toContain('MoreHorizontal')
+      expect(chatPaneSrc).not.toContain('chat-more-menu')
+      expect(chatPaneSrc).not.toContain('MoreHorizontal')
       expect(composerSrc).toContain('composer-context-cap')
       expect(composerSrc).toContain('composer-frame')
     })

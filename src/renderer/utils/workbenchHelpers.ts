@@ -13,6 +13,7 @@ import type { ConfirmActionOptions } from './uiPrimitiveStores'
 export type FileIconTone =
   | 'ts'
   | 'js'
+  | 'test'
   | 'json'
   | 'css'
   | 'html'
@@ -24,6 +25,9 @@ export type FileIconTone =
 
 export function getFileExtensionTone(fileName: string): FileIconTone {
   const lower = fileName.toLowerCase()
+  if (/\.(?:test|spec)\.(?:[cm]?[tj]s|[tj]sx)$/.test(lower)) {
+    return 'test'
+  }
   if (lower.endsWith('.ts') || lower.endsWith('.tsx') || lower.endsWith('.mts') || lower.endsWith('.cts')) {
     return 'ts'
   }
@@ -523,7 +527,7 @@ export function resolveAdjacentDiffFile(
 
 export interface TabDisambiguationItem {
   id: string
-  kind: 'files' | 'vcs' | 'terminal' | 'preview' | 'diff'
+  kind: 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'preview' | 'diff'
   title: string
   relPath?: string
 }
@@ -629,7 +633,7 @@ export interface StorageLike {
 
 export interface PersistedWorkbenchTabMeta {
   id: string
-  kind: 'files' | 'vcs' | 'terminal' | 'preview' | 'diff'
+  kind: 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'preview' | 'diff'
   title: string
   relPath?: string
   startLine?: number
@@ -666,7 +670,7 @@ export const MAX_PERSISTED_CLOSABLE_TABS = 30
 export const MAX_PERSISTED_EXPANDED_DIRS = 120
 export const MAX_PERSISTED_SCROLL_ENTRIES = 50
 
-const VALID_TAB_KINDS = new Set(['files', 'vcs', 'terminal', 'preview', 'diff'])
+const VALID_TAB_KINDS = new Set(['files', 'vcs', 'diff-hub', 'terminal', 'preview', 'diff'])
 
 /**
  * Extracts strictly lightweight per-project metadata (no file content / diff text)

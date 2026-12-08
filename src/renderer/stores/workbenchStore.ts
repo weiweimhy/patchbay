@@ -40,7 +40,7 @@ import {
 
 export { makeCommitDiffViewKey, makeDiffViewKey }
 
-export type WorkbenchTabKind = 'files' | 'vcs' | 'terminal' | 'preview' | 'diff'
+export type WorkbenchTabKind = 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'preview' | 'diff'
 export type VcsSubTabKind = 'status' | 'log' | 'history'
 
 export const MAX_VCS_COMMIT_DIFF_CACHE = 15
@@ -63,6 +63,7 @@ export interface WorkbenchTab {
 export interface ProjectWorkbenchState {
   tabs: WorkbenchTab[]
   activeTabId: string
+  lastActiveDocTabId: string | null
   treeByDir: Record<string, FileTreeEntry[]>
   expandedDirs: Record<string, boolean>
   loadingDirs: Record<string, boolean>
@@ -135,6 +136,7 @@ export interface WorkbenchStoreOptions {
 const DEFAULT_BUILTIN_TABS: readonly WorkbenchTab[] = [
   { id: 'builtin:files', kind: 'files', title: '文件树' },
   { id: 'builtin:vcs', kind: 'vcs', title: 'VCS' },
+  { id: 'builtin:diff', kind: 'diff-hub', title: 'Diff' },
   { id: 'builtin:terminal', kind: 'terminal', title: '终端' }
 ]
 
@@ -145,6 +147,7 @@ function defaultProjectState(
   const base: ProjectWorkbenchState = {
     tabs: DEFAULT_BUILTIN_TABS.map((t) => ({ ...t })),
     activeTabId: 'builtin:files',
+    lastActiveDocTabId: null,
     treeByDir: {},
     expandedDirs: {},
     loadingDirs: {},
@@ -207,14 +210,20 @@ function defaultProjectState(
   }
 
   const tabs = [...base.tabs, ...restoredClosables]
-  const activeTabId = tabs.some((t) => t.id === persisted.activeTabId)
+  const lastClosableId = restoredClosables[restoredClosables.length - 1]?.id ?? null
+  let activeTabId = tabs.some((t) => t.id === persisted.activeTabId)
     ? persisted.activeTabId
     : 'builtin:files'
+  if (activeTabId === 'builtin:diff' && lastClosableId) {
+    activeTabId = lastClosableId
+  }
+  const lastActiveDocTabId = !activeTabId.startsWith('builtin:') ? activeTabId : lastClosableId
 
   return {
     ...base,
     tabs,
     activeTabId,
+    lastActiveDocTabId,
     expandedDirs: { ...persisted.expandedDirs },
     tabScrollById: { ...persisted.tabScrollById },
     diffMetaByTabId: restoredDiffMeta
@@ -309,6 +318,10 @@ export interface WorkbenchStoreState {
   setLastDiscardBackups(projectId: string, backups: VcsDiscardResult[]): void
 
   refreshTerminals(projectId: string): Promise<void>
+  ensureTerminal(
+    projectId: string,
+    opts?: { shouldCreate?: () => boolean }
+  ): Promise<TerminalTabInfo | null>
   createTerminal(projectId: string): Promise<TerminalTabInfo>
   restartTerminal(projectId: string, oldTerminalId: string): Promise<TerminalTabInfo>
   setActiveTerminal(projectId: string, terminalId: string | null): void
@@ -337,6 +350,9 @@ export function createWorkbenchStore(
   const fileHistorySeqByProject = new Map<string, number>()
   const sessionDiffSeqBySession = new Map<string, number>()
   const sessionDiffInFlightBySession = new Map<string, Promise<FileDiffSummary[]>>()
+  const ensureTerminalInFlightByProject = new Map<string, Promise<TerminalTabInfo | null>>()
+  const ensureTerminalShouldCreateByProject = new Map<string, () => boolean>()
+  const createTerminalInFlightCountByProject = new Map<string, number>()
 
   let nextNonce = 1
   const allocateNonce = (): number => nextNonce++
@@ -357,11 +373,32 @@ export function createWorkbenchStore(
     if (closingTabs.length === 0) return prev
 
     const closingIds = new Set(closingTabs.map((t) => t.id))
+    const oldClosables = prev.tabs.filter((t) => !t.id.startsWith('builtin:'))
+    const remainingClosables = remainingTabs.filter((t) => !t.id.startsWith('builtin:'))
     let activeTabId = prev.activeTabId
     if (closingIds.has(prev.activeTabId)) {
-      const oldIdx = prev.tabs.findIndex((t) => t.id === prev.activeTabId)
-      const fallbackIdx = Math.min(Math.max(0, oldIdx - 1), remainingTabs.length - 1)
-      activeTabId = remainingTabs[fallbackIdx]?.id ?? remainingTabs[remainingTabs.length - 1]?.id ?? 'builtin:files'
+      if (remainingClosables.length > 0) {
+        const oldClosableIdx = oldClosables.findIndex((t) => t.id === prev.activeTabId)
+        const fallbackClosableIdx = Math.min(
+          Math.max(0, oldClosableIdx - 1),
+          remainingClosables.length - 1
+        )
+        activeTabId = remainingClosables[fallbackClosableIdx].id
+      } else {
+        activeTabId = 'builtin:diff'
+      }
+    }
+
+    let lastActiveDocTabId: string | null
+    if (!activeTabId.startsWith('builtin:')) {
+      lastActiveDocTabId = activeTabId
+    } else if (
+      prev.lastActiveDocTabId &&
+      remainingClosables.some((t) => t.id === prev.lastActiveDocTabId)
+    ) {
+      lastActiveDocTabId = prev.lastActiveDocTabId
+    } else {
+      lastActiveDocTabId = remainingClosables[remainingClosables.length - 1]?.id ?? null
     }
 
     const nextScroll = { ...prev.tabScrollById }
@@ -403,6 +440,7 @@ export function createWorkbenchStore(
       ...prev,
       tabs: remainingTabs,
       activeTabId,
+      lastActiveDocTabId,
       tabScrollById: nextScroll,
       diffMetaByTabId: nextMeta,
       diffViewByKey,
@@ -565,6 +603,9 @@ export function createWorkbenchStore(
         pendingPersistTimers.clear()
         sessionDiffSeqBySession.clear()
         sessionDiffInFlightBySession.clear()
+        ensureTerminalInFlightByProject.clear()
+        ensureTerminalShouldCreateByProject.clear()
+        createTerminalInFlightCountByProject.clear()
         set({ byProject: {}, sessionDiffsBySession: {} })
       },
 
@@ -625,7 +666,20 @@ export function createWorkbenchStore(
 
       setActiveTab(projectId, tabId) {
         updateProjectState(projectId, (prev) => {
-          const tab = prev.tabs.find((t) => t.id === tabId)
+          let resolvedTabId = tabId
+          if (tabId === 'builtin:diff') {
+            const closables = prev.tabs.filter((t) => !t.id.startsWith('builtin:'))
+            if (closables.length > 0) {
+              const preferred =
+                prev.lastActiveDocTabId &&
+                closables.some((t) => t.id === prev.lastActiveDocTabId)
+                  ? prev.lastActiveDocTabId
+                  : closables[closables.length - 1].id
+              resolvedTabId = preferred
+            }
+          }
+
+          const tab = prev.tabs.find((t) => t.id === resolvedTabId)
           let diffCacheOrder = prev.diffCacheOrder
           let previewCacheOrder = prev.previewCacheOrder
 
@@ -638,9 +692,14 @@ export function createWorkbenchStore(
             previewCacheOrder = lruTouch(previewCacheOrder, tab.relPath)
           }
 
+          const lastActiveDocTabId = !resolvedTabId.startsWith('builtin:')
+            ? resolvedTabId
+            : prev.lastActiveDocTabId
+
           return {
             ...prev,
-            activeTabId: tabId,
+            activeTabId: resolvedTabId,
+            lastActiveDocTabId,
             diffCacheOrder,
             previewCacheOrder
           }
@@ -958,6 +1017,7 @@ export function createWorkbenchStore(
             ...prev,
             tabs,
             activeTabId: tabId,
+            lastActiveDocTabId: tabId,
             tabScrollById: nextScroll,
             fileContentByPath: lru.cache,
             previewCacheOrder: lru.order
@@ -1045,6 +1105,7 @@ export function createWorkbenchStore(
             ...prev,
             tabs,
             activeTabId: tabId,
+            lastActiveDocTabId: tabId,
             diffViewByKey: lru.cache,
             diffCacheOrder: lru.order,
             diffMetaByTabId: {
@@ -1094,6 +1155,7 @@ export function createWorkbenchStore(
             ...prev,
             tabs,
             activeTabId: tabId,
+            lastActiveDocTabId: tabId,
             diffViewByKey: lru.cache,
             diffCacheOrder: lru.order,
             diffMetaByTabId: {
@@ -1563,14 +1625,83 @@ export function createWorkbenchStore(
         })
       },
 
+      async ensureTerminal(projectId, opts) {
+        const currentProj = get().byProject[projectId]
+        const existingTerminals = currentProj?.terminals ?? []
+        if (existingTerminals.length > 0) {
+          return (
+            existingTerminals.find((t) => t.terminalId === currentProj?.activeTerminalId) ??
+            existingTerminals[0] ??
+            null
+          )
+        }
+
+        if (opts?.shouldCreate) {
+          ensureTerminalShouldCreateByProject.set(projectId, opts.shouldCreate)
+        } else {
+          ensureTerminalShouldCreateByProject.delete(projectId)
+        }
+
+        const existingInFlight = ensureTerminalInFlightByProject.get(projectId)
+        if (existingInFlight) {
+          return existingInFlight
+        }
+
+        const task = (async (): Promise<TerminalTabInfo | null> => {
+          await get().refreshTerminals(projectId)
+          const afterRefreshProj = get().byProject[projectId]
+          const afterRefreshTerminals = afterRefreshProj?.terminals ?? []
+          if (afterRefreshTerminals.length > 0) {
+            return (
+              afterRefreshTerminals.find(
+                (t) => t.terminalId === afterRefreshProj?.activeTerminalId
+              ) ??
+              afterRefreshTerminals[0] ??
+              null
+            )
+          }
+          if ((createTerminalInFlightCountByProject.get(projectId) ?? 0) > 0) {
+            return null
+          }
+          const shouldCreate = ensureTerminalShouldCreateByProject.get(projectId)
+          if (shouldCreate && !shouldCreate()) {
+            return null
+          }
+          return await get().createTerminal(projectId)
+        })()
+
+        ensureTerminalInFlightByProject.set(projectId, task)
+        try {
+          return await task
+        } finally {
+          if (ensureTerminalInFlightByProject.get(projectId) === task) {
+            ensureTerminalInFlightByProject.delete(projectId)
+            ensureTerminalShouldCreateByProject.delete(projectId)
+          }
+        }
+      },
+
       async createTerminal(projectId) {
-        const created = await deps.createTerminal(projectId)
-        updateProjectState(projectId, (prev) => ({
-          ...prev,
-          terminals: [...prev.terminals, created],
-          activeTerminalId: created.terminalId
-        }))
-        return created
+        createTerminalInFlightCountByProject.set(
+          projectId,
+          (createTerminalInFlightCountByProject.get(projectId) ?? 0) + 1
+        )
+        try {
+          const created = await deps.createTerminal(projectId)
+          updateProjectState(projectId, (prev) => ({
+            ...prev,
+            terminals: [...prev.terminals, created],
+            activeTerminalId: created.terminalId
+          }))
+          return created
+        } finally {
+          const remaining = (createTerminalInFlightCountByProject.get(projectId) ?? 1) - 1
+          if (remaining <= 0) {
+            createTerminalInFlightCountByProject.delete(projectId)
+          } else {
+            createTerminalInFlightCountByProject.set(projectId, remaining)
+          }
+        }
       },
 
       async restartTerminal(projectId, oldTerminalId) {

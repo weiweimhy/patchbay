@@ -44,6 +44,7 @@ import {
 interface TerminalPanelProps {
   projectId: string
   visible?: boolean
+  activateNonce?: number
 }
 
 interface TerminalHandle {
@@ -464,12 +465,16 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   )
 }
 
-export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible = true }) => {
+export const TerminalPanel: React.FC<TerminalPanelProps> = ({
+  projectId,
+  visible = true,
+  activateNonce = 0
+}) => {
   const caps = useRemoteCapabilities()
   const { openMenu } = useContextMenuStore()
   const {
     byProject,
-    refreshTerminals,
+    ensureTerminal,
     createTerminal,
     restartTerminal,
     setActiveTerminal,
@@ -520,6 +525,14 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
   const searchComposingRef = useRef(false)
   const activeTerminalIdRef = useRef(activeTerminalId)
   activeTerminalIdRef.current = activeTerminalId
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const capsCanUseTerminalRef = useRef(caps.canUseTerminal)
+  capsCanUseTerminalRef.current = caps.canUseTerminal
+  const mountedRef = useRef(true)
+  const prevCanAutoEnsureRef = useRef(false)
+  const prevActivateNonceRef = useRef(activateNonce)
+  const focusTerminalSoonRef = useRef<(targetId?: string | null) => void>(() => {})
 
   const registerHandle = useCallback((terminalId: string, handle: TerminalHandle | null) => {
     if (handle) {
@@ -546,6 +559,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
     },
     [visible]
   )
+  focusTerminalSoonRef.current = focusTerminalSoon
 
   const updateFontSize = useCallback(
     (updater: (prev: number) => number, focusBack = false) => {
@@ -656,15 +670,53 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ projectId, visible
   )
 
   useEffect(() => {
-    if (!caps.canUseTerminal) return
-    void refreshTerminals(projectId).catch((err) => {
-      pushToast({
-        message: `加载终端列表失败：${err instanceof Error ? err.message : String(err)}`,
-        tone: 'error',
-        durationMs: 3200
-      })
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  // Auto-ensure a terminal tab when entering the terminal tab (or re-clicking it while empty),
+  // while keeping manual close of the last terminal in empty state until next activation.
+  useEffect(() => {
+    const canAutoEnsure = visible && caps.canUseTerminal
+    const enteredTerminal = canAutoEnsure && !prevCanAutoEnsureRef.current
+    const reactivatedByTabClick = canAutoEnsure && activateNonce !== prevActivateNonceRef.current
+    prevCanAutoEnsureRef.current = canAutoEnsure
+    prevActivateNonceRef.current = activateNonce
+
+    if (!enteredTerminal && !reactivatedByTabClick) return
+
+    const existingTerminals = useWorkbenchStore.getState().byProject[projectId]?.terminals ?? []
+    if (existingTerminals.length > 0) {
+      if (reactivatedByTabClick) {
+        focusTerminalSoonRef.current()
+      }
+      return
+    }
+
+    setCreating(true)
+    void ensureTerminal(projectId, {
+      shouldCreate: () => visibleRef.current && capsCanUseTerminalRef.current
     })
-  }, [projectId, refreshTerminals, caps.canUseTerminal])
+      .then((ensured) => {
+        if (ensured && visibleRef.current) {
+          focusTerminalSoonRef.current(ensured.terminalId)
+        }
+      })
+      .catch((err) => {
+        pushToast({
+          message: `打开终端失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3600
+        })
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setCreating(false)
+        }
+      })
+  }, [projectId, visible, activateNonce, caps.canUseTerminal, ensureTerminal])
 
   // Auto-focus active terminal when visible or switching/creating tabs (unless renaming or searching)
   useEffect(() => {

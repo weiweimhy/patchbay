@@ -1473,6 +1473,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const [rehydrateError, setRehydrateError] = useState<string | null>(null)
   const [rehydrateNonce, setRehydrateNonce] = useState(0)
   const [mountedTerminalProjectIds, setMountedTerminalProjectIds] = useState<string[]>([])
+  const [terminalActivateNonceByProject, setTerminalActivateNonceByProject] = useState<
+    Record<string, number>
+  >({})
   const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false)
 
   const tabScrollRef = useRef<HTMLDivElement | null>(null)
@@ -1542,6 +1545,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const disambigLabels = useMemo(() => disambiguateTabLabels(tabs), [tabs])
   const builtinTabs = useMemo(() => tabs.filter((t) => t.id.startsWith('builtin:')), [tabs])
   const closableTabs = useMemo(() => tabs.filter((t) => !t.id.startsWith('builtin:')), [tabs])
+  const isDiffSectionActive =
+    activeTab?.kind === 'diff-hub' || activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
+  const activeSectionId = isDiffSectionActive ? 'builtin:diff' : activeTab?.id ?? 'builtin:files'
 
   const sessionDiffs = useMemo<FileDiffSummary[]>(
     () => (projectScopedSessionId ? sessionDiffsBySession[projectScopedSessionId] ?? [] : []),
@@ -1590,10 +1596,10 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     }
   }, [allTabsMenuOpen])
 
-  // Close "All Tabs" menu when switching projects
+  // Close "All Tabs" menu when switching projects or leaving the Diff section
   useEffect(() => {
     setAllTabsMenuOpen(false)
-  }, [selectedProjectId])
+  }, [selectedProjectId, isDiffSectionActive])
 
   // Alt+W: close current active closable tab (guarded against modals, IME & terminal)
   useEffect(() => {
@@ -1634,7 +1640,32 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       const next = prev.filter((id) => validIds.has(id))
       return next.length === prev.length ? prev : next
     })
+    setTerminalActivateNonceByProject((prev) => {
+      let changed = false
+      const next: Record<string, number> = {}
+      for (const [id, nonce] of Object.entries(prev)) {
+        if (validIds.has(id)) {
+          next[id] = nonce
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
   }, [projects])
+
+  const handleSelectPrimaryTab = useCallback(
+    (projectId: string, tab: WorkbenchTab) => {
+      setActiveTab(projectId, tab.id)
+      if (tab.kind === 'terminal') {
+        setTerminalActivateNonceByProject((prev) => ({
+          ...prev,
+          [projectId]: (prev[projectId] ?? 0) + 1
+        }))
+      }
+    },
+    [setActiveTab]
+  )
 
   const effectiveMountedTerminalProjectIds = useMemo(() => {
     if (
@@ -1873,23 +1904,35 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       tabIndex >= 0 && tabs.slice(tabIndex + 1).some((t) => !t.id.startsWith('builtin:'))
     const hasAnyClosable = closableTabs.length > 0
 
+    if (tab.id.startsWith('builtin:')) {
+      openMenu({
+        x: e.clientX,
+        y: e.clientY,
+        title: tab.title,
+        items: [
+          {
+            id: 'close-all-closable',
+            label: '关闭全部 Diff / 预览标签页',
+            disabled: !hasAnyClosable,
+            onSelect: () => closeAllClosableTabs(selectedProject.id)
+          }
+        ]
+      })
+      return
+    }
+
     const batchCloseItems = [
-      ...(!tab.id.startsWith('builtin:')
-        ? [
-            {
-              id: 'close-tab',
-              label: '关闭标签页',
-              hint: 'Alt+W',
-              dividerBefore: Boolean(tab.relPath),
-              onSelect: () => closeTab(selectedProject.id, tab.id)
-            }
-          ]
-        : []),
+      {
+        id: 'close-tab',
+        label: '关闭标签页',
+        hint: 'Alt+W',
+        dividerBefore: Boolean(tab.relPath),
+        onSelect: () => closeTab(selectedProject.id, tab.id)
+      },
       {
         id: 'close-other-tabs',
         label: '关闭其他标签页',
         disabled: !hasOtherClosable,
-        dividerBefore: tab.id.startsWith('builtin:') ? false : undefined,
         onSelect: () => closeOtherTabs(selectedProject.id, tab.id)
       },
       {
@@ -1900,7 +1943,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       },
       {
         id: 'close-all-closable',
-        label: '关闭全部非内置标签页',
+        label: '关闭全部标签页',
         disabled: !hasAnyClosable,
         onSelect: () => closeAllClosableTabs(selectedProject.id)
       }
@@ -1961,21 +2004,43 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     })
   }
 
-  const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (tabs.length === 0) return
+  const handlePrimaryTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (builtinTabs.length === 0) return
     const key = e.key
     if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
     e.preventDefault()
     const currentIdx = Math.max(
       0,
-      tabs.findIndex((t) => t.id === activeTabId)
+      builtinTabs.findIndex((t) => t.id === activeSectionId)
     )
     let nextIdx = currentIdx
-    if (key === 'ArrowRight') nextIdx = (currentIdx + 1) % tabs.length
-    else if (key === 'ArrowLeft') nextIdx = (currentIdx - 1 + tabs.length) % tabs.length
+    if (key === 'ArrowRight') nextIdx = (currentIdx + 1) % builtinTabs.length
+    else if (key === 'ArrowLeft') nextIdx = (currentIdx - 1 + builtinTabs.length) % builtinTabs.length
     else if (key === 'Home') nextIdx = 0
-    else if (key === 'End') nextIdx = tabs.length - 1
-    const nextTab = tabs[nextIdx]
+    else if (key === 'End') nextIdx = builtinTabs.length - 1
+    const nextTab = builtinTabs[nextIdx]
+    if (!nextTab) return
+    setActiveTab(selectedProject.id, nextTab.id)
+    window.requestAnimationFrame(() => {
+      tabButtonRefs.current[nextTab.id]?.focus()
+    })
+  }
+
+  const handleDocTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (closableTabs.length === 0) return
+    const key = e.key
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
+    e.preventDefault()
+    const currentIdx = Math.max(
+      0,
+      closableTabs.findIndex((t) => t.id === activeTabId)
+    )
+    let nextIdx = currentIdx
+    if (key === 'ArrowRight') nextIdx = (currentIdx + 1) % closableTabs.length
+    else if (key === 'ArrowLeft') nextIdx = (currentIdx - 1 + closableTabs.length) % closableTabs.length
+    else if (key === 'Home') nextIdx = 0
+    else if (key === 'End') nextIdx = closableTabs.length - 1
+    const nextTab = closableTabs[nextIdx]
     if (!nextTab) return
     setActiveTab(selectedProject.id, nextTab.id)
     window.requestAnimationFrame(() => {
@@ -2115,6 +2180,84 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     if (activeTab.kind === 'terminal') {
       // Rendered in persistent hidden/visible keep-alive slots below to preserve xterm scrollback & TUI state
       return null
+    }
+
+    if (activeTab.kind === 'diff-hub') {
+      return (
+        <div className="diff-empty-state">
+          <div className="workbench-empty-icon">
+            <FileDiff size={22} />
+          </div>
+          <div className="diff-empty-title">暂无已打开的 Diff 或文件预览</div>
+          <p className="diff-empty-desc">
+            从文件树、VCS 改动列表或对话中的文件链接点击任意文件，即可在此以多标签页审阅 Diff 与只读代码。
+          </p>
+          <div className="diff-empty-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setActiveTab(selectedProject.id, 'builtin:files')}
+            >
+              <FolderTree size={13} />
+              打开文件树
+            </button>
+            {selectedProject.vcsType !== 'none' && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setActiveTab(selectedProject.id, 'builtin:vcs')}
+              >
+                <GitBranch size={13} />
+                查看 VCS 改动
+              </button>
+            )}
+          </div>
+          {projectScopedSessionId !== null && sessionDiffs.length > 0 && (
+            <div className="diff-empty-session-card">
+              <div className="diff-empty-session-header">
+                当前会话变更文件 ({sessionDiffs.length})
+              </div>
+              <div className="diff-empty-session-list">
+                {sessionDiffs.slice(0, 8).map((item) => {
+                  const fileName = item.relPath.split('/').pop() ?? item.relPath
+                  const extTone = getFileExtensionTone(fileName)
+                  return (
+                    <button
+                      key={`empty-session-diff:${item.relPath}`}
+                      type="button"
+                      className="diff-empty-session-row"
+                      title={`打开 ${item.relPath} 的内联 Diff`}
+                      onClick={() =>
+                        void openDiffTab(selectedProject.id, item.relPath, {
+                          sessionId: projectScopedSessionId,
+                          source: 'session'
+                        })
+                      }
+                    >
+                      <FileCode2 size={13} className={`file-icon-tone file-icon-tone--${extTone}`} />
+                      <span className="ellipsis diff-empty-session-path">{item.relPath}</span>
+                      <span className="file-tree-changed-stats">
+                        {item.statsSkipped ? (
+                          <span className="badge">大文件</span>
+                        ) : (
+                          <>
+                            {item.addedLineCount > 0 && (
+                              <span className="diff-stat-add">+{item.addedLineCount}</span>
+                            )}
+                            {item.removedLineCount > 0 && (
+                              <span className="diff-stat-del">-{item.removedLineCount}</span>
+                            )}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )
     }
 
     if (activeTab.kind === 'preview' && activeTab.relPath) {
@@ -2404,21 +2547,87 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     return null
   }
 
-  const renderTabItem = (tab: WorkbenchTab, isPinned: boolean) => {
-    const isActive = tab.id === activeTabId
-    const isBuiltin = tab.id.startsWith('builtin:')
-    const disambig = disambigLabels[tab.id]?.disambiguator
+  const hasAnyDiffConflict = closableTabs.some((tab) => {
+    if (tab.kind !== 'diff') return false
+    const cacheKey = resolveTabDiffCacheKey(tab)
+    const loadedView = cacheKey ? projectState?.diffViewByKey[cacheKey] : undefined
+    const meta = projectState?.diffMetaByTabId[tab.id]
+    return Boolean(loadedView?.externalConflict ?? meta?.externalConflict)
+  })
+
+  const renderPrimaryTabItem = (tab: WorkbenchTab) => {
+    const isActive = tab.id === activeSectionId
     const icon =
       tab.kind === 'files' ? (
         <FolderTree size={13} />
       ) : tab.kind === 'vcs' ? (
         <GitBranch size={13} />
-      ) : tab.kind === 'terminal' ? (
-        <Terminal size={13} />
-      ) : tab.kind === 'diff' ? (
-        <FileDiff size={13} style={{ color: 'var(--amber)' }} />
+      ) : tab.kind === 'diff-hub' ? (
+        <FileDiff size={13} style={closableTabs.length > 0 || isActive ? { color: 'var(--amber)' } : undefined} />
       ) : (
-        <FileCode2 size={13} style={{ color: 'var(--tone-info-text)' }} />
+        <Terminal size={13} />
+      )
+
+    let sectionBadge: React.ReactNode = null
+    if (tab.kind === 'diff-hub') {
+      if (hasAnyDiffConflict) {
+        sectionBadge = (
+          <span className="tab-diff-badge tab-diff-badge--conflict" title="存在外部磁盘冲突">
+            !
+          </span>
+        )
+      } else if (closableTabs.length > 0) {
+        sectionBadge = (
+          <span
+            className={`tab-section-count ${isActive ? 'active' : ''}`}
+            title={`已打开 ${closableTabs.length} 个 Diff / 文件预览标签页`}
+          >
+            {closableTabs.length > 99 ? '99+' : closableTabs.length}
+          </span>
+        )
+      }
+    }
+
+    return (
+      <div
+        key={tab.id}
+        role="tab"
+        aria-selected={isActive}
+        className={`tab-btn tab-btn--builtin ${isActive ? 'active' : ''}`}
+        onContextMenu={(e) => handleTabContextMenu(e, tab)}
+      >
+        <button
+          ref={(el) => {
+            tabButtonRefs.current[tab.id] = el
+          }}
+          type="button"
+          className="tab-btn-main"
+          tabIndex={isActive ? 0 : -1}
+          title={
+            tab.kind === 'diff-hub'
+              ? closableTabs.length > 0
+                ? `Diff 与文件预览（已打开 ${closableTabs.length} 个标签 · 右键批量关闭）`
+                : 'Diff 与文件预览'
+              : `${tab.title}（右键批量关闭已打开标签）`
+          }
+          onClick={() => handleSelectPrimaryTab(selectedProject.id, tab)}
+        >
+          {icon}
+          <span className="tab-btn-title">{tab.title}</span>
+          {sectionBadge}
+        </button>
+      </div>
+    )
+  }
+
+  const renderDocTabItem = (tab: WorkbenchTab) => {
+    const isActive = tab.id === activeTabId
+    const disambig = disambigLabels[tab.id]?.disambiguator
+    const icon =
+      tab.kind === 'diff' ? (
+        <FileDiff size={12} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+      ) : (
+        <FileCode2 size={12} style={{ color: 'var(--tone-info-text)', flexShrink: 0 }} />
       )
 
     let diffBadge: React.ReactNode = null
@@ -2449,18 +2658,18 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     return (
       <div
         key={tab.id}
-        ref={!isPinned && isActive ? activeTabElRef : undefined}
+        ref={isActive ? activeTabElRef : undefined}
         role="tab"
         aria-selected={isActive}
-        className={`tab-btn ${isActive ? 'active' : ''} ${isPinned ? 'tab-btn--builtin' : ''}`}
+        className={`doc-tab ${isActive ? 'active' : ''}`}
         onContextMenu={(e) => handleTabContextMenu(e, tab)}
         onMouseDown={(e) => {
-          if (e.button === 1 && !isBuiltin) {
+          if (e.button === 1) {
             e.preventDefault()
           }
         }}
         onAuxClick={(e) => {
-          if (e.button === 1 && !isBuiltin) {
+          if (e.button === 1) {
             e.preventDefault()
             closeTab(selectedProject.id, tab.id)
           }
@@ -2471,17 +2680,17 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             tabButtonRefs.current[tab.id] = el
           }}
           type="button"
-          className="tab-btn-main"
+          className="doc-tab-main"
           tabIndex={isActive ? 0 : -1}
           title={
             tab.relPath
               ? `${tab.relPath}（中键关闭 · Alt+W 关闭当前 · 右键更多操作）`
-              : `${tab.title}（右键批量关闭标签）`
+              : tab.title
           }
           onClick={() => setActiveTab(selectedProject.id, tab.id)}
         >
           {icon}
-          <span className="tab-btn-title">{tab.title}</span>
+          <span className="doc-tab-title">{tab.title}</span>
           {disambig && (
             <span className="tab-btn-disambig" title={tab.relPath}>
               {disambig}
@@ -2489,56 +2698,41 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           )}
           {diffBadge}
         </button>
-        {!isBuiltin && (
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm tab-btn-close"
-            title="关闭标签页 (Alt+W)"
-            aria-label={`关闭 ${tab.title}`}
-            onClick={() => closeTab(selectedProject.id, tab.id)}
-          >
-            <X size={11} />
-          </button>
-        )}
+        <button
+          type="button"
+          className="icon-btn icon-btn-sm doc-tab-close"
+          title="关闭标签页 (Alt+W)"
+          aria-label={`关闭 ${tab.title}`}
+          onClick={() => closeTab(selectedProject.id, tab.id)}
+        >
+          <X size={11} />
+        </button>
       </div>
     )
   }
 
+  const showDetachedPopout = canShowDetachedWindowAction({
+    isLocalElectron,
+    isRemote: caps.isRemote,
+    isDetachedWorkbench: isDetachedWindow,
+    hasProject: Boolean(selectedProject)
+  })
+
   return (
     <section className="panel right-workbench">
-      {/* Multi-Tab Bar: pinned built-in tabs on left + scrollable file/diff tabs + All Tabs dropdown */}
+      {/* Row 1: Fixed Top-Level Section Navigation (文件树 / VCS / Diff / 终端) + Popout Action */}
       <div
         className="tab-bar"
         role="tablist"
-        aria-label="右侧工作台标签栏"
-        onKeyDown={handleTabListKeyDown}
+        aria-label="右侧工作台一级标签栏"
+        onKeyDown={handlePrimaryTabListKeyDown}
       >
         <div className="tab-bar-pinned">
-          {builtinTabs.map((tab) => renderTabItem(tab, true))}
+          {builtinTabs.map((tab) => renderPrimaryTabItem(tab))}
         </div>
 
-        <div
-          ref={tabScrollRef}
-          className="tab-bar-scroll"
-          onWheel={(e) => {
-            const el = tabScrollRef.current
-            if (!el || el.scrollWidth <= el.clientWidth) return
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-              el.scrollLeft += e.deltaY
-              e.preventDefault()
-            }
-          }}
-        >
-          {closableTabs.map((tab) => renderTabItem(tab, false))}
-        </div>
-
-        <div ref={allTabsWrapRef} className="tab-bar-overflow">
-          {canShowDetachedWindowAction({
-            isLocalElectron,
-            isRemote: caps.isRemote,
-            isDetachedWorkbench: isDetachedWindow,
-            hasProject: Boolean(selectedProject)
-          }) && (
+        {showDetachedPopout && (
+          <div className="tab-bar-overflow">
             <button
               type="button"
               className="icon-btn icon-btn-sm tab-bar-popout-btn"
@@ -2547,7 +2741,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               onClick={() => {
                 if (!selectedProject) return
                 const targetTab: DetachedWindowTab =
-                  activeTab?.kind === 'diff'
+                  activeTab?.kind === 'diff' || activeTab?.kind === 'diff-hub'
                     ? 'diff'
                     : activeTab?.kind === 'preview'
                       ? 'preview'
@@ -2578,88 +2772,124 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             >
               <ExternalLink size={12} />
             </button>
-          )}
-          <button
-            type="button"
-            className={`icon-btn icon-btn-sm tab-bar-overflow-btn ${allTabsMenuOpen ? 'is-active' : ''}`}
-            aria-haspopup="menu"
-            aria-expanded={allTabsMenuOpen}
-            aria-label={`全部标签页（共 ${tabs.length} 个）`}
-            title={`全部标签页（共 ${tabs.length} 个）`}
-            onClick={() => setAllTabsMenuOpen((v) => !v)}
-          >
-            <List size={12} />
-            {closableTabs.length > 0 && (
-              <span className="tab-bar-overflow-count">{closableTabs.length}</span>
-            )}
-          </button>
-
-          {allTabsMenuOpen && (
-            <div className="tab-bar-all-menu" role="menu" aria-label="全部工作台标签页">
-              <div className="tab-bar-all-menu-header">
-                <span>全部标签页 ({tabs.length})</span>
-                {closableTabs.length > 0 && (
-                  <button
-                    type="button"
-                    className="ghost"
-                    style={{ fontSize: 11, padding: '1px 6px' }}
-                    onClick={() => {
-                      closeAllClosableTabs(selectedProject.id)
-                      setAllTabsMenuOpen(false)
-                    }}
-                  >
-                    关闭全部文件
-                  </button>
-                )}
-              </div>
-              <div className="tab-bar-all-menu-list">
-                {tabs.map((tab) => {
-                  const isActive = tab.id === activeTabId
-                  const isBuiltin = tab.id.startsWith('builtin:')
-                  const disambig = disambigLabels[tab.id]?.disambiguator
-                  return (
-                    <div
-                      key={`all-tab:${tab.id}`}
-                      className={`tab-bar-all-menu-item ${isActive ? 'active' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="tab-bar-all-menu-select"
-                        title={tab.relPath ?? tab.title}
-                        onClick={() => {
-                          setActiveTab(selectedProject.id, tab.id)
-                          setAllTabsMenuOpen(false)
-                        }}
-                      >
-                        <span className="ellipsis">{tab.title}</span>
-                        {disambig && <span className="tab-btn-disambig">{disambig}</span>}
-                      </button>
-                      {!isBuiltin && (
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn-sm"
-                          title="关闭标签页"
-                          aria-label={`关闭 ${tab.title}`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            closeTab(selectedProject.id, tab.id)
-                          }}
-                        >
-                          <X size={11} />
-                        </button>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div className="right-workbench-body">
-        {renderActiveContent()}
+        {isDiffSectionActive ? (
+          <div className="diff-workspace-pane">
+            {/* Row 2: Secondary Multi-Tab Strip for Diff & File Preview tabs (mirroring TerminalPanel) */}
+            {closableTabs.length > 0 && (
+              <div className="doc-tab-bar">
+                <div
+                  ref={tabScrollRef}
+                  className="tab-bar-scroll doc-tab-bar-scroll"
+                  role="tablist"
+                  aria-label="Diff 与文件预览标签栏"
+                  onKeyDown={handleDocTabListKeyDown}
+                  onWheel={(e) => {
+                    const el = tabScrollRef.current
+                    if (!el || el.scrollWidth <= el.clientWidth) return
+                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                      el.scrollLeft += e.deltaY
+                      e.preventDefault()
+                    }
+                  }}
+                >
+                  {closableTabs.map((tab) => renderDocTabItem(tab))}
+                </div>
+
+                <div ref={allTabsWrapRef} className="doc-tab-bar-actions">
+                  <button
+                    type="button"
+                    className={`icon-btn icon-btn-sm tab-bar-overflow-btn ${allTabsMenuOpen ? 'is-active' : ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={allTabsMenuOpen}
+                    aria-label={`全部已打开标签页（共 ${closableTabs.length} 个）`}
+                    title={`全部已打开标签页（共 ${closableTabs.length} 个）`}
+                    onClick={() => setAllTabsMenuOpen((v) => !v)}
+                  >
+                    <List size={12} />
+                    <span className="tab-bar-overflow-count">{closableTabs.length}</span>
+                  </button>
+
+                  {allTabsMenuOpen && (
+                    <div
+                      className="tab-bar-all-menu"
+                      role="menu"
+                      aria-label="全部已打开的 Diff 与文件预览标签页"
+                    >
+                      <div className="tab-bar-all-menu-header">
+                        <span>已打开标签 ({closableTabs.length})</span>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ fontSize: 11, padding: '1px 6px' }}
+                          onClick={() => {
+                            closeAllClosableTabs(selectedProject.id)
+                            setAllTabsMenuOpen(false)
+                          }}
+                        >
+                          关闭全部
+                        </button>
+                      </div>
+                      <div className="tab-bar-all-menu-list">
+                        {closableTabs.map((tab) => {
+                          const isActive = tab.id === activeTabId
+                          const disambig = disambigLabels[tab.id]?.disambiguator
+                          return (
+                            <div
+                              key={`all-tab:${tab.id}`}
+                              className={`tab-bar-all-menu-item ${isActive ? 'active' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="tab-bar-all-menu-select"
+                                title={tab.relPath ?? tab.title}
+                                onClick={() => {
+                                  setActiveTab(selectedProject.id, tab.id)
+                                  setAllTabsMenuOpen(false)
+                                }}
+                              >
+                                {tab.kind === 'diff' ? (
+                                  <FileDiff size={12} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                                ) : (
+                                  <FileCode2
+                                    size={12}
+                                    style={{ color: 'var(--tone-info-text)', flexShrink: 0 }}
+                                  />
+                                )}
+                                <span className="ellipsis">{tab.title}</span>
+                                {disambig && <span className="tab-btn-disambig">{disambig}</span>}
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn icon-btn-sm"
+                                title="关闭标签页"
+                                aria-label={`关闭 ${tab.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  closeTab(selectedProject.id, tab.id)
+                                }}
+                              >
+                                <X size={11} />
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="diff-workspace-stage">{renderActiveContent()}</div>
+          </div>
+        ) : (
+          renderActiveContent()
+        )}
         {effectiveMountedTerminalProjectIds.map((pid) => {
           const isTerminalVisible = selectedProject.id === pid && activeTab?.kind === 'terminal'
           return (
@@ -2669,7 +2899,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               style={{ display: isTerminalVisible ? 'flex' : 'none' }}
               aria-hidden={!isTerminalVisible}
             >
-              <TerminalPanel projectId={pid} visible={isTerminalVisible} />
+              <TerminalPanel
+                projectId={pid}
+                visible={isTerminalVisible}
+                activateNonce={terminalActivateNonceByProject[pid] ?? 0}
+              />
             </div>
           )
         })}

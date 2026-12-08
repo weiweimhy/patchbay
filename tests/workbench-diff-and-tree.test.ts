@@ -309,6 +309,7 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       expect(state().tabs.map((t: { id: string }) => t.id)).toEqual([
         'builtin:files',
         'builtin:vcs',
+        'builtin:diff',
         'builtin:terminal',
         'preview:a.ts',
         'preview:b.ts'
@@ -322,21 +323,57 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       expect(state().tabs.map((t: { id: string }) => t.id)).toEqual([
         'builtin:files',
         'builtin:vcs',
+        'builtin:diff',
         'builtin:terminal',
         'preview:a.ts'
       ])
       expect(state().fileContentByPath['b.ts']).toBeUndefined()
       expect(state().activeTabId).toBe('preview:a.ts')
 
-      // Close all closable tabs -> leaves only built-in tabs
+      // Close all closable tabs -> leaves only built-in tabs and stays in builtin:diff empty state
       actions.closeAllClosableTabs('proj-1')
       expect(state().tabs.map((t: { id: string }) => t.id)).toEqual([
         'builtin:files',
         'builtin:vcs',
+        'builtin:diff',
         'builtin:terminal'
       ])
       expect(state().fileContentByPath['a.ts']).toBeUndefined()
-      expect(state().activeTabId).toBe('builtin:terminal')
+      expect(state().activeTabId).toBe('builtin:diff')
+      expect(state().lastActiveDocTabId).toBeNull()
+    })
+
+    it('remembers lastActiveDocTabId when toggling away from and back to builtin:diff', async () => {
+      const { actions, state } = await createTestWorkbench()
+      // Clicking builtin:diff with 0 open document tabs stays on builtin:diff
+      actions.setActiveTab('proj-1', 'builtin:diff')
+      expect(state().activeTabId).toBe('builtin:diff')
+
+      await actions.openFilePreview('proj-1', 'a.ts')
+      await actions.openDiffTab('proj-1', 'b.ts', { source: 'session', sessionId: 's1' })
+      expect(state().activeTabId).toBe('diff:b.ts')
+      expect(state().lastActiveDocTabId).toBe('diff:b.ts')
+
+      // Switch to VCS then click Diff top-level tab -> restores diff:b.ts automatically
+      actions.setActiveTab('proj-1', 'builtin:vcs')
+      expect(state().activeTabId).toBe('builtin:vcs')
+      actions.setActiveTab('proj-1', 'builtin:diff')
+      expect(state().activeTabId).toBe('diff:b.ts')
+
+      // Close diff:b.ts while active -> falls back to adjacent open doc tab preview:a.ts
+      actions.closeTab('proj-1', 'diff:b.ts')
+      expect(state().activeTabId).toBe('preview:a.ts')
+      expect(state().lastActiveDocTabId).toBe('preview:a.ts')
+
+      // Close preview:a.ts while viewing builtin:files -> stays on builtin:files and clears lastActiveDocTabId
+      actions.setActiveTab('proj-1', 'builtin:files')
+      actions.closeTab('proj-1', 'preview:a.ts')
+      expect(state().activeTabId).toBe('builtin:files')
+      expect(state().lastActiveDocTabId).toBeNull()
+
+      // Clicking builtin:diff now enters empty Diff hub cleanly
+      actions.setActiveTab('proj-1', 'builtin:diff')
+      expect(state().activeTabId).toBe('builtin:diff')
     })
 
     it('tracks preview startLine jump consumption so switching back does not overwrite user scroll', async () => {
@@ -407,6 +444,8 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
 
       expect(getAncestorDirs('src/utils/helper.ts')).toEqual(['', 'src', 'src/utils'])
       expect(getFileExtensionTone('App.tsx')).toBe('ts')
+      expect(getFileExtensionTone('p7-tray-close-and-notifications.test.ts')).toBe('test')
+      expect(getFileExtensionTone('ChatPane.spec.tsx')).toBe('test')
       expect(getFileExtensionTone('styles.scss')).toBe('css')
       expect(getFileExtensionTone('script.py')).toBe('py')
       expect(formatByteSize(1536)).toBe('1.5 KB')

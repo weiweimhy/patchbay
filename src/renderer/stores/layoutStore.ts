@@ -11,17 +11,17 @@ export const LEFT_MAX_WIDTH = 420
 export const LEFT_DEFAULT_WIDTH = 268
 
 export const RIGHT_MIN_WIDTH = 300
-export const RIGHT_MAX_WIDTH = 860
 export const RIGHT_DEFAULT_WIDTH = 460
 
-function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
+function readStoredNumber(key: string, fallback: number, min: number, max?: number): number {
   if (typeof window === 'undefined') return fallback
   try {
     const raw = window.localStorage.getItem(key)
     if (!raw) return fallback
     const parsed = Number(raw)
     if (!Number.isFinite(parsed)) return fallback
-    return Math.min(max, Math.max(min, Math.round(parsed)))
+    const rounded = Math.max(min, Math.round(parsed))
+    return typeof max === 'number' && Number.isFinite(max) ? Math.min(max, rounded) : rounded
   } catch {
     return fallback
   }
@@ -68,7 +68,7 @@ interface LayoutState {
 
 export const useLayoutStore = create<LayoutState>((set) => ({
   leftWidth: readStoredNumber(LEFT_WIDTH_KEY, LEFT_DEFAULT_WIDTH, LEFT_MIN_WIDTH, LEFT_MAX_WIDTH),
-  rightWidth: readStoredNumber(RIGHT_WIDTH_KEY, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, RIGHT_MAX_WIDTH),
+  rightWidth: readStoredNumber(RIGHT_WIDTH_KEY, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH),
   leftCollapsed: readStoredBool(LEFT_COLLAPSED_KEY, false),
   rightCollapsed: readStoredBool(RIGHT_COLLAPSED_KEY, false),
   zeroProjectRightExpanded: false,
@@ -82,7 +82,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   },
 
   setRightWidth: (w, persist = false) => {
-    const clamped = Math.min(RIGHT_MAX_WIDTH, Math.max(RIGHT_MIN_WIDTH, Math.round(w)))
+    if (!Number.isFinite(w)) return
+    const clamped = Math.max(RIGHT_MIN_WIDTH, Math.round(w))
     if (persist) writeStorage(RIGHT_WIDTH_KEY, String(clamped))
     set({ rightWidth: clamped })
   },
