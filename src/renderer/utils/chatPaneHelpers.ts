@@ -349,6 +349,73 @@ export function computeVirtualListPaddingBottom(
   return base + gap
 }
 
+export const CHAT_MESSAGES_BASE_PADDING_BOTTOM = 0
+export const CHAT_BOTTOM_BREATHING_MIN_PX = 160
+export const CHAT_BOTTOM_BREATHING_MAX_PX = 280
+export const CHAT_BOTTOM_BREATHING_VIEWPORT_RATIO = 0.3
+export const CHAT_LATEST_TURN_TARGET_ZONE_RATIO = 0.74
+
+export interface ChatBottomSpacerInput {
+  viewportHeight: number
+  latestTurnHeight: number
+  hasContent: boolean
+  basePaddingBottom?: number
+}
+
+/**
+ * Finds the message index where the latest conversational turn starts (the most recent
+ * user prompt, falling back to the final message if no user message exists).
+ */
+export function findLatestTurnStartIndex(
+  messages: ReadonlyArray<Pick<ChatMessage, 'role'>>
+): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') return i
+  }
+  return messages.length > 0 ? messages.length - 1 : -1
+}
+
+/**
+ * Computes extra bottom breathing space below the conversation stream so:
+ * - A newly submitted prompt + early streaming response sits comfortably in the upper-middle
+ *   viewport with generous whitespace above the composer (instead of hugging the bottom edge).
+ * - As the reply grows downward, the spacer shrinks proportionally so the prompt stays visually
+ *   anchored until the reply fills the reading zone.
+ * - After a reply settles (including long replies), users can still scroll down to reveal a
+ *   generous blank cushion (~30% of viewport, 160–280px) above the composer.
+ */
+export function computeChatBottomSpacerHeight(input: ChatBottomSpacerInput): number {
+  if (!input.hasContent) return 0
+  const vh =
+    Number.isFinite(input.viewportHeight) && input.viewportHeight > 0
+      ? Math.round(input.viewportHeight)
+      : 0
+  if (vh <= 0) return 0
+
+  const basePadding =
+    Number.isFinite(input.basePaddingBottom) && (input.basePaddingBottom ?? 0) >= 0
+      ? Math.round(input.basePaddingBottom ?? CHAT_MESSAGES_BASE_PADDING_BOTTOM)
+      : CHAT_MESSAGES_BASE_PADDING_BOTTOM
+
+  const minTotalBreathing = Math.max(
+    CHAT_BOTTOM_BREATHING_MIN_PX,
+    Math.min(CHAT_BOTTOM_BREATHING_MAX_PX, Math.round(vh * CHAT_BOTTOM_BREATHING_VIEWPORT_RATIO))
+  )
+  const clampedMinBreathing = Math.min(minTotalBreathing, Math.round(vh * 0.38))
+  const targetTurnZone = Math.round(vh * CHAT_LATEST_TURN_TARGET_ZONE_RATIO)
+  const turnHeight =
+    Number.isFinite(input.latestTurnHeight) && input.latestTurnHeight > 0
+      ? Math.round(input.latestTurnHeight)
+      : 0
+
+  const desiredTotalBreathing =
+    turnHeight > 0
+      ? Math.max(clampedMinBreathing, targetTurnZone - turnHeight)
+      : clampedMinBreathing
+
+  return Math.max(0, desiredTotalBreathing - basePadding)
+}
+
 /**
  * Maps user-opened streaming fold preferences onto the newly persisted assistant message
  * once streaming finishes and the DB message arrives.
@@ -783,4 +850,32 @@ export function splitRelPathForDisplay(relPath: string): { baseName: string; dir
     baseName: normalized.slice(idx + 1),
     dirPath: normalized.slice(0, idx)
   }
+}
+
+function hasRetryableUserPayload(msg: ChatMessage | undefined): msg is ChatMessage {
+  if (!msg || msg.role !== 'user') return false
+  return msg.content.trim().length > 0 || Boolean(msg.attachments && msg.attachments.length > 0)
+}
+
+/**
+ * Returns the last message when a session ends on an unanswered user prompt (e.g. after a
+ * 0-output abort, crash, or interrupted turn), enabling an inline one-click retry affordance.
+ */
+export function resolveTrailingUnansweredUserMessage(
+  messages: readonly ChatMessage[]
+): ChatMessage | null {
+  if (messages.length === 0) return null
+  const last = messages[messages.length - 1]
+  return hasRetryableUserPayload(last) ? last : null
+}
+
+/**
+ * Finds the most recent non-empty user message in the conversation for abort-and-retry flows.
+ */
+export function findLatestUserMessage(messages: readonly ChatMessage[]): ChatMessage | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]
+    if (hasRetryableUserPayload(msg)) return msg
+  }
+  return null
 }

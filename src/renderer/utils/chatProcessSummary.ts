@@ -312,8 +312,10 @@ export function resolveStreamingPhaseLabel(streaming: {
   thinking: string
   focus?: string
   steps?: Pick<ChatStepItem, 'title' | 'status'>[]
+  questions?: readonly unknown[]
   toolCalls: Pick<ChatToolCallItem, 'status'>[]
 }): string {
+  if (streaming.questions && streaming.questions.length > 0) return '整理待确认问题…'
   if (streaming.text.trim().length > 0) return '正在输出…'
   const focus = streaming.focus ? collapseWhitespace(streaming.focus) : ''
   if (focus.length > 0) return truncateText(focus, 48)

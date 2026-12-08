@@ -1,0 +1,884 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowUp,
+  ArrowUpRight,
+  Bot,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  CornerDownRight,
+  Loader2,
+  Lock,
+  MessagesSquare,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Square,
+  Wrench,
+  X,
+  XCircle
+} from 'lucide-react'
+import type { UnifiedMode } from '@shared/events'
+import type { ChatMessage, Project, Session } from '@shared/types'
+import { useChatStore } from '../stores/chatStore'
+import { pushToast } from '../stores/toastStore'
+import { useWorkspaceStore } from '../stores/workspaceStore'
+import { transport } from '../transport/ElectronIpcTransport'
+import { copyToClipboard } from '../utils/clipboard'
+import {
+  buildQuotePreview,
+  composePromptWithQuotes,
+  createChatQuoteItem,
+  deriveSideChatTitle,
+  formatQuoteRoleLabel,
+  isSideChatSession,
+  QUICK_SIDE_CHAT_PROMPTS,
+  SIDE_CHAT_SESSION_TAG,
+  stripInternalSessionTags,
+  type ChatQuoteItem
+} from '../utils/chatSelectionHelpers'
+import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
+import { pushModalEscape } from '../utils/modalEscapeStack'
+import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
+import {
+  SIDE_CHAT_DEFAULT_WIDTH,
+  SIDE_CHAT_MAX_WIDTH,
+  SIDE_CHAT_MIN_WIDTH,
+  useSideChatStore
+} from '../utils/sideChatStore'
+import { AgentStepsCard } from './AgentStepsCard'
+
+export interface SideChatDrawerProps {
+  mainSession: Session
+  mainProject: Project | null
+  mainMessages: ChatMessage[]
+  onAddQuoteToMainChat: (quote: ChatQuoteItem) => void
+  onMarkdownLinkClick: (e: React.MouseEvent<HTMLDivElement>) => void
+  onMarkdownContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void
+}
+
+export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
+  mainSession,
+  mainProject,
+  mainMessages,
+  onAddQuoteToMainChat,
+  onMarkdownLinkClick,
+  onMarkdownContextMenu
+}) => {
+  const thread = useSideChatStore((s) => s.byMainSession[mainSession.id])
+  const drawerWidth = useSideChatStore((s) => s.drawerWidth)
+  const setOpen = useSideChatStore((s) => s.setOpen)
+  const setDraft = useSideChatStore((s) => s.setDraft)
+  const removeQuote = useSideChatStore((s) => s.removeQuote)
+  const clearQuotes = useSideChatStore((s) => s.clearQuotes)
+  const setMode = useSideChatStore((s) => s.setMode)
+  const bindSideSession = useSideChatStore((s) => s.bindSideSession)
+  const resetThread = useSideChatStore((s) => s.resetThread)
+  const setDrawerWidth = useSideChatStore((s) => s.setDrawerWidth)
+
+  const sessions = useWorkspaceStore((s) => s.sessions)
+  const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
+  const selectSession = useWorkspaceStore((s) => s.selectSession)
+
+  const messagesBySession = useChatStore((s) => s.messagesBySession)
+  const streamingBySession = useChatStore((s) => s.streamingBySession)
+  const sendingBySession = useChatStore((s) => s.sendingBySession)
+  const approvalsBySession = useChatStore((s) => s.approvalsBySession)
+  const errorBySession = useChatStore((s) => s.errorBySession)
+  const loadSession = useChatStore((s) => s.loadSession)
+  const sendPrompt = useChatStore((s) => s.sendPrompt)
+  const abortTurn = useChatStore((s) => s.abortTurn)
+  const respondApproval = useChatStore((s) => s.respondApproval)
+  const setSessionMode = useChatStore((s) => s.setMode)
+
+  const isOpen = Boolean(thread?.open)
+  const sideSessionId = thread?.sideSessionId ?? null
+  const baseMessageCount = thread?.baseMessageCount ?? 0
+  const quotes = thread?.quotes ?? []
+  const draft = thread?.draft ?? ''
+  const mode: UnifiedMode = thread?.mode ?? 'read-only'
+  const focusSignal = thread?.focusSignal ?? 0
+
+  const sideSession = useMemo(
+    () => (sideSessionId ? sessions.find((s) => s.id === sideSessionId) ?? null : null),
+    [sessions, sideSessionId]
+  )
+
+  const rawSideMessages = sideSessionId ? messagesBySession[sideSessionId] ?? [] : []
+  const sideMessages = useMemo(
+    () => (baseMessageCount > 0 ? rawSideMessages.slice(baseMessageCount) : rawSideMessages),
+    [rawSideMessages, baseMessageCount]
+  )
+  const streaming = sideSessionId ? streamingBySession[sideSessionId] : undefined
+  const isSending = sideSessionId ? Boolean(sendingBySession[sideSessionId]) : false
+  const approvals = sideSessionId ? approvalsBySession[sideSessionId] ?? [] : []
+  const errorText = sideSessionId ? errorBySession[sideSessionId] ?? null : null
+
+  const [creatingSession, setCreatingSession] = useState(false)
+  const [promoting, setPromoting] = useState(false)
+  const [resizing, setResizing] = useState(false)
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const [localError, setLocalError] = useState<string | null>(null)
+  const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({})
+  const [expandedToolsIds, setExpandedToolsIds] = useState<Record<string, boolean>>({})
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const composingRef = useRef(false)
+  const dragRef = useRef<{ startX: number; startWidth: number; lastWidth: number } | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  // Load persisted messages when reopening a bound side-chat session
+  useEffect(() => {
+    if (!isOpen || !sideSessionId) return
+    void loadSession(sideSessionId)
+  }, [isOpen, sideSessionId, loadSession])
+
+  // Escape closes the side chat drawer cleanly through the shared escape stack
+  useEffect(() => {
+    if (!isOpen) return
+    return pushModalEscape(() => setOpen(mainSession.id, false))
+  }, [isOpen, mainSession.id, setOpen])
+
+  // Auto-focus side chat input when opened or a new quote is sent into it
+  useEffect(() => {
+    if (!isOpen) return
+    const raf = window.requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [isOpen, focusSignal])
+
+  // Auto-resize side chat textarea smoothly
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const nextH = Math.min(160, Math.max(38, el.scrollHeight))
+    el.style.height = `${nextH}px`
+  }, [draft, isOpen])
+
+  // Scroll to bottom when new messages or streaming text arrive
+  useEffect(() => {
+    if (!isOpen) return
+    messagesEndRef.current?.scrollIntoView({ block: 'end' })
+  }, [isOpen, sideMessages.length, streaming?.text.length, streaming?.thinking.length, approvals.length])
+
+  // Left-edge drag resize
+  useEffect(() => {
+    if (!resizing) return
+    const onMove = (e: MouseEvent) => {
+      const drag = dragRef.current
+      if (!drag) return
+      const next = Math.min(
+        SIDE_CHAT_MAX_WIDTH,
+        Math.max(SIDE_CHAT_MIN_WIDTH, Math.round(drag.startWidth + (drag.startX - e.clientX)))
+      )
+      drag.lastWidth = next
+      setDrawerWidth(next, false)
+    }
+    const finish = (clientX?: number) => {
+      const drag = dragRef.current
+      if (drag) {
+        const finalW =
+          typeof clientX === 'number'
+            ? Math.min(
+                SIDE_CHAT_MAX_WIDTH,
+                Math.max(SIDE_CHAT_MIN_WIDTH, Math.round(drag.startWidth + (drag.startX - clientX)))
+              )
+            : drag.lastWidth
+        setDrawerWidth(finalW, true)
+      }
+      dragRef.current = null
+      setResizing(false)
+    }
+    const onUp = (e: MouseEvent) => finish(e.clientX)
+    const onBlur = () => finish()
+
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onBlur)
+      dragRef.current = null
+    }
+  }, [resizing, setDrawerWidth])
+
+  const resolveForkAnchorMessageId = useCallback((): string | null => {
+    const preferred = thread?.sourceMessageId ?? null
+    if (preferred && mainMessages.some((m) => m.id === preferred)) {
+      return preferred
+    }
+    for (let i = mainMessages.length - 1; i >= 0; i--) {
+      const m = mainMessages[i]!
+      if (m.role === 'assistant' || m.role === 'user') {
+        return m.id
+      }
+    }
+    return mainMessages.length > 0 ? mainMessages[mainMessages.length - 1]!.id : null
+  }, [thread?.sourceMessageId, mainMessages])
+
+  const handleToggleMode = useCallback(async () => {
+    const nextMode: UnifiedMode = mode === 'read-only' ? 'approve-edits' : 'read-only'
+    setMode(mainSession.id, nextMode)
+    if (sideSessionId) {
+      try {
+        await setSessionMode(sideSessionId, nextMode)
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          message: `切换侧边聊天模式失败：${err instanceof Error ? err.message : String(err)}`
+        })
+      }
+    }
+  }, [mode, mainSession.id, setMode, sideSessionId, setSessionMode])
+
+  const sendSideMessage = useCallback(
+    async (overrideText?: string) => {
+      if (isSending || creatingSession) return
+      const rawUserText = overrideText !== undefined ? overrideText : draft
+      const currentQuotes = [...quotes]
+      const composedPrompt = composePromptWithQuotes(currentQuotes, rawUserText)
+      if (!composedPrompt.trim()) return
+
+      setLocalError(null)
+      const prevDraft = draft
+      if (overrideText === undefined) {
+        setDraft(mainSession.id, '')
+      }
+      if (currentQuotes.length > 0) {
+        clearQuotes(mainSession.id)
+      }
+
+      let targetSideSessionId = sideSessionId
+      try {
+        if (!targetSideSessionId) {
+          setCreatingSession(true)
+          const forkAnchorId = resolveForkAnchorMessageId()
+          const suggestedTitle = deriveSideChatTitle(
+            mainSession.title,
+            currentQuotes[0]?.text,
+            rawUserText
+          )
+
+          let createdSession: Session
+          let copiedPrefixCount = 0
+
+          if (forkAnchorId) {
+            const forked = await transport.forkSessionFromMessage({
+              sourceSessionId: mainSession.id,
+              upToMessageId: forkAnchorId,
+              title: suggestedTitle,
+              mode
+            })
+            createdSession = forked.newSession
+            copiedPrefixCount = forked.copiedMessageCount
+          } else {
+            createdSession = await transport.createSession({
+              projectId: mainSession.projectId,
+              title: suggestedTitle,
+              engine: mainSession.engine,
+              model: mainSession.model,
+              mode
+            })
+            copiedPrefixCount = 0
+          }
+
+          await transport.updateSession(createdSession.id, {
+            tags: [SIDE_CHAT_SESSION_TAG]
+          })
+          bindSideSession(mainSession.id, createdSession.id, copiedPrefixCount, mode)
+          targetSideSessionId = createdSession.id
+          await refreshWorkspace()
+          await loadSession(createdSession.id)
+          setCreatingSession(false)
+        }
+
+        const ok = await sendPrompt({
+          sessionId: targetSideSessionId,
+          text: composedPrompt,
+          mode,
+          model: sideSession?.model ?? mainSession.model
+        })
+
+        if (!ok) {
+          if (overrideText === undefined) {
+            setDraft(mainSession.id, prevDraft)
+          }
+          for (const q of currentQuotes) {
+            useSideChatStore.getState().addQuote(mainSession.id, q)
+          }
+        }
+      } catch (err) {
+        setCreatingSession(false)
+        const msg = err instanceof Error ? err.message : String(err)
+        setLocalError(msg)
+        if (overrideText === undefined) {
+          setDraft(mainSession.id, prevDraft)
+        }
+        for (const q of currentQuotes) {
+          useSideChatStore.getState().addQuote(mainSession.id, q)
+        }
+      }
+    },
+    [
+      isSending,
+      creatingSession,
+      draft,
+      quotes,
+      mainSession,
+      sideSessionId,
+      sideSession?.model,
+      mode,
+      setDraft,
+      clearQuotes,
+      resolveForkAnchorMessageId,
+      bindSideSession,
+      refreshWorkspace,
+      loadSession,
+      sendPrompt
+    ]
+  )
+
+  const handleResetSideChat = useCallback(async () => {
+    const oldSessionId = sideSessionId
+    const oldSession = sideSession
+    if (oldSessionId && isSending) {
+      try {
+        await abortTurn(oldSessionId)
+      } catch {
+        // Proceed with reset even if abort already settled
+      }
+    }
+    setLocalError(null)
+    resetThread(mainSession.id, { keepOpen: true })
+    if (oldSessionId && (!oldSession || isSideChatSession(oldSession))) {
+      void transport
+        .deleteSession(oldSessionId)
+        .then(() => refreshWorkspace())
+        .catch(() => {
+          // Best-effort cleanup of ephemeral side-chat session
+        })
+    }
+  }, [sideSessionId, sideSession, isSending, abortTurn, resetThread, mainSession.id, refreshWorkspace])
+
+  const handlePromoteToMain = useCallback(async () => {
+    if (!sideSessionId || promoting) return
+    setPromoting(true)
+    try {
+      const cleanTags = stripInternalSessionTags(sideSession?.tags ?? [])
+      await transport.updateSession(sideSessionId, { tags: cleanTags })
+      resetThread(mainSession.id, { keepOpen: false })
+      await refreshWorkspace()
+      await selectSession(sideSessionId)
+      pushToast({
+        tone: 'success',
+        message: '已将侧边聊天转为主会话'
+      })
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        message: `转为主会话失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setPromoting(false)
+    }
+  }, [
+    sideSessionId,
+    sideSession?.tags,
+    promoting,
+    resetThread,
+    mainSession.id,
+    refreshWorkspace,
+    selectSession
+  ])
+
+  const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
+    const ok = await copyToClipboard(msg.content)
+    if (!ok) {
+      pushToast({ tone: 'error', message: '复制失败：剪贴板不可用' })
+      return
+    }
+    setCopiedMsgId(msg.id)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedMsgId(null)
+      copyTimerRef.current = null
+    }, 1500)
+  }, [])
+
+  const handleQuoteReplyToMain = useCallback(
+    (msg: ChatMessage) => {
+      const quote = createChatQuoteItem({
+        text: msg.content,
+        messageId: msg.id,
+        role: msg.role
+      })
+      if (!quote) return
+      onAddQuoteToMainChat(quote)
+      pushToast({
+        id: 'side-chat-quote-to-main',
+        tone: 'success',
+        message: '已引用到主对话输入框',
+        durationMs: 1800
+      })
+    },
+    [onAddQuoteToMainChat]
+  )
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+      return
+    }
+    if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      void sendSideMessage()
+    }
+  }
+
+  if (!isOpen) return null
+
+  const canSend =
+    !isSending &&
+    !creatingSession &&
+    (Boolean(draft.trim()) || quotes.length > 0)
+
+  const visibleError = localError || errorText
+
+  return (
+    <aside
+      className={`side-chat-drawer${resizing ? ' is-resizing' : ''}`}
+      aria-label="侧边聊天面板"
+      style={{ width: `${drawerWidth}px` }}
+    >
+      {/* Left drag resizer */}
+      <div
+        className="side-chat-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整侧边聊天面板宽度（双击复位）"
+        title="拖拽调整宽度（双击复位默认宽度）"
+        onMouseDown={(e) => {
+          e.preventDefault()
+          dragRef.current = {
+            startX: e.clientX,
+            startWidth: drawerWidth,
+            lastWidth: drawerWidth
+          }
+          setResizing(true)
+        }}
+        onDoubleClick={() => setDrawerWidth(SIDE_CHAT_DEFAULT_WIDTH, true)}
+      />
+
+      {/* Drawer Header */}
+      <div className="side-chat-header">
+        <div className="side-chat-header-left">
+          <span className="side-chat-title-icon" aria-hidden="true">
+            <MessagesSquare size={14} />
+          </span>
+          <strong className="side-chat-title">侧边聊天</strong>
+          <span className={`badge ${mainSession.engine}`}>
+            {mainSession.engine === 'agy' ? 'AGY' : 'CDX'}
+          </span>
+          <button
+            type="button"
+            className={`side-chat-mode-pill mode-${mode}`}
+            title={
+              mode === 'read-only'
+                ? '当前为只读模式（安全问答，点击切换为审批修改模式）'
+                : '当前为审批模式（允许提议修改并在审批后执行，点击切回只读）'
+            }
+            onClick={() => void handleToggleMode()}
+          >
+            {mode === 'read-only' ? <Lock size={10} /> : <Shield size={10} />}
+            <span>{mode === 'read-only' ? '只读' : '审批'}</span>
+          </button>
+        </div>
+
+        <div className="side-chat-header-actions">
+          {sideSessionId && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="转为主会话（在左侧栏保留并在主对话区继续）"
+              aria-label="转为主会话"
+              disabled={promoting || isSending}
+              onClick={() => void handlePromoteToMain()}
+            >
+              {promoting ? <Loader2 size={13} className="spin" /> : <ArrowUpRight size={13} />}
+            </button>
+          )}
+          {(sideSessionId || quotes.length > 0 || draft.trim()) && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="开启新的侧边提问"
+              aria-label="开启新的侧边提问"
+              onClick={() => void handleResetSideChat()}
+            >
+              <RotateCcw size={13} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title="收起侧边聊天 (Esc)"
+            aria-label="收起侧边聊天"
+            onClick={() => setOpen(mainSession.id, false)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* Context Lineage Hint */}
+      <div className="side-chat-context-bar">
+        <Sparkles size={11} style={{ color: 'var(--tone-info-text)', flexShrink: 0 }} />
+        <span className="ellipsis">
+          独立支线 · 继承「{mainSession.title}」上下文
+          {mainProject ? ` · ${mainProject.name}` : ''}
+        </span>
+      </div>
+
+      {/* Side Chat Stream */}
+      <div
+        className="scroll-area side-chat-messages"
+        onClick={onMarkdownLinkClick}
+        onContextMenu={onMarkdownContextMenu}
+      >
+        {sideMessages.length === 0 && !streaming && !isSending && !creatingSession ? (
+          <div className="side-chat-empty">
+            <div className="side-chat-empty-icon">
+              <MessagesSquare size={18} />
+            </div>
+            <div className="side-chat-empty-title">在侧边独立追问</div>
+            <p className="side-chat-empty-desc">
+              围绕选中内容展开深入追问，不会污染主会话的上下文窗口，随时可将结论引用回主对话或转为主会话。
+            </p>
+            {quotes.length > 0 && (
+              <div className="side-chat-quick-prompts">
+                {QUICK_SIDE_CHAT_PROMPTS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="side-chat-quick-chip"
+                    disabled={isSending || creatingSession}
+                    onClick={() => void sendSideMessage(item.prompt)}
+                  >
+                    <span>{item.label}</span>
+                    <ArrowUp size={11} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="side-chat-thread">
+            {sideMessages.map((msg) => {
+              const html = renderSafeMarkdownHtml(msg.content)
+              if (msg.role === 'user') {
+                return (
+                  <div key={msg.id} className="side-msg-row user">
+                    <div className="side-msg-bubble-user">
+                      <div
+                        className="md-body"
+                        dangerouslySetInnerHTML={{ __html: html }}
+                      />
+                    </div>
+                  </div>
+                )
+              }
+
+              const thinkOpen = Boolean(expandedThinkingIds[msg.id])
+              const toolsOpen = Boolean(expandedToolsIds[msg.id])
+              const isCopied = copiedMsgId === msg.id
+
+              return (
+                <div key={msg.id} className="side-msg-row assistant">
+                  <div className="side-msg-assistant-head">
+                    <span className={`msg-avatar ${mainSession.engine}`}>
+                      <Bot size={11} />
+                    </span>
+                    <strong>{mainSession.engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
+                  </div>
+
+                  {msg.thinking && (
+                    <div className={`side-fold${thinkOpen ? ' is-open' : ''}`}>
+                      <button
+                        type="button"
+                        className="side-fold-trigger"
+                        onClick={() =>
+                          setExpandedThinkingIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                        }
+                      >
+                        <ChevronRight size={11} className={`fold-chevron${thinkOpen ? ' open' : ''}`} />
+                        <Brain size={11} />
+                        <span>思考过程</span>
+                      </button>
+                      {thinkOpen && <pre className="side-fold-pre">{msg.thinking}</pre>}
+                    </div>
+                  )}
+
+                  {msg.toolCalls && msg.toolCalls.length > 0 && (
+                    <div className={`side-fold${toolsOpen ? ' is-open' : ''}`}>
+                      <button
+                        type="button"
+                        className="side-fold-trigger"
+                        onClick={() =>
+                          setExpandedToolsIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                        }
+                      >
+                        <ChevronRight size={11} className={`fold-chevron${toolsOpen ? ' open' : ''}`} />
+                        <Wrench size={11} />
+                        <span>{msg.toolCalls.length} 次工具调用</span>
+                      </button>
+                      {toolsOpen && (
+                        <div className="side-fold-tools">
+                          {msg.toolCalls.map((tc) => (
+                            <div key={tc.callId} className="side-tool-row">
+                              <span className={`side-tool-status is-${tc.status}`} />
+                              <span className="ellipsis">{tc.name}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.steps && msg.steps.length > 0 && (
+                    <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
+                  )}
+
+                  <div
+                    className="md-body side-md-body"
+                    dangerouslySetInnerHTML={{ __html: html }}
+                  />
+
+                  <div className="side-msg-footer">
+                    <button
+                      type="button"
+                      className={`side-msg-action-btn${isCopied ? ' is-copied' : ''}`}
+                      title={isCopied ? '已复制' : '复制回复'}
+                      onClick={() => void handleCopyMessage(msg)}
+                    >
+                      {isCopied ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{isCopied ? '已复制' : '复制'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="side-msg-action-btn"
+                      title="将此回复引用回主对话输入框"
+                      onClick={() => handleQuoteReplyToMain(msg)}
+                    >
+                      <CornerDownRight size={12} />
+                      <span>引用回主对话</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+
+            {/* Live Streaming Turn inside Side Chat */}
+            {(streaming || isSending || creatingSession) && (
+              <div className="side-msg-row assistant is-streaming">
+                <div className="side-msg-assistant-head">
+                  <span className={`msg-avatar ${mainSession.engine}`}>
+                    <Loader2 size={11} className="spin" />
+                  </span>
+                  <strong>{mainSession.engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
+                  <span className="side-streaming-phase">
+                    {creatingSession
+                      ? '正在准备侧边上下文…'
+                      : streaming
+                        ? resolveStreamingPhaseLabel(streaming)
+                        : '正在启动…'}
+                  </span>
+                </div>
+                {streaming?.steps && streaming.steps.length > 0 && (
+                  <AgentStepsCard
+                    steps={streaming.steps}
+                    explanation={streaming.stepsExplanation}
+                    isStreaming
+                  />
+                )}
+                {streaming?.text && (
+                  <div
+                    className="md-body side-md-body"
+                    dangerouslySetInnerHTML={{
+                      __html: renderSafeMarkdownHtml(streaming.text, { streaming: true })
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Inline Approvals inside Side Chat */}
+            {approvals.length > 0 && sideSessionId && (
+              <div className="side-approvals">
+                {approvals.map((req) => (
+                  <div key={req.requestId} className="side-approval-card" role="alert">
+                    <div className="side-approval-head">
+                      <AlertTriangle size={12} />
+                      <span>
+                        {req.kind === 'command'
+                          ? '命令执行待审批'
+                          : req.kind === 'file'
+                            ? '文件修改待审批'
+                            : '操作待审批'}
+                      </span>
+                    </div>
+                    {req.summary && (
+                      <div className="side-approval-desc">{req.summary}</div>
+                    )}
+                    <div className="side-approval-actions">
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => void respondApproval(sideSessionId, req.requestId, 'allow')}
+                      >
+                        <CheckCircle2 size={12} />
+                        <span>允许</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => void respondApproval(sideSessionId, req.requestId, 'deny')}
+                      >
+                        <XCircle size={12} />
+                        <span>拒绝</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Side Chat Error Banner */}
+            {visibleError && (
+              <div className="side-error-card" role="alert">
+                <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{visibleError}</span>
+                {localError && (
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    aria-label="关闭错误提示"
+                    onClick={() => setLocalError(null)}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+        )}
+      </div>
+
+      {/* Side Chat Composer */}
+      <div className="side-chat-composer">
+        {quotes.length > 0 && (
+          <div className="composer-quotes-bar is-compact" aria-label="侧边聊天引用内容">
+            <div className="composer-quotes-header">
+              <span className="composer-quotes-label">
+                <CornerDownRight size={11} />
+                <span>已引用 {quotes.length} 段</span>
+              </span>
+              {quotes.length > 1 && (
+                <button
+                  type="button"
+                  className="composer-quotes-clear"
+                  onClick={() => clearQuotes(mainSession.id)}
+                >
+                  清空
+                </button>
+              )}
+            </div>
+            <div className="composer-quotes-list">
+              {quotes.map((q) => (
+                <div key={q.id} className="composer-quote-card" title={q.text}>
+                  <span className="composer-quote-badge">{formatQuoteRoleLabel(q)}</span>
+                  <span className="composer-quote-preview">{buildQuotePreview(q.text, 120)}</span>
+                  <button
+                    type="button"
+                    className="composer-quote-remove"
+                    title="移除引用"
+                    aria-label="移除引用"
+                    onClick={() => removeQuote(mainSession.id, q.id)}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="side-chat-input-box">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            className="side-chat-textarea"
+            placeholder={
+              quotes.length > 0
+                ? '针对引用内容提问…（Enter 发送，Shift+Enter 换行）'
+                : '在侧边继续追问…（Enter 发送，Shift+Enter 换行）'
+            }
+            value={draft}
+            disabled={creatingSession}
+            onChange={(e) => setDraft(mainSession.id, e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+            }}
+            onKeyDown={handleKeyDown}
+          />
+          {isSending && sideSessionId ? (
+            <button
+              type="button"
+              className="side-chat-send-btn is-stop"
+              title="停止生成"
+              aria-label="停止侧边聊天生成"
+              onClick={() => void abortTurn(sideSessionId)}
+            >
+              <Square size={12} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="side-chat-send-btn"
+              disabled={!canSend}
+              title="发送侧边提问 (Enter)"
+              aria-label="发送侧边提问"
+              onClick={() => void sendSideMessage()}
+            >
+              {creatingSession ? <Loader2 size={13} className="spin" /> : <ArrowUp size={14} />}
+            </button>
+          )}
+        </div>
+      </div>
+    </aside>
+  )
+}

@@ -4,13 +4,16 @@ import type { IPatchbayTransport } from '@shared/transport'
 import type {
   ChatMessage,
   ChatMessageFeedback,
+  ChatQuestionItem,
   ChatStepItem,
   ChatToolCallItem,
   PendingApproval,
   SessionRecoverableError,
   SessionRuntimeState,
   SessionUsageSummary,
-  StagedAttachment
+  StagedAttachment,
+  SteerTurnInput,
+  SteerTurnResult
 } from '@shared/types'
 import { clampRendererToolText, TOOL_OUTPUT_HARD_CAP_CHARS } from './outputTrim'
 import {
@@ -89,6 +92,7 @@ export interface StreamingTurnState {
   steps: ChatStepItem[]
   stepsExplanation?: string
   focus?: string
+  questions: ChatQuestionItem[]
   toolCalls: ChatToolCallItem[]
   warnings: string[]
 }
@@ -120,6 +124,7 @@ export interface ChatState {
   errorBySession: Record<string, string | null>
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
   stalledBySession: Record<string, TurnStallInfo | null>
+  supportsSteerBySession: Record<string, boolean>
 
   loadSession(sessionId: string): Promise<void>
   loadEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
@@ -142,7 +147,9 @@ export interface ChatState {
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
     rewindFromMessageId?: string
+    retryMessageId?: string
   }): Promise<boolean>
+  steerTurn(input: SteerTurnInput): Promise<SteerTurnResult>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
   abortTurn(sessionId: string): Promise<void>
@@ -170,7 +177,10 @@ export interface ChatStoreDeps {
     | 'triggerCompact'
   > &
     Partial<
-      Pick<IPatchbayTransport, 'resetTurnWatchdog' | 'listEngineModels' | 'setMessageFeedback'>
+      Pick<
+        IPatchbayTransport,
+        'resetTurnWatchdog' | 'listEngineModels' | 'setMessageFeedback' | 'steerSession'
+      >
     >
   refreshWorkspace: () => Promise<void>
 }
@@ -206,6 +216,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     errorBySession: {},
     recoverableErrorBySession: {},
     stalledBySession: {},
+    supportsSteerBySession: {},
 
     reset() {
       generation++
@@ -236,7 +247,8 @@ export function createChatStore(deps: ChatStoreDeps) {
         compactErrorBySession: {},
         errorBySession: {},
         recoverableErrorBySession: {},
-        stalledBySession: {}
+        stalledBySession: {},
+        supportsSteerBySession: {}
       })
     },
 
@@ -341,6 +353,14 @@ export function createChatStore(deps: ChatStoreDeps) {
                   }
                 : null
           },
+          ...(runtime.supportsSteer !== undefined
+            ? {
+                supportsSteerBySession: {
+                  ...state.supportsSteerBySession,
+                  [sessionId]: runtime.supportsSteer
+                }
+              }
+            : {}),
           errorBySession: nextErrorBySession
         }
       })
@@ -397,6 +417,14 @@ export function createChatStore(deps: ChatStoreDeps) {
                   }
                 : null
           },
+          ...(runtime.supportsSteer !== undefined
+            ? {
+                supportsSteerBySession: {
+                  ...state.supportsSteerBySession,
+                  [sessionId]: runtime.supportsSteer
+                }
+              }
+            : {}),
           errorBySession: nextErrorBySession,
           streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
           liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined }
@@ -420,6 +448,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           text: '',
           thinking: '',
           steps: [],
+          questions: [],
           toolCalls: [],
           warnings: []
         }
@@ -432,7 +461,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             const nextRate = event.rateLimit
               ? { ...state.rateLimitBySession, [sessionId]: event.rateLimit }
               : state.rateLimitBySession
-            if (event.title) {
+            if (event.title || event.tags) {
               void refreshWorkspace()
             }
             if (event.messagesRewound) {
@@ -478,9 +507,33 @@ export function createChatStore(deps: ChatStoreDeps) {
                   steps: [],
                   stepsExplanation: undefined,
                   focus: undefined,
+                  questions: [],
                   toolCalls: [],
                   warnings: []
                 }
+              }
+            }
+          }
+          case 'turn.steered': {
+            const existing = state.messagesBySession[sessionId] ?? []
+            if (existing.some((m) => m.id === event.messageId)) {
+              return { lastSeqBySession: nextLastSeq, ...clearStallIfNeeded }
+            }
+            const steeredMsg: ChatMessage = {
+              id: event.messageId,
+              sessionId,
+              role: 'user',
+              content: event.text,
+              attachments: event.attachments,
+              steered: true,
+              createdAt: event.createdAt
+            }
+            return {
+              lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
+              messagesBySession: {
+                ...state.messagesBySession,
+                [sessionId]: [...existing, steeredMsg]
               }
             }
           }
@@ -546,6 +599,18 @@ export function createChatStore(deps: ChatStoreDeps) {
                 [sessionId]: {
                   ...currentStream,
                   focus: event.focus
+                }
+              }
+            }
+          case 'questions.updated':
+            return {
+              lastSeqBySession: nextLastSeq,
+              ...clearStallIfNeeded,
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...currentStream,
+                  questions: event.questions
                 }
               }
             }
@@ -737,6 +802,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     async sendPrompt(input) {
       localSendErrorBySession.delete(input.sessionId)
       const rewindFromMessageId = input.rewindFromMessageId?.trim() || undefined
+      const retryMessageId = !rewindFromMessageId ? input.retryMessageId?.trim() || undefined : undefined
       const previousMessages = get().messagesBySession[input.sessionId] ?? []
       const previousLiveUsage = get().liveUsageBySession[input.sessionId]
       const optimisticId = `${OPTIMISTIC_USER_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -756,6 +822,11 @@ export function createChatStore(deps: ChatStoreDeps) {
           const rewindIdx = currentMessages.findIndex((m) => m.id === rewindFromMessageId)
           if (rewindIdx >= 0) {
             baseMessages = currentMessages.slice(0, rewindIdx)
+          }
+        } else if (retryMessageId) {
+          const lastMsg = currentMessages[currentMessages.length - 1]
+          if (lastMsg && lastMsg.id === retryMessageId && lastMsg.role === 'user') {
+            baseMessages = currentMessages.slice(0, -1)
           }
         }
         return {
@@ -784,7 +855,11 @@ export function createChatStore(deps: ChatStoreDeps) {
       const request = generation
       try {
         await transport.sendPrompt(
-          rewindFromMessageId ? { ...input, rewindFromMessageId } : input
+          rewindFromMessageId
+            ? { ...input, rewindFromMessageId, retryMessageId: undefined }
+            : retryMessageId
+              ? { ...input, retryMessageId }
+              : input
         )
       } catch (err) {
         if (generation !== request) return false
@@ -792,11 +867,12 @@ export function createChatStore(deps: ChatStoreDeps) {
         set((state) => ({
           messagesBySession: {
             ...state.messagesBySession,
-            [input.sessionId]: rewindFromMessageId
-              ? previousMessages
-              : (state.messagesBySession[input.sessionId] ?? []).filter(
-                  (m) => m.id !== optimisticId
-                )
+            [input.sessionId]:
+              rewindFromMessageId || retryMessageId
+                ? previousMessages
+                : (state.messagesBySession[input.sessionId] ?? []).filter(
+                    (m) => m.id !== optimisticId
+                  )
           },
           ...(rewindFromMessageId
             ? {
@@ -818,6 +894,25 @@ export function createChatStore(deps: ChatStoreDeps) {
       }
       if (generation === request) await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
       return true
+    },
+
+    async steerTurn(input) {
+      if (!transport.steerSession) {
+        return {
+          accepted: false,
+          reason: 'unsupported',
+          errorMessage: '当前客户端传输通道暂不支持运行中补充。'
+        }
+      }
+      try {
+        return await transport.steerSession(input)
+      } catch (err) {
+        return {
+          accepted: false,
+          reason: 'error',
+          errorMessage: err instanceof Error ? err.message : String(err)
+        }
+      }
     },
 
     async setMode(sessionId, mode) {

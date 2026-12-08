@@ -7,8 +7,11 @@ export type GfmAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 
 export type MarkdownFileLinkKind =
   | 'react'
+  | 'react-test'
   | 'ts'
+  | 'ts-test'
   | 'js'
+  | 'js-test'
   | 'style'
   | 'json'
   | 'markdown'
@@ -42,6 +45,7 @@ interface MarkdownRenderContext {
   codeIndex: number
   unclosedCodeIndex: number | null
   expandedCodeBlocks?: ReadonlyMap<number, boolean> | Readonly<Record<number, boolean>>
+  inLinkDepth: number
 }
 
 let activeRenderContext: MarkdownRenderContext | null = null
@@ -407,22 +411,26 @@ const GFM_ALERT_META: Record<GfmAlertKind, { label: string; iconSvg: string }> =
 
 const FILE_ICON_SVGS: Record<MarkdownFileLinkKind, string> = {
   react:
-    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="8" cy="8" r="1.35" fill="currentColor" stroke="none"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(60 8 8)"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(120 8 8)"/></svg>',
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(60 8 8)"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(120 8 8)"/></svg>',
+  'react-test':
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(60 8 8)"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(120 8 8)"/></svg>',
   ts: '<span class="md-file-glyph">TS</span>',
+  'ts-test': '<span class="md-file-glyph">TS</span>',
   js: '<span class="md-file-glyph">JS</span>',
-  style: '<span class="md-file-glyph">{}</span>',
+  'js-test': '<span class="md-file-glyph">JS</span>',
+  style: '<span class="md-file-glyph">#</span>',
   json: '<span class="md-file-glyph">{}</span>',
   markdown: '<span class="md-file-glyph">M↓</span>',
   markup: '<span class="md-file-glyph">&lt;&gt;</span>',
   python: '<span class="md-file-glyph">PY</span>',
   shell: '<span class="md-file-glyph">&gt;_</span>',
   config:
-    '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"/></svg>',
+    '<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"/></svg>',
   data: '<span class="md-file-glyph">DB</span>',
   image:
-    '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><circle cx="5.8" cy="6.2" r="1"/><path d="M13.5 11.2 10.3 8 6.8 11.5 5.1 9.8 2.6 12.2"/></svg>',
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.1" y="2.6" width="11.8" height="10.8" rx="1.8"/><circle cx="5.8" cy="6.1" r="1.05" fill="currentColor" stroke="none"/><path d="M13.6 11.3 10.2 7.9 6.8 11.4 5.1 9.7 2.5 12.2"/></svg>',
   file:
-    '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5.2L12.8 5.6V14H4V2Z"/><path d="M9.2 2v3.6h3.6"/></svg>'
+    '<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5.2L12.8 5.6V14H4V2Z"/><path d="M9.2 2v3.6h3.6"/></svg>'
 }
 
 const EXTENSIONLESS_FILE_NAMES = new Set([
@@ -434,6 +442,124 @@ const EXTENSIONLESS_FILE_NAMES = new Set([
   'gemfile',
   'rakefile'
 ])
+
+const INLINE_CODE_FILE_EXTENSIONS = new Set([
+  // TypeScript / JavaScript / Web frameworks
+  'ts',
+  'mts',
+  'cts',
+  'tsx',
+  'js',
+  'mjs',
+  'cjs',
+  'jsx',
+  'vue',
+  'svelte',
+  'astro',
+  // Styles & Markup
+  'css',
+  'scss',
+  'sass',
+  'less',
+  'html',
+  'htm',
+  'xml',
+  'svg',
+  // Data, Config & Docs
+  'json',
+  'jsonc',
+  'json5',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'conf',
+  'cfg',
+  'lock',
+  'sql',
+  'graphql',
+  'gql',
+  'prisma',
+  'proto',
+  'md',
+  'mdx',
+  'markdown',
+  'txt',
+  // Scripts & Backend / Systems languages
+  'ps1',
+  'psm1',
+  'sh',
+  'bash',
+  'zsh',
+  'cmd',
+  'bat',
+  'py',
+  'pyi',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'cs',
+  'cpp',
+  'cc',
+  'c',
+  'h',
+  'hpp',
+  'lua',
+  'rb',
+  'php',
+  'swift',
+  'dart',
+  // Assets
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'ico',
+  'bmp',
+  'avif'
+])
+
+const INLINE_CODE_DOTFILES = new Set([
+  '.gitignore',
+  '.gitattributes',
+  '.npmrc',
+  '.nvmrc',
+  '.editorconfig',
+  '.prettierrc',
+  '.eslintrc',
+  '.env.example',
+  '.env.sample',
+  '.env.template',
+  '.env.local'
+])
+
+const INLINE_CODE_BLOCKED_BARE_PREFIXES = new Set([
+  'console',
+  'process',
+  'window',
+  'document',
+  'globalthis',
+  'this',
+  'self',
+  'super',
+  'math',
+  'object',
+  'array',
+  'number',
+  'string',
+  'boolean',
+  'json',
+  'promise',
+  'error',
+  'reflect',
+  'proxy',
+  'react',
+  'import'
+])
+
+const TEST_FILE_STEM_RE = /\.(?:test|spec)$/i
 
 /**
  * Classifies a workspace file link href into a lightweight visual file badge kind.
@@ -465,27 +591,29 @@ export function resolveMarkdownFileLinkMeta(href: string | null | undefined): Ma
   const lowerBase = baseName.toLowerCase()
   let kind: MarkdownFileLinkKind | null = null
 
-  if (lowerBase.startsWith('.env')) {
+  if (lowerBase.startsWith('.env') || INLINE_CODE_DOTFILES.has(lowerBase)) {
     kind = 'config'
   } else {
     const dotIdx = lowerBase.lastIndexOf('.')
     if (dotIdx > 0 && dotIdx < lowerBase.length - 1) {
       const ext = lowerBase.slice(dotIdx + 1)
+      const stem = lowerBase.slice(0, dotIdx)
+      const isTestFile = TEST_FILE_STEM_RE.test(stem)
       if (!/^[a-z0-9_-]{1,12}$/.test(ext)) return null
       switch (ext) {
         case 'tsx':
         case 'jsx':
-          kind = 'react'
+          kind = isTestFile ? 'react-test' : 'react'
           break
         case 'ts':
         case 'mts':
         case 'cts':
-          kind = 'ts'
+          kind = isTestFile ? 'ts-test' : 'ts'
           break
         case 'js':
         case 'mjs':
         case 'cjs':
-          kind = 'js'
+          kind = isTestFile ? 'js-test' : 'js'
           break
         case 'css':
         case 'scss':
@@ -559,6 +687,66 @@ export function resolveMarkdownFileLinkMeta(href: string | null | undefined): Ma
     kind,
     iconHtml: FILE_ICON_SVGS[kind]
   }
+}
+
+/**
+ * Recognizes workspace file references written inside inline backticks (e.g.
+ * `` `ChatPane.tsx` ``, `` `src/main/index.ts:42` ``, `` `styles.css` ``) while
+ * rejecting code identifiers, CLI flags, URLs, versions, and arbitrary non-file tokens.
+ */
+export function resolveInlineCodeFileRef(
+  rawCode: string | null | undefined
+): { href: string; meta: MarkdownFileLinkMeta } | null {
+  if (!rawCode) return null
+  const trimmed = rawCode.trim()
+  if (!trimmed || trimmed.length > 220) return null
+  // Reject whitespace, control chars, quotes, brackets, CLI flags, or URI schemes
+  if (/[\s\u0000-\u001f\u007f"'`<>|*?()[\]{};,]/.test(trimmed)) return null
+  if (trimmed.startsWith('-') || trimmed.startsWith('#') || trimmed.startsWith('..')) return null
+  if (/^(?:https?:|mailto:|file:|javascript:|vbscript:|data:|blob:|about:|chrome:)/i.test(trimmed)) {
+    return null
+  }
+  if (/^(?:\/\/|\\\\)/.test(trimmed)) return null
+
+  const normalized = trimmed.replace(/\\/g, '/')
+  // Strip optional line suffix (:12, :12-24, :12:4, #L12, #L12-L24)
+  const withoutAnchor = normalized
+    .replace(/#L?\d+(?:-L?\d+)?$/i, '')
+    .replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/, '')
+
+  if (!withoutAnchor || withoutAnchor.endsWith('/')) return null
+
+  const hasPathSep = withoutAnchor.includes('/')
+  const segments = withoutAnchor.split('/')
+  const baseName = segments[segments.length - 1] ?? ''
+  if (!baseName) return null
+  const lowerBase = baseName.toLowerCase()
+
+  if (INLINE_CODE_DOTFILES.has(lowerBase) || EXTENSIONLESS_FILE_NAMES.has(lowerBase)) {
+    if (!isSafeHref(trimmed)) return null
+    const meta = resolveMarkdownFileLinkMeta(trimmed)
+    return meta ? { href: trimmed, meta } : null
+  }
+
+  const dotIdx = lowerBase.lastIndexOf('.')
+  if (dotIdx <= 0 || dotIdx >= lowerBase.length - 1) return null
+  const stem = lowerBase.slice(0, dotIdx)
+  const ext = lowerBase.slice(dotIdx + 1)
+
+  const allowPathScopedLog = hasPathSep && ext === 'log'
+  if (!INLINE_CODE_FILE_EXTENSIONS.has(ext) && !allowPathScopedLog) return null
+
+  // Guard against bare JS/TS/Python member accesses like `console.log`, `Math.max`, `a.c`
+  if (!hasPathSep) {
+    const firstDot = stem.indexOf('.')
+    const head = firstDot >= 0 ? stem.slice(0, firstDot) : stem
+    if (INLINE_CODE_BLOCKED_BARE_PREFIXES.has(head)) return null
+    if (ext.length === 1 && stem.length < 2) return null
+  }
+
+  if (!isSafeHref(trimmed)) return null
+  const meta = resolveMarkdownFileLinkMeta(trimmed)
+  return meta ? { href: trimmed, meta } : null
 }
 
 interface ParsedGfmAlert {
@@ -638,7 +826,14 @@ const safeMarked = new Marked({
       )
     },
     link(token: Tokens.Link): string {
-      const text = this.parser.parseInline(token.tokens)
+      const ctx = activeRenderContext
+      if (ctx) ctx.inLinkDepth += 1
+      let text: string
+      try {
+        text = this.parser.parseInline(token.tokens)
+      } finally {
+        if (ctx) ctx.inLinkDepth = Math.max(0, ctx.inLinkDepth - 1)
+      }
       if (!isSafeHref(token.href)) {
         return text
       }
@@ -654,6 +849,22 @@ const safeMarked = new Marked({
         )
       }
       return `<a href="${safeHref}"${titleAttr}>${text}</a>`
+    },
+    codespan(token: Tokens.Codespan): string {
+      if ((activeRenderContext?.inLinkDepth ?? 0) === 0) {
+        const fileRef = resolveInlineCodeFileRef(token.text)
+        if (fileRef) {
+          const safeHref = escapeHtml(fileRef.href)
+          const safeLabel = escapeHtml(token.text)
+          return (
+            `<a href="${safeHref}" class="md-file-link md-file-kind-${fileRef.meta.kind}" data-file-kind="${fileRef.meta.kind}" data-file-ref="codespan">` +
+            `<span class="md-file-icon" aria-hidden="true">${fileRef.meta.iconHtml}</span>` +
+            `<span class="md-file-label">${safeLabel}</span>` +
+            `</a>`
+          )
+        }
+      }
+      return Renderer.prototype.codespan.call(this, token)
     },
     table(token: Tokens.Table): string {
       const tableHtml = Renderer.prototype.table.call(this, token)
@@ -715,7 +926,8 @@ export function renderSafeMarkdownHtml(
   if (!needsTokensInspection && !opts?.expandedCodeBlocks) {
     activeRenderContext = {
       codeIndex: 0,
-      unclosedCodeIndex: null
+      unclosedCodeIndex: null,
+      inLinkDepth: 0
     }
     try {
       return safeMarked.parse(normalizedMd) as string
@@ -729,7 +941,8 @@ export function renderSafeMarkdownHtml(
   activeRenderContext = {
     codeIndex: 0,
     unclosedCodeIndex: needsTokensInspection && totalCodeBlocks > 0 ? totalCodeBlocks - 1 : null,
-    expandedCodeBlocks: opts?.expandedCodeBlocks
+    expandedCodeBlocks: opts?.expandedCodeBlocks,
+    inLinkDepth: 0
   }
   try {
     return safeMarked.parser(tokens)
