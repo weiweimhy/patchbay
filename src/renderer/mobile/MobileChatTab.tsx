@@ -21,7 +21,15 @@ import {
 import type { UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type { ChatMessage, ChatMessageFeedback, PendingApproval } from '@shared/types'
+import { AgentQuestionDock, AgentQuestionSummary } from '../components/AgentQuestionDock'
 import { AgentStepsCard } from '../components/AgentStepsCard'
+import {
+  extractMessageQuestions,
+  findActivePendingQuestions,
+  normalizeQuestionItems,
+  stripQuestionDumpFromContent
+} from '../utils/agentQuestionHelpers'
+import { ModalShell } from '../components/ModalShell'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
@@ -98,14 +106,23 @@ const MobileForkArrowIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
   </svg>
 )
 
+interface MobileLightboxImage {
+  fileName: string
+  src: string
+  size?: number
+}
+
 interface MobileMessageCardProps {
   msg: ChatMessage
   relativeNow?: number
   readOnlyDegraded?: boolean
   isForking?: boolean
   forkDisabled?: boolean
+  isActiveQuestionMessage?: boolean
+  onExpandQuestionDock?: () => void
   onForkFromMessage?: (messageId: string) => void
   onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
+  onOpenImageLightbox?: (image: MobileLightboxImage) => void
 }
 
 const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
@@ -115,10 +132,27 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
     readOnlyDegraded = false,
     isForking = false,
     forkDisabled = false,
+    isActiveQuestionMessage = false,
+    onExpandQuestionDock,
     onForkFromMessage,
-    onSetFeedback
+    onSetFeedback,
+    onOpenImageLightbox
   }) => {
-    const html = useMemo(() => renderSafeMarkdownHtml(msg.content || ''), [msg.content])
+    const parsedQuestions = useMemo(
+      () => (msg.role === 'assistant' ? extractMessageQuestions(msg) : []),
+      [msg.role, msg.questions, msg.toolCalls, msg.content]
+    )
+    const displayContent = useMemo(
+      () =>
+        parsedQuestions.length > 0
+          ? stripQuestionDumpFromContent(msg.content || '', parsedQuestions)
+          : msg.content || '',
+      [msg.content, parsedQuestions]
+    )
+    const html = useMemo(
+      () => (displayContent ? renderSafeMarkdownHtml(displayContent) : ''),
+      [displayContent]
+    )
     const [copied, setCopied] = useState(false)
     const copyTimerRef = useRef<number | null>(null)
     const [attPreviews, setAttPreviews] = useState<Record<string, string | null | undefined>>(
@@ -130,7 +164,6 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
         return initial
       }
     )
-    const [copiedAttId, setCopiedAttId] = useState<string | null>(null)
 
     useEffect(() => {
       return () => {
@@ -234,19 +267,28 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
                   key={att.id}
                   type="button"
                   className="mobile-msg-attachment-thumb-btn"
-                  title={`点击复制图片：${att.fileName}`}
-                  onClick={() => {
-                    void copyImageToClipboard(src).then((ok) => {
-                      if (ok) {
-                        setCopiedAttId(att.id)
-                        window.setTimeout(() => setCopiedAttId((cur) => (cur === att.id ? null : cur)), 1500)
-                      }
+                  title={`点击查看大图：${att.fileName}`}
+                  onClick={() =>
+                    onOpenImageLightbox?.({
+                      fileName: att.fileName,
+                      src,
+                      size: att.size
                     })
-                  }}
+                  }
                 >
-                  <img src={src} alt={att.fileName} className="mobile-msg-attachment-img" loading="lazy" />
-                  <span className="ellipsis mobile-msg-attachment-caption">
-                    {copiedAttId === att.id ? '已复制图片' : att.fileName}
+                  <img
+                    src={src}
+                    alt={att.fileName}
+                    className="mobile-msg-attachment-img"
+                    loading="lazy"
+                  />
+                  <span className="mobile-msg-attachment-meta">
+                    <span className="ellipsis mobile-msg-attachment-caption">{att.fileName}</span>
+                    {att.size > 0 && (
+                      <span className="ellipsis mobile-msg-attachment-sub">
+                        {formatByteSize(att.size)}
+                      </span>
+                    )}
                   </span>
                 </button>
               )
@@ -265,7 +307,33 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
           })}
         </div>
       )}
-      {msg.content && <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />}
+      {displayContent && (
+        <div
+          className="md-body"
+          onClick={(e) => {
+            const imgEl = (e.target as HTMLElement).closest('img') as HTMLImageElement | null
+            if (imgEl && !imgEl.closest('a')) {
+              const src = imgEl.currentSrc || imgEl.getAttribute('src') || ''
+              if (src) {
+                e.preventDefault()
+                e.stopPropagation()
+                onOpenImageLightbox?.({
+                  fileName: imgEl.alt?.trim() || '图片预览',
+                  src
+                })
+              }
+            }
+          }}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      )}
+      {parsedQuestions.length > 0 && (
+        <AgentQuestionSummary
+          questions={parsedQuestions}
+          isActivePending={isActiveQuestionMessage}
+          onExpandPendingDock={onExpandQuestionDock}
+        />
+      )}
       {msg.warnings && msg.warnings.length > 0 && (
         <div className="mobile-warn-list">
           {msg.warnings.map((w, idx) => (
@@ -388,10 +456,27 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     handlePaste
   } = useSessionComposer(activeSessionId, setLocalError)
   const [linkLocation, setLinkLocation] = useState<string | null>(null)
+  const [mobileLightbox, setMobileLightbox] = useState<MobileLightboxImage | null>(null)
+  const [mobileLightboxCopied, setMobileLightboxCopied] = useState(false)
+  const mobileLightboxCopyTimerRef = useRef<number | null>(null)
   const [visibleMessageCount, setVisibleMessageCount] = useState(
     MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES
   )
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+
+  useEffect(() => {
+    setMobileLightbox(null)
+    setMobileLightboxCopied(false)
+  }, [activeSessionId])
+
+  useEffect(() => {
+    return () => {
+      if (mobileLightboxCopyTimerRef.current !== null) {
+        window.clearTimeout(mobileLightboxCopyTimerRef.current)
+        mobileLightboxCopyTimerRef.current = null
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const timer = window.setInterval(() => setRelativeNow(Date.now()), 30_000)
@@ -518,10 +603,47 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     [messages, visibleMessageCount]
   )
 
-  const streamingHtml = useMemo(
-    () => (streaming?.text ? renderSafeMarkdownHtml(streaming.text) : ''),
-    [streaming?.text]
+  const streamingHtml = useMemo(() => {
+    if (!streaming?.text) return ''
+    if (!streaming.questions?.length) {
+      return renderSafeMarkdownHtml(streaming.text, { streaming: true })
+    }
+    const qList = normalizeQuestionItems(streaming.questions)
+    const cleaned = stripQuestionDumpFromContent(streaming.text, qList, { streaming: true })
+    return cleaned ? renderSafeMarkdownHtml(cleaned, { streaming: true }) : ''
+  }, [streaming?.text, streaming?.questions])
+
+  const activePendingQuestions = useMemo(
+    () =>
+      findActivePendingQuestions(messages, {
+        isSending,
+        hasStreaming: Boolean(streaming)
+      }),
+    [messages, isSending, streaming]
   )
+  const [questionDockCollapsed, setQuestionDockCollapsed] = useState(false)
+  useEffect(() => {
+    setQuestionDockCollapsed(false)
+  }, [activeSessionId, activePendingQuestions?.messageId])
+
+  const handleSubmitQuestionAnswers = async (answerPromptText: string): Promise<boolean> => {
+    const trimmed = answerPromptText.trim()
+    if (!activeSession || !trimmed || isSending || readOnlyDegraded) return false
+    const targetSessionId = activeSession.id
+    setLocalError(null)
+    const effectiveMode = allowedModes.includes(activeSession.mode)
+      ? activeSession.mode
+      : 'approve-edits'
+    const ok = await sendPrompt({
+      sessionId: targetSessionId,
+      text: trimmed,
+      mode: effectiveMode
+    })
+    if (ok && activeSessionIdRef.current === targetSessionId) {
+      scrollToBottom('smooth')
+    }
+    return ok
+  }
 
   // Auto-expand approval dock when new pending approvals arrive
   useEffect(() => {
@@ -929,8 +1051,14 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
               readOnlyDegraded={readOnlyDegraded}
               isForking={forkingMessageId === msg.id}
               forkDisabled={forkingMessageId !== null}
+              isActiveQuestionMessage={activePendingQuestions?.messageId === msg.id}
+              onExpandQuestionDock={() => setQuestionDockCollapsed(false)}
               onForkFromMessage={handleForkFromMessage}
               onSetFeedback={handleSetFeedback}
+              onOpenImageLightbox={(img) => {
+                setMobileLightboxCopied(false)
+                setMobileLightbox(img)
+              }}
             />
           ))}
 
@@ -1111,6 +1239,22 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
         </section>
       )}
 
+      {/* Interactive Ask-Question Dock above mobile composer */}
+      {activePendingQuestions && (
+        <AgentQuestionDock
+          messageId={activePendingQuestions.messageId}
+          questions={activePendingQuestions.questions}
+          disabled={isSending || readOnlyDegraded}
+          collapsed={questionDockCollapsed}
+          onCollapsedChange={setQuestionDockCollapsed}
+          compact
+          onSubmitAnswers={handleSubmitQuestionAnswers}
+          onFocusComposer={() => {
+            window.requestAnimationFrame(() => textareaRef.current?.focus())
+          }}
+        />
+      )}
+
       {/* Vertical Quick Follow-Up Composer (attachments strip + gallery picker + 16px textarea) */}
       <form className="mobile-composer" onSubmit={(e) => void handleSend(e)}>
         {attachments.length > 0 && (
@@ -1206,6 +1350,74 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           )}
         </div>
       </form>
+
+      <ModalShell
+        open={Boolean(mobileLightbox)}
+        onClose={() => setMobileLightbox(null)}
+        ariaLabel={mobileLightbox ? `预览图片：${mobileLightbox.fileName}` : '预览图片'}
+        cardClassName="composer-lightbox-card"
+      >
+        {mobileLightbox && (
+          <>
+            <div className="panel-header composer-lightbox-header">
+              <div className="composer-lightbox-title-group">
+                <strong className="ellipsis">{mobileLightbox.fileName}</strong>
+                {mobileLightbox.size && mobileLightbox.size > 0 ? (
+                  <span className="badge">{formatByteSize(mobileLightbox.size)}</span>
+                ) : null}
+              </div>
+              <div className="composer-lightbox-actions">
+                <button
+                  type="button"
+                  className="ghost composer-lightbox-copy-btn"
+                  title="复制图片到剪贴板"
+                  onClick={() => {
+                    void copyImageToClipboard(mobileLightbox.src).then((ok) => {
+                      if (!ok) return
+                      setMobileLightboxCopied(true)
+                      if (mobileLightboxCopyTimerRef.current !== null) {
+                        window.clearTimeout(mobileLightboxCopyTimerRef.current)
+                      }
+                      mobileLightboxCopyTimerRef.current = window.setTimeout(() => {
+                        setMobileLightboxCopied(false)
+                        mobileLightboxCopyTimerRef.current = null
+                      }, 1600)
+                    })
+                  }}
+                >
+                  {mobileLightboxCopied ? (
+                    <>
+                      <Check size={12} style={{ color: 'var(--green)' }} />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={12} />
+                      <span>复制图片</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="关闭"
+                  aria-label="关闭图片预览"
+                  onClick={() => setMobileLightbox(null)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+            <div className="composer-lightbox-body">
+              <img
+                src={mobileLightbox.src}
+                alt={mobileLightbox.fileName}
+                className="composer-lightbox-img"
+              />
+            </div>
+          </>
+        )}
+      </ModalShell>
     </div>
   )
 }

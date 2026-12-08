@@ -1011,6 +1011,18 @@
   border-color: var(--tone-info-border);
 }
 
+.mobile-msg-card.user .md-body code {
+  background: rgba(9, 13, 22, 0.36);
+  border-color: rgba(162, 202, 255, 0.24);
+  color: #b4d4ff;
+}
+
+.mobile-msg-card.user .md-body pre code {
+  background: transparent;
+  border: none;
+  color: #d5dce8;
+}
+
 .mobile-msg-card.streaming {
   border-color: var(--tone-info-border);
   border-left: 3px solid var(--accent);
@@ -1030,36 +1042,56 @@
 .mobile-msg-attachments {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .mobile-msg-attachment-thumb-btn {
-  display: flex;
-  flex-direction: column;
-  width: 120px;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  max-width: 220px;
+  min-width: 0;
+  padding: 4px 8px 4px 4px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border);
-  background: var(--bg-0);
+  background: var(--bg-1);
   text-align: left;
 }
 
 .mobile-msg-attachment-img {
   display: block;
-  width: 100%;
-  height: 84px;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 5px;
   object-fit: cover;
   background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+}
+
+.mobile-msg-attachment-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
 }
 
 .mobile-msg-attachment-caption {
   display: block;
   width: 100%;
-  padding: 3px 6px;
-  font-size: 11px;
-  color: var(--text-1);
-  background: var(--bg-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--text-0);
+}
+
+.mobile-msg-attachment-sub {
+  display: block;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-2);
 }
 
 .mobile-msg-attachment-tag {
