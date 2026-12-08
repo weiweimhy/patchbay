@@ -178,8 +178,8 @@ export const StatusBar: React.FC = () => {
             aria-label={`当前有 ${unreadSessions.length} 个已完成未读会话`}
             onClick={() => void selectSession(nextUnreadSession.id)}
           >
-            <span className="status-dot completed-unread" aria-hidden="true" />
-            <span>{unreadSessions.length} 未读完成</span>
+            <span className="statusbar-dot tone-connected" aria-hidden="true" />
+            <span>{unreadSessions.length} 未读</span>
           </button>
         )}
       </div>

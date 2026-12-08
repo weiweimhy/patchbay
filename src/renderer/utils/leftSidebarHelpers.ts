@@ -103,8 +103,8 @@ export function resolveSessionRowStatusMeta(
       return {
         dotClass: 'completed-unread',
         rowClass: 'is-completed-unread',
-        badgeText: '未读',
-        badgeClass: 'is-completed-unread',
+        badgeText: null,
+        badgeClass: '',
         label: visual.label,
         isRunning: false,
         isUnread: true

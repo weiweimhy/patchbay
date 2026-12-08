@@ -289,14 +289,14 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       expect(resolveSessionRowStatusMeta({ status: 'completed-unread', unread: true })).toMatchObject({
         dotClass: 'completed-unread',
         rowClass: 'is-completed-unread',
-        badgeText: '未读',
+        badgeText: null,
         isRunning: false,
         isUnread: true
       })
       expect(resolveSessionRowStatusMeta({ status: 'idle', unread: true })).toMatchObject({
         dotClass: 'completed-unread',
         rowClass: 'is-completed-unread',
-        badgeText: '未读',
+        badgeText: null,
         isUnread: true
       })
       expect(resolveSessionRowStatusMeta({ status: 'idle', unread: false })).toMatchObject({

@@ -682,48 +682,47 @@ input[type='checkbox'] {
 }
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .status-dot.idle {
-  width: 6px;
-  height: 6px;
-  background: rgba(255, 255, 255, 0.18);
+  width: 4.5px;
+  height: 4.5px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .status-dot.running {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   background: #60a5fa;
-  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.28), 0 0 8px rgba(79, 140, 255, 0.55);
-  animation: pulse-ring-running 1.5s ease-in-out infinite;
+  box-shadow: 0 0 0 2.5px rgba(79, 140, 255, 0.24);
+  animation: pulse-ring-running 1.8s ease-in-out infinite;
 }
 
 .status-dot.waiting-approval {
-  width: 8px;
-  height: 8px;
+  width: 6.5px;
+  height: 6.5px;
   background: var(--amber);
-  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.26);
-  animation: pulse-dot 1.8s ease-in-out infinite;
+  box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.2);
+  animation: pulse-dot 2s ease-in-out infinite;
 }
 
 .status-dot.completed-unread {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   background: var(--green);
-  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28), 0 0 8px rgba(52, 211, 153, 0.5);
-  animation: pulse-ring-unread 2.2s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.16);
 }
 
 .status-dot.error {
-  width: 8px;
-  height: 8px;
+  width: 6.5px;
+  height: 6.5px;
   background: var(--red);
-  box-shadow: 0 0 0 2.5px rgba(248, 113, 113, 0.24);
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.2);
 }
 
 @keyframes pulse-dot {
@@ -860,7 +859,11 @@ input[type='checkbox'] {
 .tree-row:hover .sidebar-status-tag,
 .tree-row:has(.row-actions:focus-within) .sidebar-status-tag,
 .board-item:hover .sidebar-status-tag,
-.board-item:has(.row-actions:focus-within) .sidebar-status-tag {
+.board-item:has(.row-actions:focus-within) .sidebar-status-tag,
+.sidebar-session-row:hover .pill-engine,
+.sidebar-session-row:has(.row-actions:focus-within) .pill-engine,
+.sidebar-session-row:hover .sidebar-inline-tag-badge,
+.sidebar-session-row:has(.row-actions:focus-within) .sidebar-inline-tag-badge {
   opacity: 0;
 }
 
@@ -1182,38 +1185,36 @@ input[type='checkbox'] {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
+  padding: 1px 5.5px;
   border-radius: 999px;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 550;
   line-height: 1.25;
   white-space: nowrap;
 }
 
 .sidebar-alert-pill.is-warn {
-  background: var(--tone-warn-bg);
-  border: 1px solid var(--tone-warn-border);
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.28);
   color: var(--tone-warn-text);
 }
 
 .sidebar-alert-pill.is-danger {
-  background: var(--tone-danger-bg);
-  border: 1px solid var(--tone-danger-border);
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.28);
   color: var(--tone-danger-text);
 }
 
 .sidebar-alert-pill.is-running {
-  background: rgba(79, 140, 255, 0.2);
-  border: 1px solid rgba(96, 165, 250, 0.5);
-  color: #bfdbfe;
-  box-shadow: 0 0 8px rgba(79, 140, 255, 0.18);
+  background: rgba(79, 140, 255, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  color: #93c5fd;
 }
 
 .sidebar-alert-pill.is-unread {
-  background: rgba(52, 211, 153, 0.2);
-  border: 1px solid rgba(52, 211, 153, 0.55);
-  color: #a7f3d0;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.18);
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.24);
+  color: #6ee7b7;
 }
 
 .sidebar-alert-pill-dot {
@@ -1221,7 +1222,6 @@ input[type='checkbox'] {
   height: 5px;
   border-radius: 999px;
   background: var(--green);
-  box-shadow: 0 0 5px rgba(52, 211, 153, 0.75);
   flex-shrink: 0;
 }
 
@@ -1259,15 +1259,15 @@ input[type='checkbox'] {
 }
 
 .sidebar-mini-status-pill.is-running {
-  background: rgba(79, 140, 255, 0.2);
-  border: 1px solid rgba(96, 165, 250, 0.48);
-  color: #bfdbfe;
+  background: rgba(79, 140, 255, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  color: #93c5fd;
 }
 
 .sidebar-mini-status-pill.is-unread {
-  background: rgba(52, 211, 153, 0.22);
-  border: 1px solid rgba(52, 211, 153, 0.52);
-  color: #a7f3d0;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
 }
 
 .sidebar-mini-status-pill.is-unread .sidebar-mini-dot {
@@ -1318,41 +1318,57 @@ input[type='checkbox'] {
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
+.board-item.is-waiting-approval::before,
+.sidebar-session-row.is-waiting-approval::before,
+.board-item.is-error::before,
+.sidebar-session-row.is-error::before,
+.board-item.is-running::before,
+.sidebar-session-row.is-running::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--sidebar-indicator-color);
+  pointer-events: none;
+}
+
 .board-item.is-waiting-approval,
 .sidebar-session-row.is-waiting-approval {
-  box-shadow: inset 3px 0 0 var(--amber);
-  background: linear-gradient(90deg, rgba(251, 191, 36, 0.13) 0%, rgba(251, 191, 36, 0.03) 68%, transparent 100%);
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.085) 0%, rgba(251, 191, 36, 0.02) 64%, transparent 100%);
   color: var(--text-0);
-  --sidebar-row-bg: #181611;
+  --sidebar-row-bg: #151410;
+  --sidebar-indicator-color: rgba(251, 191, 36, 0.85);
 }
 
 .board-item.is-error,
 .sidebar-session-row.is-error {
-  box-shadow: inset 3px 0 0 var(--red);
-  background: linear-gradient(90deg, rgba(248, 113, 113, 0.14) 0%, rgba(248, 113, 113, 0.03) 68%, transparent 100%);
-  --sidebar-row-bg: #1a1214;
+  background: linear-gradient(90deg, rgba(248, 113, 113, 0.085) 0%, rgba(248, 113, 113, 0.02) 64%, transparent 100%);
+  --sidebar-row-bg: #171113;
+  --sidebar-indicator-color: rgba(248, 113, 113, 0.85);
 }
 
 .board-item.is-running,
 .sidebar-session-row.is-running {
-  box-shadow: inset 3px 0 0 var(--accent);
-  background: linear-gradient(90deg, rgba(79, 140, 255, 0.16) 0%, rgba(79, 140, 255, 0.04) 70%, transparent 100%);
+  background: linear-gradient(90deg, rgba(79, 140, 255, 0.095) 0%, rgba(79, 140, 255, 0.025) 68%, transparent 100%);
   color: var(--text-0);
-  --sidebar-row-bg: #101724;
+  --sidebar-row-bg: #10151f;
+  --sidebar-indicator-color: rgba(96, 165, 250, 0.85);
 }
 
 .board-item.is-running:hover,
 .sidebar-session-row.is-running:hover {
-  background: linear-gradient(90deg, rgba(79, 140, 255, 0.22) 0%, rgba(79, 140, 255, 0.08) 72%, rgba(255, 255, 255, 0.04) 100%);
-  --sidebar-row-bg: #141f33;
+  background: linear-gradient(90deg, rgba(79, 140, 255, 0.14) 0%, rgba(79, 140, 255, 0.05) 70%, rgba(255, 255, 255, 0.035) 100%);
+  --sidebar-row-bg: #131c2c;
 }
 
 .board-item.is-running.active,
 .sidebar-session-row.is-running.active {
-  box-shadow: inset 3px 0 0 #60a5fa;
-  background: linear-gradient(90deg, rgba(79, 140, 255, 0.26) 0%, rgba(79, 140, 255, 0.13) 75%, rgba(79, 140, 255, 0.1) 100%);
-  border-color: rgba(96, 165, 250, 0.42);
-  --sidebar-row-bg: #16243d;
+  background: rgba(79, 140, 255, 0.14);
+  border-color: rgba(96, 165, 250, 0.3);
+  --sidebar-row-bg: #152136;
 }
 
 .board-item.is-running .board-session-title,
@@ -1363,40 +1379,38 @@ input[type='checkbox'] {
 
 .board-item.is-completed-unread,
 .sidebar-session-row.is-completed-unread {
-  box-shadow: inset 3px 0 0 var(--green);
-  background: linear-gradient(90deg, rgba(52, 211, 153, 0.18) 0%, rgba(52, 211, 153, 0.05) 72%, transparent 100%);
-  color: #f9fafb;
-  --sidebar-row-bg: #101e1b;
+  background: rgba(52, 211, 153, 0.045);
+  color: var(--text-0);
+  --sidebar-row-bg: #0f1715;
 }
 
 .board-item.is-completed-unread:hover,
 .sidebar-session-row.is-completed-unread:hover {
-  background: linear-gradient(90deg, rgba(52, 211, 153, 0.24) 0%, rgba(52, 211, 153, 0.09) 74%, rgba(255, 255, 255, 0.04) 100%);
-  --sidebar-row-bg: #132823;
+  background: rgba(52, 211, 153, 0.085);
+  --sidebar-row-bg: #121f1c;
 }
 
 .board-item.is-completed-unread.active,
 .sidebar-session-row.is-completed-unread.active {
-  box-shadow: inset 3px 0 0 var(--green);
-  background: linear-gradient(90deg, rgba(52, 211, 153, 0.24) 0%, rgba(79, 140, 255, 0.14) 76%, rgba(79, 140, 255, 0.12) 100%);
-  border-color: rgba(52, 211, 153, 0.42);
-  --sidebar-row-bg: #14262b;
+  background: rgba(79, 140, 255, 0.13);
+  border-color: rgba(79, 140, 255, 0.26);
+  --sidebar-row-bg: #152136;
 }
 
 .board-item.is-completed-unread .board-session-title,
 .sidebar-session-row.is-completed-unread .sidebar-session-title {
-  color: #f9fafb;
-  font-weight: 600;
+  color: var(--text-0);
+  font-weight: 560;
 }
 
 .sidebar-status-tag {
   display: inline-flex;
   align-items: center;
-  gap: 3.5px;
-  padding: 1px 5.5px;
-  border-radius: 999px;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 550;
   line-height: 1.25;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1404,50 +1418,55 @@ input[type='checkbox'] {
 }
 
 .sidebar-status-tag.is-running {
-  background: rgba(79, 140, 255, 0.2);
-  border: 1px solid rgba(96, 165, 250, 0.45);
-  color: #bfdbfe;
+  background: rgba(79, 140, 255, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  color: #93c5fd;
 }
 
 .sidebar-status-tag.is-completed-unread {
-  background: rgba(52, 211, 153, 0.22);
-  border: 1px solid rgba(52, 211, 153, 0.55);
-  color: #a7f3d0;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.26);
+  color: #6ee7b7;
 }
 
 .sidebar-status-tag-dot {
-  width: 5px;
-  height: 5px;
+  width: 4.5px;
+  height: 4.5px;
   border-radius: 999px;
   background: var(--green);
-  box-shadow: 0 0 5px rgba(52, 211, 153, 0.8);
   flex-shrink: 0;
 }
 
 .sidebar-status-tag.is-waiting-approval {
-  background: var(--tone-warn-bg);
-  border: 1px solid var(--tone-warn-border);
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.28);
   color: var(--tone-warn-text);
 }
 
 .sidebar-status-tag.is-error {
-  background: var(--tone-danger-bg);
-  border: 1px solid var(--tone-danger-border);
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.28);
   color: var(--tone-danger-text);
 }
 
 .board-proj-pill {
   font-size: 10.5px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--tone-info-bg);
-  color: var(--tone-info-text);
-  max-width: 78px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--text-2);
+  max-width: 74px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.board-item:hover .board-proj-pill,
+.board-item.active .board-proj-pill {
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .sidebar-tree-scroll {
@@ -1605,9 +1624,41 @@ input[type='checkbox'] {
 }
 
 .sidebar-session-row {
-  height: 32px;
-  padding: 0 8px 0 18px;
+  height: 31px;
+  padding: 0 8px 0 14px;
   font-size: 12.5px;
+}
+
+.sidebar-session-row .pill-engine {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-session-row .pill-engine.agy {
+  background: transparent;
+  color: rgba(167, 139, 250, 0.42);
+}
+
+.sidebar-session-row .pill-engine.codex {
+  background: transparent;
+  color: rgba(52, 211, 153, 0.48);
+}
+
+.sidebar-session-row.active .pill-engine.agy,
+.sidebar-session-row.is-completed-unread .pill-engine.agy {
+  color: rgba(196, 181, 253, 0.62);
+}
+
+.sidebar-session-row.active .pill-engine.codex,
+.sidebar-session-row.is-completed-unread .pill-engine.codex {
+  color: rgba(110, 231, 183, 0.68);
 }
 
 .sidebar-session-row.is-archived {
@@ -1623,6 +1674,7 @@ input[type='checkbox'] {
 .sidebar-inline-tag-badge {
   font-size: 10px;
   padding: 1px 5px;
+  transition: opacity 0.12s ease;
 }
 
 .is-pinned-action {
@@ -16666,29 +16718,25 @@ button.statusbar-item:disabled {
 }
 
 .statusbar-running-btn {
-  background: rgba(79, 140, 255, 0.16);
-  border: 1px solid rgba(96, 165, 250, 0.36);
-  color: #bfdbfe;
-  font-weight: 600;
+  background: rgba(79, 140, 255, 0.08);
+  color: #93c5fd;
+  font-weight: 500;
 }
 
 button.statusbar-running-btn:hover:not(:disabled) {
-  background: rgba(79, 140, 255, 0.24);
-  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(79, 140, 255, 0.16);
   color: #dbeafe;
 }
 
 .statusbar-unread-btn {
-  background: rgba(52, 211, 153, 0.18);
-  border: 1px solid rgba(52, 211, 153, 0.45);
-  color: #a7f3d0;
-  font-weight: 600;
+  background: transparent;
+  color: var(--text-1);
+  font-weight: 500;
 }
 
 button.statusbar-unread-btn:hover:not(:disabled) {
-  background: rgba(52, 211, 153, 0.26);
-  border-color: rgba(52, 211, 153, 0.65);
-  color: #d1fae5;
+  background: rgba(52, 211, 153, 0.12);
+  color: #a7f3d0;
 }
 
 @media (prefers-reduced-motion: reduce) {

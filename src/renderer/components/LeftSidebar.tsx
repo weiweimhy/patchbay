@@ -1908,7 +1908,6 @@ export const LeftSidebar: React.FC = () => {
             />
           )}
           {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
-          <span className={`pill-engine ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
           {s.parentSessionId && (
             <span
               className="sidebar-handoff-indicator"
@@ -1929,9 +1928,6 @@ export const LeftSidebar: React.FC = () => {
               className={`sidebar-status-tag ${statusMeta.badgeClass}`}
               title={statusMeta.label}
             >
-              {statusMeta.isUnread && (
-                <span className="sidebar-status-tag-dot" aria-hidden="true" />
-              )}
               {statusMeta.badgeText}
             </span>
           )}
@@ -1942,6 +1938,14 @@ export const LeftSidebar: React.FC = () => {
                 #{t}
               </span>
             ))}
+          {!isRenaming && !statusMeta.badgeText && (
+            <span
+              className={`pill-engine ${s.engine}`}
+              title={s.engine === 'agy' ? 'Antigravity (AGY)' : 'Codex (CDX)'}
+            >
+              {s.engine === 'agy' ? 'AGY' : 'CDX'}
+            </span>
+          )}
           {!isRenaming && s.pinned && (
             <span className="row-pin-indicator" title="已固定到看板">
               <Pin size={11} fill="currentColor" />
@@ -2802,13 +2806,13 @@ export const LeftSidebar: React.FC = () => {
                 {boardCounts.error} 报错
               </span>
             )}
-            {boardCounts.running > 0 && (
+            {boardCollapsed && boardCounts.running > 0 && (
               <span className="sidebar-alert-pill is-running" title="运行中的会话数">
                 <Loader2 size={10} strokeWidth={2.5} className="spin" aria-hidden="true" />
                 {boardCounts.running} 运行
               </span>
             )}
-            {boardCounts.unread > 0 && (
+            {boardCollapsed && boardCounts.unread > 0 && (
               <span className="sidebar-alert-pill is-unread" title="已完成未读的会话数">
                 <span className="sidebar-alert-pill-dot" aria-hidden="true" />
                 {boardCounts.unread} 未读
@@ -2870,7 +2874,7 @@ export const LeftSidebar: React.FC = () => {
                   >
                     {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
                     <span className="board-proj-pill" title={proj?.rootPath}>
-                      [{proj?.name ?? '项目'}]
+                      {proj?.name ?? '项目'}
                     </span>
                     {isRenamingBoard ? (
                       renderInlineRenameInput('重命名看板会话')
@@ -2887,9 +2891,6 @@ export const LeftSidebar: React.FC = () => {
                         className={`sidebar-status-tag ${statusMeta.badgeClass}`}
                         title={statusMeta.label}
                       >
-                        {statusMeta.isUnread && (
-                          <span className="sidebar-status-tag-dot" aria-hidden="true" />
-                        )}
                         {statusMeta.badgeText}
                       </span>
                     )}
