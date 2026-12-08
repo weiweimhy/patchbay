@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type {
   DiffBaselineSource,
   FileContentResult,
+  FileDiffSummary,
   FileDiffView,
   FileTreeEntry,
   TerminalTabInfo,
@@ -106,6 +107,7 @@ export interface WorkbenchTransportDeps {
     relPath: string,
     opts: { sessionId?: string | null; source: DiffBaselineSource }
   ): Promise<FileDiffView>
+  listSessionDiffs?(sessionId: string): Promise<FileDiffSummary[]>
   getVcsKind(projectId: string): Promise<VcsKind>
   getVcsStatus(projectId: string): Promise<VcsFileStatus[]>
   getVcsLog(
@@ -238,12 +240,17 @@ export interface WorkbenchStoreState {
    * completely decoupled from activeSessionId so it works with ZERO sessions open.
    */
   byProject: Record<string, ProjectWorkbenchState>
+  sessionDiffsBySession: Record<string, FileDiffSummary[]>
   editorLineWrap: boolean
   diffCollapseUnchanged: boolean
   toggleEditorLineWrap(): void
   toggleDiffCollapseUnchanged(): void
   setEditorPrefs(prefs: { editorLineWrap?: boolean; diffCollapseUnchanged?: boolean }): void
   reset(): void
+  refreshSessionDiffs(
+    sessionId: string | null,
+    opts?: { force?: boolean }
+  ): Promise<FileDiffSummary[]>
   ensureProject(projectId: string): ProjectWorkbenchState
   setActiveTab(projectId: string, tabId: string): void
   closeTab(projectId: string, tabId: string): void
@@ -328,6 +335,8 @@ export function createWorkbenchStore(
   const initialEditorPrefs = loadWorkbenchEditorPrefs(storage)
   const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const fileHistorySeqByProject = new Map<string, number>()
+  const sessionDiffSeqBySession = new Map<string, number>()
+  const sessionDiffInFlightBySession = new Map<string, Promise<FileDiffSummary[]>>()
 
   let nextNonce = 1
   const allocateNonce = (): number => nextNonce++
@@ -496,6 +505,7 @@ export function createWorkbenchStore(
 
     return {
       byProject: {},
+      sessionDiffsBySession: {},
       editorLineWrap: initialEditorPrefs.editorLineWrap,
       diffCollapseUnchanged: initialEditorPrefs.diffCollapseUnchanged,
 
@@ -553,7 +563,56 @@ export function createWorkbenchStore(
           clearTimeout(timer)
         }
         pendingPersistTimers.clear()
-        set({ byProject: {} })
+        sessionDiffSeqBySession.clear()
+        sessionDiffInFlightBySession.clear()
+        set({ byProject: {}, sessionDiffsBySession: {} })
+      },
+
+      async refreshSessionDiffs(sessionId, opts) {
+        if (!sessionId || typeof deps.listSessionDiffs !== 'function') {
+          return []
+        }
+        if (!opts?.force) {
+          const existingInFlight = sessionDiffInFlightBySession.get(sessionId)
+          if (existingInFlight) {
+            return existingInFlight
+          }
+        }
+        const seq = (sessionDiffSeqBySession.get(sessionId) ?? 0) + 1
+        sessionDiffSeqBySession.set(sessionId, seq)
+
+        const task = deps
+          .listSessionDiffs(sessionId)
+          .then((list) => {
+            if (sessionDiffSeqBySession.get(sessionId) === seq) {
+              set((state) => ({
+                sessionDiffsBySession: {
+                  ...state.sessionDiffsBySession,
+                  [sessionId]: list
+                }
+              }))
+            }
+            return list
+          })
+          .catch(() => {
+            if (sessionDiffSeqBySession.get(sessionId) === seq) {
+              set((state) => ({
+                sessionDiffsBySession: {
+                  ...state.sessionDiffsBySession,
+                  [sessionId]: state.sessionDiffsBySession[sessionId] ?? []
+                }
+              }))
+            }
+            return get().sessionDiffsBySession[sessionId] ?? []
+          })
+          .finally(() => {
+            if (sessionDiffInFlightBySession.get(sessionId) === task) {
+              sessionDiffInFlightBySession.delete(sessionId)
+            }
+          })
+
+        sessionDiffInFlightBySession.set(sessionId, task)
+        return task
       },
 
       ensureProject(projectId) {

@@ -1,6 +1,7 @@
 import type {
   ChatMessage,
   ChatToolCallItem,
+  FileDiffSummary,
   PendingApproval,
   Session,
   SessionRecoverableError
@@ -693,4 +694,93 @@ export function formatRelativeMessageTime(createdAt: number, now = Date.now()): 
     return `${mm}-${dd}`
   }
   return `${date.getFullYear()}-${mm}-${dd}`
+}
+
+export interface PendingSessionDiffsSummary {
+  files: FileDiffSummary[]
+  fileCount: number
+  totalAdded: number
+  totalRemoved: number
+  conflictCount: number
+  hasSkippedStats: boolean
+  firstRelPath: string | null
+}
+
+/**
+ * Aggregates still-unreviewed session diffs (`modified` / `added` / `deleted`),
+ * excluding files already marked `accepted` or `reverted`.
+ */
+export function summarizePendingSessionDiffs(
+  diffs: readonly FileDiffSummary[] | null | undefined
+): PendingSessionDiffsSummary {
+  if (!diffs || diffs.length === 0) {
+    return {
+      files: [],
+      fileCount: 0,
+      totalAdded: 0,
+      totalRemoved: 0,
+      conflictCount: 0,
+      hasSkippedStats: false,
+      firstRelPath: null
+    }
+  }
+
+  const pending = diffs.filter(
+    (item) => item.status === 'modified' || item.status === 'added' || item.status === 'deleted'
+  )
+  if (pending.length === 0) {
+    return {
+      files: [],
+      fileCount: 0,
+      totalAdded: 0,
+      totalRemoved: 0,
+      conflictCount: 0,
+      hasSkippedStats: false,
+      firstRelPath: null
+    }
+  }
+
+  const sorted = [...pending].sort((a, b) => {
+    if (a.externalConflict !== b.externalConflict) {
+      return a.externalConflict ? -1 : 1
+    }
+    if (a.updatedAt !== b.updatedAt) {
+      return b.updatedAt - a.updatedAt
+    }
+    return a.relPath.localeCompare(b.relPath)
+  })
+
+  let totalAdded = 0
+  let totalRemoved = 0
+  let conflictCount = 0
+  let hasSkippedStats = false
+
+  for (const item of sorted) {
+    totalAdded += Math.max(0, item.addedLineCount || 0)
+    totalRemoved += Math.max(0, item.removedLineCount || 0)
+    if (item.externalConflict) conflictCount += 1
+    if (item.statsSkipped) hasSkippedStats = true
+  }
+
+  return {
+    files: sorted,
+    fileCount: sorted.length,
+    totalAdded,
+    totalRemoved,
+    conflictCount,
+    hasSkippedStats,
+    firstRelPath: sorted[0]?.relPath ?? null
+  }
+}
+
+export function splitRelPathForDisplay(relPath: string): { baseName: string; dirPath: string } {
+  const normalized = relPath.replace(/\\/g, '/')
+  const idx = normalized.lastIndexOf('/')
+  if (idx < 0) {
+    return { baseName: normalized, dirPath: '' }
+  }
+  return {
+    baseName: normalized.slice(idx + 1),
+    dirPath: normalized.slice(0, idx)
+  }
 }

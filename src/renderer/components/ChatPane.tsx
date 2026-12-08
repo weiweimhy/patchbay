@@ -17,6 +17,7 @@ import {
   CornerUpLeft,
   Download,
   ExternalLink,
+  FileDiff,
   FileSearch,
   FileText,
   GitBranch,
@@ -45,6 +46,7 @@ import {
 } from '@shared/approvalRules'
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
+import { canShowDetachedWindowAction } from '@shared/windowParams'
 import type {
   ChatMessage,
   ChatMessageFeedback,
@@ -91,7 +93,9 @@ import {
   SessionScrollAnchorCache,
   shouldCaptureChatSearchShortcut,
   shouldShowScrollToBottom,
+  splitRelPathForDisplay,
   stepChatSearchIndex,
+  summarizePendingSessionDiffs,
   updateExpandedCodeBlockMap,
   updateMessageFoldStateMap,
   type InheritedFoldPreference,
@@ -1459,6 +1463,7 @@ export const ChatPane: React.FC = () => {
     loading: workspaceLoading,
     selectSession,
     createSession,
+    selectProject,
     switchEmptySessionEngine,
     refreshWorkspace,
     updateSession,
@@ -1492,10 +1497,16 @@ export const ChatPane: React.FC = () => {
     triggerCompact,
     setMessageFeedback
   } = useChatStore()
-  const { openFilePreview, openDiffTab, setActiveTab: setWorkbenchActiveTab } = useWorkbenchStore()
+  const {
+    openFilePreview,
+    openDiffTab,
+    setActiveTab: setWorkbenchActiveTab,
+    refreshSessionDiffs
+  } = useWorkbenchStore()
   const workbenchByProject = useWorkbenchStore((s) => s.byProject)
   const ensureRightVisible = useLayoutStore((s) => s.ensureRightVisible)
   const { openMenu, launchExternalIde } = useContextMenuStore()
+  const sessionDiffsBySession = useWorkbenchStore((s) => s.sessionDiffsBySession)
   const caps = useRemoteCapabilities()
   const remoteProfiles = useRemoteHostStore((s) => s.profiles)
   const activeRemoteProfileId = useRemoteHostStore((s) => s.activeProfileId)
@@ -1530,6 +1541,8 @@ export const ChatPane: React.FC = () => {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
   const [exportOpts, setExportOpts] = useState({
+  const [sessionChangesExpanded, setSessionChangesExpanded] = useState(false)
+  const [openingReviewPath, setOpeningReviewPath] = useState<string | null>(null)
     includeThinking: false,
     includeToolCalls: true,
     includeUsageHeader: true
@@ -2719,6 +2732,84 @@ export const ChatPane: React.FC = () => {
 
   const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
     async (rawPath, range) => {
+  const activeSessionDiffs = activeSessionId ? sessionDiffsBySession[activeSessionId] : undefined
+  const pendingDiffsSummary = useMemo(
+    () => summarizePendingSessionDiffs(activeSessionDiffs),
+    [activeSessionDiffs]
+  )
+
+  useEffect(() => {
+    setSessionChangesExpanded(false)
+    setOpeningReviewPath(null)
+    if (!activeSessionId) return
+    void refreshSessionDiffs(activeSessionId)
+  }, [activeSessionId, refreshSessionDiffs])
+
+  useEffect(() => {
+    if (!activeSessionId) return
+    return transport.subscribeSessionEvents((envelope) => {
+      if (
+        envelope.sessionId === activeSessionId &&
+        (envelope.event.type === 'turn.completed' || envelope.event.type === 'error')
+      ) {
+        void refreshSessionDiffs(activeSessionId, { force: true })
+      }
+    })
+  }, [activeSessionId, refreshSessionDiffs])
+
+  useEffect(() => {
+    if (!sessionChangesExpanded) return
+    if (pendingDiffsSummary.fileCount === 0) {
+      setSessionChangesExpanded(false)
+      return
+    }
+    return pushModalEscape(() => setSessionChangesExpanded(false))
+  }, [sessionChangesExpanded, pendingDiffsSummary.fileCount])
+
+  const handleOpenReviewFile = useCallback(
+    async (relPath: string) => {
+      if (!activeProject || !activeSession) return
+      setOpeningReviewPath(relPath)
+      try {
+        if (selectedProjectId !== activeProject.id) {
+          selectProject(activeProject.id)
+        }
+        await openDiffTab(activeProject.id, relPath, {
+          sessionId: activeSession.id,
+          source: 'session'
+        })
+      } catch (err) {
+        pushToast({
+          message: `打开变更审阅失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3200
+        })
+      } finally {
+        setOpeningReviewPath((prev) => (prev === relPath ? null : prev))
+      }
+    },
+    [activeProject, activeSession, selectedProjectId, selectProject, openDiffTab]
+  )
+
+  const handlePopoutReviewWindow = useCallback(() => {
+    if (!activeProject || !activeSession || !pendingDiffsSummary.firstRelPath) return
+    void transport
+      .openDetachedWindow({
+        role: 'workbench',
+        projectId: activeProject.id,
+        sessionId: activeSession.id,
+        tab: 'diff',
+        relPath: pendingDiffsSummary.firstRelPath
+      })
+      .catch((err) => {
+        pushToast({
+          message: `弹出独立审阅窗失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3200
+        })
+      })
+  }, [activeProject, activeSession, pendingDiffsSummary.firstRelPath])
+
       if (!activeProject) {
         showChatNotice('error', '请先选择文件所属项目')
         return
@@ -4592,6 +4683,157 @@ export const ChatPane: React.FC = () => {
         session={activeSession}
         projectId={activeProject?.id ?? null}
         project={activeProject}
+      {/* Session Pending Changes Review Strip (Antigravity-style summary bar + one-click Review) */}
+      {activeProject && pendingDiffsSummary.fileCount > 0 && pendingDiffsSummary.firstRelPath && (
+        <div className="session-changes-dock" aria-label="当前会话待审阅变更">
+          <div className={`session-changes-strip${sessionChangesExpanded ? ' is-expanded' : ''}`}>
+            {sessionChangesExpanded && (
+              <div className="session-changes-list" role="list">
+                {pendingDiffsSummary.files.map((item) => {
+                  const { baseName, dirPath } = splitRelPathForDisplay(item.relPath)
+                  const statusBadge =
+                    item.status === 'added' ? 'A' : item.status === 'deleted' ? 'D' : 'M'
+                  const isOpening = openingReviewPath === item.relPath
+                  return (
+                    <button
+                      key={item.relPath}
+                      type="button"
+                      role="listitem"
+                      className="session-changes-file-row"
+                      disabled={isOpening}
+                      title={`点击审阅 ${item.relPath}${item.externalConflict ? '（检测到外部修改冲突）' : ''}`}
+                      onClick={() => void handleOpenReviewFile(item.relPath)}
+                    >
+                      <span className={`session-changes-status is-${item.status}`}>
+                        {statusBadge}
+                      </span>
+                      <span className="session-changes-file-name">{baseName}</span>
+                      {dirPath && (
+                        <span className="session-changes-file-dir ellipsis">{dirPath}</span>
+                      )}
+                      {item.externalConflict && (
+                        <span
+                          className="session-changes-conflict-pill"
+                          title="磁盘存在外部手改，审阅回撤前请核对"
+                        >
+                          冲突
+                        </span>
+                      )}
+                      <span className="session-changes-file-stats">
+                        {item.statsSkipped ? (
+                          <span className="session-changes-stat-muted">大文件</span>
+                        ) : (
+                          <>
+                            {item.addedLineCount > 0 && (
+                              <span className="session-changes-stat-add">
+                                +{item.addedLineCount}
+                              </span>
+                            )}
+                            {item.removedLineCount > 0 && (
+                              <span className="session-changes-stat-del">
+                                -{item.removedLineCount}
+                              </span>
+                            )}
+                            {item.addedLineCount === 0 && item.removedLineCount === 0 && (
+                              <span className="session-changes-stat-muted">0</span>
+                            )}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="session-changes-bar">
+              <button
+                type="button"
+                className="session-changes-summary-btn"
+                aria-expanded={sessionChangesExpanded}
+                title={
+                  sessionChangesExpanded
+                    ? '收起当前会话变更文件列表'
+                    : '展开查看当前会话待审阅变更文件'
+                }
+                onClick={() => setSessionChangesExpanded((v) => !v)}
+              >
+                <span className="session-changes-count">
+                  {pendingDiffsSummary.fileCount} 个文件变更
+                </span>
+                {(pendingDiffsSummary.totalAdded > 0 || pendingDiffsSummary.totalRemoved > 0) && (
+                  <span className="session-changes-totals">
+                    <span className="session-changes-stat-add">
+                      +{pendingDiffsSummary.totalAdded}
+                    </span>
+                    <span className="session-changes-stat-del">
+                      -{pendingDiffsSummary.totalRemoved}
+                    </span>
+                  </span>
+                )}
+                {pendingDiffsSummary.conflictCount > 0 && (
+                  <span
+                    className="session-changes-conflict-pill"
+                    title={`有 ${pendingDiffsSummary.conflictCount} 个文件检测到外部修改冲突`}
+                  >
+                    {pendingDiffsSummary.conflictCount} 冲突
+                  </span>
+                )}
+                {pendingDiffsSummary.hasSkippedStats && (
+                  <span
+                    className="session-changes-stat-muted"
+                    title="包含大文件，行统计已略过"
+                  >
+                    含大文件
+                  </span>
+                )}
+                <ChevronRight
+                  size={13}
+                  className={`session-changes-chevron${sessionChangesExpanded ? ' is-open' : ''}`}
+                />
+              </button>
+
+              <div className="session-changes-actions">
+                {canShowDetachedWindowAction({
+                  isLocalElectron,
+                  isRemote: caps.isRemote,
+                  isDetachedWorkbench: false,
+                  hasProject: Boolean(activeProject)
+                }) && (
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm session-changes-popout-btn"
+                    title="在独立审阅窗打开当前会话变更（双屏并行审阅）"
+                    aria-label="在独立审阅窗打开变更"
+                    onClick={handlePopoutReviewWindow}
+                  >
+                    <ExternalLink size={12} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="session-changes-review-btn"
+                  disabled={openingReviewPath !== null}
+                  title="在右侧工作台打开全文内联 Diff 审阅（支持上下文件切换与逐块接受/回撤）"
+                  onClick={() => {
+                    if (pendingDiffsSummary.firstRelPath) {
+                      void handleOpenReviewFile(pendingDiffsSummary.firstRelPath)
+                    }
+                  }}
+                >
+                  {openingReviewPath !== null ? (
+                    <Loader2 size={13} className="spin" />
+                  ) : (
+                    <FileDiff size={13} />
+                  )}
+                  <span>Review</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
         vcsDirtyCount={activeProjectVcsDirtyCount}
         hostContext={composerHostContext}
         onOpenRemoteHost={isLocalElectron ? openRemoteConnectView : undefined}

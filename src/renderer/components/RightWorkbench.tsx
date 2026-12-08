@@ -1437,10 +1437,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const isLocalElectron = hasLocalIpcBridge()
   const {
     byProject,
+    sessionDiffsBySession,
     editorLineWrap,
     diffCollapseUnchanged,
     toggleEditorLineWrap: toggleStoreEditorLineWrap,
     toggleDiffCollapseUnchanged: toggleStoreDiffCollapseUnchanged,
+    refreshSessionDiffs: refreshStoreSessionDiffs,
     ensureProject,
     setActiveTab,
     closeTab,
@@ -1471,7 +1473,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const [rehydrateError, setRehydrateError] = useState<string | null>(null)
   const [rehydrateNonce, setRehydrateNonce] = useState(0)
   const [mountedTerminalProjectIds, setMountedTerminalProjectIds] = useState<string[]>([])
-  const [sessionDiffs, setSessionDiffs] = useState<FileDiffSummary[]>([])
   const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false)
 
   const tabScrollRef = useRef<HTMLDivElement | null>(null)
@@ -1479,7 +1480,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const allTabsWrapRef = useRef<HTMLDivElement | null>(null)
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const vcsInitLoadedRef = useRef<Set<string>>(new Set())
-  const sessionDiffsSeqRef = useRef(0)
   const notifiedDowngradeTabsRef = useRef<Set<string>>(new Set())
 
   const toggleEditorLineWrap = useCallback(() => {
@@ -1543,26 +1543,19 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const builtinTabs = useMemo(() => tabs.filter((t) => t.id.startsWith('builtin:')), [tabs])
   const closableTabs = useMemo(() => tabs.filter((t) => !t.id.startsWith('builtin:')), [tabs])
 
+  const sessionDiffs = useMemo<FileDiffSummary[]>(
+    () => (projectScopedSessionId ? sessionDiffsBySession[projectScopedSessionId] ?? [] : []),
+    [projectScopedSessionId, sessionDiffsBySession]
+  )
+
   // Fetch current session changed-files overview strictly when projectScopedSessionId !== null
-  const refreshSessionDiffs = useCallback((sessionId: string | null) => {
-    const seq = ++sessionDiffsSeqRef.current
-    if (!sessionId) {
-      setSessionDiffs([])
-      return
-    }
-    void transport
-      .listSessionDiffs(sessionId)
-      .then((list) => {
-        if (sessionDiffsSeqRef.current === seq) {
-          setSessionDiffs(list)
-        }
-      })
-      .catch(() => {
-        if (sessionDiffsSeqRef.current === seq) {
-          setSessionDiffs([])
-        }
-      })
-  }, [])
+  const refreshSessionDiffs = useCallback(
+    (sessionId: string | null, opts?: { force?: boolean }) => {
+      if (!sessionId) return
+      void refreshStoreSessionDiffs(sessionId, opts)
+    },
+    [refreshStoreSessionDiffs]
+  )
 
   useEffect(() => {
     refreshSessionDiffs(projectScopedSessionId)
@@ -1574,9 +1567,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     return transport.subscribeSessionEvents((envelope) => {
       if (
         envelope.sessionId === projectScopedSessionId &&
-        envelope.event.type === 'turn.completed'
+        (envelope.event.type === 'turn.completed' || envelope.event.type === 'error')
       ) {
-        refreshSessionDiffs(projectScopedSessionId)
+        refreshSessionDiffs(projectScopedSessionId, { force: true })
       }
     })
   }, [projectScopedSessionId, refreshSessionDiffs])
@@ -2314,7 +2307,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               res.view,
               activeTab.id
             )
-            refreshSessionDiffs(projectScopedSessionId)
+            refreshSessionDiffs(projectScopedSessionId, { force: true })
             if (selectedProject.vcsType !== 'none') {
               void refreshVcsStatusSilently(selectedProject.id)
             }
@@ -2331,7 +2324,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               res.view,
               activeTab.id
             )
-            refreshSessionDiffs(projectScopedSessionId)
+            refreshSessionDiffs(projectScopedSessionId, { force: true })
             if (selectedProject.vcsType !== 'none') {
               void refreshVcsStatusSilently(selectedProject.id)
             }
@@ -2345,7 +2338,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               res.view,
               activeTab.id
             )
-            refreshSessionDiffs(projectScopedSessionId)
+            refreshSessionDiffs(projectScopedSessionId, { force: true })
             if (selectedProject.vcsType !== 'none') {
               void refreshVcsStatusSilently(selectedProject.id)
             }
@@ -2359,7 +2352,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               res.view,
               activeTab.id
             )
-            refreshSessionDiffs(projectScopedSessionId)
+            refreshSessionDiffs(projectScopedSessionId, { force: true })
             if (selectedProject.vcsType !== 'none') {
               void refreshVcsStatusSilently(selectedProject.id)
             }
@@ -2376,7 +2369,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               res.view,
               activeTab.id
             )
-            refreshSessionDiffs(projectScopedSessionId)
+            refreshSessionDiffs(projectScopedSessionId, { force: true })
             if (selectedProject.vcsType !== 'none') {
               void refreshVcsStatusSilently(selectedProject.id)
             }
@@ -2386,7 +2379,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               sessionId: effectiveSessionId,
               source
             })
-            refreshSessionDiffs(projectScopedSessionId)
+            refreshSessionDiffs(projectScopedSessionId, { force: true })
           }}
           onOpenInExternalIde={(line) =>
             void launchExternalIde({

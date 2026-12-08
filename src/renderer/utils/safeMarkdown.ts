@@ -1,6 +1,29 @@
 import { Marked, Renderer, type Token, type Tokens } from 'marked'
+import { classifyMarkdownHref } from './markdownLinkHelpers'
 
 export const CODE_BLOCK_COLLAPSE_LINES = 24
+
+export type GfmAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+
+export type MarkdownFileLinkKind =
+  | 'react'
+  | 'ts'
+  | 'js'
+  | 'style'
+  | 'json'
+  | 'markdown'
+  | 'markup'
+  | 'python'
+  | 'shell'
+  | 'config'
+  | 'data'
+  | 'image'
+  | 'file'
+
+export interface MarkdownFileLinkMeta {
+  kind: MarkdownFileLinkKind
+  iconHtml: string
+}
 
 export interface RenderSafeMarkdownOptions {
   /**
@@ -351,6 +374,238 @@ function isSafeHref(href: string | null | undefined): boolean {
   return true
 }
 
+const GFM_ALERT_MARKER_RE =
+  /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=$|[ \t]|\r?\n)/i
+
+const GFM_ALERT_META: Record<GfmAlertKind, { label: string; iconSvg: string }> = {
+  note: {
+    label: 'NOTE',
+    iconSvg:
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><line x1="8" y1="7.2" x2="8" y2="11.2"/><circle cx="8" cy="4.9" r="0.6" fill="currentColor" stroke="none"/></svg>'
+  },
+  tip: {
+    label: 'TIP',
+    iconSvg:
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.75 11.25h4.5"/><path d="M6.5 13.5h3"/><path d="M5.5 9.5c-1.2-.85-2-2.2-2-3.75a4.5 4.5 0 1 1 9 0c0 1.55-.8 2.9-2 3.75-.45.32-.75.85-.75 1.45v.3h-3.5v-.3c0-.6-.3-1.13-.75-1.45Z"/></svg>'
+  },
+  important: {
+    label: 'IMPORTANT',
+    iconSvg:
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 3.75A1.75 1.75 0 0 1 4.5 2h7a1.75 1.75 0 0 1 1.75 1.75v6A1.75 1.75 0 0 1 11.5 11.5H7.2l-2.95 2.4V11.5H4.5a1.75 1.75 0 0 1-1.75-1.75v-6Z"/><line x1="8" y1="4.7" x2="8" y2="7.5"/><circle cx="8" cy="9.45" r="0.6" fill="currentColor" stroke="none"/></svg>'
+  },
+  warning: {
+    label: 'WARNING',
+    iconSvg:
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M7.14 2.5a1 1 0 0 1 1.72 0l5.45 9.25A1 1 0 0 1 13.45 13.25H2.55a1 1 0 0 1-.86-1.5L7.14 2.5Z"/><line x1="8" y1="6.1" x2="8" y2="9.1"/><circle cx="8" cy="11.05" r="0.6" fill="currentColor" stroke="none"/></svg>'
+  },
+  caution: {
+    label: 'CAUTION',
+    iconSvg:
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><polygon points="5.25 1.85 10.75 1.85 14.15 5.25 14.15 10.75 10.75 14.15 5.25 14.15 1.85 10.75 1.85 5.25"/><line x1="8" y1="5" x2="8" y2="8.5"/><circle cx="8" cy="10.85" r="0.6" fill="currentColor" stroke="none"/></svg>'
+  }
+}
+
+const FILE_ICON_SVGS: Record<MarkdownFileLinkKind, string> = {
+  react:
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="8" cy="8" r="1.35" fill="currentColor" stroke="none"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(60 8 8)"/><ellipse cx="8" cy="8" rx="6.2" ry="2.45" transform="rotate(120 8 8)"/></svg>',
+  ts: '<span class="md-file-glyph">TS</span>',
+  js: '<span class="md-file-glyph">JS</span>',
+  style: '<span class="md-file-glyph">{}</span>',
+  json: '<span class="md-file-glyph">{}</span>',
+  markdown: '<span class="md-file-glyph">M↓</span>',
+  markup: '<span class="md-file-glyph">&lt;&gt;</span>',
+  python: '<span class="md-file-glyph">PY</span>',
+  shell: '<span class="md-file-glyph">&gt;_</span>',
+  config:
+    '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"/></svg>',
+  data: '<span class="md-file-glyph">DB</span>',
+  image:
+    '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><circle cx="5.8" cy="6.2" r="1"/><path d="M13.5 11.2 10.3 8 6.8 11.5 5.1 9.8 2.6 12.2"/></svg>',
+  file:
+    '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5.2L12.8 5.6V14H4V2Z"/><path d="M9.2 2v3.6h3.6"/></svg>'
+}
+
+const EXTENSIONLESS_FILE_NAMES = new Set([
+  'dockerfile',
+  'makefile',
+  'license',
+  'readme',
+  'procfile',
+  'gemfile',
+  'rakefile'
+])
+
+/**
+ * Classifies a workspace file link href into a lightweight visual file badge kind.
+ * Returns `null` for external URLs, mailto, in-page anchors, or directory-like paths.
+ */
+export function resolveMarkdownFileLinkMeta(href: string | null | undefined): MarkdownFileLinkMeta | null {
+  if (!href) return null
+  const classified = classifyMarkdownHref(href)
+  if (classified.kind !== 'workspace') return null
+
+  let cleaned = classified.target
+    .replace(/^file:\/\/(?:localhost)?\//i, '')
+    .split('#')[0]!
+    .split('?')[0]!
+    .replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/, '')
+
+  try {
+    cleaned = decodeURIComponent(cleaned)
+  } catch {
+    // Keep raw path when percent encoding is malformed
+  }
+
+  const trimmedPath = cleaned.replace(/[\\/]+$/, '')
+  if (!trimmedPath) return null
+  const segments = trimmedPath.split(/[\\/]/)
+  const baseName = (segments[segments.length - 1] ?? '').trim()
+  if (!baseName) return null
+
+  const lowerBase = baseName.toLowerCase()
+  let kind: MarkdownFileLinkKind | null = null
+
+  if (lowerBase.startsWith('.env')) {
+    kind = 'config'
+  } else {
+    const dotIdx = lowerBase.lastIndexOf('.')
+    if (dotIdx > 0 && dotIdx < lowerBase.length - 1) {
+      const ext = lowerBase.slice(dotIdx + 1)
+      if (!/^[a-z0-9_-]{1,12}$/.test(ext)) return null
+      switch (ext) {
+        case 'tsx':
+        case 'jsx':
+          kind = 'react'
+          break
+        case 'ts':
+        case 'mts':
+        case 'cts':
+          kind = 'ts'
+          break
+        case 'js':
+        case 'mjs':
+        case 'cjs':
+          kind = 'js'
+          break
+        case 'css':
+        case 'scss':
+        case 'less':
+        case 'sass':
+          kind = 'style'
+          break
+        case 'json':
+        case 'jsonc':
+        case 'json5':
+          kind = 'json'
+          break
+        case 'md':
+        case 'mdx':
+          kind = 'markdown'
+          break
+        case 'html':
+        case 'htm':
+        case 'xml':
+        case 'svg':
+          kind = 'markup'
+          break
+        case 'py':
+        case 'pyi':
+          kind = 'python'
+          break
+        case 'ps1':
+        case 'psm1':
+        case 'sh':
+        case 'bash':
+        case 'zsh':
+        case 'cmd':
+        case 'bat':
+          kind = 'shell'
+          break
+        case 'yml':
+        case 'yaml':
+        case 'toml':
+        case 'ini':
+        case 'conf':
+        case 'config':
+        case 'env':
+        case 'lock':
+          kind = 'config'
+          break
+        case 'sql':
+        case 'sqlite':
+        case 'db':
+          kind = 'data'
+          break
+        case 'png':
+        case 'jpg':
+        case 'jpeg':
+        case 'gif':
+        case 'webp':
+        case 'ico':
+        case 'bmp':
+          kind = 'image'
+          break
+        default:
+          kind = 'file'
+          break
+      }
+    } else if (EXTENSIONLESS_FILE_NAMES.has(lowerBase)) {
+      kind = 'file'
+    }
+  }
+
+  if (!kind) return null
+  return {
+    kind,
+    iconHtml: FILE_ICON_SVGS[kind]
+  }
+}
+
+interface ParsedGfmAlert {
+  kind: GfmAlertKind
+  firstParagraphTokens: Token[]
+  restBlockTokens: Token[]
+}
+
+function parseGfmAlertBlockquote(token: Tokens.Blockquote): ParsedGfmAlert | null {
+  const blocks = token.tokens
+  if (!Array.isArray(blocks) || blocks.length === 0) return null
+  const firstBlock = blocks[0]
+  if (!firstBlock || firstBlock.type !== 'paragraph') return null
+  const inlineTokens = (firstBlock as Tokens.Paragraph).tokens
+  if (!Array.isArray(inlineTokens) || inlineTokens.length === 0) return null
+
+  const firstInline = inlineTokens[0]
+  if (!firstInline || firstInline.type !== 'text') return null
+  const textToken = firstInline as Tokens.Text
+  const match = textToken.text.match(GFM_ALERT_MARKER_RE)
+  if (!match) return null
+
+  const kind = match[1]!.toLowerCase() as GfmAlertKind
+  const afterMarker = textToken.text.slice(match[0].length)
+  // Strip single separator newline or leading spaces between [!TYPE] and body text
+  const strippedFirstText = afterMarker.replace(/^[ \t]*\r?\n|^[ \t]+/, '')
+
+  const restInline = inlineTokens.slice(1)
+  let nextFirstParagraphTokens: Token[]
+  if (strippedFirstText.length > 0) {
+    nextFirstParagraphTokens = [
+      { ...textToken, text: strippedFirstText, raw: strippedFirstText },
+      ...restInline
+    ]
+  } else if (restInline[0]?.type === 'br') {
+    nextFirstParagraphTokens = restInline.slice(1)
+  } else {
+    nextFirstParagraphTokens = restInline
+  }
+
+  return {
+    kind,
+    firstParagraphTokens: nextFirstParagraphTokens,
+    restBlockTokens: blocks.slice(1)
+  }
+}
+
 const safeMarked = new Marked({
   gfm: true,
   breaks: true,
@@ -359,6 +614,29 @@ const safeMarked = new Marked({
     html(token: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(token.text)
     },
+    blockquote(token: Tokens.Blockquote): string {
+      const alert = parseGfmAlertBlockquote(token)
+      if (!alert) {
+        return Renderer.prototype.blockquote.call(this, token)
+      }
+      const meta = GFM_ALERT_META[alert.kind]
+      const firstParaHtml =
+        alert.firstParagraphTokens.length > 0
+          ? `<p>${this.parser.parseInline(alert.firstParagraphTokens)}</p>\n`
+          : ''
+      const restHtml =
+        alert.restBlockTokens.length > 0 ? this.parser.parse(alert.restBlockTokens) : ''
+      const bodyHtml = `${firstParaHtml}${restHtml}`.trim()
+      return (
+        `<blockquote class="md-alert md-alert-${alert.kind}" data-alert-kind="${alert.kind}">` +
+        `<div class="md-alert-title">` +
+        `<span class="md-alert-icon" aria-hidden="true">${meta.iconSvg}</span>` +
+        `<span class="md-alert-label">${meta.label}</span>` +
+        `</div>` +
+        (bodyHtml ? `<div class="md-alert-body">${bodyHtml}</div>` : '') +
+        `</blockquote>\n`
+      )
+    },
     link(token: Tokens.Link): string {
       const text = this.parser.parseInline(token.tokens)
       if (!isSafeHref(token.href)) {
@@ -366,6 +644,15 @@ const safeMarked = new Marked({
       }
       const safeHref = escapeHtml(token.href)
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : ''
+      const fileMeta = resolveMarkdownFileLinkMeta(token.href)
+      if (fileMeta) {
+        return (
+          `<a href="${safeHref}" class="md-file-link md-file-kind-${fileMeta.kind}" data-file-kind="${fileMeta.kind}"${titleAttr}>` +
+          `<span class="md-file-icon" aria-hidden="true">${fileMeta.iconHtml}</span>` +
+          `<span class="md-file-label">${text}</span>` +
+          `</a>`
+        )
+      }
       return `<a href="${safeHref}"${titleAttr}>${text}</a>`
     },
     table(token: Tokens.Table): string {
