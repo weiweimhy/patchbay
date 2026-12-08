@@ -1,10 +1,20 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { ToolMutationScope } from '@shared/events'
 import type { DiffBaselineRecord, Project, VcsFileStatus } from '@shared/types'
 import type { BaselineManager } from './BaselineManager'
 import type { VcsService } from '../vcs/VcsService'
 import { resolveProjectFile } from '../files/FileTreeService'
+import { normalizeToolPathForProject } from './toolMutationClassifier'
+
+export interface TurnBeginOptions {
+  /**
+   * When true (real adapters that emit structured tool.call events),
+   * turns without any mutating tool evidence will not attribute external workspace changes.
+   */
+  requireToolEvidence?: boolean
+}
 
 interface DirtyPreimage {
   exists: boolean
@@ -22,7 +32,17 @@ interface TurnOrigin {
   dirtyPreimages: Map<string, DirtyPreimage>
   head: string | null
   reliableStatus: boolean
-  overlapped: boolean
+  overlappingSiblings: Set<string>
+  broadWriteOverlap: boolean
+  siblingTouchedPathKeys: Set<string>
+  requireToolEvidence: boolean
+  sawToolActivity: boolean
+  hasBroadWrite: boolean
+  touchedPathKeys: Set<string>
+}
+
+function toPathMatchKey(relPath: string): string {
+  return process.platform === 'win32' ? relPath.toLowerCase() : relPath
 }
 
 const SKIPPED_SCAN_DIRS = new Set([
@@ -113,21 +133,18 @@ export class TurnBaselineTracker {
     private readonly privateRoot: string
   ) {}
 
-  async begin(id: string, project: Project, cancelled: () => boolean): Promise<void> {
+  async begin(
+    id: string,
+    project: Project,
+    cancelled: () => boolean,
+    opts?: TurnBeginOptions
+  ): Promise<void> {
     let activeSet = this.activeSessionsByProject.get(project.id)
     if (!activeSet) {
       activeSet = new Set()
       this.activeSessionsByProject.set(project.id, activeSet)
     }
 
-    // R2-04: Detect concurrent sessions on the same project so neither claims ambiguous writes as revertible
-    const hasConcurrent = [...activeSet].some((otherId) => otherId !== id)
-    if (hasConcurrent) {
-      for (const otherId of activeSet) {
-        const otherOrigin = this.origins.get(otherId)
-        if (otherOrigin) otherOrigin.overlapped = true
-      }
-    }
     activeSet.add(id)
 
     const origin: TurnOrigin = {
@@ -138,15 +155,46 @@ export class TurnBaselineTracker {
       dirtyPreimages: new Map(),
       head: null,
       reliableStatus: false,
-      overlapped: hasConcurrent
+      overlappingSiblings: new Set(),
+      broadWriteOverlap: false,
+      siblingTouchedPathKeys: new Set(),
+      requireToolEvidence: Boolean(opts?.requireToolEvidence),
+      sawToolActivity: false,
+      hasBroadWrite: false,
+      touchedPathKeys: new Set()
     }
+
+    const linkOverlappingSiblings = () => {
+      const currentActive = this.activeSessionsByProject.get(project.id)
+      if (!currentActive) return
+      for (const otherId of currentActive) {
+        if (otherId === id) continue
+        origin.overlappingSiblings.add(otherId)
+        const otherOrigin = this.origins.get(otherId)
+        if (!otherOrigin) continue
+        otherOrigin.overlappingSiblings.add(id)
+        if (otherOrigin.hasBroadWrite) origin.broadWriteOverlap = true
+        for (const key of otherOrigin.touchedPathKeys) {
+          origin.siblingTouchedPathKeys.add(key)
+        }
+        if (origin.hasBroadWrite) otherOrigin.broadWriteOverlap = true
+        for (const key of origin.touchedPathKeys) {
+          otherOrigin.siblingTouchedPathKeys.add(key)
+        }
+      }
+    }
+    linkOverlappingSiblings()
 
     if (project.vcsType === 'none') {
       const scan = await inventoryAsync(project, this.privateRoot, cancelled)
       origin.files = scan.files
       origin.complete = scan.complete
-      if (!cancelled()) this.origins.set(id, origin)
-      else this.removeActive(project.id, id)
+      if (!cancelled()) {
+        this.origins.set(id, origin)
+        linkOverlappingSiblings()
+      } else {
+        this.removeActive(project.id, id)
+      }
       return
     }
 
@@ -235,17 +283,75 @@ export class TurnBaselineTracker {
 
     if (!cancelled()) {
       this.origins.set(id, origin)
+      linkOverlappingSiblings()
     } else {
       this.removeActive(project.id, id)
     }
   }
 
+  recordToolActivity(id: string, scope: ToolMutationScope): void {
+    const origin = this.origins.get(id)
+    if (!origin) return
+    origin.sawToolActivity = true
+    if (scope.kind === 'none') return
+    if (scope.kind === 'broad') {
+      origin.hasBroadWrite = true
+      for (const sibId of origin.overlappingSiblings) {
+        const sib = this.origins.get(sibId)
+        if (sib) sib.broadWriteOverlap = true
+      }
+      return
+    }
+    for (const rawPath of scope.paths) {
+      const normalized = normalizeToolPathForProject(origin.project.rootPath, rawPath)
+      if (!normalized) continue
+      const key = toPathMatchKey(normalized)
+      origin.touchedPathKeys.add(key)
+      for (const sibId of origin.overlappingSiblings) {
+        const sib = this.origins.get(sibId)
+        if (sib) sib.siblingTouchedPathKeys.add(key)
+      }
+    }
+  }
+
+  private getDiscoveryScope(origin: TurnOrigin): 'none' | 'paths' | 'broad' {
+    const hasSiblingWriteActivity =
+      origin.broadWriteOverlap || origin.siblingTouchedPathKeys.size > 0
+    if (origin.hasBroadWrite) {
+      // R2-04: When sibling sessions also wrote concurrently on the same project,
+      // narrow attribution strictly to paths this session explicitly edited.
+      if (hasSiblingWriteActivity) {
+        return origin.touchedPathKeys.size > 0 ? 'paths' : 'none'
+      }
+      return 'broad'
+    }
+    if (origin.touchedPathKeys.size > 0) {
+      return 'paths'
+    }
+    if (origin.requireToolEvidence || origin.sawToolActivity) {
+      return 'none'
+    }
+    // Legacy/mock adapters without tool activity signals keep broad discovery only when solo
+    return origin.overlappingSiblings.size > 0 ? 'none' : 'broad'
+  }
+
+  private isTouchedPath(origin: TurnOrigin, relPath: string): boolean {
+    return origin.touchedPathKeys.has(toPathMatchKey(relPath))
+  }
+
+  private isContestedPath(origin: TurnOrigin, relPath: string): boolean {
+    return origin.siblingTouchedPathKeys.has(toPathMatchKey(relPath))
+  }
+
   discover(id: string): void | Promise<void> {
     const origin = this.origins.get(id)
     if (!origin) return
+    const scope = this.getDiscoveryScope(origin)
+    if (scope === 'none') return
     if (origin.project.vcsType === 'none' && origin.files.size <= 200) {
       const record = (file: string, bytes: Buffer | null | undefined) => {
         if (this.origins.get(id) !== origin || this.baselines.hasRecord(id, file)) return
+        if (scope === 'paths' && !this.isTouchedPath(origin, file)) return
         this.baselines.writeBaselineBytes(id, file, bytes ?? null, bytes === null ? 'added' : 'modified')
       }
       const current = new Map<string, string>()
@@ -283,6 +389,8 @@ export class TurnBaselineTracker {
   }
 
   private async discoverAsync(id: string, origin: TurnOrigin): Promise<void> {
+    const scope = this.getDiscoveryScope(origin)
+    if (scope === 'none') return
     const { project } = origin
     const changed = new Set<string>()
     const record = (
@@ -291,9 +399,13 @@ export class TurnBaselineTracker {
       statusOverride?: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>
     ) => {
       if (this.origins.get(id) !== origin || this.baselines.hasRecord(id, file)) return
+      // R2-04: If an overlapping sibling session also edited the exact same file,
+      // still surface it for read-only review without attaching a potentially stale writable baseline.
+      const contested = this.isContestedPath(origin, file)
+      const effectiveBytes = contested ? undefined : bytes
       const status: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'> =
-        bytes === null ? 'added' : statusOverride === 'deleted' ? 'deleted' : 'modified'
-      this.baselines.writeBaselineBytes(id, file, bytes ?? null, status)
+        effectiveBytes === null ? 'added' : statusOverride === 'deleted' ? 'deleted' : 'modified'
+      this.baselines.writeBaselineBytes(id, file, effectiveBytes ?? null, status)
     }
 
     if (project.vcsType === 'none') {
@@ -304,7 +416,10 @@ export class TurnBaselineTracker {
       for (const [file, stat] of origin.files) {
         if (stat !== 'special' && !current.files.has(file)) changed.add(file)
       }
-      for (const file of changed) record(file, undefined)
+      for (const file of changed) {
+        if (scope === 'paths' && !this.isTouchedPath(origin, file)) continue
+        record(file, undefined)
+      }
       return
     }
 
@@ -346,8 +461,10 @@ export class TurnBaselineTracker {
 
     for (const file of changed) {
       if (this.origins.get(id) !== origin || this.baselines.hasRecord(id, file)) continue
-      // R2-04: Never attribute project-wide changes to a writable baseline while sibling sessions overlapped
-      if (origin.overlapped) continue
+      const currentScope = this.getDiscoveryScope(origin)
+      if (currentScope === 'none') return
+      if (currentScope === 'paths' && !this.isTouchedPath(origin, file)) continue
+      if (!this.isTouchedPath(origin, file) && this.isContestedPath(origin, file)) continue
 
       let absPath: string
       try {
