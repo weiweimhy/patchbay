@@ -13,6 +13,14 @@ import type {
   StagedAttachment
 } from '@shared/types'
 import { clampRendererToolText, TOOL_OUTPUT_HARD_CAP_CHARS } from './outputTrim'
+import {
+  appendStreamTokenDelta,
+  applyReportedUsageToLiveSpeed,
+  createLiveTokenSpeedSample,
+  finalizeTurnSpeedRecord,
+  type CompletedTurnSpeedRecord,
+  type LiveTokenSpeedSample
+} from './tokenSpeedHelpers'
 
 const MAX_STREAMING_WARNINGS = 100
 const MAX_TOOL_ARGS_CHARS = 4096
@@ -103,6 +111,8 @@ export interface ChatState {
   lastSeqBySession: Record<string, number>
   sendingBySession: Record<string, boolean>
   turnStartedAtBySession: Record<string, number | undefined>
+  liveSpeedBySession: Record<string, LiveTokenSpeedSample | undefined>
+  lastTurnSpeedBySession: Record<string, CompletedTurnSpeedRecord | undefined>
   resumingBySession: Record<string, boolean>
   compactingBySession: Record<string, boolean>
   compactedContextStaleBySession: Record<string, boolean>
@@ -131,6 +141,7 @@ export interface ChatState {
     model?: string | null
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
+    rewindFromMessageId?: string
   }): Promise<boolean>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
@@ -186,6 +197,8 @@ export function createChatStore(deps: ChatStoreDeps) {
     lastSeqBySession: {},
     sendingBySession: {},
     turnStartedAtBySession: {},
+    liveSpeedBySession: {},
+    lastTurnSpeedBySession: {},
     resumingBySession: {},
     compactingBySession: {},
     compactedContextStaleBySession: {},
@@ -215,6 +228,8 @@ export function createChatStore(deps: ChatStoreDeps) {
         lastSeqBySession: {},
         sendingBySession: {},
         turnStartedAtBySession: {},
+        liveSpeedBySession: {},
+        lastTurnSpeedBySession: {},
         resumingBySession: {},
         compactingBySession: {},
         compactedContextStaleBySession: {},
@@ -383,7 +398,8 @@ export function createChatStore(deps: ChatStoreDeps) {
                 : null
           },
           errorBySession: nextErrorBySession,
-          streamingBySession: { ...state.streamingBySession, [sessionId]: undefined }
+          streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+          liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined }
         }
       })
     },
@@ -419,21 +435,37 @@ export function createChatStore(deps: ChatStoreDeps) {
             if (event.title) {
               void refreshWorkspace()
             }
+            if (event.messagesRewound) {
+              void get().loadSession(sessionId)
+              return {
+                lastSeqBySession: nextLastSeq,
+                modelsBySession: nextModels,
+                rateLimitBySession: nextRate,
+                liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: undefined },
+                approvalsBySession: { ...state.approvalsBySession, [sessionId]: [] }
+              }
+            }
             return {
               lastSeqBySession: nextLastSeq,
               modelsBySession: nextModels,
               rateLimitBySession: nextRate
             }
           }
-          case 'turn.started':
+          case 'turn.started': {
             localSendErrorBySession.delete(sessionId)
+            void refreshWorkspace()
+            const startedAt = state.turnStartedAtBySession[sessionId] ?? Date.now()
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: true },
               turnStartedAtBySession: {
                 ...state.turnStartedAtBySession,
-                [sessionId]: state.turnStartedAtBySession[sessionId] ?? Date.now()
+                [sessionId]: startedAt
+              },
+              liveSpeedBySession: {
+                ...state.liveSpeedBySession,
+                [sessionId]: createLiveTokenSpeedSample(startedAt)
               },
               errorBySession: { ...state.errorBySession, [sessionId]: null },
               recoverableErrorBySession: { ...state.recoverableErrorBySession, [sessionId]: null },
@@ -451,24 +483,47 @@ export function createChatStore(deps: ChatStoreDeps) {
                 }
               }
             }
-          case 'text.delta':
+          }
+          case 'text.delta': {
+            const now = Date.now()
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, text: currentStream.text + event.text }
+              },
+              liveSpeedBySession: {
+                ...state.liveSpeedBySession,
+                [sessionId]: appendStreamTokenDelta(
+                  state.liveSpeedBySession[sessionId],
+                  event.text,
+                  now,
+                  state.turnStartedAtBySession[sessionId]
+                )
               }
             }
-          case 'thinking.delta':
+          }
+          case 'thinking.delta': {
+            const now = Date.now()
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, thinking: currentStream.thinking + event.text }
+              },
+              liveSpeedBySession: {
+                ...state.liveSpeedBySession,
+                [sessionId]: appendStreamTokenDelta(
+                  state.liveSpeedBySession[sessionId],
+                  event.text,
+                  now,
+                  state.turnStartedAtBySession[sessionId]
+                )
               }
             }
+          }
           case 'steps.updated':
             return {
               lastSeqBySession: nextLastSeq,
@@ -579,16 +634,26 @@ export function createChatStore(deps: ChatStoreDeps) {
               }
             }
           }
-          case 'usage.updated':
+          case 'usage.updated': {
+            const updatedLiveSpeed = applyReportedUsageToLiveSpeed(
+              state.liveSpeedBySession[sessionId],
+              event.usage,
+              state.turnStartedAtBySession[sessionId]
+            )
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: event.usage },
+              liveSpeedBySession:
+                updatedLiveSpeed !== state.liveSpeedBySession[sessionId]
+                  ? { ...state.liveSpeedBySession, [sessionId]: updatedLiveSpeed }
+                  : state.liveSpeedBySession,
               compactedContextStaleBySession: {
                 ...state.compactedContextStaleBySession,
                 [sessionId]: false
               }
             }
+          }
           case 'checkpoint.created': {
             void get().loadSession(sessionId)
             return {
@@ -603,12 +668,22 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'turn.completed': {
             void get().loadSession(sessionId)
             void refreshWorkspace()
+            const completedSpeed = finalizeTurnSpeedRecord({
+              live: state.liveSpeedBySession[sessionId],
+              usage: event.usage,
+              turnStartedAt: state.turnStartedAtBySession[sessionId],
+              completedAt: Date.now()
+            })
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+              liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
+              lastTurnSpeedBySession: completedSpeed
+                ? { ...state.lastTurnSpeedBySession, [sessionId]: completedSpeed }
+                : state.lastTurnSpeedBySession,
               compactedContextStaleBySession: {
                 ...state.compactedContextStaleBySession,
                 [sessionId]: false
@@ -632,6 +707,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
+              liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
               streamingBySession: isRecoverableCrash
                 ? { ...state.streamingBySession, [sessionId]: undefined }
                 : state.streamingBySession,
@@ -660,6 +736,9 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async sendPrompt(input) {
       localSendErrorBySession.delete(input.sessionId)
+      const rewindFromMessageId = input.rewindFromMessageId?.trim() || undefined
+      const previousMessages = get().messagesBySession[input.sessionId] ?? []
+      const previousLiveUsage = get().liveUsageBySession[input.sessionId]
       const optimisticId = `${OPTIMISTIC_USER_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const optimisticMsg: ChatMessage = {
         id: optimisticId,
@@ -669,32 +748,67 @@ export function createChatStore(deps: ChatStoreDeps) {
         attachments: input.attachments,
         createdAt: Date.now()
       }
-      set((state) => ({
-        messagesBySession: {
-          ...state.messagesBySession,
-          [input.sessionId]: [...(state.messagesBySession[input.sessionId] ?? []), optimisticMsg]
-        },
-        sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
-        turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: Date.now() },
-        errorBySession: { ...state.errorBySession, [input.sessionId]: null },
-        recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null },
-        stalledBySession: { ...state.stalledBySession, [input.sessionId]: null }
-      }))
+      const sentAt = Date.now()
+      set((state) => {
+        const currentMessages = state.messagesBySession[input.sessionId] ?? []
+        let baseMessages = currentMessages
+        if (rewindFromMessageId) {
+          const rewindIdx = currentMessages.findIndex((m) => m.id === rewindFromMessageId)
+          if (rewindIdx >= 0) {
+            baseMessages = currentMessages.slice(0, rewindIdx)
+          }
+        }
+        return {
+          messagesBySession: {
+            ...state.messagesBySession,
+            [input.sessionId]: [...baseMessages, optimisticMsg]
+          },
+          sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
+          turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: sentAt },
+          liveSpeedBySession: {
+            ...state.liveSpeedBySession,
+            [input.sessionId]: createLiveTokenSpeedSample(sentAt)
+          },
+          ...(rewindFromMessageId
+            ? {
+                liveUsageBySession: { ...state.liveUsageBySession, [input.sessionId]: undefined },
+                approvalsBySession: { ...state.approvalsBySession, [input.sessionId]: [] },
+                streamingBySession: { ...state.streamingBySession, [input.sessionId]: undefined }
+              }
+            : {}),
+          errorBySession: { ...state.errorBySession, [input.sessionId]: null },
+          recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null },
+          stalledBySession: { ...state.stalledBySession, [input.sessionId]: null }
+        }
+      })
       const request = generation
       try {
-        await transport.sendPrompt(input)
+        await transport.sendPrompt(
+          rewindFromMessageId ? { ...input, rewindFromMessageId } : input
+        )
       } catch (err) {
         if (generation !== request) return false
         localSendErrorBySession.add(input.sessionId)
         set((state) => ({
           messagesBySession: {
             ...state.messagesBySession,
-            [input.sessionId]: (state.messagesBySession[input.sessionId] ?? []).filter(
-              (m) => m.id !== optimisticId
-            )
+            [input.sessionId]: rewindFromMessageId
+              ? previousMessages
+              : (state.messagesBySession[input.sessionId] ?? []).filter(
+                  (m) => m.id !== optimisticId
+                )
           },
+          ...(rewindFromMessageId
+            ? {
+                liveUsageBySession: {
+                  ...state.liveUsageBySession,
+                  [input.sessionId]: previousLiveUsage
+                }
+              }
+            : {}),
           sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },
           turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: undefined },
+          liveSpeedBySession: { ...state.liveSpeedBySession, [input.sessionId]: undefined },
           errorBySession: {
             ...state.errorBySession,
             [input.sessionId]: err instanceof Error ? err.message : String(err)
@@ -731,6 +845,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },
         turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
         streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+        liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
         stalledBySession: { ...state.stalledBySession, [sessionId]: null }
       }))
       await refreshWorkspace()
@@ -760,6 +875,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           sendingBySession: { ...state.sendingBySession, [sessionId]: false },
           turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
           streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+          liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
           stalledBySession: { ...state.stalledBySession, [sessionId]: null },
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },

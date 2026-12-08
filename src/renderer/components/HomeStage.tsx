@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
-  AtSign,
+  Bot,
   Check,
   ChevronDown,
   Code2,
@@ -15,12 +15,17 @@ import {
   GitBranch,
   Hand,
   History,
-  ImagePlus,
+  ListChecks,
   Loader2,
+  Network,
+  Plus,
   Radio,
+  SearchCheck,
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Target,
+  Users,
   Wrench,
   X,
   Zap
@@ -34,9 +39,30 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { getLocalPathForFile, hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
+import { useComposerCatalog } from '../hooks/useComposerCatalog'
+import {
+  applyCollaborationModeToPrompt,
+  getCollaborationModesForEngine,
+  resolveCollaborationMode,
+  SINGLE_AGENT_MODE,
+  type CollaborationModeIcon
+} from '../utils/collaborationModes'
+import {
+  buildAtMentionItems,
+  buildSkillPaletteItems,
+  buildSlashPaletteItems,
+  detectComposerToken,
+  prepareTriggerInsertion,
+  type AtMentionItem,
+  type ComposerActiveToken,
+  type ComposerTriggerKind,
+  type SlashPaletteItem
+} from '../utils/composerCompletionHelpers'
 import {
   extractClipboardImageFiles,
   extractReferencedFiles,
+  findFirstEnabledIndex,
+  findNextEnabledIndex,
   formatHandoffBytes,
   MAX_IMAGE_ATTACHMENT_BYTES,
   removeReferencedFileFromText,
@@ -51,17 +77,17 @@ import {
 } from '../utils/composerPickerHelpers'
 import {
   collectKnownModelsForEngine,
-  detectQuickAtToken,
   extractDroppedLocalPath,
   formatShortPath,
   normalizeProjectPathKey,
   resolveInitialQuickLaunchPrefs,
-  selectDisplayRecentProjects,
-  type QuickAtToken
+  selectDisplayRecentProjects
 } from '../utils/homeStageHelpers'
 import { formatPrimaryShortcut } from '../utils/layoutClamp'
 import { summarizeProbeReadiness } from '../utils/onboardingHelpers'
 import { BrandMark } from './BrandMark'
+import { ComposerCompletionPopup } from './ComposerCompletionPopup'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { ModelBrandIcon, ModelPickerPopover } from './ModelPickerPopover'
 
 interface PendingQuickImage {
@@ -198,10 +224,11 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const [modeTouched, setModeTouched] = useState(false)
   const [modelTouched, setModelTouched] = useState(false)
   const [quickLaunching, setQuickLaunching] = useState(false)
-  const [openPopover, setOpenPopover] = useState<'mode' | 'model' | 'project' | null>(null)
+  const [quickCollabModeId, setQuickCollabModeId] = useState<string>(SINGLE_AGENT_MODE.id)
+  const [openPopover, setOpenPopover] = useState<'plus' | 'collab' | 'mode' | 'model' | 'project' | null>(null)
   const [pendingImages, setPendingImages] = useState<PendingQuickImage[]>([])
   const [imageDropActive, setImageDropActive] = useState(false)
-  const [atToken, setAtToken] = useState<QuickAtToken | null>(null)
+  const [atToken, setAtToken] = useState<ComposerActiveToken | null>(null)
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
   const [atLoading, setAtLoading] = useState(false)
   const [atSelectedIdx, setAtSelectedIdx] = useState(0)
@@ -210,9 +237,42 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const projectSwitcherRef = useRef<HTMLDivElement | null>(null)
   const quickTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const quickFileInputRef = useRef<HTMLInputElement | null>(null)
+  const quickPopupItemRefs = useRef<Array<HTMLDivElement | null>>([])
   const quickComposingRef = useRef(false)
   const atReqSeqRef = useRef(0)
   const prevProjectIdRef = useRef<string | null>(activeProject?.id ?? null)
+  const prevNonPlanModeRef = useRef<UnifiedMode>(
+    initialPrefs.mode === 'read-only' ? 'approve-edits' : initialPrefs.mode
+  )
+
+  const {
+    catalog: quickCatalog,
+    loading: quickCatalogLoading,
+    refresh: refreshQuickCatalog
+  } = useComposerCatalog(quickEngine, activeProject?.id)
+
+  const activeProjectWorkbench = useWorkbenchStore((s) =>
+    activeProject ? s.byProject[activeProject.id] : undefined
+  )
+  const quickOpenTabPaths = useMemo(() => {
+    if (!activeProjectWorkbench?.tabs) return []
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const tab of activeProjectWorkbench.tabs) {
+      if ((tab.kind === 'preview' || tab.kind === 'diff') && tab.relPath && !seen.has(tab.relPath)) {
+        seen.add(tab.relPath)
+        out.push(tab.relPath)
+      }
+    }
+    return out
+  }, [activeProjectWorkbench?.tabs])
+  const quickVcsFiles = activeProjectWorkbench?.vcsStatus ?? []
+
+  useEffect(() => {
+    if (quickMode !== 'read-only') {
+      prevNonPlanModeRef.current = quickMode
+    }
+  }, [quickMode])
 
   const syncQuickTextareaHeight = useCallback(() => {
     const el = quickTextareaRef.current
@@ -238,6 +298,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       setAtToken(null)
       setAtMatches([])
       setOpenPopover(null)
+      setQuickCollabModeId(SINGLE_AGENT_MODE.id)
       setQuickEngine(initialPrefs.engine)
       setQuickMode(initialPrefs.mode)
       return
@@ -329,9 +390,9 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     }
   }, [manualPathOpen])
 
-  // Workspace-wide @file search for Quick Launcher
+  // Workspace-wide @file + @folder search for Quick Launcher
   useEffect(() => {
-    if (!activeProject || !atToken) {
+    if (!activeProject || atToken?.kind !== '@') {
       setAtMatches([])
       setAtLoading(false)
       return
@@ -340,11 +401,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     setAtLoading(true)
     const timer = window.setTimeout(() => {
       void transport
-        .searchProjectFiles(activeProject.id, atToken.query, 20)
+        .searchProjectFiles(activeProject.id, atToken.query, 24, { includeDirectories: true })
         .then((matches) => {
           if (reqId !== atReqSeqRef.current) return
           setAtMatches(matches)
-          setAtSelectedIdx(0)
         })
         .catch(() => {
           if (reqId !== atReqSeqRef.current) return
@@ -353,9 +413,113 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
         .finally(() => {
           if (reqId === atReqSeqRef.current) setAtLoading(false)
         })
-    }, 100)
+    }, 80)
     return () => window.clearTimeout(timer)
   }, [activeProject, atToken])
+
+  const quickAtItems = useMemo<AtMentionItem[]>(() => {
+    if (atToken?.kind !== '@') return []
+    return buildAtMentionItems({
+      query: atToken.query,
+      engine: quickEngine,
+      fileMatches: atMatches,
+      openTabPaths: quickOpenTabPaths,
+      vcsFiles: quickVcsFiles,
+      rules: quickCatalog?.rules ?? [],
+      skills: quickCatalog?.skills ?? []
+    })
+  }, [atToken, quickEngine, atMatches, quickOpenTabPaths, quickVcsFiles, quickCatalog])
+
+  const quickSlashItems = useMemo<SlashPaletteItem[]>(() => {
+    if (atToken?.kind === '/') {
+      return buildSlashPaletteItems({
+        query: atToken.query,
+        engine: quickEngine,
+        workbenchCommands: [
+          {
+            id: 'readonly',
+            command: '/readonly',
+            label: '切换至只读模式',
+            description: '新建会话锁定只读分析与规划权限',
+            keywords: ['readonly', 'ro', '只读', 'plan']
+          },
+          {
+            id: 'approve',
+            command: '/approve',
+            label: '切换至审批模式',
+            description: '修改文件或执行命令前人工确认',
+            keywords: ['approve', '审批', 'confirm']
+          },
+          {
+            id: 'auto',
+            command: '/auto',
+            label: '切换至自动模式',
+            description: caps.canUseAutoMode
+              ? '允许工作区内自动执行修改与常规命令'
+              : caps.autoModeReason ?? '远端策略已禁用',
+            keywords: ['auto', '自动'],
+            disabled: !caps.canUseAutoMode
+          },
+          {
+            id: 'turbo',
+            command: '/turbo',
+            label: '切换至完全权限',
+            description: caps.canUseTurboMode
+              ? '无沙箱跳过全部审批，直接执行'
+              : caps.turboModeReason ?? '远端策略已禁用',
+            keywords: ['turbo', 'yolo', '完全权限', '全放行'],
+            disabled: !caps.canUseTurboMode
+          },
+          {
+            id: 'model',
+            command: '/model',
+            label: '切换会话模型',
+            description: '打开模型与推理档位选择菜单',
+            keywords: ['model', '模型', 'effort']
+          },
+          {
+            id: 'clear',
+            command: '/clear',
+            label: '清空输入框',
+            description: '清除当前输入框内容',
+            keywords: ['clear', '清空']
+          }
+        ],
+        catalog: quickCatalog
+      })
+    }
+    if (atToken?.kind === '$') {
+      return buildSkillPaletteItems({
+        query: atToken.query,
+        engine: quickEngine,
+        catalog: quickCatalog
+      })
+    }
+    return []
+  }, [
+    atToken,
+    quickEngine,
+    quickCatalog,
+    caps.canUseAutoMode,
+    caps.autoModeReason,
+    caps.canUseTurboMode,
+    caps.turboModeReason
+  ])
+
+  useEffect(() => {
+    if (atToken?.kind === '/' || atToken?.kind === '$') {
+      setAtSelectedIdx(findFirstEnabledIndex(quickSlashItems))
+    } else if (atToken?.kind === '@') {
+      setAtSelectedIdx(quickAtItems.length > 0 ? 0 : -1)
+    } else {
+      setAtSelectedIdx(0)
+    }
+  }, [atToken?.kind, atToken?.query, quickSlashItems, quickAtItems.length])
+
+  useEffect(() => {
+    if (!atToken || atSelectedIdx < 0) return
+    quickPopupItemRefs.current[atSelectedIdx]?.scrollIntoView?.({ block: 'nearest' })
+  }, [atToken, atSelectedIdx])
 
   const readiness = useMemo(() => summarizeProbeReadiness(probe), [probe])
   const recentProjects = useMemo(
@@ -485,14 +649,13 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     }
   }, [])
 
-  const applyAtSelection = useCallback(
-    (relPath: string) => {
-      if (!atToken) return
+  const applyQuickAtItem = useCallback(
+    (item: AtMentionItem) => {
+      if (!atToken || atToken.kind !== '@') return
       const before = quickPrompt.slice(0, atToken.start)
       const after = quickPrompt.slice(atToken.end)
-      const insert = `@${relPath} `
-      const next = `${before}${insert}${after}`
-      const nextCaret = before.length + insert.length
+      const next = `${before}${item.insertText}${after}`
+      const nextCaret = before.length + item.insertText.length
       setQuickPrompt(next)
       setAtToken(null)
       setAtMatches([])
@@ -505,6 +668,124 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     },
     [atToken, quickPrompt]
   )
+
+  const applyQuickSlashItem = useCallback(
+    (item: SlashPaletteItem) => {
+      if (!atToken || item.disabled) return
+      if (item.action === 'insert' && item.insertText) {
+        const before = quickPrompt.slice(0, atToken.start)
+        const after = quickPrompt.slice(atToken.end)
+        const next = `${before}${item.insertText}${after}`
+        const nextCaret = before.length + item.insertText.length
+        setQuickPrompt(next)
+        setAtToken(null)
+        window.requestAnimationFrame(() => {
+          const ta = quickTextareaRef.current
+          if (!ta) return
+          ta.focus()
+          ta.setSelectionRange(nextCaret, nextCaret)
+        })
+        return
+      }
+      const before = quickPrompt.slice(0, atToken.start)
+      const after = quickPrompt.slice(atToken.end).replace(/^[ \t]/, '')
+      const cleaned = `${before}${after}`.replace(/^[ \t]+/, '')
+      setAtToken(null)
+      switch (item.workbenchCommandId) {
+        case 'readonly':
+          setModeTouched(true)
+          setQuickMode('read-only')
+          setQuickPrompt(cleaned)
+          break
+        case 'approve':
+          setModeTouched(true)
+          setQuickMode('approve-edits')
+          setQuickPrompt(cleaned)
+          break
+        case 'auto':
+          if (caps.canUseAutoMode) {
+            setModeTouched(true)
+            setQuickMode('auto')
+          }
+          setQuickPrompt(cleaned)
+          break
+        case 'turbo':
+          if (caps.canUseTurboMode) {
+            setModeTouched(true)
+            setQuickMode('turbo')
+          }
+          setQuickPrompt(cleaned)
+          break
+        case 'model':
+          setQuickPrompt(cleaned)
+          setOpenPopover('model')
+          return
+        case 'clear':
+          setQuickPrompt('')
+          break
+        default:
+          setQuickPrompt(cleaned)
+          break
+      }
+      window.requestAnimationFrame(() => quickTextareaRef.current?.focus())
+    },
+    [atToken, quickPrompt, caps.canUseAutoMode, caps.canUseTurboMode]
+  )
+
+  const triggerQuickTokenFromMenu = useCallback(
+    (trigger: ComposerTriggerKind) => {
+      const ta = quickTextareaRef.current
+      const caret = ta?.selectionStart ?? quickPrompt.length
+      const { nextText, nextCaret, token } = prepareTriggerInsertion(quickPrompt, caret, trigger)
+      setQuickPrompt(nextText)
+      setAtToken(token)
+      window.requestAnimationFrame(() => {
+        if (!ta) return
+        ta.focus()
+        ta.setSelectionRange(nextCaret, nextCaret)
+      })
+    },
+    [quickPrompt]
+  )
+
+  const handleQuickInsertVcsChanges = useCallback(() => {
+    if (quickVcsFiles.length === 0) return
+    const subset = quickVcsFiles.slice(0, 8).map((f) => `@${f.relPath.replace(/\\/g, '/')}`)
+    const suffix = quickVcsFiles.length > 8 ? ` （共 ${quickVcsFiles.length} 个变更文件）` : ''
+    const snippet = `${subset.join(' ')}${suffix} `
+    const ta = quickTextareaRef.current
+    const caret = ta?.selectionStart ?? quickPrompt.length
+    const needsSpace = caret > 0 && !/\s/.test(quickPrompt[caret - 1] ?? '')
+    const fullInsert = needsSpace ? ` ${snippet}` : snippet
+    const next = quickPrompt.slice(0, caret) + fullInsert + quickPrompt.slice(caret)
+    const nextCaret = caret + fullInsert.length
+    setQuickPrompt(next)
+    window.requestAnimationFrame(() => {
+      if (!ta) return
+      ta.focus()
+      ta.setSelectionRange(nextCaret, nextCaret)
+    })
+  }, [quickPrompt, quickVcsFiles])
+
+  const handleQuickTogglePlanMode = useCallback(() => {
+    setModeTouched(true)
+    if (quickMode === 'read-only') {
+      const candidate = prevNonPlanModeRef.current
+      const fallback: UnifiedMode =
+        candidate === 'turbo' && !caps.canUseTurboMode
+          ? caps.canUseAutoMode
+            ? 'auto'
+            : 'approve-edits'
+          : candidate === 'auto' && !caps.canUseAutoMode
+            ? 'approve-edits'
+            : candidate
+      setQuickMode(fallback)
+    } else {
+      prevNonPlanModeRef.current = quickMode
+      setQuickMode('read-only')
+    }
+    window.requestAnimationFrame(() => quickTextareaRef.current?.focus())
+  }, [quickMode, caps.canUseAutoMode, caps.canUseTurboMode])
 
   const handleQuickStartSession = async () => {
     if (!activeProject || quickLaunching) return
@@ -546,7 +827,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       setQuickPrompt('')
       setPendingImages([])
       setAtToken(null)
-      const promptToSend = text || '请查看附带的图片并给出分析。'
+      const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
+      const basePrompt = text || '请查看附带的图片并给出分析。'
+      const promptToSend = applyCollaborationModeToPrompt(basePrompt, activeQuickCollab)
+      setQuickCollabModeId(SINGLE_AGENT_MODE.id)
       const ok = await sendPrompt({
         sessionId: created.id,
         text: promptToSend,
@@ -1026,46 +1310,40 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       {/* Unified Bottom Composer Dock (matches active-session PromptComposer placement & width) */}
       <div className="composer-dock">
         <div className="composer-shell" ref={quickCardRef}>
-          {/* @file Autocomplete Popover */}
+          {/* Unified Plus Action Menu Popover */}
+          {openPopover === 'plus' && (
+            <ComposerPlusMenu
+              engine={quickEngine}
+              hasProject={Boolean(activeProject)}
+              vcsDirtyCount={activeProjectVcsCount || quickVcsFiles.length}
+              isPlanMode={quickMode === 'read-only'}
+              onPickImages={() => quickFileInputRef.current?.click()}
+              onTriggerAt={() => triggerQuickTokenFromMenu('@')}
+              onTriggerSlash={() => triggerQuickTokenFromMenu('/')}
+              onTriggerSkill={() => triggerQuickTokenFromMenu(quickEngine === 'codex' ? '$' : '/')}
+              onInsertVcsChanges={quickVcsFiles.length > 0 ? handleQuickInsertVcsChanges : undefined}
+              onTogglePlanMode={handleQuickTogglePlanMode}
+              onClose={() => setOpenPopover(null)}
+            />
+          )}
+
+          {/* Unified Floating @context / /command / $skill Palette */}
           {atToken && (
-            <div className="composer-popup" role="listbox" aria-label="引用工作区文件">
-              <div className="composer-popup-header">
-                <span>引用项目文件{atToken.query ? `：“${atToken.query}”` : ''}</span>
-                <span>↑↓ 选择 · Enter/Tab 插入 · Esc 关闭</span>
-              </div>
-              {atLoading ? (
-                <div className="composer-popup-empty">
-                  <Loader2 size={12} className="spin" />
-                  <span>搜索中…</span>
-                </div>
-              ) : atMatches.length === 0 ? (
-                <div className="composer-popup-empty">未找到匹配文件</div>
-              ) : (
-                <div className="composer-popup-list">
-                  {atMatches.map((m, idx) => {
-                    const { fileName, dir } = splitRelPath(m.relPath)
-                    return (
-                      <button
-                        key={m.relPath}
-                        type="button"
-                        role="option"
-                        aria-selected={idx === atSelectedIdx}
-                        className={`composer-popup-item ${idx === atSelectedIdx ? 'selected' : ''}`}
-                        onMouseEnter={() => setAtSelectedIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          applyAtSelection(m.relPath)
-                        }}
-                      >
-                        <FileCode2 size={13} />
-                        <span className="composer-popup-primary ellipsis">{fileName}</span>
-                        {dir && <span className="composer-popup-secondary ellipsis">{dir}</span>}
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+            <ComposerCompletionPopup
+              activeToken={atToken}
+              engine={quickEngine}
+              hasProject={Boolean(activeProject)}
+              atItems={quickAtItems}
+              atLoading={atLoading}
+              slashItems={quickSlashItems}
+              catalogLoading={quickCatalogLoading}
+              onRefreshCatalog={refreshQuickCatalog}
+              selectedIndex={atSelectedIdx}
+              onSelectIndex={setAtSelectedIdx}
+              onPickAtItem={applyQuickAtItem}
+              onPickSlashItem={applyQuickSlashItem}
+              itemRefs={quickPopupItemRefs}
+            />
           )}
 
           {/* Model Picker Popover */}
@@ -1149,6 +1427,72 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
             </div>
           )}
 
+          {/* Engine-Native Collaboration Mode Popover (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
+          {openPopover === 'collab' && (() => {
+            const quickCollabOptions = getCollaborationModesForEngine(quickEngine)
+            const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
+            const renderIcon = (icon: CollaborationModeIcon, size = 13) => {
+              switch (icon) {
+                case 'single': return <Bot size={size} />
+                case 'swarm': return <Network size={size} />
+                case 'plan': return <ListChecks size={size} />
+                case 'goal': return <Target size={size} />
+                case 'boost': return <Sparkles size={size} />
+                case 'teamwork': return <Users size={size} />
+                case 'review': return <SearchCheck size={size} />
+              }
+            }
+            return (
+              <div
+                className="composer-picker-popover composer-collab-popover"
+                role="listbox"
+                aria-label="选择新对话协作模式"
+              >
+                <div className="composer-picker-section-title">
+                  {quickEngine === 'agy' ? 'Antigravity 原生模式' : 'Codex 原生模式'}
+                </div>
+                <div className="composer-picker-list">
+                  {quickCollabOptions.map((item) => {
+                    const selected = activeQuickCollab.id === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={`composer-picker-option composer-collab-option${
+                          selected ? ' is-selected' : ''
+                        }`}
+                        onClick={() => {
+                          setQuickCollabModeId(item.id)
+                          setOpenPopover(null)
+                          window.requestAnimationFrame(() => quickTextareaRef.current?.focus())
+                        }}
+                      >
+                        <span className={`composer-collab-option-icon icon-${item.icon}`}>
+                          {renderIcon(item.icon, 13)}
+                        </span>
+                        <div className="composer-picker-option-main">
+                          <div className="composer-picker-option-title">
+                            <span>{item.title}</span>
+                            {item.badge && (
+                              <span className="composer-picker-secondary-badge">{item.badge}</span>
+                            )}
+                          </div>
+                          <div className="composer-picker-option-desc">{item.description}</div>
+                        </div>
+                        {selected && <Check size={13} className="composer-picker-check" />}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="composer-picker-footer-hint">
+                  首轮发送自动附带对应指令 · 复用主输入框直接发起
+                </div>
+              </div>
+            )
+          })()}
+
           {/* Upgraded Full-Power Quick Launcher Card */}
           <div
             className={`composer-card quick-launcher-card ${imageDropActive ? 'is-dragging' : ''}`}
@@ -1168,6 +1512,45 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               addQuickImageFiles(Array.from(e.dataTransfer.files))
             }}
           >
+            {/* Active Native Collaboration Mode Strip (1-line lightweight banner) */}
+            {(() => {
+              const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
+              if (activeQuickCollab.id === SINGLE_AGENT_MODE.id) return null
+              const iconNode =
+                activeQuickCollab.icon === 'swarm' ? <Network size={12} /> :
+                activeQuickCollab.icon === 'plan' ? <ListChecks size={12} /> :
+                activeQuickCollab.icon === 'goal' ? <Target size={12} /> :
+                activeQuickCollab.icon === 'boost' ? <Sparkles size={12} /> :
+                activeQuickCollab.icon === 'teamwork' ? <Users size={12} /> :
+                <SearchCheck size={12} />
+              return (
+                <div className="composer-collab-strip" role="status">
+                  <div className="composer-collab-strip-main">
+                    <span className={`composer-collab-strip-icon icon-${activeQuickCollab.icon}`}>
+                      {iconNode}
+                    </span>
+                    <strong>{activeQuickCollab.title}</strong>
+                    {activeQuickCollab.badge && (
+                      <code className="composer-collab-strip-cmd">{activeQuickCollab.badge}</code>
+                    )}
+                    <span className="composer-collab-strip-desc ellipsis">
+                      {activeQuickCollab.description}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="composer-collab-strip-clear"
+                    title="退出协作模式，恢复单 Agent"
+                    aria-label="退出协作模式"
+                    onClick={() => setQuickCollabModeId(SINGLE_AGENT_MODE.id)}
+                  >
+                    <X size={11} />
+                    <span>退出</span>
+                  </button>
+                </div>
+              )
+            })()}
+
             {/* Referenced @file chips & pending image thumbnails */}
             {(referencedFiles.length > 0 || pendingImages.length > 0) && (
               <div className="quick-context-strip">
@@ -1206,17 +1589,17 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               ref={quickTextareaRef}
               rows={1}
               className="composer-textarea"
-              placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述任务…（@ 引用文件 · 支持贴图 · Enter 发送）`}
+              placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述任务…（@ 引用文件与规则 · / 命令与技能 · $ 技能 · Enter 发送）`}
               value={quickPrompt}
               disabled={quickLaunching}
               onChange={(e) => {
                 const nextVal = e.target.value
                 setQuickPrompt(nextVal)
-                setAtToken(detectQuickAtToken(nextVal, e.target.selectionStart ?? nextVal.length))
+                setAtToken(detectComposerToken(nextVal, e.target.selectionStart ?? nextVal.length))
               }}
               onSelect={(e) => {
                 const ta = e.currentTarget
-                setAtToken(detectQuickAtToken(ta.value, ta.selectionStart ?? ta.value.length))
+                setAtToken(detectComposerToken(ta.value, ta.selectionStart ?? ta.value.length))
               }}
               onPaste={(e) => {
                 const pasted = extractClipboardImageFiles<File>(e.clipboardData)
@@ -1231,27 +1614,54 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               onCompositionEnd={(e) => {
                 quickComposingRef.current = false
                 const ta = e.currentTarget
-                setAtToken(detectQuickAtToken(ta.value, ta.selectionStart ?? ta.value.length))
+                setAtToken(detectComposerToken(ta.value, ta.selectionStart ?? ta.value.length))
               }}
               onKeyDown={(e) => {
                 if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
                   return
                 }
-                if (atToken && atMatches.length > 0) {
+                const activeCount =
+                  atToken?.kind === '@'
+                    ? quickAtItems.length
+                    : atToken?.kind === '/' || atToken?.kind === '$'
+                      ? quickSlashItems.length
+                      : 0
+                if (atToken?.kind === '@' && atLoading && atToken.query.length > 0) {
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault()
+                    return
+                  }
+                }
+                if (atToken && activeCount > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault()
-                    setAtSelectedIdx((i) => (i + 1) % atMatches.length)
+                    if (atToken.kind === '/' || atToken.kind === '$') {
+                      setAtSelectedIdx((i) => findNextEnabledIndex(quickSlashItems, i, 1))
+                    } else {
+                      setAtSelectedIdx((i) => (i + 1) % activeCount)
+                    }
                     return
                   }
                   if (e.key === 'ArrowUp') {
                     e.preventDefault()
-                    setAtSelectedIdx((i) => (i - 1 + atMatches.length) % atMatches.length)
+                    if (atToken.kind === '/' || atToken.kind === '$') {
+                      setAtSelectedIdx((i) => findNextEnabledIndex(quickSlashItems, i, -1))
+                    } else {
+                      setAtSelectedIdx((i) => (i - 1 + activeCount) % activeCount)
+                    }
                     return
                   }
                   if (e.key === 'Enter' || e.key === 'Tab') {
                     e.preventDefault()
-                    const target = atMatches[atSelectedIdx]
-                    if (target) applyAtSelection(target.relPath)
+                    if (atToken.kind === '@') {
+                      const target = quickAtItems[atSelectedIdx]
+                      if (target) applyQuickAtItem(target)
+                    } else {
+                      const target =
+                        (atSelectedIdx >= 0 ? quickSlashItems[atSelectedIdx] : undefined) ??
+                        quickSlashItems.find((item) => !item.disabled)
+                      if (target && !target.disabled) applyQuickSlashItem(target)
+                    }
                     return
                   }
                   if (e.key === 'Escape') {
@@ -1282,6 +1692,24 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
 
             <div className="composer-toolbar">
               <div className="composer-toolbar-left">
+                {/* Unified + Action Menu (Codex / Antigravity style) */}
+                <button
+                  type="button"
+                  className={`composer-tool-btn composer-tool-icon composer-plus-btn${
+                    openPopover === 'plus' ? ' active' : ''
+                  }`}
+                  aria-haspopup="menu"
+                  aria-expanded={openPopover === 'plus'}
+                  aria-label="添加图片、引用上下文或快捷操作"
+                  title="添加图片、引用文件 (@)、命令与技能 (/)、规划模式"
+                  onClick={() => {
+                    setAtToken(null)
+                    setOpenPopover((cur) => (cur === 'plus' ? null : 'plus'))
+                  }}
+                >
+                  <Plus size={15} strokeWidth={2.1} />
+                </button>
+
                 {/* Engine Segment Control with accurate semantic styling & readiness dot */}
                 <div className="quick-engine-segment" role="group" aria-label="选择会话引擎">
                   <button
@@ -1350,35 +1778,41 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   />
                 </button>
 
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm"
-                  title="引用项目文件 (@)"
-                  aria-label="引用项目文件"
-                  onClick={() => {
-                    const ta = quickTextareaRef.current
-                    const prefix = quickPrompt && !/\s$/.test(quickPrompt) ? `${quickPrompt} @` : `${quickPrompt}@`
-                    setQuickPrompt(prefix)
-                    setAtToken({ start: prefix.length - 1, end: prefix.length, query: '' })
-                    window.requestAnimationFrame(() => {
-                      if (!ta) return
-                      ta.focus()
-                      ta.setSelectionRange(prefix.length, prefix.length)
-                    })
-                  }}
-                >
-                  <AtSign size={13} />
-                </button>
-
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm"
-                  title="添加图片附件（支持 Ctrl+V 粘贴或拖拽）"
-                  aria-label="添加图片附件"
-                  onClick={() => quickFileInputRef.current?.click()}
-                >
-                  <ImagePlus size={13} />
-                </button>
+                {(() => {
+                  const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
+                  const isActive = activeQuickCollab.id !== SINGLE_AGENT_MODE.id
+                  const iconNode =
+                    activeQuickCollab.icon === 'single' ? <Bot size={13} /> :
+                    activeQuickCollab.icon === 'swarm' ? <Network size={13} /> :
+                    activeQuickCollab.icon === 'plan' ? <ListChecks size={13} /> :
+                    activeQuickCollab.icon === 'goal' ? <Target size={13} /> :
+                    activeQuickCollab.icon === 'boost' ? <Sparkles size={13} /> :
+                    activeQuickCollab.icon === 'teamwork' ? <Users size={13} /> :
+                    <SearchCheck size={13} />
+                  return (
+                    <button
+                      type="button"
+                      className={`composer-picker-trigger composer-collab-trigger${
+                        isActive ? ' is-active' : ''
+                      }${openPopover === 'collab' ? ' open' : ''}`}
+                      aria-haspopup="listbox"
+                      aria-expanded={openPopover === 'collab'}
+                      title={
+                        isActive
+                          ? `协作模式：${activeQuickCollab.title}（${activeQuickCollab.command}）· 点击切换或退出`
+                          : `协作模式：${activeQuickCollab.title} · 点击切换蜂群、规划等原生模式`
+                      }
+                      onClick={() => setOpenPopover((cur) => (cur === 'collab' ? null : 'collab'))}
+                    >
+                      {iconNode}
+                      <span className="composer-collab-label">{activeQuickCollab.label}</span>
+                      <ChevronDown
+                        size={11}
+                        className={`composer-picker-chevron${openPopover === 'collab' ? ' open' : ''}`}
+                      />
+                    </button>
+                  )
+                })()}
               </div>
 
               <div className="composer-toolbar-right">

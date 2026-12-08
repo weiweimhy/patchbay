@@ -459,7 +459,6 @@ export interface FollowUpDrainControllerDeps {
   isSessionSending: (sessionId: string) => boolean
   getPendingApprovalCount: (sessionId: string) => number
   hasBlockingError: (sessionId: string) => boolean
-  isWorkflowRunning: (sessionId: string) => boolean
   isCompacting: (sessionId: string) => boolean
   hasSession?: (sessionId: string) => boolean
   sendQueuedPrompt: (sessionId: string, item: QueuedPromptItem) => Promise<boolean>
@@ -543,7 +542,6 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
     if (deps.isSessionSending(sessionId)) return false
     if (deps.getPendingApprovalCount(sessionId) > 0) return false
     if (deps.hasBlockingError(sessionId)) return false
-    if (deps.isWorkflowRunning(sessionId)) return false
     if (deps.isCompacting(sessionId)) return false
     return true
   }
@@ -688,7 +686,6 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       if (
         deps.getPendingApprovalCount(sessionId) > 0 ||
         deps.hasBlockingError(sessionId) ||
-        deps.isWorkflowRunning(sessionId) ||
         deps.isCompacting(sessionId)
       ) {
         return 'blocked'
@@ -702,7 +699,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       if (drainingSessionIds.has(sessionId) || priorityInterruptingSessions.has(sessionId)) {
         return false
       }
-      if (deps.isWorkflowRunning(sessionId) || deps.isCompacting(sessionId)) {
+      if (deps.isCompacting(sessionId)) {
         return false
       }
       if (deps.hasSession && !deps.hasSession(sessionId)) {

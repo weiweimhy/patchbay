@@ -3,8 +3,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowUp,
-  AtSign,
   BarChart3,
+  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -12,36 +12,42 @@ import {
   ChevronUp,
   Copy,
   CornerDownLeft,
+  CornerUpLeft,
   Download,
   FileCode2,
   Flame,
   Folder,
   GitBranch,
-  GitFork,
   Hand,
   ImagePlus,
+  ListChecks,
   ListPlus,
   Loader2,
   Lock,
   Minimize2,
   Monitor,
+  Network,
   Paperclip,
   Pencil,
   Play,
   Plus,
   Radio,
+  SearchCheck,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Target,
   Trash2,
   Upload,
+  Users,
   X,
   Zap
 } from 'lucide-react'
-import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
+import type { EngineId, ModelOption, RateLimitInfo, RateLimitWindow, UnifiedMode } from '@shared/events'
 import type {
   AutoCompactConfig,
+  ChatMessage,
   FileSearchMatch,
   Project,
   Session,
@@ -50,9 +56,28 @@ import type {
 } from '@shared/types'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
+import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { useComposerCatalog } from '../hooks/useComposerCatalog'
 import { copyImageToClipboard } from '../utils/clipboard'
+import {
+  getCollaborationModesForEngine,
+  resolveCollaborationMode,
+  SINGLE_AGENT_MODE,
+  type CollaborationModeIcon
+} from '../utils/collaborationModes'
+import {
+  buildAtMentionItems,
+  buildSkillPaletteItems,
+  buildSlashPaletteItems,
+  detectComposerToken,
+  prepareTriggerInsertion,
+  type AtMentionItem,
+  type ComposerActiveToken,
+  type ComposerTriggerKind,
+  type SlashPaletteItem
+} from '../utils/composerCompletionHelpers'
 import {
   extractReferencedFiles,
   findFirstEnabledIndex,
@@ -66,6 +91,8 @@ import {
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   formatContextWindow,
+  formatQuotaWindowPercentages,
+  formatResetTime,
   formatTokenCompact,
   formatTokenExact
 } from '../utils/usageReportHelpers'
@@ -76,8 +103,22 @@ import {
   resolveModelDisplay
 } from '../utils/composerPickerHelpers'
 import type { QueuedPromptItem, QueuePauseState } from '../utils/followUpQueueStore'
+import {
+  buildSpeedChartSeries,
+  computeComposerTokenSpeed,
+  formatCompactQuotaWindowLabel,
+  formatSpeedDuration,
+  formatTokenSpeed,
+  formatTokenSpeedNumber,
+  INLINE_SPEED_BAR_COUNT,
+  type CompletedTurnSpeedRecord,
+  type LiveTokenSpeedSample
+} from '../utils/tokenSpeedHelpers'
+import { ComposerCompletionPopup } from './ComposerCompletionPopup'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { ModalShell } from './ModalShell'
 import { ModelBrandIcon, ModelPickerPopover } from './ModelPickerPopover'
+import { ComposerSpeedPopover, SpeedMiniSparkBars } from './TokenSpeedChart'
 
 const SEND_KEY_PREF_STORAGE = 'patchbay.composer.sendOnEnter'
 
@@ -88,35 +129,6 @@ export interface SlashCommandItem {
   description: string
   keywords: string[]
   disabled?: boolean
-}
-
-interface ActiveToken {
-  kind: '@' | '/'
-  start: number
-  end: number
-  query: string
-}
-
-function detectActiveToken(text: string, caret: number): ActiveToken | null {
-  const before = text.slice(0, caret)
-  // Check @file token immediately before caret
-  const atMatch = before.match(/(?:^|\s)@([^\s@]*)$/)
-  if (atMatch) {
-    const query = atMatch[1] ?? ''
-    const start = caret - query.length - 1
-    return { kind: '@', start, end: caret, query }
-  }
-  // Check /slash command token at start of line or after whitespace
-  const slashMatch = before.match(/(?:^|\s)\/([^\s/]*)$/)
-  if (slashMatch) {
-    const query = slashMatch[1] ?? ''
-    const start = caret - query.length - 1
-    // Only trigger slash menu when input has no preceding non-whitespace text before this token
-    if (text.slice(0, start).trim().length === 0) {
-      return { kind: '/', start, end: caret, query }
-    }
-  }
-  return null
 }
 
 function splitRelPath(relPath: string): { fileName: string; dir: string } {
@@ -168,12 +180,433 @@ export interface ComposerHostContext {
   tone: 'local' | 'connected' | 'warn' | 'error'
 }
 
+export interface ComposerTokenSpeedSource {
+  turnStartedAt?: number
+  liveSpeed?: LiveTokenSpeedSample
+  hasRunningToolCall?: boolean
+  lastCompletedSpeed?: CompletedTurnSpeedRecord | null
+  messages: ChatMessage[]
+}
+
+const ComposerTokenSpeedCap: React.FC<{
+  engine: EngineId
+  isSending: boolean
+  source?: ComposerTokenSpeedSource | null
+  rateLimit?: RateLimitInfo | null
+  totalOutputTokens: number
+  speedPopoverOpen: boolean
+  onToggleSpeedPopover: () => void
+  onOpenGlobalUsage?: () => void
+}> = React.memo(
+  ({
+    engine,
+    isSending,
+    source,
+    rateLimit,
+    totalOutputTokens,
+    speedPopoverOpen,
+    onToggleSpeedPopover,
+    onOpenGlobalUsage
+  }) => {
+    const [nowTick, setNowTick] = useState(() => Date.now())
+
+    useEffect(() => {
+      if (!isSending) return
+      setNowTick(Date.now())
+      const timer = window.setInterval(() => setNowTick(Date.now()), 250)
+      return () => window.clearInterval(timer)
+    }, [isSending])
+
+    const effectiveNow = isSending ? nowTick : Date.now()
+
+    const snapshot = useMemo(
+      () =>
+        computeComposerTokenSpeed({
+          isSending,
+          turnStartedAt: source?.turnStartedAt,
+          live: source?.liveSpeed,
+          hasRunningToolCall: source?.hasRunningToolCall,
+          lastCompleted: source?.lastCompletedSpeed,
+          messages: source?.messages ?? [],
+          now: effectiveNow
+        }),
+      [
+        isSending,
+        source?.turnStartedAt,
+        source?.liveSpeed,
+        source?.hasRunningToolCall,
+        source?.lastCompletedSpeed,
+        source?.messages,
+        effectiveNow
+      ]
+    )
+
+    const inlineSeries = useMemo(
+      () =>
+        buildSpeedChartSeries({
+          snapshot,
+          isSending,
+          live: source?.liveSpeed,
+          lastCompleted: source?.lastCompletedSpeed,
+          messages: source?.messages ?? [],
+          now: effectiveNow,
+          slotCount: INLINE_SPEED_BAR_COUNT,
+          preferredView: 'auto'
+        }),
+      [
+        snapshot,
+        isSending,
+        source?.liveSpeed,
+        source?.lastCompletedSpeed,
+        source?.messages,
+        effectiveNow
+      ]
+    )
+
+  const quotaWindows = useMemo(() => {
+    const list: Array<{
+      key: string
+      label: string
+      remainingPct: number
+      usedPct: number
+      tone: 'ok' | 'warn' | 'danger'
+      resetsAt: number
+    }> = []
+    const pushWin = (key: string, win: RateLimitWindow | undefined) => {
+      if (!win) return
+      const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+      const tone: 'ok' | 'warn' | 'danger' =
+        remainingPct <= 15 ? 'danger' : remainingPct <= 35 ? 'warn' : 'ok'
+      list.push({
+        key,
+        label: formatCompactQuotaWindowLabel(win.windowDurationMins),
+        remainingPct,
+        usedPct,
+        tone,
+        resetsAt: win.resetsAt
+      })
+    }
+    pushWin('primary', rateLimit?.primary)
+    pushWin('secondary', rateLimit?.secondary)
+    return list
+  }, [rateLimit])
+
+  const quotaTooltip = useMemo(() => {
+    if (quotaWindows.length === 0) return ''
+    const engineLabel = engine === 'codex' ? 'Codex' : 'Antigravity'
+    const details = quotaWindows.map(
+      (w) =>
+        `${w.label} 剩余 ${w.remainingPct}%（已用 ${w.usedPct}%${
+          w.resetsAt > 0 ? ` · 重置 ${formatResetTime(w.resetsAt)}` : ''
+        }）`
+    )
+    return `${engineLabel} 配额：${details.join(' · ')}${onOpenGlobalUsage ? '（点击查看用量与配额）' : ''}`
+  }, [quotaWindows, engine, onOpenGlobalUsage])
+
+  const speedTone =
+    snapshot.mode === 'live'
+      ? 'live'
+      : snapshot.mode === 'waiting-first-token' || snapshot.mode === 'tool-paused'
+        ? 'waiting'
+        : snapshot.mode === 'completed'
+          ? 'completed'
+          : 'empty'
+
+  const speedNumber = useMemo(() => {
+    if (snapshot.mode === 'waiting-first-token') return '—'
+    return formatTokenSpeedNumber(snapshot.tokensPerSec, snapshot.estimated)
+  }, [snapshot.mode, snapshot.tokensPerSec, snapshot.estimated])
+
+  const speedTooltip = useMemo(() => {
+    const parts: string[] = []
+    if (snapshot.mode === 'live') {
+      parts.push(
+        snapshot.tokensPerSec != null
+          ? `实时输出速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（流式估算，回合结束后按模型上报精确修正）`
+          : '正在接收流式输出，测算速度中…'
+      )
+    } else if (snapshot.mode === 'tool-paused') {
+      parts.push(
+        snapshot.tokensPerSec != null
+          ? `工具执行中（暂停计入生成耗时）· 当前速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}`
+          : '工具执行中，等待模型继续输出…'
+      )
+    } else if (snapshot.mode === 'waiting-first-token') {
+      parts.push(
+        snapshot.elapsedMs != null
+          ? `等待首字输出（已等待 ${formatSpeedDuration(snapshot.elapsedMs)}）`
+          : '等待首字输出…'
+      )
+      if (snapshot.lastTurnTokensPerSec != null) {
+        parts.push(`上轮 ${formatTokenSpeed(snapshot.lastTurnTokensPerSec)}`)
+      }
+    } else if (snapshot.mode === 'completed') {
+      parts.push(
+        `最近一轮输出速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}${
+          snapshot.estimated ? '（估算）' : '（精确上报）'
+        }`
+      )
+    } else {
+      parts.push('暂无可用耗时记录，发送新消息后将实时测算 Token 输出速度')
+    }
+    if (snapshot.outputTokens != null && snapshot.outputTokens > 0) {
+      parts.push(
+        `本轮输出：${snapshot.estimated ? '约 ' : ''}${formatTokenExact(snapshot.outputTokens)} tokens`
+      )
+    } else if (snapshot.mode === 'empty' && totalOutputTokens > 0) {
+      parts.push(`会话累计输出：${formatTokenExact(totalOutputTokens)} tokens`)
+    }
+    if (snapshot.ttftMs != null) {
+      parts.push(`首字延迟 (TTFT)：${formatSpeedDuration(snapshot.ttftMs)}`)
+    }
+    if (
+      snapshot.activeOutputMs != null &&
+      snapshot.elapsedMs != null &&
+      snapshot.elapsedMs > snapshot.activeOutputMs + 500
+    ) {
+      parts.push(
+        `生成耗时 ${formatSpeedDuration(snapshot.activeOutputMs)} / 总耗时 ${formatSpeedDuration(snapshot.elapsedMs)}`
+      )
+    } else if (snapshot.elapsedMs != null && snapshot.mode !== 'waiting-first-token') {
+      parts.push(`回合耗时：${formatSpeedDuration(snapshot.elapsedMs)}`)
+    }
+    if (snapshot.sessionAvgTokensPerSec != null && snapshot.completedTurnCount >= 2) {
+      parts.push(
+        `会话均速（${snapshot.completedTurnCount} 轮）：${formatTokenSpeed(snapshot.sessionAvgTokensPerSec)}`
+      )
+    }
+    parts.push('点击查看速度走势图')
+    return parts.join(' · ')
+  }, [snapshot, totalOutputTokens])
+
+  const stateLabel =
+    snapshot.mode === 'waiting-first-token'
+      ? '等待首字'
+      : snapshot.mode === 'tool-paused'
+        ? '工具执行中'
+        : null
+
+  const secondaryMetrics = useMemo(() => {
+    const items: Array<{
+      key: string
+      label?: string
+      value: string
+      priority: 1 | 2 | 3
+      tone?: 'waiting' | 'muted'
+    }> = []
+
+    if (snapshot.mode === 'waiting-first-token') {
+      if (snapshot.elapsedMs != null) {
+        items.push({
+          key: 'wait',
+          label: '已等',
+          value: formatSpeedDuration(snapshot.elapsedMs),
+          priority: 1,
+          tone: 'waiting'
+        })
+      }
+      if (snapshot.lastTurnTokensPerSec != null) {
+        items.push({
+          key: 'last-turn',
+          label: '上轮',
+          value: `${formatTokenSpeedNumber(snapshot.lastTurnTokensPerSec)}/s`,
+          priority: 2
+        })
+      }
+      if (items.length === 0) {
+        items.push({ key: 'trend', value: '速度趋势', priority: 1, tone: 'muted' })
+      }
+      return items
+    }
+
+    if (
+      snapshot.mode === 'live' ||
+      snapshot.mode === 'tool-paused' ||
+      snapshot.mode === 'completed'
+    ) {
+      if (snapshot.outputTokens != null && snapshot.outputTokens > 0) {
+        items.push({
+          key: 'output',
+          label: '输出',
+          value: `${snapshot.estimated ? '~' : ''}${formatTokenCompact(snapshot.outputTokens)}`,
+          priority: 1
+        })
+      }
+      if (snapshot.ttftMs != null) {
+        items.push({
+          key: 'ttft',
+          label: '首字',
+          value: formatSpeedDuration(snapshot.ttftMs),
+          priority: 2
+        })
+      }
+      if (snapshot.elapsedMs != null) {
+        items.push({
+          key: 'elapsed',
+          label: '耗时',
+          value: formatSpeedDuration(snapshot.elapsedMs),
+          priority: 1
+        })
+      }
+      if (
+        snapshot.mode === 'completed' &&
+        snapshot.sessionAvgTokensPerSec != null &&
+        snapshot.completedTurnCount >= 2
+      ) {
+        items.push({
+          key: 'avg',
+          label: '均速',
+          value: `${formatTokenSpeedNumber(snapshot.sessionAvgTokensPerSec)}/s`,
+          priority: 3
+        })
+      }
+      if (items.length === 0) {
+        items.push({ key: 'trend', value: '速度趋势', priority: 1, tone: 'muted' })
+      }
+      return items
+    }
+
+    if (totalOutputTokens > 0) {
+      items.push({
+        key: 'total-output',
+        label: '累计输出',
+        value: formatTokenCompact(totalOutputTokens),
+        priority: 1
+      })
+    } else {
+      items.push({
+        key: 'trend-empty',
+        value: '速度趋势',
+        priority: 1,
+        tone: 'muted'
+      })
+    }
+    return items
+  }, [snapshot, totalOutputTokens])
+
+  const quotaContent = (
+    <>
+      <span className={`composer-telemetry-dot engine-${engine}`} aria-hidden="true" />
+      {quotaWindows.map((win) => (
+        <span key={win.key} className="composer-telemetry-window">
+          <span className="composer-telemetry-window-label">{win.label}</span>
+          <span className={`composer-telemetry-window-pct tone-${win.tone}`}>
+            {win.remainingPct}%
+          </span>
+        </span>
+      ))}
+    </>
+  )
+
+  return (
+    <div className="composer-speed-row">
+      <div className={`composer-telemetry-pill tone-${speedTone}`}>
+        <button
+          type="button"
+          className={`composer-telemetry-speed tone-${speedTone}${speedPopoverOpen ? ' is-open' : ''}`}
+          title={speedTooltip}
+          aria-label={speedTooltip}
+          aria-expanded={speedPopoverOpen}
+          onClick={onToggleSpeedPopover}
+        >
+          <svg
+            className={`composer-speed-ring tone-${speedTone}${isSending ? ' is-spinning' : ''}`}
+            viewBox="0 0 16 16"
+            aria-hidden="true"
+          >
+            <circle
+              cx="8"
+              cy="8"
+              r="5.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeDasharray="2.45 1.87"
+            />
+          </svg>
+          <span className="composer-telemetry-speed-readout">
+            <span className="composer-telemetry-speed-val">{speedNumber}</span>
+            <span className="composer-telemetry-speed-unit">tok/s</span>
+          </span>
+          {stateLabel && (
+            <span className={`composer-telemetry-state tone-${speedTone}`}>{stateLabel}</span>
+          )}
+          <SpeedMiniSparkBars
+            series={inlineSeries}
+            tone={speedTone}
+            isWaitingFirstToken={snapshot.mode === 'waiting-first-token'}
+          />
+        </button>
+
+        <div className="composer-telemetry-right">
+          {secondaryMetrics.length > 0 && (
+            <button
+              type="button"
+              className={`composer-telemetry-metrics${speedPopoverOpen ? ' is-open' : ''}`}
+              title={speedTooltip}
+              aria-label="展开速度走势图"
+              aria-expanded={speedPopoverOpen}
+              onClick={onToggleSpeedPopover}
+            >
+              {secondaryMetrics.map((item) => (
+                <span
+                  key={item.key}
+                  className={`composer-telemetry-metric-item is-priority-${item.priority}${
+                    item.tone ? ` tone-${item.tone}` : ''
+                  }`}
+                >
+                  {item.label && (
+                    <span className="composer-telemetry-metric-label">{item.label}</span>
+                  )}
+                  <span className="composer-telemetry-metric-val">{item.value}</span>
+                </span>
+              ))}
+              <ChevronUp
+                size={11}
+                strokeWidth={2}
+                className={`composer-telemetry-chevron${speedPopoverOpen ? ' is-open' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+
+          {quotaWindows.length > 0 && (
+            <>
+              <span className="composer-telemetry-divider" aria-hidden="true" />
+              {onOpenGlobalUsage ? (
+                <button
+                  type="button"
+                  className="composer-telemetry-quota"
+                  title={quotaTooltip}
+                  aria-label={quotaTooltip}
+                  onClick={onOpenGlobalUsage}
+                >
+                  {quotaContent}
+                </button>
+              ) : (
+                <span className="composer-telemetry-quota is-static" title={quotaTooltip}>
+                  {quotaContent}
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+  }
+)
+ComposerTokenSpeedCap.displayName = 'ComposerTokenSpeedCap'
+
 export interface PromptComposerProps {
   session: Session
   projectId: string | null
   project?: Project | null
   vcsDirtyCount?: number
   hostContext?: ComposerHostContext | null
+  hasConversation?: boolean
+  tokenSpeedSource?: ComposerTokenSpeedSource | null
+  rateLimit?: RateLimitInfo | null
   onOpenRemoteHost?: () => void
   onCopyProjectPath?: () => void | Promise<void>
   onOpenVcsPanel?: () => void
@@ -194,9 +627,8 @@ export interface PromptComposerProps {
   isSending: boolean
   isCompacting?: boolean
   canExport?: boolean
-  isWorkflowRunning: boolean
-  workflowOpen: boolean
-  workflowBadgeCount: number
+  collaborationModeId?: string
+  onCollaborationModeChange?: (modeId: string) => void
   canUseAutoMode: boolean
   autoModeReason: string | null
   canUseTurboMode?: boolean
@@ -207,7 +639,6 @@ export interface PromptComposerProps {
   onModelChange: (model: string | null) => void | Promise<void>
   canSwitchEngineDirectly?: boolean
   onSwitchEmptyEngine?: (engine: EngineId) => void | Promise<void>
-  onToggleWorkflow: () => void
   onCompactContext?: () => void | Promise<void>
   onOpenSwitchEngine?: () => void
   onOpenContextSettings?: () => void
@@ -215,6 +646,13 @@ export interface PromptComposerProps {
   onOpenFilePreview?: (relPath: string) => void
   onSlashCommand: (commandId: string) => void
   focusSignal?: number
+  editResendState?: {
+    messageId: string
+    followingCount: number
+    totalClearedCount: number
+    previewText: string
+  } | null
+  onCancelEditResend?: () => void
   queuedItems?: QueuedPromptItem[]
   queuePaused?: QueuePauseState | null
   interruptingQueueItemId?: string | null
@@ -233,6 +671,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   project = null,
   vcsDirtyCount = 0,
   hostContext = null,
+  hasConversation = false,
+  tokenSpeedSource = null,
+  rateLimit = null,
   onOpenRemoteHost,
   onCopyProjectPath,
   onOpenVcsPanel,
@@ -253,9 +694,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   isSending,
   isCompacting = false,
   canExport = true,
-  isWorkflowRunning,
-  workflowOpen,
-  workflowBadgeCount,
+  collaborationModeId = SINGLE_AGENT_MODE.id,
+  onCollaborationModeChange,
   canUseAutoMode,
   autoModeReason,
   canUseTurboMode = canUseAutoMode,
@@ -266,7 +706,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onModelChange,
   canSwitchEngineDirectly = false,
   onSwitchEmptyEngine,
-  onToggleWorkflow,
   onCompactContext,
   onOpenSwitchEngine,
   onOpenContextSettings,
@@ -274,6 +713,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onOpenFilePreview,
   onSlashCommand,
   focusSignal,
+  editResendState = null,
+  onCancelEditResend,
   queuedItems = [],
   queuePaused = null,
   interruptingQueueItemId = null,
@@ -311,7 +752,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       // ignore storage errors
     }
   }, [settingsSendOnEnter])
-  const [activeToken, setActiveToken] = useState<ActiveToken | null>(null)
+  const [activeToken, setActiveToken] = useState<ComposerActiveToken | null>(null)
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
   const [atLoading, setAtLoading] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -319,16 +760,56 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [aborting, setAborting] = useState(false)
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
   const [lightboxCopied, setLightboxCopied] = useState(false)
-  const [openPopover, setOpenPopover] = useState<'engine' | 'model' | 'mode' | 'context' | null>(null)
+  const [openPopover, setOpenPopover] = useState<
+    'plus' | 'engine' | 'model' | 'collab' | 'mode' | 'context' | 'speed' | null
+  >(null)
   const [modeHighlightIdx, setModeHighlightIdx] = useState(0)
   const [queueCollapsed, setQueueCollapsed] = useState(false)
   const [editingQueueItemId, setEditingQueueItemId] = useState<string | null>(null)
   const [editingQueueText, setEditingQueueText] = useState('')
+  const prevNonPlanModeRef = useRef<UnifiedMode>(
+    session.mode === 'read-only' ? 'approve-edits' : session.mode
+  )
 
+  const plusPopoverOpen = openPopover === 'plus'
   const contextPopoverOpen = openPopover === 'context'
+  const speedPopoverOpen = openPopover === 'speed'
   const enginePopoverOpen = openPopover === 'engine'
   const modelPopoverOpen = openPopover === 'model'
+  const collabPopoverOpen = openPopover === 'collab'
   const modePopoverOpen = openPopover === 'mode'
+
+  const toggleSpeedPopover = useCallback(() => {
+    setActiveToken(null)
+    setOpenPopover((cur) => (cur === 'speed' ? null : 'speed'))
+  }, [])
+
+  const {
+    catalog: composerCatalog,
+    loading: catalogLoading,
+    refresh: refreshComposerCatalog
+  } = useComposerCatalog(session.engine, projectId)
+
+  const projectWorkbench = useWorkbenchStore((s) => (projectId ? s.byProject[projectId] : undefined))
+  const openTabPaths = useMemo(() => {
+    if (!projectWorkbench?.tabs) return []
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const tab of projectWorkbench.tabs) {
+      if ((tab.kind === 'preview' || tab.kind === 'diff') && tab.relPath && !seen.has(tab.relPath)) {
+        seen.add(tab.relPath)
+        out.push(tab.relPath)
+      }
+    }
+    return out
+  }, [projectWorkbench?.tabs])
+  const vcsFiles = projectWorkbench?.vcsStatus ?? []
+
+  useEffect(() => {
+    if (session.mode !== 'read-only') {
+      prevNonPlanModeRef.current = session.mode
+    }
+  }, [session.mode])
 
   const modelDisplay = useMemo(
     () => resolveModelDisplay(session.model, models, session.engine),
@@ -519,6 +1000,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
   }, [openPopover, modeHighlightIdx, selectPermissionMode])
 
+  const togglePlusPopover = () => {
+    setActiveToken(null)
+    setOpenPopover((cur) => (cur === 'plus' ? null : 'plus'))
+  }
+
   const toggleEnginePopover = () => {
     setActiveToken(null)
     if (!canSwitchEngineDirectly) {
@@ -545,6 +1031,46 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       return
     }
     setOpenPopover('model')
+  }
+
+  const collaborationModes = useMemo(
+    () => getCollaborationModesForEngine(session.engine),
+    [session.engine]
+  )
+  const activeCollaborationMode = useMemo(
+    () => resolveCollaborationMode(session.engine, collaborationModeId),
+    [session.engine, collaborationModeId]
+  )
+  const isCollaborationModeActive = activeCollaborationMode.id !== SINGLE_AGENT_MODE.id
+
+  const toggleCollabPopover = () => {
+    setActiveToken(null)
+    setOpenPopover((cur) => (cur === 'collab' ? null : 'collab'))
+  }
+
+  const selectCollaborationMode = (modeId: string) => {
+    setOpenPopover(null)
+    onCollaborationModeChange?.(modeId)
+    window.requestAnimationFrame(() => textareaRef.current?.focus())
+  }
+
+  const renderCollabIcon = (icon: CollaborationModeIcon, size = 13) => {
+    switch (icon) {
+      case 'single':
+        return <Bot size={size} />
+      case 'swarm':
+        return <Network size={size} />
+      case 'plan':
+        return <ListChecks size={size} />
+      case 'goal':
+        return <Target size={size} />
+      case 'boost':
+        return <Sparkles size={size} />
+      case 'teamwork':
+        return <Users size={size} />
+      case 'review':
+        return <SearchCheck size={size} />
+    }
   }
 
   const toggleModePopover = () => {
@@ -586,7 +1112,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           ? '正在生成 Checkpoint 摘要并释放上下文窗口…'
           : '生成 Checkpoint 摘要并释放上下文窗口',
         keywords: ['compact', 'yasuo', '压缩', 'checkpoint'],
-        disabled: isSending || isWorkflowRunning || isCompacting
+        disabled: isSending || isCompacting
       },
       {
         id: 'switch',
@@ -594,14 +1120,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         label: '切换引擎续接',
         description: `从 ${session.engine.toUpperCase()} 生成交接包并切换到另一引擎`,
         keywords: ['switch', 'engine', '切换', '引擎', 'agy', 'codex'],
-        disabled: isSending || isWorkflowRunning || isCompacting
-      },
-      {
-        id: 'workflow',
-        command: '/workflow',
-        label: workflowOpen ? '收起编排画布' : '展开跨 Agent 编排',
-        description: '运行或查看多 Agent 声明式编排模板',
-        keywords: ['workflow', '编排', '模板', 'pipeline']
+        disabled: isSending || isCompacting
       },
       {
         id: 'export',
@@ -658,15 +1177,44 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         label: '新建同项目会话',
         description: `在当前项目下快速创建新的 ${session.engine.toUpperCase()} 会话`,
         keywords: ['new', '新建', 'session', '对话']
+      },
+      {
+        id: 'diff',
+        command: '/diff',
+        label: '查看工作区变更',
+        description: '在右侧工作台打开 Git / SVN 变更与 Diff 审阅视图',
+        keywords: ['diff', 'vcs', 'git', 'svn', '变更', '改动'],
+        disabled: !projectId || !onOpenVcsPanel
+      },
+      {
+        id: 'model',
+        command: '/model',
+        label: '切换会话模型',
+        description: '打开模型与推理档位选择菜单',
+        keywords: ['model', '模型', '档位', 'effort']
+      },
+      {
+        id: 'clear',
+        command: '/clear',
+        label: '清空输入框',
+        description: '清除当前输入框中的未发送草稿内容',
+        keywords: ['clear', 'reset', '清空', '清除']
+      },
+      {
+        id: 'settings',
+        command: '/settings',
+        label: '打开设置',
+        description: '打开引擎、上下文、外观与权限规则设置面板',
+        keywords: ['settings', 'config', '设置', '配置']
       }
     ],
     [
       session.engine,
+      projectId,
+      onOpenVcsPanel,
       isSending,
       isCompacting,
       canExport,
-      isWorkflowRunning,
-      workflowOpen,
       canUseAutoMode,
       autoModeReason,
       canUseTurboMode,
@@ -674,19 +1222,39 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     ]
   )
 
-  const filteredSlashCommands = useMemo(() => {
-    if (activeToken?.kind !== '/') return []
-    const q = activeToken.query.trim().toLowerCase()
-    if (!q) return slashCommands
-    return slashCommands.filter(
-      (cmd) =>
-        cmd.command.toLowerCase().includes(q) ||
-        cmd.label.toLowerCase().includes(q) ||
-        cmd.keywords.some((k) => k.toLowerCase().includes(q))
-    )
-  }, [activeToken, slashCommands])
+  const slashPaletteItems = useMemo<SlashPaletteItem[]>(() => {
+    if (activeToken?.kind === '/') {
+      return buildSlashPaletteItems({
+        query: activeToken.query,
+        engine: session.engine,
+        workbenchCommands: slashCommands,
+        catalog: composerCatalog
+      })
+    }
+    if (activeToken?.kind === '$') {
+      return buildSkillPaletteItems({
+        query: activeToken.query,
+        engine: session.engine,
+        catalog: composerCatalog
+      })
+    }
+    return []
+  }, [activeToken, session.engine, slashCommands, composerCatalog])
 
-  // Debounced @file fuzzy search with monotonic sequence guard against stale responses
+  const atMentionItems = useMemo<AtMentionItem[]>(() => {
+    if (activeToken?.kind !== '@') return []
+    return buildAtMentionItems({
+      query: activeToken.query,
+      engine: session.engine,
+      fileMatches: atMatches,
+      openTabPaths,
+      vcsFiles,
+      rules: composerCatalog?.rules ?? [],
+      skills: composerCatalog?.skills ?? []
+    })
+  }, [activeToken, session.engine, atMatches, openTabPaths, vcsFiles, composerCatalog])
+
+  // Debounced @file + @folder fuzzy search with monotonic sequence guard against stale responses
   useEffect(() => {
     if (!projectId || activeToken?.kind !== '@') {
       atRequestSeqRef.current += 1
@@ -699,19 +1267,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setAtLoading(true)
     const timer = window.setTimeout(() => {
       void transport
-        .searchProjectFiles(projectId, activeToken.query, 12)
+        .searchProjectFiles(projectId, activeToken.query, 24, { includeDirectories: true })
         .then((res) => {
           if (!cancelled && reqSeq === atRequestSeqRef.current) {
             setAtMatches(res)
             setAtLoading(false)
-            setSelectedIndex(res.length > 0 ? 0 : -1)
           }
         })
         .catch(() => {
           if (!cancelled && reqSeq === atRequestSeqRef.current) {
             setAtMatches([])
             setAtLoading(false)
-            setSelectedIndex(-1)
           }
         })
     }, 65)
@@ -722,14 +1288,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   }, [projectId, activeToken])
 
   useEffect(() => {
-    if (activeToken?.kind === '/') {
-      setSelectedIndex(findFirstEnabledIndex(filteredSlashCommands))
+    if (activeToken?.kind === '/' || activeToken?.kind === '$') {
+      setSelectedIndex(findFirstEnabledIndex(slashPaletteItems))
     } else if (activeToken?.kind === '@') {
-      setSelectedIndex(atMatches.length > 0 ? 0 : -1)
+      setSelectedIndex(atMentionItems.length > 0 ? 0 : -1)
     } else {
       setSelectedIndex(0)
     }
-  }, [activeToken?.kind, activeToken?.query, filteredSlashCommands, atMatches.length])
+  }, [activeToken?.kind, activeToken?.query, slashPaletteItems, atMentionItems.length])
 
   // Keep highlighted autocomplete option visible within the scrollable popup
   useEffect(() => {
@@ -739,16 +1305,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const popupItemsCount =
     activeToken?.kind === '@'
-      ? atMatches.length
-      : activeToken?.kind === '/'
-        ? filteredSlashCommands.length
+      ? atMentionItems.length
+      : activeToken?.kind === '/' || activeToken?.kind === '$'
+        ? slashPaletteItems.length
         : 0
 
   const referencedFiles = useMemo(() => extractReferencedFiles(value), [value])
 
   const updateCaretToken = useCallback(
     (nextText: string, caretPos: number) => {
-      const nextToken = detectActiveToken(nextText, caretPos)
+      const nextToken = detectComposerToken(nextText, caretPos)
       setActiveToken((prev) => {
         if (
           nextToken?.kind === '@' &&
@@ -758,7 +1324,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           // Immediately mark loading and clear stale matches during debounce window
           setAtLoading(true)
           setAtMatches([])
-          setSelectedIndex(-1)
         } else if (nextToken?.kind !== '@') {
           setAtLoading(false)
         }
@@ -777,11 +1342,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     updateCaretToken(next, e.target.selectionStart ?? next.length)
   }
 
-  const applyAtSelection = (relPath: string) => {
+  const applyAtItemSelection = (item: AtMentionItem) => {
     if (!activeToken || activeToken.kind !== '@') return
-    const insertion = `@${relPath} `
-    const next = value.slice(0, activeToken.start) + insertion + value.slice(activeToken.end)
-    const nextCaret = activeToken.start + insertion.length
+    const next = value.slice(0, activeToken.start) + item.insertText + value.slice(activeToken.end)
+    const nextCaret = activeToken.start + item.insertText.length
     onChange(next)
     setActiveToken(null)
     setAtLoading(false)
@@ -794,37 +1358,100 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     })
   }
 
-  const applySlashSelection = (cmd: SlashCommandItem) => {
-    if (cmd.disabled) return
+  const applySlashPaletteSelection = (item: SlashPaletteItem) => {
+    if (item.disabled || !activeToken) return
+    if (item.action === 'insert' && item.insertText) {
+      const next = value.slice(0, activeToken.start) + item.insertText + value.slice(activeToken.end)
+      const nextCaret = activeToken.start + item.insertText.length
+      onChange(next)
+      setActiveToken(null)
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(nextCaret, nextCaret)
+      })
+      return
+    }
     const nextText =
-      activeToken?.kind === '/'
+      activeToken.kind === '/'
         ? removeSlashTokenFromText(value, activeToken.start, activeToken.end)
-        : ''
-    onChange(nextText)
+        : value
+    const cmdId = item.workbenchCommandId ?? item.id
     setActiveToken(null)
-    onSlashCommand(cmd.id)
+    if (cmdId === 'clear') {
+      onChange('')
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+      return
+    }
+    if (cmdId === 'model') {
+      onChange(nextText)
+      setOpenPopover('model')
+      return
+    }
+    if (cmdId === 'diff') {
+      onChange(nextText)
+      onOpenVcsPanel?.()
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+      return
+    }
+    onChange(nextText)
+    onSlashCommand(cmdId)
     window.requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
-  const insertAtTrigger = () => {
+  const triggerTokenFromMenu = (trigger: ComposerTriggerKind) => {
     const el = textareaRef.current
     const caret = el?.selectionStart ?? value.length
-    const needsSpace = caret > 0 && !/\s/.test(value[caret - 1] ?? '')
-    const snippet = needsSpace ? ' @' : '@'
-    const next = value.slice(0, caret) + snippet + value.slice(caret)
-    const nextCaret = caret + snippet.length
-    onChange(next)
-    if (projectId) {
+    const { nextText, nextCaret, token } = prepareTriggerInsertion(value, caret, trigger)
+    onChange(nextText)
+    if (trigger === '@' && projectId) {
       setAtLoading(true)
       setAtMatches([])
-      setSelectedIndex(-1)
     }
-    setActiveToken({ kind: '@', start: nextCaret - 1, end: nextCaret, query: '' })
+    setActiveToken(token)
     window.requestAnimationFrame(() => {
       if (!el) return
       el.focus()
       el.setSelectionRange(nextCaret, nextCaret)
     })
+  }
+
+  const handleInsertVcsChangesFromMenu = () => {
+    if (vcsFiles.length === 0) return
+    const subset = vcsFiles.slice(0, 8).map((f) => `@${f.relPath.replace(/\\/g, '/')}`)
+    const suffix = vcsFiles.length > 8 ? ` （共 ${vcsFiles.length} 个变更文件）` : ''
+    const snippet = `${subset.join(' ')}${suffix} `
+    const el = textareaRef.current
+    const caret = el?.selectionStart ?? value.length
+    const needsSpace = caret > 0 && !/\s/.test(value[caret - 1] ?? '')
+    const fullInsert = needsSpace ? ` ${snippet}` : snippet
+    const next = value.slice(0, caret) + fullInsert + value.slice(caret)
+    const nextCaret = caret + fullInsert.length
+    onChange(next)
+    window.requestAnimationFrame(() => {
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(nextCaret, nextCaret)
+    })
+  }
+
+  const handleTogglePlanModeFromMenu = () => {
+    if (session.mode === 'read-only') {
+      const candidate = prevNonPlanModeRef.current
+      const fallback: UnifiedMode =
+        candidate === 'turbo' && !canUseTurboMode
+          ? canUseAutoMode
+            ? 'auto'
+            : 'approve-edits'
+          : candidate === 'auto' && !canUseAutoMode
+            ? 'approve-edits'
+            : candidate
+      selectPermissionMode(fallback)
+    } else {
+      prevNonPlanModeRef.current = session.mode
+      selectPermissionMode('read-only')
+    }
   }
 
   const toggleSendOnEnter = () => {
@@ -853,8 +1480,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       return
     }
 
-    // 1. Floating @file or /command menu keyboard navigation
-    if (activeToken?.kind === '@' && atLoading) {
+    // 1. Floating @context / /command / $skill menu keyboard navigation
+    if (activeToken?.kind === '@' && atLoading && activeToken.query.length > 0) {
       // Prevent accidental send of partial @query or selecting stale items while debounced search is in flight
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault()
@@ -865,8 +1492,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     if (activeToken && popupItemsCount > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        if (activeToken.kind === '/') {
-          setSelectedIndex((i) => findNextEnabledIndex(filteredSlashCommands, i, 1))
+        if (activeToken.kind === '/' || activeToken.kind === '$') {
+          setSelectedIndex((i) => findNextEnabledIndex(slashPaletteItems, i, 1))
         } else {
           setSelectedIndex((i) => (i + 1) % popupItemsCount)
         }
@@ -874,8 +1501,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault()
-        if (activeToken.kind === '/') {
-          setSelectedIndex((i) => findNextEnabledIndex(filteredSlashCommands, i, -1))
+        if (activeToken.kind === '/' || activeToken.kind === '$') {
+          setSelectedIndex((i) => findNextEnabledIndex(slashPaletteItems, i, -1))
         } else {
           setSelectedIndex((i) => (i - 1 + popupItemsCount) % popupItemsCount)
         }
@@ -884,13 +1511,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault()
         if (activeToken.kind === '@') {
-          const match = atMatches[selectedIndex]
-          if (match) applyAtSelection(match.relPath)
+          const match = atMentionItems[selectedIndex]
+          if (match) applyAtItemSelection(match)
         } else {
           const cmd =
-            (selectedIndex >= 0 ? filteredSlashCommands[selectedIndex] : undefined) ??
-            filteredSlashCommands.find((c) => !c.disabled)
-          if (cmd && !cmd.disabled) applySlashSelection(cmd)
+            (selectedIndex >= 0 ? slashPaletteItems[selectedIndex] : undefined) ??
+            slashPaletteItems.find((c) => !c.disabled)
+          if (cmd && !cmd.disabled) applySlashPaletteSelection(cmd)
         }
         return
       }
@@ -943,13 +1570,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             message: '正在暂存图片附件，请稍候完成后再发送',
             durationMs: 2400
           })
-        } else if (isWorkflowRunning || isCompacting) {
+        } else if (isCompacting) {
           pushToast({
             id: 'composer-busy-send',
             tone: 'info',
-            message: isCompacting
-              ? '正在压缩上下文，完成后方可发送'
-              : '跨 Agent 编排运行中，完成后方可发送',
+            message: '正在压缩上下文，完成后方可发送',
             durationMs: 2600
           })
         } else if (isSending) {
@@ -971,7 +1596,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         return
       }
       if (sendOnEnter && !e.shiftKey && !e.altKey) {
-        if (isWorkflowRunning || isCompacting) {
+        if (isCompacting) {
           // Let plain Enter insert a newline so the user can draft the next prompt smoothly
           return
         }
@@ -1043,29 +1668,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         message: '仅支持拖入常见图片作为附件；如需引用代码或文档请使用 @ 搜索项目文件',
         durationMs: 3200
       })
-    }
-  }
-
-  const renderSlashIcon = (id: string) => {
-    switch (id) {
-      case 'compact':
-        return <Minimize2 size={13} />
-      case 'switch':
-        return <ArrowLeftRight size={13} />
-      case 'workflow':
-        return <GitFork size={13} />
-      case 'export':
-        return <Download size={13} />
-      case 'readonly':
-        return <Shield size={13} />
-      case 'approve':
-        return <Hand size={13} />
-      case 'auto':
-        return <Zap size={13} />
-      case 'usage':
-        return <BarChart3 size={13} />
-      default:
-        return <Plus size={13} />
     }
   }
 
@@ -1160,14 +1762,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const canEnqueue =
     Boolean(onEnqueue) &&
     isSending &&
-    !isWorkflowRunning &&
     !isCompacting &&
     stagingCount === 0 &&
     hasQueueableContent
   const canSend =
     hasQueueableContent &&
     !isSending &&
-    !isWorkflowRunning &&
     !isCompacting &&
     stagingCount === 0
   const isAutoModeDegraded =
@@ -1306,9 +1906,23 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         ? `当前会话上下文：${formatTokenCompact(ctxUsed)} / ${formatContextWindow(ctxWindow)} (${contextPct}% · 精确 ${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)}) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
         : `当前会话上下文占用与累计用量（累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}，点击展开详情）`
 
+  const showTokenSpeedCap = Boolean(hasConversation)
+  const showContextCap = !showTokenSpeedCap && Boolean(hostContext || project)
+  const hasCap = showTokenSpeedCap || showContextCap
+
   return (
     <div className="composer-dock">
       <div className="composer-shell" ref={shellRef}>
+        {/* Token Speed Trend Bar Chart Popover anchored above Composer */}
+        {speedPopoverOpen && showTokenSpeedCap && (
+          <ComposerSpeedPopover
+            isSending={isSending}
+            source={tokenSpeedSource}
+            totalOutputTokens={usage?.outputTokens ?? 0}
+            onClose={() => setOpenPopover(null)}
+          />
+        )}
+
         {/* Session Context & Usage Popover anchored above Composer */}
         {contextPopoverOpen && (
           <div className="composer-context-popover" role="dialog" aria-label="当前会话上下文与用量">
@@ -1420,7 +2034,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <button
                     type="button"
                     className={contextSeverity !== 'normal' ? 'primary' : ''}
-                    disabled={isSending || isWorkflowRunning || isCompacting}
+                    disabled={isSending || isCompacting}
                     title={
                       isCompacting
                         ? '正在压缩上下文并生成 Checkpoint…'
@@ -1438,7 +2052,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 {onOpenSwitchEngine && (
                   <button
                     type="button"
-                    disabled={isSending || isWorkflowRunning || isCompacting}
+                    disabled={isSending || isCompacting}
                     title="生成交接包并切换到另一引擎继续 (/switch)"
                     onClick={() => {
                       setOpenPopover(null)
@@ -1552,6 +2166,53 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           />
         )}
 
+        {/* Engine-Native Collaboration Mode Popover (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
+        {collabPopoverOpen && (
+          <div
+            className="composer-picker-popover composer-collab-popover"
+            role="listbox"
+            aria-label="切换引擎原生协作模式"
+          >
+            <div className="composer-picker-section-title">
+              {session.engine === 'agy' ? 'Antigravity 原生模式' : 'Codex 原生模式'}
+            </div>
+            <div className="composer-picker-list">
+              {collaborationModes.map((item) => {
+                const selected = activeCollaborationMode.id === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`composer-picker-option composer-collab-option${
+                      selected ? ' is-selected' : ''
+                    }`}
+                    onClick={() => selectCollaborationMode(item.id)}
+                  >
+                    <span className={`composer-collab-option-icon icon-${item.icon}`}>
+                      {renderCollabIcon(item.icon, 13)}
+                    </span>
+                    <div className="composer-picker-option-main">
+                      <div className="composer-picker-option-title">
+                        <span>{item.title}</span>
+                        {item.badge && (
+                          <span className="composer-picker-secondary-badge">{item.badge}</span>
+                        )}
+                      </div>
+                      <div className="composer-picker-option-desc">{item.description}</div>
+                    </div>
+                    {selected && <Check size={13} className="composer-picker-check" />}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="composer-picker-footer-hint">
+              复用当前对话上下文与主输入框 · 本轮发送后自动回落至单 Agent
+            </div>
+          </div>
+        )}
+
         {/* Antigravity-style Compact Permission Mode Popover */}
         {modePopoverOpen && (
           <div
@@ -1609,196 +2270,164 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           </div>
         )}
 
-        {/* Floating @file Autocomplete Palette */}
-        {activeToken?.kind === '@' && (
-          <div className="composer-popup" role="listbox" aria-label="引用项目文件">
-            <div className="composer-popup-header">
-              <span>引用文件 · {activeToken.query ? `匹配 "${activeToken.query}"` : '最近/项目文件'}</span>
-              <span>↑↓ 选择 · ↵/Tab 插入 · Esc 关闭</span>
-            </div>
-            {atLoading ? (
-              <div className="composer-popup-empty">
-                <Loader2 size={12} className="spin" />
-                <span>搜索中…</span>
-              </div>
-            ) : !projectId ? (
-              <div className="composer-popup-empty">当前会话未绑定工作区项目</div>
-            ) : atMatches.length === 0 ? (
-              <div className="composer-popup-empty">
-                {activeToken.query ? `无匹配 “${activeToken.query}” 的项目文件` : '未找到可引用的项目文件'}
-              </div>
-            ) : (
-              atMatches.map((m, idx) => {
-                const { fileName, dir } = splitRelPath(m.relPath)
-                return (
-                  <div
-                    key={m.relPath}
-                    ref={(el) => {
-                      popupItemRefs.current[idx] = el
-                    }}
-                    role="option"
-                    aria-selected={idx === selectedIndex}
-                    className={`composer-popup-item ${idx === selectedIndex ? 'selected' : ''}`}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      applyAtSelection(m.relPath)
-                    }}
-                  >
-                    <div className="composer-popup-item-main">
-                      <FileCode2 size={14} className="composer-popup-accent-icon" />
-                      <span className="composer-popup-item-title">{fileName}</span>
-                      {dir && <span className="composer-popup-item-sub">{dir}</span>}
-                    </div>
-                    <span className="composer-popup-kbd" aria-hidden={idx !== selectedIndex}>
-                      ↵
-                    </span>
-                  </div>
-                )
-              })
-            )}
-          </div>
+        {/* Unified Plus Action Menu Popover (Codex / Antigravity style) */}
+        {plusPopoverOpen && (
+          <ComposerPlusMenu
+            engine={session.engine}
+            hasProject={Boolean(projectId)}
+            vcsDirtyCount={vcsDirtyCount || vcsFiles.length}
+            isPlanMode={session.mode === 'read-only'}
+            onPickImages={() => fileInputRef.current?.click()}
+            onTriggerAt={() => triggerTokenFromMenu('@')}
+            onTriggerSlash={() => triggerTokenFromMenu('/')}
+            onTriggerSkill={() => triggerTokenFromMenu(session.engine === 'codex' ? '$' : '/')}
+            onInsertVcsChanges={vcsFiles.length > 0 ? handleInsertVcsChangesFromMenu : undefined}
+            onTogglePlanMode={handleTogglePlanModeFromMenu}
+            onCompactContext={onCompactContext ? () => void onCompactContext() : undefined}
+            compactDisabled={isSending}
+            isCompacting={isCompacting}
+            onOpenSwitchEngine={onOpenSwitchEngine}
+            switchDisabled={isSending || isCompacting}
+            onExportMarkdown={() => onSlashCommand('export')}
+            exportDisabled={!canExport}
+            onClose={() => setOpenPopover(null)}
+          />
         )}
 
-        {/* Floating / Slash Command Palette */}
-        {activeToken?.kind === '/' && (
-          <div className="composer-popup" role="listbox" aria-label="快捷斜杠命令">
-            <div className="composer-popup-header">
-              <span>快捷命令</span>
-              <span>↑↓ 选择 · ↵ 执行 · Esc 关闭</span>
-            </div>
-            {filteredSlashCommands.length === 0 ? (
-              <div className="composer-popup-empty">
-                无匹配 “/{activeToken.query}” 的快捷命令
-              </div>
-            ) : (
-              filteredSlashCommands.map((cmd, idx) => (
-                <div
-                  key={cmd.id}
-                  ref={(el) => {
-                    popupItemRefs.current[idx] = el
-                  }}
-                  role="option"
-                  aria-disabled={cmd.disabled || undefined}
-                  aria-selected={idx === selectedIndex && !cmd.disabled}
-                  className={`composer-popup-item${idx === selectedIndex && !cmd.disabled ? ' selected' : ''}${
-                    cmd.disabled ? ' is-disabled' : ''
-                  }`}
-                  onMouseEnter={() => {
-                    if (!cmd.disabled) setSelectedIndex(idx)
-                  }}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    applySlashSelection(cmd)
-                  }}
-                >
-                  <div className="composer-popup-item-main">
-                    <span className="composer-popup-accent-icon">
-                      {renderSlashIcon(cmd.id)}
-                    </span>
-                    <span className="composer-popup-item-title">{cmd.command}</span>
-                    <span className="composer-popup-item-sub">
-                      {cmd.label} — {cmd.description}
-                    </span>
-                  </div>
-                  <span
-                    className={`composer-popup-kbd${cmd.disabled ? ' disabled' : ''}`}
-                    aria-hidden={idx !== selectedIndex || cmd.disabled}
-                  >
-                    ↵
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
+        {/* Unified Floating @context / /command / $skill Autocomplete Palette */}
+        {activeToken && (
+          <ComposerCompletionPopup
+            activeToken={activeToken}
+            engine={session.engine}
+            hasProject={Boolean(projectId)}
+            atItems={atMentionItems}
+            atLoading={atLoading}
+            slashItems={slashPaletteItems}
+            catalogLoading={catalogLoading}
+            onRefreshCatalog={refreshComposerCatalog}
+            selectedIndex={selectedIndex}
+            onSelectIndex={setSelectedIndex}
+            onPickAtItem={applyAtItemSelection}
+            onPickSlashItem={applySlashPaletteSelection}
+            itemRefs={popupItemRefs}
+          />
         )}
 
-        {/* Antigravity-style Unified Frame: Context Cap + Embedded Follow-up Queue + Floating Composer Card */}
+        {/* Antigravity-style Unified Frame: Context/Speed Cap + Embedded Follow-up Queue + Floating Composer Card */}
         <div
-          className={`composer-frame${hostContext || project ? ' has-context-cap' : ''}${
+          className={`composer-frame${hasCap ? ' has-context-cap' : ''}${
             queuedItems.length > 0 ? ' has-queue' : ''
           }${queuedItems.length > 0 && queuePaused ? ' is-queue-paused' : ''}`}
         >
-          {(hostContext || project) && (
-            <div className="composer-context-cap" aria-label="当前执行上下文">
-              {hostContext &&
-                (onOpenRemoteHost ? (
-                  <button
-                    type="button"
-                    className={`composer-cap-item composer-cap-host tone-${hostContext.tone}`}
-                    title={
-                      hostContext.isRemote
-                        ? `当前已连接远程主机：${hostContext.label}（点击切换或管理远程连接）`
-                        : '当前运行在本机（点击连接远程主机）'
-                    }
-                    aria-label={
-                      hostContext.isRemote
-                        ? `当前执行主机：${hostContext.label}，点击切换`
-                        : '当前执行主机：本机，点击连接远程主机'
-                    }
-                    onClick={onOpenRemoteHost}
-                  >
-                    {hostContext.isRemote ? (
-                      <>
-                        <span className={`statusbar-dot tone-${hostContext.tone}`} aria-hidden="true" />
-                        <Radio size={11} strokeWidth={2} />
-                      </>
+          {hasCap && (
+            <div
+              className="composer-context-cap"
+              data-cap-mode={showTokenSpeedCap ? 'speed' : 'context'}
+              aria-label={showTokenSpeedCap ? '当前会话 Token 输出速度' : '当前执行上下文'}
+            >
+              {showTokenSpeedCap ? (
+                <ComposerTokenSpeedCap
+                  engine={session.engine}
+                  isSending={isSending}
+                  source={tokenSpeedSource}
+                  rateLimit={rateLimit}
+                  totalOutputTokens={usage?.outputTokens ?? 0}
+                  speedPopoverOpen={speedPopoverOpen}
+                  onToggleSpeedPopover={toggleSpeedPopover}
+                  onOpenGlobalUsage={onOpenGlobalUsage}
+                />
+              ) : (
+                <>
+                  {hostContext &&
+                    (onOpenRemoteHost ? (
+                      <button
+                        type="button"
+                        className={`composer-cap-item composer-cap-host tone-${hostContext.tone}`}
+                        title={
+                          hostContext.isRemote
+                            ? `当前已连接远程主机：${hostContext.label}（点击切换或管理远程连接）`
+                            : '当前运行在本机（点击连接远程主机）'
+                        }
+                        aria-label={
+                          hostContext.isRemote
+                            ? `当前执行主机：${hostContext.label}，点击切换`
+                            : '当前执行主机：本机，点击连接远程主机'
+                        }
+                        onClick={onOpenRemoteHost}
+                      >
+                        {hostContext.isRemote ? (
+                          <>
+                            <span
+                              className={`statusbar-dot tone-${hostContext.tone}`}
+                              aria-hidden="true"
+                            />
+                            <Radio size={11} strokeWidth={2} />
+                          </>
+                        ) : (
+                          <Monitor size={12} strokeWidth={1.85} />
+                        )}
+                        <span className="ellipsis">{hostContext.label}</span>
+                        <ChevronDown
+                          size={11}
+                          className="composer-cap-chevron"
+                          aria-hidden="true"
+                        />
+                      </button>
                     ) : (
-                      <Monitor size={12} strokeWidth={1.85} />
-                    )}
-                    <span className="ellipsis">{hostContext.label}</span>
-                    <ChevronDown size={11} className="composer-cap-chevron" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <span
-                    className={`composer-cap-item composer-cap-host is-static tone-${hostContext.tone}`}
-                    title={`当前执行主机：${hostContext.label}`}
-                  >
-                    {hostContext.isRemote ? (
-                      <>
-                        <span className={`statusbar-dot tone-${hostContext.tone}`} aria-hidden="true" />
-                        <Radio size={11} strokeWidth={2} />
-                      </>
-                    ) : (
-                      <Monitor size={12} strokeWidth={1.85} />
-                    )}
-                    <span className="ellipsis">{hostContext.label}</span>
-                  </span>
-                ))}
+                      <span
+                        className={`composer-cap-item composer-cap-host is-static tone-${hostContext.tone}`}
+                        title={`当前执行主机：${hostContext.label}`}
+                      >
+                        {hostContext.isRemote ? (
+                          <>
+                            <span
+                              className={`statusbar-dot tone-${hostContext.tone}`}
+                              aria-hidden="true"
+                            />
+                            <Radio size={11} strokeWidth={2} />
+                          </>
+                        ) : (
+                          <Monitor size={12} strokeWidth={1.85} />
+                        )}
+                        <span className="ellipsis">{hostContext.label}</span>
+                      </span>
+                    ))}
 
-              {project && (
-                <button
-                  type="button"
-                  className="composer-cap-item composer-cap-project"
-                  title={`点击复制项目路径：${project.rootPath}`}
-                  aria-label={`复制项目路径：${project.name}`}
-                  onClick={() => void onCopyProjectPath?.()}
-                >
-                  <Folder size={12} strokeWidth={1.85} />
-                  <span className="ellipsis">{project.name}</span>
-                </button>
-              )}
-
-              {project && project.vcsType !== 'none' && (
-                <button
-                  type="button"
-                  className={`composer-cap-item composer-cap-vcs vcs-${project.vcsType}${
-                    vcsDirtyCount > 0 ? ' is-dirty' : ''
-                  }`}
-                  title={
-                    vcsDirtyCount > 0
-                      ? `${project.vcsType.toUpperCase()} · ${vcsDirtyCount} 项未提交变更（点击在右侧工作台查看）`
-                      : `${project.vcsType.toUpperCase()} 版本控制（点击在右侧工作台打开）`
-                  }
-                  aria-label={`打开 ${project.vcsType.toUpperCase()} 变更面板`}
-                  onClick={() => onOpenVcsPanel?.()}
-                >
-                  <GitBranch size={11} strokeWidth={2} />
-                  <span>{project.vcsType.toUpperCase()}</span>
-                  {vcsDirtyCount > 0 && (
-                    <span className="composer-cap-dirty-count">{vcsDirtyCount}</span>
+                  {project && (
+                    <button
+                      type="button"
+                      className="composer-cap-item composer-cap-project"
+                      title={`点击复制项目路径：${project.rootPath}`}
+                      aria-label={`复制项目路径：${project.name}`}
+                      onClick={() => void onCopyProjectPath?.()}
+                    >
+                      <Folder size={12} strokeWidth={1.85} />
+                      <span className="ellipsis">{project.name}</span>
+                    </button>
                   )}
-                </button>
+
+                  {project && project.vcsType !== 'none' && (
+                    <button
+                      type="button"
+                      className={`composer-cap-item composer-cap-vcs vcs-${project.vcsType}${
+                        vcsDirtyCount > 0 ? ' is-dirty' : ''
+                      }`}
+                      title={
+                        vcsDirtyCount > 0
+                          ? `${project.vcsType.toUpperCase()} · ${vcsDirtyCount} 项未提交变更（点击在右侧工作台查看）`
+                          : `${project.vcsType.toUpperCase()} 版本控制（点击在右侧工作台打开）`
+                      }
+                      aria-label={`打开 ${project.vcsType.toUpperCase()} 变更面板`}
+                      onClick={() => onOpenVcsPanel?.()}
+                    >
+                      <GitBranch size={11} strokeWidth={2} />
+                      <span>{project.vcsType.toUpperCase()}</span>
+                      {vcsDirtyCount > 0 && (
+                        <span className="composer-cap-dirty-count">{vcsDirtyCount}</span>
+                      )}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1964,7 +2593,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                                   type="button"
                                   className="composer-queue-cutin-btn"
                                   disabled={
-                                    isWorkflowRunning ||
                                     isCompacting ||
                                     interruptingQueueItemId !== null
                                   }
@@ -2057,8 +2685,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
-          {/* Live Generating / Orchestrating / Compacting Status Strip */}
-          {(isSending || isWorkflowRunning || isCompacting) && (
+          {/* Live Generating / Compacting Status Strip */}
+          {(isSending || isCompacting) && (
             <div className="composer-status-strip" role="status">
               <div className="composer-status-strip-main">
                 <Loader2 size={12} className="spin composer-status-spinner" />
@@ -2069,9 +2697,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       : onEnqueue
                         ? '正在生成中 · 可继续输入并加入待发队列（Shift+Enter 换行）'
                         : '正在生成中 · 点击停止可中断（Enter 可继续起草换行）'
-                    : isCompacting
-                      ? '正在压缩上下文并生成 Checkpoint…'
-                      : '跨 Agent 编排运行中 · 完成后方可发送'}
+                    : '正在压缩上下文并生成 Checkpoint…'}
                 </span>
               </div>
               {isSending && (
@@ -2085,6 +2711,65 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <span>{aborting ? '中断中…' : '停止'}</span>
                 </button>
               )}
+            </div>
+          )}
+
+          {/* Active Edit-Resend Mode Strip (clears target & subsequent history on send) */}
+          {editResendState && (
+            <div className="composer-edit-resend-strip" role="status">
+              <div className="composer-edit-resend-strip-main">
+                <span className="composer-edit-resend-strip-icon" aria-hidden="true">
+                  <CornerUpLeft size={12} />
+                </span>
+                <strong>编辑重发</strong>
+                <span className="composer-edit-resend-strip-desc ellipsis">
+                  {isSending
+                    ? '当前回合进行中，请先停止或等待完成后再确认重发'
+                    : editResendState.followingCount > 0
+                      ? `发送后将清除该消息及后续 ${editResendState.followingCount} 条聊天记录并重新生成`
+                      : '发送后将替换该历史消息并重新生成'}
+                </span>
+              </div>
+              {onCancelEditResend && (
+                <button
+                  type="button"
+                  className="composer-edit-resend-strip-clear"
+                  title="退出编辑重发模式并恢复原草稿"
+                  aria-label="取消编辑重发"
+                  onClick={onCancelEditResend}
+                >
+                  <X size={11} />
+                  <span>取消</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Active Native Collaboration Mode Strip (1-line lightweight banner) */}
+          {isCollaborationModeActive && (
+            <div className="composer-collab-strip" role="status">
+              <div className="composer-collab-strip-main">
+                <span className={`composer-collab-strip-icon icon-${activeCollaborationMode.icon}`}>
+                  {renderCollabIcon(activeCollaborationMode.icon, 12)}
+                </span>
+                <strong>{activeCollaborationMode.title}</strong>
+                {activeCollaborationMode.badge && (
+                  <code className="composer-collab-strip-cmd">{activeCollaborationMode.badge}</code>
+                )}
+                <span className="composer-collab-strip-desc ellipsis">
+                  {activeCollaborationMode.description}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="composer-collab-strip-clear"
+                title="退出协作模式，恢复单 Agent"
+                aria-label="退出协作模式"
+                onClick={() => selectCollaborationMode(SINGLE_AGENT_MODE.id)}
+              >
+                <X size={11} />
+                <span>退出</span>
+              </button>
             </div>
           )}
 
@@ -2123,8 +2808,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     >
                       {thumb ? (
                         <img src={thumb} alt={att.fileName} className="composer-attachment-thumb" />
-                      ) : (
+                      ) : att.mimeType.startsWith('image/') ? (
                         <ImagePlus size={14} className="composer-attachment-fallback-icon" />
+                      ) : (
+                        <Paperclip size={14} className="composer-attachment-fallback-icon" />
                       )}
                       <span className="ellipsis composer-attachment-name">{att.fileName}</span>
                     </button>
@@ -2172,9 +2859,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             rows={1}
             className="composer-textarea"
             placeholder={
-              isWorkflowRunning
-                ? '跨 Agent 编排运行中，完成后可继续输入...'
-                : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件 · / 快捷命令 · 粘贴或拖入图片`
+              isCollaborationModeActive && activeCollaborationMode.command
+                ? `${activeCollaborationMode.title} (${activeCollaborationMode.command})：输入目标任务，自动附带指令发送…`
+                : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
             }
             value={value}
             onChange={handleTextChange}
@@ -2222,28 +2909,22 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             }}
           />
 
-          {/* Bottom Micro-Toolbar (Antigravity-inspired clean inline triggers) */}
+          {/* Bottom Micro-Toolbar (Codex / Antigravity-inspired clean inline triggers) */}
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
-              {/* Attach Image */}
+              {/* Unified + Action Menu (Image / @Context / /Commands / Skills / Plan Mode) */}
               <button
                 type="button"
-                className="composer-tool-btn composer-tool-icon"
-                title="添加图片附件（也支持直接 Ctrl+V 粘贴或拖入）"
-                onClick={() => fileInputRef.current?.click()}
+                className={`composer-tool-btn composer-tool-icon composer-plus-btn${
+                  plusPopoverOpen ? ' active' : ''
+                }`}
+                aria-haspopup="menu"
+                aria-expanded={plusPopoverOpen}
+                aria-label="添加图片、引用上下文或快捷操作"
+                title="添加图片、引用文件 (@)、命令与技能 (/)、规划模式"
+                onClick={togglePlusPopover}
               >
-                <ImagePlus size={14} />
-              </button>
-
-              {/* Quick @file trigger */}
-              <button
-                type="button"
-                className="composer-tool-btn composer-tool-icon"
-                title="引用项目文件 (@)"
-                disabled={!projectId}
-                onClick={insertAtTrigger}
-              >
-                <AtSign size={14} />
+                <Plus size={15} strokeWidth={2.1} />
               </button>
 
               {/* Inline Engine Trigger (direct switch on empty session; handoff switch after first turn) */}
@@ -2255,7 +2936,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   }`}
                   aria-haspopup={canSwitchEngineDirectly ? 'listbox' : 'dialog'}
                   aria-expanded={canSwitchEngineDirectly ? enginePopoverOpen : undefined}
-                  disabled={isSending || isWorkflowRunning || isCompacting}
+                  disabled={isSending || isCompacting}
                   title={
                     canSwitchEngineDirectly
                       ? `切换引擎（当前：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}，首条消息前可直接更改）`
@@ -2309,22 +2990,28 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 />
               </button>
 
-              {/* Workflow Orchestration Toggle */}
+              {/* Engine-Native Collaboration Mode Selector (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
               <button
                 type="button"
-                className={`composer-tool-btn ${workflowOpen ? 'active' : ''}`}
-                title="展开/收起跨 Agent 编排模板画布与交接文档"
-                onClick={onToggleWorkflow}
+                className={`composer-picker-trigger composer-collab-trigger${
+                  isCollaborationModeActive ? ' is-active' : ''
+                }${collabPopoverOpen ? ' open' : ''}`}
+                aria-haspopup="listbox"
+                aria-expanded={collabPopoverOpen}
+                title={
+                  isCollaborationModeActive
+                    ? `协作模式：${activeCollaborationMode.title}（${activeCollaborationMode.command}）· 点击切换或退出`
+                    : `协作模式：${activeCollaborationMode.title} · 点击切换蜂群、规划等原生模式`
+                }
+                onClick={toggleCollabPopover}
               >
-                {isWorkflowRunning ? (
-                  <span className="status-dot running" />
-                ) : (
-                  <GitFork size={13} />
-                )}
-                <span className="composer-workflow-label">编排</span>
-                {workflowBadgeCount > 0 && (
-                  <span className="badge composer-badge-compact">{workflowBadgeCount}</span>
-                )}
+                {renderCollabIcon(activeCollaborationMode.icon, 13)}
+                <span className="composer-collab-label">{activeCollaborationMode.label}</span>
+                <ChevronDown
+                  size={11}
+                  className={`composer-picker-chevron${collabPopoverOpen ? ' open' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
             </div>
 
@@ -2390,7 +3077,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 <button
                   type="button"
                   className={`composer-compact-quick-btn${isCompacting ? ' is-compacting' : ''}`}
-                  disabled={isSending || isWorkflowRunning || isCompacting}
+                  disabled={isSending || isCompacting}
                   title={
                     isCompacting
                       ? '正在压缩上下文并生成 Checkpoint…'
@@ -2419,7 +3106,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
               {isSending ? (
                 <div className="composer-running-actions">
-                  {onEnqueue && !isWorkflowRunning && !isCompacting && (
+                  {onEnqueue && !isCompacting && !editResendState && (
                     <button
                       type="button"
                       className="composer-enqueue-btn"
@@ -2463,15 +3150,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   title={
                     stagingCount > 0
                       ? '正在暂存图片附件，请稍候完成后发送'
-                      : isWorkflowRunning
-                        ? '当前会话正在执行跨 Agent 编排，完成后方可发送'
-                        : isCompacting
-                          ? '正在压缩上下文，完成后方可发送'
+                      : isCompacting
+                        ? '正在压缩上下文，完成后方可发送'
+                        : editResendState
+                          ? sendOnEnter
+                            ? '确认编辑并重发（将清除该消息及后续聊天记录）(Enter)'
+                            : '确认编辑并重发（将清除该消息及后续聊天记录）(Ctrl+Enter)'
                           : sendOnEnter
                             ? '发送 (Enter)'
                             : '发送 (Ctrl+Enter)'
                   }
-                  aria-label="发送消息"
+                  aria-label={editResendState ? '确认编辑并重发' : '发送消息'}
                   onClick={() => void onSend()}
                 >
                   <ArrowUp size={16} strokeWidth={2.4} />

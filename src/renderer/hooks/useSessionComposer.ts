@@ -22,6 +22,7 @@ import {
   mergeSeededPromptHistory,
   pruneOrphanPreviewUrls,
   readPersistedDrafts,
+  replaceSessionAttachmentsAndPreviews,
   shouldFlushPersistedDrafts,
   subscribeDraftClear,
   toDraftTextRecord,
@@ -237,6 +238,49 @@ export function useSessionComposer(
     []
   )
 
+  const replaceAttachments = useCallback(
+    (
+      targetSessionId: string,
+      nextList: readonly StagedAttachment[],
+      previewSnapshot: Record<string, string> = {}
+    ) => {
+      if (!targetSessionId) return
+      for (const att of nextList) {
+        submittingIdsRef.current.delete(att.id)
+      }
+      setAttachmentState((prev) =>
+        replaceSessionAttachmentsAndPreviews(
+          prev.filesBySession,
+          prev.previewUrls,
+          targetSessionId,
+          nextList,
+          previewSnapshot,
+          submittingIdsRef.current
+        )
+      )
+    },
+    []
+  )
+
+  const setAttachmentPreview = useCallback((attachmentId: string, dataUrl: string) => {
+    if (!attachmentId || !dataUrl) return
+    setAttachmentState((prev) => {
+      const stillReferenced =
+        submittingIdsRef.current.has(attachmentId) ||
+        Object.values(prev.filesBySession).some((list) =>
+          list.some((item) => item.id === attachmentId)
+        )
+      if (!stillReferenced || prev.previewUrls[attachmentId] === dataUrl) return prev
+      return {
+        ...prev,
+        previewUrls: {
+          ...prev.previewUrls,
+          [attachmentId]: dataUrl
+        }
+      }
+    })
+  }, [])
+
   const bumpStagingCount = useCallback((target: string, delta: 1 | -1) => {
     setStagingCountBySession((prev) => {
       const nextCount = Math.max(0, (prev[target] ?? 0) + delta)
@@ -394,6 +438,8 @@ export function useSessionComposer(
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     restoreAttachments,
+    replaceAttachments,
+    setAttachmentPreview,
     stageImageFiles,
     removeAttachment,
     handlePaste,

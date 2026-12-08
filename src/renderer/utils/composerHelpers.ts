@@ -1,4 +1,4 @@
-import type { StagedAttachment } from '@shared/types'
+import type { ChatMessage, StagedAttachment } from '@shared/types'
 
 export const DRAFT_STORAGE_KEY = 'patchbay.composer.drafts.v1'
 export const MAX_PERSISTED_DRAFTS = 30
@@ -236,6 +236,82 @@ export function mergeRestoredAttachmentsAndPreviews(
   return {
     filesBySession: nextFilesBySession,
     previewUrls: previewChanged ? nextPreviewUrls : currentPreviewUrls
+  }
+}
+
+/**
+ * Clones historical message attachments with fresh client-side IDs for composer refill,
+ * preserving absPath, fileName, mimeType, and size without colliding with in-flight IDs.
+ */
+export function cloneReusedAttachments(
+  attachments: readonly StagedAttachment[] | undefined,
+  nonce = String(Date.now())
+): StagedAttachment[] {
+  if (!attachments || attachments.length === 0) return []
+  return attachments.map((att, idx) => ({
+    ...att,
+    id: `reused-${nonce}-${idx}-${att.id.slice(0, 8)}`
+  }))
+}
+
+/**
+ * Replaces a session's composer attachments and preview URLs atomically while pruning
+ * preview entries no longer referenced by any session or protected submission.
+ */
+export function replaceSessionAttachmentsAndPreviews(
+  currentFilesBySession: Record<string, StagedAttachment[]>,
+  currentPreviewUrls: Record<string, string>,
+  sessionId: string,
+  nextAttachments: readonly StagedAttachment[],
+  nextPreviewMap: Record<string, string>,
+  protectedIds?: ReadonlySet<string>
+): {
+  filesBySession: Record<string, StagedAttachment[]>
+  previewUrls: Record<string, string>
+} {
+  const nextList = [...nextAttachments]
+  const nextFilesBySession: Record<string, StagedAttachment[]> = {
+    ...currentFilesBySession,
+    [sessionId]: nextList
+  }
+  const mergedPreviews: Record<string, string> = { ...currentPreviewUrls }
+  for (const att of nextList) {
+    const url = nextPreviewMap[att.id]
+    if (url) {
+      mergedPreviews[att.id] = url
+    }
+  }
+  const prunedPreviews = pruneOrphanPreviewUrls(mergedPreviews, nextFilesBySession, protectedIds)
+  return {
+    filesBySession: nextFilesBySession,
+    previewUrls: prunedPreviews
+  }
+}
+
+export interface EditResendTargetStats {
+  targetIndex: number
+  totalClearedCount: number
+  followingCount: number
+}
+
+/**
+ * Calculates how many messages in the session history will be cleared when editing and
+ * resending from the given user message ID.
+ */
+export function countMessagesClearedByEditResend(
+  messages: readonly Pick<ChatMessage, 'id' | 'role'>[],
+  messageId: string | null | undefined
+): EditResendTargetStats | null {
+  if (!messageId) return null
+  const targetIndex = messages.findIndex((m) => m.id === messageId)
+  if (targetIndex < 0) return null
+  const target = messages[targetIndex]
+  if (!target || target.role !== 'user') return null
+  const totalClearedCount = messages.length - targetIndex
+  return {
+    targetIndex,
+    totalClearedCount,
+    followingCount: Math.max(0, totalClearedCount - 1)
   }
 }
 

@@ -21,7 +21,6 @@ import {
   FileSearch,
   FileText,
   GitBranch,
-  ListOrdered,
   Loader2,
   Minimize2,
   MoreHorizontal,
@@ -44,7 +43,7 @@ import {
   isDangerousApproval,
   type QuickApprovalRuleDraft
 } from '@shared/approvalRules'
-import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
+import type { EngineId, ModelOption, RateLimitInfo, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import type {
@@ -66,7 +65,7 @@ import { useLayoutStore } from '../stores/layoutStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
-import { useWorkflowStore } from '../stores/workflowStore'
+import { useHandoffStore } from '../stores/handoffStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
@@ -123,6 +122,8 @@ import {
   type RenderSafeMarkdownOptions
 } from '../utils/safeMarkdown'
 import {
+  cloneReusedAttachments,
+  countMessagesClearedByEditResend,
   DEFAULT_SWITCH_CONTINUATION_PROMPT,
   formatHandoffBytes
 } from '../utils/composerHelpers'
@@ -133,16 +134,24 @@ import {
   type FollowUpDrainControllerDeps,
   type QueuedPromptItem
 } from '../utils/followUpQueueStore'
-import { summarizeWorkflowRun } from '../utils/workflowEventReducer'
-import { buildTurnOutline, type TurnOutlineItem } from '../utils/turnOutline'
+import {
+  applyCollaborationModeToPrompt,
+  resolveCollaborationMode,
+  SINGLE_AGENT_MODE
+} from '../utils/collaborationModes'
+import {
+  buildTurnOutline,
+  extractTurnReplyPreview,
+  resolveActiveTurnMessageId,
+  type TurnOutlineItem
+} from '../utils/turnOutline'
 import { AgentStepsCard } from './AgentStepsCard'
 import { HandoffDrawer } from './HandoffDrawer'
 import { HomeStage } from './HomeStage'
 import { ModalShell } from './ModalShell'
 import { PromptComposer } from './PromptComposer'
 import { SwitchEngineModal } from './SwitchEngineModal'
-import { TurnOutlinePopover } from './TurnOutlinePopover'
-import { WorkflowCanvas } from './WorkflowCanvas'
+import { TurnMinimapRail } from './TurnMinimapRail'
 
 const CHAT_MESSAGE_GAP = 18
 const STREAMING_RENDER_THROTTLE_MS = 80
@@ -1131,7 +1140,9 @@ interface ChatMessageCardProps {
   isSearchPulsing?: boolean
   isForking?: boolean
   forkDisabled?: boolean
-  onReusePrompt?: (text: string) => void
+  isEditResendTarget?: boolean
+  isPendingTruncate?: boolean
+  onReusePrompt?: (msg: ChatMessage) => void
   onForkFromMessage?: (messageId: string) => void
   onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
@@ -1152,6 +1163,8 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     isSearchPulsing = false,
     isForking = false,
     forkDisabled = false,
+    isEditResendTarget = false,
+    isPendingTruncate = false,
     onReusePrompt,
     onForkFromMessage,
     onSetFeedback,
@@ -1181,7 +1194,9 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
 
     const searchRowClass = `${isSearchMatch ? ' is-search-match' : ''}${
       isSearchActive ? ' is-search-active' : ''
-    }${isSearchPulsing ? ' is-search-pulse' : ''}`
+    }${isSearchPulsing ? ' is-search-pulse' : ''}${
+      isEditResendTarget ? ' is-edit-target' : ''
+    }${isPendingTruncate ? ' is-pending-truncate' : ''}`
 
     const handleCopy = async () => {
       const ok = await copyToClipboard(msg.content)
@@ -1272,12 +1287,12 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             />
           </div>
           <div className="msg-user-footer">
-            <span className="msg-user-time">{timeLabel}</span>
-            <div className="msg-user-actions">
+            <div className={`msg-user-actions${copied ? ' is-visible' : ''}`}>
               <button
                 type="button"
                 className="icon-btn icon-btn-sm"
-                title="复制内容"
+                title={copied ? '已复制' : '复制内容'}
+                aria-label={copied ? '已复制' : '复制内容'}
                 onClick={() => void handleCopy()}
               >
                 {copied ? <Check size={12} style={{ color: 'var(--green)' }} /> : <Copy size={12} />}
@@ -1287,12 +1302,14 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                   type="button"
                   className="icon-btn icon-btn-sm"
                   title="填回输入框编辑重发"
-                  onClick={() => onReusePrompt(msg.content)}
+                  aria-label="填回输入框编辑重发"
+                  onClick={() => onReusePrompt(msg)}
                 >
                   <CornerUpLeft size={12} />
                 </button>
               )}
             </div>
+            <span className="msg-user-time">{timeLabel}</span>
           </div>
         </div>
       )
@@ -1461,9 +1478,9 @@ export const ChatPane: React.FC = () => {
     selectedProjectId,
     settings,
     loading: workspaceLoading,
+    selectProject,
     selectSession,
     createSession,
-    selectProject,
     switchEmptySessionEngine,
     refreshWorkspace,
     updateSession,
@@ -1477,9 +1494,12 @@ export const ChatPane: React.FC = () => {
     modelsBySession,
     modelsByEngine,
     modelsLoadingByEngine,
+    rateLimitBySession,
     approvalsBySession,
     sendingBySession,
     turnStartedAtBySession,
+    liveSpeedBySession,
+    lastTurnSpeedBySession,
     resumingBySession,
     compactingBySession,
     compactedContextStaleBySession,
@@ -1504,9 +1524,9 @@ export const ChatPane: React.FC = () => {
     refreshSessionDiffs
   } = useWorkbenchStore()
   const workbenchByProject = useWorkbenchStore((s) => s.byProject)
+  const sessionDiffsBySession = useWorkbenchStore((s) => s.sessionDiffsBySession)
   const ensureRightVisible = useLayoutStore((s) => s.ensureRightVisible)
   const { openMenu, launchExternalIde } = useContextMenuStore()
-  const sessionDiffsBySession = useWorkbenchStore((s) => s.sessionDiffsBySession)
   const caps = useRemoteCapabilities()
   const remoteProfiles = useRemoteHostStore((s) => s.profiles)
   const activeRemoteProfileId = useRemoteHostStore((s) => s.activeProfileId)
@@ -1514,14 +1534,10 @@ export const ChatPane: React.FC = () => {
   const openRemoteConnectView = useRemoteHostStore((s) => s.openConnectView)
   const isLocalElectron = hasLocalIpcBridge()
   const {
-    runsBySession,
-    handoffsBySession,
-    abortingRunIdBySession,
-    loadSessionWorkflows,
-    abortWorkflow,
+    loadSessionHandoffs,
     openHandoffDrawer,
     closeHandoffDrawer
-  } = useWorkflowStore()
+  } = useHandoffStore()
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -1537,12 +1553,11 @@ export const ChatPane: React.FC = () => {
   const [tagDraft, setTagDraft] = useState('')
   const [tagSubmitting, setTagSubmitting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
-  const [outlineOpen, setOutlineOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
-  const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
-  const [exportOpts, setExportOpts] = useState({
   const [sessionChangesExpanded, setSessionChangesExpanded] = useState(false)
   const [openingReviewPath, setOpeningReviewPath] = useState<string | null>(null)
+  const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
+  const [exportOpts, setExportOpts] = useState({
     includeThinking: false,
     includeToolCalls: true,
     includeUsageHeader: true
@@ -1687,21 +1702,20 @@ export const ChatPane: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    if (!tagsOpen && !exportOpen && !outlineOpen && !moreMenuOpen) return
+    if (!tagsOpen && !exportOpen && !moreMenuOpen) return
     const onPointerDown = (e: MouseEvent) => {
       if (headerPopoverRootRef.current && headerPopoverRootRef.current.contains(e.target as Node)) {
         return
       }
       setTagsOpen(false)
       setExportOpen(false)
-      setOutlineOpen(false)
       setMoreMenuOpen(false)
     }
     window.addEventListener('mousedown', onPointerDown, true)
     return () => {
       window.removeEventListener('mousedown', onPointerDown, true)
     }
-  }, [tagsOpen, exportOpen, outlineOpen, moreMenuOpen])
+  }, [tagsOpen, exportOpen, moreMenuOpen])
 
   useEffect(() => {
     if (!tagsOpen && !exportOpen && !moreMenuOpen) return
@@ -1739,12 +1753,48 @@ export const ChatPane: React.FC = () => {
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     restoreAttachments,
+    replaceAttachments,
+    setAttachmentPreview,
     stageImageFiles,
     removeAttachment,
     handlePaste,
     history,
     pushHistory
   } = useSessionComposer(activeSessionId, handleComposerError, seededPromptHistory)
+
+  interface EditResendSessionState {
+    messageId: string
+    previewText: string
+    snapshotDraft: string
+    snapshotAttachments: StagedAttachment[]
+    snapshotPreviewUrls: Record<string, string>
+  }
+
+  const [editResendBySession, setEditResendBySession] = useState<
+    Record<string, EditResendSessionState | undefined>
+  >({})
+  const editResendBySessionRef = useRef(editResendBySession)
+  editResendBySessionRef.current = editResendBySession
+  const activeEditResend = activeSessionId ? editResendBySession[activeSessionId] ?? null : null
+  const activeEditResendStats = useMemo(
+    () =>
+      activeEditResend
+        ? countMessagesClearedByEditResend(messages, activeEditResend.messageId)
+        : null,
+    [messages, activeEditResend]
+  )
+
+  useEffect(() => {
+    if (!activeSessionId || !activeEditResend) return
+    if (!activeEditResendStats) {
+      setEditResendBySession((prev) => {
+        if (!prev[activeSessionId]) return prev
+        const next = { ...prev }
+        delete next[activeSessionId]
+        return next
+      })
+    }
+  }, [activeSessionId, activeEditResend, activeEditResendStats])
 
   // Per-session Follow-up Queue state & safe drain controller (P7.2)
   const queuedItemsBySession = useFollowUpQueueStore((s) => s.itemsBySession)
@@ -1773,8 +1823,6 @@ export const ChatPane: React.FC = () => {
           cs.recoverableErrorBySession[sid] || cs.errorBySession[sid] || sess?.status === 'error'
         )
       },
-      isWorkflowRunning: (sid) =>
-        (useWorkflowStore.getState().runsBySession[sid] ?? []).some((r) => r.status === 'running'),
       isCompacting: (sid) => Boolean(useChatStore.getState().compactingBySession[sid]),
       hasSession: (sid) => useWorkspaceStore.getState().sessions.some((s) => s.id === sid),
       sendQueuedPrompt: async (sid, item: QueuedPromptItem) => {
@@ -1856,7 +1904,7 @@ export const ChatPane: React.FC = () => {
     useFollowUpQueueStore.getState().pruneSessions(validIds)
   }, [settings, workspaceLoading, sessions])
 
-  const [workflowOpen, setWorkflowOpen] = useState(false)
+  const [collaborationModeBySession, setCollaborationModeBySession] = useState<Record<string, string>>({})
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
   const [lineage, setLineage] = useState<SessionLineage | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -1890,21 +1938,20 @@ export const ChatPane: React.FC = () => {
     setSearchQuery('')
     setActiveSearchIndex(-1)
     setSearchPulse(null)
-    setOutlineOpen(false)
     setMoreMenuOpen(false)
     setActiveOutlineMessageId(null)
     setInterruptingQueueItemId(null)
     setRestartingStalled(false)
     if (activeSessionId) {
       void loadSession(activeSessionId)
-      void loadSessionWorkflows(activeSessionId)
+      void loadSessionHandoffs(activeSessionId)
       closeHandoffDrawer()
       setSwitchModalOpen(false)
       setTagsOpen(false)
       setExportOpen(false)
       setEditingTitle(false)
     }
-  }, [activeSessionId, loadSession, loadSessionWorkflows, closeHandoffDrawer, clearChatNotice])
+  }, [activeSessionId, loadSession, loadSessionHandoffs, closeHandoffDrawer, clearChatNotice])
 
   const lineageSignature = useMemo(() => {
     if (!activeSessionId) return ''
@@ -1939,6 +1986,11 @@ export const ChatPane: React.FC = () => {
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
+  const liveSpeed = activeSessionId ? liveSpeedBySession[activeSessionId] : undefined
+  const lastCompletedSpeed = activeSessionId
+    ? lastTurnSpeedBySession[activeSessionId] ?? null
+    : null
+  const hasRunningToolCall = Boolean(streaming?.toolCalls.some((t) => t.status === 'running'))
   const defaultExpandThinking = settings?.chatBehavior?.defaultExpandThinking === true
   const defaultExpandTools = settings?.chatBehavior?.defaultExpandTools === true
 
@@ -2075,6 +2127,14 @@ export const ChatPane: React.FC = () => {
   }, [streamTurnKey, defaultExpandThinking, defaultExpandTools])
 
   const throttledStreamingText = useThrottledStreamingText(streaming?.text ?? '')
+  const streamingReplyPreview = useMemo(() => {
+    if (!streaming) return ''
+    if (throttledStreamingText) {
+      const preview = extractTurnReplyPreview(throttledStreamingText)
+      if (preview) return preview
+    }
+    return resolveStreamingPhaseLabel(streaming)
+  }, [streaming, throttledStreamingText])
   const streamExpandedCodeBlocks = streamCodeScopeId
     ? expandedCodeBlocksByMsg[streamCodeScopeId]
     : undefined
@@ -2216,16 +2276,26 @@ export const ChatPane: React.FC = () => {
         : recoverableError && recoverableError.recoverable === false
           ? '不可恢复错误'
           : '会话错误'
-  const sessionRuns = activeSessionId ? runsBySession[activeSessionId] ?? [] : []
-  const sessionHandoffs = activeSessionId ? handoffsBySession[activeSessionId] ?? [] : []
-  const abortingRunId = activeSessionId ? abortingRunIdBySession[activeSessionId] ?? null : null
-  const runningWorkflow = useMemo(
-    () => sessionRuns.find((r) => r.status === 'running') ?? null,
-    [sessionRuns]
+  const activeCollaborationMode = useMemo(
+    () =>
+      activeSession
+        ? resolveCollaborationMode(
+            activeSession.engine,
+            collaborationModeBySession[activeSession.id]
+          )
+        : SINGLE_AGENT_MODE,
+    [activeSession, collaborationModeBySession]
   )
-  const runningWorkflowSummary = useMemo(
-    () => (runningWorkflow ? summarizeWorkflowRun(runningWorkflow) : null),
-    [runningWorkflow]
+  const handleCollaborationModeChange = useCallback(
+    (modeId: string) => {
+      if (!activeSession) return
+      const resolved = resolveCollaborationMode(activeSession.engine, modeId)
+      setCollaborationModeBySession((prev) => ({
+        ...prev,
+        [activeSession.id]: resolved.id
+      }))
+    },
+    [activeSession]
   )
 
   const getMessageKey = useCallback((index: number) => messages[index]?.id ?? String(index), [messages])
@@ -2484,6 +2554,10 @@ export const ChatPane: React.FC = () => {
     twoStageBottomActiveRef.current = true
     programmaticScrollRef.current = true
     setShowScrollBottom(false)
+    if (turnOutlineItems.length > 0) {
+      const lastTurnId = turnOutlineItems[turnOutlineItems.length - 1]!.messageId
+      setActiveOutlineMessageId((prev) => (prev === lastTurnId ? prev : lastTurnId))
+    }
 
     // Stage 1: jump near tail so virtualizer mounts bottom messages & triggers ResizeObserver
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight
@@ -2525,7 +2599,7 @@ export const ChatPane: React.FC = () => {
       }
     }
     twoStageBottomRafRef.current = window.requestAnimationFrame(converge)
-  }, [activeSessionId, cancelScrollAnimations, syncVirtualScrollNow])
+  }, [activeSessionId, cancelScrollAnimations, syncVirtualScrollNow, turnOutlineItems])
 
   // Lightweight in-session search (Ctrl+F)
   const searchMatches = useMemo(
@@ -2558,11 +2632,71 @@ export const ChatPane: React.FC = () => {
     }, SEARCH_PULSE_DURATION_MS)
   }, [])
 
-  useEffect(() => {
-    if (outlineOpen && turnOutlineItems.length === 0) {
-      setOutlineOpen(false)
+  const activeOutlineRafRef = useRef<number | null>(null)
+
+  const messageIndexById = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i]
+      if (m) map.set(m.id, i)
     }
-  }, [outlineOpen, turnOutlineItems.length])
+    return map
+  }, [messages])
+
+  const syncActiveOutlineTurnNow = useCallback(() => {
+    if (turnOutlineItems.length === 0) {
+      setActiveOutlineMessageId(null)
+      return
+    }
+    const el = scrollRef.current
+    if (!el || isNearBottomRef.current) {
+      const bottomId = resolveActiveTurnMessageId(
+        turnOutlineItems,
+        Math.max(0, messages.length - 1),
+        true
+      )
+      setActiveOutlineMessageId((prev) => (prev === bottomId ? prev : bottomId))
+      return
+    }
+    const containerRect = el.getBoundingClientRect()
+    const probeY = containerRect.top + Math.min(96, Math.max(24, containerRect.height * 0.18))
+    const nodes = el.querySelectorAll<HTMLElement>('[data-msg-id]')
+    let visibleMsgId: string | null = null
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect()
+      if (rect.bottom > probeY) {
+        visibleMsgId = node.dataset.msgId ?? null
+        break
+      }
+    }
+    const visibleIdx =
+      visibleMsgId !== null
+        ? (messageIndexById.get(visibleMsgId) ?? messageRange.startIndex)
+        : messageRange.startIndex
+    const nextId = resolveActiveTurnMessageId(turnOutlineItems, visibleIdx, false)
+    setActiveOutlineMessageId((prev) => (prev === nextId ? prev : nextId))
+  }, [turnOutlineItems, messages.length, messageIndexById, messageRange.startIndex])
+
+  const scheduleSyncActiveOutlineTurn = useCallback(() => {
+    if (activeOutlineRafRef.current !== null) return
+    activeOutlineRafRef.current = window.requestAnimationFrame(() => {
+      activeOutlineRafRef.current = null
+      syncActiveOutlineTurnNow()
+    })
+  }, [syncActiveOutlineTurnNow])
+
+  useEffect(() => {
+    syncActiveOutlineTurnNow()
+  }, [syncActiveOutlineTurnNow])
+
+  useEffect(() => {
+    return () => {
+      if (activeOutlineRafRef.current !== null) {
+        window.cancelAnimationFrame(activeOutlineRafRef.current)
+        activeOutlineRafRef.current = null
+      }
+    }
+  }, [])
 
   const jumpToMessageIndex = useCallback(
     (
@@ -2648,7 +2782,6 @@ export const ChatPane: React.FC = () => {
 
   const handleSelectOutlineTurn = useCallback(
     (item: TurnOutlineItem) => {
-      setOutlineOpen(false)
       setActiveOutlineMessageId(item.messageId)
       jumpToMessageIndex(item.messageIndex, item.messageId, 'start', true)
     },
@@ -2673,7 +2806,6 @@ export const ChatPane: React.FC = () => {
   const openSearch = useCallback(() => {
     setTagsOpen(false)
     setExportOpen(false)
-    setOutlineOpen(false)
     setMoreMenuOpen(false)
     setSearchOpen(true)
     window.requestAnimationFrame(() => {
@@ -2730,8 +2862,6 @@ export const ChatPane: React.FC = () => {
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
 
-  const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
-    async (rawPath, range) => {
   const activeSessionDiffs = activeSessionId ? sessionDiffsBySession[activeSessionId] : undefined
   const pendingDiffsSummary = useMemo(
     () => summarizePendingSessionDiffs(activeSessionDiffs),
@@ -2810,6 +2940,8 @@ export const ChatPane: React.FC = () => {
       })
   }, [activeProject, activeSession, pendingDiffsSummary.firstRelPath])
 
+  const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
+    async (rawPath, range) => {
       if (!activeProject) {
         showChatNotice('error', '请先选择文件所属项目')
         return
@@ -3158,14 +3290,21 @@ export const ChatPane: React.FC = () => {
       !activeSession ||
       (!promptText.trim() && attachments.length === 0) ||
       isSending ||
-      runningWorkflow ||
       stagingCount > 0
     ) {
       return
     }
     const sessionId = activeSession.id
     const submittedRaw = promptText
-    const text = submittedRaw.trim() || '请查看附带的图片'
+    const prevCollabMode = activeCollaborationMode
+    const prevEditResend = editResendBySessionRef.current[sessionId] ?? null
+    const rewindFromMessageId =
+      prevEditResend &&
+      countMessagesClearedByEditResend(messages, prevEditResend.messageId) !== null
+        ? prevEditResend.messageId
+        : undefined
+    const baseText = submittedRaw.trim() || '请查看附带的图片'
+    const text = applyCollaborationModeToPrompt(baseText, prevCollabMode)
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const previewSnapshot: Record<string, string> = {}
@@ -3183,16 +3322,34 @@ export const ChatPane: React.FC = () => {
     }
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
     setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
+    if (prevEditResend) {
+      setEditResendBySession((prev) => {
+        if (!prev[sessionId]) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    }
+    if (prevCollabMode.id !== SINGLE_AGENT_MODE.id) {
+      setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: SINGLE_AGENT_MODE.id }))
+    }
     drainControllerRef.current?.markSessionRunning(sessionId)
     const ok = await sendPrompt({
       sessionId,
       text,
       mode: activeSession.mode,
       model: activeSession.model,
-      attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+      attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+      rewindFromMessageId
     })
     if (!ok) {
       setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
+      if (prevEditResend) {
+        setEditResendBySession((prev) => ({ ...prev, [sessionId]: prevEditResend }))
+      }
+      if (prevCollabMode.id !== SINGLE_AGENT_MODE.id) {
+        setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: prevCollabMode.id }))
+      }
       if (currentAttachments.length > 0) {
         restoreAttachments(sessionId, currentAttachments, previewSnapshot)
       }
@@ -3202,14 +3359,26 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleEnqueueFollowUp = useCallback(() => {
-    if (!activeSession || !isSending || runningWorkflow || isCompacting || stagingCount > 0) {
+    if (!activeSession || !isSending || isCompacting || stagingCount > 0) {
       return
     }
     const sessionId = activeSession.id
+    if (editResendBySessionRef.current[sessionId]) {
+      pushToast({
+        id: `edit-resend-busy-${sessionId}`,
+        tone: 'info',
+        message: '当前处于编辑重发模式，请先停止或等待当前回合完成后再重发',
+        durationMs: 2600
+      })
+      return
+    }
     const submittedRaw = promptText
-    const text = submittedRaw.trim()
+    const rawTrimmed = submittedRaw.trim()
     const currentAttachments = [...attachments]
-    if (!text && currentAttachments.length === 0) return
+    if (!rawTrimmed && currentAttachments.length === 0) return
+    const text = rawTrimmed
+      ? applyCollaborationModeToPrompt(rawTrimmed, activeCollaborationMode)
+      : ''
 
     const { item, trimmedCount } = useFollowUpQueueStore.getState().enqueue(sessionId, {
       text,
@@ -3218,6 +3387,9 @@ export const ChatPane: React.FC = () => {
     if (!item) return
 
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+    if (activeCollaborationMode.id !== SINGLE_AGENT_MODE.id) {
+      setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: SINGLE_AGENT_MODE.id }))
+    }
     if (currentAttachments.length > 0) {
       const queuedIds = new Set(currentAttachments.map((a) => a.id))
       setAttachments((prev) => prev.filter((a) => !queuedIds.has(a.id)), sessionId)
@@ -3233,8 +3405,8 @@ export const ChatPane: React.FC = () => {
     })
   }, [
     activeSession,
+    activeCollaborationMode,
     isSending,
-    runningWorkflow,
     isCompacting,
     stagingCount,
     promptText,
@@ -3375,9 +3547,7 @@ export const ChatPane: React.FC = () => {
       messages.length === 0 &&
       !activeSession.externalSessionId &&
       !isSending &&
-      !runningWorkflow &&
-      !isCompacting &&
-      sessionRuns.length === 0
+      !isCompacting
   )
 
   const handleSwitchEmptyEngine = async (targetEngine: EngineId) => {
@@ -3400,7 +3570,7 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleTriggerCompact = useCallback(async () => {
-    if (!activeSession || isSending || runningWorkflow || isCompacting) return
+    if (!activeSession || isSending || isCompacting) return
     const sessionId = activeSession.id
     const ok = await triggerCompact(sessionId)
     if (ok) {
@@ -3417,10 +3587,10 @@ export const ChatPane: React.FC = () => {
         })
       }
     }
-  }, [activeSession, isSending, runningWorkflow, isCompacting, triggerCompact, showChatNotice])
+  }, [activeSession, isSending, isCompacting, triggerCompact, showChatNotice])
 
   const handleResumeSession = async () => {
-    if (!activeSession || isResuming || isSending || runningWorkflow) return
+    if (!activeSession || isResuming || isSending) return
     const ok = await resumeSession(activeSession.id)
     if (ok) {
       showChatNotice('success', '已重启底层 CLI 并恢复会话连接，可继续发送指令。', 4000)
@@ -3457,13 +3627,10 @@ export const ChatPane: React.FC = () => {
     if (!activeSession) return
     switch (commandId) {
       case 'compact':
-        if (!isSending && !runningWorkflow && !isCompacting) void handleTriggerCompact()
+        if (!isSending && !isCompacting) void handleTriggerCompact()
         break
       case 'switch':
-        if (!isSending && !runningWorkflow && !isCompacting) setSwitchModalOpen(true)
-        break
-      case 'workflow':
-        setWorkflowOpen((v) => !v)
+        if (!isSending && !isCompacting) setSwitchModalOpen(true)
         break
       case 'export':
         if (messages.length === 0) {
@@ -3486,6 +3653,9 @@ export const ChatPane: React.FC = () => {
         break
       case 'usage':
         openSettingsTab('usage')
+        break
+      case 'settings':
+        openSettingsTab('general')
         break
       case 'new':
         if (activeProject) {
@@ -3530,31 +3700,178 @@ export const ChatPane: React.FC = () => {
 
   const promptTextRef = useRef(promptText)
   promptTextRef.current = promptText
+  const attachmentsRef = useRef(attachments)
+  attachmentsRef.current = attachments
+  const previewUrlsRef = useRef(previewUrls)
+  previewUrlsRef.current = previewUrls
 
   const applyPromptWithDraftConfirm = useCallback(
     async (nextText: string) => {
       const current = promptTextRef.current.trim()
-      if (current && current !== nextText.trim()) {
+      const currentAtts = attachmentsRef.current
+      if ((current && current !== nextText.trim()) || currentAtts.length > 0) {
         const confirmed = await confirmAction({
           title: '替换当前草稿？',
-          message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
+          message: '输入框中已有未发送的内容或附件，是否替换为选中的提示词？',
           confirmLabel: '替换草稿',
           cancelLabel: '保留当前草稿',
           tone: 'primary'
         })
         if (!confirmed) return
       }
+      if (activeSessionId) {
+        replaceAttachments(activeSessionId, [])
+        setEditResendBySession((prev) => {
+          if (!prev[activeSessionId]) return prev
+          const next = { ...prev }
+          delete next[activeSessionId]
+          return next
+        })
+      }
       setPromptText(nextText)
       setFocusSignal((n) => n + 1)
     },
-    [setPromptText]
+    [activeSessionId, replaceAttachments, setPromptText]
   )
 
+  const handleCancelEditResend = useCallback(() => {
+    if (!activeSessionId) return
+    const existing = editResendBySessionRef.current[activeSessionId]
+    if (!existing) return
+    setEditResendBySession((prev) => {
+      if (!prev[activeSessionId]) return prev
+      const next = { ...prev }
+      delete next[activeSessionId]
+      return next
+    })
+    setPromptText(existing.snapshotDraft, activeSessionId)
+    replaceAttachments(
+      activeSessionId,
+      existing.snapshotAttachments,
+      existing.snapshotPreviewUrls
+    )
+    setFocusSignal((n) => n + 1)
+  }, [activeSessionId, replaceAttachments, setPromptText])
+
   const handleReusePrompt = useCallback(
-    (text: string) => {
-      void applyPromptWithDraftConfirm(text)
+    (msg: ChatMessage) => {
+      const targetSessionId = activeSessionId
+      if (!targetSessionId || msg.role !== 'user') return
+      void (async () => {
+        const currentText = promptTextRef.current.trim()
+        const currentAtts = attachmentsRef.current
+        const nextText = msg.content
+        const nextAttPaths = (msg.attachments ?? []).map((a) => a.absPath)
+        const currentAttPaths = currentAtts.map((a) => a.absPath)
+        const attachmentsDiffer =
+          currentAttPaths.length !== nextAttPaths.length ||
+          currentAttPaths.some((p, i) => p !== nextAttPaths[i])
+        const hasDraftToProtect =
+          (currentText.length > 0 || currentAtts.length > 0) &&
+          (currentText !== nextText.trim() || attachmentsDiffer)
+        if (hasDraftToProtect) {
+          const confirmed = await confirmAction({
+            title: '替换当前草稿？',
+            message: '输入框中已有未发送的内容或附件，是否替换为选中的历史消息进行编辑重发？',
+            confirmLabel: '替换并编辑重发',
+            cancelLabel: '保留当前草稿',
+            tone: 'primary'
+          })
+          if (!confirmed) return
+        }
+
+        const existingEdit = editResendBySessionRef.current[targetSessionId]
+        const snapshotDraft = existingEdit ? existingEdit.snapshotDraft : promptTextRef.current
+        const snapshotAttachments = existingEdit
+          ? existingEdit.snapshotAttachments
+          : [...attachmentsRef.current]
+        const snapshotPreviewUrls = existingEdit
+          ? existingEdit.snapshotPreviewUrls
+          : (() => {
+              const map: Record<string, string> = {}
+              for (const att of attachmentsRef.current) {
+                const url = previewUrlsRef.current[att.id]
+                if (url) map[att.id] = url
+              }
+              return map
+            })()
+
+        const reusedAttachments = cloneReusedAttachments(msg.attachments)
+        const initialPreviews: Record<string, string> = {}
+        const keptAttachments: StagedAttachment[] = []
+        const pendingImageLoads: StagedAttachment[] = []
+        let missingImageCount = 0
+
+        for (const att of reusedAttachments) {
+          if (att.mimeType.startsWith('image/')) {
+            const cached = getCachedSessionAttachmentPreview(targetSessionId, att.absPath)
+            if (typeof cached === 'string' && cached) {
+              initialPreviews[att.id] = cached
+              keptAttachments.push(att)
+            } else if (cached === null) {
+              missingImageCount++
+            } else {
+              keptAttachments.push(att)
+              pendingImageLoads.push(att)
+            }
+          } else {
+            keptAttachments.push(att)
+          }
+        }
+
+        setPromptText(nextText, targetSessionId)
+        replaceAttachments(targetSessionId, keptAttachments, initialPreviews)
+        setEditResendBySession((prev) => ({
+          ...prev,
+          [targetSessionId]: {
+            messageId: msg.id,
+            previewText: nextText.trim().slice(0, 80),
+            snapshotDraft,
+            snapshotAttachments,
+            snapshotPreviewUrls
+          }
+        }))
+        setFocusSignal((n) => n + 1)
+
+        if (missingImageCount > 0) {
+          pushToast({
+            id: `reuse-missing-attachments-${targetSessionId}`,
+            tone: 'warn',
+            message: `有 ${missingImageCount} 个历史图片附件的临时文件已清理，未能带回输入框`,
+            durationMs: 3200
+          })
+        }
+
+        const reader = transport.readSessionAttachment?.bind(transport)
+        if (reader && pendingImageLoads.length > 0) {
+          for (const att of pendingImageLoads) {
+            void loadSessionAttachmentPreview(targetSessionId, att, reader).then((dataUrl) => {
+              if (typeof dataUrl === 'string' && dataUrl) {
+                setAttachmentPreview(att.id, dataUrl)
+              } else if (dataUrl === null) {
+                const stillInComposer = attachmentsRef.current.some((item) => item.id === att.id)
+                if (stillInComposer) {
+                  removeAttachment(att.id, targetSessionId)
+                  pushToast({
+                    id: `reuse-missing-attachment-${att.id}`,
+                    tone: 'warn',
+                    message: `历史图片「${att.fileName}」临时文件已清理，已自动跳过`,
+                    durationMs: 3000
+                  })
+                }
+              }
+            })
+          }
+        }
+      })()
     },
-    [applyPromptWithDraftConfirm]
+    [
+      activeSessionId,
+      removeAttachment,
+      replaceAttachments,
+      setAttachmentPreview,
+      setPromptText
+    ]
   )
 
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null)
@@ -3606,6 +3923,55 @@ export const ChatPane: React.FC = () => {
   const activeProjectVcsDirtyCount = activeProject
     ? workbenchByProject[activeProject.id]?.vcsStatus?.length ?? 0
     : 0
+
+  const hasConversation = Boolean(
+    activeSession &&
+      (messages.length > 0 ||
+        isSending ||
+        Boolean(streaming) ||
+        Boolean(activeSession.externalSessionId) ||
+        (usageSummary?.turnCount ?? 0) > 0)
+  )
+
+  const [engineRateLimitByEngine, setEngineRateLimitByEngine] = useState<
+    Partial<Record<EngineId, RateLimitInfo | null>>
+  >({})
+
+  useEffect(() => {
+    if (!hasConversation || !activeSession) return
+    let cancelled = false
+    void transport
+      .getEngineQuotas()
+      .then((snapshots) => {
+        if (cancelled) return
+        const next: Partial<Record<EngineId, RateLimitInfo | null>> = {}
+        for (const snap of snapshots) {
+          next[snap.engine] = snap.rateLimit ?? null
+        }
+        setEngineRateLimitByEngine(next)
+      })
+      .catch(() => {
+        // Non-fatal: quota display falls back gracefully when unavailable
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [hasConversation, activeSession?.engine, usageSummary?.turnCount])
+
+  const activeRateLimit = activeSession
+    ? rateLimitBySession[activeSession.id] ?? engineRateLimitByEngine[activeSession.engine] ?? null
+    : null
+
+  const composerTokenSpeedSource = useMemo(
+    () => ({
+      turnStartedAt,
+      liveSpeed,
+      hasRunningToolCall,
+      lastCompletedSpeed,
+      messages
+    }),
+    [turnStartedAt, liveSpeed, hasRunningToolCall, lastCompletedSpeed, messages]
+  )
 
   const composerHostContext = useMemo(() => {
     if (!caps.isRemote) {
@@ -3766,7 +4132,6 @@ export const ChatPane: React.FC = () => {
                   setTagsOpen((v) => !v)
                   setExportOpen(false)
                   setSearchOpen(false)
-                  setOutlineOpen(false)
                   setMoreMenuOpen(false)
                 }}
               >
@@ -3785,30 +4150,6 @@ export const ChatPane: React.FC = () => {
           </div>
 
           <div className="chat-header-right">
-            {turnOutlineItems.length > 0 && (
-              <button
-                type="button"
-                className={`ghost chat-outline-toggle ${outlineOpen ? 'is-active' : ''}`}
-                title={`长会话轮次大纲（共 ${turnOutlineItems.length} 轮，支持快筛与键盘跳转）`}
-                aria-label={`大纲（${turnOutlineItems.length}）`}
-                aria-haspopup="listbox"
-                aria-expanded={outlineOpen}
-                onClick={() => {
-                  const nextOpen = !outlineOpen
-                  setOutlineOpen(nextOpen)
-                  setTagsOpen(false)
-                  setExportOpen(false)
-                  setMoreMenuOpen(false)
-                  if (nextOpen) {
-                    setSearchOpen(false)
-                  }
-                }}
-              >
-                <ListOrdered size={13} />
-                <span>大纲（{turnOutlineItems.length}）</span>
-              </button>
-            )}
-
             {(messages.length > 0 || searchOpen) && (
               <button
                 type="button"
@@ -3839,7 +4180,6 @@ export const ChatPane: React.FC = () => {
                 const nextOpen = !moreMenuOpen
                 setMoreMenuOpen(nextOpen)
                 if (nextOpen) {
-                  setOutlineOpen(false)
                   setTagsOpen(false)
                   setExportOpen(false)
                 }
@@ -3862,7 +4202,6 @@ export const ChatPane: React.FC = () => {
                 setTagsOpen(true)
                 setExportOpen(false)
                 setSearchOpen(false)
-                setOutlineOpen(false)
               }}
             >
               <Tag size={13} />
@@ -3876,7 +4215,7 @@ export const ChatPane: React.FC = () => {
               type="button"
               role="menuitem"
               className="chat-more-menu-item"
-              disabled={Boolean(runningWorkflow) || isSending}
+              disabled={isSending}
               title="生成跨引擎交接包并切换引擎继续（原会话保持独立）"
               onClick={() => {
                 setMoreMenuOpen(false)
@@ -3903,7 +4242,6 @@ export const ChatPane: React.FC = () => {
                 setExportOpen(true)
                 setTagsOpen(false)
                 setSearchOpen(false)
-                setOutlineOpen(false)
               }}
             >
               <Download size={13} />
@@ -3912,15 +4250,6 @@ export const ChatPane: React.FC = () => {
             </button>
           </div>
         )}
-
-        {/* Long-Session Turn Outline Popover (P7.4) */}
-        <TurnOutlinePopover
-          open={outlineOpen}
-          items={turnOutlineItems}
-          activeMessageId={activeOutlineMessageId}
-          onSelect={handleSelectOutlineTurn}
-          onClose={() => setOutlineOpen(false)}
-        />
 
         {/* Lightweight In-Session Search Bar (Ctrl+F) */}
         {searchOpen && (
@@ -4352,53 +4681,10 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
-      {/* Compact Running Workflow Banner when Canvas is collapsed */}
-      {!workflowOpen && runningWorkflow && runningWorkflowSummary && (
-        <div className="wf-mini-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <span className="status-dot running" />
-            <strong className="ellipsis">编排运行中：{runningWorkflow.templateName}</strong>
-            <span className="badge">
-              {runningWorkflowSummary.completedSteps}/{runningWorkflowSummary.totalSteps} 步
-            </span>
-            {approvals.length > 0 && (
-              <span className="badge wf-status-approval">
-                <ShieldAlert size={10} />
-                <span>等待审批 ({approvals.length})</span>
-              </span>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            <button type="button" onClick={() => setWorkflowOpen(true)}>
-              展开画布
-            </button>
-            <button
-              type="button"
-              className="danger"
-              disabled={abortingRunId === runningWorkflow.runId}
-              onClick={() => void abortWorkflow(activeSession.id, runningWorkflow.runId)}
-            >
-              {abortingRunId === runningWorkflow.runId ? '中止中…' : '中止'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Cross-Agent Workflow Orchestration Canvas */}
-      {workflowOpen && (
-        <WorkflowCanvas
-          sessionId={activeSession.id}
-          isChatSending={isSending}
-          pendingApprovalCount={approvals.length}
-          draftPrompt={promptText}
-          onClose={() => setWorkflowOpen(false)}
-        />
-      )}
-
       {/* Virtualized Conversation Stream */}
       <div className="chat-scroll-wrap">
         <div
-          className="scroll-area chat-messages"
+          className={`scroll-area chat-messages${turnOutlineItems.length > 0 ? ' has-turn-rail' : ''}`}
           ref={scrollRef}
           onWheel={(e) => {
             if (e.deltaY < 0) {
@@ -4439,6 +4725,7 @@ export const ChatPane: React.FC = () => {
                   })
                 )
                 captureScrollAnchor(activeSessionId)
+                scheduleSyncActiveOutlineTurn()
               }
               lastScrollTopRef.current = curTop
             }
@@ -4493,7 +4780,15 @@ export const ChatPane: React.FC = () => {
                     paddingBottom: virtualPaddingBottom
                   }}
                 >
-                  {visibleMessages.map((msg) => (
+                  {visibleMessages.map((msg, localIdx) => {
+                    const absoluteIdx = messageRange.startIndex + localIdx
+                    const isEditResendTarget =
+                      activeEditResendStats !== null &&
+                      absoluteIdx === activeEditResendStats.targetIndex
+                    const isPendingTruncate =
+                      activeEditResendStats !== null &&
+                      absoluteIdx > activeEditResendStats.targetIndex
+                    return (
                     <div key={msg.id} data-msg-id={msg.id} ref={measureMessageEl(msg.id)}>
                       <ChatMessageCard
                         msg={msg}
@@ -4508,6 +4803,8 @@ export const ChatPane: React.FC = () => {
                         isSearchPulsing={searchPulse?.messageId === msg.id}
                         isForking={forkingMessageId === msg.id}
                         forkDisabled={forkingMessageId !== null}
+                        isEditResendTarget={isEditResendTarget}
+                        isPendingTruncate={isPendingTruncate}
                         onReusePrompt={handleReusePrompt}
                         onForkFromMessage={handleForkFromMessage}
                         onSetFeedback={handleSetMessageFeedback}
@@ -4515,7 +4812,8 @@ export const ChatPane: React.FC = () => {
                         onOpenAttachmentLightbox={handleOpenAttachmentLightbox}
                       />
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
 
@@ -4639,7 +4937,7 @@ export const ChatPane: React.FC = () => {
                         <button
                           type="button"
                           className="primary"
-                          disabled={isResuming || isSending || Boolean(runningWorkflow)}
+                          disabled={isResuming || isSending}
                           title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
                           onClick={() => void handleResumeSession()}
                           style={{ flexShrink: 0 }}
@@ -4666,6 +4964,16 @@ export const ChatPane: React.FC = () => {
           )}
         </div>
 
+        {turnOutlineItems.length > 0 && (
+          <TurnMinimapRail
+            items={turnOutlineItems}
+            activeMessageId={activeOutlineMessageId}
+            isStreamingLastTurn={Boolean(streaming || isSending)}
+            streamingReplyPreview={streamingReplyPreview}
+            onSelect={handleSelectOutlineTurn}
+          />
+        )}
+
         {showScrollBottom && (
           <button
             type="button"
@@ -4678,11 +4986,6 @@ export const ChatPane: React.FC = () => {
         )}
       </div>
 
-      {/* Cursor / Codex / Antigravity Grade Floating Composer */}
-      <PromptComposer
-        session={activeSession}
-        projectId={activeProject?.id ?? null}
-        project={activeProject}
       {/* Session Pending Changes Review Strip (Antigravity-style summary bar + one-click Review) */}
       {activeProject && pendingDiffsSummary.fileCount > 0 && pendingDiffsSummary.firstRelPath && (
         <div className="session-changes-dock" aria-label="当前会话待审阅变更">
@@ -4834,8 +5137,16 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
+      {/* Cursor / Codex / Antigravity Grade Floating Composer */}
+      <PromptComposer
+        session={activeSession}
+        projectId={activeProject?.id ?? null}
+        project={activeProject}
         vcsDirtyCount={activeProjectVcsDirtyCount}
         hostContext={composerHostContext}
+        hasConversation={hasConversation}
+        tokenSpeedSource={composerTokenSpeedSource}
+        rateLimit={activeRateLimit}
         onOpenRemoteHost={isLocalElectron ? openRemoteConnectView : undefined}
         onCopyProjectPath={activeProject ? handleCopyActiveProjectPath : undefined}
         onOpenVcsPanel={
@@ -4866,9 +5177,8 @@ export const ChatPane: React.FC = () => {
         isSending={isSending}
         isCompacting={isCompacting}
         canExport={messages.length > 0}
-        isWorkflowRunning={Boolean(runningWorkflow)}
-        workflowOpen={workflowOpen}
-        workflowBadgeCount={sessionRuns.length > 0 ? sessionRuns.length : sessionHandoffs.length}
+        collaborationModeId={activeCollaborationMode.id}
+        onCollaborationModeChange={handleCollaborationModeChange}
         canUseAutoMode={caps.canUseAutoMode}
         autoModeReason={caps.autoModeReason}
         canUseTurboMode={caps.canUseTurboMode}
@@ -4889,7 +5199,6 @@ export const ChatPane: React.FC = () => {
         onModelChange={handleModelChange}
         canSwitchEngineDirectly={canSwitchEngineDirectly}
         onSwitchEmptyEngine={handleSwitchEmptyEngine}
-        onToggleWorkflow={() => setWorkflowOpen((v) => !v)}
         onCompactContext={handleTriggerCompact}
         onOpenSwitchEngine={() => setSwitchModalOpen(true)}
         onOpenContextSettings={() => openSettingsTab('context')}
@@ -4904,9 +5213,20 @@ export const ChatPane: React.FC = () => {
         }
         onSlashCommand={handleSlashCommand}
         focusSignal={focusSignal}
+        editResendState={
+          activeEditResend && activeEditResendStats
+            ? {
+                messageId: activeEditResend.messageId,
+                followingCount: activeEditResendStats.followingCount,
+                totalClearedCount: activeEditResendStats.totalClearedCount,
+                previewText: activeEditResend.previewText
+              }
+            : null
+        }
+        onCancelEditResend={handleCancelEditResend}
       />
 
-      {/* Single Unified Handoff Preview Drawer (shared by WorkflowCanvas & Session Lineage) */}
+      {/* Single Unified Handoff Preview Drawer (Session Lineage & Engine Switch) */}
       <HandoffDrawer
         onMarkdownLinkClick={handleHandoffMarkdownClick}
         onMarkdownContextMenu={(e) =>
