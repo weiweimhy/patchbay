@@ -207,6 +207,7 @@ export const SettingsModal: React.FC = () => {
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(true)
   const [defaultExpandThinking, setDefaultExpandThinking] = useState<boolean>(false)
   const [defaultExpandTools, setDefaultExpandTools] = useState<boolean>(false)
+  const [autoTagNewSessions, setAutoTagNewSessions] = useState<boolean>(true)
   const [confirmBeforeDeleteSession, setConfirmBeforeDeleteSession] = useState(true)
 
   // Desktop guard & notifications
@@ -324,6 +325,7 @@ export const SettingsModal: React.FC = () => {
     setSendOnEnter(draft.sendOnEnter)
     setDefaultExpandThinking(draft.defaultExpandThinking)
     setDefaultExpandTools(draft.defaultExpandTools)
+    setAutoTagNewSessions(draft.autoTagNewSessions)
     setConfirmBeforeDeleteSession(draft.confirmBeforeDeleteSession)
     setDefaultEngine(draft.defaultEngine)
     setDefaultModel(draft.defaultModel)
@@ -624,6 +626,7 @@ export const SettingsModal: React.FC = () => {
       sendOnEnter,
       defaultExpandThinking,
       defaultExpandTools,
+      autoTagNewSessions,
       diffLineWrap,
       diffCollapseUnchanged,
       terminalShell,
@@ -664,6 +667,7 @@ export const SettingsModal: React.FC = () => {
       sendOnEnter,
       defaultExpandThinking,
       defaultExpandTools,
+      autoTagNewSessions,
       diffLineWrap,
       diffCollapseUnchanged,
       terminalShell,
@@ -1268,7 +1272,8 @@ export const SettingsModal: React.FC = () => {
         chatBehavior: {
           sendOnEnter,
           defaultExpandThinking,
-          defaultExpandTools
+          defaultExpandTools,
+          autoTagNewSessions
         },
         workbench: {
           diffLineWrap,
@@ -1677,6 +1682,14 @@ export const SettingsModal: React.FC = () => {
                               onChange={(e) => setDefaultExpandTools(e.target.checked)}
                             />
                             <span>默认展开工具调用明细（Tool Calls）</span>
+                          </label>
+                          <label className="desktop-guard-check-row">
+                            <input
+                              type="checkbox"
+                              checked={autoTagNewSessions}
+                              onChange={(e) => setAutoTagNewSessions(e.target.checked)}
+                            />
+                            <span>新会话自动按首条消息打预设标签（feat / bug / refactor / review / docs / ops）</span>
                           </label>
                           <label className="desktop-guard-check-row">
                             <input

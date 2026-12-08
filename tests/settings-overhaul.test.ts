@@ -80,12 +80,14 @@ describe('Settings overhaul: core persistence, sanitization & backup fidelity', 
       sanitizeChatBehaviorSettings({
         sendOnEnter: false,
         defaultExpandThinking: true,
-        defaultExpandTools: true
+        defaultExpandTools: true,
+        autoTagNewSessions: false
       })
     ).toEqual({
       sendOnEnter: false,
       defaultExpandThinking: true,
-      defaultExpandTools: true
+      defaultExpandTools: true,
+      autoTagNewSessions: false
     })
 
     expect(sanitizeWorkbenchPreferences(undefined)).toEqual(DEFAULT_WORKBENCH_PREFERENCES)
@@ -119,7 +121,8 @@ describe('Settings overhaul: core persistence, sanitization & backup fidelity', 
       chatBehavior: {
         sendOnEnter: false,
         defaultExpandThinking: true,
-        defaultExpandTools: false
+        defaultExpandTools: false,
+        autoTagNewSessions: false
       },
       workbench: {
         diffLineWrap: true,

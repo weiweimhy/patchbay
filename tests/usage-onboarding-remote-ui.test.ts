@@ -160,17 +160,18 @@ describe('P5.8b UsageReport, OnboardingWizard & RemoteHostConnect UI Helpers & G
       const skewedTotals: UsageTotals = {
         turnCount: 3,
         inputTokens: 1_000_000,
-        outputTokens: 1,
+        outputTokens: 2,
         cachedReadTokens: 999_998,
         cachedWriteTokens: 1,
         reasoningTokens: 1,
-        totalTokens: 1_000_001,
+        totalTokens: 1_000_002,
         cacheHitRate: 0.999998,
         avgDurationMs: 420
       }
       const stacked = buildStackedBarSegments(buildTokenBreakdownSegments(skewedTotals))
       expect(stacked).toHaveLength(5)
       expect(stacked.every((s) => s.flexGrow === s.tokens && s.flexGrow > 0)).toBe(true)
+      expect(stacked.reduce((acc, s) => acc + s.tokens, 0)).toBe(skewedTotals.totalTokens)
       expect(stacked.reduce((acc, s) => acc + s.ratio, 0)).toBeCloseTo(1, 10)
     })
 

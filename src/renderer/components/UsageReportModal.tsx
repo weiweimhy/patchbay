@@ -827,11 +827,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               </span>
             </div>
             <div className="usage-six-grid">
-              <div className="usage-six-item">
+              <div className="usage-six-item" title="总输入 Token（含缓存读取与缓存写入）">
                 <span>Input</span>
                 <strong>{formatTokenExact(totals.inputTokens)}</strong>
               </div>
-              <div className="usage-six-item">
+              <div className="usage-six-item" title="总输出 Token（含推理思考 Token）">
                 <span>Output</span>
                 <strong>{formatTokenExact(totals.outputTokens)}</strong>
               </div>

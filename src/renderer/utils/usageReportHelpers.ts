@@ -192,7 +192,16 @@ export function formatResetTime(resetsAt: number | null | undefined): string {
 }
 
 export function buildTokenBreakdownSegments(totals: UsageTotals): TokenSegmentItem[] {
-  const uncachedInput = Math.max(0, totals.inputTokens - totals.cachedReadTokens)
+  const safeInput = Math.max(0, totals.inputTokens)
+  const safeCachedRead = Math.max(0, totals.cachedReadTokens)
+  const safeCachedWrite = Math.max(0, totals.cachedWriteTokens)
+  const safeOutput = Math.max(0, totals.outputTokens)
+  const safeReasoning = Math.max(0, totals.reasoningTokens)
+
+  // Both `agy` (normalized) and OpenAI/Codex use inclusive totals:
+  // `inputTokens` includes cached read/write input, and `outputTokens` includes `reasoningTokens`.
+  const uncachedInput = Math.max(0, safeInput - safeCachedRead - safeCachedWrite)
+  const visibleOutput = Math.max(0, safeOutput - safeReasoning)
   const rawItems: Array<Omit<TokenSegmentItem, 'ratio'>> = [
     {
       key: 'uncachedInput',
@@ -203,25 +212,25 @@ export function buildTokenBreakdownSegments(totals: UsageTotals): TokenSegmentIt
     {
       key: 'cachedRead',
       label: '缓存读取 (Cache Read)',
-      tokens: Math.max(0, totals.cachedReadTokens),
+      tokens: safeCachedRead,
       color: 'var(--green)'
     },
     {
       key: 'cachedWrite',
       label: '缓存写入 (Cache Write)',
-      tokens: Math.max(0, totals.cachedWriteTokens),
+      tokens: safeCachedWrite,
       color: 'var(--cyan)'
     },
     {
       key: 'output',
-      label: '输出 (Output)',
-      tokens: Math.max(0, totals.outputTokens),
+      label: '可见输出 (Visible Output)',
+      tokens: visibleOutput,
       color: 'var(--amber)'
     },
     {
       key: 'reasoning',
       label: '推理思考 (Reasoning)',
-      tokens: Math.max(0, totals.reasoningTokens),
+      tokens: safeReasoning,
       color: 'var(--purple)'
     }
   ]

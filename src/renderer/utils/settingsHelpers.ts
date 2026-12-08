@@ -59,6 +59,7 @@ export interface SettingsDraftSnapshot {
   sendOnEnter: boolean
   defaultExpandThinking: boolean
   defaultExpandTools: boolean
+  autoTagNewSessions: boolean
   diffLineWrap: boolean
   diffCollapseUnchanged: boolean
   terminalShell: TerminalShellPreset
@@ -204,6 +205,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     sendOnEnter: chatBehavior?.sendOnEnter !== false,
     defaultExpandThinking: chatBehavior?.defaultExpandThinking === true,
     defaultExpandTools: chatBehavior?.defaultExpandTools === true,
+    autoTagNewSessions: chatBehavior?.autoTagNewSessions !== false,
     diffLineWrap: workbench?.diffLineWrap === true,
     diffCollapseUnchanged: workbench?.diffCollapseUnchanged === true,
     terminalShell: workbench?.terminalShell ?? 'auto',
@@ -267,6 +269,7 @@ export function getDirtySettingsAreas(
     baseline.sendOnEnter !== current.sendOnEnter ||
     baseline.defaultExpandThinking !== current.defaultExpandThinking ||
     baseline.defaultExpandTools !== current.defaultExpandTools ||
+    baseline.autoTagNewSessions !== current.autoTagNewSessions ||
     baseline.diffLineWrap !== current.diffLineWrap ||
     baseline.diffCollapseUnchanged !== current.diffCollapseUnchanged ||
     baseline.terminalShell !== current.terminalShell ||

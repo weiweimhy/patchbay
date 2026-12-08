@@ -3,9 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { EngineId, RateLimitInfo, UnifiedMode, UnifiedUsage } from '@shared/events'
-import { extractAgyRateLimitInfo } from '@core/adapters/agy/AgyAcpAdapter'
+import { extractAgyRateLimitInfo, normalizeAgyUsage } from '@core/adapters/agy/AgyAcpAdapter'
 import type { AgentAdapterCallbacks, AgentPromptParams, IAgentAdapter } from '@core/adapters/types'
-import { UTF8_BOM, resolveTrendBucket } from '@core/analytics/UsageAnalyticsService'
+import { UTF8_BOM, computeCacheHitRate, resolveTrendBucket } from '@core/analytics/UsageAnalyticsService'
+import { PatchbayDatabase } from '@core/db/Database'
+import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   buildTokenBreakdownSegments,
@@ -485,7 +487,10 @@ describe('P2.4 Multi-Dimensional Usage Analytics, Quota Cache & Export', () => {
       cacheHitRate: 0.6,
       avgDurationMs: 500
     })
-    expect(segments.find((s) => s.key === 'uncachedInput')?.tokens).toBe(400)
+    expect(segments.find((s) => s.key === 'uncachedInput')?.tokens).toBe(300)
+    expect(segments.find((s) => s.key === 'output')?.tokens).toBe(100)
+    expect(segments.find((s) => s.key === 'reasoning')?.tokens).toBe(100)
+    expect(segments.reduce((acc, s) => acc + s.tokens, 0)).toBe(1200)
     expect(segments.reduce((acc, s) => acc + s.ratio, 0)).toBeCloseTo(1, 10)
 
     const pageInfo = getPaginationInfo(2, 20, 45)
@@ -499,5 +504,111 @@ describe('P2.4 Multi-Dimensional Usage Analytics, Quota Cache & Export', () => {
       hasPrev: true,
       hasNext: true
     })
+  })
+
+  it('normalizes agy exclusive-input usage into inclusive total input without double-counting', () => {
+    // Live agy acp payload: inputTokens is uncached input only, total = input + cachedRead + output
+    const exclusive = normalizeAgyUsage(
+      {
+        inputTokens: 78_635,
+        outputTokens: 8_496,
+        cachedReadTokens: 810_286,
+        cachedWriteTokens: 0,
+        thoughtTokens: 5_683,
+        totalTokens: 897_417
+      },
+      53_124,
+      1_048_576
+    )
+    expect(exclusive).toEqual({
+      engine: 'agy',
+      inputTokens: 888_921,
+      outputTokens: 8_496,
+      cachedReadTokens: 810_286,
+      cachedWriteTokens: 0,
+      reasoningTokens: 5_683,
+      totalTokens: 897_417,
+      contextUsed: 53_124,
+      contextWindow: 1_048_576
+    })
+    expect(computeCacheHitRate(exclusive!.inputTokens, exclusive!.cachedReadTokens)).toBeCloseTo(
+      810_286 / 888_921,
+      6
+    )
+
+    // Future-proof: if upstream already sends inclusive inputTokens (input + output === total), do not double-add
+    const inclusive = normalizeAgyUsage(
+      {
+        inputTokens: 888_921,
+        outputTokens: 8_496,
+        cachedReadTokens: 810_286,
+        cachedWriteTokens: 0,
+        thoughtTokens: 5_683,
+        totalTokens: 897_417
+      },
+      53_124,
+      1_048_576
+    )
+    expect(inclusive?.inputTokens).toBe(888_921)
+    expect(inclusive?.totalTokens).toBe(897_417)
+
+    // Zero-cache first turn stays unchanged
+    const zeroCache = normalizeAgyUsage({
+      inputTokens: 15_794,
+      outputTokens: 47,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 45,
+      totalTokens: 15_841
+    })
+    expect(zeroCache?.inputTokens).toBe(15_794)
+    expect(zeroCache?.totalTokens).toBe(15_841)
+    expect(normalizeAgyUsage(undefined, undefined, undefined)).toBeUndefined()
+  })
+
+  it('idempotently migrates legacy agy usage_records on open and after backup restore', () => {
+    const appData = makeTempDir('patchbay-agy-usage-mig-')
+    const paths = createPatchbayPaths(appData)
+    const db1 = new PatchbayDatabase(paths, false)
+    const now = Date.now()
+
+    // Insert 1 legacy agy row (exclusive input), 1 already-normalized agy row, and 1 codex row
+    const insertSql = `
+      INSERT INTO usage_records (
+        id, session_id, project_id, engine, model, turn_id,
+        input_tokens, output_tokens, cached_read_tokens, cached_write_tokens,
+        reasoning_tokens, total_tokens, context_used, context_window, duration_ms, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `
+    db1.db
+      .prepare(insertSql)
+      .run('u-agy-legacy', 's1', 'p1', 'agy', null, 't1', 78_635, 8_496, 810_286, 0, 5_683, 897_417, 53_124, 1_048_576, 1000, now)
+    db1.db
+      .prepare(insertSql)
+      .run('u-agy-norm', 's2', 'p1', 'agy', null, 't2', 888_921, 8_496, 810_286, 0, 5_683, 897_417, 53_124, 1_048_576, 1000, now + 1)
+    db1.db
+      .prepare(insertSql)
+      .run('u-codex', 's3', 'p1', 'codex', 'gpt-5', 't3', 26_102, 5, 9_984, 0, 0, 26_107, 26_107, 258_400, 500, now + 2)
+    db1.close()
+
+    // Reopening runs migration once
+    const db2 = new PatchbayDatabase(paths, false)
+    const rowsAfterFirst = db2.db
+      .prepare('SELECT id, input_tokens, cached_read_tokens, total_tokens FROM usage_records ORDER BY id')
+      .all() as Array<{ id: string; input_tokens: number; cached_read_tokens: number; total_tokens: number }>
+    expect(rowsAfterFirst).toEqual([
+      { id: 'u-agy-legacy', input_tokens: 888_921, cached_read_tokens: 810_286, total_tokens: 897_417 },
+      { id: 'u-agy-norm', input_tokens: 888_921, cached_read_tokens: 810_286, total_tokens: 897_417 },
+      { id: 'u-codex', input_tokens: 26_102, cached_read_tokens: 9_984, total_tokens: 26_107 }
+    ])
+    db2.close()
+
+    // Reopening again must be strictly idempotent (no second addition)
+    const db3 = new PatchbayDatabase(paths, false)
+    const rowsAfterSecond = db3.db
+      .prepare('SELECT id, input_tokens FROM usage_records WHERE id = ?')
+      .get('u-agy-legacy') as { id: string; input_tokens: number }
+    expect(rowsAfterSecond.input_tokens).toBe(888_921)
+    db3.close()
   })
 })
