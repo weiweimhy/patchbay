@@ -218,7 +218,7 @@ describe('P5.5 PromptComposer, SwitchEngineModal & Single HandoffDrawer', () => 
       expect(composerSrc).toContain('scrollIntoView')
       expect(stylesSrc).toContain('@container (max-width: 460px)')
       expect(stylesSrc).toMatch(
-        /@container \(max-width: 460px\)[\s\S]*\.ctx-pop-metrics\s*\{[\s\S]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/
+        /@container \(max-width: 460px\)[\s\S]*\.ctx-pop-usage-row\s*\{[\s\S]*flex-wrap:\s*wrap/
       )
     })
   })

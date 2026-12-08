@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Copy,
   CornerDownLeft,
+  CornerDownRight,
   CornerUpLeft,
   Download,
   FileCode2,
@@ -62,6 +63,11 @@ import { transport } from '../transport/ElectronIpcTransport'
 import { useComposerCatalog } from '../hooks/useComposerCatalog'
 import { copyImageToClipboard } from '../utils/clipboard'
 import {
+  buildQuotePreview,
+  formatQuoteRoleLabel,
+  type ChatQuoteItem
+} from '../utils/chatSelectionHelpers'
+import {
   getCollaborationModesForEngine,
   resolveCollaborationMode,
   SINGLE_AGENT_MODE,
@@ -91,6 +97,7 @@ import {
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   formatContextWindow,
+  formatPercent,
   formatQuotaWindowPercentages,
   formatResetTime,
   formatTokenCompact,
@@ -600,6 +607,9 @@ export interface PromptComposerProps {
   onStageFiles: (files: File[]) => void
   onRemoveAttachment: (id: string) => void
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void
+  quotes?: ChatQuoteItem[]
+  onRemoveQuote?: (quoteId: string) => void
+  onClearQuotes?: () => void
   history: string[]
   models: ModelOption[]
   modelsLoading?: boolean
@@ -638,6 +648,11 @@ export interface PromptComposerProps {
   queuedItems?: QueuedPromptItem[]
   queuePaused?: QueuePauseState | null
   interruptingQueueItemId?: string | null
+  supportsSteer?: boolean
+  steeringInFlight?: boolean
+  steeringQueueItemId?: string | null
+  onSteer?: () => void | Promise<void>
+  onSteerQueueItem?: (itemId: string) => void | Promise<void>
   onEnqueue?: () => void | Promise<void>
   onUpdateQueueItem?: (itemId: string, nextText: string) => void
   onRemoveQueueItem?: (itemId: string) => void
@@ -667,6 +682,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onStageFiles,
   onRemoveAttachment,
   onPaste,
+  quotes = [],
+  onRemoveQuote,
+  onClearQuotes,
   history,
   models,
   modelsLoading = false,
@@ -700,6 +718,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   queuedItems = [],
   queuePaused = null,
   interruptingQueueItemId = null,
+  supportsSteer = false,
+  steeringInFlight = false,
+  steeringQueueItemId = null,
+  onSteer,
+  onSteerQueueItem,
   onEnqueue,
   onUpdateQueueItem,
   onRemoveQueueItem,
@@ -1539,10 +1562,29 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       }
     }
 
-    // 3. Send or Enqueue shortcut (when running, send key enqueues follow-up prompt; Shift+Enter always inserts newline)
+    // 3. Send, Steer, or Enqueue shortcut (Shift+Enter always inserts newline; Alt+Enter enqueues while running)
     if (e.key === 'Enter') {
       const hasModifier = e.ctrlKey || e.metaKey
-      const hasQueueContent = Boolean(value.trim()) || attachments.length > 0
+      const hasQueueContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
+      const preferSteerWhileRunning = Boolean(supportsSteer && onSteer && !editResendState)
+
+      // Alt+Enter explicitly enqueues while running even when primary key steers
+      if (e.altKey && !hasModifier && !e.shiftKey && isSending && onEnqueue && !isCompacting) {
+        if (!hasQueueContent) return
+        e.preventDefault()
+        if (stagingCount > 0) {
+          pushToast({
+            id: 'composer-staging-send',
+            tone: 'info',
+            message: '正在暂存图片附件，请稍候完成后再加入队列',
+            durationMs: 2400
+          })
+          return
+        }
+        void onEnqueue()
+        return
+      }
+
       if (hasModifier) {
         e.preventDefault()
         if (stagingCount > 0) {
@@ -1560,15 +1602,19 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             durationMs: 2600
           })
         } else if (isSending) {
-          if (onEnqueue && hasQueueContent) {
+          if (preferSteerWhileRunning && hasQueueContent) {
+            if (!steeringInFlight) void onSteer?.()
+          } else if (onEnqueue && hasQueueContent) {
             void onEnqueue()
           } else {
             pushToast({
               id: 'composer-busy-send',
               tone: 'info',
-              message: onEnqueue
-                ? '输入追问内容后可加入待发队列，或点击停止中断当前生成'
-                : '模型正在生成中，点击停止可中断或等待完成后发送',
+              message: preferSteerWhileRunning
+                ? '输入补充内容后可无损注入当前回合（Alt+Enter 加入待发队列）'
+                : onEnqueue
+                  ? '输入追问内容后可加入待发队列，或点击停止中断当前生成'
+                  : '模型正在生成中，点击停止可中断或等待完成后发送',
               durationMs: 2600
             })
           }
@@ -1583,8 +1629,22 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           return
         }
         if (isSending) {
-          if (!onEnqueue) return
           if (!hasQueueContent) return
+          if (preferSteerWhileRunning) {
+            e.preventDefault()
+            if (stagingCount > 0) {
+              pushToast({
+                id: 'composer-staging-send',
+                tone: 'info',
+                message: '正在暂存图片附件，请稍候完成后再补充',
+                durationMs: 2400
+              })
+              return
+            }
+            if (!steeringInFlight) void onSteer?.()
+            return
+          }
+          if (!onEnqueue) return
           e.preventDefault()
           if (stagingCount > 0) {
             pushToast({
@@ -1740,7 +1800,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     window.setTimeout(() => setLightboxCopied(false), 1600)
   }, [activeLightboxItem])
 
-  const hasQueueableContent = Boolean(value.trim()) || attachments.length > 0
+  const hasQueueableContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
+  const canSteer =
+    Boolean(supportsSteer && onSteer) &&
+    isSending &&
+    !isCompacting &&
+    !editResendState &&
+    !steeringInFlight &&
+    stagingCount === 0 &&
+    hasQueueableContent
   const canEnqueue =
     Boolean(onEnqueue) &&
     isSending &&
@@ -1880,13 +1948,24 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           ? formatTokenCompact(ctxUsed)
           : '上下文'
 
+  const totalTokens = usage?.totalTokens ?? 0
+  const inputTokens = usage?.inputTokens ?? 0
+  const outputTokens = usage?.outputTokens ?? 0
+  const cachedReadTokens = usage?.cachedReadTokens ?? 0
+  const cachedWriteTokens = usage?.cachedWriteTokens ?? 0
+  const reasoningTokens = usage?.reasoningTokens ?? 0
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedReadTokens - cachedWriteTokens)
+  const visibleOutputTokens = Math.max(0, outputTokens - reasoningTokens)
+  const cacheHitPctLabel =
+    usage && usage.cacheHitRate > 0 ? formatPercent(usage.cacheHitRate, 1) : '0%'
+
   const contextTooltip = isCompacting
     ? '正在创建 Checkpoint 并压缩当前会话上下文…'
     : isContextStale
-      ? `已创建 Checkpoint，下轮对话后更新最新窗口占用 · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}（点击展开详情）`
+      ? `已创建 Checkpoint，下轮对话后更新最新窗口占用 · 总计 ${formatTokenCompact(totalTokens)} (↑${formatTokenCompact(inputTokens)} ↓${formatTokenCompact(outputTokens)})（点击展开详情）`
       : hasKnownWindow
-        ? `当前会话上下文：${formatTokenCompact(ctxUsed)} / ${formatContextWindow(ctxWindow)} (${contextPct}% · 精确 ${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)}) · 累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)} · 缓存命中 ${((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%（点击展开详情与快捷压缩）`
-        : `当前会话上下文占用与累计用量（累计 ↑${formatTokenCompact(usage?.inputTokens)} ↓${formatTokenCompact(usage?.outputTokens)}，点击展开详情）`
+        ? `当前会话上下文：${formatTokenCompact(ctxUsed)} / ${formatContextWindow(ctxWindow)} (${contextPct}% · 精确 ${formatTokenExact(ctxUsed)} / ${formatTokenExact(ctxWindow)}) · 总计 ${formatTokenCompact(totalTokens)} (↑${formatTokenCompact(inputTokens)} ↓${formatTokenCompact(outputTokens)}) · 缓存命中 ${cacheHitPctLabel}（点击展开详情与快捷压缩）`
+        : `当前会话上下文占用与累计用量（总计 ${formatTokenCompact(totalTokens)} · ↑${formatTokenCompact(inputTokens)} ↓${formatTokenCompact(outputTokens)}，点击展开详情）`
 
   const showTokenSpeedCap = Boolean(hasConversation)
   const showContextCap = !showTokenSpeedCap && Boolean(hostContext || project)
@@ -1980,33 +2059,60 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               </div>
             </div>
 
-            <div className="ctx-pop-metrics">
-              <div className="ctx-pop-metric" title={`精确输入：${formatTokenExact(usage?.inputTokens)} tokens`}>
-                <span>输入 Input</span>
-                <strong>{formatTokenCompact(usage?.inputTokens)}</strong>
+            <div className="ctx-pop-usage">
+              <div className="ctx-pop-usage-summary">
+                <div
+                  className="ctx-pop-usage-total"
+                  title={`精确总计：${formatTokenExact(totalTokens)} tokens（输入 ${formatTokenExact(inputTokens)} + 输出 ${formatTokenExact(outputTokens)}）`}
+                >
+                  <span className="ctx-pop-usage-label">累计用量</span>
+                  <strong>{formatTokenCompact(totalTokens)}</strong>
+                </div>
+                <div
+                  className="ctx-pop-usage-cache"
+                  title={`缓存命中率：${formatPercent(usage?.cacheHitRate ?? 0, 1)}（缓存读取 ${formatTokenExact(cachedReadTokens)} / 总输入 ${formatTokenExact(inputTokens)}）`}
+                >
+                  <span className="ctx-pop-usage-label">缓存命中</span>
+                  <strong className={cachedReadTokens > 0 ? 'is-hit' : undefined}>
+                    {cacheHitPctLabel}
+                  </strong>
+                </div>
               </div>
-              <div className="ctx-pop-metric" title={`精确输出：${formatTokenExact(usage?.outputTokens)} tokens`}>
-                <span>输出 Output</span>
-                <strong>{formatTokenCompact(usage?.outputTokens)}</strong>
-              </div>
-              <div className="ctx-pop-metric">
-                <span>缓存命中</span>
-                <strong>{((usage?.cacheHitRate ?? 0) * 100).toFixed(0)}%</strong>
-              </div>
+
               <div
-                className="ctx-pop-metric"
-                title={
-                  (usage?.reasoningTokens ?? 0) > 0
-                    ? `精确思考推理：${formatTokenExact(usage?.reasoningTokens)} tokens`
-                    : `精确会话合计：${formatTokenExact(usage?.totalTokens)} tokens`
-                }
+                className="ctx-pop-usage-row"
+                title={`精确输入：${formatTokenExact(inputTokens)} tokens（缓存读取 ${formatTokenExact(cachedReadTokens)} · 新增未命中 ${formatTokenExact(uncachedInputTokens)}${cachedWriteTokens > 0 ? ` · 缓存写入 ${formatTokenExact(cachedWriteTokens)}` : ''}）`}
               >
-                <span>{(usage?.reasoningTokens ?? 0) > 0 ? '思考推理' : '会话合计'}</span>
-                <strong>
-                  {(usage?.reasoningTokens ?? 0) > 0
-                    ? formatTokenCompact(usage?.reasoningTokens)
-                    : formatTokenCompact(usage?.totalTokens)}
-                </strong>
+                <div className="ctx-pop-usage-main">
+                  <span className="ctx-pop-usage-label">输入</span>
+                  <strong>{formatTokenCompact(inputTokens)}</strong>
+                </div>
+                {(cachedReadTokens > 0 || cachedWriteTokens > 0) && (
+                  <span className="ctx-pop-usage-detail">
+                    {[
+                      cachedReadTokens > 0 ? `缓存 ${formatTokenCompact(cachedReadTokens)}` : null,
+                      cachedWriteTokens > 0 ? `写入 ${formatTokenCompact(cachedWriteTokens)}` : null,
+                      `新增 ${formatTokenCompact(uncachedInputTokens)}`
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
+              </div>
+
+              <div
+                className="ctx-pop-usage-row"
+                title={`精确输出：${formatTokenExact(outputTokens)} tokens${reasoningTokens > 0 ? `（含思考推理 ${formatTokenExact(reasoningTokens)} · 可见输出 ${formatTokenExact(visibleOutputTokens)}）` : ''}`}
+              >
+                <div className="ctx-pop-usage-main">
+                  <span className="ctx-pop-usage-label">输出</span>
+                  <strong>{formatTokenCompact(outputTokens)}</strong>
+                </div>
+                {reasoningTokens > 0 && (
+                  <span className="ctx-pop-usage-detail">
+                    正文 {formatTokenCompact(visibleOutputTokens)} · 推理 {formatTokenCompact(reasoningTokens)}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -2052,7 +2158,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <button
                     type="button"
                     className="ghost"
-                    style={{ fontSize: 11.5 }}
                     onClick={() => {
                       setOpenPopover(null)
                       onOpenContextSettings()
@@ -2066,7 +2171,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <button
                     type="button"
                     className="ghost"
-                    style={{ fontSize: 11.5 }}
                     onClick={() => {
                       setOpenPopover(null)
                       onOpenGlobalUsage()
@@ -2570,12 +2674,34 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                             </div>
 
                             <div className="composer-queue-item-actions">
+                              {supportsSteer && isSending && onSteerQueueItem && (
+                                <button
+                                  type="button"
+                                  className="composer-queue-steer-btn"
+                                  disabled={
+                                    isCompacting ||
+                                    steeringQueueItemId !== null ||
+                                    interruptingQueueItemId !== null
+                                  }
+                                  title="不中断当前正在执行的工具，将该条无损补充到当前回合（下一步推理生效）"
+                                  aria-label="补充到当前回合"
+                                  onClick={() => void onSteerQueueItem(item.id)}
+                                >
+                                  {steeringQueueItemId === item.id ? (
+                                    <Loader2 size={11} className="spin" />
+                                  ) : (
+                                    <CornerDownRight size={11} />
+                                  )}
+                                  <span>补充</span>
+                                </button>
+                              )}
                               {onInterruptAndSendQueueItem && (
                                 <button
                                   type="button"
                                   className="composer-queue-cutin-btn"
                                   disabled={
                                     isCompacting ||
+                                    steeringQueueItemId !== null ||
                                     interruptingQueueItemId !== null
                                   }
                                   title={
@@ -2755,6 +2881,47 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
+          {/* Quoted Chat Selection Cards (Codex-style "Add to chat") */}
+          {quotes.length > 0 && (
+            <div className="composer-quotes-bar" aria-label="已引用的聊天内容">
+              <div className="composer-quotes-header">
+                <span className="composer-quotes-label">
+                  <CornerDownRight size={11} />
+                  <span>{quotes.length > 1 ? `已引用 ${quotes.length} 段对话内容` : '已引用对话内容'}</span>
+                </span>
+                {quotes.length > 1 && onClearQuotes && (
+                  <button
+                    type="button"
+                    className="composer-quotes-clear"
+                    title="清空全部引用"
+                    onClick={onClearQuotes}
+                  >
+                    清空全部
+                  </button>
+                )}
+              </div>
+              <div className="composer-quotes-list">
+                {quotes.map((q) => (
+                  <div key={q.id} className="composer-quote-card" title={q.text}>
+                    <span className="composer-quote-badge">{formatQuoteRoleLabel(q)}</span>
+                    <span className="composer-quote-preview">{buildQuotePreview(q.text)}</span>
+                    {onRemoveQuote && (
+                      <button
+                        type="button"
+                        className="composer-quote-remove"
+                        title="移除该引用"
+                        aria-label="移除该引用"
+                        onClick={() => onRemoveQuote(q.id)}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Staged Image Thumbnails & Referenced @file Chips */}
           {(attachments.length > 0 || stagingCount > 0 || referencedFiles.length > 0) && (
             <div className="composer-chips-bar">
@@ -2845,9 +3012,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 ? onEnqueue
                   ? '正在生成中，可继续输入追问并加入待发队列（Shift+Enter 换行）…'
                   : '正在生成中，可提前起草下一条指令…'
-                : isCollaborationModeActive && activeCollaborationMode.command
-                  ? `${activeCollaborationMode.title} (${activeCollaborationMode.command})：输入目标任务，自动附带指令发送…`
-                  : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
+                : quotes.length > 0
+                  ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
+                  : isCollaborationModeActive && activeCollaborationMode.command
+                    ? `${activeCollaborationMode.title} (${activeCollaborationMode.command})：输入目标任务，自动附带指令发送…`
+                    : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
             }
             value={value}
             onChange={handleTextChange}
@@ -3092,6 +3261,33 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
               {isSending ? (
                 <div className="composer-running-actions">
+                  {supportsSteer && onSteer && !isCompacting && !editResendState && (
+                    <button
+                      type="button"
+                      className="composer-steer-btn"
+                      disabled={!canSteer}
+                      title={
+                        steeringInFlight
+                          ? '正在将补充指令注入当前回合…'
+                          : stagingCount > 0
+                            ? '正在暂存图片附件，请稍候完成后补充'
+                            : !hasQueueableContent
+                              ? '输入补充约束或纠偏指令，不打断正在执行的工具，下一步推理生效'
+                              : sendOnEnter
+                                ? '补充当前轮 (Enter / Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效；Alt+Enter 加入队列'
+                                : '补充当前轮 (Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效；Alt+Enter 加入队列'
+                      }
+                      aria-label="补充当前轮"
+                      onClick={() => void onSteer()}
+                    >
+                      {steeringInFlight ? (
+                        <Loader2 size={13} className="spin" />
+                      ) : (
+                        <CornerDownRight size={13} />
+                      )}
+                      <span className="composer-steer-label">补充当前轮</span>
+                    </button>
+                  )}
                   {onEnqueue && !isCompacting && !editResendState && (
                     <button
                       type="button"
@@ -3102,9 +3298,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                           ? '正在暂存图片附件，请稍候完成后加入队列'
                           : !hasQueueableContent
                             ? '输入追问内容或添加图片后可一键加入待发队列'
-                            : sendOnEnter
-                              ? '加入待发队列 (Enter / Ctrl+Enter)'
-                              : '加入待发队列 (Ctrl+Enter)'
+                            : supportsSteer
+                              ? '加入待发队列 (Alt+Enter) · 等待本轮完整结束后开启下一轮'
+                              : sendOnEnter
+                                ? '加入待发队列 (Enter / Ctrl+Enter) · 当前引擎暂不支持运行中无损补充，将等待本轮结束后自动发送'
+                                : '加入待发队列 (Ctrl+Enter) · 当前引擎暂不支持运行中无损补充，将等待本轮结束后自动发送'
                       }
                       aria-label="加入待发队列"
                       onClick={() => void onEnqueue()}

@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -22,15 +22,14 @@ import {
   FileText,
   GitBranch,
   Loader2,
+  MessagesSquare,
   Minimize2,
-  MoreHorizontal,
   Paperclip,
   RotateCcw,
   Search,
   ShieldAlert,
   Sparkles,
   Square,
-  Tag,
   Terminal,
   ThumbsDown,
   ThumbsUp,
@@ -76,10 +75,14 @@ import {
 } from '../utils/attachmentPreviewCache'
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import {
+  CHAT_MESSAGES_BASE_PADDING_BOTTOM,
+  computeChatBottomSpacerHeight,
   computeVirtualListPaddingBottom,
   extractFileBaseName,
   extractToolCallFileTarget,
   findLastErrorToolCallId,
+  findLatestTurnStartIndex,
+  findLatestUserMessage,
   formatApprovalPayloadPreview,
   formatRelativeMessageTime,
   formatSettledToolErrorsSummary,
@@ -88,6 +91,7 @@ import {
   resolveApprovalRiskMeta,
   resolveCanResumeSession,
   resolveInheritedFoldOnSettle,
+  resolveTrailingUnansweredUserMessage,
   searchChatMessages,
   SessionScrollAnchorCache,
   shouldCaptureChatSearchShortcut,
@@ -119,6 +123,7 @@ import {
 } from '../utils/outputTrim'
 import {
   renderSafeMarkdownHtml,
+  resolveMarkdownFileLinkMeta,
   type RenderSafeMarkdownOptions
 } from '../utils/safeMarkdown'
 import {
@@ -140,16 +145,42 @@ import {
   SINGLE_AGENT_MODE
 } from '../utils/collaborationModes'
 import {
+  formatSessionTagTooltip,
+  RECOMMENDED_SESSION_TAGS
+} from '@shared/sessionTags'
+import {
+  composePromptWithQuotes,
+  computeSelectionToolbarPosition,
+  createChatQuoteItem,
+  isSideChatSession,
+  normalizeSelectedChatText,
+  stripInternalSessionTags,
+  upsertQuoteList,
+  type ChatQuoteItem,
+  type ChatQuoteRole,
+  type ToolbarPosition
+} from '../utils/chatSelectionHelpers'
+import { useSideChatStore } from '../utils/sideChatStore'
+import {
   buildTurnOutline,
   extractTurnReplyPreview,
   resolveActiveTurnMessageId,
   type TurnOutlineItem
 } from '../utils/turnOutline'
+import { AgentQuestionDock, AgentQuestionSummary } from './AgentQuestionDock'
 import { AgentStepsCard } from './AgentStepsCard'
+import {
+  extractMessageQuestions,
+  findActivePendingQuestions,
+  normalizeQuestionItems,
+  stripQuestionDumpFromContent
+} from '../utils/agentQuestionHelpers'
+import { ChatSelectionToolbar } from './ChatSelectionToolbar'
 import { HandoffDrawer } from './HandoffDrawer'
 import { HomeStage } from './HomeStage'
 import { ModalShell } from './ModalShell'
 import { PromptComposer } from './PromptComposer'
+import { SideChatDrawer } from './SideChatDrawer'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { TurnMinimapRail } from './TurnMinimapRail'
 
@@ -335,7 +366,7 @@ function estimateMessageCardHeight(msg: ChatMessage): number {
   const stepsExtra = msg.steps && msg.steps.length > 0 ? 28 + msg.steps.length * 30 : 0
   const thinkingExtra = msg.thinking ? 36 : 0
   const warnExtra = msg.warnings && msg.warnings.length > 0 ? 34 : 0
-  const attachmentExtra = msg.attachments && msg.attachments.length > 0 ? 132 : 0
+  const attachmentExtra = msg.attachments && msg.attachments.length > 0 ? 54 : 0
   return Math.max(
     64,
     48 + effectiveLines * 22 + toolExtra + stepsExtra + thinkingExtra + warnExtra + attachmentExtra
@@ -1008,10 +1039,8 @@ const MessageAttachmentsGallery: React.FC<{
     [onOpenLightbox, previewableItems]
   )
 
-  const isSingle = attachments.length === 1
-
   return (
-    <div className={`msg-attachments-grid${isSingle ? ' is-single' : ''}`}>
+    <div className="msg-attachments-grid">
       {attachments.map((att) => {
         const src = previews[att.id]
         const isCopied = copiedId === att.id
@@ -1062,10 +1091,16 @@ const MessageAttachmentsGallery: React.FC<{
               <button
                 type="button"
                 className="msg-attachment-thumb-btn"
-                title={`点击查看大图：${att.fileName}（${formatHandoffBytes(att.size)}）`}
+                title={`点击查看大图：${att.fileName}${att.size > 0 ? `（${formatHandoffBytes(att.size)}）` : ''}`}
                 onClick={() => openAtAttachment(att.id)}
               >
                 <img src={src} alt={att.fileName} className="msg-attachment-img" loading="lazy" />
+                <span className="msg-attachment-meta">
+                  <span className="msg-attachment-caption ellipsis">{att.fileName}</span>
+                  <span className="msg-attachment-sub ellipsis">
+                    {att.size > 0 ? formatHandoffBytes(att.size) : '点击查看大图'}
+                  </span>
+                </span>
               </button>
               <button
                 type="button"
@@ -1079,9 +1114,6 @@ const MessageAttachmentsGallery: React.FC<{
               >
                 {isCopied ? <Check size={12} /> : <Copy size={12} />}
               </button>
-              <span className="msg-attachment-caption ellipsis" title={att.fileName}>
-                {att.fileName}
-              </span>
             </div>
           )
         }
@@ -1142,6 +1174,8 @@ interface ChatMessageCardProps {
   forkDisabled?: boolean
   isEditResendTarget?: boolean
   isPendingTruncate?: boolean
+  isActiveQuestionMessage?: boolean
+  onExpandQuestionDock?: () => void
   onReusePrompt?: (msg: ChatMessage) => void
   onForkFromMessage?: (messageId: string) => void
   onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
@@ -1165,6 +1199,8 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     forkDisabled = false,
     isEditResendTarget = false,
     isPendingTruncate = false,
+    isActiveQuestionMessage = false,
+    onExpandQuestionDock,
     onReusePrompt,
     onForkFromMessage,
     onSetFeedback,
@@ -1183,13 +1219,30 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
       }
     }, [])
 
+    const parsedQuestions = useMemo(
+      () => (msg.role === 'assistant' ? extractMessageQuestions(msg) : []),
+      [msg.role, msg.questions, msg.toolCalls, msg.content]
+    )
+
+    const displayContent = useMemo(() => {
+      if (msg.role === 'checkpoint' && msg.checkpoint) {
+        return msg.checkpoint.summaryMarkdown
+      }
+      if (parsedQuestions.length > 0) {
+        return stripQuestionDumpFromContent(msg.content, parsedQuestions)
+      }
+      return msg.content
+    }, [msg.role, msg.checkpoint, msg.content, parsedQuestions])
+
     const renderedHtml = useMemo(
       () =>
-        renderMarkdownHtml(
-          msg.role === 'checkpoint' && msg.checkpoint ? msg.checkpoint.summaryMarkdown : msg.content,
-          expandedCodeBlocks ? { expandedCodeBlocks } : undefined
-        ),
-      [msg.role, msg.checkpoint, msg.content, expandedCodeBlocks]
+        displayContent
+          ? renderMarkdownHtml(
+              displayContent,
+              expandedCodeBlocks ? { expandedCodeBlocks } : undefined
+            )
+          : '',
+      [displayContent, expandedCodeBlocks]
     )
 
     const searchRowClass = `${isSearchMatch ? ' is-search-match' : ''}${
@@ -1271,7 +1324,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
 
     if (msg.role === 'user') {
       return (
-        <div className={`msg-row user${searchRowClass}`}>
+        <div className={`msg-row user${msg.steered ? ' is-steered' : ''}${searchRowClass}`}>
           <div className="msg-bubble-user">
             {msg.attachments && msg.attachments.length > 0 && (
               <MessageAttachmentsGallery
@@ -1287,6 +1340,14 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             />
           </div>
           <div className="msg-user-footer">
+            {msg.steered && (
+              <span
+                className="msg-steered-badge"
+                title="此指令在回合运行中无损注入，已于下一步推理生效"
+              >
+                运行中补充
+              </span>
+            )}
             <div className={`msg-user-actions${copied ? ' is-visible' : ''}`}>
               <button
                 type="button"
@@ -1410,11 +1471,21 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
           )}
 
-          <div
-            className="md-body"
-            data-code-scope-id={msg.id}
-            dangerouslySetInnerHTML={{ __html: renderedHtml }}
-          />
+          {(renderedHtml.length > 0 || parsedQuestions.length === 0) && (
+            <div
+              className="md-body"
+              data-code-scope-id={msg.id}
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
+          )}
+
+          {parsedQuestions.length > 0 && (
+            <AgentQuestionSummary
+              questions={parsedQuestions}
+              isActivePending={isActiveQuestionMessage}
+              onExpandPendingDock={onExpandQuestionDock}
+            />
+          )}
 
           <div className="msg-assistant-footer" aria-label="回复操作">
             <button
@@ -1506,9 +1577,11 @@ export const ChatPane: React.FC = () => {
     errorBySession,
     recoverableErrorBySession,
     stalledBySession,
+    supportsSteerBySession,
     loadSession,
     loadEngineModels,
     sendPrompt,
+    steerTurn,
     setMode,
     respondApproval,
     abortTurn,
@@ -1553,7 +1626,6 @@ export const ChatPane: React.FC = () => {
   const [tagDraft, setTagDraft] = useState('')
   const [tagSubmitting, setTagSubmitting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [sessionChangesExpanded, setSessionChangesExpanded] = useState(false)
   const [openingReviewPath, setOpeningReviewPath] = useState<string | null>(null)
   const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
@@ -1653,6 +1725,313 @@ export const ChatPane: React.FC = () => {
   const titleComposingRef = useRef(false)
   const tagComposingRef = useRef(false)
   const [focusSignal, setFocusSignal] = useState(0)
+  const [quotesBySession, setQuotesBySession] = useState<Record<string, ChatQuoteItem[]>>({})
+  const quotesBySessionRef = useRef<Record<string, ChatQuoteItem[]>>({})
+  quotesBySessionRef.current = quotesBySession
+  const chatMainRef = useRef<HTMLDivElement | null>(null)
+  const isPointerSelectingRef = useRef(false)
+  const selectionCopyTimerRef = useRef<number | null>(null)
+  const [selectionCopied, setSelectionCopied] = useState(false)
+  const [selectionToolbar, setSelectionToolbar] = useState<{
+    text: string
+    messageId: string | null
+    role: ChatQuoteRole
+    codeLang: string | null
+    position: ToolbarPosition
+  } | null>(null)
+
+  const sideChatThread = useSideChatStore((s) =>
+    activeSessionId ? s.byMainSession[activeSessionId] : undefined
+  )
+  const openSideChatWithQuote = useSideChatStore((s) => s.openWithQuote)
+  const toggleSideChatOpen = useSideChatStore((s) => s.toggleOpen)
+  const pruneSideChatSessions = useSideChatStore((s) => s.pruneMissingSessions)
+
+  const sideChatOpen = Boolean(sideChatThread?.open)
+  const boundSideSessionId = sideChatThread?.sideSessionId ?? null
+  const boundSideBaseCount = sideChatThread?.baseMessageCount ?? 0
+  const sideChatIsSending = boundSideSessionId ? Boolean(sendingBySession[boundSideSessionId]) : false
+  const sideChatMsgCount = useMemo(() => {
+    if (!boundSideSessionId) return 0
+    const all = messagesBySession[boundSideSessionId] ?? []
+    return Math.max(0, all.length - boundSideBaseCount)
+  }, [boundSideSessionId, boundSideBaseCount, messagesBySession])
+
+  const hiddenSideChatSessionIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const s of sessions) {
+      if (isSideChatSession(s)) ids.add(s.id)
+    }
+    return ids
+  }, [sessions])
+
+  useEffect(() => {
+    if (sessions.length === 0) return
+    pruneSideChatSessions(new Set(sessions.map((s) => s.id)))
+  }, [sessions, pruneSideChatSessions])
+
+  useEffect(() => {
+    return () => {
+      if (selectionCopyTimerRef.current !== null) {
+        window.clearTimeout(selectionCopyTimerRef.current)
+        selectionCopyTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const activeQuotes = useMemo(
+    () => (activeSessionId ? quotesBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, quotesBySession]
+  )
+
+  const handleAddQuoteToMainChat = useCallback(
+    (quote: ChatQuoteItem) => {
+      if (!activeSessionId) return
+      setQuotesBySession((prev) => ({
+        ...prev,
+        [activeSessionId]: upsertQuoteList(prev[activeSessionId] ?? [], quote)
+      }))
+      setFocusSignal((v) => v + 1)
+    },
+    [activeSessionId]
+  )
+
+  const handleRemoveMainQuote = useCallback(
+    (quoteId: string) => {
+      if (!activeSessionId) return
+      setQuotesBySession((prev) => {
+        const cur = prev[activeSessionId]
+        if (!cur) return prev
+        const next = cur.filter((q) => q.id !== quoteId)
+        if (next.length === cur.length) return prev
+        return { ...prev, [activeSessionId]: next }
+      })
+    },
+    [activeSessionId]
+  )
+
+  const handleClearMainQuotes = useCallback(() => {
+    if (!activeSessionId) return
+    setQuotesBySession((prev) => {
+      if (!prev[activeSessionId]?.length) return prev
+      const next = { ...prev }
+      delete next[activeSessionId]
+      return next
+    })
+  }, [activeSessionId])
+
+  const captureChatSelection = useCallback(() => {
+    if (typeof window === 'undefined') return null
+    const scrollEl = scrollRef.current
+    const containerEl = chatMainRef.current
+    if (!scrollEl || !containerEl) return null
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null
+
+    const range = sel.getRangeAt(0)
+    if (
+      !scrollEl.contains(range.startContainer) ||
+      !scrollEl.contains(range.endContainer)
+    ) {
+      return null
+    }
+
+    const toElement = (node: Node): HTMLElement | null =>
+      node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement
+
+    const startEl = toElement(range.startContainer)
+    const endEl = toElement(range.endContainer)
+    const commonEl = toElement(range.commonAncestorContainer)
+
+    if (
+      startEl?.closest('input, textarea, button, .chat-selection-toolbar') ||
+      endEl?.closest('input, textarea, button, .chat-selection-toolbar')
+    ) {
+      return null
+    }
+
+    const rowEl =
+      startEl?.closest('.msg-row') ??
+      endEl?.closest('.msg-row') ??
+      commonEl?.closest('.msg-row')
+    if (!rowEl) return null
+
+    const normalized = normalizeSelectedChatText(sel.toString())
+    if (!normalized) return null
+
+    const msgWrap =
+      startEl?.closest('[data-msg-id]') ??
+      endEl?.closest('[data-msg-id]') ??
+      commonEl?.closest('[data-msg-id]')
+    const messageId = msgWrap?.getAttribute('data-msg-id') ?? null
+
+    let role: ChatQuoteRole = 'assistant'
+    if (rowEl.classList.contains('user')) role = 'user'
+    else if (rowEl.classList.contains('system')) role = 'system'
+    else if (rowEl.classList.contains('checkpoint')) role = 'checkpoint'
+
+    let codeLang: string | null = null
+    const startCode = startEl?.closest('pre code')
+    const endCode = endEl?.closest('pre code')
+    if (startCode && startCode === endCode) {
+      const langMatch = startCode.className.match(/language-([\w.+-]+)/)
+      codeLang = langMatch?.[1] ?? 'code'
+    }
+
+    let anchorRect = range.getBoundingClientRect()
+    if (anchorRect.width === 0 && anchorRect.height === 0) {
+      const rects = range.getClientRects()
+      for (let i = 0; i < rects.length; i++) {
+        const candidate = rects[i]!
+        if (candidate.width > 0 || candidate.height > 0) {
+          anchorRect = candidate
+          break
+        }
+      }
+    }
+    if (anchorRect.width === 0 && anchorRect.height === 0) return null
+
+    const containerRect = containerEl.getBoundingClientRect()
+    const position = computeSelectionToolbarPosition(
+      {
+        top: anchorRect.top,
+        left: anchorRect.left,
+        width: anchorRect.width,
+        height: anchorRect.height,
+        bottom: anchorRect.bottom,
+        right: anchorRect.right
+      },
+      {
+        top: containerRect.top,
+        left: containerRect.left,
+        width: containerRect.width,
+        height: containerRect.height
+      },
+      { width: 296, height: 36 },
+      { gap: 10, padding: 10, topSafeInset: 10 }
+    )
+
+    return {
+      text: normalized,
+      messageId,
+      role,
+      codeLang,
+      position
+    }
+  }, [])
+
+  const syncSelectionToolbar = useCallback(() => {
+    if (isPointerSelectingRef.current) return
+    const captured = captureChatSelection()
+    setSelectionCopied(false)
+    setSelectionToolbar(captured)
+  }, [captureChatSelection])
+
+  const dismissSelectionToolbar = useCallback((clearDomSelection = false) => {
+    setSelectionToolbar(null)
+    setSelectionCopied(false)
+    if (clearDomSelection && typeof window !== 'undefined') {
+      try {
+        window.getSelection()?.removeAllRanges()
+      } catch {
+        // Ignore selection clear failures
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    dismissSelectionToolbar(false)
+  }, [activeSessionId, dismissSelectionToolbar])
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (isPointerSelectingRef.current) return
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed) {
+        setSelectionToolbar((prev) => (prev ? null : prev))
+        return
+      }
+      const scrollEl = scrollRef.current
+      if (
+        !scrollEl ||
+        sel.rangeCount === 0 ||
+        !scrollEl.contains(sel.getRangeAt(0).commonAncestorContainer)
+      ) {
+        setSelectionToolbar((prev) => (prev ? null : prev))
+      }
+    }
+    const onWindowMouseUp = () => {
+      if (!isPointerSelectingRef.current) return
+      isPointerSelectingRef.current = false
+      window.requestAnimationFrame(() => {
+        syncSelectionToolbar()
+      })
+    }
+    const onResize = () => {
+      setSelectionToolbar(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectionToolbar(null)
+      }
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    window.addEventListener('mouseup', onWindowMouseUp)
+    window.addEventListener('resize', onResize)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      window.removeEventListener('mouseup', onWindowMouseUp)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [syncSelectionToolbar])
+
+  const handleToolbarAddToChat = useCallback(() => {
+    if (!selectionToolbar || !activeSessionId) return
+    const quote = createChatQuoteItem({
+      text: selectionToolbar.text,
+      messageId: selectionToolbar.messageId,
+      role: selectionToolbar.role,
+      codeLang: selectionToolbar.codeLang
+    })
+    if (!quote) return
+    handleAddQuoteToMainChat(quote)
+    dismissSelectionToolbar(true)
+  }, [selectionToolbar, activeSessionId, handleAddQuoteToMainChat, dismissSelectionToolbar])
+
+  const handleToolbarAskInSideChat = useCallback(() => {
+    if (!selectionToolbar || !activeSessionId) return
+    const quote = createChatQuoteItem({
+      text: selectionToolbar.text,
+      messageId: selectionToolbar.messageId,
+      role: selectionToolbar.role,
+      codeLang: selectionToolbar.codeLang
+    })
+    if (!quote) return
+    openSideChatWithQuote(activeSessionId, quote)
+    dismissSelectionToolbar(true)
+  }, [selectionToolbar, activeSessionId, openSideChatWithQuote, dismissSelectionToolbar])
+
+  const handleToolbarCopySelection = useCallback(() => {
+    if (!selectionToolbar) return
+    const text = selectionToolbar.text
+    void copyToClipboard(text).then((ok) => {
+      if (!ok) {
+        pushToast({ tone: 'error', message: '复制失败：剪贴板不可用' })
+        return
+      }
+      setSelectionCopied(true)
+      if (selectionCopyTimerRef.current !== null) {
+        window.clearTimeout(selectionCopyTimerRef.current)
+      }
+      selectionCopyTimerRef.current = window.setTimeout(() => {
+        selectionCopyTimerRef.current = null
+        dismissSelectionToolbar(false)
+      }, 600)
+    })
+  }, [selectionToolbar, dismissSelectionToolbar])
+
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [respondingApprovalIds, setRespondingApprovalIds] = useState<Record<string, 'allow' | 'deny'>>({})
   const respondingApprovalIdsRef = useRef<Record<string, 'allow' | 'deny'>>({})
@@ -1665,7 +2044,10 @@ export const ChatPane: React.FC = () => {
   const [denyingAllApprovals, setDenyingAllApprovals] = useState(false)
   const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({})
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
-  const [restartingStalled, setRestartingStalled] = useState(false)
+  const [dismissedUnansweredKey, setDismissedUnansweredKey] = useState<string | null>(null)
+  const [restartingStalledMode, setRestartingStalledMode] = useState<'resume' | 'retry' | null>(null)
+  const [retryingLastPrompt, setRetryingLastPrompt] = useState(false)
+  const restartingStalled = restartingStalledMode !== null
 
   const clearChatNotice = useCallback(() => {
     if (noticeTimerRef.current !== null) {
@@ -1702,29 +2084,27 @@ export const ChatPane: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    if (!tagsOpen && !exportOpen && !moreMenuOpen) return
+    if (!tagsOpen && !exportOpen) return
     const onPointerDown = (e: MouseEvent) => {
       if (headerPopoverRootRef.current && headerPopoverRootRef.current.contains(e.target as Node)) {
         return
       }
       setTagsOpen(false)
       setExportOpen(false)
-      setMoreMenuOpen(false)
     }
     window.addEventListener('mousedown', onPointerDown, true)
     return () => {
       window.removeEventListener('mousedown', onPointerDown, true)
     }
-  }, [tagsOpen, exportOpen, moreMenuOpen])
+  }, [tagsOpen, exportOpen])
 
   useEffect(() => {
-    if (!tagsOpen && !exportOpen && !moreMenuOpen) return
+    if (!tagsOpen && !exportOpen) return
     return pushModalEscape(() => {
       setTagsOpen(false)
       setExportOpen(false)
-      setMoreMenuOpen(false)
     })
-  }, [tagsOpen, exportOpen, moreMenuOpen])
+  }, [tagsOpen, exportOpen])
 
   const handleComposerError = useCallback(
     (msg: string) => {
@@ -1805,6 +2185,11 @@ export const ChatPane: React.FC = () => {
   )
   const activeQueuePaused = activeSessionId ? queuePausedBySession[activeSessionId] ?? null : null
   const [interruptingQueueItemId, setInterruptingQueueItemId] = useState<string | null>(null)
+  const [steeringInFlight, setSteeringInFlight] = useState(false)
+  const [steeringQueueItemId, setSteeringQueueItemId] = useState<string | null>(null)
+  const activeSessionSupportsSteer = activeSession
+    ? (supportsSteerBySession[activeSession.id] ?? activeSession.engine === 'codex')
+    : false
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   activeSessionIdRef.current = activeSessionId
   const pushHistoryRef = useRef(pushHistory)
@@ -1938,10 +2323,13 @@ export const ChatPane: React.FC = () => {
     setSearchQuery('')
     setActiveSearchIndex(-1)
     setSearchPulse(null)
-    setMoreMenuOpen(false)
     setActiveOutlineMessageId(null)
     setInterruptingQueueItemId(null)
-    setRestartingStalled(false)
+    setSteeringQueueItemId(null)
+    setSteeringInFlight(false)
+    setRestartingStalledMode(null)
+    setRetryingLastPrompt(false)
+    setDismissedUnansweredKey(null)
     if (activeSessionId) {
       void loadSession(activeSessionId)
       void loadSessionHandoffs(activeSessionId)
@@ -2138,15 +2526,28 @@ export const ChatPane: React.FC = () => {
   const streamExpandedCodeBlocks = streamCodeScopeId
     ? expandedCodeBlocksByMsg[streamCodeScopeId]
     : undefined
+  const streamingParsedQuestions = useMemo(
+    () => (streaming?.questions?.length ? normalizeQuestionItems(streaming.questions) : []),
+    [streaming?.questions]
+  )
+  const streamingDisplayText = useMemo(() => {
+    if (!throttledStreamingText) return ''
+    if (streamingParsedQuestions.length > 0) {
+      return stripQuestionDumpFromContent(throttledStreamingText, streamingParsedQuestions, {
+        streaming: true
+      })
+    }
+    return throttledStreamingText
+  }, [throttledStreamingText, streamingParsedQuestions])
   const streamingRenderedHtml = useMemo(
     () =>
-      streaming?.text && throttledStreamingText
-        ? renderMarkdownHtml(throttledStreamingText, {
+      streaming?.text && streamingDisplayText
+        ? renderMarkdownHtml(streamingDisplayText, {
             streaming: true,
             expandedCodeBlocks: streamExpandedCodeBlocks
           })
         : '',
-    [streaming?.text, throttledStreamingText, streamExpandedCodeBlocks]
+    [streaming?.text, streamingDisplayText, streamExpandedCodeBlocks]
   )
   const streamingToolSignature = useMemo(() => {
     if (!streaming || streaming.toolCalls.length === 0) return 0
@@ -2207,6 +2608,51 @@ export const ChatPane: React.FC = () => {
     () => (activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []),
     [activeSessionId, approvalsBySession]
   )
+  const activePendingQuestions = useMemo(
+    () =>
+      findActivePendingQuestions(messages, {
+        isSending,
+        hasStreaming: Boolean(streaming)
+      }),
+    [messages, isSending, streaming]
+  )
+  const [questionDockCollapsed, setQuestionDockCollapsed] = useState(false)
+  useEffect(() => {
+    setQuestionDockCollapsed(false)
+  }, [activeSessionId, activePendingQuestions?.messageId])
+
+  const handleExpandQuestionDock = useCallback(() => {
+    setQuestionDockCollapsed(false)
+  }, [])
+
+  const handleFocusComposerFromQuestion = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>(
+        '.chat-pane .composer-textarea'
+      )
+      textarea?.focus()
+    })
+  }, [])
+
+  const handleSubmitQuestionAnswers = useCallback(
+    async (answerPromptText: string): Promise<boolean> => {
+      if (!activeSession || isSending) return false
+      const trimmed = answerPromptText.trim()
+      if (!trimmed) return false
+      const sessionId = activeSession.id
+      isNearBottomRef.current = true
+      pushHistory(trimmed, sessionId)
+      drainControllerRef.current?.markSessionRunning(sessionId)
+      const ok = await sendPrompt({
+        sessionId,
+        text: trimmed,
+        mode: activeSession.mode,
+        model: activeSession.model
+      })
+      return ok
+    },
+    [activeSession, isSending, pushHistory, sendPrompt]
+  )
   const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
   const isCompacting = activeSessionId ? Boolean(compactingBySession[activeSessionId]) : false
   const isContextCompactedStale = activeSessionId
@@ -2229,6 +2675,26 @@ export const ChatPane: React.FC = () => {
     !canResumeSession && currentErrorKey && dismissedErrorKey === currentErrorKey
       ? null
       : displayErrorText
+  const trailingUnansweredUserMessage = useMemo(
+    () => resolveTrailingUnansweredUserMessage(messages),
+    [messages]
+  )
+  const currentUnansweredKey =
+    activeSessionId && trailingUnansweredUserMessage
+      ? `${activeSessionId}:${trailingUnansweredUserMessage.id}`
+      : null
+  const showUnansweredRetryCard = Boolean(
+    activeSession &&
+      !isSending &&
+      !streaming &&
+      !visibleErrorText &&
+      !isResuming &&
+      !isCompacting &&
+      !restartingStalled &&
+      approvals.length === 0 &&
+      trailingUnansweredUserMessage &&
+      (!currentUnansweredKey || dismissedUnansweredKey !== currentUnansweredKey)
+  )
 
   useEffect(() => {
     setExpandedApprovalIds((prev) =>
@@ -2244,6 +2710,12 @@ export const ChatPane: React.FC = () => {
       setDismissedErrorKey(null)
     }
   }, [isSending, displayErrorText])
+
+  useEffect(() => {
+    if (isSending || !currentUnansweredKey) {
+      setDismissedUnansweredKey(null)
+    }
+  }, [isSending, currentUnansweredKey])
 
   // Pause follow-up queue if active session has hydrated approvals or errors (non-envelope paths)
   useEffect(() => {
@@ -2309,6 +2781,7 @@ export const ChatPane: React.FC = () => {
 
   const {
     range: messageRange,
+    viewportHeight: chatViewportHeight,
     onScroll: onVirtualScroll,
     syncScrollNow: syncVirtualScrollNow,
     scrollToIndex: scrollToMessageIndex,
@@ -2333,6 +2806,148 @@ export const ChatPane: React.FC = () => {
     messages.length,
     visibleMessages.length,
     CHAT_MESSAGE_GAP
+  )
+
+  const liveTailRef = useRef<HTMLDivElement | null>(null)
+  const prevMeasuredSessionIdRef = useRef<string | null>(activeSessionId)
+  const [latestTurnHeight, setLatestTurnHeight] = useState(0)
+
+  const hasLiveTail = Boolean(
+    streaming || isSending || showWatchdogBanner || visibleErrorText || showUnansweredRetryCard
+  )
+  const hasChatContent = messages.length > 0 || hasLiveTail
+  const latestTurnStartIndex = useMemo(() => findLatestTurnStartIndex(messages), [messages])
+  const latestTurnStartMsgId =
+    latestTurnStartIndex >= 0 ? (messages[latestTurnStartIndex]?.id ?? null) : null
+  const lastMessageId = messages.length > 0 ? (messages[messages.length - 1]?.id ?? null) : null
+
+  useLayoutEffect(() => {
+    const sessionChanged = prevMeasuredSessionIdRef.current !== activeSessionId
+    prevMeasuredSessionIdRef.current = activeSessionId
+
+    const container = scrollRef.current
+    if (!container || !hasChatContent) {
+      setLatestTurnHeight((prev) => (prev === 0 ? prev : 0))
+      return
+    }
+
+    const measureLatestTurn = (resetIfUnmeasurable: boolean) => {
+      const liveTailEl = hasLiveTail ? liveTailRef.current : null
+      if (!latestTurnStartMsgId) {
+        if (liveTailEl) {
+          const h = Math.ceil(liveTailEl.getBoundingClientRect().height)
+          if (h > 0) {
+            setLatestTurnHeight((prev) => (prev === h ? prev : h))
+            return
+          }
+        }
+        if (resetIfUnmeasurable) {
+          setLatestTurnHeight((prev) => (prev === 0 ? prev : 0))
+        }
+        return
+      }
+
+      // If the virtualized list tail is not mounted (user scrolled far up), preserve the last
+      // measured turn height unless switching sessions so reading position never shifts.
+      if (messageRange.endIndex < messages.length) {
+        if (resetIfUnmeasurable) {
+          setLatestTurnHeight((prev) => (prev === 0 ? prev : 0))
+        }
+        return
+      }
+
+      const startEl = container.querySelector<HTMLElement>(
+        `[data-msg-id="${CSS.escape(latestTurnStartMsgId)}"]`
+      )
+      if (!startEl) {
+        if (latestTurnStartIndex >= 0 && latestTurnStartIndex < messageRange.startIndex) {
+          const fallbackTall = Math.max(chatViewportHeight, container.clientHeight)
+          if (fallbackTall > 0) {
+            setLatestTurnHeight((prev) => (prev === fallbackTall ? prev : fallbackTall))
+            return
+          }
+        }
+        if (resetIfUnmeasurable) {
+          setLatestTurnHeight((prev) => (prev === 0 ? prev : 0))
+        }
+        return
+      }
+
+      const endEl =
+        liveTailEl ??
+        (lastMessageId
+          ? container.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(lastMessageId)}"]`)
+          : startEl)
+      if (!endEl) {
+        if (resetIfUnmeasurable) {
+          setLatestTurnHeight((prev) => (prev === 0 ? prev : 0))
+        }
+        return
+      }
+
+      const measured = Math.ceil(
+        endEl.getBoundingClientRect().bottom - startEl.getBoundingClientRect().top
+      )
+      if (measured > 0) {
+        setLatestTurnHeight((prev) => (prev === measured ? prev : measured))
+      } else if (resetIfUnmeasurable) {
+        setLatestTurnHeight((prev) => (prev === 0 ? prev : 0))
+      }
+    }
+
+    measureLatestTurn(sessionChanged)
+
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      measureLatestTurn(false)
+    })
+    const observed = new Set<HTMLElement>()
+    const observeIfPresent = (el: HTMLElement | null) => {
+      if (el && !observed.has(el)) {
+        observed.add(el)
+        ro.observe(el)
+      }
+    }
+
+    if (latestTurnStartMsgId) {
+      observeIfPresent(
+        container.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(latestTurnStartMsgId)}"]`)
+      )
+    }
+    if (lastMessageId && lastMessageId !== latestTurnStartMsgId) {
+      observeIfPresent(
+        container.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(lastMessageId)}"]`)
+      )
+    }
+    if (hasLiveTail) {
+      observeIfPresent(liveTailRef.current)
+    }
+
+    return () => {
+      ro.disconnect()
+    }
+  }, [
+    activeSessionId,
+    hasChatContent,
+    hasLiveTail,
+    latestTurnStartIndex,
+    latestTurnStartMsgId,
+    lastMessageId,
+    messages.length,
+    messageRange.startIndex,
+    messageRange.endIndex,
+    chatViewportHeight
+  ])
+
+  const bottomSpacerHeight = useMemo(
+    () =>
+      computeChatBottomSpacerHeight({
+        viewportHeight: chatViewportHeight,
+        latestTurnHeight,
+        hasContent: hasChatContent,
+        basePaddingBottom: CHAT_MESSAGES_BASE_PADDING_BOTTOM
+      }),
+    [chatViewportHeight, latestTurnHeight, hasChatContent]
   )
 
   const cancelScrollAnimations = useCallback(() => {
@@ -2523,6 +3138,7 @@ export const ChatPane: React.FC = () => {
     activeSessionId,
     messages.length,
     messageRange.totalHeight,
+    bottomSpacerHeight,
     isSending,
     streaming?.text.length,
     streaming?.thinking.length,
@@ -2530,7 +3146,9 @@ export const ChatPane: React.FC = () => {
     streamingToolSignature,
     streamingStepsSignature,
     streaming?.warnings.length,
+    showWatchdogBanner,
     visibleErrorText,
+    showUnansweredRetryCard,
     pinToBottomNow
   ])
 
@@ -2806,7 +3424,6 @@ export const ChatPane: React.FC = () => {
   const openSearch = useCallback(() => {
     setTagsOpen(false)
     setExportOpen(false)
-    setMoreMenuOpen(false)
     setSearchOpen(true)
     window.requestAnimationFrame(() => {
       searchInputRef.current?.focus()
@@ -3142,6 +3759,42 @@ export const ChatPane: React.FC = () => {
       return
     }
 
+    const imgEl = targetEl.closest('img') as HTMLImageElement | null
+    if (imgEl && !imgEl.closest('a')) {
+      const src = imgEl.currentSrc || imgEl.getAttribute('src') || ''
+      if (src) {
+        e.preventDefault()
+        e.stopPropagation()
+        const fileName =
+          imgEl.alt?.trim() ||
+          (() => {
+            try {
+              const clean = src.split('?')[0].split('#')[0]
+              const seg = clean.split('/').pop()
+              return seg ? decodeURIComponent(seg) : '图片预览'
+            } catch {
+              return '图片预览'
+            }
+          })()
+        handleOpenAttachmentLightbox(
+          [
+            {
+              att: {
+                id: `md-img-${src}`,
+                fileName,
+                absPath: '',
+                mimeType: '',
+                size: 0
+              },
+              src
+            }
+          ],
+          0
+        )
+        return
+      }
+    }
+
     try {
       const handledKind = await handleMarkdownLink(e, activeProject?.id, (rel, range) =>
         openFilePreview(activeProject!.id, rel, range)
@@ -3166,8 +3819,65 @@ export const ChatPane: React.FC = () => {
     e: React.MouseEvent<HTMLDivElement>,
     opts?: { closeHandoffOnWorkspace?: boolean }
   ) => {
+    const selectedChat = !opts?.closeHandoffOnWorkspace ? captureChatSelection() : null
+    const buildSelectionMenuItems = () => {
+      if (!selectedChat || !activeSessionId) return []
+      const buildQuote = () =>
+        createChatQuoteItem({
+          text: selectedChat.text,
+          messageId: selectedChat.messageId,
+          role: selectedChat.role,
+          codeLang: selectedChat.codeLang
+        })
+      return [
+        {
+          id: 'chat-sel-add-to-chat',
+          label: '添加到对话',
+          onSelect: () => {
+            const quote = buildQuote()
+            if (!quote) return
+            handleAddQuoteToMainChat(quote)
+            dismissSelectionToolbar(true)
+          }
+        },
+        {
+          id: 'chat-sel-ask-side-chat',
+          label: '在侧边聊天提问',
+          onSelect: () => {
+            const quote = buildQuote()
+            if (!quote) return
+            openSideChatWithQuote(activeSessionId, quote)
+            dismissSelectionToolbar(true)
+          }
+        },
+        {
+          id: 'chat-sel-copy',
+          label: '复制选中内容',
+          onSelect: () => {
+            void copyToClipboard(selectedChat.text).then((ok) => {
+              if (!ok) showChatNotice('error', '复制选中内容失败：剪贴板不可用')
+            })
+            dismissSelectionToolbar(false)
+          }
+        }
+      ]
+    }
+
     const target = (e.target as HTMLElement).closest('a')
-    if (!target || !activeProject) return
+    if (!target) {
+      const selItems = buildSelectionMenuItems()
+      if (selItems.length === 0) return
+      e.preventDefault()
+      setSelectionToolbar(null)
+      openMenu({
+        x: e.clientX,
+        y: e.clientY,
+        title: '选中文本',
+        items: selItems
+      })
+      return
+    }
+    if (!activeProject) return
     const href = target.getAttribute('href')
     if (!href) return
     if (href.trim().startsWith('#')) return
@@ -3175,6 +3885,11 @@ export const ChatPane: React.FC = () => {
     const clientX = e.clientX
     const clientY = e.clientY
     e.preventDefault()
+    setSelectionToolbar(null)
+
+    const selectionTailItems = buildSelectionMenuItems().map((item, idx) =>
+      idx === 0 ? { ...item, dividerBefore: true } : item
+    )
 
     try {
       const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
@@ -3201,7 +3916,8 @@ export const ChatPane: React.FC = () => {
                     if (!ok) showChatNotice('error', '复制链接失败：剪贴板不可用')
                   })
                 }
-              }
+              },
+              ...selectionTailItems
             ]
           })
         }
@@ -3274,7 +3990,8 @@ export const ChatPane: React.FC = () => {
                 if (!ok) showChatNotice('error', '复制路径失败：剪贴板不可用')
               })
             }
-          }
+          },
+          ...selectionTailItems
         ]
       })
     } catch (err) {
@@ -3286,9 +4003,10 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleSend = async () => {
+    const sessionQuotes = activeSession ? quotesBySessionRef.current[activeSession.id] ?? [] : []
     if (
       !activeSession ||
-      (!promptText.trim() && attachments.length === 0) ||
+      (!promptText.trim() && attachments.length === 0 && sessionQuotes.length === 0) ||
       isSending ||
       stagingCount > 0
     ) {
@@ -3296,6 +4014,7 @@ export const ChatPane: React.FC = () => {
     }
     const sessionId = activeSession.id
     const submittedRaw = promptText
+    const submittedQuotes = [...sessionQuotes]
     const prevCollabMode = activeCollaborationMode
     const prevEditResend = editResendBySessionRef.current[sessionId] ?? null
     const rewindFromMessageId =
@@ -3303,7 +4022,10 @@ export const ChatPane: React.FC = () => {
       countMessagesClearedByEditResend(messages, prevEditResend.messageId) !== null
         ? prevEditResend.messageId
         : undefined
-    const baseText = submittedRaw.trim() || '请查看附带的图片'
+    const baseText =
+      submittedQuotes.length > 0
+        ? composePromptWithQuotes(submittedQuotes, submittedRaw)
+        : submittedRaw.trim() || '请查看附带的图片'
     const text = applyCollaborationModeToPrompt(baseText, prevCollabMode)
     const currentAttachments = [...attachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
@@ -3321,6 +4043,14 @@ export const ChatPane: React.FC = () => {
       protectSubmittingAttachments(submittedIds)
     }
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+    if (submittedQuotes.length > 0) {
+      setQuotesBySession((prev) => {
+        if (!prev[sessionId]?.length) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    }
     setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
     if (prevEditResend) {
       setEditResendBySession((prev) => {
@@ -3344,6 +4074,12 @@ export const ChatPane: React.FC = () => {
     })
     if (!ok) {
       setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
+      if (submittedQuotes.length > 0) {
+        setQuotesBySession((prev) => ({
+          ...prev,
+          [sessionId]: [...submittedQuotes, ...(prev[sessionId] ?? [])]
+        }))
+      }
       if (prevEditResend) {
         setEditResendBySession((prev) => ({ ...prev, [sessionId]: prevEditResend }))
       }
@@ -3357,6 +4093,206 @@ export const ChatPane: React.FC = () => {
       releaseSubmittingAttachments(submittedIds)
     }
   }
+
+  const handleSteerCurrentTurn = useCallback(async () => {
+    if (!activeSession || !isSending || isCompacting || stagingCount > 0 || steeringInFlight) {
+      return
+    }
+    const sessionId = activeSession.id
+    if (editResendBySessionRef.current[sessionId]) {
+      pushToast({
+        id: `edit-resend-busy-${sessionId}`,
+        tone: 'info',
+        message: '当前处于编辑重发模式，请先停止或等待当前回合完成后再重发',
+        durationMs: 2600
+      })
+      return
+    }
+    const submittedRaw = promptText
+    const rawTrimmed = submittedRaw.trim()
+    const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
+    const currentAttachments = [...attachments]
+    if (!rawTrimmed && currentAttachments.length === 0 && submittedQuotes.length === 0) return
+
+    const composedRaw =
+      submittedQuotes.length > 0
+        ? composePromptWithQuotes(submittedQuotes, submittedRaw)
+        : rawTrimmed
+    const text = composedRaw
+      ? applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode)
+      : '请查看附带的图片'
+    const submittedIds = new Set(currentAttachments.map((a) => a.id))
+    for (const att of currentAttachments) {
+      const url = previewUrls[att.id]
+      if (url) primeSessionAttachmentPreview(sessionId, att.absPath, url)
+    }
+
+    const clearComposerDraft = () => {
+      setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+      if (submittedQuotes.length > 0) {
+        setQuotesBySession((prev) => {
+          if (!prev[sessionId]?.length) return prev
+          const next = { ...prev }
+          delete next[sessionId]
+          return next
+        })
+      }
+      if (activeCollaborationMode.id !== SINGLE_AGENT_MODE.id) {
+        setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: SINGLE_AGENT_MODE.id }))
+      }
+      if (currentAttachments.length > 0) {
+        setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
+      }
+    }
+
+    setSteeringInFlight(true)
+    if (submittedIds.size > 0) protectSubmittingAttachments(submittedIds)
+    try {
+      const res = await steerTurn({
+        sessionId,
+        text,
+        attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+      })
+      if (res.accepted) {
+        isNearBottomRef.current = true
+        pushHistory(text, sessionId)
+        clearComposerDraft()
+        if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+        pushToast({
+          id: `turn-steer-${sessionId}`,
+          tone: 'success',
+          message: '已补充到当前回合，将在下一步推理生效',
+          durationMs: 2400
+        })
+        return
+      }
+      if (res.reason === 'no-active-turn') {
+        // Turn settled right as the user pressed Steer: seamlessly start a fresh turn instead of failing.
+        clearComposerDraft()
+        drainControllerRef.current?.markSessionRunning(sessionId)
+        const ok = await sendPrompt({
+          sessionId,
+          text,
+          mode: activeSession.mode,
+          model: activeSession.model,
+          attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+        })
+        if (ok) {
+          pushHistory(text, sessionId)
+          if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+        } else {
+          setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
+          if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+        }
+        return
+      }
+      if (res.reason === 'not-steerable') {
+        const { item } = useFollowUpQueueStore.getState().enqueue(sessionId, {
+          text,
+          attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+        })
+        if (item) {
+          clearComposerDraft()
+        }
+        if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+        pushToast({
+          id: `turn-steer-fallback-${sessionId}`,
+          tone: 'info',
+          message: '当前阶段暂不可运行中补充，已自动加入待发队列',
+          durationMs: 2800
+        })
+        return
+      }
+      if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+      pushToast({
+        id: `turn-steer-err-${sessionId}`,
+        tone: 'warn',
+        message: res.errorMessage || '补充当前回合失败，请稍后重试或加入待发队列',
+        durationMs: 3000
+      })
+    } finally {
+      setSteeringInFlight(false)
+    }
+  }, [
+    activeSession,
+    activeCollaborationMode,
+    isSending,
+    isCompacting,
+    stagingCount,
+    steeringInFlight,
+    promptText,
+    attachments,
+    previewUrls,
+    steerTurn,
+    sendPrompt,
+    pushHistory,
+    protectSubmittingAttachments,
+    releaseSubmittingAttachments,
+    setPromptText,
+    setAttachments
+  ])
+
+  const handleSteerQueueItem = useCallback(
+    async (itemId: string) => {
+      if (!activeSession || steeringQueueItemId !== null || interruptingQueueItemId !== null) return
+      const sessionId = activeSession.id
+      const removed = useFollowUpQueueStore.getState().removeItem(sessionId, itemId)
+      if (!removed) return
+      setSteeringQueueItemId(itemId)
+      try {
+        const res = await steerTurn({
+          sessionId,
+          text: removed.text || '请查看附带的图片',
+          attachments: removed.attachments
+        })
+        if (res.accepted) {
+          isNearBottomRef.current = true
+          pushHistory(removed.text || '请查看附带的图片', sessionId)
+          pushToast({
+            id: `queue-steer-${sessionId}`,
+            tone: 'success',
+            message: '已将排队指令补充到当前回合，下一步推理生效',
+            durationMs: 2400
+          })
+          return
+        }
+        if (res.reason === 'no-active-turn') {
+          drainControllerRef.current?.markSessionRunning(sessionId)
+          const ok = await sendPrompt({
+            sessionId,
+            text: removed.text || '请查看附带的图片',
+            mode: activeSession.mode,
+            model: activeSession.model,
+            attachments: removed.attachments
+          })
+          if (!ok) {
+            useFollowUpQueueStore.getState().prependItem(sessionId, removed)
+          }
+          return
+        }
+        useFollowUpQueueStore.getState().prependItem(sessionId, removed)
+        pushToast({
+          id: `queue-steer-err-${sessionId}`,
+          tone: 'warn',
+          message:
+            res.reason === 'not-steerable'
+              ? '当前阶段暂不可运行中补充，已保留在待发队列首位'
+              : res.errorMessage || '补充失败，已保留在待发队列首位',
+          durationMs: 2800
+        })
+      } finally {
+        setSteeringQueueItemId((cur) => (cur === itemId ? null : cur))
+      }
+    },
+    [
+      activeSession,
+      steeringQueueItemId,
+      interruptingQueueItemId,
+      steerTurn,
+      sendPrompt,
+      pushHistory
+    ]
+  )
 
   const handleEnqueueFollowUp = useCallback(() => {
     if (!activeSession || !isSending || isCompacting || stagingCount > 0) {
@@ -3374,10 +4310,15 @@ export const ChatPane: React.FC = () => {
     }
     const submittedRaw = promptText
     const rawTrimmed = submittedRaw.trim()
+    const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
-    if (!rawTrimmed && currentAttachments.length === 0) return
-    const text = rawTrimmed
-      ? applyCollaborationModeToPrompt(rawTrimmed, activeCollaborationMode)
+    if (!rawTrimmed && currentAttachments.length === 0 && submittedQuotes.length === 0) return
+    const composedRaw =
+      submittedQuotes.length > 0
+        ? composePromptWithQuotes(submittedQuotes, submittedRaw)
+        : rawTrimmed
+    const text = composedRaw
+      ? applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode)
       : ''
 
     const { item, trimmedCount } = useFollowUpQueueStore.getState().enqueue(sessionId, {
@@ -3387,6 +4328,14 @@ export const ChatPane: React.FC = () => {
     if (!item) return
 
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+    if (submittedQuotes.length > 0) {
+      setQuotesBySession((prev) => {
+        if (!prev[sessionId]?.length) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    }
     if (activeCollaborationMode.id !== SINGLE_AGENT_MODE.id) {
       setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: SINGLE_AGENT_MODE.id }))
     }
@@ -3436,13 +4385,13 @@ export const ChatPane: React.FC = () => {
   const handleAbortAndResumeFromWatchdog = useCallback(async () => {
     if (!activeSession || restartingStalled) return
     const sessionId = activeSession.id
-    setRestartingStalled(true)
+    setRestartingStalledMode('resume')
     try {
       drainControllerRef.current?.markManualAbort(sessionId)
       await abortTurn(sessionId)
       const ok = await resumeSession(sessionId)
       if (ok) {
-        showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可继续发送指令。', 4500)
+        showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可点击重试或继续发送指令。', 4500)
       }
     } catch (err) {
       showChatNotice(
@@ -3450,9 +4399,122 @@ export const ChatPane: React.FC = () => {
         `中止并恢复会话失败：${err instanceof Error ? err.message : String(err)}`
       )
     } finally {
-      setRestartingStalled(false)
+      setRestartingStalledMode(null)
     }
   }, [activeSession, restartingStalled, abortTurn, resumeSession, showChatNotice])
+
+  const handleAbortAndRetryFromWatchdog = useCallback(async () => {
+    if (!activeSession || restartingStalled || retryingLastPrompt) return
+    const sessionId = activeSession.id
+    const fallbackUserMsg = findLatestUserMessage(messages)
+    setRestartingStalledMode('retry')
+    try {
+      drainControllerRef.current?.markManualAbort(sessionId)
+      await abortTurn(sessionId)
+      const resumed = await resumeSession(sessionId)
+      if (!resumed) return
+      await loadSession(sessionId)
+      const latestMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
+      const trailingUser = resolveTrailingUnansweredUserMessage(latestMessages)
+      const retryTarget = trailingUser ?? fallbackUserMsg
+      if (!retryTarget) {
+        showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可继续发送指令。', 4500)
+        return
+      }
+      isNearBottomRef.current = true
+      drainControllerRef.current?.markSessionRunning(sessionId)
+      const ok = await sendPrompt({
+        sessionId,
+        text: retryTarget.content,
+        mode: activeSession.mode,
+        model: activeSession.model,
+        attachments: retryTarget.attachments?.length ? retryTarget.attachments : undefined,
+        retryMessageId: trailingUser ? trailingUser.id : undefined
+      })
+      if (ok) {
+        showChatNotice('success', '已重启底层 CLI 并重新发送上一条消息。', 3200)
+      }
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `中止并重试失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setRestartingStalledMode(null)
+    }
+  }, [
+    activeSession,
+    restartingStalled,
+    retryingLastPrompt,
+    messages,
+    abortTurn,
+    resumeSession,
+    loadSession,
+    sendPrompt,
+    showChatNotice
+  ])
+
+  const handleRetryLastUserMessage = useCallback(
+    async (opts?: { resumeFirst?: boolean }) => {
+      if (
+        !activeSession ||
+        isSending ||
+        isResuming ||
+        isCompacting ||
+        restartingStalled ||
+        retryingLastPrompt ||
+        !trailingUnansweredUserMessage
+      ) {
+        return
+      }
+      const sessionId = activeSession.id
+      setRetryingLastPrompt(true)
+      try {
+        if (opts?.resumeFirst) {
+          const resumed = await resumeSession(sessionId)
+          if (!resumed) return
+        }
+        let targetMsg = trailingUnansweredUserMessage
+        if (targetMsg.id.startsWith('__optimistic_user__')) {
+          await loadSession(sessionId)
+          const refreshed = resolveTrailingUnansweredUserMessage(
+            useChatStore.getState().messagesBySession[sessionId] ?? []
+          )
+          if (refreshed) targetMsg = refreshed
+        }
+        isNearBottomRef.current = true
+        drainControllerRef.current?.markSessionRunning(sessionId)
+        await sendPrompt({
+          sessionId,
+          text: targetMsg.content,
+          mode: activeSession.mode,
+          model: activeSession.model,
+          attachments: targetMsg.attachments?.length ? targetMsg.attachments : undefined,
+          retryMessageId: targetMsg.id
+        })
+      } catch (err) {
+        showChatNotice(
+          'error',
+          `重试发送失败：${err instanceof Error ? err.message : String(err)}`
+        )
+      } finally {
+        setRetryingLastPrompt(false)
+      }
+    },
+    [
+      activeSession,
+      isSending,
+      isResuming,
+      isCompacting,
+      restartingStalled,
+      retryingLastPrompt,
+      trailingUnansweredUserMessage,
+      resumeSession,
+      loadSession,
+      sendPrompt,
+      showChatNotice
+    ]
+  )
 
   const handleUpdateQueueItem = useCallback(
     (itemId: string, nextText: string) => {
@@ -4076,6 +5138,25 @@ export const ChatPane: React.FC = () => {
     }
   }
 
+  const handleTogglePresetTag = async (tag: string) => {
+    if (tagSubmitting) return
+    setTagSubmitting(true)
+    try {
+      const exists = activeSession.tags.includes(tag)
+      const nextTags = exists
+        ? activeSession.tags.filter((t) => t !== tag)
+        : [...activeSession.tags, tag]
+      await updateSession(activeSession.id, { tags: nextTags })
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `更新标签失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setTagSubmitting(false)
+    }
+  }
+
   return (
     <section className="panel chat-pane">
       {/* Sleek Single-Row Session Header + Popover Root */}
@@ -4122,7 +5203,7 @@ export const ChatPane: React.FC = () => {
               </strong>
             )}
 
-            {activeSession.tags.length > 0 && (
+            {stripInternalSessionTags(activeSession.tags).length > 0 && (
               <button
                 type="button"
                 className="chat-header-tags"
@@ -4132,17 +5213,20 @@ export const ChatPane: React.FC = () => {
                   setTagsOpen((v) => !v)
                   setExportOpen(false)
                   setSearchOpen(false)
-                  setMoreMenuOpen(false)
                 }}
               >
-                {activeSession.tags.slice(0, 2).map((tag) => (
-                  <span key={tag} className="badge chat-header-tag-pill" title={`#${tag}`}>
+                {stripInternalSessionTags(activeSession.tags).slice(0, 2).map((tag) => (
+                  <span
+                    key={tag}
+                    className="badge chat-header-tag-pill"
+                    title={formatSessionTagTooltip(tag)}
+                  >
                     #{tag}
                   </span>
                 ))}
-                {activeSession.tags.length > 2 && (
+                {stripInternalSessionTags(activeSession.tags).length > 2 && (
                   <span className="badge chat-header-tag-pill">
-                    +{activeSession.tags.length - 2}
+                    +{stripInternalSessionTags(activeSession.tags).length - 2}
                   </span>
                 )}
               </button>
@@ -4150,6 +5234,30 @@ export const ChatPane: React.FC = () => {
           </div>
 
           <div className="chat-header-right">
+            <button
+              type="button"
+              className={`icon-btn chat-side-toggle-btn${sideChatOpen ? ' is-active' : ''}${
+                sideChatIsSending ? ' is-running' : ''
+              }`}
+              title={
+                sideChatOpen
+                  ? '收起侧边聊天面板'
+                  : sideChatMsgCount > 0
+                    ? `打开侧边聊天（已有 ${sideChatMsgCount} 条支线消息）`
+                    : '打开侧边聊天（独立支线追问，不污染主会话）'
+              }
+              aria-label="切换侧边聊天面板"
+              aria-expanded={sideChatOpen}
+              onClick={() => toggleSideChatOpen(activeSession.id)}
+            >
+              <MessagesSquare size={14} />
+              {(sideChatMsgCount > 0 || sideChatIsSending) && (
+                <span className={`chat-side-toggle-badge${sideChatIsSending ? ' is-running' : ''}`}>
+                  {sideChatIsSending ? '…' : sideChatMsgCount}
+                </span>
+              )}
+            </button>
+
             {(messages.length > 0 || searchOpen) && (
               <button
                 type="button"
@@ -4168,88 +5276,8 @@ export const ChatPane: React.FC = () => {
                 <Search size={14} />
               </button>
             )}
-
-            <button
-              type="button"
-              className={`icon-btn chat-more-toggle ${moreMenuOpen || tagsOpen || exportOpen ? 'is-active' : ''}`}
-              title="更多会话操作（标签 / 切换引擎 / 导出）"
-              aria-label="更多会话操作"
-              aria-haspopup="menu"
-              aria-expanded={moreMenuOpen}
-              onClick={() => {
-                const nextOpen = !moreMenuOpen
-                setMoreMenuOpen(nextOpen)
-                if (nextOpen) {
-                  setTagsOpen(false)
-                  setExportOpen(false)
-                }
-              }}
-            >
-              <MoreHorizontal size={15} />
-            </button>
           </div>
         </div>
-
-        {/* Overflow Session Actions Menu */}
-        {moreMenuOpen && (
-          <div className="chat-more-menu" role="menu" aria-label="更多会话操作">
-            <button
-              type="button"
-              role="menuitem"
-              className="chat-more-menu-item"
-              onClick={() => {
-                setMoreMenuOpen(false)
-                setTagsOpen(true)
-                setExportOpen(false)
-                setSearchOpen(false)
-              }}
-            >
-              <Tag size={13} />
-              <span>管理会话标签</span>
-              {activeSession.tags.length > 0 && (
-                <span className="chat-more-menu-meta">{activeSession.tags.length}</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className="chat-more-menu-item"
-              disabled={isSending}
-              title="生成跨引擎交接包并切换引擎继续（原会话保持独立）"
-              onClick={() => {
-                setMoreMenuOpen(false)
-                setSwitchModalOpen(true)
-              }}
-            >
-              <ArrowLeftRight size={13} />
-              <span>切换引擎继续…</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className="chat-more-menu-item"
-              disabled={messages.length === 0}
-              title={
-                messages.length === 0
-                  ? '暂无可导出的已落盘消息'
-                  : '导出干净 GFM Markdown (/export)'
-              }
-              onClick={() => {
-                if (messages.length === 0) return
-                setMoreMenuOpen(false)
-                setExportOpen(true)
-                setTagsOpen(false)
-                setSearchOpen(false)
-              }}
-            >
-              <Download size={13} />
-              <span>导出 Markdown</span>
-              <span className="chat-more-menu-meta">/export</span>
-            </button>
-          </div>
-        )}
 
         {/* Lightweight In-Session Search Bar (Ctrl+F) */}
         {searchOpen && (
@@ -4365,8 +5393,8 @@ export const ChatPane: React.FC = () => {
         {tagsOpen && (
           <div className="chat-sub-popover">
             <span style={{ color: 'var(--text-2)' }}>会话标签：</span>
-            {activeSession.tags.map((tag) => (
-              <span key={tag} className="badge">
+            {stripInternalSessionTags(activeSession.tags).map((tag) => (
+              <span key={tag} className="badge" title={formatSessionTagTooltip(tag)}>
                 #{tag}
                 <button
                   type="button"
@@ -4378,8 +5406,22 @@ export const ChatPane: React.FC = () => {
                 </button>
               </span>
             ))}
+            {RECOMMENDED_SESSION_TAGS.filter((p) => !activeSession.tags.includes(p.id)).map(
+              (preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="tag-pill"
+                  disabled={tagSubmitting}
+                  title={formatSessionTagTooltip(preset.id)}
+                  onClick={() => void handleTogglePresetTag(preset.id)}
+                >
+                  +{preset.id}
+                </button>
+              )
+            )}
             <input
-              placeholder="输入标签按回车添加..."
+              placeholder="自定义标签回车添加..."
               value={tagDraft}
               disabled={tagSubmitting}
               autoFocus
@@ -4491,71 +5533,80 @@ export const ChatPane: React.FC = () => {
         )}
       </div>
 
-      {/* Session Lineage Bar (Parent <-> Child Bidirectional Jump + Handoff Preview) */}
-      {lineage && (lineage.parent || lineage.children.length > 0 || lineage.handoffFileName) && (() => {
-        const isForkHandoff = Boolean(lineage.handoffFileName?.startsWith('fork-'))
-        return (
-          <div className="lineage-bar">
-            {lineage.parent && (
-              <button
-                type="button"
-                className="lineage-chip"
-                title={`跳回源会话：${lineage.parent.title}`}
-                onClick={() => void selectSession(lineage.parent!.id)}
-              >
-                <ChevronRight size={12} />
-                <span>{isForkHandoff ? '分叉自' : '续接自'}</span>
-                <span className={`badge ${lineage.parent.engine}`}>
-                  {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
-                </span>
-                <span className="ellipsis" style={{ maxWidth: 160 }}>
-                  {lineage.parent.title}
-                </span>
-              </button>
-            )}
-
-            {lineage.handoffFileName && (
-              <button
-                type="button"
-                className="lineage-chip"
-                title={`${isForkHandoff ? '查看分支上下文' : '查看跨引擎交接包'}：${lineage.handoffFileName}`}
-                onClick={() => void openHandoffDrawer(activeSession.id, lineage.handoffFileName!)}
-              >
-                <FileText size={12} />
-                <span>{isForkHandoff ? '查看分支上下文' : '查看交接包'}</span>
-              </button>
-            )}
-
-            {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
-              <span className="badge" style={{ background: 'rgba(79, 140, 255, 0.16)', color: '#93c5fd' }}>
-                首轮发送自动注入交接上下文
-              </span>
-            )}
-
-            {lineage.children.length > 0 && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 11, color: 'var(--text-2)' }}>子会话：</span>
-                {lineage.children.map((child) => (
+      {/* Main Chat Column + Docked Side Chat Drawer */}
+      <div className="chat-pane-layout">
+        <div className="chat-pane-main" ref={chatMainRef}>
+          {/* Session Lineage Bar (Parent <-> Child Bidirectional Jump + Handoff Preview) */}
+          {lineage && (() => {
+            const visibleChildren = lineage.children.filter(
+              (child) => !hiddenSideChatSessionIds.has(child.id)
+            )
+            if (!lineage.parent && visibleChildren.length === 0 && !lineage.handoffFileName) {
+              return null
+            }
+            const isForkHandoff = Boolean(lineage.handoffFileName?.startsWith('fork-'))
+            return (
+              <div className="lineage-bar">
+                {lineage.parent && (
                   <button
-                    key={child.id}
                     type="button"
                     className="lineage-chip"
-                    title={`跳转到子会话：${child.title}`}
-                    onClick={() => void selectSession(child.id)}
+                    title={`跳回源会话：${lineage.parent.title}`}
+                    onClick={() => void selectSession(lineage.parent!.id)}
                   >
-                    <span className={`badge ${child.engine}`}>
-                      {child.engine === 'agy' ? 'AGY' : 'CDX'}
+                    <ChevronRight size={12} />
+                    <span>{isForkHandoff ? '分叉自' : '续接自'}</span>
+                    <span className={`badge ${lineage.parent.engine}`}>
+                      {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
                     </span>
-                    <span className="ellipsis" style={{ maxWidth: 150 }}>
-                      {child.title}
+                    <span className="ellipsis" style={{ maxWidth: 160 }}>
+                      {lineage.parent.title}
                     </span>
                   </button>
-                ))}
+                )}
+
+                {lineage.handoffFileName && (
+                  <button
+                    type="button"
+                    className="lineage-chip"
+                    title={`${isForkHandoff ? '查看分支上下文' : '查看跨引擎交接包'}：${lineage.handoffFileName}`}
+                    onClick={() => void openHandoffDrawer(activeSession.id, lineage.handoffFileName!)}
+                  >
+                    <FileText size={12} />
+                    <span>{isForkHandoff ? '查看分支上下文' : '查看交接包'}</span>
+                  </button>
+                )}
+
+                {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
+                  <span className="badge" style={{ background: 'rgba(79, 140, 255, 0.16)', color: '#93c5fd' }}>
+                    首轮发送自动注入交接上下文
+                  </span>
+                )}
+
+                {visibleChildren.length > 0 && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-2)' }}>子会话：</span>
+                    {visibleChildren.map((child) => (
+                      <button
+                        key={child.id}
+                        type="button"
+                        className="lineage-chip"
+                        title={`跳转到子会话：${child.title}`}
+                        onClick={() => void selectSession(child.id)}
+                      >
+                        <span className={`badge ${child.engine}`}>
+                          {child.engine === 'agy' ? 'AGY' : 'CDX'}
+                        </span>
+                        <span className="ellipsis" style={{ maxWidth: 150 }}>
+                          {child.title}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        )
-      })()}
+            )
+          })()}
 
       {chatNotice && (
         <div
@@ -4625,62 +5676,6 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
-      {/* Non-blocking Streaming Heartbeat Watchdog Alert (P7.3) */}
-      {showWatchdogBanner && activeStall && (
-        <div className="chat-watchdog-banner" role="status">
-          <div className="chat-watchdog-main">
-            <span className="chat-watchdog-title">
-              <Clock size={13} style={{ flexShrink: 0 }} />
-              <strong>疑似响应假死</strong>
-              <TurnElapsedBadge
-                startedAt={activeStall.stalledSince}
-                sessionKey={activeSessionId ? `stall:${activeSessionId}` : null}
-              />
-            </span>
-            <span className="chat-watchdog-desc">
-              {activeStall.lastActivityLabel
-                ? `最后活动「${activeStall.lastActivityLabel}」后长时间无新流式心跳（非阻塞提示，底层仍在运行）`
-                : '长时间未收到新的流式输出、思考或工具心跳（非阻塞提示，底层仍在运行）'}
-            </span>
-          </div>
-          <div className="chat-watchdog-actions">
-            <button
-              type="button"
-              className="ghost chat-watchdog-btn"
-              disabled={restartingStalled}
-              title="继续等待并重置看门狗静默计时"
-              onClick={() => void handleDismissWatchdogStall()}
-            >
-              继续等待
-            </button>
-            <button
-              type="button"
-              className="danger chat-watchdog-btn"
-              disabled={restartingStalled}
-              title="强制中止当前卡死回合（追问队列将自动暂停）"
-              onClick={() => void handleAbortTurn()}
-            >
-              <Square size={11} fill="currentColor" />
-              <span>强制中止</span>
-            </button>
-            <button
-              type="button"
-              className="primary chat-watchdog-btn"
-              disabled={restartingStalled || isResuming}
-              title="中止当前回合并重启底层 CLI 按原会话 ID 一键恢复"
-              onClick={() => void handleAbortAndResumeFromWatchdog()}
-            >
-              {restartingStalled || isResuming ? (
-                <Loader2 size={12} className="spin" />
-              ) : (
-                <RotateCcw size={12} />
-              )}
-              <span>{restartingStalled || isResuming ? '恢复中…' : '中止并一键 Resume'}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Virtualized Conversation Stream */}
       <div className="chat-scroll-wrap">
         <div
@@ -4698,6 +5693,9 @@ export const ChatPane: React.FC = () => {
             }
           }}
           onScroll={() => {
+            if (selectionToolbar) {
+              setSelectionToolbar(null)
+            }
             const el = scrollRef.current
             if (el) {
               const prevTop = lastScrollTopRef.current
@@ -4731,10 +5729,25 @@ export const ChatPane: React.FC = () => {
             }
             onVirtualScroll()
           }}
+          onMouseDown={(e) => {
+            if (e.button === 0) {
+              isPointerSelectingRef.current = true
+              setSelectionToolbar(null)
+            }
+          }}
+          onMouseUp={() => {
+            isPointerSelectingRef.current = false
+            window.requestAnimationFrame(() => {
+              syncSelectionToolbar()
+            })
+          }}
+          onKeyUp={() => {
+            syncSelectionToolbar()
+          }}
           onClick={handleMarkdownClick}
           onContextMenu={(e) => void handleMarkdownContextMenu(e)}
         >
-          {messages.length === 0 && !streaming && !isSending && !visibleErrorText ? (
+          {messages.length === 0 && !hasLiveTail ? (
             <div className="chat-empty-scroll">
               <div className="chat-empty-state" style={{ paddingTop: 40 }}>
                 <div className="chat-empty-hero">
@@ -4805,6 +5818,8 @@ export const ChatPane: React.FC = () => {
                         forkDisabled={forkingMessageId !== null}
                         isEditResendTarget={isEditResendTarget}
                         isPendingTruncate={isPendingTruncate}
+                        isActiveQuestionMessage={activePendingQuestions?.messageId === msg.id}
+                        onExpandQuestionDock={handleExpandQuestionDock}
                         onReusePrompt={handleReusePrompt}
                         onForkFromMessage={handleForkFromMessage}
                         onSetFeedback={handleSetMessageFeedback}
@@ -4817,8 +5832,8 @@ export const ChatPane: React.FC = () => {
                 </div>
               )}
 
-              {(streaming || isSending || visibleErrorText) && (
-                <div className="chat-live-tail">
+              {hasLiveTail && (
+                <div className="chat-live-tail" ref={liveTailRef}>
                   {/* Live Streaming Turn */}
                   {streaming && (
                     <div className="msg-row assistant">
@@ -4915,50 +5930,253 @@ export const ChatPane: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Inline Antigravity-style Watchdog Stall Card (P7.3) */}
+                  {showWatchdogBanner && activeStall && (
+                    <div className="chat-watchdog-banner" role="status">
+                      <div className="chat-watchdog-main">
+                        <span className="chat-watchdog-title">
+                          <Clock size={13} style={{ flexShrink: 0 }} />
+                          <strong>疑似响应假死</strong>
+                          <TurnElapsedBadge
+                            startedAt={activeStall.stalledSince}
+                            sessionKey={activeSessionId ? `stall:${activeSessionId}` : null}
+                          />
+                        </span>
+                        <span className="chat-watchdog-desc">
+                          {activeStall.lastActivityLabel
+                            ? `最后活动「${activeStall.lastActivityLabel}」后长时间无新流式心跳（非阻塞提示，底层可能仍在重试或等待响应）`
+                            : '长时间未收到新的流式输出、思考或工具心跳（非阻塞提示，底层可能仍在重试或等待响应）'}
+                        </span>
+                      </div>
+                      <div className="chat-watchdog-actions">
+                        <button
+                          type="button"
+                          className="ghost chat-watchdog-btn"
+                          disabled={restartingStalled}
+                          title="继续等待并重置看门狗静默计时"
+                          onClick={() => void handleDismissWatchdogStall()}
+                        >
+                          继续等待
+                        </button>
+                        <button
+                          type="button"
+                          className="danger chat-watchdog-btn"
+                          disabled={restartingStalled}
+                          title="强制中止当前卡死回合（追问队列将自动暂停）"
+                          onClick={() => void handleAbortTurn()}
+                        >
+                          <Square size={11} fill="currentColor" />
+                          <span>强制中止</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost chat-watchdog-btn"
+                          disabled={restartingStalled || isResuming}
+                          title="中止当前回合并重启底层 CLI 按原会话 ID 一键恢复 (Resume)"
+                          onClick={() => void handleAbortAndResumeFromWatchdog()}
+                        >
+                          {restartingStalledMode === 'resume' || isResuming ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : (
+                            <RotateCcw size={12} />
+                          )}
+                          <span>
+                            {restartingStalledMode === 'resume' || isResuming
+                              ? '恢复中…'
+                              : '中止并恢复'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="primary chat-watchdog-btn"
+                          disabled={restartingStalled || isResuming || retryingLastPrompt}
+                          title="中止当前回合、重启底层 CLI 并一键重发当前消息"
+                          onClick={() => void handleAbortAndRetryFromWatchdog()}
+                        >
+                          {restartingStalledMode === 'retry' ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : (
+                            <RotateCcw size={12} />
+                          )}
+                          <span>
+                            {restartingStalledMode === 'retry' ? '重试中…' : '中止并重试'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Recoverable Crash / Error Card */}
                   {visibleErrorText && (
                     <div className="chat-error-card" role="alert">
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <div className="chat-error-main">
+                        <div className="chat-error-header">
                           <span className="badge chat-error-kind-badge">
                             <AlertTriangle size={11} />
                             {errorKindLabel}
                           </span>
                           {canResumeSession && (
-                            <span style={{ fontSize: 11, color: 'var(--tone-danger-text)', opacity: 0.85 }}>
+                            <span className="chat-error-subhint">
                               可保留历史上下文一键续接
                             </span>
                           )}
                         </div>
-                        <div style={{ wordBreak: 'break-word', fontSize: 12.5 }}>{visibleErrorText}</div>
+                        <div className="chat-error-message">{visibleErrorText}</div>
                       </div>
 
-                      {canResumeSession ? (
+                      <div className="chat-error-actions">
+                        {canResumeSession && trailingUnansweredUserMessage ? (
+                          <>
+                            <button
+                              type="button"
+                              className="ghost chat-watchdog-btn"
+                              disabled={isResuming || isSending || retryingLastPrompt}
+                              title="仅重启底层 CLI 进程并按原会话 ID 续接"
+                              onClick={() => void handleResumeSession()}
+                            >
+                              {isResuming && !retryingLastPrompt ? (
+                                <Loader2 size={12} className="spin" />
+                              ) : (
+                                <RotateCcw size={12} />
+                              )}
+                              <span>{isResuming && !retryingLastPrompt ? '恢复中…' : '仅恢复'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="primary chat-watchdog-btn"
+                              disabled={isResuming || isSending || retryingLastPrompt}
+                              title="重启底层 CLI 并一键重发上一条未回复消息"
+                              onClick={() => void handleRetryLastUserMessage({ resumeFirst: true })}
+                            >
+                              {retryingLastPrompt ? (
+                                <Loader2 size={12} className="spin" />
+                              ) : (
+                                <RotateCcw size={12} />
+                              )}
+                              <span>{retryingLastPrompt ? '重试中…' : '恢复并重试'}</span>
+                            </button>
+                          </>
+                        ) : canResumeSession ? (
+                          <button
+                            type="button"
+                            className="primary chat-watchdog-btn"
+                            disabled={isResuming || isSending}
+                            title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
+                            onClick={() => void handleResumeSession()}
+                          >
+                            {isResuming ? (
+                              <Loader2 size={12} className="spin" />
+                            ) : (
+                              <RotateCcw size={12} />
+                            )}
+                            <span>{isResuming ? '恢复中…' : '恢复会话 (Resume)'}</span>
+                          </button>
+                        ) : (
+                          <>
+                            {trailingUnansweredUserMessage && (
+                              <button
+                                type="button"
+                                className="primary chat-watchdog-btn"
+                                disabled={isSending || retryingLastPrompt}
+                                title="一键重发上一条未回复消息"
+                                onClick={() => void handleRetryLastUserMessage()}
+                              >
+                                {retryingLastPrompt ? (
+                                  <Loader2 size={12} className="spin" />
+                                ) : (
+                                  <RotateCcw size={12} />
+                                )}
+                                <span>{retryingLastPrompt ? '重试中…' : '重试'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-sm chat-error-dismiss"
+                              title="关闭错误提示"
+                              aria-label="关闭错误提示"
+                              onClick={() => setDismissedErrorKey(currentErrorKey)}
+                            >
+                              <X size={13} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Inline Antigravity-style Unanswered Turn Retry Card */}
+                  {showUnansweredRetryCard && trailingUnansweredUserMessage && (
+                    <div className="chat-unanswered-card" role="status">
+                      <div className="chat-unanswered-main">
+                        <span className="chat-unanswered-title">
+                          <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                          <strong>上一条消息尚未收到回复</strong>
+                        </span>
+                        <span className="chat-unanswered-desc">
+                          可能因回合中止、网络或代理中断导致，可直接一键重发并保留上下文。
+                        </span>
+                      </div>
+                      <div className="chat-watchdog-actions">
                         <button
                           type="button"
-                          className="primary"
-                          disabled={isResuming || isSending}
-                          title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
-                          onClick={() => void handleResumeSession()}
-                          style={{ flexShrink: 0 }}
+                          className="ghost chat-watchdog-btn"
+                          disabled={retryingLastPrompt || isResuming}
+                          title="将上一条消息与附件回填到输入框修改后重发"
+                          onClick={() => handleReusePrompt(trailingUnansweredUserMessage)}
                         >
-                          <RotateCcw size={13} />
-                          {isResuming ? '恢复中…' : '恢复会话 (Resume)'}
+                          编辑重发
                         </button>
-                      ) : (
+                        {activeSession.externalSessionId && (
+                          <button
+                            type="button"
+                            className="ghost chat-watchdog-btn"
+                            disabled={retryingLastPrompt || isResuming}
+                            title="先重启底层 CLI 连接，再重发上一条消息（适合网络/代理刚恢复时）"
+                            onClick={() => void handleRetryLastUserMessage({ resumeFirst: true })}
+                          >
+                            {retryingLastPrompt && isResuming ? (
+                              <Loader2 size={12} className="spin" />
+                            ) : (
+                              <RotateCcw size={12} />
+                            )}
+                            <span>重启并重试</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="icon-btn icon-btn-sm chat-error-dismiss"
-                          title="关闭错误提示"
-                          aria-label="关闭错误提示"
-                          onClick={() => setDismissedErrorKey(currentErrorKey)}
+                          className="primary chat-watchdog-btn"
+                          disabled={retryingLastPrompt || isResuming}
+                          title="原位一键重发上一条未回复消息"
+                          onClick={() => void handleRetryLastUserMessage()}
+                        >
+                          {retryingLastPrompt ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : (
+                            <RotateCcw size={12} />
+                          )}
+                          <span>{retryingLastPrompt ? '重试中…' : '重试'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-sm chat-unanswered-dismiss"
+                          title="暂时隐藏此提示"
+                          aria-label="暂时隐藏此提示"
+                          onClick={() => setDismissedUnansweredKey(currentUnansweredKey)}
                         >
                           <X size={13} />
                         </button>
-                      )}
+                      </div>
                     </div>
                   )}
                 </div>
+              )}
+
+              {bottomSpacerHeight > 0 && (
+                <div
+                  className="chat-bottom-spacer"
+                  style={{ height: bottomSpacerHeight }}
+                  aria-hidden="true"
+                />
               )}
             </div>
           )}
@@ -4994,6 +6212,7 @@ export const ChatPane: React.FC = () => {
               <div className="session-changes-list" role="list">
                 {pendingDiffsSummary.files.map((item) => {
                   const { baseName, dirPath } = splitRelPathForDisplay(item.relPath)
+                  const fileMeta = resolveMarkdownFileLinkMeta(item.relPath)
                   const statusBadge =
                     item.status === 'added' ? 'A' : item.status === 'deleted' ? 'D' : 'M'
                   const isOpening = openingReviewPath === item.relPath
@@ -5010,6 +6229,13 @@ export const ChatPane: React.FC = () => {
                       <span className={`session-changes-status is-${item.status}`}>
                         {statusBadge}
                       </span>
+                      {fileMeta && (
+                        <span
+                          className={`session-changes-file-icon md-file-kind-${fileMeta.kind}`}
+                          aria-hidden="true"
+                          dangerouslySetInnerHTML={{ __html: fileMeta.iconHtml }}
+                        />
+                      )}
                       <span className="session-changes-file-name">{baseName}</span>
                       {dirPath && (
                         <span className="session-changes-file-dir ellipsis">{dirPath}</span>
@@ -5137,6 +6363,19 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
+      {/* Interactive Ask-Question Dock anchored directly above Composer (Antigravity-style) */}
+      {activePendingQuestions && (
+        <AgentQuestionDock
+          messageId={activePendingQuestions.messageId}
+          questions={activePendingQuestions.questions}
+          disabled={isSending}
+          collapsed={questionDockCollapsed}
+          onCollapsedChange={setQuestionDockCollapsed}
+          onSubmitAnswers={handleSubmitQuestionAnswers}
+          onFocusComposer={handleFocusComposerFromQuestion}
+        />
+      )}
+
       {/* Cursor / Codex / Antigravity Grade Floating Composer */}
       <PromptComposer
         session={activeSession}
@@ -5162,6 +6401,9 @@ export const ChatPane: React.FC = () => {
         onStageFiles={(files) => stageImageFiles(files, activeSession.id)}
         onRemoveAttachment={(id) => removeAttachment(id, activeSession.id)}
         onPaste={handlePaste}
+        quotes={activeQuotes}
+        onRemoveQuote={handleRemoveMainQuote}
+        onClearQuotes={handleClearMainQuotes}
         history={history}
         models={availableModels}
         modelsLoading={activeEngineModelsLoading}
@@ -5185,6 +6427,11 @@ export const ChatPane: React.FC = () => {
         turboModeReason={caps.turboModeReason}
         onSend={handleSend}
         onAbort={handleAbortTurn}
+        supportsSteer={activeSessionSupportsSteer}
+        steeringInFlight={steeringInFlight}
+        steeringQueueItemId={steeringQueueItemId}
+        onSteer={activeSessionSupportsSteer ? handleSteerCurrentTurn : undefined}
+        onSteerQueueItem={activeSessionSupportsSteer ? handleSteerQueueItem : undefined}
         onEnqueue={handleEnqueueFollowUp}
         queuedItems={activeQueuedItems}
         queuePaused={activeQueuePaused}
@@ -5226,6 +6473,29 @@ export const ChatPane: React.FC = () => {
         onCancelEditResend={handleCancelEditResend}
       />
 
+          {/* Floating Chat Text-Selection Action Toolbar (Codex-style) */}
+          {selectionToolbar && (
+            <ChatSelectionToolbar
+              position={selectionToolbar.position}
+              copied={selectionCopied}
+              onAddToChat={handleToolbarAddToChat}
+              onAskInSideChat={handleToolbarAskInSideChat}
+              onCopy={handleToolbarCopySelection}
+            />
+          )}
+        </div>
+
+        {/* Docked / Responsive Side Chat Drawer */}
+        <SideChatDrawer
+          mainSession={activeSession}
+          mainProject={activeProject}
+          mainMessages={messages}
+          onAddQuoteToMainChat={handleAddQuoteToMainChat}
+          onMarkdownLinkClick={handleMarkdownClick}
+          onMarkdownContextMenu={handleMarkdownContextMenu}
+        />
+      </div>
+
       {/* Single Unified Handoff Preview Drawer (Session Lineage & Engine Switch) */}
       <HandoffDrawer
         onMarkdownLinkClick={handleHandoffMarkdownClick}
@@ -5262,7 +6532,9 @@ export const ChatPane: React.FC = () => {
                 <div className="panel-header composer-lightbox-header">
                   <div className="composer-lightbox-title-group">
                     <strong className="ellipsis">{activeItem.att.fileName}</strong>
-                    <span className="badge">{formatHandoffBytes(activeItem.att.size)}</span>
+                    {activeItem.att.size > 0 && (
+                      <span className="badge">{formatHandoffBytes(activeItem.att.size)}</span>
+                    )}
                     {msgLightbox.items.length > 1 && (
                       <span className="badge">
                         {msgLightbox.index + 1} / {msgLightbox.items.length}

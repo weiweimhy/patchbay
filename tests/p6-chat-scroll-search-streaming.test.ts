@@ -3,6 +3,9 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Session, SessionRuntimeState, SessionUsageSummary } from '@shared/types'
 import {
+  CHAT_MESSAGES_BASE_PADDING_BOTTOM,
+  computeChatBottomSpacerHeight,
+  findLatestTurnStartIndex,
   MAX_SCROLL_ANCHOR_SESSIONS,
   SessionScrollAnchorCache,
   searchChatMessages,
@@ -532,5 +535,88 @@ describe('P6.3 structural wiring regressions', () => {
     expect(stylesSrc).toContain('.md-body img {')
     expect(stylesSrc).toContain('.chat-search-bar {')
     expect(stylesSrc).toContain('.msg-row.is-search-pulse {')
+    expect(stylesSrc).toContain('.chat-bottom-spacer {')
+    expect(chatPaneBody).toContain('computeChatBottomSpacerHeight')
+    expect(chatPaneBody).toContain('className="chat-bottom-spacer"')
+  })
+})
+
+describe('Chat bottom breathing spacer calculation', () => {
+  it('finds the latest user message index and falls back to the final item when no user message exists', () => {
+    expect(findLatestTurnStartIndex([])).toBe(-1)
+    expect(findLatestTurnStartIndex([{ role: 'system' }, { role: 'assistant' }])).toBe(1)
+    expect(
+      findLatestTurnStartIndex([
+        { role: 'user' },
+        { role: 'assistant' },
+        { role: 'user' },
+        { role: 'assistant' }
+      ])
+    ).toBe(2)
+    expect(
+      findLatestTurnStartIndex([
+        { role: 'user' },
+        { role: 'assistant' },
+        { role: 'user' }
+      ])
+    ).toBe(2)
+  })
+
+  it('gives a newly submitted short turn generous breathing space and shrinks 1:1 as the reply grows', () => {
+    expect(
+      computeChatBottomSpacerHeight({
+        viewportHeight: 880,
+        latestTurnHeight: 160,
+        hasContent: false
+      })
+    ).toBe(0)
+    expect(
+      computeChatBottomSpacerHeight({
+        viewportHeight: 0,
+        latestTurnHeight: 160,
+        hasContent: true
+      })
+    ).toBe(0)
+
+    const shortTurnSpacer = computeChatBottomSpacerHeight({
+      viewportHeight: 880,
+      latestTurnHeight: 160,
+      hasContent: true
+    })
+    const midTurnSpacer = computeChatBottomSpacerHeight({
+      viewportHeight: 880,
+      latestTurnHeight: 310,
+      hasContent: true
+    })
+    // 880 * 0.74 = 651; total breathing = 651 - 160 = 491 (flex container has 0 bottom padding)
+    expect(shortTurnSpacer).toBe(491 - CHAT_MESSAGES_BASE_PADDING_BOTTOM)
+    // Growing turn by +150px reduces spacer by -150px so scrollHeight stays steady
+    expect(shortTurnSpacer - midTurnSpacer).toBe(150)
+  })
+
+  it('retains a generous scrollable breathing floor on settled long replies and caps it on very short viewports', () => {
+    const longReplySpacer = computeChatBottomSpacerHeight({
+      viewportHeight: 880,
+      latestTurnHeight: 1400,
+      hasContent: true
+    })
+    // 880 * 0.30 = 264 (within 160..280px comfortable floor)
+    expect(longReplySpacer).toBe(264 - CHAT_MESSAGES_BASE_PADDING_BOTTOM)
+
+    const tallMonitorSpacer = computeChatBottomSpacerHeight({
+      viewportHeight: 1200,
+      latestTurnHeight: 1600,
+      hasContent: true
+    })
+    // Capped at 280px on ultra-tall monitors
+    expect(tallMonitorSpacer).toBe(280 - CHAT_MESSAGES_BASE_PADDING_BOTTOM)
+
+    const shortViewportSpacer = computeChatBottomSpacerHeight({
+      viewportHeight: 240,
+      latestTurnHeight: 600,
+      hasContent: true
+    })
+    // 240 * 0.38 = 91 (< 160 min floor); never overwhelms a very short pane
+    expect(shortViewportSpacer).toBe(91 - CHAT_MESSAGES_BASE_PADDING_BOTTOM)
   })
 })

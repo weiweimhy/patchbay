@@ -1,6 +1,9 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { FileTreeService } from '@core/files/FileTreeService'
+import { createPatchbayPaths } from '@core/paths'
 import type { FileDiffSummary } from '@shared/types'
 import {
   splitRelPathForDisplay,
@@ -8,6 +11,7 @@ import {
 } from '@renderer/utils/chatPaneHelpers'
 import {
   renderSafeMarkdownHtml,
+  resolveInlineCodeFileRef,
   resolveMarkdownFileLinkMeta
 } from '@renderer/utils/safeMarkdown'
 
@@ -67,13 +71,18 @@ describe('GFM Alerts semantic callout rendering', () => {
 })
 
 describe('Markdown workspace file link icons', () => {
-  it('classifies local workspace file hrefs with line anchors and file:// URLs', () => {
+  it('classifies local workspace file hrefs with line anchors, test variants, dotfiles, and file:// URLs', () => {
     expect(resolveMarkdownFileLinkMeta('src/renderer/components/ChatPane.tsx')?.kind).toBe('react')
+    expect(resolveMarkdownFileLinkMeta('tests/ChatPane.test.tsx')?.kind).toBe('react-test')
     expect(resolveMarkdownFileLinkMeta('file:///e:/apps/patchbay/src/app.ts#L10-L24')?.kind).toBe('ts')
+    expect(resolveMarkdownFileLinkMeta('tests/p7-tray-close-and-notifications.test.ts')?.kind).toBe('ts-test')
+    expect(resolveMarkdownFileLinkMeta('tests/helper.spec.js')?.kind).toBe('js-test')
     expect(resolveMarkdownFileLinkMeta('src/renderer/styles.css:120:4')?.kind).toBe('style')
     expect(resolveMarkdownFileLinkMeta('package.json')?.kind).toBe('json')
     expect(resolveMarkdownFileLinkMeta('docs/01-%E8%AF%B4%E6%98%8E.md')?.kind).toBe('markdown')
     expect(resolveMarkdownFileLinkMeta('scripts/sync-codex-types.ps1')?.kind).toBe('shell')
+    expect(resolveMarkdownFileLinkMeta('resources/icon.ico')?.kind).toBe('image')
+    expect(resolveMarkdownFileLinkMeta('.gitignore')?.kind).toBe('config')
     expect(resolveMarkdownFileLinkMeta('Dockerfile')?.kind).toBe('file')
   })
 
@@ -93,6 +102,88 @@ describe('Markdown workspace file link icons', () => {
     expect(html).toContain('data-file-kind="react"')
     expect(html).toContain('<span class="md-file-label">ChatPane.tsx</span>')
     expect(html).toContain('<a href="https://example.com/doc.md">文档</a>')
+  })
+
+  it('upgrades file-like inline codespans to clickable icon links while keeping commands/identifiers as <code>', () => {
+    const md =
+      '> [!WARNING]\n' +
+      '> 📦 **【Git 待提交提醒】**：本次已修改 `chatPaneHelpers.ts`、`ChatPane.tsx`、`styles.css` 与 `p6-chat-scroll-search-streaming.test.ts`；需要提交时回复 `提交` 或 `归档` 即可。'
+
+    const html = renderSafeMarkdownHtml(md)
+    expect(html).toContain('href="chatPaneHelpers.ts" class="md-file-link md-file-kind-ts" data-file-kind="ts" data-file-ref="codespan"')
+    expect(html).toContain('href="ChatPane.tsx" class="md-file-link md-file-kind-react" data-file-kind="react" data-file-ref="codespan"')
+    expect(html).toContain('href="styles.css" class="md-file-link md-file-kind-style" data-file-kind="style" data-file-ref="codespan"')
+    expect(html).toContain('href="p6-chat-scroll-search-streaming.test.ts" class="md-file-link md-file-kind-ts-test" data-file-kind="ts-test" data-file-ref="codespan"')
+    expect(html).toContain('<code>提交</code>')
+    expect(html).toContain('<code>归档</code>')
+  })
+
+  it('does not nest <a> tags when inline code appears inside a markdown link and rejects non-file code tokens', () => {
+    const nestedHtml = renderSafeMarkdownHtml(
+      '查看 [`ChatPane.tsx`](file:///e:/apps/patchbay/src/renderer/components/ChatPane.tsx)'
+    )
+    expect((nestedHtml.match(/<a /g) ?? []).length).toBe(1)
+    expect(nestedHtml).toContain('class="md-file-link md-file-kind-react"')
+    expect(nestedHtml).toContain('<code>ChatPane.tsx</code>')
+
+    expect(resolveInlineCodeFileRef('src/main/index.ts:42')?.meta.kind).toBe('ts')
+    expect(resolveInlineCodeFileRef('resources/icon.ico')?.meta.kind).toBe('image')
+    expect(resolveInlineCodeFileRef('.env.example')?.meta.kind).toBe('config')
+    expect(resolveInlineCodeFileRef('logs/error.log')?.meta.kind).toBe('file')
+
+    for (const nonFile of [
+      '提交',
+      '归档',
+      'setAppUserModelId',
+      'Electron Notification Activator',
+      'Electron.lnk',
+      'console.log',
+      'process.env',
+      'Math.max',
+      'example.com',
+      'v1.2.3',
+      'a.c',
+      'https://example.com/app.ts',
+      '../outside.ts',
+      '--flag=test.ts'
+    ]) {
+      expect(resolveInlineCodeFileRef(nonFile), `should not treat "${nonFile}" as file link`).toBeNull()
+    }
+  })
+
+  it('resolves bare filenames and partial paths in FileTreeService.resolveLink while preserving line ranges and security bounds', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-resolve-link-'))
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'src', 'renderer', 'utils'), { recursive: true })
+      fs.mkdirSync(path.join(tmpRoot, 'tests'), { recursive: true })
+      fs.writeFileSync(path.join(tmpRoot, 'src', 'renderer', 'utils', 'chatPaneHelpers.ts'), 'export const x = 1\n')
+      fs.writeFileSync(path.join(tmpRoot, 'tests', 'p6-chat.test.ts'), 'export const y = 2\n')
+
+      const tree = new FileTreeService(createPatchbayPaths(path.join(tmpRoot, '.appdata')))
+      expect(tree.resolveLink(tmpRoot, 'chatPaneHelpers.ts')).toEqual({
+        isWorkspaceFile: true,
+        relPath: 'src/renderer/utils/chatPaneHelpers.ts',
+        startLine: undefined,
+        endLine: undefined
+      })
+      expect(tree.resolveLink(tmpRoot, 'chatPaneHelpers.ts:12-20')).toEqual({
+        isWorkspaceFile: true,
+        relPath: 'src/renderer/utils/chatPaneHelpers.ts',
+        startLine: 12,
+        endLine: 20
+      })
+      expect(tree.resolveLink(tmpRoot, 'utils/chatPaneHelpers.ts#L5')).toEqual({
+        isWorkspaceFile: true,
+        relPath: 'src/renderer/utils/chatPaneHelpers.ts',
+        startLine: 5,
+        endLine: 5
+      })
+      expect(tree.resolveLink(tmpRoot, '../../secret.ts')).toEqual({
+        isWorkspaceFile: false
+      })
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 })
 
@@ -232,14 +323,26 @@ describe('Session pending changes summary & shared workbenchStore sync', () => {
       path.resolve('src/renderer/components/RightWorkbench.tsx'),
       'utf8'
     )
+    const sideSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/SideChatDrawer.tsx'),
+      'utf8'
+    )
+    const mobileSrc = fs.readFileSync(
+      path.resolve('src/renderer/mobile/MobileChatTab.tsx'),
+      'utf8'
+    )
     const cssSrc = fs.readFileSync(path.resolve('src/renderer/styles.css'), 'utf8')
 
     expect(chatSrc).toContain('session-changes-dock')
+    expect(chatSrc).toContain('session-changes-file-icon')
     expect(chatSrc).toContain('session-changes-review-btn')
     expect(chatSrc).toContain('summarizePendingSessionDiffs')
     expect(wbSrc).toContain('sessionDiffsBySession')
+    expect(sideSrc).toContain('renderSafeMarkdownHtml(streaming.text, { streaming: true })')
+    expect(mobileSrc).toContain('renderSafeMarkdownHtml(streaming.text, { streaming: true })')
     expect(cssSrc).toContain('.md-body blockquote.md-alert-warning')
     expect(cssSrc).toContain('.md-body a.md-file-link')
+    expect(cssSrc).toContain(".md-body li:has(> input[type='checkbox'])")
     expect(cssSrc).toContain('.session-changes-review-btn')
   })
 })
