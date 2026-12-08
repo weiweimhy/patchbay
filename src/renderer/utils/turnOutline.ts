@@ -298,6 +298,33 @@ export function formatTurnOutlineDateTime(createdAt: number): string {
 }
 
 /**
+ * Formats a timestamp concisely for Antigravity-style hover cards:
+ * - Same calendar day: `HH:mm` (e.g. `11:02`)
+ * - Same year, earlier day: `M月D日 HH:mm`
+ * - Earlier year: `YYYY年M月D日 HH:mm`
+ */
+export function formatTurnOutlineSmartTime(
+  createdAt: number,
+  nowMs: number = Date.now()
+): string {
+  if (!Number.isFinite(createdAt) || createdAt <= 0) return ''
+  const d = new Date(createdAt)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date(nowMs)
+  const hours = String(d.getHours()).padStart(2, '0')
+  const minutes = String(d.getMinutes()).padStart(2, '0')
+  const sameYear = d.getFullYear() === now.getFullYear()
+  const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  if (sameDay) {
+    return `${hours}:${minutes}`
+  }
+  if (sameYear) {
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hours}:${minutes}`
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hours}:${minutes}`
+}
+
+/**
  * Resolves which turn outline item should be marked active based on the current
  * top visible message index (or bottom-pinned state).
  */

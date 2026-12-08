@@ -199,7 +199,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     confirmBeforeDeleteSession: settings.confirmBeforeDeleteSession !== false,
     accentTheme: appearance?.accentTheme ?? 'cobalt',
     uiDensity: appearance?.uiDensity ?? 'comfortable',
-    chatFontSize: appearance?.chatFontSize ?? 13,
+    chatFontSize: appearance?.chatFontSize ?? 14,
     codeFontSize: appearance?.codeFontSize ?? 12.5,
     sendOnEnter: chatBehavior?.sendOnEnter !== false,
     defaultExpandThinking: chatBehavior?.defaultExpandThinking === true,

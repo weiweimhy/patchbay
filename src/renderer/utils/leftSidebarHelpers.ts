@@ -47,6 +47,100 @@ export function resolveSessionStatusVisual(
   return { dotClass: 'idle', label: '空闲' }
 }
 
+export interface SessionRowStatusMeta {
+  dotClass: Session['status']
+  rowClass: string
+  badgeText: string | null
+  badgeClass: string
+  label: string
+  isRunning: boolean
+  isUnread: boolean
+}
+
+/**
+ * Overlay optimistic live sending state onto a persisted session record
+ * without masking higher-priority waiting-approval prompts.
+ */
+export function resolveEffectiveSessionStatus(
+  session: Pick<Session, 'id' | 'status' | 'unread'>,
+  sendingBySession?: Readonly<Record<string, boolean>>
+): Pick<Session, 'status' | 'unread'> {
+  if (session.status !== 'waiting-approval' && sendingBySession?.[session.id]) {
+    return { status: 'running', unread: false }
+  }
+  return { status: session.status, unread: session.unread }
+}
+
+/**
+ * Derive rich row highlight class and compact inline status badge for sidebar/board rows.
+ */
+export function resolveSessionRowStatusMeta(
+  session: Pick<Session, 'status' | 'unread'>
+): SessionRowStatusMeta {
+  const visual = resolveSessionStatusVisual(session)
+  switch (visual.dotClass) {
+    case 'waiting-approval':
+      return {
+        dotClass: 'waiting-approval',
+        rowClass: 'is-waiting-approval',
+        badgeText: '等审批',
+        badgeClass: 'is-waiting-approval',
+        label: visual.label,
+        isRunning: false,
+        isUnread: false
+      }
+    case 'running':
+      return {
+        dotClass: 'running',
+        rowClass: 'is-running',
+        badgeText: '运行中',
+        badgeClass: 'is-running',
+        label: visual.label,
+        isRunning: true,
+        isUnread: false
+      }
+    case 'completed-unread':
+      return {
+        dotClass: 'completed-unread',
+        rowClass: 'is-completed-unread',
+        badgeText: '未读',
+        badgeClass: 'is-completed-unread',
+        label: visual.label,
+        isRunning: false,
+        isUnread: true
+      }
+    case 'error':
+      return {
+        dotClass: 'error',
+        rowClass: 'is-error',
+        badgeText: '出错',
+        badgeClass: 'is-error',
+        label: visual.label,
+        isRunning: false,
+        isUnread: false
+      }
+    default:
+      return {
+        dotClass: 'idle',
+        rowClass: '',
+        badgeText: null,
+        badgeClass: '',
+        label: visual.label,
+        isRunning: false,
+        isUnread: false
+      }
+  }
+}
+
+export function formatCollapsedStatusSummaryTooltip(counts: BoardStatusCounts): string {
+  const parts: string[] = []
+  if (counts.waitingApproval > 0) parts.push(`${counts.waitingApproval} 个待审批`)
+  if (counts.running > 0) parts.push(`${counts.running} 个运行中`)
+  if (counts.unread > 0) parts.push(`${counts.unread} 个已完成未读`)
+  if (counts.error > 0) parts.push(`${counts.error} 个运行报错`)
+  return parts.join(' · ')
+}
+
 export interface BoardStatusCounts {
   total: number
   waitingApproval: number

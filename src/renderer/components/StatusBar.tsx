@@ -1,10 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { BarChart3, Bell, BellOff, Monitor, Radio, Settings } from 'lucide-react'
+import { BarChart3, Bell, BellOff, Loader2, Monitor, Radio, Settings } from 'lucide-react'
+import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
 import { formatPrimaryShortcut } from '../utils/layoutClamp'
+import { resolveEffectiveSessionStatus, resolveSessionStatusVisual } from '../utils/leftSidebarHelpers'
 
 export const StatusBar: React.FC = () => {
   const {
@@ -19,6 +21,7 @@ export const StatusBar: React.FC = () => {
   const [togglingDnd, setTogglingDnd] = useState(false)
 
   const caps = useRemoteCapabilities()
+  const sendingBySession = useChatStore((s) => s.sendingBySession)
   const profiles = useRemoteHostStore((s) => s.profiles)
   const activeProfileId = useRemoteHostStore((s) => s.activeProfileId)
   const connectionState = useRemoteHostStore((s) => s.connectionState)
@@ -49,14 +52,34 @@ export const StatusBar: React.FC = () => {
   }, [caps.isRemote, connectionState?.status])
 
   const runningSessions = useMemo(
-    () => sessions.filter((s) => !s.archivedAt && s.status === 'running'),
-    [sessions]
+    () =>
+      sessions.filter((s) => {
+        if (s.archivedAt) return false
+        const eff = resolveEffectiveSessionStatus(s, sendingBySession)
+        return resolveSessionStatusVisual(eff).dotClass === 'running'
+      }),
+    [sessions, sendingBySession]
+  )
+
+  const unreadSessions = useMemo(
+    () =>
+      sessions.filter((s) => {
+        if (s.archivedAt) return false
+        const eff = resolveEffectiveSessionStatus(s, sendingBySession)
+        return resolveSessionStatusVisual(eff).dotClass === 'completed-unread'
+      }),
+    [sessions, sendingBySession]
   )
 
   const nextRunningSession = useMemo(() => {
     if (runningSessions.length === 0) return null
     return runningSessions.find((s) => s.id !== activeSessionId) ?? runningSessions[0] ?? null
   }, [runningSessions, activeSessionId])
+
+  const nextUnreadSession = useMemo(() => {
+    if (unreadSessions.length === 0) return null
+    return unreadSessions.find((s) => s.id !== activeSessionId) ?? unreadSessions[0] ?? null
+  }, [unreadSessions, activeSessionId])
 
   const handleToggleDnd = useCallback(async () => {
     if (!isDesktopLocalMode || togglingDnd) return
@@ -142,8 +165,21 @@ export const StatusBar: React.FC = () => {
             aria-label={`当前有 ${runningSessions.length} 个会话运行中`}
             onClick={() => void selectSession(nextRunningSession.id)}
           >
-            <span className="status-dot running" aria-hidden="true" />
+            <Loader2 size={11} strokeWidth={2.4} className="spin" aria-hidden="true" />
             <span>{runningSessions.length} 运行中</span>
+          </button>
+        )}
+
+        {unreadSessions.length > 0 && nextUnreadSession && (
+          <button
+            type="button"
+            className="statusbar-item statusbar-unread-btn"
+            title={`当前有 ${unreadSessions.length} 个已完成未读会话（点击跳转：${nextUnreadSession.title}）`}
+            aria-label={`当前有 ${unreadSessions.length} 个已完成未读会话`}
+            onClick={() => void selectSession(nextUnreadSession.id)}
+          >
+            <span className="status-dot completed-unread" aria-hidden="true" />
+            <span>{unreadSessions.length} 未读完成</span>
           </button>
         )}
       </div>

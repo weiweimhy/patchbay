@@ -202,7 +202,7 @@ export const SettingsModal: React.FC = () => {
   // General & Appearance draft state
   const [accentTheme, setAccentTheme] = useState<AccentThemeId>('cobalt')
   const [uiDensity, setUiDensity] = useState<UiDensity>('comfortable')
-  const [chatFontSize, setChatFontSize] = useState<number>(13)
+  const [chatFontSize, setChatFontSize] = useState<number>(14)
   const [codeFontSize, setCodeFontSize] = useState<number>(12.5)
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(true)
   const [defaultExpandThinking, setDefaultExpandThinking] = useState<boolean>(false)

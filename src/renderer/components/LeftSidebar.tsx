@@ -16,6 +16,7 @@ import {
   FolderPlus,
   History,
   Layers,
+  Loader2,
   Palette,
   Pencil,
   Pin,
@@ -35,6 +36,7 @@ import type { UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
+import { useChatStore } from '../stores/chatStore'
 import { useContextMenuStore, type ContextMenuItem } from '../stores/contextMenuStore'
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
@@ -51,6 +53,7 @@ import {
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
   DEFAULT_COLLAPSED_TAG_LIMIT,
+  formatCollapsedStatusSummaryTooltip,
   makeFilterCollapseKey,
   matchesSidebarSessionFilter,
   parseSessionTagsInput,
@@ -59,6 +62,8 @@ import {
   readCollapsedProjectIds,
   readSidebarBoardCollapsed,
   resolveBatchMoveTargetGroups,
+  resolveEffectiveSessionStatus,
+  resolveSessionRowStatusMeta,
   resolveSessionStatusVisual,
   resolveVisibleTagStrip,
   selectCrossProjectBoardSessions,
@@ -71,6 +76,7 @@ import {
   toggleSelectAllVisibleSessions,
   writeCollapsedProjectIds,
   writeSidebarBoardCollapsed,
+  type BoardStatusCounts,
   type DragPayload,
   type DropIndicator,
   type DropPosition
@@ -150,6 +156,7 @@ export const LeftSidebar: React.FC = () => {
     updateSettings
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
+  const sendingBySession = useChatStore((s) => s.sendingBySession)
   const openMenu = useContextMenuStore((s) => s.openMenu)
   const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
 
@@ -257,10 +264,20 @@ export const LeftSidebar: React.FC = () => {
     [allTags, activeTagFilter, tagsExpanded]
   )
 
+  const effectiveSessions = useMemo(
+    () =>
+      sessions.map((s) => {
+        const eff = resolveEffectiveSessionStatus(s, sendingBySession)
+        if (eff.status === s.status && eff.unread === s.unread) return s
+        return { ...s, status: eff.status, unread: eff.unread }
+      }),
+    [sessions, sendingBySession]
+  )
+
   // Flat cross-project active / pinned board (Pain point #3: ALWAYS shows [Project Badge] + Engine + Status)
   const crossProjectBoard = useMemo(
-    () => selectCrossProjectBoardSessions(sessions),
-    [sessions]
+    () => selectCrossProjectBoardSessions(effectiveSessions),
+    [effectiveSessions]
   )
 
   const boardCounts = useMemo(
@@ -269,12 +286,12 @@ export const LeftSidebar: React.FC = () => {
   )
 
   const totalScopedSessionsCount = useMemo(
-    () => (showArchived ? sessions.length : sessions.filter((s) => !s.archivedAt).length),
-    [sessions, showArchived]
+    () => (showArchived ? effectiveSessions.length : effectiveSessions.filter((s) => !s.archivedAt).length),
+    [effectiveSessions, showArchived]
   )
 
   const filteredSessions = useMemo(() => {
-    return sessions.filter((s) =>
+    return effectiveSessions.filter((s) =>
       matchesSidebarSessionFilter(s, {
         showArchived,
         activeTagFilter,
@@ -282,7 +299,7 @@ export const LeftSidebar: React.FC = () => {
         projectName: projectById.get(s.projectId)?.name ?? ''
       })
     )
-  }, [sessions, showArchived, activeTagFilter, searchQuery, projectById])
+  }, [effectiveSessions, showArchived, activeTagFilter, searchQuery, projectById])
 
   const filterVisibility = useMemo(
     () =>
@@ -1728,10 +1745,56 @@ export const LeftSidebar: React.FC = () => {
     return `drop-${dropIndicator.position}`
   }
 
+  const renderStatusIndicator = (dotClass: Session['status'], label: string) => (
+    <span className={`status-indicator is-${dotClass}`} title={label} aria-label={label}>
+      {dotClass === 'running' ? (
+        <Loader2 size={13} strokeWidth={2.4} className="spin status-running-spinner" aria-hidden="true" />
+      ) : (
+        <span className={`status-dot ${dotClass}`} aria-hidden="true" />
+      )}
+    </span>
+  )
+
+  const renderCollapsedStatusBadges = (counts: BoardStatusCounts) => {
+    const hasAlert =
+      counts.waitingApproval > 0 || counts.running > 0 || counts.unread > 0 || counts.error > 0
+    if (!hasAlert) return null
+    const summaryTip = formatCollapsedStatusSummaryTooltip(counts)
+    return (
+      <span className="sidebar-collapsed-status-group" title={summaryTip} aria-label={summaryTip}>
+        {counts.waitingApproval > 0 && (
+          <span className="sidebar-mini-status-pill is-warn">
+            <span className="sidebar-mini-dot" aria-hidden="true" />
+            {counts.waitingApproval}
+          </span>
+        )}
+        {counts.running > 0 && (
+          <span className="sidebar-mini-status-pill is-running">
+            <Loader2 size={9} strokeWidth={2.5} className="spin" aria-hidden="true" />
+            {counts.running}
+          </span>
+        )}
+        {counts.unread > 0 && (
+          <span className="sidebar-mini-status-pill is-unread">
+            <span className="sidebar-mini-dot" aria-hidden="true" />
+            {counts.unread}
+          </span>
+        )}
+        {counts.error > 0 && (
+          <span className="sidebar-mini-status-pill is-danger">
+            <span className="sidebar-mini-dot" aria-hidden="true" />
+            {counts.error}
+          </span>
+        )}
+      </span>
+    )
+  }
+
   const renderSessionRow = (s: Session) => {
     const isActive = s.id === activeSessionId
     const isChecked = selectedSessionIds.includes(s.id)
     const statusVisual = resolveSessionStatusVisual(s)
+    const statusMeta = resolveSessionRowStatusMeta(s)
     const isRenaming =
       inlineEdit?.kind === 'session' &&
       inlineEdit.id === s.id &&
@@ -1747,7 +1810,7 @@ export const LeftSidebar: React.FC = () => {
     return (
       <React.Fragment key={s.id}>
         <div
-          className={`tree-row sidebar-session-row ${isActive ? 'active' : ''} ${
+          className={`tree-row sidebar-session-row ${isActive ? 'active' : ''} ${statusMeta.rowClass} ${
             s.archivedAt ? 'is-archived' : ''
           } ${dropCls}`}
           tabIndex={isRenaming ? -1 : 0}
@@ -1844,7 +1907,7 @@ export const LeftSidebar: React.FC = () => {
               onClick={(e) => e.stopPropagation()}
             />
           )}
-          <span className={`status-dot ${statusVisual.dotClass}`} title={statusVisual.label} />
+          {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
           <span className={`pill-engine ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
           {s.parentSessionId && (
             <span
@@ -1857,11 +1920,23 @@ export const LeftSidebar: React.FC = () => {
           {isRenaming ? (
             renderInlineRenameInput('重命名会话')
           ) : (
-            <span className="ellipsis" title={s.title}>
+            <span className="ellipsis sidebar-session-title" title={s.title}>
               {s.title}
             </span>
           )}
+          {!isRenaming && statusMeta.badgeText && (
+            <span
+              className={`sidebar-status-tag ${statusMeta.badgeClass}`}
+              title={statusMeta.label}
+            >
+              {statusMeta.isUnread && (
+                <span className="sidebar-status-tag-dot" aria-hidden="true" />
+              )}
+              {statusMeta.badgeText}
+            </span>
+          )}
           {!isRenaming &&
+            !statusMeta.badgeText &&
             s.tags.slice(0, 1).map((t) => (
               <span key={t} className="badge sidebar-inline-tag-badge">
                 #{t}
@@ -1930,6 +2005,7 @@ export const LeftSidebar: React.FC = () => {
     const projSessions = sortSessionsByOrder(
       filteredSessions.filter((s) => s.projectId === project.id)
     )
+    const projStatusCounts = summarizeBoardStatusCounts(projSessions)
     const ungroupedSessions = projSessions.filter((s) => !s.groupId)
     const projectDropCls = dropClassFor('project', project.id)
     const showUngroupSessionHint =
@@ -2072,6 +2148,7 @@ export const LeftSidebar: React.FC = () => {
               {project.name}
             </span>
           )}
+          {!isRenamingProject && !projectExpanded && renderCollapsedStatusBadges(projStatusCounts)}
           {!isRenamingProject && !projectExpanded && projSessions.length > 0 && (
             <span className="badge sidebar-count-badge" title={`项目内 ${projSessions.length} 个会话`}>
               {projSessions.length}
@@ -2154,6 +2231,7 @@ export const LeftSidebar: React.FC = () => {
                 return null
               }
               const groupSessions = projSessions.filter((s) => s.groupId === sg.id)
+              const groupStatusCounts = summarizeBoardStatusCounts(groupSessions)
               const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
               const isRenamingSg = inlineEdit?.kind === 'session-group' && inlineEdit.id === sg.id
               const canDragSg = !isRenamingSg && !batchMode
@@ -2285,6 +2363,7 @@ export const LeftSidebar: React.FC = () => {
                     ) : (
                       <span className="ellipsis sidebar-group-name">{sg.name}</span>
                     )}
+                    {!isRenamingSg && !isExpanded && renderCollapsedStatusBadges(groupStatusCounts)}
                     {!isRenamingSg && <span className="badge sidebar-count-badge">{groupSessions.length}</span>}
                     {!isRenamingSg && (
                       <div className="row-actions">
@@ -2725,11 +2804,13 @@ export const LeftSidebar: React.FC = () => {
             )}
             {boardCounts.running > 0 && (
               <span className="sidebar-alert-pill is-running" title="运行中的会话数">
+                <Loader2 size={10} strokeWidth={2.5} className="spin" aria-hidden="true" />
                 {boardCounts.running} 运行
               </span>
             )}
             {boardCounts.unread > 0 && (
-              <span className="sidebar-alert-pill is-unread" title="未读会话数">
+              <span className="sidebar-alert-pill is-unread" title="已完成未读的会话数">
+                <span className="sidebar-alert-pill-dot" aria-hidden="true" />
                 {boardCounts.unread} 未读
               </span>
             )}
@@ -2744,6 +2825,7 @@ export const LeftSidebar: React.FC = () => {
             crossProjectBoard.map((s) => {
               const proj = projectById.get(s.projectId)
               const statusVisual = resolveSessionStatusVisual(s)
+              const statusMeta = resolveSessionRowStatusMeta(s)
               const isRenamingBoard =
                 inlineEdit?.kind === 'session' &&
                 inlineEdit.id === s.id &&
@@ -2752,16 +2834,10 @@ export const LeftSidebar: React.FC = () => {
                 inlineEdit?.kind === 'session-tags' &&
                 inlineEdit.id === s.id &&
                 inlineEdit.source === 'board'
-              const statusStripeCls =
-                s.status === 'waiting-approval'
-                  ? 'is-waiting-approval'
-                  : s.status === 'error'
-                    ? 'is-error'
-                    : ''
               return (
                 <React.Fragment key={s.id}>
                   <div
-                    className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${statusStripeCls}`}
+                    className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${statusMeta.rowClass}`}
                     tabIndex={isRenamingBoard ? -1 : 0}
                     data-sidebar-nav-row={isRenamingBoard ? undefined : '1'}
                     data-nav-key={`sess:board:${s.id}`}
@@ -2792,10 +2868,7 @@ export const LeftSidebar: React.FC = () => {
                       })
                     }
                   >
-                    <span
-                      className={`status-dot ${statusVisual.dotClass}`}
-                      title={statusVisual.label}
-                    />
+                    {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
                     <span className="board-proj-pill" title={proj?.rootPath}>
                       [{proj?.name ?? '项目'}]
                     </span>
@@ -2803,10 +2876,21 @@ export const LeftSidebar: React.FC = () => {
                       renderInlineRenameInput('重命名看板会话')
                     ) : (
                       <span
-                        className="ellipsis"
+                        className="ellipsis board-session-title"
                         title={`${s.title} (${s.engine === 'agy' ? 'AGY' : 'CDX'})`}
                       >
                         {s.title}
+                      </span>
+                    )}
+                    {!isRenamingBoard && statusMeta.badgeText && (
+                      <span
+                        className={`sidebar-status-tag ${statusMeta.badgeClass}`}
+                        title={statusMeta.label}
+                      >
+                        {statusMeta.isUnread && (
+                          <span className="sidebar-status-tag-dot" aria-hidden="true" />
+                        )}
+                        {statusMeta.badgeText}
                       </span>
                     )}
                     {!isRenamingBoard && s.pinned && (
@@ -2963,6 +3047,10 @@ export const LeftSidebar: React.FC = () => {
                 return null
               }
               const members = sortProjectsByOrder(projects.filter((p) => p.groupId === pg.id))
+              const memberProjectIds = new Set(members.map((p) => p.id))
+              const pgStatusCounts = summarizeBoardStatusCounts(
+                filteredSessions.filter((s) => memberProjectIds.has(s.projectId))
+              )
               const visibleMemberCount = filterVisibility.filterActive
                 ? members.filter((p) => filterVisibility.visibleProjectIds.has(p.id)).length
                 : members.length
@@ -3098,6 +3186,7 @@ export const LeftSidebar: React.FC = () => {
                     ) : (
                       <span className="ellipsis sidebar-project-group-name">{pg.name}</span>
                     )}
+                    {!isRenamingPg && !isExpanded && renderCollapsedStatusBadges(pgStatusCounts)}
                     {!isRenamingPg && (
                       <span className="badge sidebar-count-badge">{visibleMemberCount}</span>
                     )}

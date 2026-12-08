@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Plus, RefreshCw, X } from 'lucide-react'
+import { Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
@@ -59,6 +59,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
     refreshWorkspace
   } = useWorkspaceStore()
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
+  const sendingBySession = useChatStore((s) => s.sendingBySession)
 
   const [query, setQuery] = useState('')
   const [projectFilter, setProjectFilter] = useState<string>('all')
@@ -94,12 +95,14 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
         (s) =>
           s.status === 'waiting-approval' ||
           s.status === 'running' ||
+          Boolean(sendingBySession[s.id]) ||
           s.status === 'error' ||
           s.unread ||
+          s.status === 'completed-unread' ||
           s.pinned ||
           (approvalsBySession[s.id]?.length ?? 0) > 0
       ),
-    [boardSessions, approvalsBySession]
+    [boardSessions, approvalsBySession, sendingBySession]
   )
 
   const priorityIdSet = useMemo(() => new Set(priorityBoard.map((s) => s.id)), [priorityBoard])
@@ -332,27 +335,54 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const proj = projectById.get(s.projectId)
               const pendingCount = approvalsBySession[s.id]?.length ?? 0
               const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
-              const isUnread = s.unread || s.status === 'completed-unread'
-              const effectiveStatusLabel = isWaiting ? '等审批' : STATUS_LABEL[s.status]
+              const isRunning = !isWaiting && (s.status === 'running' || Boolean(sendingBySession[s.id]))
+              const isError = !isWaiting && !isRunning && s.status === 'error'
+              const isUnread = !isWaiting && !isRunning && !isError && (s.unread || s.status === 'completed-unread')
+              const effectiveStatusLabel = isWaiting
+                ? '等审批'
+                : isRunning
+                  ? '运行中'
+                  : isUnread
+                    ? '已完成未读'
+                    : STATUS_LABEL[s.status]
+              const statusToneCls = isWaiting
+                ? 'is-waiting'
+                : isRunning
+                  ? 'is-running'
+                  : isError
+                    ? 'is-error'
+                    : isUnread
+                      ? 'is-unread'
+                      : ''
               return (
                 <button
                   key={s.id}
                   type="button"
-                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''} ${isWaiting ? 'waiting' : ''}`}
+                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''} ${
+                    isWaiting ? 'waiting' : isRunning ? 'running' : isUnread ? 'unread' : ''
+                  }`}
                   onClick={() => onOpenSession(s.id)}
                 >
                   <div className="mobile-session-top">
-                    <span className={`status-dot ${isWaiting ? 'waiting-approval' : s.status}`} />
+                    {isRunning ? (
+                      <Loader2 size={13} strokeWidth={2.4} className="spin status-running-spinner" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`status-dot ${
+                          isWaiting ? 'waiting-approval' : isUnread ? 'completed-unread' : s.status
+                        }`}
+                      />
+                    )}
                     <span className="project-badge" title={proj?.name ?? '未知项目'}>
                       [{proj?.name ?? '未知项目'}]
                     </span>
                     <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
-                    <span className="mobile-status-chip">{effectiveStatusLabel}</span>
+                    <span className={`mobile-status-chip ${statusToneCls}`}>{effectiveStatusLabel}</span>
                     {pendingCount > 0 && (
                       <span className="mobile-approval-pill">待审批 {pendingCount}</span>
                     )}
                     {s.pinned && <span className="badge">Pin</span>}
-                    {isUnread && <span className="mobile-unread-dot" title="未读" />}
+                    {isUnread && <span className="mobile-unread-dot" title="已完成未读" />}
                   </div>
                   <div className="mobile-session-title">{s.title}</div>
                   {s.tags && s.tags.length > 0 && (
@@ -432,27 +462,48 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const proj = projectById.get(s.projectId)
               const pendingCount = approvalsBySession[s.id]?.length ?? 0
               const isWaiting = s.status === 'waiting-approval' || pendingCount > 0
-              const isUnread = s.unread || s.status === 'completed-unread'
+              const isRunning = !isWaiting && (s.status === 'running' || Boolean(sendingBySession[s.id]))
+              const isError = !isWaiting && !isRunning && s.status === 'error'
+              const isUnread = !isWaiting && !isRunning && !isError && (s.unread || s.status === 'completed-unread')
+              const statusToneCls = isWaiting
+                ? 'is-waiting'
+                : isRunning
+                  ? 'is-running'
+                  : isError
+                    ? 'is-error'
+                    : isUnread
+                      ? 'is-unread'
+                      : ''
               return (
                 <button
                   key={s.id}
                   type="button"
-                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''} ${isWaiting ? 'waiting' : ''}`}
+                  className={`mobile-session-card ${s.id === activeSessionId ? 'active' : ''} ${
+                    isWaiting ? 'waiting' : isRunning ? 'running' : isUnread ? 'unread' : ''
+                  }`}
                   onClick={() => onOpenSession(s.id)}
                 >
                   <div className="mobile-session-top">
-                    <span className={`status-dot ${isWaiting ? 'waiting-approval' : s.status}`} />
+                    {isRunning ? (
+                      <Loader2 size={13} strokeWidth={2.4} className="spin status-running-spinner" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`status-dot ${
+                          isWaiting ? 'waiting-approval' : isUnread ? 'completed-unread' : s.status
+                        }`}
+                      />
+                    )}
                     <span className="project-badge" title={proj?.name ?? '未知项目'}>
                       [{proj?.name ?? '未知项目'}]
                     </span>
                     <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
-                    <span className="mobile-status-chip">
-                      {isWaiting ? '等审批' : STATUS_LABEL[s.status]}
+                    <span className={`mobile-status-chip ${statusToneCls}`}>
+                      {isWaiting ? '等审批' : isRunning ? '运行中' : isUnread ? '已完成未读' : STATUS_LABEL[s.status]}
                     </span>
                     {pendingCount > 0 && (
                       <span className="mobile-approval-pill">待审批 {pendingCount}</span>
                     )}
-                    {isUnread && <span className="mobile-unread-dot" title="未读" />}
+                    {isUnread && <span className="mobile-unread-dot" title="已完成未读" />}
                   </div>
                   <div className="mobile-session-title">{s.title}</div>
                   {s.tags && s.tags.length > 0 && (

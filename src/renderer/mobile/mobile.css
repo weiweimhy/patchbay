@@ -624,6 +624,24 @@
 
 .mobile-session-card.waiting {
   border-color: var(--tone-warn-border);
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+
+.mobile-session-card.running {
+  border-color: var(--tone-info-border);
+  box-shadow: inset 3px 0 0 var(--accent);
+  background: linear-gradient(90deg, var(--tone-info-bg) 0%, var(--bg-1) 65%);
+}
+
+.mobile-session-card.unread {
+  border-color: var(--tone-success-border);
+  box-shadow: inset 3px 0 0 var(--green);
+  background: linear-gradient(90deg, var(--tone-success-bg) 0%, var(--bg-1) 68%);
+}
+
+.mobile-session-card.unread .mobile-session-title {
+  color: var(--text-0);
+  font-weight: 700;
 }
 
 .mobile-session-top {
@@ -671,7 +689,34 @@
 
 .mobile-status-chip {
   font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
   color: var(--text-2);
+}
+
+.mobile-status-chip.is-running {
+  background: var(--tone-info-bg);
+  border: 1px solid var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
+.mobile-status-chip.is-unread {
+  background: var(--tone-success-bg);
+  border: 1px solid var(--tone-success-border);
+  color: var(--tone-success-text);
+}
+
+.mobile-status-chip.is-waiting {
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
+}
+
+.mobile-status-chip.is-error {
+  background: var(--tone-danger-bg);
+  border: 1px solid var(--tone-danger-border);
+  color: var(--tone-danger-text);
 }
 
 .mobile-approval-pill {
@@ -694,10 +739,11 @@
 }
 
 .mobile-unread-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28);
   margin-left: auto;
 }
 
