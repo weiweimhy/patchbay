@@ -143,7 +143,7 @@ export const TERMINAL_FONT_SIZE_MAX = 20
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   accentTheme: 'cobalt',
   uiDensity: 'comfortable',
-  chatFontSize: 13,
+  chatFontSize: 14,
   codeFontSize: 12.5
 }
 

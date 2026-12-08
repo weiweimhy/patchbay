@@ -6,8 +6,7 @@ import type {
   RateLimitInfo,
   UnifiedErrorCode,
   UnifiedMode,
-  UnifiedUsage,
-  WorkflowStepExecutor
+  UnifiedUsage
 } from './events'
 import type { RemoteGatewayConfig } from './gateway'
 
@@ -451,6 +450,36 @@ export interface FileContentResult {
 export interface FileSearchMatch {
   relPath: string
   name: string
+  isDirectory?: boolean
+}
+
+export type ComposerCommandCategory = 'engine' | 'skill' | 'workflow'
+
+export interface ComposerCommandEntry {
+  id: string
+  name: string
+  label?: string
+  description: string
+  category: ComposerCommandCategory
+  source: 'acp-live' | 'agy-builtin' | 'codex-builtin' | 'project' | 'user' | 'builtin'
+  insertPrefix: '/' | '$'
+  filePath?: string
+  keywords?: string[]
+}
+
+export interface ComposerRuleEntry {
+  relPath: string
+  name: string
+  scope: 'project' | 'docs'
+  description?: string
+}
+
+export interface ComposerCatalogResult {
+  engine: EngineId
+  commands: ComposerCommandEntry[]
+  skills: ComposerCommandEntry[]
+  rules: ComposerRuleEntry[]
+  fetchedAt: number
 }
 
 export interface StagedAttachment {
@@ -643,32 +672,6 @@ export interface HandoffFileMeta {
 
 export interface HandoffFileContent extends HandoffFileMeta {
   content: string
-}
-
-export interface WorkflowStepDefinition {
-  id: string
-  name: string
-  engine: EngineId
-  executor?: WorkflowStepExecutor
-  mode: UnifiedMode
-  model?: string | null
-  thoughtLevel?: string | null
-  promptTemplate: string
-  parallelGroup?: string | null
-  outputFileName?: string
-  continueOnError?: boolean
-}
-
-export interface WorkflowTemplate {
-  id: string
-  name: string
-  description: string
-  version: number
-  builtin: boolean
-  filePath?: string | null
-  maxTotalTokens?: number | null
-  maxStepsExecuted?: number | null
-  steps: WorkflowStepDefinition[]
 }
 
 export interface EngineSwitchPreview {

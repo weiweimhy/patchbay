@@ -18,8 +18,7 @@ import type {
   TerminalEvent,
   UnifiedEvent,
   UnifiedMode,
-  UnifiedUsage,
-  WorkflowRunState
+  UnifiedUsage
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
@@ -42,6 +41,7 @@ import type {
   CliHistoryImportResult,
   CliHistoryScanInput,
   CliHistoryScanResult,
+  ComposerCatalogResult,
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
@@ -96,13 +96,11 @@ import type {
   VcsDiscardResult,
   VcsFileDiff,
   VcsFileStatus,
-  VcsKind,
-  WorkflowTemplate
+  VcsKind
 } from '@shared/types'
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
-import { CodexExecAdapter } from '../adapters/codex/CodexExecAdapter'
 import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
 import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
 import {
@@ -136,13 +134,9 @@ import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { VcsService } from '../vcs/VcsService'
-import {
-  WorkflowOrchestrator,
-  type WorkflowApprovalContext
-} from '../workflows/WorkflowOrchestrator'
-import { WorkflowTemplateLoader } from '../workflows/WorkflowTemplateLoader'
 import { ProbeService } from './ProbeService'
 import { ModelDiscoveryService } from './ModelDiscoveryService'
+import { ComposerCatalogService } from './ComposerCatalogService'
 import { SessionMessageStore } from './SessionMessageStore'
 import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
 
@@ -155,7 +149,6 @@ export interface PatchbayCoreOptions {
   inMemoryDb?: boolean
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
   terminals?: TerminalManager
-  codexExec?: CodexExecAdapter
   probeService?: ProbeService
   modelDiscoveryService?: ModelDiscoveryService
   tunnelProbeService?: TunnelProbeService
@@ -181,10 +174,6 @@ interface ActiveTurnBuffer {
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
   latestUsage?: UnifiedUsage
-}
-
-function modePrivilegeRank(mode: UnifiedMode): number {
-  return mode === 'turbo' ? 3 : mode === 'auto' ? 2 : mode === 'approve-edits' ? 1 : 0
 }
 
 /**
@@ -213,6 +202,7 @@ export class PatchbayCore {
   public readonly modelDiscovery: ModelDiscoveryService
   public readonly tunnelProbe: TunnelProbeService
   public readonly files: FileTreeService
+  public readonly composerCatalog: ComposerCatalogService
   public readonly vcs: VcsService
   public readonly baselines: BaselineManager
   public readonly diff: DiffService
@@ -223,9 +213,6 @@ export class PatchbayCore {
   public readonly events: EventRingBuffer
   public readonly handoffs: HandoffStore
   public readonly handoffPack: HandoffPackService
-  public readonly workflowTemplates: WorkflowTemplateLoader
-  public readonly codexExec: CodexExecAdapter
-  public readonly workflows: WorkflowOrchestrator
   public readonly plugins: PluginService
   public readonly analytics: UsageAnalyticsService
   public readonly externalIde: ExternalIdeService
@@ -246,16 +233,6 @@ export class PatchbayCore {
   ])
   private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
   private readonly sessionApprovalRules = new Map<string, ApprovalRule[]>()
-  private readonly remoteTriggeredWorkflowRuns = new Set<string>()
-  private readonly remoteTriggeredWorkflowSessions = new Set<string>()
-  private readonly pendingWorkflowApprovals = new Map<
-    string,
-    {
-      sessionId: string
-      runId: string
-      resolve: (decision: 'allow' | 'deny') => void
-    }
-  >()
   private readonly turnBaselines: TurnBaselineTracker
   private readonly closingBaselines = new Map<string, Promise<void>>()
   private readonly deletingProjects = new Set<string>()
@@ -286,6 +263,7 @@ export class PatchbayCore {
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
     this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()
+    this.composerCatalog = new ComposerCatalogService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService()
     this.files = new FileTreeService(this.paths)
     this.vcs = new VcsService(this.paths, this.settings)
@@ -305,8 +283,6 @@ export class PatchbayCore {
       diff: this.diff,
       vcs: this.vcs
     })
-    this.workflowTemplates = new WorkflowTemplateLoader(this.paths)
-    this.codexExec = options?.codexExec ?? new CodexExecAdapter()
     this.plugins = new PluginService(this.repo)
     this.analytics = new UsageAnalyticsService(this.database.db)
     this.externalIde =
@@ -341,35 +317,6 @@ export class PatchbayCore {
         })
       }
     })
-
-    this.workflows = new WorkflowOrchestrator({
-      repo: this.repo,
-      handoffs: this.handoffs,
-      templateLoader: this.workflowTemplates,
-      adapters: this.adapters,
-      codexExec: this.codexExec,
-      emitEvent: (sessionId, event) => {
-        this.emitSessionEvent(sessionId, event)
-      },
-      isSessionBusy: (sessionId) =>
-        this.activeTurns.has(sessionId) || this.compactingSessions.has(sessionId) || this.resumingSessions.has(sessionId),
-      onSessionStatusChange: (sessionId, status, unread) => {
-        if (!this.repo.getSession(sessionId)) return
-        const patch: Parameters<PatchbayRepository['updateSession']>[1] = {
-          status,
-          lastActiveAt: Date.now()
-        }
-        if (unread !== undefined) {
-          patch.unread = unread
-        }
-        const updated = this.repo.updateSession(sessionId, patch)
-        this.messageStore.writeMeta(updated)
-      },
-      onApprovalRequest: (ctx) => this.handleWorkflowApprovalRequest(ctx),
-      onRateLimit: (engine, sessionId, rateLimit) => {
-        this.recordEngineQuota(engine, rateLimit, sessionId)
-      }
-    })
   }
 
   // ---------------- Event Subscriptions ----------------
@@ -391,7 +338,6 @@ export class PatchbayCore {
   getActiveTaskSummary(): {
     runningCount: number
     waitingApprovalCount: number
-    activeWorkflowCount: number
     totalActiveCount: number
   } {
     const waitingSessionIds = new Set<string>()
@@ -399,9 +345,6 @@ export class PatchbayCore {
       if (pendingMap.size > 0) {
         waitingSessionIds.add(sessionId)
       }
-    }
-    for (const wfApproval of this.pendingWorkflowApprovals.values()) {
-      waitingSessionIds.add(wfApproval.sessionId)
     }
 
     const runningSessionIds = new Set<string>()
@@ -411,24 +354,14 @@ export class PatchbayCore {
     for (const sessionId of this.compactingSessions.keys()) {
       if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
     }
-    for (const sessionId of this.workflows.listActiveSessionIds()) {
-      if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
-    }
 
     const runningCount = runningSessionIds.size
     const waitingApprovalCount = waitingSessionIds.size
-    const activeWorkflowCount = this.workflows.getActiveRunCount()
-    const totalActiveCount =
-      runningCount +
-      waitingApprovalCount +
-      (activeWorkflowCount > 0 && runningCount === 0 && waitingApprovalCount === 0
-        ? activeWorkflowCount
-        : 0)
+    const totalActiveCount = runningCount + waitingApprovalCount
 
     return {
       runningCount,
       waitingApprovalCount,
-      activeWorkflowCount,
       totalActiveCount
     }
   }
@@ -510,6 +443,19 @@ export class PatchbayCore {
       return discovered
     }
     return this.modelsByEngine.get(engine) ?? []
+  }
+
+  getComposerCatalog(input: {
+    engine: EngineId
+    projectId?: string | null
+    refresh?: boolean
+  }): ComposerCatalogResult {
+    const project = input.projectId ? this.repo.getProject(input.projectId) : null
+    return this.composerCatalog.getCatalog({
+      engine: input.engine,
+      projectRoot: project?.rootPath ?? null,
+      refresh: input.refresh
+    })
   }
 
   getSettings(): PatchbaySettings {
@@ -720,8 +666,7 @@ export class PatchbayCore {
     }
     const hasMessages = this.messageStore.readMessages(sessionId).length > 0
     const hasBaselines = this.repo.listDiffBaselines(sessionId).length > 0
-    const hasWorkflows = this.workflows.listRuns(sessionId).length > 0
-    if (existing.externalSessionId !== null || hasMessages || hasBaselines || hasWorkflows) {
+    if (existing.externalSessionId !== null || hasMessages || hasBaselines) {
       throw new Error(
         `会话引擎已锁定（${existing.engine}），当前会话已有对话或变更记录，请使用「切换引擎继续」创建关联续接会话。`
       )
@@ -802,9 +747,6 @@ export class PatchbayCore {
     try {
       const recovery = this.resumingSessions.get(id)
       if (recovery) await Promise.allSettled([recovery])
-      this.clearPendingWorkflowApprovals({ sessionId: id })
-      const activeRuns = this.workflows.listRuns(id).filter((r) => r.status === 'running')
-      await Promise.all(activeRuns.map((r) => this.workflows.abortWorkflow(r.runId)))
 
       const session = this.repo.getSession(id)
       if (session) {
@@ -822,7 +764,6 @@ export class PatchbayCore {
           await this.adapters[session.engine].closeSession(id)
         }
       }
-      this.workflows.purgeSessionRuns(id)
       this.events.clearSession(id)
       this.approvalsBySession.delete(id)
       this.sessionApprovalRules.delete(id)
@@ -889,7 +830,6 @@ export class PatchbayCore {
     if (!session) throw new Error(`会话不存在：${sessionId}`)
     const project = this.repo.getProject(session.projectId)
     if (!project) throw new Error(`项目不存在：${session.projectId}`)
-    if (this.workflows.hasActiveRun(sessionId)) throw new Error('当前会话正在执行工作流，暂不能恢复。')
     if (this.compactingSessions.has(sessionId)) throw new Error('当前会话正在压缩上下文，暂不能恢复。')
     const activeTurn = this.activeTurns.get(sessionId)
     if (activeTurn && !activeTurn.aborted) throw new Error('当前会话有进行中的回合，暂不能恢复。')
@@ -986,9 +926,7 @@ export class PatchbayCore {
         turn?.isRemoteTriggered !== true &&
         turn?.forceApproval !== true
       ) {
-        const pendingIds = [...pendingMap.keys()].filter(
-          (reqId) => !this.pendingWorkflowApprovals.has(reqId)
-        )
+        const pendingIds = [...pendingMap.keys()]
         for (const requestId of pendingIds) {
           await this.resolveApproval({ sessionId, requestId, decision: 'allow' })
         }
@@ -1012,6 +950,7 @@ export class PatchbayCore {
       model?: string | null
       thoughtLevel?: string | null
       attachments?: StagedAttachment[]
+      rewindFromMessageId?: string
     },
     opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
   ): Promise<void> {
@@ -1038,9 +977,6 @@ export class PatchbayCore {
     if (this.compactingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
     }
-    if (this.workflows.hasActiveRun(input.sessionId)) {
-      throw new Error('当前会话正在执行跨 Agent 编排任务，请等待编排结束或先中止后再发送对话指令。')
-    }
     if (this.activeTurns.has(input.sessionId)) {
       throw new Error('当前会话已有进行中的回合，请先等待完成或点击停止。')
     }
@@ -1050,11 +986,48 @@ export class PatchbayCore {
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
     for (const attachment of input.attachments ?? []) {
-      if (typeof attachment?.absPath !== 'string' || !path.isAbsolute(attachment.absPath) ||
-          !fs.statSync(resolveSafeProjectPath(this.paths.sessionTmpDir(session.id), attachment.absPath)).isFile()) {
+      if (typeof attachment?.absPath !== 'string' || !path.isAbsolute(attachment.absPath)) {
+        throw new Error('附件不属于当前会话')
+      }
+      let resolvedAttachmentPath: string
+      try {
+        resolvedAttachmentPath = resolveSafeProjectPath(
+          this.paths.sessionTmpDir(session.id),
+          attachment.absPath
+        )
+      } catch {
+        throw new Error('附件不属于当前会话')
+      }
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(resolvedAttachmentPath)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          throw new Error(
+            `附件「${attachment.fileName || '未知文件'}」已失效或被清理，请从输入框移除后重试`
+          )
+        }
+        throw err
+      }
+      if (!stat.isFile()) {
         throw new Error('附件不属于当前会话')
       }
     }
+
+    const rewindFromMessageId = input.rewindFromMessageId?.trim() || null
+    let rewindPrefixMessages: ChatMessage[] | null = null
+    if (rewindFromMessageId) {
+      const existingMessages = this.messageStore.readMessages(session.id)
+      const rewindIndex = existingMessages.findIndex((m) => m.id === rewindFromMessageId)
+      if (rewindIndex < 0) {
+        throw new Error('未找到要编辑重发的历史消息，请刷新会话后重试。')
+      }
+      if (existingMessages[rewindIndex]!.role !== 'user') {
+        throw new Error('仅支持从用户消息节点编辑重发。')
+      }
+      rewindPrefixMessages = existingMessages.slice(0, rewindIndex)
+    }
+
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
     const turnBuffer: ActiveTurnBuffer = {
       aborted: false,
@@ -1076,18 +1049,62 @@ export class PatchbayCore {
       let effectiveMode = input.mode ?? session.mode
       const effectiveModel = input.model !== undefined ? input.model : session.model
       const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
-      // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
-      const resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(session, input.text)
-
-      // Persist clean user message immediately
-      this.messageStore.appendMessage(session.id, {
+      const newUserMessage: ChatMessage = {
         id: crypto.randomUUID(),
         sessionId: session.id,
         role: 'user',
         content: input.text,
         attachments: input.attachments,
         createdAt: Date.now()
-      })
+      }
+
+      let resolvedPrompt: { promptText: string; injected: boolean }
+      if (rewindPrefixMessages !== null) {
+        try {
+          await this.adapters[session.engine].closeSession(session.id)
+        } catch {
+          // Ignore cleanup errors when retiring an idle adapter session before rewind
+        }
+        if (cancelled()) return
+        this.approvalsBySession.delete(session.id)
+        this.recoverableErrorsBySession.delete(session.id)
+        const resetSession = this.repo.updateSession(session.id, {
+          externalSessionId: null,
+          status: 'running',
+          unread: false,
+          lastActiveAt: Date.now()
+        })
+        const hasPriorDialogue = rewindPrefixMessages.some(
+          (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'checkpoint'
+        )
+        if (hasPriorDialogue) {
+          this.messageStore.writeMeta(resetSession)
+          resolvedPrompt = {
+            promptText: this.handoffPack.buildRewindPromptForPrefix({
+              projectName: project.name,
+              projectRootPath: project.rootPath,
+              session: resetSession,
+              prefixMessages: rewindPrefixMessages,
+              userPrompt: input.text
+            }),
+            injected: false
+          }
+        } else {
+          this.messageStore.writeMeta(
+            resetSession,
+            resetSession.handoffPath ? { handoffInjected: false } : undefined
+          )
+          resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(resetSession, input.text)
+        }
+        this.messageStore.saveMessages(session.id, [...rewindPrefixMessages, newUserMessage])
+        this.emitSessionEvent(session.id, { type: 'session.meta', messagesRewound: true })
+      } else {
+        // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
+        resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(session, input.text)
+
+        // Persist clean user message immediately
+        this.messageStore.appendMessage(session.id, newUserMessage)
+      }
 
       // Auto-derive a concise local title from the first user prompt when the session still uses the default placeholder
       const derivedTitle = isDefaultSessionTitle(session.title)
@@ -1114,28 +1131,12 @@ export class PatchbayCore {
       this.assertNotClosing()
       if (cancelled()) return
 
-      // R2-05: Re-verify mode version after async baseline capture so a concurrent downgrade is never overwritten
+      // Re-verify mode version after async baseline capture so a concurrent mode change is
+      // adopted seamlessly before launching the turn instead of aborting or clobbering it.
       const latestSession = this.repo.getSession(session.id)
       if (!latestSession) return
       const currentModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       if (currentModeVersion !== initialModeVersion) {
-        if (modePrivilegeRank(latestSession.mode) < modePrivilegeRank(effectiveMode)) {
-          turnBuffer.aborted = true
-          this.activeTurns.delete(session.id)
-          this.turnWatchdog.endTurn(session.id)
-          this.turnBaselines.end(session.id)
-          this.repo.updateSession(session.id, { status: 'idle', lastActiveAt: Date.now() })
-          this.emitSessionEvent(session.id, {
-            type: 'warning',
-            message: `回合启动期间权限已降级为 ${latestSession.mode}，已中止本次启动。`
-          })
-          this.emitSessionEvent(session.id, {
-            type: 'turn.completed',
-            turnId: turnBuffer.assistantMessageId,
-            stopReason: 'cancelled'
-          })
-          return
-        }
         effectiveMode = latestSession.mode
       }
 
@@ -1233,28 +1234,22 @@ export class PatchbayCore {
       return previous.completion
     }
     const decision = blocked ? 'deny' : input.decision
-    const wfPending = this.pendingWorkflowApprovals.get(input.requestId)
     const map = this.approvalsBySession.get(input.sessionId)
     const wasPending = map?.delete(input.requestId)
-    if (!wasPending && wfPending?.sessionId !== input.sessionId) {
+    if (!wasPending) {
       if (blocked) throw new Error(readOnlyError)
       return
     }
-    if (wasPending && map?.size === 0) {
+    if (map?.size === 0) {
       this.repo.updateSession(input.sessionId, { status: 'running' })
       this.turnWatchdog.resumeFromApproval(input.sessionId, '审批已处理，等待继续响应')
     }
-    if (wfPending?.sessionId === input.sessionId) this.pendingWorkflowApprovals.delete(input.requestId)
     const resolvedBy = deviceId === undefined ? 'local' : 'remote'
     const resolvedAt = Date.now()
     const event = { type: 'approval.resolved', requestId: input.requestId, decision, resolvedBy,
       ...(deviceId === undefined ? {} : { deviceId }), resolvedAt } as const
     const completion = Promise.resolve().then(async () => {
-      if (wfPending?.sessionId === input.sessionId) {
-        wfPending.resolve(decision)
-      } else {
-        await this.adapters[session.engine].respondApproval(input.sessionId, input.requestId, decision)
-      }
+      await this.adapters[session.engine].respondApproval(input.sessionId, input.requestId, decision)
       this.emitSessionEvent(input.sessionId, event)
     })
     this.resolvedApprovals.set(key, { sessionId: input.sessionId, decision, resolvedBy, deviceId, resolvedAt, completion })
@@ -1449,7 +1444,9 @@ export class PatchbayCore {
         turn.steps.length > 0 ||
         turn.toolCalls.length > 0 ||
         turn.warnings.length > 0
-      const isCancelled = stopReason.toLowerCase() === 'cancelled' || stopReason.toLowerCase() === 'canceled'
+      const stopLower = stopReason.toLowerCase()
+      const isCancelled =
+        stopLower === 'cancelled' || stopLower === 'canceled' || stopLower === 'interrupted'
       if (session && (!isCancelled || hasPartialOutput)) {
         const warnings = isCancelled && !turn.warnings.some((w) => w.includes('已中止'))
           ? [...turn.warnings, '本回合已被用户中止，已保留已生成的部分内容。']
@@ -1520,9 +1517,6 @@ export class PatchbayCore {
   async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
     this.assertSessionAvailable(sessionId)
     if (this.resumingSessions.has(sessionId)) throw new Error('当前会话正在恢复，请等待恢复后再执行压缩。')
-    if (this.workflows.hasActiveRun(sessionId)) {
-      throw new Error('当前会话正在执行跨 Agent 编排任务，请等待编排结束后再执行压缩。')
-    }
     if (this.activeTurns.has(sessionId)) {
       throw new Error('当前会话有进行中的回合，请等待回合结束后再执行压缩。')
     }
@@ -1546,7 +1540,7 @@ export class PatchbayCore {
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
     const messages = this.messageStore.readMessages(sessionId)
-    const changedFiles = this.baselines.listBaselines(sessionId).map((b) => b.relPath)
+    const changedFiles = this.diff.listSessionDiffs(sessionId, project.rootPath).map((b) => b.relPath)
     const checkpoint = this.autoCompact.writeCheckpoint({
       session,
       messages,
@@ -1655,8 +1649,13 @@ export class PatchbayCore {
     return this.files.readFile(this.requireProject(projectId).rootPath, relPath)
   }
 
-  searchProjectFiles(projectId: string, query: string, limit = 40): FileSearchMatch[] {
-    return this.files.searchFiles(this.requireProject(projectId).rootPath, query, limit)
+  searchProjectFiles(
+    projectId: string,
+    query: string,
+    limit = 40,
+    options?: { includeDirectories?: boolean }
+  ): FileSearchMatch[] {
+    return this.files.searchFiles(this.requireProject(projectId).rootPath, query, limit, options)
   }
 
   resolveWorkspaceLink(projectId: string, rawHref: string) {
@@ -1901,76 +1900,7 @@ export class PatchbayCore {
     return this.ttl.runCleanup(this.settings.get().ttl, options)
   }
 
-  // ---------------- Cross-Agent Workflow Orchestration & Shared Handoffs ----------------
-
-  listWorkflowTemplates(): WorkflowTemplate[] {
-    return this.workflows.listTemplates()
-  }
-
-  reloadWorkflowTemplates(): WorkflowTemplate[] {
-    return this.workflows.reloadTemplates()
-  }
-
-  async startWorkflow(input: {
-    forceApproval?: boolean
-    sessionId: string
-    templateId: string
-    taskPrompt: string
-    maxTotalTokens?: number | null
-    maxStepsExecuted?: number | null
-  }): Promise<WorkflowRunState> {
-    this.assertSessionAvailable(input.sessionId)
-    return this.workflows.startWorkflow(input)
-  }
-
-  async startWorkflowFromRemote(input: {
-    forceApproval?: boolean
-    sessionId: string
-    templateId: string
-    taskPrompt: string
-    maxTotalTokens?: number | null
-    maxStepsExecuted?: number | null
-  }): Promise<WorkflowRunState> {
-    this.assertSessionAvailable(input.sessionId)
-    this.remoteTriggeredWorkflowSessions.add(input.sessionId)
-    try {
-      const run = await this.workflows.startWorkflow({ ...input, forbidTurbo: true })
-      this.remoteTriggeredWorkflowRuns.add(run.runId)
-      return run
-    } finally {
-      this.remoteTriggeredWorkflowSessions.delete(input.sessionId)
-    }
-  }
-
-  getWorkflowRun(runId: string): WorkflowRunState | null {
-    return this.workflows.getRun(runId)
-  }
-
-  listWorkflowRuns(sessionId: string): WorkflowRunState[] {
-    return this.workflows.listRuns(sessionId)
-  }
-
-  async retryWorkflowStep(runId: string, stepId: string, forceApproval = false): Promise<WorkflowRunState> {
-    const run = this.workflows.getRun(runId)
-    if (run) this.assertSessionAvailable(run.sessionId)
-    return this.workflows.retryStep(runId, stepId, forceApproval)
-  }
-
-  async retryWorkflowStepFromRemote(
-    runId: string,
-    stepId: string,
-    forceApproval = false
-  ): Promise<WorkflowRunState> {
-    this.remoteTriggeredWorkflowRuns.add(runId)
-    const run = this.workflows.getRun(runId)
-    if (run) this.assertSessionAvailable(run.sessionId)
-    return this.workflows.retryStep(runId, stepId, forceApproval, true)
-  }
-
-  async abortWorkflow(runId: string): Promise<WorkflowRunState> {
-    this.clearPendingWorkflowApprovals({ runId })
-    return this.workflows.abortWorkflow(runId)
-  }
+  // ---------------- Session Handoffs & Engine Switch ----------------
 
   listSessionHandoffs(sessionId: string): HandoffFileMeta[] {
     if (!this.repo.getSession(sessionId)) {
@@ -2257,9 +2187,7 @@ export class PatchbayCore {
         }
         this.turnWatchdog.dispose()
         await this.gateway.stop()
-        this.clearPendingWorkflowApprovals({})
         await Promise.allSettled([
-          () => this.workflows.dispose(),
           () => this.terminals.disposeAllAsync(),
           () => this.adapters.agy.disposeAll(),
           () => this.adapters.codex.disposeAll(),
@@ -2278,10 +2206,8 @@ export class PatchbayCore {
     }
     this.turnWatchdog.dispose()
     this.gateway.forceStopSync()
-    this.clearPendingWorkflowApprovals({})
     const cleanups = [
       () => this.terminals.disposeAllSync(),
-      () => this.codexExec.disposeAllSync(),
       ...Object.values(this.adapters).map((adapter) => () => {
         const syncAdapter = adapter as IAgentAdapter & { disposeAllSync?: () => void }
         if (typeof syncAdapter.disposeAllSync === 'function') syncAdapter.disposeAllSync()
@@ -2299,115 +2225,6 @@ export class PatchbayCore {
       this.database.close()
       this.dbClosed = true
     } catch { /* Allow emergency cleanup to retry if closing failed. */ }
-  }
-
-  // ---------------- Internal Workflow Approval Bridging ----------------
-
-  private handleWorkflowApprovalRequest(ctx: WorkflowApprovalContext): Promise<'allow' | 'deny'> {
-    const bridgedRequestId = `wf-apr:${ctx.runId}:${ctx.stepId}:${ctx.requestId}`
-    const session = this.repo.getSession(ctx.sessionId)
-    const project = session ? this.repo.getProject(session.projectId) : null
-    const run = this.workflows.getRun(ctx.runId)
-    const isRemoteTriggered =
-      this.remoteTriggeredWorkflowRuns.has(ctx.runId) ||
-      this.remoteTriggeredWorkflowSessions.has(ctx.sessionId)
-
-    if (session && project && session.mode !== 'read-only') {
-      const evalRes = evaluateApproval(
-        { kind: ctx.kind, summary: ctx.summary, rawPayload: ctx.rawPayload },
-        this.sessionApprovalRules.get(ctx.sessionId) ?? [],
-        this.getProjectApprovalRules(project.id),
-        {
-          isRemoteTriggered,
-          forceApproval: run?.forceApproval === true,
-          projectRootPath: project.rootPath
-        }
-      )
-      if (evalRes.autoAllow && evalRes.matchedRule) {
-        const rule = evalRes.matchedRule
-        const resolvedAt = Date.now()
-        const scopeLabel = rule.scope === 'session' ? '会话白名单' : '项目白名单'
-        const auditReason = `已由${scopeLabel}规则自动放行（${rule.matchType === 'exact' ? '精确' : '前缀'}: ${rule.pattern}）`
-        this.approvalAudit.write({
-          ts: resolvedAt,
-          sessionId: ctx.sessionId,
-          projectId: project.id,
-          requestId: bridgedRequestId,
-          kind: ctx.kind,
-          decision: 'allow',
-          resolvedBy: 'rule',
-          ruleId: rule.id,
-          ruleScope: rule.scope,
-          rulePattern: rule.pattern,
-          ruleMatchType: rule.matchType,
-          summary: ctx.summary.slice(0, 240)
-        })
-        this.emitSessionEvent(ctx.sessionId, {
-          type: 'approval.resolved',
-          requestId: bridgedRequestId,
-          decision: 'allow',
-          resolvedBy: 'rule',
-          ruleId: rule.id,
-          ruleScope: rule.scope,
-          ruleLabel: rule.label,
-          auditReason,
-          resolvedAt
-        })
-        return Promise.resolve('allow')
-      }
-    }
-
-    return new Promise<'allow' | 'deny'>((resolve) => {
-      this.pendingWorkflowApprovals.set(bridgedRequestId, {
-        sessionId: ctx.sessionId,
-        runId: ctx.runId,
-        resolve
-      })
-
-      let map = this.approvalsBySession.get(ctx.sessionId)
-      if (!map) {
-        map = new Map()
-        this.approvalsBySession.set(ctx.sessionId, map)
-      }
-      const summary = `[编排:${ctx.stepId}/${ctx.engine.toUpperCase()}] ${ctx.summary}`
-      const rawPayload = {
-        workflowRunId: ctx.runId,
-        stepId: ctx.stepId,
-        engine: ctx.engine,
-        rawRequestId: ctx.requestId,
-        ...(ctx.rawPayload !== undefined ? { payload: ctx.rawPayload } : {})
-      }
-      map.set(bridgedRequestId, {
-        sessionId: ctx.sessionId,
-        requestId: bridgedRequestId,
-        kind: ctx.kind,
-        summary,
-        rawPayload,
-        createdAt: Date.now()
-      })
-
-      if (this.repo.getSession(ctx.sessionId)) {
-        this.repo.updateSession(ctx.sessionId, { status: 'waiting-approval' })
-      }
-
-      this.emitSessionEvent(ctx.sessionId, {
-        type: 'approval.request',
-        requestId: bridgedRequestId,
-        kind: ctx.kind,
-        summary,
-        rawPayload
-      })
-    })
-  }
-
-  private clearPendingWorkflowApprovals(filter: { sessionId?: string; runId?: string }): void {
-    for (const [reqId, pending] of [...this.pendingWorkflowApprovals.entries()]) {
-      if (filter.sessionId && pending.sessionId !== filter.sessionId) continue
-      if (filter.runId && pending.runId !== filter.runId) continue
-      this.pendingWorkflowApprovals.delete(reqId)
-      this.approvalsBySession.get(pending.sessionId)?.delete(reqId)
-      pending.resolve('deny')
-    }
   }
 
   // ---------------- Internal Adapter Event Handling ----------------
@@ -2442,6 +2259,12 @@ export class PatchbayCore {
         break
       }
       case 'session.meta': {
+        if (event.commands && event.commands.length > 0) {
+          const session = this.repo.getSession(sessionId)
+          if (session) {
+            this.composerCatalog.seedLiveEngineCommands(session.engine, event.commands)
+          }
+        }
         if (event.models && event.models.length > 0) {
           this.modelsBySession.set(sessionId, event.models)
           const session = this.repo.getSession(sessionId)

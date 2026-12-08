@@ -40,7 +40,7 @@ import { usePluginDockStore } from './stores/pluginDockStore'
 import { shouldShowPluginDockRail } from './utils/pluginDockHelpers'
 import { useRemoteCapabilities, useRemoteHostStore } from './stores/remoteHostStore'
 import { useWorkbenchStore } from './stores/workbenchStore'
-import { useWorkflowStore } from './stores/workflowStore'
+import { useHandoffStore } from './stores/handoffStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
 import {
   getActiveTransport,
@@ -145,7 +145,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   }, [appSettings])
   const handleEnvelope = useChatStore((s) => s.handleEnvelope)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
-  const handleWorkflowEnvelope = useWorkflowStore((s) => s.handleEnvelope)
 
   const remoteMode = useRemoteHostStore((s) => s.mode)
   const desktopConnectionState = useRemoteHostStore((s) => s.connectionState)
@@ -607,7 +606,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   useEffect(() => {
     const unsubSession = transport.subscribeSessionEvents((env) => {
       handleEnvelope(env)
-      handleWorkflowEnvelope(env)
     })
 
     let unsubSnapshot: (() => void) | null = null
@@ -617,9 +615,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       if (active instanceof WebSocketTransport) {
         unsubSnapshot = active.subscribeSnapshotSync((payload) => {
           applySnapshotSync(payload)
-          const workflows = useWorkflowStore.getState()
-          workflows.resetSessionCursor(payload.sessionId, payload.latestSeq, payload.hostEpochId)
-          void workflows.loadSessionWorkflows(payload.sessionId).catch(() => {})
+          void useHandoffStore.getState().loadSessionHandoffs(payload.sessionId).catch(() => {})
           void refreshWorkspace()
           setMobileSyncNotice(formatSnapshotSyncReason(payload.reason))
           if (mobileSyncTimerRef.current !== null) {
@@ -647,7 +643,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         mobileSyncTimerRef.current = null
       }
     }
-  }, [applySnapshotSync, handleEnvelope, handleWorkflowEnvelope, refreshWorkspace])
+  }, [applySnapshotSync, handleEnvelope, refreshWorkspace])
 
   useEffect(() => {
     if (!isLocalElectron) return

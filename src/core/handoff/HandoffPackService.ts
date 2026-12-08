@@ -111,6 +111,20 @@ export function buildForkInjectedPrompt(handoffMarkdown: string, userPrompt: str
   ].join('\n')
 }
 
+export function buildRewindInjectedPrompt(rewindMarkdown: string, userPrompt: string): string {
+  return [
+    '[Patchbay 会话回退重发上下文]',
+    '用户已将当前会话回退至历史消息节点并修改重发。以下为截至回退点之前的有效历史上下文（不包含已清除的后续消息），请以此为起点响应用户修改后的新指令：',
+    '',
+    '<rewind_context>',
+    rewindMarkdown.trim(),
+    '</rewind_context>',
+    '',
+    '[用户修改后的指令]',
+    userPrompt.trim()
+  ].join('\n')
+}
+
 function truncateText(text: string, maxChars: number): string {
   const trimmed = text.trim()
   if (trimmed.length <= maxChars) return trimmed
@@ -408,6 +422,90 @@ export class HandoffPackService {
 
   markHandoffInjected(sessionId: string): void {
     this.deps.messageStore.markHandoffInjected(sessionId)
+  }
+
+  buildRewindPromptForPrefix(params: {
+    projectName: string
+    projectRootPath: string
+    session: Session
+    prefixMessages: ChatMessage[]
+    userPrompt: string
+  }): string {
+    const { projectName, projectRootPath, session, prefixMessages, userPrompt } = params
+    const lines: string[] = [
+      `# 会话回退上下文：${session.title}`,
+      '',
+      '## 1. 会话元信息',
+      '',
+      `- **所属项目**：${projectName} (\`${projectRootPath}\`)`,
+      `- **会话标题**：${session.title}`,
+      `- **会话 ID**：\`${session.id}\``,
+      `- **引擎 / 模型**：\`${session.engine}\` (${session.model ?? 'default'})`,
+      `- **权限模式**：\`${session.mode}\``,
+      ''
+    ]
+
+    let sectionIndex = 2
+    if (session.handoffPath) {
+      try {
+        const handoff = this.deps.handoffs.read(session.id, path.basename(session.handoffPath))
+        if (handoff.content.trim()) {
+          lines.push(`## ${sectionIndex}. 原始交接 / 分叉背景摘要`, '')
+          lines.push(truncateText(handoff.content, 1600), '')
+          sectionIndex++
+        }
+      } catch {
+        // Ignore missing/unreadable handoff file when building rewind context
+      }
+    }
+
+    const checkpoints = prefixMessages.filter((m) => m.role === 'checkpoint' && m.checkpoint)
+    if (checkpoints.length > 0) {
+      const latestCkpt = checkpoints[checkpoints.length - 1]!
+      lines.push(`## ${sectionIndex}. 回退点前最近压缩摘要`, '')
+      lines.push(truncateText(latestCkpt.checkpoint!.summaryMarkdown, 1600), '')
+      sectionIndex++
+    }
+
+    lines.push(`## ${sectionIndex}. 截至回退点的历史对话`, '')
+
+    const dialogueMessages = prefixMessages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .slice(-12)
+
+    if (dialogueMessages.length === 0) {
+      lines.push('_回退点前暂无历史对话内容。_', '')
+    } else {
+      for (let i = 0; i < dialogueMessages.length; i++) {
+        const msg = dialogueMessages[i]!
+        const speaker = msg.role === 'user' ? 'User' : `${engineLabel(session.engine)} Assistant`
+        lines.push(`### #${i + 1} ${speaker}`, '')
+        if (msg.attachments && msg.attachments.length > 0) {
+          lines.push(
+            `> 附件：${msg.attachments.map((a) => `\`${a.fileName}\``).join(', ')}`,
+            ''
+          )
+        }
+        lines.push(truncateText(msg.content || '_(空消息)_', 1600), '')
+        if (msg.toolCalls && msg.toolCalls.length > 0) {
+          const toolSummary = msg.toolCalls
+            .slice(0, 6)
+            .map((t) => `${t.name}(${t.status})`)
+            .join(', ')
+          lines.push(`> 工具调用记录：${toolSummary}`, '')
+        }
+      }
+    }
+
+    lines.push(
+      '## 回退续接说明',
+      '',
+      '1. 以上内容仅包含回退节点之前的有效对话，不包含已被用户清除的后续消息。',
+      '2. 请在此上下文基础上结合当前工作区真实文件状态响应用户修改后的指令。',
+      ''
+    )
+
+    return buildRewindInjectedPrompt(lines.join('\n'), userPrompt)
   }
 
   private buildHandoffMarkdown(params: {

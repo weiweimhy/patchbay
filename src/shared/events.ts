@@ -19,6 +19,11 @@ export interface ModelOption {
   defaultThoughtLevel?: string
 }
 
+export interface EngineCommandOption {
+  name: string
+  description?: string
+}
+
 export interface RateLimitWindow {
   usedPercent: number
   windowDurationMins: number
@@ -45,66 +50,15 @@ export interface UnifiedUsage {
   contextWindow?: number
 }
 
-export type WorkflowStepExecutor = 'adapter' | 'codex-exec'
-export type WorkflowRunStatus = 'idle' | 'running' | 'completed' | 'failed' | 'aborted'
-export type WorkflowStepStatus =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'aborted'
-  | 'skipped'
-
-export interface WorkflowStepRunState {
-  continueOnError?: boolean
-  stepId: string
-  name: string
-  engine: EngineId
-  executor: WorkflowStepExecutor
-  mode: UnifiedMode
-  parallelGroup: string | null
-  status: WorkflowStepStatus
-  startedAt: number | null
-  completedAt: number | null
-  durationMs: number | null
-  outputFileName: string | null
-  outputPreview?: string
-  usage?: UnifiedUsage
-  warnings: string[]
-  error?: string | null
-}
-
-export interface WorkflowRunState {
-  forceApproval?: boolean
-  runId: string
-  sessionId: string
-  projectId: string
-  templateId: string
-  templateName: string
-  taskPrompt: string
-  status: WorkflowRunStatus
-  startedAt: number
-  completedAt: number | null
-  steps: WorkflowStepRunState[]
-  maxTotalTokens?: number | null
-  maxStepsExecuted?: number | null
-  totalTokensUsed?: number
-  stepsExecuted?: number
-  budgetExceededReason?: string | null
-  error?: string | null
-}
-
-export type WorkflowUpdatedEvent = {
-  type: 'workflow.updated'
-  runId: string
-  status: WorkflowRunStatus
-  stepId?: string
-  stepStatus?: WorkflowStepStatus
-  run: WorkflowRunState
-}
-
 export type UnifiedEvent =
-  | { type: 'session.meta'; title?: string; models?: ModelOption[]; rateLimit?: RateLimitInfo }
+  | {
+      type: 'session.meta'
+      title?: string
+      models?: ModelOption[]
+      rateLimit?: RateLimitInfo
+      commands?: EngineCommandOption[]
+      messagesRewound?: boolean
+    }
   | { type: 'turn.started'; turnId: string }
   | { type: 'text.delta'; text: string }
   | { type: 'thinking.delta'; text: string }
@@ -153,7 +107,6 @@ export type UnifiedEvent =
       triggerReason: string
       createdAt: number
     }
-  | WorkflowUpdatedEvent
   | { type: 'turn.completed'; turnId: string; usage?: UnifiedUsage; stopReason: string }
   | {
       type: 'error'

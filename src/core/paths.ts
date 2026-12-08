@@ -10,7 +10,6 @@ export interface PatchbayPaths {
   backupsDir: string
   remoteAuditLogPath: string
   approvalAuditLogPath: string
-  workflowsDir: string
   sessionsDir: string
   sessionDir(sessionId: string): string
   sessionMetaPath(sessionId: string): string
@@ -50,7 +49,6 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
   const settingsPath = path.join(dataRoot, 'settings.json')
   const logsDir = path.join(dataRoot, 'logs')
   const backupsDir = path.join(dataRoot, 'backups')
-  const workflowsDir = path.join(dataRoot, 'workflows')
   const sessionsDir = path.join(dataRoot, 'sessions')
 
   const sessionDir = (sessionId: string): string =>
@@ -64,7 +62,6 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
     backupsDir,
     remoteAuditLogPath: path.join(logsDir, 'remote-audit.jsonl'),
     approvalAuditLogPath: path.join(logsDir, 'approval-audit.jsonl'),
-    workflowsDir,
     sessionsDir,
     sessionDir,
     sessionMetaPath: (sessionId) => path.join(sessionDir(sessionId), 'meta.json'),
@@ -78,7 +75,6 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
       fs.mkdirSync(dataRoot, { recursive: true })
       fs.mkdirSync(logsDir, { recursive: true })
       fs.mkdirSync(backupsDir, { recursive: true })
-      fs.mkdirSync(workflowsDir, { recursive: true })
       fs.mkdirSync(sessionsDir, { recursive: true })
     },
     ensureSessionDirs(sessionId: string): void {

@@ -12,7 +12,6 @@ export interface PreventableCloseEvent {
 export interface ActiveTaskSummary {
   runningCount: number
   waitingApprovalCount: number
-  activeWorkflowCount: number
   totalActiveCount: number
 }
 
@@ -63,7 +62,7 @@ export function formatTrayStatusSummary(summary: ActiveTaskSummary): string {
 }
 
 /**
- * Coordinates main-window close protection when Agent turns/approvals/workflows are active,
+ * Coordinates main-window close protection when Agent turns/approvals are active,
  * manages the system tray lifecycle & status menu, and triggers safe quit through ShutdownCoordinator.
  * Designed with pure dependency injection so full lifecycle tests run without real Electron GUI.
  */
@@ -103,7 +102,6 @@ export class TrayAndCloseGuard {
     return {
       runningCount: active ? 1 : 0,
       waitingApprovalCount: 0,
-      activeWorkflowCount: 0,
       totalActiveCount: active ? 1 : 0
     }
   }

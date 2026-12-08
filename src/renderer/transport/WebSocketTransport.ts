@@ -912,6 +912,13 @@ export class WebSocketTransport implements IPatchbayTransport {
       engine,
       options
     )
+  getComposerCatalog = (
+    input: Parameters<NonNullable<IPatchbayTransport['getComposerCatalog']>>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<NonNullable<IPatchbayTransport['getComposerCatalog']>>>>(
+      'getComposerCatalog',
+      input
+    )
   getSettings = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSettings']>>>('getSettings')
   updateSettings = (patch: Parameters<IPatchbayTransport['updateSettings']>[0]) =>
@@ -1126,12 +1133,18 @@ export class WebSocketTransport implements IPatchbayTransport {
       projectId,
       relPath
     )
-  searchProjectFiles = (projectId: string, query: string, limit?: number) =>
+  searchProjectFiles = (
+    projectId: string,
+    query: string,
+    limit?: number,
+    options?: { includeDirectories?: boolean }
+  ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['searchProjectFiles']>>>(
       'searchProjectFiles',
       projectId,
       query,
-      limit
+      limit,
+      options
     )
   resolveWorkspaceLink = (projectId: string, rawHref: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['resolveWorkspaceLink']>>>(
@@ -1331,37 +1344,6 @@ export class WebSocketTransport implements IPatchbayTransport {
       input
     )
 
-  listWorkflowTemplates = () =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>>(
-      'listWorkflowTemplates'
-    )
-  reloadWorkflowTemplates = () =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['reloadWorkflowTemplates']>>>(
-      'reloadWorkflowTemplates'
-    )
-  startWorkflow = (input: Parameters<IPatchbayTransport['startWorkflow']>[0]) => {
-    this.trackSession(input.sessionId)
-    return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startWorkflow']>>>(
-      'startWorkflow',
-      input
-    )
-  }
-  getWorkflowRun = (runId: string) =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getWorkflowRun']>>>('getWorkflowRun', runId)
-  listWorkflowRuns = (sessionId: string) =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorkflowRuns']>>>(
-      'listWorkflowRuns',
-      sessionId
-    )
-  retryWorkflowStep = (runId: string, stepId: string, forceApproval?: boolean) =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['retryWorkflowStep']>>>(
-      'retryWorkflowStep',
-      runId,
-      stepId,
-      forceApproval
-    )
-  abortWorkflow = (runId: string) =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['abortWorkflow']>>>('abortWorkflow', runId)
   listSessionHandoffs = (sessionId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listSessionHandoffs']>>>(
       'listSessionHandoffs',

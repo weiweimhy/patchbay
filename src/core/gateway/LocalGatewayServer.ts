@@ -366,16 +366,6 @@ export class LocalGatewayServer {
             input as Parameters<PatchbayCore['sendPrompt']>[0],
             { isRemoteTriggered: true, forceApproval: this.config.forceApprovalForRemote }
           )
-        } else if (method === 'startWorkflow') {
-          data = await core.startWorkflowFromRemote(
-            input as Parameters<PatchbayCore['startWorkflow']>[0]
-          )
-        } else if (method === 'retryWorkflowStep') {
-          data = await core.retryWorkflowStepFromRemote(
-            args[0] as string,
-            args[1] as string,
-            args[2] === true
-          )
         } else if (method === 'switchSessionEngine') {
           data = await core.switchSessionEngineFromRemote(
             input as unknown as Parameters<PatchbayCore['switchSessionEngine']>[0]

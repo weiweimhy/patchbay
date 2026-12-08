@@ -434,19 +434,17 @@ if (!hasSingleInstanceLock) {
       getActiveTaskSummary: () =>
         core
           ? core.getActiveTaskSummary()
-          : { runningCount: 0, waitingApprovalCount: 0, activeWorkflowCount: 0, totalActiveCount: 0 },
+          : { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 },
       getSettings: () => core!.getSettings(),
       updateSettings: (patch) => core!.updateSettings(patch),
       showClosePrompt: async (summary) => {
         const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
         const statusLine = formatTrayStatusSummary(summary)
-        const wfSuffix =
-          summary.activeWorkflowCount > 0 ? ` · 活跃编排 ${summary.activeWorkflowCount}` : ''
         const opts: Electron.MessageBoxOptions = {
           type: 'question',
           title: '仍有运行中的任务',
           message: '关闭主窗口前，请选择处理方式',
-          detail: `当前仍有活跃任务：${statusLine}${wfSuffix}。\n最小化到系统托盘可保持任务在后台继续执行；强制退出将终止全部子进程与终端。`,
+          detail: `当前仍有活跃任务：${statusLine}。\n最小化到系统托盘可保持任务在后台继续执行；强制退出将终止全部子进程与终端。`,
           buttons: ['最小化到系统托盘', '强制停止任务并退出', '取消'],
           defaultId: 0,
           cancelId: 2,
@@ -528,7 +526,6 @@ if (!hasSingleInstanceLock) {
         type === 'turn.completed' ||
         type === 'approval.request' ||
         type === 'approval.resolved' ||
-        type === 'workflow.updated' ||
         type === 'error'
       ) {
         trayAndCloseGuard?.refreshTrayMenu()

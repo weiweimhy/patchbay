@@ -3,8 +3,7 @@ import type {
   EventEnvelope,
   ModelOption,
   TerminalEvent,
-  UnifiedMode,
-  WorkflowRunState
+  UnifiedMode
 } from './events'
 import type { DesktopHostEvent } from './ipc'
 import type {
@@ -27,6 +26,7 @@ import type {
   CliHistoryImportResult,
   CliHistoryScanInput,
   CliHistoryScanResult,
+  ComposerCatalogResult,
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
@@ -81,8 +81,7 @@ import type {
   VcsDiscardResult,
   VcsFileDiff,
   VcsFileStatus,
-  VcsKind,
-  WorkflowTemplate
+  VcsKind
 } from './types'
 
 export interface WorkspaceSnapshot {
@@ -96,6 +95,11 @@ export interface IPatchbayTransport {
   // Environment & Settings
   probeEnvironment(): Promise<EnvironmentProbeResult>
   listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
+  getComposerCatalog?(input: {
+    engine: EngineId
+    projectId?: string | null
+    refresh?: boolean
+  }): Promise<ComposerCatalogResult>
   getSettings(): Promise<PatchbaySettings>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<PatchbaySettings>
   pickDirectory(): Promise<string | null>
@@ -185,6 +189,7 @@ export interface IPatchbayTransport {
     model?: string | null
     thoughtLevel?: string | null
     attachments?: StagedAttachment[]
+    rewindFromMessageId?: string
   }): Promise<void>
   setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session>
   respondApproval(input: {
@@ -222,7 +227,12 @@ export interface IPatchbayTransport {
   // Independent Right Workbench: File Tree & Read-Only Preview
   listDirectory(projectId: string, relDir?: string): Promise<FileTreeEntry[]>
   readProjectFile(projectId: string, relPath: string): Promise<FileContentResult>
-  searchProjectFiles(projectId: string, query: string, limit?: number): Promise<FileSearchMatch[]>
+  searchProjectFiles(
+    projectId: string,
+    query: string,
+    limit?: number,
+    options?: { includeDirectories?: boolean }
+  ): Promise<FileSearchMatch[]>
   resolveWorkspaceLink(
     projectId: string,
     rawHref: string
@@ -311,25 +321,9 @@ export interface IPatchbayTransport {
   scanCliHistory(input?: CliHistoryScanInput): Promise<CliHistoryScanResult>
   importCliHistory(input: CliHistoryImportInput): Promise<CliHistoryImportResult>
 
-  // Cross-Agent Workflow Orchestration & Shared Handoffs (P2.1b)
-  listWorkflowTemplates(): Promise<WorkflowTemplate[]>
-  reloadWorkflowTemplates(): Promise<WorkflowTemplate[]>
-  startWorkflow(input: {
-    forceApproval?: boolean
-    sessionId: string
-    templateId: string
-    taskPrompt: string
-    maxTotalTokens?: number | null
-    maxStepsExecuted?: number | null
-  }): Promise<WorkflowRunState>
-  getWorkflowRun(runId: string): Promise<WorkflowRunState | null>
-  listWorkflowRuns(sessionId: string): Promise<WorkflowRunState[]>
-  retryWorkflowStep(runId: string, stepId: string, forceApproval?: boolean): Promise<WorkflowRunState>
-  abortWorkflow(runId: string): Promise<WorkflowRunState>
+  // Session Handoffs & Engine Switch Lineage (P2.2)
   listSessionHandoffs(sessionId: string): Promise<HandoffFileMeta[]>
   readSessionHandoff(sessionId: string, fileName: string): Promise<HandoffFileContent>
-
-  // Session Engine Switch & Lineage (P2.2)
   prepareEngineSwitchHandoff(
     sessionId: string,
     targetEngine: EngineId

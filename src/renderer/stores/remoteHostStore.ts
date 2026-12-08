@@ -20,7 +20,7 @@ import { useChatStore } from './chatStore'
 import { useContextMenuStore } from './contextMenuStore'
 import { usePluginDockStore } from './pluginDockStore'
 import { useWorkbenchStore } from './workbenchStore'
-import { useWorkflowStore } from './workflowStore'
+import { useHandoffStore } from './handoffStore'
 import { useWorkspaceStore } from './workspaceStore'
 
 export type { RemoteHostStoreState }
@@ -29,7 +29,7 @@ export function resetAllWorkspaceStores(): void {
   useWorkspaceStore.getState().reset()
   useChatStore.getState().reset()
   useWorkbenchStore.getState().reset()
-  useWorkflowStore.getState().reset()
+  useHandoffStore.getState().reset()
   usePluginDockStore.getState().reset()
   useContextMenuStore.getState().closeMenu()
   useContextMenuStore.getState().dismissIdeToast()

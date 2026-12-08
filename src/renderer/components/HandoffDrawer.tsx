@@ -11,7 +11,7 @@ import {
   X
 } from 'lucide-react'
 import { pushToast } from '../stores/toastStore'
-import { useWorkflowStore } from '../stores/workflowStore'
+import { useHandoffStore } from '../stores/handoffStore'
 import { copyToClipboard } from '../utils/clipboard'
 import { formatHandoffBytes, resolveAdjacentHandoffFile } from '../utils/composerHelpers'
 import { pushModalEscape } from '../utils/modalEscapeStack'
@@ -50,7 +50,7 @@ export const HandoffDrawer: React.FC<HandoffDrawerProps> = ({
     handoffsBySession,
     openHandoffDrawer,
     closeHandoffDrawer
-  } = useWorkflowStore()
+  } = useHandoffStore()
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
   const drawerRef = useRef<HTMLElement | null>(null)

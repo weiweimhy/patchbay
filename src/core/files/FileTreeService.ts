@@ -218,6 +218,69 @@ export function parseWorkspaceLink(projectRoot: string, rawHref: string): Resolv
   }
 }
 
+function computeFuzzySubsequenceScore(haystack: string, needle: string): number {
+  if (!needle || needle.length > haystack.length) return 0
+  let hIdx = 0
+  let consecutive = 0
+  let boundaryHits = 0
+  let firstMatch = -1
+  let lastMatch = -1
+
+  for (let nIdx = 0; nIdx < needle.length; nIdx++) {
+    const ch = needle[nIdx]!
+    const found = haystack.indexOf(ch, hIdx)
+    if (found < 0) return 0
+    if (firstMatch < 0) firstMatch = found
+    if (found === hIdx) {
+      consecutive += 1
+    }
+    if (
+      found === 0 ||
+      haystack[found - 1] === '/' ||
+      haystack[found - 1] === '-' ||
+      haystack[found - 1] === '_' ||
+      haystack[found - 1] === '.'
+    ) {
+      boundaryHits += 1
+    }
+    lastMatch = found
+    hIdx = found + 1
+  }
+
+  const span = Math.max(1, lastMatch - firstMatch + 1)
+  const tightness = Math.min(18, Math.round((needle.length / span) * 18))
+  return 20 + tightness + Math.min(12, boundaryHits * 3) + Math.min(10, consecutive * 2)
+}
+
+export function scoreFileSearchCandidate(
+  name: string,
+  relPath: string,
+  needle: string,
+  isDirectory: boolean,
+  depth: number
+): number {
+  const dirPenalty = isDirectory ? -4 : 0
+  if (!needle) {
+    // Prefer shallower root/top-level entries when query is empty
+    return Math.max(1, 20 - depth * 3 + (isDirectory ? -1 : 0))
+  }
+  const lowerName = name.toLowerCase()
+  const lowerRel = relPath.toLowerCase()
+
+  if (lowerName === needle || lowerRel === needle) return 120 + dirPenalty
+  if (lowerName.startsWith(needle)) return 96 + dirPenalty
+  if (lowerName.includes(needle)) return 76 + dirPenalty
+  if (lowerRel.startsWith(needle)) return 68 + dirPenalty
+  if (lowerRel.includes(needle)) return 56 + dirPenalty
+
+  // CamelCase / segment acronym match on basename first, then full relPath
+  const nameFuzzy = computeFuzzySubsequenceScore(lowerName, needle)
+  if (nameFuzzy > 0) return nameFuzzy + 8 + dirPenalty
+  const relFuzzy = computeFuzzySubsequenceScore(lowerRel, needle)
+  if (relFuzzy > 0) return Math.max(1, relFuzzy + dirPenalty)
+  return 0
+}
+
 export class FileTreeService {
   constructor(private readonly paths: PatchbayPaths) {}
 
@@ -302,17 +365,24 @@ export class FileTreeService {
     }
   }
 
-  searchFiles(projectRoot: string, query: string, limit = 40): FileSearchMatch[] {
+  searchFiles(
+    projectRoot: string,
+    query: string,
+    limit = 40,
+    options?: { includeDirectories?: boolean }
+  ): FileSearchMatch[] {
     const resolvedRoot = path.resolve(projectRoot)
     if (!fs.existsSync(resolvedRoot)) return []
-    const needle = query.trim().toLowerCase()
-    const matches: Array<FileSearchMatch & { score: number }> = []
-    const stack: string[] = [resolvedRoot]
+    const needle = query.trim().toLowerCase().replace(/\\/g, '/')
+    const includeDirectories = options?.includeDirectories === true
+    const matches: Array<FileSearchMatch & { score: number; depth: number }> = []
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }]
+    let head = 0
     let visited = 0
     const maxVisited = 6000
 
-    while (stack.length > 0 && visited < maxVisited) {
-      const dir = stack.pop()!
+    while (head < queue.length && visited < maxVisited) {
+      const { dir, depth } = queue[head++]!
       let dirents: fs.Dirent[]
       try {
         dirents = fs.readdirSync(dir, { withFileTypes: true })
@@ -322,31 +392,39 @@ export class FileTreeService {
       for (const d of dirents) {
         visited++
         if (d.isDirectory()) {
-          if (!SEARCH_IGNORED_DIRS.has(d.name)) {
-            stack.push(path.join(dir, d.name))
+          if (SEARCH_IGNORED_DIRS.has(d.name)) continue
+          const fullDir = path.join(dir, d.name)
+          queue.push({ dir: fullDir, depth: depth + 1 })
+          if (includeDirectories) {
+            const relPath = normalizeRelPath(path.relative(resolvedRoot, fullDir))
+            const score = scoreFileSearchCandidate(d.name, relPath, needle, true, depth)
+            if (score > 0) {
+              matches.push({ relPath, name: d.name, isDirectory: true, score, depth })
+            }
           }
           continue
         }
         const fullPath = path.join(dir, d.name)
         const relPath = normalizeRelPath(path.relative(resolvedRoot, fullPath))
-        const lowerRel = relPath.toLowerCase()
-        const lowerName = d.name.toLowerCase()
-        if (!needle) {
-          matches.push({ relPath, name: d.name, score: 1 })
-        } else if (lowerName === needle) {
-          matches.push({ relPath, name: d.name, score: 100 })
-        } else if (lowerName.startsWith(needle)) {
-          matches.push({ relPath, name: d.name, score: 80 })
-        } else if (lowerName.includes(needle)) {
-          matches.push({ relPath, name: d.name, score: 60 })
-        } else if (lowerRel.includes(needle)) {
-          matches.push({ relPath, name: d.name, score: 40 })
+        const score = scoreFileSearchCandidate(d.name, relPath, needle, false, depth)
+        if (score > 0) {
+          matches.push({ relPath, name: d.name, score, depth })
         }
       }
     }
 
-    matches.sort((a, b) => b.score - a.score || a.relPath.length - b.relPath.length)
-    return matches.slice(0, limit).map(({ relPath, name }) => ({ relPath, name }))
+    matches.sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.depth - b.depth ||
+        a.relPath.length - b.relPath.length ||
+        a.relPath.localeCompare(b.relPath)
+    )
+    return matches
+      .slice(0, limit)
+      .map(({ relPath, name, isDirectory }) =>
+        isDirectory ? { relPath, name, isDirectory: true } : { relPath, name }
+      )
   }
 
   resolveLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {

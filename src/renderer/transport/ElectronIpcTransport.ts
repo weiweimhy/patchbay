@@ -42,6 +42,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
   ) => invoke<ReturnType<IPatchbayTransport['listEngineModels']>>('listEngineModels', engine, options)
+  getComposerCatalog = (
+    input: Parameters<NonNullable<IPatchbayTransport['getComposerCatalog']>>[0]
+  ) =>
+    invoke<ReturnType<NonNullable<IPatchbayTransport['getComposerCatalog']>>>(
+      'getComposerCatalog',
+      input
+    )
   getSettings = () => invoke<ReturnType<IPatchbayTransport['getSettings']>>('getSettings')
   updateSettings = (patch: Parameters<IPatchbayTransport['updateSettings']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['updateSettings']>>('updateSettings', patch)
@@ -172,12 +179,18 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['listDirectory']>>('listDirectory', projectId, relDir)
   readProjectFile = (projectId: string, relPath: string) =>
     invoke<ReturnType<IPatchbayTransport['readProjectFile']>>('readProjectFile', projectId, relPath)
-  searchProjectFiles = (projectId: string, query: string, limit?: number) =>
+  searchProjectFiles = (
+    projectId: string,
+    query: string,
+    limit?: number,
+    options?: { includeDirectories?: boolean }
+  ) =>
     invoke<ReturnType<IPatchbayTransport['searchProjectFiles']>>(
       'searchProjectFiles',
       projectId,
       query,
-      limit
+      limit,
+      options
     )
   resolveWorkspaceLink = (projectId: string, rawHref: string) =>
     invoke<ReturnType<IPatchbayTransport['resolveWorkspaceLink']>>(
@@ -296,20 +309,6 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   importCliHistory = (input: Parameters<IPatchbayTransport['importCliHistory']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['importCliHistory']>>('importCliHistory', input)
 
-  listWorkflowTemplates = () =>
-    invoke<ReturnType<IPatchbayTransport['listWorkflowTemplates']>>('listWorkflowTemplates')
-  reloadWorkflowTemplates = () =>
-    invoke<ReturnType<IPatchbayTransport['reloadWorkflowTemplates']>>('reloadWorkflowTemplates')
-  startWorkflow = (input: Parameters<IPatchbayTransport['startWorkflow']>[0]) =>
-    invoke<ReturnType<IPatchbayTransport['startWorkflow']>>('startWorkflow', input)
-  getWorkflowRun = (runId: string) =>
-    invoke<ReturnType<IPatchbayTransport['getWorkflowRun']>>('getWorkflowRun', runId)
-  listWorkflowRuns = (sessionId: string) =>
-    invoke<ReturnType<IPatchbayTransport['listWorkflowRuns']>>('listWorkflowRuns', sessionId)
-  retryWorkflowStep = (runId: string, stepId: string, forceApproval?: boolean) =>
-    invoke<ReturnType<IPatchbayTransport['retryWorkflowStep']>>('retryWorkflowStep', runId, stepId, forceApproval)
-  abortWorkflow = (runId: string) =>
-    invoke<ReturnType<IPatchbayTransport['abortWorkflow']>>('abortWorkflow', runId)
   listSessionHandoffs = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['listSessionHandoffs']>>('listSessionHandoffs', sessionId)
   readSessionHandoff = (sessionId: string, fileName: string) =>

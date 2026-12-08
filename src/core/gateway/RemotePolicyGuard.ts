@@ -7,18 +7,18 @@ import type {
 } from '@shared/gateway'
 
 const readOnly = new Set([
-  'probeEnvironment', 'listEngineModels', 'getSettings', 'getWorkspace', 'getSessionMessages', 'getSessionRuntime',
+  'probeEnvironment', 'listEngineModels', 'getComposerCatalog', 'getSettings', 'getWorkspace', 'getSessionMessages', 'getSessionRuntime',
   'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
-  'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats', 'listWorkflowTemplates',
-  'getWorkflowRun', 'listWorkflowRuns', 'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage',
+  'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats',
+  'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])
 const controlled = new Set([
   'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'setSessionMode', 'respondApproval', 'abortTurn',
-  'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment', 'startWorkflow', 'retryWorkflowStep',
-  'abortWorkflow', 'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
+  'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
+  'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
   'createSessionGroup', 'updateSessionGroup', 'reorderSessionGroups', 'reorderProjects', 'reorderSessions',
   'batchSessions'
@@ -28,7 +28,7 @@ const terminals = new Set(['listTerminals', 'createTerminal', 'writeTerminal', '
 const ide = new Set(['testExternalIde', 'openInExternalIde'])
 const hostWrites = new Set([
   'deleteProjectGroup', 'deleteProject', 'deleteSessionGroup', 'deleteSession', 'runTtlCleanup',
-  'updateSettings', 'createProject', 'updateProject', 'reloadWorkflowTemplates', 'createGlobalPlugin',
+  'updateSettings', 'createProject', 'updateProject', 'createGlobalPlugin',
   'updateGlobalPlugin', 'deleteGlobalPlugin', 'reorderGlobalPlugins', 'setPluginRuntimeStatus',
   'addApprovalRule', 'removeApprovalRule'
 ])
@@ -95,6 +95,13 @@ export class RemotePolicyGuard {
         if (method === 'createSession' && (Object.keys(input).some(key => !sessionCreate.has(key)) ||
             (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
         if (
+          method === 'sendPrompt' &&
+          input.rewindFromMessageId != null &&
+          (typeof input.rewindFromMessageId !== 'string' || !input.rewindFromMessageId.trim())
+        ) {
+          return deny('L1')
+        }
+        if (
           method === 'forkSessionFromMessage' &&
           (typeof input.sourceSessionId !== 'string' || typeof input.upToMessageId !== 'string')
         ) {
@@ -120,11 +127,6 @@ export class RemotePolicyGuard {
         }
         break
       }
-      case 'startWorkflow':
-        if (!record(input)) return deny('L1')
-        return allow('L1', [{ ...input, forceApproval: config.forceApprovalForRemote || input.forceApproval === true }])
-      case 'retryWorkflowStep':
-        return allow('L1', [args[0], args[1], config.forceApprovalForRemote || args[2] === true])
       case 'setSessionMode':
         if (!modes.has(args[1]) || (config.forceApprovalForRemote && args[1] === 'auto')) return deny('L1')
         break
