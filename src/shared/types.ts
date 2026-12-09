@@ -2,9 +2,11 @@ import type {
   AgentQuestionItem,
   AgentStepItem,
   AgentStepStatus,
+  ApprovalDiffPreview,
   EngineId,
   ModelOption,
   RateLimitInfo,
+  ToolAutoReviewInfo,
   UnifiedErrorCode,
   UnifiedMode,
   UnifiedUsage
@@ -170,6 +172,7 @@ export interface ChatToolCallItem {
   argsPreview: string
   status: 'running' | 'done' | 'error'
   outputPreview?: string
+  autoReview?: ToolAutoReviewInfo
 }
 
 export interface ChatCheckpointItem {
@@ -230,6 +233,8 @@ export interface PendingApproval {
   kind: 'file' | 'command' | 'other'
   summary: string
   rawPayload: unknown
+  escalationReason?: string
+  diffPreviews?: ApprovalDiffPreview[]
   createdAt: number
 }
 
@@ -690,6 +695,8 @@ export interface SessionRuntimeState {
   lastActivityLabel?: string | null
   /** True when the session's underlying adapter supports non-destructive mid-turn steering. */
   supportsSteer?: boolean
+  /** Persisted per-session thought level stored in private sessions/<id>/meta.json. */
+  thoughtLevel?: string | null
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState
@@ -739,14 +746,16 @@ export interface ForkSessionInput {
   upToMessageId: string
   title?: string
   mode?: UnifiedMode
+  targetEngine?: EngineId
 }
 
 export interface ForkSessionResult {
   newSession: Session
-  handoff: HandoffFileMeta
+  handoff: HandoffFileMeta | null
   sourceSessionId: string
   upToMessageId: string
   copiedMessageCount: number
+  forkMode?: 'native' | 'handoff'
 }
 
 export interface SessionLineage {

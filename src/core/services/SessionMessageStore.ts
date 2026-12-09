@@ -15,6 +15,7 @@ export interface SessionMetaFile {
   parentSessionId?: string | null
   handoffPath?: string | null
   handoffInjected?: boolean
+  thoughtLevel?: string | null
   importSourceHash?: string | null
   importedFromPath?: string | null
   importedAt?: number | null
@@ -38,6 +39,7 @@ export class SessionMessageStore {
     session: Session,
     opts?: {
       handoffInjected?: boolean
+      thoughtLevel?: string | null
       importSourceHash?: string | null
       importedFromPath?: string | null
       importedAt?: number | null
@@ -59,6 +61,11 @@ export class SessionMessageStore {
       opts?.handoffInjected !== undefined ? opts.handoffInjected : prev?.handoffInjected
     if (nextInjected !== undefined) {
       meta.handoffInjected = nextInjected
+    }
+    const nextThoughtLevel =
+      opts?.thoughtLevel !== undefined ? opts.thoughtLevel : prev?.thoughtLevel
+    if (nextThoughtLevel !== undefined) {
+      meta.thoughtLevel = nextThoughtLevel
     }
     const nextImportHash =
       opts?.importSourceHash !== undefined ? opts.importSourceHash : prev?.importSourceHash

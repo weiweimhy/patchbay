@@ -12,16 +12,19 @@ import {
 import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from '../utils/sessionTitle'
 import { deriveSessionTagFromPrompt, SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type {
+  ApprovalDiffPreview,
   EngineId,
   EventEnvelope,
   EventReplayResult,
   ModelOption,
   RateLimitInfo,
   TerminalEvent,
+  ToolAutoReviewInfo,
   UnifiedEvent,
   UnifiedMode,
   UnifiedUsage
 } from '@shared/events'
+import { parseModelEffortSpec } from '@shared/modelSpec'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
@@ -185,6 +188,70 @@ interface ActiveTurnBuffer {
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
   latestUsage?: UnifiedUsage
+}
+
+function mergeModelOptionsWithThoughtLevels(
+  existing: readonly ModelOption[] | undefined,
+  incoming: readonly ModelOption[]
+): ModelOption[] {
+  if (!existing || existing.length === 0) {
+    return incoming.map((m) => ({
+      ...m,
+      ...(m.thoughtLevels ? { thoughtLevels: [...m.thoughtLevels] } : {})
+    }))
+  }
+  const existingById = new Map(existing.map((m) => [m.id, m]))
+  return incoming.map((m) => {
+    const prev = existingById.get(m.id)
+    const thoughtLevels =
+      m.thoughtLevels && m.thoughtLevels.length > 0
+        ? [...m.thoughtLevels]
+        : prev?.thoughtLevels && prev.thoughtLevels.length > 0
+          ? [...prev.thoughtLevels]
+          : undefined
+    const defaultThoughtLevel = m.defaultThoughtLevel ?? prev?.defaultThoughtLevel
+    return {
+      ...m,
+      ...(thoughtLevels ? { thoughtLevels } : {}),
+      ...(defaultThoughtLevel ? { defaultThoughtLevel } : {})
+    }
+  })
+}
+
+function sanitizeCoreAutoReview(
+  raw: ToolAutoReviewInfo | undefined
+): ToolAutoReviewInfo | undefined {
+  if (!raw) return undefined
+  if (raw.decision !== 'auto-approved' && raw.decision !== 'escalated' && raw.decision !== 'denied') {
+    return undefined
+  }
+  const reason =
+    typeof raw.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim().slice(0, 320)
+      : undefined
+  return reason ? { decision: raw.decision, reason } : { decision: raw.decision }
+}
+
+function sanitizeCoreDiffPreviews(
+  raw: readonly ApprovalDiffPreview[] | undefined
+): ApprovalDiffPreview[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: ApprovalDiffPreview[] = []
+  let totalChars = 0
+  for (const item of raw) {
+    if (out.length >= 8) break
+    if (!item || typeof item.diff !== 'string' || !item.diff.trim()) continue
+    const remaining = 6000 - totalChars
+    if (remaining <= 32) break
+    const diff = item.diff.slice(0, Math.min(1600, remaining))
+    const pathStr =
+      typeof item.path === 'string' && item.path.trim()
+        ? item.path.trim().slice(0, 260)
+        : undefined
+    out.push(pathStr ? { path: pathStr, diff } : { diff })
+    totalChars += diff.length
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -490,16 +557,17 @@ export class PatchbayCore {
     options?: { refresh?: boolean }
   ): Promise<ModelOption[]> {
     const forceRefresh = options?.refresh === true
+    const existing = this.modelsByEngine.get(engine)
     if (!forceRefresh) {
-      const existing = this.modelsByEngine.get(engine)
       if (existing && existing.length > 0) return existing
     }
     const discovered = await this.modelDiscovery.discover(engine, { refresh: forceRefresh })
     if (discovered.length > 0) {
-      this.modelsByEngine.set(engine, discovered)
-      return discovered
+      const merged = mergeModelOptionsWithThoughtLevels(existing, discovered)
+      this.modelsByEngine.set(engine, merged)
+      return merged
     }
-    return this.modelsByEngine.get(engine) ?? []
+    return existing ?? []
   }
 
   getComposerCatalog(input: {
@@ -759,7 +827,7 @@ export class PatchbayCore {
         | 'sortOrder'
         | 'archivedAt'
       >
-    > & { engine?: never; parentSessionId?: never; handoffPath?: never }
+    > & { thoughtLevel?: string | null; engine?: never; parentSessionId?: never; handoffPath?: never }
   ): Session {
     const existing = this.repo.getSession(id)
     const rawPatch = patch as Record<string, unknown>
@@ -771,12 +839,27 @@ export class PatchbayCore {
     if (patch.mode !== undefined && existing && patch.mode !== existing.mode) {
       throw new Error('请通过 setSessionMode 切换会话权限模式以确保底层引擎确认生效。')
     }
+    const { thoughtLevel: explicitThoughtLevel, ...repoPatch } = patch
     const statusReset =
-      patch.unread === false && existing?.status === 'completed-unread'
+      repoPatch.unread === false && existing?.status === 'completed-unread'
         ? { status: 'idle' as const }
         : {}
-    const updated = this.repo.updateSession(id, { ...patch, ...statusReset })
-    this.messageStore.writeMeta(updated)
+    const updated = this.repo.updateSession(id, { ...repoPatch, ...statusReset })
+    let nextThoughtLevel: string | null | undefined
+    if (explicitThoughtLevel !== undefined) {
+      nextThoughtLevel = explicitThoughtLevel?.trim() || null
+    } else if (repoPatch.model !== undefined) {
+      const parsed = parseModelEffortSpec(repoPatch.model)
+      if (parsed.effort !== null) {
+        nextThoughtLevel = parsed.effort
+      } else if (existing && parseModelEffortSpec(existing.model).effort !== null) {
+        nextThoughtLevel = null
+      }
+    }
+    this.messageStore.writeMeta(
+      updated,
+      nextThoughtLevel !== undefined ? { thoughtLevel: nextThoughtLevel } : undefined
+    )
     return updated
   }
 
@@ -866,6 +949,7 @@ export class PatchbayCore {
       this.modelsBySession.get(sessionId) ??
       (session ? this.modelsByEngine.get(session.engine) : undefined) ??
       []
+    const meta = this.messageStore.readMeta(sessionId)
     return {
       sessionId,
       models,
@@ -874,7 +958,8 @@ export class PatchbayCore {
       pendingApprovals: approvals ? [...approvals.values()] : [],
       stalledSince: watchdogState?.stalledSince ?? null,
       lastActivityLabel: watchdogState?.lastActivityLabel ?? null,
-      supportsSteer: session ? Boolean(this.adapters[session.engine]?.supportsSteer) : false
+      supportsSteer: session ? Boolean(this.adapters[session.engine]?.supportsSteer) : false,
+      thoughtLevel: meta?.thoughtLevel ?? null
     }
   }
 
@@ -931,12 +1016,14 @@ export class PatchbayCore {
       this.pendingUserInputsBySession.delete(sessionId)
       this.assertNotClosing()
       const previousError = this.recoverableErrorsBySession.get(sessionId)
+      const savedThoughtLevel = this.messageStore.readMeta(sessionId)?.thoughtLevel ?? null
       const start = {
         requireResume: true,
         sessionId,
         cwd: project.rootPath,
         mode: session.mode,
         model: session.model,
+        thoughtLevel: savedThoughtLevel,
         externalSessionId: session.externalSessionId
       }
       const externalSessionId = await adapter.ensureSession(start, this.createAdapterCallbacks(project, sessionId))
@@ -1357,7 +1444,18 @@ export class PatchbayCore {
         unread: false,
         lastActiveAt: Date.now()
       })
-      this.messageStore.writeMeta(updatedSession)
+      const parsedModelSpec = parseModelEffortSpec(effectiveModel)
+      const persistedThoughtLevel = this.messageStore.readMeta(session.id)?.thoughtLevel ?? null
+      const hasExplicitThoughtLevel = input.thoughtLevel !== undefined
+      const effectiveThoughtLevel = hasExplicitThoughtLevel
+        ? input.thoughtLevel?.trim() || null
+        : parsedModelSpec.effort ?? persistedThoughtLevel
+      this.messageStore.writeMeta(
+        updatedSession,
+        hasExplicitThoughtLevel || parsedModelSpec.effort !== null
+          ? { thoughtLevel: effectiveThoughtLevel }
+          : undefined
+      )
 
       const adapter = this.adapters[session.engine]
       const callbacks = this.createAdapterCallbacks(project, session.id, turnBuffer)
@@ -1370,7 +1468,7 @@ export class PatchbayCore {
           text: resolvedPrompt.promptText,
           mode: effectiveMode,
           model: effectiveModel,
-          thoughtLevel: input.thoughtLevel ?? null,
+          thoughtLevel: effectiveThoughtLevel,
           attachments: input.attachments,
           externalSessionId: updatedSession.externalSessionId
         },
@@ -2266,8 +2364,56 @@ export class PatchbayCore {
     })
   }
 
-  forkSessionFromMessage(input: ForkSessionInput): ForkSessionResult {
+  async forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult> {
     this.assertSessionAvailable(input.sourceSessionId)
+    const sourceSession = this.repo.getSession(input.sourceSessionId)
+    if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
+    const project = this.repo.getProject(sourceSession.projectId)
+    if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
+
+    const sourceMessages = this.messageStore.readMessages(sourceSession.id)
+    const targetIdx = sourceMessages.findIndex((m) => m.id === input.upToMessageId)
+    if (targetIdx < 0) {
+      throw new Error(`Message not found in source session: ${input.upToMessageId}`)
+    }
+
+    const targetEngine = input.targetEngine ?? sourceSession.engine
+    const adapter = this.adapters[sourceSession.engine]
+    const canTryNative =
+      targetEngine === sourceSession.engine &&
+      Boolean(sourceSession.externalSessionId) &&
+      typeof adapter.forkExternalSession === 'function'
+
+    if (canTryNative) {
+      const newSessionId = crypto.randomUUID()
+      const isLatestMessage = targetIdx === sourceMessages.length - 1
+      const sourceMeta = this.messageStore.readMeta(sourceSession.id)
+      try {
+        const nativeFork = await adapter.forkExternalSession!(
+          {
+            sourceSessionId: sourceSession.id,
+            targetSessionId: newSessionId,
+            cwd: project.rootPath,
+            mode: input.mode ?? sourceSession.mode,
+            model: sourceSession.model,
+            thoughtLevel: sourceMeta?.thoughtLevel ?? null,
+            sourceExternalSessionId: sourceSession.externalSessionId!,
+            isLatestMessage
+          },
+          this.createAdapterCallbacks(project, newSessionId)
+        )
+        if (nativeFork?.externalSessionId) {
+          return this.handoffPack.createNativeForkedSession({
+            input,
+            newSessionId,
+            externalSessionId: nativeFork.externalSessionId
+          })
+        }
+      } catch {
+        // Fall through to HandoffPackService Markdown handoff fork
+      }
+    }
+
     return this.handoffPack.forkSessionFromMessage(input)
   }
 
@@ -2623,11 +2769,19 @@ export class PatchbayCore {
           }
         }
         if (event.models && event.models.length > 0) {
-          this.modelsBySession.set(sessionId, event.models)
           const session = this.repo.getSession(sessionId)
+          const mergedSessionModels = mergeModelOptionsWithThoughtLevels(
+            this.modelsBySession.get(sessionId),
+            event.models
+          )
+          this.modelsBySession.set(sessionId, mergedSessionModels)
           if (session) {
-            this.modelsByEngine.set(session.engine, event.models)
-            this.modelDiscovery.seedCache(session.engine, event.models)
+            const mergedEngineModels = mergeModelOptionsWithThoughtLevels(
+              this.modelsByEngine.get(session.engine),
+              mergedSessionModels
+            )
+            this.modelsByEngine.set(session.engine, mergedEngineModels)
+            this.modelDiscovery.seedCache(session.engine, mergedEngineModels)
           }
         }
         if (event.rateLimit) {
@@ -2707,19 +2861,30 @@ export class PatchbayCore {
           classifyFallbackToolCallEvent({ name: event.name, argsPreview: event.argsPreview })
         this.turnBaselines.recordToolActivity(sessionId, mutation)
         const { mutation: _dropMutation, ...publicEvent } = event
+        const boundedAutoReview = sanitizeCoreAutoReview(publicEvent.autoReview)
         const boundedEvent = {
           ...publicEvent,
           mayMutateFiles: mutation.kind !== 'none',
           argsPreview: fitToolPreview(publicEvent.argsPreview, TOOL_ARGS_CORE_MAX_CHARS),
           outputPreview: publicEvent.outputPreview === undefined
             ? undefined
-            : fitToolPreview(publicEvent.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS)
+            : fitToolPreview(publicEvent.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS),
+          ...(boundedAutoReview ? { autoReview: boundedAutoReview } : {})
         }
         if (turn) {
           const { type, mayMutateFiles: _dropMayMutate, ...item } = boundedEvent
           const idx = turn.toolCalls.findIndex((t) => t.callId === item.callId)
-          if (idx >= 0) turn.toolCalls[idx] = item
-          else turn.toolCalls.push(item)
+          if (idx >= 0) {
+            const prev = turn.toolCalls[idx]!
+            turn.toolCalls[idx] = {
+              ...item,
+              ...(item.autoReview ?? prev.autoReview
+                ? { autoReview: item.autoReview ?? prev.autoReview }
+                : {})
+            }
+          } else {
+            turn.toolCalls.push(item)
+          }
         }
         this.emitSessionEvent(sessionId, boundedEvent)
         return
@@ -2854,12 +3019,19 @@ export class PatchbayCore {
           map = new Map()
           this.approvalsBySession.set(sessionId, map)
         }
+        const boundedEscalationReason =
+          typeof event.escalationReason === 'string' && event.escalationReason.trim()
+            ? event.escalationReason.trim().slice(0, 320)
+            : undefined
+        const boundedDiffPreviews = sanitizeCoreDiffPreviews(event.diffPreviews)
         map.set(event.requestId, {
           sessionId,
           requestId: event.requestId,
           kind: event.kind,
           summary: event.summary,
           rawPayload: event.rawPayload,
+          ...(boundedEscalationReason ? { escalationReason: boundedEscalationReason } : {}),
+          ...(boundedDiffPreviews ? { diffPreviews: boundedDiffPreviews } : {}),
           createdAt: Date.now()
         })
         if (this.repo.getSession(sessionId)) {

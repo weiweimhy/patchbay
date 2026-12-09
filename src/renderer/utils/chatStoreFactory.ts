@@ -636,12 +636,15 @@ export function createChatStore(deps: ChatStoreDeps) {
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             const nextTools = [...currentStream.toolCalls]
             const idx = nextTools.findIndex((t) => t.callId === event.callId)
+            const prevAutoReview = idx >= 0 ? nextTools[idx]?.autoReview : undefined
+            const effectiveAutoReview = event.autoReview ?? prevAutoReview
             const item: ChatToolCallItem = {
               callId: event.callId,
               name: event.name,
               argsPreview: clampRendererToolText(event.argsPreview, MAX_TOOL_ARGS_CHARS) ?? '',
               status: event.status,
-              outputPreview: clampRendererToolText(event.outputPreview, TOOL_OUTPUT_HARD_CAP_CHARS)
+              outputPreview: clampRendererToolText(event.outputPreview, TOOL_OUTPUT_HARD_CAP_CHARS),
+              ...(effectiveAutoReview ? { autoReview: effectiveAutoReview } : {})
             }
             if (idx >= 0) nextTools[idx] = item
             else nextTools.push(item)
@@ -703,6 +706,10 @@ export function createChatStore(deps: ChatStoreDeps) {
               kind: event.kind,
               summary: event.summary,
               rawPayload: event.rawPayload,
+              ...(event.escalationReason ? { escalationReason: event.escalationReason } : {}),
+              ...(event.diffPreviews && event.diffPreviews.length > 0
+                ? { diffPreviews: event.diffPreviews }
+                : {}),
               createdAt: eventTs
             }
             const updatedLiveSpeed = recordApprovalSpeedEvent(

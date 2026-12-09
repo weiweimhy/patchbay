@@ -408,6 +408,16 @@ const MCP_TOOL_DEFINITIONS = [
   }
 ] as const
 
+export const DEFAULT_HOST_MCP_START_TIMEOUT_MS = 5_000
+
+export interface PatchbayHostMcpServerOptions {
+  now?: () => number
+  startTimeoutMs?: number
+  createServer?: (
+    listener: (req: http.IncomingMessage, res: http.ServerResponse) => void
+  ) => http.Server
+}
+
 /**
  * Pure Node.js loopback Streamable HTTP MCP server exposing Patchbay session management
  * tools to embedded `agy acp` and `codex app-server` sessions (Invariant #10: zero Electron imports).
@@ -416,26 +426,51 @@ export class PatchbayHostMcpServer {
   private server: http.Server | null = null
   private starting: Promise<number> | null = null
   private stopped = false
+  private readonly now: () => number
+  private readonly startTimeoutMs: number
+  private readonly createServerFn: (
+    listener: (req: http.IncomingMessage, res: http.ServerResponse) => void
+  ) => http.Server
   private readonly tokensBySession = new Map<string, string>()
   private readonly createTimestampsBySession = new Map<string, number[]>()
 
   constructor(
     private readonly core: PatchbayHostMcpCore,
-    private readonly now: () => number = () => Date.now()
-  ) {}
+    nowOrOptions?: (() => number) | PatchbayHostMcpServerOptions
+  ) {
+    if (typeof nowOrOptions === 'function') {
+      this.now = nowOrOptions
+      this.startTimeoutMs = DEFAULT_HOST_MCP_START_TIMEOUT_MS
+      this.createServerFn = (listener) => http.createServer(listener)
+    } else {
+      this.now = nowOrOptions?.now ?? (() => Date.now())
+      this.startTimeoutMs =
+        typeof nowOrOptions?.startTimeoutMs === 'number' &&
+        Number.isFinite(nowOrOptions.startTimeoutMs) &&
+        nowOrOptions.startTimeoutMs > 0
+          ? nowOrOptions.startTimeoutMs
+          : DEFAULT_HOST_MCP_START_TIMEOUT_MS
+      this.createServerFn = nowOrOptions?.createServer ?? ((listener) => http.createServer(listener))
+    }
+  }
 
   getPort(): number | null {
     const addr = this.server?.address()
     return addr && typeof addr === 'object' ? addr.port : null
   }
 
-  async ensureStarted(): Promise<number> {
+  async ensureStarted(timeoutMs?: number): Promise<number> {
     if (this.stopped) throw new Error('PatchbayHostMcpServer has been stopped')
     const existingPort = this.getPort()
     if (existingPort !== null) return existingPort
     if (this.starting) return this.starting
 
-    const server = http.createServer((req, res) => {
+    const effectiveTimeoutMs =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : this.startTimeoutMs
+
+    const server = this.createServerFn((req, res) => {
       void this.handleHttp(req, res).catch((err) => {
         if (!res.headersSent) {
           this.sendJson(res, 500, {
@@ -454,13 +489,48 @@ export class PatchbayHostMcpServer {
     this.server = server
 
     this.starting = new Promise<number>((resolve, reject) => {
-      server.once('error', reject)
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        server.removeListener('error', onError)
+        try {
+          server.close()
+        } catch {
+          // ignore close errors during startup timeout
+        }
+        reject(new Error(`PatchbayHostMcpServer startup timed out after ${effectiveTimeoutMs}ms`))
+      }, effectiveTimeoutMs)
+      timer.unref?.()
+
+      const onError = (err: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      }
+
+      server.once('error', onError)
       server.listen(0, LOOPBACK, () => {
-        server.removeListener('error', reject)
-        server.unref()
+        if (settled) {
+          try {
+            server.close()
+          } catch {
+            // ignore late close after timeout
+          }
+          return
+        }
+        settled = true
+        clearTimeout(timer)
+        server.removeListener('error', onError)
+        server.unref?.()
         const port = this.getPort()
         if (this.stopped || this.server !== server || port === null) {
-          server.close()
+          try {
+            server.close()
+          } catch {
+            // ignore close errors during cancelled startup
+          }
           reject(new Error('PatchbayHostMcpServer startup cancelled'))
           return
         }
@@ -485,9 +555,12 @@ export class PatchbayHostMcpServer {
     }
   }
 
-  async issueSessionEndpoint(sessionId: string): Promise<HostMcpEndpoint | null> {
+  async issueSessionEndpoint(
+    sessionId: string,
+    timeoutMs?: number
+  ): Promise<HostMcpEndpoint | null> {
     if (this.stopped || !sessionId) return null
-    const port = await this.ensureStarted()
+    const port = await this.ensureStarted(timeoutMs)
     const token = crypto.randomBytes(32).toString('base64url')
     this.tokensBySession.set(sessionId, token)
     const url = `http://${LOOPBACK}:${port}${MCP_SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`

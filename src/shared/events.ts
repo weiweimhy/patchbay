@@ -109,6 +109,16 @@ export type ToolMutationScope =
   | { kind: 'paths'; paths: string[] }
   | { kind: 'broad' }
 
+export interface ToolAutoReviewInfo {
+  decision: 'auto-approved' | 'escalated' | 'denied'
+  reason?: string
+}
+
+export interface ApprovalDiffPreview {
+  path?: string
+  diff: string
+}
+
 export type UnifiedEvent =
   | {
       type: 'session.meta'
@@ -142,6 +152,7 @@ export type UnifiedEvent =
       outputPreview?: string
       mutation?: ToolMutationScope
       mayMutateFiles?: boolean
+      autoReview?: ToolAutoReviewInfo
     }
   | {
       type: 'approval.request'
@@ -149,6 +160,8 @@ export type UnifiedEvent =
       kind: 'file' | 'command' | 'other'
       summary: string
       rawPayload: unknown
+      escalationReason?: string
+      diffPreviews?: ApprovalDiffPreview[]
     }
   | {
       type: 'approval.resolved'

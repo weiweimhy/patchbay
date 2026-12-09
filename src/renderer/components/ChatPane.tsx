@@ -430,6 +430,8 @@ const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
       () => formatApprovalPayloadPreview(req.rawPayload),
       [req.rawPayload]
     )
+    const [diffOpen, setDiffOpen] = useState(false)
+    const diffPreviews = req.diffPreviews ?? []
     const isSubmitting = pendingDecision !== null || whitelistingScope !== null || disableActions
     const showQuickWhitelist = Boolean(
       canQuickWhitelist && risk.level !== 'high' && quickDraft && onQuickWhitelist
@@ -456,20 +458,48 @@ const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
               <span className="approval-risk-hint ellipsis">{risk.hint}</span>
             </div>
             <div className="approval-summary-text">{req.summary}</div>
-            {payloadPreview.hasPayload && (
-              <button
-                type="button"
-                className="ghost approval-payload-toggle"
-                aria-expanded={isPayloadOpen}
-                onClick={() => onTogglePayload(req.requestId)}
-              >
-                <ChevronRight
-                  size={11}
-                  className={`fold-chevron${isPayloadOpen ? ' open' : ''}`}
-                />
-                <span>{isPayloadOpen ? '收起原始负载' : '查看完整参数 / 原始负载'}</span>
-              </button>
+            {req.escalationReason && (
+              <div className="approval-escalation-reason" role="note">
+                <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span className="approval-escalation-label">升级审批原因：</span>
+                <span className="approval-escalation-text">{req.escalationReason}</span>
+              </div>
             )}
+            <div className="approval-toggle-row">
+              {diffPreviews.length > 0 && (
+                <button
+                  type="button"
+                  className="ghost approval-diff-toggle"
+                  aria-expanded={diffOpen}
+                  onClick={() => setDiffOpen((v) => !v)}
+                >
+                  <ChevronRight
+                    size={11}
+                    className={`fold-chevron${diffOpen ? ' open' : ''}`}
+                  />
+                  <FileDiff size={11} />
+                  <span>
+                    {diffOpen
+                      ? '收起变更预览'
+                      : `查看变更预览（${diffPreviews.length} 处改动）`}
+                  </span>
+                </button>
+              )}
+              {payloadPreview.hasPayload && (
+                <button
+                  type="button"
+                  className="ghost approval-payload-toggle"
+                  aria-expanded={isPayloadOpen}
+                  onClick={() => onTogglePayload(req.requestId)}
+                >
+                  <ChevronRight
+                    size={11}
+                    className={`fold-chevron${isPayloadOpen ? ' open' : ''}`}
+                  />
+                  <span>{isPayloadOpen ? '收起原始负载' : '查看完整参数 / 原始负载'}</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="approval-row-actions">
             <button
@@ -523,6 +553,38 @@ const ApprovalRowCard: React.FC<ApprovalRowCardProps> = memo(
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {diffOpen && diffPreviews.length > 0 && (
+          <div className="approval-diff-box">
+            {diffPreviews.map((preview, idx) => (
+              <div key={`${preview.path ?? 'hunk'}-${idx}`} className="approval-diff-item">
+                {preview.path && (
+                  <div className="approval-diff-path ellipsis" title={preview.path}>
+                    <FileDiff size={11} style={{ flexShrink: 0 }} />
+                    <span>{preview.path}</span>
+                  </div>
+                )}
+                <pre className="approval-diff-pre">
+                  {preview.diff.split('\n').map((line, lineIdx) => {
+                    const cls = line.startsWith('@@')
+                      ? 'approval-diff-line is-hunk'
+                      : line.startsWith('+') && !line.startsWith('+++')
+                        ? 'approval-diff-line is-add'
+                        : line.startsWith('-') && !line.startsWith('---')
+                          ? 'approval-diff-line is-del'
+                          : 'approval-diff-line'
+                    return (
+                      <span key={lineIdx} className={cls}>
+                        {line}
+                        {'\n'}
+                      </span>
+                    )
+                  })}
+                </pre>
+              </div>
+            ))}
           </div>
         )}
 
@@ -632,6 +694,8 @@ const ToolCallItemView: React.FC<{
       <CheckCircle2 size={12} style={{ color: 'var(--green)', flexShrink: 0 }} />
     )
 
+  const canExpand = summary.hasPayload || Boolean(tc.autoReview?.reason)
+
   return (
     <div
       ref={rowRef}
@@ -643,22 +707,58 @@ const ToolCallItemView: React.FC<{
         <button
           type="button"
           className="tool-call-summary-btn"
-          disabled={!summary.hasPayload}
-          aria-expanded={summary.hasPayload ? expanded : undefined}
+          disabled={!canExpand}
+          aria-expanded={canExpand ? expanded : undefined}
           onClick={() => {
-            if (summary.hasPayload) setExpanded((v) => !v)
+            if (canExpand) setExpanded((v) => !v)
           }}
         >
           <ChevronRight
             size={11}
             className={`fold-chevron${expanded ? ' open' : ''}${
-              summary.hasPayload ? '' : ' muted-hidden'
+              canExpand ? '' : ' muted-hidden'
             }`}
           />
           {statusIcon}
           <strong className="tool-call-title">{summary.title}</strong>
           {summary.detail && <span className="tool-call-detail ellipsis">{summary.detail}</span>}
           <span className="tool-call-meta">
+            {tc.autoReview?.decision === 'auto-approved' && (
+              <span
+                className="tool-call-autoreview-badge is-approved"
+                title={
+                  tc.autoReview.reason
+                    ? `自动放行：${tc.autoReview.reason}`
+                    : '已由自动审阅放行'
+                }
+              >
+                自动放行
+              </span>
+            )}
+            {tc.autoReview?.decision === 'escalated' && (
+              <span
+                className="tool-call-autoreview-badge is-escalated"
+                title={
+                  tc.autoReview.reason
+                    ? `已升级人工审批：${tc.autoReview.reason}`
+                    : '已升级人工审批'
+                }
+              >
+                转人工审批
+              </span>
+            )}
+            {tc.autoReview?.decision === 'denied' && (
+              <span
+                className="tool-call-autoreview-badge is-denied"
+                title={
+                  tc.autoReview.reason
+                    ? `自动拦截：${tc.autoReview.reason}`
+                    : '已被自动审阅拦截'
+                }
+              >
+                自动拦截
+              </span>
+            )}
             {tc.status === 'error' && <span className="tool-call-err-tag">失败</span>}
             {summary.outputLineCount > 0 && (
               <span className="tool-call-lines">{summary.outputLineCount} 行</span>
@@ -685,8 +785,14 @@ const ToolCallItemView: React.FC<{
         )}
       </div>
 
-      {expanded && (argsView || outputView) && (
+      {expanded && (argsView || outputView || tc.autoReview?.reason) && (
         <div className="tool-call-body">
+          {tc.autoReview?.reason && (
+            <div className="tool-call-autoreview-reason">
+              <span className="tool-call-section-label">自动审阅说明：</span>
+              <span>{tc.autoReview.reason}</span>
+            </div>
+          )}
           {argsView && (
             <div className="tool-call-section">
               <div className="tool-call-section-head">
@@ -5141,7 +5247,10 @@ export const ChatPane: React.FC = () => {
           await selectSession(result.newSession.id)
           pushToast({
             tone: 'success',
-            message: `已从该回复分叉出新会话「${result.newSession.title}」`
+            message:
+              result.forkMode === 'native'
+                ? `已通过原生分叉创建新会话「${result.newSession.title}」`
+                : `已从该回复分叉出新会话「${result.newSession.title}」`
           })
         } catch (err) {
           pushToast({

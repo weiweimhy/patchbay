@@ -43,7 +43,7 @@ const hostOnly = new Set([
   'scanCliHistory', 'importCliHistory', 'openDetachedWindow', 'focusPrimaryWindow'
 ])
 const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
-const sessionPatch = new Set(['title', 'groupId', 'model', 'pinned', 'unread', 'tags', 'sortOrder', 'archivedAt'])
+const sessionPatch = new Set(['title', 'groupId', 'model', 'thoughtLevel', 'pinned', 'unread', 'tags', 'sortOrder', 'archivedAt'])
 const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
 const modes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
 

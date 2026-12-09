@@ -305,6 +305,8 @@ export class HandoffPackService {
     const project = this.deps.repo.getProject(sourceSession.projectId)
     if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
 
+    const targetEngine = input.targetEngine ?? sourceSession.engine
+    const sameEngine = targetEngine === sourceSession.engine
     const sourceMessages = this.deps.messageStore.readMessages(sourceSession.id)
     const targetIdx = sourceMessages.findIndex((m) => m.id === input.upToMessageId)
     if (targetIdx < 0) {
@@ -312,9 +314,10 @@ export class HandoffPackService {
     }
 
     const prefixMessages = sourceMessages.slice(0, targetIdx + 1)
+    const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
     const now = Date.now()
     const newSessionId = crypto.randomUUID()
-    const fileName = buildForkFileName(sourceSession.engine, now)
+    const fileName = buildForkFileName(targetEngine, now)
     const forkMarkdown = this.buildForkContextMarkdown({
       projectName: project.name,
       projectRootPath: project.rootPath,
@@ -332,8 +335,8 @@ export class HandoffPackService {
         projectId: sourceSession.projectId,
         groupId: sourceSession.groupId,
         title: input.title?.trim() || buildSuggestedForkTitle(sourceSession.title),
-        engine: sourceSession.engine,
-        model: sourceSession.model,
+        engine: targetEngine,
+        model: sameEngine ? sourceSession.model : null,
         mode: input.mode ?? sourceSession.mode,
         parentSessionId: sourceSession.id,
         handoffPath: handoff.filePath
@@ -352,7 +355,12 @@ export class HandoffPackService {
           this.deps.messageStore.cloneAttachmentToSession(sourceSession.id, newSession.id, att)
         )
       }))
-      this.deps.messageStore.writeMeta(newSession, { handoffInjected: false })
+      this.deps.messageStore.writeMeta(newSession, {
+        handoffInjected: false,
+        ...(sameEngine && sourceMeta?.thoughtLevel !== undefined
+          ? { thoughtLevel: sourceMeta.thoughtLevel }
+          : {})
+      })
       this.deps.messageStore.saveMessages(newSession.id, clonedMessages)
 
       return {
@@ -360,12 +368,80 @@ export class HandoffPackService {
         handoff,
         sourceSessionId: sourceSession.id,
         upToMessageId: input.upToMessageId,
-        copiedMessageCount: clonedMessages.length
+        copiedMessageCount: clonedMessages.length,
+        forkMode: 'handoff'
       }
     } catch (err) {
       this.deps.handoffs.delete(newSessionId, fileName)
       try {
         this.deps.repo.deleteSession(newSessionId)
+      } catch {
+        // ignore rollback cleanup failure
+      }
+      throw err
+    }
+  }
+
+  createNativeForkedSession(params: {
+    input: ForkSessionInput
+    newSessionId: string
+    externalSessionId: string
+  }): ForkSessionResult {
+    const { input, newSessionId, externalSessionId } = params
+    const sourceSession = this.deps.repo.getSession(input.sourceSessionId)
+    if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
+    const project = this.deps.repo.getProject(sourceSession.projectId)
+    if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
+
+    const sourceMessages = this.deps.messageStore.readMessages(sourceSession.id)
+    const targetIdx = sourceMessages.findIndex((m) => m.id === input.upToMessageId)
+    if (targetIdx < 0) {
+      throw new Error(`Message not found in source session: ${input.upToMessageId}`)
+    }
+
+    const prefixMessages = sourceMessages.slice(0, targetIdx + 1)
+    const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
+    const created = this.deps.repo.createSession({
+      id: newSessionId,
+      projectId: sourceSession.projectId,
+      groupId: sourceSession.groupId,
+      title: input.title?.trim() || buildSuggestedForkTitle(sourceSession.title),
+      engine: sourceSession.engine,
+      model: sourceSession.model,
+      mode: input.mode ?? sourceSession.mode,
+      parentSessionId: sourceSession.id,
+      handoffPath: null
+    })
+
+    try {
+      const newSession = this.deps.repo.updateSession(created.id, {
+        externalSessionId
+      })
+      const clonedMessages: ChatMessage[] = prefixMessages.map((msg) => ({
+        ...msg,
+        id: crypto.randomUUID(),
+        sessionId: newSession.id,
+        attachments: msg.attachments?.map((att) =>
+          this.deps.messageStore.cloneAttachmentToSession(sourceSession.id, newSession.id, att)
+        )
+      }))
+      this.deps.messageStore.writeMeta(newSession, {
+        handoffInjected: true,
+        ...(sourceMeta?.thoughtLevel !== undefined ? { thoughtLevel: sourceMeta.thoughtLevel } : {})
+      })
+      this.deps.messageStore.saveMessages(newSession.id, clonedMessages)
+
+      return {
+        newSession,
+        handoff: null,
+        sourceSessionId: sourceSession.id,
+        upToMessageId: input.upToMessageId,
+        copiedMessageCount: clonedMessages.length,
+        forkMode: 'native'
+      }
+    } catch (err) {
+      try {
+        this.deps.repo.deleteSession(created.id)
       } catch {
         // ignore rollback cleanup failure
       }

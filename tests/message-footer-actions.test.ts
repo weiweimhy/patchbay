@@ -185,7 +185,7 @@ describe('PatchbayCore message feedback & forkSessionFromMessage', () => {
     const firstAssistant = sourceMessages[1]!
     expect(firstAssistant.role).toBe('assistant')
 
-    const forked = core.forkSessionFromMessage({
+    const forked = await core.forkSessionFromMessage({
       sourceSessionId: source.id,
       upToMessageId: firstAssistant.id
     })
@@ -193,11 +193,13 @@ describe('PatchbayCore message feedback & forkSessionFromMessage', () => {
     expect(forked.sourceSessionId).toBe(source.id)
     expect(forked.upToMessageId).toBe(firstAssistant.id)
     expect(forked.copiedMessageCount).toBe(2)
+    expect(forked.forkMode).toBe('handoff')
     expect(forked.newSession.parentSessionId).toBe(source.id)
     expect(forked.newSession.engine).toBe('agy')
     expect(forked.newSession.model).toBe('gemini-test')
     expect(forked.newSession.title).toBe('排查内存泄漏 · 分支')
-    expect(forked.handoff.fileName.startsWith('fork-agy-')).toBe(true)
+    expect(forked.handoff).not.toBeNull()
+    expect(forked.handoff!.fileName.startsWith('fork-agy-')).toBe(true)
 
     const forkedMessages = core.getSessionMessages(forked.newSession.id)
     expect(forkedMessages).toHaveLength(2)
@@ -212,10 +214,10 @@ describe('PatchbayCore message feedback & forkSessionFromMessage', () => {
     // Lineage links parent <-> child bidirectionally
     const lineage = core.getSessionLineage(forked.newSession.id)
     expect(lineage.parent?.id).toBe(source.id)
-    expect(lineage.handoffFileName).toBe(forked.handoff.fileName)
+    expect(lineage.handoffFileName).toBe(forked.handoff!.fileName)
 
     // Handoff content must include turn 1 and exclude turn 2
-    const handoffDoc = core.readSessionHandoff(forked.newSession.id, forked.handoff.fileName)
+    const handoffDoc = core.readSessionHandoff(forked.newSession.id, forked.handoff!.fileName)
     expect(handoffDoc.content).toContain('第一轮问题：先看堆栈')
     expect(handoffDoc.content).not.toContain('绝不能泄露给第一轮分支')
 

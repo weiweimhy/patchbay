@@ -6,6 +6,7 @@ export interface AgentStartSessionParams {
   cwd: string
   mode: UnifiedMode
   model?: string | null
+  thoughtLevel?: string | null
   externalSessionId?: string | null
 }
 
@@ -38,6 +39,22 @@ export interface AgentSteerResult {
   errorMessage?: string
 }
 
+export interface AgentForkSessionParams {
+  sourceSessionId: string
+  targetSessionId: string
+  cwd: string
+  mode: UnifiedMode
+  model?: string | null
+  thoughtLevel?: string | null
+  sourceExternalSessionId: string
+  isLatestMessage: boolean
+  lastTurnId?: string | null
+}
+
+export interface AgentForkSessionResult {
+  externalSessionId: string
+}
+
 export interface IAgentAdapter {
   readonly engine: EngineId
   /** True when the underlying CLI/protocol natively supports non-destructive mid-turn steering. */
@@ -45,6 +62,10 @@ export interface IAgentAdapter {
   ensureSession(params: AgentStartSessionParams, callbacks: AgentAdapterCallbacks): Promise<string>
   sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void>
   steerTurn?(params: AgentSteerParams): Promise<AgentSteerResult>
+  forkExternalSession?(
+    params: AgentForkSessionParams,
+    callbacks: AgentAdapterCallbacks
+  ): Promise<AgentForkSessionResult | null>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
   respondUserInput?(

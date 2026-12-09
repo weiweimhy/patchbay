@@ -9,14 +9,17 @@ import type {
   AgentQuestionItem,
   AgentStepItem,
   AgentStepStatus,
+  ApprovalDiffPreview,
   ModelOption,
   RateLimitInfo,
   RateLimitWindow,
+  ToolAutoReviewInfo,
   ToolMutationScope,
   UnifiedErrorCode,
   UnifiedMode,
   UnifiedUsage
 } from '@shared/events'
+import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { classifyAgyToolCall, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
 import {
   PATCHBAY_HOST_MCP_ALL_TOOLS,
@@ -29,6 +32,8 @@ import type { StagedAttachment } from '@shared/types'
 import { JsonRpcError, JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
+  AgentForkSessionParams,
+  AgentForkSessionResult,
   AgentPromptParams,
   AgentStartSessionParams,
   IAgentAdapter
@@ -44,6 +49,12 @@ export interface AgyAcpAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
 }
 
+export interface AgyThoughtLevelConfig {
+  configId: string
+  options: string[]
+  currentValue?: string
+}
+
 interface AgySessionRuntime {
   terminalErrorEmitted: boolean
   hasActiveTurn: boolean
@@ -55,19 +66,39 @@ interface AgySessionRuntime {
   turboProcess: boolean
   hostMcpAttached: boolean
   availableModes: string[]
+  availableModels: ModelOption[]
   supportsImagePrompt: boolean
+  supportsAutoReview: boolean
+  supportsNativeFork: boolean
   confirmedModel: string | null
+  thoughtLevelConfig: AgyThoughtLevelConfig | null
+  confirmedThoughtLevel: string | null
   latestContextUsed?: number
   latestContextWindow?: number
   lastStepsSignature?: string
   lastFocusText?: string
   lastQuestionsSignature?: string
   toolMutations?: Map<string, ToolMutationScope>
+  toolAutoReviews?: Map<string, ToolAutoReviewInfo>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingAgyApproval>
 }
 
 const MAX_ACP_IMAGE_BYTES = 15 * 1024 * 1024
+const MAX_AUTO_REVIEW_REASON_CHARS = 320
+const MAX_APPROVAL_DIFF_PREVIEWS = 8
+const MAX_APPROVAL_DIFF_CHARS_PER_HUNK = 1600
+const MAX_APPROVAL_DIFF_TOTAL_CHARS = 6000
+const MAX_APPROVAL_DIFF_PATH_CHARS = 260
+
+function isCapabilityFlagEnabled(raw: unknown): boolean {
+  if (raw === true) return true
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>
+    return rec.enabled !== false
+  }
+  return false
+}
 
 export function extractAgyImagePromptCapability(initResult: Record<string, unknown>): boolean {
   const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
@@ -87,6 +118,426 @@ export function extractAgySystemPromptAppendCapability(initResult: Record<string
   const agyMeta = asRecord(meta.antigravity)
   const sp = asRecord(agyMeta.systemPrompt ?? agyMeta.system_prompt)
   return sp.append === true
+}
+
+export function extractAgyAutoReviewCapability(initResult: Record<string, unknown>): boolean {
+  const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
+  const meta = asRecord(agentCaps._meta)
+  const agyMeta = asRecord(meta.antigravity)
+  return isCapabilityFlagEnabled(agyMeta.autoReview ?? agyMeta.auto_review)
+}
+
+export function extractAgyNativeForkCapability(initResult: Record<string, unknown>): boolean {
+  const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
+  const sessionCaps = asRecord(
+    agentCaps.sessionCapabilities ??
+      agentCaps.session_capabilities ??
+      initResult.sessionCapabilities ??
+      initResult.session_capabilities
+  )
+  return isCapabilityFlagEnabled(sessionCaps.fork)
+}
+
+function truncateStrict(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= 1) return text.slice(0, Math.max(0, maxChars))
+  return `${text.slice(0, maxChars - 1)}…`
+}
+
+function sanitizeBriefText(raw: string, maxChars: number): string {
+  const cleaned = raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{16,})\b/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return truncateStrict(cleaned, maxChars)
+}
+
+function sanitizeMultilineText(raw: string, maxChars: number): string {
+  const cleaned = raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trimEnd()
+  return truncateStrict(cleaned, maxChars)
+}
+
+function normalizeAutoReviewDecision(raw: unknown): ToolAutoReviewInfo['decision'] | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.trim().toLowerCase().replace(/[\s_]+/g, '-')
+  switch (normalized) {
+    case 'auto-approved':
+    case 'autoapproved':
+    case 'approved':
+    case 'approve':
+    case 'allow':
+    case 'allowed':
+    case 'auto-allow':
+    case 'auto-allowed':
+    case 'pass':
+    case 'passed':
+      return 'auto-approved'
+    case 'escalated':
+    case 'escalate':
+    case 'ask':
+    case 'prompt':
+    case 'review':
+    case 'manual':
+    case 'require-approval':
+    case 'requires-approval':
+    case 'needs-approval':
+      return 'escalated'
+    case 'denied':
+    case 'deny':
+    case 'rejected':
+    case 'reject':
+    case 'blocked':
+    case 'block':
+    case 'auto-denied':
+      return 'denied'
+    default:
+      return null
+  }
+}
+
+export function extractAgyAutoReview(payload: Record<string, unknown>): ToolAutoReviewInfo | undefined {
+  const meta = asRecord(payload._meta)
+  const agyMeta = asRecord(meta.antigravity)
+  const metadata = asRecord(payload.metadata)
+  const toolCall = asRecord(payload.toolCall)
+  const toolCallMeta = asRecord(toolCall._meta)
+  const toolCallAgyMeta = asRecord(toolCallMeta.antigravity)
+
+  const candidates = [
+    payload.autoReview,
+    payload.auto_review,
+    agyMeta.autoReview,
+    agyMeta.auto_review,
+    meta.autoReview,
+    meta.auto_review,
+    metadata.autoReview,
+    metadata.auto_review,
+    toolCall.autoReview,
+    toolCall.auto_review,
+    toolCallAgyMeta.autoReview,
+    toolCallAgyMeta.auto_review,
+    toolCallMeta.autoReview,
+    toolCallMeta.auto_review
+  ]
+
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    if (typeof candidate === 'string') {
+      const decision = normalizeAutoReviewDecision(candidate)
+      if (decision) return { decision }
+      continue
+    }
+    const rec = asRecord(candidate)
+    const decision = normalizeAutoReviewDecision(
+      rec.decision ?? rec.status ?? rec.verdict ?? rec.outcome ?? rec.action
+    )
+    if (!decision) continue
+    const rawReason =
+      toNonEmptyString(rec.reason) ??
+      toNonEmptyString(rec.explanation) ??
+      toNonEmptyString(rec.rationale) ??
+      toNonEmptyString(rec.summary) ??
+      toNonEmptyString(rec.message)
+    const reason = rawReason ? sanitizeBriefText(rawReason, MAX_AUTO_REVIEW_REASON_CHARS) : undefined
+    return reason ? { decision, reason } : { decision }
+  }
+  return undefined
+}
+
+export function extractAgyEscalationReason(
+  params: Record<string, unknown>,
+  toolCall: Record<string, unknown>,
+  autoReview?: ToolAutoReviewInfo
+): string | undefined {
+  if (autoReview?.reason) return autoReview.reason
+  const paramsMeta = asRecord(params._meta)
+  const paramsAgyMeta = asRecord(paramsMeta.antigravity)
+  const toolMeta = asRecord(toolCall._meta)
+  const toolAgyMeta = asRecord(toolMeta.antigravity)
+  const raw =
+    toNonEmptyString(params.escalationReason) ??
+    toNonEmptyString(params.escalation_reason) ??
+    toNonEmptyString(paramsAgyMeta.escalationReason) ??
+    toNonEmptyString(paramsAgyMeta.escalation_reason) ??
+    toNonEmptyString(toolCall.escalationReason) ??
+    toNonEmptyString(toolCall.escalation_reason) ??
+    toNonEmptyString(toolAgyMeta.escalationReason) ??
+    toNonEmptyString(toolAgyMeta.escalation_reason) ??
+    toNonEmptyString(params.reason) ??
+    toNonEmptyString(toolCall.reason)
+  return raw ? sanitizeBriefText(raw, MAX_AUTO_REVIEW_REASON_CHARS) : undefined
+}
+
+function buildUnifiedSnippetFromTexts(
+  oldText: string | undefined,
+  newText: string | undefined,
+  headerHint?: string
+): string {
+  const lines: string[] = []
+  if (headerHint) lines.push(headerHint)
+  if (oldText !== undefined && oldText.length > 0) {
+    for (const line of oldText.replace(/\r\n/g, '\n').split('\n')) {
+      lines.push(`- ${line}`)
+    }
+  }
+  if (newText !== undefined && newText.length > 0) {
+    for (const line of newText.replace(/\r\n/g, '\n').split('\n')) {
+      lines.push(`+ ${line}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function formatRangeHeader(rec: Record<string, unknown>): string | undefined {
+  const start =
+    typeof rec.StartLine === 'number'
+      ? rec.StartLine
+      : typeof rec.startLine === 'number'
+        ? rec.startLine
+        : typeof rec.start_line === 'number'
+          ? rec.start_line
+          : null
+  const end =
+    typeof rec.EndLine === 'number'
+      ? rec.EndLine
+      : typeof rec.endLine === 'number'
+        ? rec.endLine
+        : typeof rec.end_line === 'number'
+          ? rec.end_line
+          : null
+  if (start !== null && end !== null) return `@@ L${start}-L${end} @@`
+  if (start !== null) return `@@ L${start} @@`
+  return undefined
+}
+
+export function extractAgyApprovalDiffPreviews(
+  params: Record<string, unknown>
+): ApprovalDiffPreview[] | undefined {
+  const toolCall = asRecord(params.toolCall)
+  const paramsMeta = asRecord(params._meta)
+  const paramsAgyMeta = asRecord(paramsMeta.antigravity)
+  const toolMeta = asRecord(toolCall._meta)
+  const toolAgyMeta = asRecord(toolMeta.antigravity)
+  const rawInput = parseMaybeJsonObject(toolCall.rawInput ?? toolCall.args)
+
+  const defaultPath =
+    toNonEmptyString(rawInput.TargetFile) ??
+    toNonEmptyString(rawInput.targetFile) ??
+    toNonEmptyString(rawInput.path) ??
+    toNonEmptyString(rawInput.filePath) ??
+    toNonEmptyString(rawInput.file_path) ??
+    toNonEmptyString(toolCall.path)
+
+  const collected: ApprovalDiffPreview[] = []
+  let totalChars = 0
+
+  const pushPreview = (rawPath: string | undefined, rawDiff: string | undefined): void => {
+    if (!rawDiff || !rawDiff.trim()) return
+    if (collected.length >= MAX_APPROVAL_DIFF_PREVIEWS) return
+    const remainingBudget = MAX_APPROVAL_DIFF_TOTAL_CHARS - totalChars
+    if (remainingBudget <= 32) return
+    const perHunkCap = Math.min(MAX_APPROVAL_DIFF_CHARS_PER_HUNK, remainingBudget)
+    const boundedDiff = sanitizeMultilineText(rawDiff, perHunkCap)
+    if (!boundedDiff.trim()) return
+    const cleanPath = rawPath
+      ? sanitizeBriefText(rawPath, MAX_APPROVAL_DIFF_PATH_CHARS)
+      : undefined
+    collected.push(cleanPath ? { path: cleanPath, diff: boundedDiff } : { diff: boundedDiff })
+    totalChars += boundedDiff.length
+  }
+
+  const consumePreviewList = (list: unknown): void => {
+    if (!Array.isArray(list)) return
+    for (const entry of list) {
+      if (collected.length >= MAX_APPROVAL_DIFF_PREVIEWS) break
+      const rec = asRecord(entry)
+      const entryPath =
+        toNonEmptyString(rec.path) ??
+        toNonEmptyString(rec.filePath) ??
+        toNonEmptyString(rec.file_path) ??
+        defaultPath
+      const directDiff =
+        toNonEmptyString(rec.diff) ??
+        toNonEmptyString(rec.patch) ??
+        toNonEmptyString(rec.unifiedDiff) ??
+        toNonEmptyString(rec.unified_diff)
+      if (directDiff) {
+        pushPreview(entryPath, directDiff)
+        continue
+      }
+      const oldText =
+        typeof rec.oldText === 'string'
+          ? rec.oldText
+          : typeof rec.old_text === 'string'
+            ? rec.old_text
+            : typeof rec.old_string === 'string'
+              ? rec.old_string
+              : typeof rec.TargetContent === 'string'
+                ? rec.TargetContent
+                : typeof rec.targetContent === 'string'
+                  ? rec.targetContent
+                  : undefined
+      const newText =
+        typeof rec.newText === 'string'
+          ? rec.newText
+          : typeof rec.new_text === 'string'
+            ? rec.new_text
+            : typeof rec.new_string === 'string'
+              ? rec.new_string
+              : typeof rec.ReplacementContent === 'string'
+                ? rec.ReplacementContent
+                : typeof rec.replacementContent === 'string'
+                  ? rec.replacementContent
+                  : undefined
+      if (oldText !== undefined || newText !== undefined) {
+        pushPreview(entryPath, buildUnifiedSnippetFromTexts(oldText, newText, formatRangeHeader(rec)))
+      }
+    }
+  }
+
+  // 1. Explicit diffPreviews / diffs arrays on params, toolCall, or antigravity _meta
+  consumePreviewList(params.diffPreviews ?? params.diff_previews)
+  consumePreviewList(toolCall.diffPreviews ?? toolCall.diff_previews)
+  consumePreviewList(paramsAgyMeta.diffPreviews ?? paramsAgyMeta.diff_previews)
+  consumePreviewList(toolAgyMeta.diffPreviews ?? toolAgyMeta.diff_previews)
+
+  // 2. Standard ACP toolCall.content entries of type "diff"
+  if (Array.isArray(toolCall.content)) {
+    const diffContentItems = toolCall.content.filter((item) => {
+      const rec = asRecord(item)
+      return rec.type === 'diff'
+    })
+    consumePreviewList(diffContentItems)
+  }
+
+  // 3. Multi-hunk or single-hunk structured edit payloads in rawInput
+  if (collected.length === 0) {
+    const chunkList =
+      rawInput.ReplacementChunks ??
+      rawInput.replacementChunks ??
+      rawInput.edits ??
+      rawInput.chunks ??
+      rawInput.hunks
+    if (Array.isArray(chunkList) && chunkList.length > 0) {
+      consumePreviewList(chunkList)
+    } else {
+      const singleOld =
+        typeof rawInput.TargetContent === 'string'
+          ? rawInput.TargetContent
+          : typeof rawInput.old_string === 'string'
+            ? rawInput.old_string
+            : typeof rawInput.oldText === 'string'
+              ? rawInput.oldText
+              : undefined
+      const singleNew =
+        typeof rawInput.ReplacementContent === 'string'
+          ? rawInput.ReplacementContent
+          : typeof rawInput.new_string === 'string'
+            ? rawInput.new_string
+            : typeof rawInput.newText === 'string'
+              ? rawInput.newText
+              : undefined
+      if (singleOld !== undefined || singleNew !== undefined) {
+        pushPreview(
+          defaultPath,
+          buildUnifiedSnippetFromTexts(singleOld, singleNew, formatRangeHeader(rawInput))
+        )
+      }
+    }
+  }
+
+  return collected.length > 0 ? collected : undefined
+}
+
+const THOUGHT_CONFIG_KEYS = new Set([
+  'thought_level',
+  'thoughtlevel',
+  'effort',
+  'reasoning_effort',
+  'reasoningeffort',
+  'thinking_level',
+  'thinkinglevel',
+  'thinking_budget',
+  'thinkingbudget'
+])
+
+function collectConfigOptionValues(rawOptions: unknown, out: string[]): void {
+  if (!Array.isArray(rawOptions)) return
+  for (const item of rawOptions) {
+    if (typeof item === 'string') {
+      const v = item.trim()
+      if (v && !out.includes(v)) out.push(v)
+      continue
+    }
+    const rec = asRecord(item)
+    if (Array.isArray(rec.options)) {
+      collectConfigOptionValues(rec.options, out)
+      continue
+    }
+    const value = toNonEmptyString(rec.value) ?? toNonEmptyString(rec.id)
+    if (value && !out.includes(value)) {
+      out.push(value)
+    }
+  }
+}
+
+export function extractAgyThoughtLevelConfig(
+  payload: Record<string, unknown>
+): AgyThoughtLevelConfig | null {
+  const sessionObj = asRecord(payload.session)
+  const rawList =
+    (Array.isArray(payload.configOptions) && payload.configOptions) ||
+    (Array.isArray(payload.config_options) && payload.config_options) ||
+    (Array.isArray(sessionObj.configOptions) && sessionObj.configOptions) ||
+    (Array.isArray(sessionObj.config_options) && sessionObj.config_options) ||
+    null
+  if (!rawList) return null
+
+  for (const item of rawList) {
+    const rec = asRecord(item)
+    const id = toNonEmptyString(rec.id) ?? toNonEmptyString(rec.configId) ?? toNonEmptyString(rec.config_id)
+    const category = toNonEmptyString(rec.category)
+    const idKey = id?.toLowerCase().replace(/-/g, '_') ?? ''
+    const catKey = category?.toLowerCase().replace(/-/g, '_') ?? ''
+    if (!id || (!THOUGHT_CONFIG_KEYS.has(idKey) && !THOUGHT_CONFIG_KEYS.has(catKey))) {
+      continue
+    }
+    const options: string[] = []
+    collectConfigOptionValues(rec.options ?? rec.values ?? rec.allowedValues, options)
+    const currentValue =
+      toNonEmptyString(rec.currentValue) ??
+      toNonEmptyString(rec.current_value) ??
+      toNonEmptyString(rec.value)
+    if (currentValue && !options.includes(currentValue)) {
+      options.push(currentValue)
+    }
+    return {
+      configId: id,
+      options,
+      ...(currentValue ? { currentValue } : {})
+    }
+  }
+  return null
+}
+
+function extractAgyCurrentModelId(payload: Record<string, unknown>): string | null {
+  const modelsObj = asRecord(payload.models)
+  return (
+    toNonEmptyString(modelsObj.currentModelId) ??
+    toNonEmptyString(modelsObj.current_model_id) ??
+    toNonEmptyString(payload.currentModelId) ??
+    toNonEmptyString(payload.current_model_id) ??
+    toNonEmptyString(payload.modelId) ??
+    null
+  )
 }
 
 export function extractPatchbayHostMcpCall(
@@ -687,8 +1138,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private readonly modeUpdateSeq = new Map<string, number>()
   private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
+  private readonly learnedThoughtLevelsByModel = new Map<string, AgyThoughtLevelConfig>()
+  private lastKnownSupportsNativeFork: boolean | null = null
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
+
+  getLearnedThoughtLevelsForModel(modelId: string): string[] | undefined {
+    const cfg = this.learnedThoughtLevelsByModel.get(modelId)
+    return cfg && cfg.options.length > 0 ? [...cfg.options] : undefined
+  }
 
   async ensureSession(
     params: AgentStartSessionParams & { requireResume?: boolean },
@@ -781,10 +1239,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
       const supportsHttpMcp = extractAgyHttpMcpCapability(initResult)
       const supportsSystemPromptAppend = extractAgySystemPromptAppendCapability(initResult)
-      const hostMcp =
-        supportsHttpMcp && this.options.resolveHostMcp
-          ? await this.options.resolveHostMcp(params.sessionId).catch(() => null)
-          : null
+      const supportsAutoReview = extractAgyAutoReviewCapability(initResult)
+      const supportsNativeFork = extractAgyNativeForkCapability(initResult)
+      this.lastKnownSupportsNativeFork = supportsNativeFork
+
+      let hostMcp: HostMcpEndpoint | null = null
+      if (supportsHttpMcp && this.options.resolveHostMcp) {
+        try {
+          hostMcp = await this.options.resolveHostMcp(params.sessionId)
+        } catch (err) {
+          hostMcp = null
+          callbacks.onEvent(params.sessionId, {
+            type: 'warning',
+            message: `Patchbay 宿主 MCP 服务启动超时或异常，本会话将不挂载内置会话管理工具：${
+              err instanceof Error ? err.message : String(err)
+            }`
+          })
+        }
+      }
       const hostMcpServers = hostMcp
         ? [
             {
@@ -870,6 +1342,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
           ? sessionResult.sessionId
           : crypto.randomUUID()
 
+      const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
+        resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
+      const activeModelId = extractAgyCurrentModelId(sessionResult)
+      const thoughtLevelConfig = extractAgyThoughtLevelConfig(sessionResult)
+      if (thoughtLevelConfig && activeModelId) {
+        this.learnThoughtLevelConfig(activeModelId, thoughtLevelConfig)
+      }
+      const models = this.extractAvailableModels(sessionResult)
+
       const runtime: AgySessionRuntime = {
         sessionId: params.sessionId,
         cwd: params.cwd,
@@ -879,8 +1360,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
         turboProcess: wantTurbo,
         hostMcpAttached,
         availableModes: this.extractAvailableModes(sessionResult),
+        availableModels: models,
         supportsImagePrompt: extractAgyImagePromptCapability(initResult),
-        confirmedModel: null,
+        supportsAutoReview,
+        supportsNativeFork,
+        confirmedModel: activeModelId,
+        thoughtLevelConfig,
+        confirmedThoughtLevel: thoughtLevelConfig?.currentValue ?? null,
         callbacks,
         terminalErrorEmitted: false,
         hasActiveTurn: false,
@@ -891,7 +1377,6 @@ export class AgyAcpAdapter implements IAgentAdapter {
       this.startingClients.delete(params.sessionId)
       callbacks.onExternalSessionId?.(params.sessionId, externalSessionId)
 
-      const models = this.extractAvailableModels(sessionResult)
       const initRateLimit = extractAgyRateLimitInfo(initResult)
       const sessionRateLimit = extractAgyRateLimitInfo(sessionResult)
       const mergedRateLimit: RateLimitInfo | undefined =
@@ -915,8 +1400,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
       // Sync mode lock immediately
       await this.applyMode(runtime, params.mode)
 
-      if (params.model) {
-        await this.applyModel(runtime, params.model)
+      if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
+        await this.applyModel(runtime, resolvedModel)
+      }
+      if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
+        await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
       }
 
       const pendingMode = this.pendingModes.get(params.sessionId)
@@ -939,12 +1427,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
     this.abortRequested.delete(params.sessionId)
     const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
+    const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
+      resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
     await this.ensureSession(
       {
         sessionId: params.sessionId,
         cwd: params.cwd,
         mode: params.mode,
-        model: params.model,
+        model: resolvedModel,
+        thoughtLevel: resolvedThoughtLevel,
         externalSessionId: params.externalSessionId
       },
       callbacks
@@ -961,8 +1452,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
       await this.applyMode(runtime, params.mode)
     }
 
-    if (params.model && params.model !== runtime.confirmedModel) {
-      await this.applyModel(runtime, params.model)
+    if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
+      await this.applyModel(runtime, resolvedModel)
+    }
+
+    if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
+      await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
     }
 
     if (this.abortRequested.has(params.sessionId)) return
@@ -971,6 +1466,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     runtime.lastFocusText = undefined
     runtime.lastQuestionsSignature = undefined
     runtime.toolMutations?.clear()
+    runtime.toolAutoReviews?.clear()
     runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
       runtime.terminalErrorEmitted = true
       this.retireRuntime(runtime)
@@ -1062,7 +1558,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         })
         return
       }
-      const { cwd, externalSessionId, confirmedModel, callbacks } = runtime
+      const { cwd, externalSessionId, confirmedModel, confirmedThoughtLevel, callbacks } = runtime
       const expectedGen = (this.closedGenerations.get(sessionId) ?? 0) + 1
       await this.closeSession(sessionId)
       if (this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== expectedGen) {
@@ -1074,6 +1570,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
           cwd,
           mode,
           model: confirmedModel,
+          thoughtLevel: confirmedThoughtLevel,
           externalSessionId
         },
         callbacks
@@ -1187,17 +1684,233 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
   }
 
+  async forkExternalSession(
+    params: AgentForkSessionParams,
+    _callbacks: AgentAdapterCallbacks
+  ): Promise<AgentForkSessionResult | null> {
+    if (this.disposed) return null
+    // ACP `session/fork` forks from the tip of a live/persisted session; historical mid-thread
+    // branches must fall back to HandoffPackService so later turns are never leaked.
+    if (!params.isLatestMessage) return null
+    const sourceExternalId = params.sourceExternalSessionId?.trim()
+    if (!sourceExternalId) return null
+
+    const sourceRuntime = this.sessions.get(params.sourceSessionId)
+    if (sourceRuntime && sourceRuntime.client.isRunning()) {
+      if (!sourceRuntime.supportsNativeFork) return null
+      if (!sourceRuntime.hasActiveTurn) {
+        try {
+          const res = asRecord(
+            await sourceRuntime.client.request(
+              'session/fork',
+              {
+                sessionId: sourceExternalId,
+                cwd: params.cwd,
+                mcpServers: []
+              },
+              30_000
+            )
+          )
+          const forkedId =
+            toNonEmptyString(res.sessionId) ??
+            toNonEmptyString(res.session_id) ??
+            toNonEmptyString(res.id)
+          return forkedId ? { externalSessionId: forkedId } : null
+        } catch {
+          return null
+        }
+      }
+    }
+
+    if (this.lastKnownSupportsNativeFork === false) return null
+
+    const tempClient = new JsonRpcStdioClient(
+      'agy',
+      buildAgyAcpArgs(params.mode),
+      params.cwd,
+      {
+        onNotification: () => {},
+        onServerRequest: (rpcId, method) => {
+          tempClient.respondError(rpcId, -32601, `Unsupported client method during fork: ${method}`)
+        }
+      },
+      undefined,
+      this.options.clientOptions
+    )
+    tempClient.start()
+    this.clients.add(tempClient)
+    try {
+      const initResult = asRecord(
+        await tempClient.request(
+          'initialize',
+          {
+            protocolVersion: 1,
+            clientCapabilities: {
+              fs: { readTextFile: false, writeTextFile: false },
+              terminal: false
+            },
+            clientInfo: { name: 'patchbay', version: '0.1.0' }
+          },
+          15_000
+        )
+      )
+      const supportsNativeFork = extractAgyNativeForkCapability(initResult)
+      this.lastKnownSupportsNativeFork = supportsNativeFork
+      if (!supportsNativeFork) return null
+
+      const res = asRecord(
+        await tempClient.request(
+          'session/fork',
+          {
+            sessionId: sourceExternalId,
+            cwd: params.cwd,
+            mcpServers: []
+          },
+          30_000
+        )
+      )
+      const forkedId =
+        toNonEmptyString(res.sessionId) ??
+        toNonEmptyString(res.session_id) ??
+        toNonEmptyString(res.id)
+      return forkedId ? { externalSessionId: forkedId } : null
+    } catch {
+      return null
+    } finally {
+      await tempClient.kill().catch(() => {})
+      this.clients.delete(tempClient)
+    }
+  }
+
+  private learnThoughtLevelConfig(
+    modelId: string | null | undefined,
+    config: AgyThoughtLevelConfig | null
+  ): boolean {
+    const cleanModel = modelId?.trim()
+    if (!cleanModel || !config || config.options.length === 0) return false
+    const prev = this.learnedThoughtLevelsByModel.get(cleanModel)
+    const next: AgyThoughtLevelConfig = {
+      configId: config.configId,
+      options: [...config.options],
+      ...(config.currentValue ? { currentValue: config.currentValue } : {})
+    }
+    const changed =
+      !prev ||
+      prev.configId !== next.configId ||
+      prev.currentValue !== next.currentValue ||
+      prev.options.length !== next.options.length ||
+      prev.options.some((opt, idx) => opt !== next.options[idx])
+    this.learnedThoughtLevelsByModel.set(cleanModel, next)
+    return changed
+  }
+
+  private enrichModelsWithLearnedThoughtLevels(models: ModelOption[]): ModelOption[] {
+    return models.map((model) => {
+      const learned = this.learnedThoughtLevelsByModel.get(model.id)
+      if (!learned || learned.options.length === 0) return model
+      return {
+        ...model,
+        thoughtLevels: [...learned.options],
+        defaultThoughtLevel: learned.currentValue ?? model.defaultThoughtLevel
+      }
+    })
+  }
+
+  private applyLearnedConfigUpdate(
+    runtime: AgySessionRuntime,
+    modelId: string | null,
+    config: AgyThoughtLevelConfig | null
+  ): void {
+    if (!config) return
+    runtime.thoughtLevelConfig = config
+    if (config.currentValue) {
+      runtime.confirmedThoughtLevel = config.currentValue
+    }
+    const targetModelId = modelId ?? runtime.confirmedModel
+    const changed = this.learnThoughtLevelConfig(targetModelId, config)
+    if (changed && runtime.availableModels.length > 0) {
+      runtime.availableModels = this.enrichModelsWithLearnedThoughtLevels(runtime.availableModels)
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'session.meta',
+        models: runtime.availableModels
+      })
+    }
+  }
+
   private async applyModel(runtime: AgySessionRuntime, modelId: string): Promise<void> {
     try {
-      await runtime.client.request('session/set_model', {
-        sessionId: runtime.externalSessionId,
-        modelId
-      })
+      const res = asRecord(
+        await runtime.client.request('session/set_model', {
+          sessionId: runtime.externalSessionId,
+          modelId
+        })
+      )
       runtime.confirmedModel = modelId
+      const updatedConfig = extractAgyThoughtLevelConfig(res)
+      if (updatedConfig) {
+        this.applyLearnedConfigUpdate(runtime, modelId, updatedConfig)
+      } else {
+        const cachedForModel = this.learnedThoughtLevelsByModel.get(modelId)
+        if (cachedForModel) {
+          runtime.thoughtLevelConfig = {
+            configId: cachedForModel.configId,
+            options: [...cachedForModel.options],
+            ...(cachedForModel.currentValue ? { currentValue: cachedForModel.currentValue } : {})
+          }
+          runtime.confirmedThoughtLevel = null
+        }
+      }
     } catch (err) {
       runtime.callbacks.onEvent(runtime.sessionId, {
         type: 'warning',
         message: `agy 切换模型至 ${modelId} 未获底层确认（继续沿用 ${runtime.confirmedModel ?? '默认模型'}）：${
+          err instanceof Error ? err.message : String(err)
+        }`
+      })
+    }
+  }
+
+  private async applyThoughtLevel(runtime: AgySessionRuntime, thoughtLevel: string): Promise<void> {
+    const requested = thoughtLevel.trim()
+    if (!requested) return
+    const activeConfig =
+      runtime.thoughtLevelConfig ??
+      (runtime.confirmedModel ? this.learnedThoughtLevelsByModel.get(runtime.confirmedModel) ?? null : null)
+    if (!activeConfig) {
+      return
+    }
+    const matchedOption =
+      activeConfig.options.length > 0
+        ? activeConfig.options.find((opt) => opt.toLowerCase() === requested.toLowerCase()) ?? null
+        : requested
+    if (!matchedOption) {
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'warning',
+        message: `当前 agy 模型${runtime.confirmedModel ? `（${runtime.confirmedModel}）` : ''}不支持思考档位「${requested}」（可选：${activeConfig.options.join(', ')}），将继续沿用当前档位。`
+      })
+      return
+    }
+    if (runtime.confirmedThoughtLevel === matchedOption) return
+    try {
+      const res = asRecord(
+        await runtime.client.request('session/set_config_option', {
+          sessionId: runtime.externalSessionId,
+          configId: activeConfig.configId,
+          value: matchedOption
+        })
+      )
+      runtime.confirmedThoughtLevel = matchedOption
+      const updatedConfig = extractAgyThoughtLevelConfig(res)
+      if (updatedConfig) {
+        this.applyLearnedConfigUpdate(runtime, runtime.confirmedModel, {
+          ...updatedConfig,
+          currentValue: updatedConfig.currentValue ?? matchedOption
+        })
+      }
+    } catch (err) {
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'warning',
+        message: `agy 切换思考档位至「${matchedOption}」未获底层确认（继续沿用 ${runtime.confirmedThoughtLevel ?? '默认档位'}）：${
           err instanceof Error ? err.message : String(err)
         }`
       })
@@ -1404,6 +2117,18 @@ export class AgyAcpAdapter implements IAgentAdapter {
         }
         break
       }
+      case 'config_option_update':
+      case 'config_options_update': {
+        const updatedConfig = extractAgyThoughtLevelConfig(update)
+        if (updatedConfig) {
+          this.applyLearnedConfigUpdate(
+            runtime,
+            extractAgyCurrentModelId(update) ?? runtime.confirmedModel,
+            updatedConfig
+          )
+        }
+        break
+      }
       case 'plan': {
         const extracted = extractAgyStepsUpdate(update)
         if (extracted) {
@@ -1474,6 +2199,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
         const nextMutation = classifyAgyToolCall(update, { hasExisting: prevMutation !== undefined })
         const mutation = mergeToolMutationScopes(prevMutation, nextMutation)
         mutationCache.set(callId, mutation)
+        const autoReviewCache = (runtime.toolAutoReviews ??= new Map<string, ToolAutoReviewInfo>())
+        const extractedAutoReview = extractAgyAutoReview(update)
+        const autoReview = extractedAutoReview ?? autoReviewCache.get(callId)
+        if (extractedAutoReview) {
+          autoReviewCache.set(callId, extractedAutoReview)
+        }
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'tool.call',
           callId,
@@ -1481,7 +2212,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
           argsPreview: clampBoundedText(args, TOOL_ARGS_CORE_MAX_CHARS),
           outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS),
           status,
-          mutation
+          mutation,
+          ...(autoReview ? { autoReview } : {})
         })
         break
       }
@@ -1605,6 +2337,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
     }
 
+    const autoReview = extractAgyAutoReview(params) ?? extractAgyAutoReview(toolCall)
+    const escalationReason = extractAgyEscalationReason(params, toolCall, autoReview)
+    const diffPreviews = extractAgyApprovalDiffPreviews(params)
+
     const requestId = crypto.randomUUID()
     runtime.approvals.set(requestId, {
       rpcId,
@@ -1618,7 +2354,14 @@ export class AgyAcpAdapter implements IAgentAdapter {
       requestId,
       kind,
       summary: allowOpt ? toolTitle : `${toolTitle}（未提供一次性允许选项，放行将取消请求）`,
-      rawPayload: { kind, summary: toolTitle }
+      ...(escalationReason ? { escalationReason } : {}),
+      ...(diffPreviews ? { diffPreviews } : {}),
+      rawPayload: {
+        kind,
+        summary: toolTitle,
+        ...(escalationReason ? { reason: escalationReason } : {}),
+        ...(diffPreviews ? { diffCount: diffPreviews.length } : {})
+      }
     })
   }
 
@@ -1655,12 +2398,23 @@ export class AgyAcpAdapter implements IAgentAdapter {
       const rec = asRecord(item)
       const id = typeof rec.modelId === 'string' ? rec.modelId : String(rec.id ?? '')
       if (!id) continue
+      const inlineLevels: string[] = []
+      collectConfigOptionValues(
+        rec.thoughtLevels ?? rec.thought_levels ?? rec.supportedThoughtLevels ?? rec.supportedReasoningEfforts,
+        inlineLevels
+      )
+      const inlineDefault =
+        toNonEmptyString(rec.defaultThoughtLevel) ??
+        toNonEmptyString(rec.default_thought_level) ??
+        toNonEmptyString(rec.defaultReasoningEffort)
       result.push({
         id,
         label: typeof rec.name === 'string' ? rec.name : id,
-        description: typeof rec.description === 'string' ? rec.description : undefined
+        description: typeof rec.description === 'string' ? rec.description : undefined,
+        ...(inlineLevels.length > 0 ? { thoughtLevels: inlineLevels } : {}),
+        ...(inlineDefault ? { defaultThoughtLevel: inlineDefault } : {})
       })
     }
-    return result
+    return this.enrichModelsWithLearnedThoughtLevels(result)
   }
 }

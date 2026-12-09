@@ -169,7 +169,7 @@ export interface IPatchbayTransport {
         | 'sortOrder'
         | 'archivedAt'
       >
-    >
+    > & { thoughtLevel?: string | null }
   ): Promise<Session>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
   batchSessions(action: SessionBatchAction): Promise<void>
