@@ -10,16 +10,19 @@ import {
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
   formatCollapsedStatusSummaryTooltip,
+  formatSidebarSessionTooltip,
   makeFilterCollapseKey,
   parseSessionTagsInput,
   resolveBatchMoveTargetGroups,
   resolveEffectiveSessionStatus,
   resolveSessionRowStatusMeta,
   resolveSessionStatusVisual,
+  resolveSidebarTagStripMode,
   resolveVisibleTagStrip,
   sortProjectGroupsByOrder,
   summarizeBoardStatusCounts
 } from '@renderer/utils/leftSidebarHelpers'
+import { SIDE_CHAT_SESSION_TAG } from '@renderer/utils/chatSelectionHelpers'
 
 function makeProjectGroup(overrides: Partial<ProjectGroup> & { id: string }): ProjectGroup {
   return {
@@ -407,6 +410,45 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       const expanded = resolveVisibleTagStrip(tags, 'g', true, 5)
       expect(expanded.visibleTags).toEqual(tags)
       expect(expanded.hiddenCount).toBe(0)
+    })
+
+    it('keeps sidebar tag strip hidden by default, expands on toggle, and shows active chip when collapsed with filter', () => {
+      expect(
+        resolveSidebarTagStripMode({ allTagCount: 4, activeTagFilter: null, tagFilterOpen: false })
+      ).toBe('hidden')
+      expect(
+        resolveSidebarTagStripMode({ allTagCount: 4, activeTagFilter: null, tagFilterOpen: true })
+      ).toBe('full')
+      expect(
+        resolveSidebarTagStripMode({ allTagCount: 4, activeTagFilter: 'bug', tagFilterOpen: false })
+      ).toBe('active-chip')
+      expect(
+        resolveSidebarTagStripMode({ allTagCount: 4, activeTagFilter: 'bug', tagFilterOpen: true })
+      ).toBe('full')
+      expect(
+        resolveSidebarTagStripMode({ allTagCount: 0, activeTagFilter: null, tagFilterOpen: true })
+      ).toBe('hidden')
+      expect(
+        resolveSidebarTagStripMode({ allTagCount: 0, activeTagFilter: 'orphan', tagFilterOpen: false })
+      ).toBe('active-chip')
+    })
+
+    it('surfaces visible tags in session row hover tooltip while filtering internal tags', () => {
+      expect(formatSidebarSessionTooltip({ title: '修复 Diff 错位', tags: [] })).toBe(
+        '修复 Diff 错位'
+      )
+      expect(
+        formatSidebarSessionTooltip({
+          title: '修复 Diff 错位',
+          tags: ['bug', SIDE_CHAT_SESSION_TAG, 'ui']
+        })
+      ).toBe('修复 Diff 错位 · #bug #ui')
+      expect(
+        formatSidebarSessionTooltip({ title: '重构侧边栏', tags: ['refactor'] }, 'AGY')
+      ).toBe('重构侧边栏 (AGY) · #refactor')
+      expect(
+        formatSidebarSessionTooltip({ title: '临时侧聊', tags: [SIDE_CHAT_SESSION_TAG] }, 'CDX')
+      ).toBe('临时侧聊 (CDX)')
     })
   })
 

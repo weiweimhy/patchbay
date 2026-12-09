@@ -602,6 +602,46 @@ export function parseSessionTagsInput(raw: string): string[] {
 
 export const DEFAULT_COLLAPSED_TAG_LIMIT = 5
 
+export type SidebarTagStripDisplayMode = 'hidden' | 'active-chip' | 'full'
+
+/**
+ * Determines how the left sidebar's tag filter strip should be presented:
+ * - Collapsed by default (`hidden`) so it doesn't permanently consume vertical space.
+ * - `full` when the user explicitly toggles the tag filter button open.
+ * - `active-chip` when collapsed while a tag filter is active, keeping the active filter visible and clearable.
+ */
+export function resolveSidebarTagStripMode(params: {
+  allTagCount: number
+  activeTagFilter: string | null
+  tagFilterOpen: boolean
+}): SidebarTagStripDisplayMode {
+  const { allTagCount, activeTagFilter, tagFilterOpen } = params
+  if (allTagCount <= 0 && !activeTagFilter) {
+    return 'hidden'
+  }
+  if (tagFilterOpen) {
+    return 'full'
+  }
+  if (activeTagFilter) {
+    return 'active-chip'
+  }
+  return 'hidden'
+}
+
+/**
+ * Builds the hover tooltip for a sidebar session row, surfacing visible tags on hover
+ * without cluttering the narrow session row with inline tag pills.
+ */
+export function formatSidebarSessionTooltip(
+  session: Pick<Session, 'title' | 'tags'>,
+  engineSuffix?: string
+): string {
+  const base = engineSuffix ? `${session.title} (${engineSuffix})` : session.title
+  const visibleTags = session.tags.filter((t) => t && t !== SIDE_CHAT_SESSION_TAG)
+  if (visibleTags.length === 0) return base
+  return `${base} · ${visibleTags.map((t) => `#${t}`).join(' ')}`
+}
+
 export function resolveVisibleTagStrip(
   allTags: ReadonlyArray<string>,
   activeTagFilter: string | null,

@@ -64,6 +64,7 @@ import {
   computeSidebarFilterVisibility,
   DEFAULT_COLLAPSED_TAG_LIMIT,
   formatCollapsedStatusSummaryTooltip,
+  formatSidebarSessionTooltip,
   makeFilterCollapseKey,
   matchesSidebarSessionFilter,
   parseSessionTagsInput,
@@ -75,6 +76,7 @@ import {
   resolveEffectiveSessionStatus,
   resolveSessionRowStatusMeta,
   resolveSessionStatusVisual,
+  resolveSidebarTagStripMode,
   resolveVisibleTagStrip,
   selectCrossProjectBoardSessions,
   sortProjectGroupsByOrder,
@@ -195,6 +197,7 @@ export const LeftSidebar: React.FC = () => {
   const [filterCollapsedOverrideIds, setFilterCollapsedOverrideIds] = useState<Set<string>>(
     () => new Set()
   )
+  const [tagFilterOpen, setTagFilterOpen] = useState(false)
   const [tagsExpanded, setTagsExpanded] = useState(false)
   const [inlineEdit, setInlineEdit] = useState<InlineEditTarget | null>(null)
   const [inlineEditValue, setInlineEditValue] = useState('')
@@ -279,6 +282,12 @@ export const LeftSidebar: React.FC = () => {
     () => resolveVisibleTagStrip(allTags, activeTagFilter, tagsExpanded, DEFAULT_COLLAPSED_TAG_LIMIT),
     [allTags, activeTagFilter, tagsExpanded]
   )
+
+  const tagStripMode = resolveSidebarTagStripMode({
+    allTagCount: allTags.length,
+    activeTagFilter,
+    tagFilterOpen
+  })
 
   const effectiveSessions = useMemo(
     () =>
@@ -2091,7 +2100,10 @@ export const LeftSidebar: React.FC = () => {
           {isRenaming ? (
             renderInlineRenameInput('重命名会话')
           ) : (
-            <span className="ellipsis sidebar-session-title" title={s.title}>
+            <span
+              className="ellipsis sidebar-session-title"
+              title={formatSidebarSessionTooltip(s)}
+            >
               {s.title}
             </span>
           )}
@@ -2103,13 +2115,6 @@ export const LeftSidebar: React.FC = () => {
               {statusMeta.badgeText}
             </span>
           )}
-          {!isRenaming &&
-            !statusMeta.badgeText &&
-            s.tags.slice(0, 1).map((t) => (
-              <span key={t} className="badge sidebar-inline-tag-badge">
-                #{t}
-              </span>
-            ))}
           {!isRenaming && !statusMeta.badgeText && (
             <span
               className={`pill-engine ${s.engine}`}
@@ -2657,6 +2662,25 @@ export const LeftSidebar: React.FC = () => {
           )}
         </div>
 
+        {(allTags.length > 0 || Boolean(activeTagFilter)) && (
+          <button
+            type="button"
+            className={`icon-btn ${tagFilterOpen || Boolean(activeTagFilter) ? 'is-active' : ''}`}
+            title={
+              activeTagFilter
+                ? `标签筛选中：#${activeTagFilter}（点击${tagFilterOpen ? '收起' : '展开'}标签栏）`
+                : tagFilterOpen
+                  ? '收起标签筛选'
+                  : '按标签筛选会话'
+            }
+            aria-label="按标签筛选会话"
+            aria-pressed={tagFilterOpen || Boolean(activeTagFilter)}
+            onClick={() => setTagFilterOpen((v) => !v)}
+          >
+            <Tag size={14} />
+          </button>
+        )}
+
         {sessions.length > 0 && (
           <>
             <button
@@ -2738,10 +2762,10 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* Tag Filter Pills & Batch Panel */}
-      {(allTags.length > 0 || Boolean(activeTagFilter) || batchMode) && (
+      {/* On-demand Tag Filter Pills & Batch Panel */}
+      {(tagStripMode !== 'hidden' || batchMode) && (
         <div className="sidebar-tag-strip">
-          {(allTags.length > 0 || Boolean(activeTagFilter)) && (
+          {tagStripMode === 'full' && (
             <div className={`sidebar-tag-pills ${tagsExpanded ? 'is-expanded' : ''}`}>
               <button
                 type="button"
@@ -2789,6 +2813,28 @@ export const LeftSidebar: React.FC = () => {
                   收起
                 </button>
               )}
+            </div>
+          )}
+
+          {tagStripMode === 'active-chip' && activeTagFilter && (
+            <div className="sidebar-active-tag-bar">
+              <button
+                type="button"
+                className="tag-pill active"
+                title={`${formatSessionTagTooltip(activeTagFilter)}（点击展开全部标签）`}
+                onClick={() => setTagFilterOpen(true)}
+              >
+                #{activeTagFilter}
+              </button>
+              <button
+                type="button"
+                className="tag-pill sidebar-tag-more"
+                title="清除标签筛选"
+                aria-label="清除标签筛选"
+                onClick={() => setActiveTagFilter(null)}
+              >
+                清除
+              </button>
             </div>
           )}
 
@@ -3094,7 +3140,10 @@ export const LeftSidebar: React.FC = () => {
                     ) : (
                       <span
                         className="ellipsis board-session-title"
-                        title={`${s.title} (${s.engine === 'agy' ? 'AGY' : 'CDX'})`}
+                        title={formatSidebarSessionTooltip(
+                          s,
+                          s.engine === 'agy' ? 'AGY' : 'CDX'
+                        )}
                       >
                         {s.title}
                       </span>
