@@ -10,13 +10,13 @@ import type {
   VcsKind
 } from '@shared/types'
 import {
-  isLikelyBinary as isLikelyBinaryBuffer,
+  decodeTextBuffer,
   detectLineEnding,
   hasUtf8Bom,
+  inspectExactDiskPathCase,
   normalizeRelPath,
   resolveProjectFile,
-  resolveSafeProjectPath,
-  stripUtf8Bom
+  resolveSafeProjectPath
 } from '../files/FileTreeService'
 import type { VcsService } from '../vcs/VcsService'
 import type { BaselineManager } from './BaselineManager'
@@ -104,6 +104,28 @@ function checkHunkIndex(view: FileDiffView, index: number): void {
 
 function withOriginalBom(text: string, original: Buffer | null): string {
   return original && hasUtf8Bom(original) ? '\uFEFF' + text : text
+}
+
+function assertExactDiskCaseForMutation(projectRoot: string, relPath: string): void {
+  const caseCheck = inspectExactDiskPathCase(projectRoot, relPath)
+  if (caseCheck.caseMismatch) {
+    throw new Error(
+      `检测到磁盘路径大小写变更（目标「${relPath}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止回撤/写回以防 Windows 大小写不敏感文件系统误删或覆盖同名文件。`
+    )
+  }
+}
+
+function resolveCombinedEncoding(
+  diskBuf: Buffer | null,
+  diskEncoding: string,
+  baselineBuf: Buffer | null,
+  baselineEncoding: string
+): string {
+  if (diskEncoding === 'binary' || baselineEncoding === 'binary') return 'binary'
+  if (diskEncoding === 'gb18030' || baselineEncoding === 'gb18030') return 'gb18030'
+  if (diskBuf) return diskEncoding
+  if (baselineBuf) return baselineEncoding
+  return 'utf-8'
 }
 
 export class DiffService {
@@ -245,9 +267,11 @@ export class DiffService {
 
       scannedBytes += pairBytes
       const hasReliableBaseline = snap?.state === 'snapshot' || snap?.state === 'confirmed-new'
-      const baselineContent = snap?.state === 'snapshot' ? snap.content : ''
-      const diskContent = diskBuf && !isLikelyBinaryBuffer(diskBuf) ? diskBuf.toString('utf8') : ''
-      const binary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(snap?.rawBytes ?? null)
+      const baselineDecoded = decodeTextBuffer(snap?.state === 'snapshot' ? snap.rawBytes : null)
+      const diskDecoded = decodeTextBuffer(diskBuf)
+      const binary = diskDecoded.isBinary || baselineDecoded.isBinary
+      const baselineContent = !binary && snap?.state === 'snapshot' ? baselineDecoded.content : ''
+      const diskContent = !binary && diskBuf ? diskDecoded.content : ''
       // Avoid inflating +N line counts with the entire file when baseline is unavailable (e.g. concurrent read-only guard).
       const hunks =
         binary || !hasReliableBaseline ? [] : computeDiffHunks(baselineContent, diskContent)
@@ -342,20 +366,30 @@ export class DiffService {
     if (opts.maxFullBytes !== undefined && Math.max(diskBuf?.length ?? 0, baselineBuf?.length ?? 0) > opts.maxFullBytes) {
       return summary(baselineState, baselineBuf?.length ?? 0, diskBuf?.length ?? 0)
     }
-    const isBinary = isLikelyBinaryBuffer(diskBuf) || isLikelyBinaryBuffer(baselineBuf)
-    const diskContent = !isBinary && diskBuf ? stripUtf8Bom(diskBuf.toString('utf8')) : ''
-    const baselineContent = !isBinary && baselineBuf ? stripUtf8Bom(baselineBuf.toString('utf8')) : ''
+    const diskDecoded = decodeTextBuffer(diskBuf)
+    const baselineDecoded = decodeTextBuffer(baselineBuf)
+    const isBinary = diskDecoded.isBinary || baselineDecoded.isBinary
+    const encoding = resolveCombinedEncoding(
+      diskBuf,
+      diskDecoded.encoding,
+      baselineBuf,
+      baselineDecoded.encoding
+    )
+    const isNonUtf8Text = !isBinary && encoding === 'gb18030'
+    const diskContent = !isBinary && diskBuf ? diskDecoded.content : ''
+    const baselineContent = !isBinary && baselineBuf ? baselineDecoded.content : ''
     const lineEnding = detectLineEnding(diskContent.includes('\n') ? diskContent : baselineContent)
     const hunks = isBinary ? [] : computeDiffHunks(baselineContent, diskContent)
     const canMutate =
       opts.source === 'session' &&
       Boolean(opts.sessionId) &&
       !isBinary &&
+      !isNonUtf8Text &&
       (baselineState === 'snapshot' || baselineState === 'confirmed-new')
     const canRevert =
       opts.source === 'session'
         ? canMutate
-        : !isBinary && baselineState === 'snapshot'
+        : !isBinary && !isNonUtf8Text && baselineState === 'snapshot'
     const canUndo =
       opts.source === 'session'
         ? this.canUndo(opts.sessionId, normalized)
@@ -374,6 +408,7 @@ export class DiffService {
       baselineExists,
       diskExists,
       isBinary,
+      encoding,
       canMutate,
       canRevert,
       diskSha256,
@@ -478,6 +513,7 @@ export class DiffService {
     )
 
     const absPath = resolveSafeProjectPath(projectRoot, normalized)
+    assertExactDiskCaseForMutation(projectRoot, normalized)
     let trashPath: string | undefined
     let afterBytes: Buffer | null
 
@@ -591,6 +627,7 @@ export class DiffService {
 
     const undoId = crypto.randomUUID()
     const absPath = resolveSafeProjectPath(projectRoot, normalized)
+    assertExactDiskCaseForMutation(projectRoot, normalized)
     let trashPath: string | undefined
     let afterBytes: Buffer | null
 
@@ -678,8 +715,10 @@ export class DiffService {
     }
 
     let diskMutated = false
+    assertExactDiskCaseForMutation(projectRoot, normalized)
     try {
-      if (top.diskExists && top.diskBytes !== null) {
+      assertExactDiskCaseForMutation(projectRoot, normalized)
+    if (top.diskExists && top.diskBytes !== null) {
         fs.mkdirSync(path.dirname(absPath), { recursive: true })
         fs.writeFileSync(absPath, top.diskBytes)
         diskMutated = true
@@ -764,6 +803,7 @@ export class DiffService {
     if (latestStat && !latestStat.isFile()) {
       throw new Error('目标路径不是普通文件，已禁止回撤写回。')
     }
+    assertExactDiskCaseForMutation(projectRoot, normalized)
     fs.mkdirSync(path.dirname(absPath), { recursive: true })
     fs.writeFileSync(absPath, nextBytes)
 
@@ -812,6 +852,7 @@ export class DiffService {
     if (latestStat && !latestStat.isFile()) {
       throw new Error('目标路径不是普通文件，已禁止全部回撤写回。')
     }
+    assertExactDiskCaseForMutation(projectRoot, normalized)
     fs.mkdirSync(path.dirname(absPath), { recursive: true })
     fs.writeFileSync(absPath, before.baselineBytes)
 
@@ -875,6 +916,7 @@ export class DiffService {
       }
     }
 
+    assertExactDiskCaseForMutation(projectRoot, normalized)
     if (top.diskExists && top.diskBytes !== null) {
       fs.mkdirSync(path.dirname(absPath), { recursive: true })
       fs.writeFileSync(absPath, top.diskBytes)
@@ -928,13 +970,24 @@ export class DiffService {
       throw new Error('VCS 基线已改变，请先刷新 Diff 视图。')
     }
 
-    const isBinary = isLikelyBinaryBuffer(diskBytes) || isLikelyBinaryBuffer(vcsBuf)
+    const diskDecoded = decodeTextBuffer(diskBytes)
+    const vcsDecoded = decodeTextBuffer(vcsBuf)
+    const isBinary = diskDecoded.isBinary || vcsDecoded.isBinary
+    const encoding = resolveCombinedEncoding(
+      diskBytes,
+      diskDecoded.encoding,
+      vcsBuf,
+      vcsDecoded.encoding
+    )
     if (isBinary) {
       throw new Error('二进制或非 UTF-8 文件不支持文本逐块 Diff 回撤操作。')
     }
+    if (encoding === 'gb18030') {
+      throw new Error('检测到非 UTF-8 编码（GB18030），为防止破坏原文件编码，暂不支持文本逐块 Diff 回撤操作。')
+    }
 
-    const diskContent = diskBytes ? stripUtf8Bom(diskBytes.toString('utf8')) : ''
-    const baselineContent = stripUtf8Bom(vcsBuf.toString('utf8'))
+    const diskContent = diskBytes ? diskDecoded.content : ''
+    const baselineContent = vcsDecoded.content
     const lineEnding = detectLineEnding(diskContent.includes('\n') ? diskContent : baselineContent)
     const hunks = computeDiffHunks(baselineContent, diskContent)
 
@@ -947,6 +1000,7 @@ export class DiffService {
       baselineExists: true,
       diskExists,
       isBinary: false,
+      encoding,
       canMutate: false,
       canRevert: true,
       diskSha256,
@@ -1017,6 +1071,9 @@ export class DiffService {
     })
     if (view.isBinary) {
       throw new Error('二进制或非 UTF-8 文件不支持文本逐块 Diff 写回操作。')
+    }
+    if (view.encoding === 'gb18030') {
+      throw new Error('检测到非 UTF-8 编码（GB18030），为防止破坏原文件编码，暂不支持文本逐块 Diff 写回操作。')
     }
 
     return {

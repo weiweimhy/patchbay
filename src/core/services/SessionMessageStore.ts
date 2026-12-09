@@ -3,8 +3,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type { ReasoningSummaryLevel } from '@shared/events'
-import type { ChatMessage, ChatMessageFeedback, Session, StagedAttachment } from '@shared/types'
+import type {
+  ChatMessage,
+  ChatMessageFeedback,
+  Session,
+  SessionHistoryCorruption,
+  StagedAttachment
+} from '@shared/types'
 import type { PatchbayPaths } from '../paths'
+
+export type SessionMessagesCorruptionReason = SessionHistoryCorruption['reason']
+
+export interface SessionMessagesReadResult {
+  messages: ChatMessage[]
+  corruption: SessionHistoryCorruption | null
+}
 
 export interface SessionMetaFile {
   id: string
@@ -25,14 +38,33 @@ export interface SessionMetaFile {
 }
 
 export class SessionMessageStore {
+  private readonly lastCorruptionBySession = new Map<string, SessionHistoryCorruption>()
+
   constructor(private readonly paths: PatchbayPaths) {}
+
+  private atomicWriteFileSync(filePath: string, content: string): void {
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
+    try {
+      fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx' })
+      fs.renameSync(tmpPath, filePath)
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true })
+      } catch {
+        // ignore cleanup errors
+      }
+      throw err
+    }
+  }
 
   readMeta(sessionId: string): SessionMetaFile | null {
     const filePath = this.paths.sessionMetaPath(sessionId)
     if (!fs.existsSync(filePath)) return null
     try {
       const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(filePath, 'utf8')))
-      return parsed && typeof parsed === 'object' ? (parsed as SessionMetaFile) : null
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as SessionMetaFile)
+        : null
     } catch {
       return null
     }
@@ -97,10 +129,9 @@ export class SessionMessageStore {
     if (nextImportedAt !== undefined) {
       meta.importedAt = nextImportedAt
     }
-    fs.writeFileSync(
+    this.atomicWriteFileSync(
       this.paths.sessionMetaPath(session.id),
-      `${JSON.stringify(meta, null, 2)}\n`,
-      'utf8'
+      `${JSON.stringify(meta, null, 2)}\n`
     )
   }
 
@@ -118,40 +149,120 @@ export class SessionMessageStore {
     if (prev.handoffInjected === true) return
     const next: SessionMetaFile = { ...prev, handoffInjected: true }
     this.paths.ensureSessionDirs(sessionId)
-    fs.writeFileSync(
+    this.atomicWriteFileSync(
       this.paths.sessionMetaPath(sessionId),
-      `${JSON.stringify(next, null, 2)}\n`,
-      'utf8'
+      `${JSON.stringify(next, null, 2)}\n`
     )
   }
 
-  readMessages(sessionId: string): ChatMessage[] {
+  getLastCorruption(sessionId: string): SessionHistoryCorruption | null {
+    return this.lastCorruptionBySession.get(sessionId) ?? null
+  }
+
+  readMessagesWithStatus(sessionId: string): SessionMessagesReadResult {
     const filePath = this.paths.sessionMessagesPath(sessionId)
+    let rawBuf: Buffer
     try {
-      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(filePath)))
-      if (!Array.isArray(parsed)) throw new Error('消息记录不是数组')
-      return parsed
+      rawBuf = fs.readFileSync(filePath)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw new Error(`无法读取历史消息，已保留原文件，请修复或从备份恢复：${filePath}`, { cause: error })
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.lastCorruptionBySession.delete(sessionId)
+        return { messages: [], corruption: null }
+      }
+      const corruption: SessionHistoryCorruption = {
+        reason: 'io-error',
+        filePath,
+        message: `无法读取历史消息文件（已安全降级为空视图并保留原文件）：${filePath}`,
+        detectedAt: Date.now()
+      }
+      this.lastCorruptionBySession.set(sessionId, corruption)
+      return { messages: [], corruption }
     }
+
+    if (rawBuf.length === 0) {
+      const corruption: SessionHistoryCorruption = {
+        reason: 'empty',
+        filePath,
+        message: `历史消息文件为空（0 字节），已安全降级为空视图并保留原文件：${filePath}`,
+        detectedAt: Date.now()
+      }
+      this.lastCorruptionBySession.set(sessionId, corruption)
+      return { messages: [], corruption }
+    }
+
+    let decoded: string
+    try {
+      decoded = stripUtf8Bom(new TextDecoder('utf-8', { fatal: true }).decode(rawBuf))
+    } catch {
+      const corruption: SessionHistoryCorruption = {
+        reason: 'invalid-utf8',
+        filePath,
+        message: `历史消息文件编码损坏（非有效 UTF-8），已安全降级为空视图并保留原文件：${filePath}`,
+        detectedAt: Date.now()
+      }
+      this.lastCorruptionBySession.set(sessionId, corruption)
+      return { messages: [], corruption }
+    }
+
+    if (!decoded.trim()) {
+      const corruption: SessionHistoryCorruption = {
+        reason: 'empty',
+        filePath,
+        message: `历史消息文件内容为空，已安全降级为空视图并保留原文件：${filePath}`,
+        detectedAt: Date.now()
+      }
+      this.lastCorruptionBySession.set(sessionId, corruption)
+      return { messages: [], corruption }
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(decoded)
+    } catch {
+      const corruption: SessionHistoryCorruption = {
+        reason: 'invalid-json',
+        filePath,
+        message: `历史消息 JSON 截断或损坏，已安全降级为空视图并保留原文件：${filePath}`,
+        detectedAt: Date.now()
+      }
+      this.lastCorruptionBySession.set(sessionId, corruption)
+      return { messages: [], corruption }
+    }
+
+    if (!Array.isArray(parsed)) {
+      const corruption: SessionHistoryCorruption = {
+        reason: 'invalid-shape',
+        filePath,
+        message: `历史消息结构异常（非消息数组），已安全降级为空视图并保留原文件：${filePath}`,
+        detectedAt: Date.now()
+      }
+      this.lastCorruptionBySession.set(sessionId, corruption)
+      return { messages: [], corruption }
+    }
+
+    this.lastCorruptionBySession.delete(sessionId)
+    return { messages: parsed as ChatMessage[], corruption: null }
+  }
+
+  readMessages(sessionId: string): ChatMessage[] {
+    return this.readMessagesWithStatus(sessionId).messages
   }
 
   saveMessages(sessionId: string, messages: ChatMessage[]): void {
     this.paths.ensureSessionDirs(sessionId)
     const filePath = this.paths.sessionMessagesPath(sessionId)
-    const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
-    try {
-      fs.writeFileSync(tmpPath, JSON.stringify(messages, null, 2), { encoding: 'utf8', flag: 'wx' })
-      fs.renameSync(tmpPath, filePath)
-    } catch (err) {
-      try { fs.rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
-      throw err
-    }
+    this.atomicWriteFileSync(filePath, JSON.stringify(messages, null, 2))
+    this.lastCorruptionBySession.delete(sessionId)
   }
 
   appendMessage(sessionId: string, message: ChatMessage): ChatMessage[] {
-    const messages = this.readMessages(sessionId)
+    const res = this.readMessagesWithStatus(sessionId)
+    if (res.corruption) {
+      throw new Error(
+        `无法读取历史消息，已保留原文件，请修复或从备份恢复：${res.corruption.filePath}`
+      )
+    }
+    const messages = res.messages
     messages.push(message)
     this.saveMessages(sessionId, messages)
     return messages
@@ -162,7 +273,13 @@ export class SessionMessageStore {
     messageId: string,
     feedback: ChatMessageFeedback | null
   ): ChatMessage {
-    const messages = this.readMessages(sessionId)
+    const res = this.readMessagesWithStatus(sessionId)
+    if (res.corruption) {
+      throw new Error(
+        `无法读取历史消息，已保留原文件，请修复或从备份恢复：${res.corruption.filePath}`
+      )
+    }
+    const messages = res.messages
     const idx = messages.findIndex((m) => m.id === messageId)
     if (idx < 0) {
       throw new Error(`Message not found: ${messageId}`)

@@ -1092,7 +1092,12 @@ export class CliHistoryImportService {
       }
       try {
         lstat = fs.statSync(realPath)
-      } catch {
+      } catch (err) {
+        skipped.push({
+          path: resolved,
+          reason: 'unreadable',
+          detail: err instanceof Error ? err.message : String(err)
+        })
         return
       }
     }
@@ -1137,83 +1142,96 @@ export class CliHistoryImportService {
       const childPath = path.join(resolved, entry.name)
       const lowerName = entry.name.toLowerCase()
 
-      if (isCredentialBlacklistedPath(childPath)) {
-        skipped.push({
-          path: childPath,
-          reason: 'credential-blacklist',
-          detail: '命中凭据文件黑名单，已严格跳过读取'
-        })
-        continue
-      }
-
-      if (entry.isDirectory()) {
-        if (lowerName === 'node_modules' || lowerName === '.git' || lowerName === '.svn') {
-          continue
-        }
-        if (hasTranscriptLog && lowerName === 'chunks') {
-          continue
-        }
-        this.collectFilesFromRoot(
-          childPath,
-          engineHint,
-          skipped,
-          collected,
-          visitedDirs,
-          depth + 1
-        )
-        continue
-      }
-
-      if (entry.isSymbolicLink()) {
-        let realChild: string
-        try {
-          realChild = fs.realpathSync(childPath)
-        } catch {
-          continue
-        }
-        if (isCredentialBlacklistedPath(realChild)) {
+      try {
+        if (isCredentialBlacklistedPath(childPath)) {
           skipped.push({
             path: childPath,
             reason: 'credential-blacklist',
-            detail: '符号链接指向凭据黑名单路径，已严格跳过'
+            detail: '命中凭据文件黑名单，已严格跳过读取'
           })
           continue
         }
-        if (lowerName.endsWith('.jsonl')) {
-          this.collectFilesFromRoot(childPath, engineHint, skipped, collected, visitedDirs, depth + 1)
+
+        if (entry.isDirectory()) {
+          if (lowerName === 'node_modules' || lowerName === '.git' || lowerName === '.svn') {
+            continue
+          }
+          if (hasTranscriptLog && lowerName === 'chunks') {
+            continue
+          }
+          this.collectFilesFromRoot(
+            childPath,
+            engineHint,
+            skipped,
+            collected,
+            visitedDirs,
+            depth + 1
+          )
+          continue
         }
-        continue
-      }
 
-      if (!entry.isFile() || !lowerName.endsWith('.jsonl')) {
-        continue
-      }
-      if (hasCompactTranscript && lowerName === 'transcript_full.jsonl') {
-        continue
-      }
+        if (entry.isSymbolicLink()) {
+          let realChild: string
+          try {
+            realChild = fs.realpathSync(childPath)
+          } catch (err) {
+            skipped.push({
+              path: childPath,
+              reason: 'unreadable',
+              detail: err instanceof Error ? err.message : String(err)
+            })
+            continue
+          }
+          if (isCredentialBlacklistedPath(realChild)) {
+            skipped.push({
+              path: childPath,
+              reason: 'credential-blacklist',
+              detail: '符号链接指向凭据黑名单路径，已严格跳过'
+            })
+            continue
+          }
+          if (lowerName.endsWith('.jsonl')) {
+            this.collectFilesFromRoot(childPath, engineHint, skipped, collected, visitedDirs, depth + 1)
+          }
+          continue
+        }
 
-      let stat: fs.Stats
-      try {
-        stat = fs.statSync(childPath)
+        if (!entry.isFile() || !lowerName.endsWith('.jsonl')) {
+          continue
+        }
+        if (hasCompactTranscript && lowerName === 'transcript_full.jsonl') {
+          continue
+        }
+
+        let stat: fs.Stats
+        try {
+          stat = fs.statSync(childPath)
+        } catch (err) {
+          skipped.push({
+            path: childPath,
+            reason: 'unreadable',
+            detail: err instanceof Error ? err.message : String(err)
+          })
+          continue
+        }
+
+        if (stat.size > this.maxFileBytes) {
+          skipped.push({
+            path: childPath,
+            reason: 'too-large',
+            detail: `文件体积超过上限（${Math.round(this.maxFileBytes / (1024 * 1024))} MB），已跳过防内存溢出`
+          })
+          continue
+        }
+
+        collected.push({ filePath: path.resolve(childPath), engineHint })
       } catch (err) {
         skipped.push({
           path: childPath,
           reason: 'unreadable',
           detail: err instanceof Error ? err.message : String(err)
         })
-        continue
       }
-
-      if (stat.size > this.maxFileBytes) {
-        skipped.push({
-          path: childPath,
-          reason: 'too-large',
-          detail: `文件体积超过上限（${Math.round(this.maxFileBytes / (1024 * 1024))} MB），已跳过防内存溢出`
-        })
-        continue
-      }
-
-      collected.push({ filePath: path.resolve(childPath), engineHint })
     }
   }
 
@@ -1274,6 +1292,17 @@ export class CliHistoryImportService {
       }
     }
 
+    if (lstat.size === 0) {
+      return {
+        ok: false,
+        skip: {
+          path: resolved,
+          reason: 'empty-or-unsupported',
+          detail: '文件为空（0 字节），已跳过'
+        }
+      }
+    }
+
     if (lstat.size > this.maxFileBytes) {
       return {
         ok: false,
@@ -1285,9 +1314,9 @@ export class CliHistoryImportService {
       }
     }
 
-    let rawContent: string
+    let rawBuf: Buffer
     try {
-      rawContent = fs.readFileSync(resolved, 'utf8')
+      rawBuf = fs.readFileSync(resolved)
     } catch (err) {
       return {
         ok: false,
@@ -1299,13 +1328,48 @@ export class CliHistoryImportService {
       }
     }
 
-    const parsed = parseCliHistoryJsonlContent({
-      content: rawContent,
-      sourcePath: resolved,
-      fileSizeBytes: lstat.size,
-      fileMtimeMs: Math.round(lstat.mtimeMs),
-      engineHint
-    })
+    if (rawBuf.length === 0) {
+      return {
+        ok: false,
+        skip: {
+          path: resolved,
+          reason: 'empty-or-unsupported',
+          detail: '文件为空（0 字节），已跳过'
+        }
+      }
+    }
+
+    if (rawBuf.includes(0)) {
+      return {
+        ok: false,
+        skip: {
+          path: resolved,
+          reason: 'empty-or-unsupported',
+          detail: '检测到二进制或损坏文件内容，已跳过'
+        }
+      }
+    }
+
+    let parsed: ParsedCliHistoryFile | null
+    try {
+      const rawContent = rawBuf.toString('utf8')
+      parsed = parseCliHistoryJsonlContent({
+        content: rawContent,
+        sourcePath: resolved,
+        fileSizeBytes: lstat.size,
+        fileMtimeMs: Math.round(lstat.mtimeMs),
+        engineHint
+      })
+    } catch (err) {
+      return {
+        ok: false,
+        skip: {
+          path: resolved,
+          reason: 'unreadable',
+          detail: `解析单文件异常（已隔离跳过）：${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+    }
     if (!parsed) {
       return {
         ok: false,
@@ -1343,12 +1407,20 @@ export class CliHistoryImportService {
     } else {
       for (const root of this.getDefaultRoots()) {
         const resolved = path.resolve(root.path)
-        if (!fs.existsSync(resolved)) {
-          // Missing default CLI directories are silently skipped without errors
-          continue
+        try {
+          if (!fs.existsSync(resolved)) {
+            // Missing default CLI directories are silently skipped without errors
+            continue
+          }
+          scannedRoots.push(resolved)
+          this.collectFilesFromRoot(resolved, root.engineHint, skipped, collected, visitedDirs, 0)
+        } catch (err) {
+          skipped.push({
+            path: resolved,
+            reason: 'unreadable',
+            detail: err instanceof Error ? err.message : String(err)
+          })
         }
-        scannedRoots.push(resolved)
-        this.collectFilesFromRoot(resolved, root.engineHint, skipped, collected, visitedDirs, 0)
       }
     }
 
@@ -1358,45 +1430,53 @@ export class CliHistoryImportService {
     const candidates: CliHistoryCandidate[] = []
 
     for (const item of collected) {
-      const res = this.readAndParseSingleFile(item.filePath, item.engineHint)
-      if (!res.ok) {
-        skipped.push(res.skip)
-        continue
-      }
-      const parsed = res.parsed
-      if (seenHashes.has(parsed.importSourceHash)) {
-        continue
-      }
-      seenHashes.add(parsed.importSourceHash)
+      try {
+        const res = this.readAndParseSingleFile(item.filePath, item.engineHint)
+        if (!res.ok) {
+          skipped.push(res.skip)
+          continue
+        }
+        const parsed = res.parsed
+        if (seenHashes.has(parsed.importSourceHash)) {
+          continue
+        }
+        seenHashes.add(parsed.importSourceHash)
 
-      const matchedProject = matchProjectByCwd(parsed.cwd, projects)
-      const importedSessionId = importedByHash.get(parsed.importSourceHash) ?? null
-      const userMessageCount = parsed.messages.filter((m) => m.role === 'user').length
-      const assistantMessageCount = parsed.messages.length - userMessageCount
+        const matchedProject = matchProjectByCwd(parsed.cwd, projects)
+        const importedSessionId = importedByHash.get(parsed.importSourceHash) ?? null
+        const userMessageCount = parsed.messages.filter((m) => m.role === 'user').length
+        const assistantMessageCount = parsed.messages.length - userMessageCount
 
-      candidates.push({
-        importSourceHash: parsed.importSourceHash,
-        engine: parsed.engine,
-        sourceFormat: parsed.sourceFormat,
-        sourcePath: parsed.sourcePath,
-        fileName: parsed.fileName,
-        fileSizeBytes: parsed.fileSizeBytes,
-        externalSessionId: parsed.externalSessionId,
-        title: parsed.title,
-        previewText: parsed.previewText,
-        cwd: parsed.cwd,
-        model: parsed.model,
-        messageCount: parsed.messages.length,
-        userMessageCount,
-        assistantMessageCount,
-        startedAt: parsed.startedAt,
-        updatedAt: parsed.updatedAt,
-        matchedProjectId: matchedProject?.id ?? null,
-        matchedProjectName: matchedProject?.name ?? null,
-        alreadyImported: importedSessionId !== null,
-        importedSessionId,
-        cleanupStats: parsed.cleanupStats
-      })
+        candidates.push({
+          importSourceHash: parsed.importSourceHash,
+          engine: parsed.engine,
+          sourceFormat: parsed.sourceFormat,
+          sourcePath: parsed.sourcePath,
+          fileName: parsed.fileName,
+          fileSizeBytes: parsed.fileSizeBytes,
+          externalSessionId: parsed.externalSessionId,
+          title: parsed.title,
+          previewText: parsed.previewText,
+          cwd: parsed.cwd,
+          model: parsed.model,
+          messageCount: parsed.messages.length,
+          userMessageCount,
+          assistantMessageCount,
+          startedAt: parsed.startedAt,
+          updatedAt: parsed.updatedAt,
+          matchedProjectId: matchedProject?.id ?? null,
+          matchedProjectName: matchedProject?.name ?? null,
+          alreadyImported: importedSessionId !== null,
+          importedSessionId,
+          cleanupStats: parsed.cleanupStats
+        })
+      } catch (err) {
+        skipped.push({
+          path: item.filePath,
+          reason: 'unreadable',
+          detail: err instanceof Error ? err.message : String(err)
+        })
+      }
     }
 
     candidates.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -1426,115 +1506,125 @@ export class CliHistoryImportService {
     for (const item of items) {
       const sourcePath = typeof item.sourcePath === 'string' ? item.sourcePath.trim() : ''
       const projectId = typeof item.projectId === 'string' ? item.projectId.trim() : ''
-      if (!sourcePath) {
-        errorCount += 1
-        results.push({
-          sourcePath: '',
-          importSourceHash: item.importSourceHash ?? '',
-          status: 'error',
-          error: '缺少源历史文件路径'
-        })
-        continue
-      }
+      try {
+        if (!sourcePath) {
+          errorCount += 1
+          results.push({
+            sourcePath: '',
+            importSourceHash: item.importSourceHash ?? '',
+            status: 'error',
+            error: '缺少源历史文件路径'
+          })
+          continue
+        }
 
-      const project = this.repo.getProject(projectId)
-      if (!project) {
+        const project = this.repo.getProject(projectId)
+        if (!project) {
+          errorCount += 1
+          results.push({
+            sourcePath,
+            importSourceHash: item.importSourceHash ?? '',
+            status: 'error',
+            error: `目标项目不存在：${projectId || '(未选择)'}`
+          })
+          continue
+        }
+
+        const parsedRes = this.readAndParseSingleFile(sourcePath, item.engine)
+        if (!parsedRes.ok) {
+          errorCount += 1
+          results.push({
+            sourcePath: path.resolve(sourcePath),
+            importSourceHash: item.importSourceHash ?? '',
+            status: 'error',
+            error: parsedRes.skip.detail
+          })
+          continue
+        }
+
+        const parsed = parsedRes.parsed
+        const existingSessionId = importedByHash.get(parsed.importSourceHash)
+        if (existingSessionId) {
+          duplicateSkippedCount += 1
+          results.push({
+            sourcePath: parsed.sourcePath,
+            importSourceHash: parsed.importSourceHash,
+            status: 'skipped-duplicate',
+            sessionId: existingSessionId,
+            projectId: project.id,
+            title: parsed.title,
+            messageCount: parsed.messages.length,
+            cleanupStats: parsed.cleanupStats
+          })
+          continue
+        }
+
+        const now = this.now()
+        const finalEngine: EngineId =
+          item.engine === 'agy' || item.engine === 'codex' ? item.engine : parsed.engine
+        const finalTitle = item.title?.trim() || parsed.title
+        const shouldArchive =
+          item.archiveOnImport !== undefined ? item.archiveOnImport : archiveByDefault
+        const tags = [
+          IMPORTED_SESSION_TAG,
+          ...(Array.isArray(item.tags) ? item.tags : [])
+        ]
+          .map((t) => t.trim())
+          .filter(Boolean)
+
+        const created = this.repo.createSession({
+          projectId: project.id,
+          title: finalTitle,
+          engine: finalEngine,
+          model: parsed.model,
+          mode: 'read-only'
+        })
+
+        const updated = this.repo.updateSession(created.id, {
+          tags: [...new Set(tags)],
+          archivedAt: shouldArchive ? now : null,
+          lastActiveAt: parsed.updatedAt || now,
+          unread: false,
+          status: 'idle'
+        })
+
+        const chatMessages: ChatMessage[] = parsed.messages.map((msg) => ({
+          id: crypto.randomUUID(),
+          sessionId: updated.id,
+          role: msg.role,
+          content: msg.content,
+          ...(msg.thinking ? { thinking: msg.thinking } : {}),
+          createdAt: msg.createdAt
+        }))
+
+        this.messageStore.saveMessages(updated.id, chatMessages)
+        this.messageStore.writeMeta(updated, {
+          importSourceHash: parsed.importSourceHash,
+          importedFromPath: parsed.sourcePath,
+          importedAt: now
+        })
+
+        importedByHash.set(parsed.importSourceHash, updated.id)
+        importedCount += 1
+        results.push({
+          sourcePath: parsed.sourcePath,
+          importSourceHash: parsed.importSourceHash,
+          status: 'imported',
+          sessionId: updated.id,
+          projectId: updated.projectId,
+          title: updated.title,
+          messageCount: chatMessages.length,
+          cleanupStats: parsed.cleanupStats
+        })
+      } catch (err) {
         errorCount += 1
         results.push({
           sourcePath,
           importSourceHash: item.importSourceHash ?? '',
           status: 'error',
-          error: `目标项目不存在：${projectId || '(未选择)'}`
+          error: err instanceof Error ? err.message : String(err)
         })
-        continue
       }
-
-      const parsedRes = this.readAndParseSingleFile(sourcePath, item.engine)
-      if (!parsedRes.ok) {
-        errorCount += 1
-        results.push({
-          sourcePath: path.resolve(sourcePath),
-          importSourceHash: item.importSourceHash ?? '',
-          status: 'error',
-          error: parsedRes.skip.detail
-        })
-        continue
-      }
-
-      const parsed = parsedRes.parsed
-      const existingSessionId = importedByHash.get(parsed.importSourceHash)
-      if (existingSessionId) {
-        duplicateSkippedCount += 1
-        results.push({
-          sourcePath: parsed.sourcePath,
-          importSourceHash: parsed.importSourceHash,
-          status: 'skipped-duplicate',
-          sessionId: existingSessionId,
-          projectId: project.id,
-          title: parsed.title,
-          messageCount: parsed.messages.length,
-          cleanupStats: parsed.cleanupStats
-        })
-        continue
-      }
-
-      const now = this.now()
-      const finalEngine: EngineId =
-        item.engine === 'agy' || item.engine === 'codex' ? item.engine : parsed.engine
-      const finalTitle = item.title?.trim() || parsed.title
-      const shouldArchive =
-        item.archiveOnImport !== undefined ? item.archiveOnImport : archiveByDefault
-      const tags = [
-        IMPORTED_SESSION_TAG,
-        ...(Array.isArray(item.tags) ? item.tags : [])
-      ]
-        .map((t) => t.trim())
-        .filter(Boolean)
-
-      const created = this.repo.createSession({
-        projectId: project.id,
-        title: finalTitle,
-        engine: finalEngine,
-        model: parsed.model,
-        mode: 'read-only'
-      })
-
-      const updated = this.repo.updateSession(created.id, {
-        tags: [...new Set(tags)],
-        archivedAt: shouldArchive ? now : null,
-        lastActiveAt: parsed.updatedAt || now,
-        unread: false,
-        status: 'idle'
-      })
-
-      const chatMessages: ChatMessage[] = parsed.messages.map((msg) => ({
-        id: crypto.randomUUID(),
-        sessionId: updated.id,
-        role: msg.role,
-        content: msg.content,
-        ...(msg.thinking ? { thinking: msg.thinking } : {}),
-        createdAt: msg.createdAt
-      }))
-
-      this.messageStore.saveMessages(updated.id, chatMessages)
-      this.messageStore.writeMeta(updated, {
-        importSourceHash: parsed.importSourceHash,
-        importedFromPath: parsed.sourcePath,
-        importedAt: now
-      })
-
-      importedByHash.set(parsed.importSourceHash, updated.id)
-      importedCount += 1
-      results.push({
-        sourcePath: parsed.sourcePath,
-        importSourceHash: parsed.importSourceHash,
-        status: 'imported',
-        sessionId: updated.id,
-        projectId: updated.projectId,
-        title: updated.title,
-        messageCount: chatMessages.length,
-        cleanupStats: parsed.cleanupStats
-      })
     }
 
     return {

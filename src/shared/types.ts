@@ -574,6 +574,8 @@ export interface FileDiffView {
   totalHunkCount?: number
   totalAddedLines?: number
   totalRemovedLines?: number
+  /** Detected text encoding (e.g. 'utf-8', 'utf-8-bom', 'gb18030', 'binary'). */
+  encoding?: string
   relPath: string
   baselineSource: DiffBaselineSource
   baselineState: DiffBaselineState
@@ -698,12 +700,21 @@ export interface SessionRecoverableError {
   occurredAt: number
 }
 
+export interface SessionHistoryCorruption {
+  reason: 'empty' | 'invalid-utf8' | 'invalid-json' | 'invalid-shape' | 'io-error'
+  message: string
+  filePath: string
+  detectedAt: number
+}
+
 export interface SessionRuntimeState {
   sessionId: string
   models: ModelOption[]
   rateLimit?: RateLimitInfo
   pendingApprovals: PendingApproval[]
   recoverableError?: SessionRecoverableError | null
+  /** Non-fatal notice when persisted session messages.json was empty or corrupted and safely degraded. */
+  historyCorruption?: SessionHistoryCorruption | null
   stalledSince?: number | null
   lastActivityLabel?: string | null
   /** True when the session's underlying adapter supports non-destructive mid-turn steering. */

@@ -1070,6 +1070,7 @@ export class PatchbayCore {
       models,
       rateLimit: this.rateLimitBySession.get(sessionId),
       recoverableError: this.recoverableErrorsBySession.get(sessionId) ?? null,
+      historyCorruption: this.messageStore.getLastCorruption(sessionId),
       pendingApprovals: approvals ? [...approvals.values()] : [],
       stalledSince: watchdogState?.stalledSince ?? null,
       lastActivityLabel: watchdogState?.lastActivityLabel ?? null,

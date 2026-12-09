@@ -138,15 +138,139 @@ export function detectLineEnding(text: string): 'CRLF' | 'LF' {
   return crlf > lf ? 'CRLF' : 'LF'
 }
 
-export function isLikelyBinary(buf: Buffer | null, truncated = false): boolean {
-  if (!buf) return false
-  if (buf.includes(0)) return true
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(buf, { stream: truncated })
-    return false
-  } catch {
-    return true
+export type DetectedFileEncoding = 'utf-8' | 'utf-8-bom' | 'gb18030' | 'binary'
+
+export interface DecodedTextBuffer {
+  isBinary: boolean
+  encoding: DetectedFileEncoding
+  content: string
+}
+
+const BINARY_CONTROL_SAMPLE_BYTES = 8192
+
+function hasExcessiveBinaryControlBytes(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, BINARY_CONTROL_SAMPLE_BYTES)
+  if (sampleLen === 0) return false
+  let suspicious = 0
+  for (let i = 0; i < sampleLen; i++) {
+    const b = buf[i]!
+    if (b === 0) return true
+    const isAllowedControl =
+      b === 0x09 || // \t
+      b === 0x0a || // \n
+      b === 0x0b || // \v
+      b === 0x0c || // \f
+      b === 0x0d || // \r
+      b === 0x1b    // ESC
+    if ((b < 0x20 && !isAllowedControl) || b === 0x7f) {
+      suspicious += 1
+    }
   }
+  if (suspicious === 0) return false
+  return suspicious / sampleLen > 0.05 || (sampleLen <= 64 && suspicious >= 2)
+}
+
+/**
+ * Decodes a file buffer with strict binary detection and GB18030 fallback:
+ * 1. Any NUL byte immediately classifies as binary.
+ * 2. Strict UTF-8 is tried first (preserving existing UTF-8 / UTF-8 BOM semantics).
+ * 3. When strict UTF-8 fails, check control-byte ratio and fall back to native TextDecoder('gb18030').
+ */
+export function decodeTextBuffer(buf: Buffer | null, truncated = false): DecodedTextBuffer {
+  if (!buf || buf.length === 0) {
+    return { isBinary: false, encoding: 'utf-8', content: '' }
+  }
+  if (buf.includes(0)) {
+    return { isBinary: true, encoding: 'binary', content: '' }
+  }
+  try {
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(buf, { stream: truncated })
+    const bom = hasUtf8Bom(buf)
+    return {
+      isBinary: false,
+      encoding: bom ? 'utf-8-bom' : 'utf-8',
+      content: bom ? stripUtf8Bom(decoded) : decoded
+    }
+  } catch {
+    // Not valid UTF-8; inspect control-byte profile before attempting GB18030 fallback
+  }
+
+  if (hasExcessiveBinaryControlBytes(buf)) {
+    return { isBinary: true, encoding: 'binary', content: '' }
+  }
+
+  try {
+    const decoded = new TextDecoder('gb18030', { fatal: true }).decode(buf, { stream: truncated })
+    return {
+      isBinary: false,
+      encoding: 'gb18030',
+      content: decoded
+    }
+  } catch {
+    return { isBinary: true, encoding: 'binary', content: '' }
+  }
+}
+
+export function isLikelyBinary(buf: Buffer | null, truncated = false): boolean {
+  return decodeTextBuffer(buf, truncated).isBinary
+}
+
+export interface ExactDiskPathCaseResult {
+  /** True when every segment relative to rootPath exists on disk with identical letter casing. */
+  exactMatch: boolean
+  /** True when the target does not exist on disk (even case-insensitively). */
+  missing: boolean
+  /** True when an entry exists on disk with the same case-insensitive name but different letter casing. */
+  caseMismatch: boolean
+  /** Actual disk relative path (with true directory entry casing) when present on disk. */
+  actualRelPath: string | null
+}
+
+/**
+ * Walks parent directory entries from `rootPath` down to `relPath` and checks exact filename casing.
+ * Prevents destructive unlink/revert operations on case-insensitive filesystems (Windows) from
+ * accidentally deleting or clobbering a file whose name only changed in letter case.
+ */
+export function inspectExactDiskPathCase(rootPath: string, relPath: string): ExactDiskPathCaseResult {
+  const { relPath: normalized } = resolveProjectFile(rootPath, relPath)
+  const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
+  const segments = normalized.split('/').filter(Boolean)
+  if (segments.length === 0) {
+    return { exactMatch: false, missing: true, caseMismatch: false, actualRelPath: null }
+  }
+
+  let curDir = resolvedRoot
+  const actualSegments: string[] = []
+  let hasCaseMismatch = false
+
+  for (const seg of segments) {
+    let entries: string[]
+    try {
+      entries = fs.readdirSync(curDir)
+    } catch {
+      return { exactMatch: false, missing: true, caseMismatch: false, actualRelPath: null }
+    }
+    if (entries.includes(seg)) {
+      actualSegments.push(seg)
+      curDir = path.join(curDir, seg)
+      continue
+    }
+    const lowerSeg = seg.toLowerCase()
+    const ciMatch = entries.find((entry) => entry.toLowerCase() === lowerSeg)
+    if (ciMatch) {
+      hasCaseMismatch = true
+      actualSegments.push(ciMatch)
+      curDir = path.join(curDir, ciMatch)
+      continue
+    }
+    return { exactMatch: false, missing: true, caseMismatch: false, actualRelPath: null }
+  }
+
+  const actualRelPath = actualSegments.join('/')
+  if (hasCaseMismatch) {
+    return { exactMatch: false, missing: false, caseMismatch: true, actualRelPath }
+  }
+  return { exactMatch: true, missing: false, caseMismatch: false, actualRelPath }
 }
 
 export interface ResolvedWorkspaceLink {
@@ -338,8 +462,8 @@ export class FileTreeService {
       fs.closeSync(fd)
     }
 
-    const binary = isLikelyBinary(buf, truncated)
-    if (binary) {
+    const decoded = decodeTextBuffer(buf, truncated)
+    if (decoded.isBinary) {
       return {
         relPath: normalizeRelPath(relPath),
         absPath,
@@ -353,14 +477,14 @@ export class FileTreeService {
       }
     }
 
-    const content = stripUtf8Bom(buf.toString('utf8'))
+    const content = decoded.content
     const lineEnding = detectLineEnding(content)
     const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
     return {
       relPath: normalizeRelPath(relPath),
       absPath,
       content,
-      encoding: hasUtf8Bom(buf) ? 'utf-8-bom' : 'utf-8',
+      encoding: decoded.encoding,
       lineEnding,
       isBinary: false,
       truncated,

@@ -10,7 +10,12 @@ import type {
   VcsKind
 } from '@shared/types'
 import type { SettingsStore } from '../config/SettingsStore'
-import { resolveProjectFile, resolveSafeProjectPath, trashBaseName } from '../files/FileTreeService'
+import {
+  inspectExactDiskPathCase,
+  resolveProjectFile,
+  resolveSafeProjectPath,
+  trashBaseName
+} from '../files/FileTreeService'
 import type { PatchbayPaths } from '../paths'
 import { GitProvider, isGitRepo } from './GitProvider'
 import { SvnProvider, isSvnRepo } from './SvnProvider'
@@ -137,6 +142,12 @@ export class VcsService {
       seen.add(relPath)
       const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
       if (stat && !stat.isFile()) throw new Error(`安全护栏拒绝 Discard 目录或链接：${relPath}`)
+      const caseCheck = inspectExactDiskPathCase(repoPath, relPath)
+      if (caseCheck.caseMismatch) {
+        throw new Error(
+          `检测到磁盘路径大小写变更（目标「${relPath}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止安全 Discard 以防误删仅改大小写的同名文件。`
+        )
+      }
       const entry = statuses.find(s => s.relPath === relPath)
       if (!entry || entry.discardBlocked || entry.origPath || entry.status === 'conflicted') {
         throw new Error(`无法确认状态或无损恢复此项，已停止 Discard：${relPath}`)

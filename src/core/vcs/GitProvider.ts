@@ -3,14 +3,36 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
-import { normalizeRelPath, resolveProjectFile } from '../files/FileTreeService'
+import {
+  decodeTextBuffer,
+  inspectExactDiskPathCase,
+  normalizeRelPath,
+  resolveProjectFile
+} from '../files/FileTreeService'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
 import type { IVcsProvider } from './types'
 
 const execFileAsync = promisify(execFile)
 
-// Invariant #7: Always disable octal path quoting & force UTF-8 log output on Windows
-const GIT_UTF8_PREFIX = ['-c', 'core.quotepath=false', '-c', 'i18n.logOutputEncoding=utf-8']
+// Invariant #7 + P8.6b: Always disable octal path quoting, force UTF-8 log output on Windows,
+// and disable automatic background git gc/maintenance to prevent `.git/index.lock` contention.
+export const GIT_COMMON_ARGS = [
+  '-c',
+  'core.quotepath=false',
+  '-c',
+  'i18n.logOutputEncoding=utf-8',
+  '-c',
+  'maintenance.auto=0',
+  '-c',
+  'gc.auto=0'
+] as const
+
+export function buildGitCommandArgs(
+  args: readonly string[],
+  argsPrefix: readonly string[] = []
+): string[] {
+  return [...argsPrefix, ...GIT_COMMON_ARGS, ...args]
+}
 
 export interface GitCommandResult {
   stdout: Buffer
@@ -25,7 +47,7 @@ async function defaultGitRunner(repoPath: string, args: string[]): Promise<GitCo
     const spec = resolveTrustedExecutable('git')
     const { stdout, stderr } = await execFileAsync(
       spec.command,
-      [...spec.argsPrefix, ...GIT_UTF8_PREFIX, ...args],
+      buildGitCommandArgs(args, spec.argsPrefix),
       {
         cwd: repoPath,
         windowsHide: true,
@@ -268,11 +290,13 @@ export class GitProvider implements IVcsProvider {
         status === 'deleted' ? Promise.resolve(null) : this.getFileBaseContent(repoPath, relPath, rev)
       ])
 
+      const oldDecoded = oldBuf ? decodeTextBuffer(oldBuf) : null
+      const newDecoded = newBuf ? decodeTextBuffer(newBuf) : null
       diffs.push({
         relPath,
         status,
-        oldContent: oldBuf ? oldBuf.toString('utf8') : '',
-        newContent: newBuf ? newBuf.toString('utf8') : ''
+        oldContent: oldDecoded && !oldDecoded.isBinary ? oldDecoded.content : '',
+        newContent: newDecoded && !newDecoded.isBinary ? newDecoded.content : ''
       })
     }
     return diffs
@@ -332,8 +356,15 @@ export class GitProvider implements IVcsProvider {
       throw new Error(`为防止误删目录，暂不支持对目录执行安全 Discard：${normalized}`)
     }
 
+    const caseCheck = inspectExactDiskPathCase(repoPath, normalized)
+    if (caseCheck.caseMismatch) {
+      throw new Error(
+        `检测到磁盘路径大小写变更（目标「${normalized}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止安全 Discard 以防误删仅改大小写的同名文件。`
+      )
+    }
+
     if (entry.status === 'untracked') {
-      if (stat && stat.isFile()) {
+      if (stat && stat.isFile() && caseCheck.exactMatch) {
         fs.unlinkSync(abs)
       }
       return
@@ -344,7 +375,7 @@ export class GitProvider implements IVcsProvider {
       if (resetRes.exitCode !== 0) {
         throw new Error(`git rm --cached 失败，已停止 Discard：${resetRes.stderr.trim()}`)
       }
-      if (stat && stat.isFile()) {
+      if (stat && stat.isFile() && caseCheck.exactMatch) {
         fs.unlinkSync(abs)
       }
       return

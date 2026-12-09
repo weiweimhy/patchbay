@@ -3,7 +3,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DiffBaselineRecord, DiffBaselineState } from '@shared/types'
 import type { PatchbayRepository } from '../db/repositories'
-import { normalizeRelPath, resolveProjectFile, trashBaseName } from '../files/FileTreeService'
+import {
+  decodeTextBuffer,
+  inspectExactDiskPathCase,
+  normalizeRelPath,
+  resolveProjectFile,
+  trashBaseName
+} from '../files/FileTreeService'
 import type { PatchbayPaths } from '../paths'
 
 export interface BaselineSnapshot {
@@ -132,11 +138,12 @@ export class BaselineManager {
     if (record.baselineBlobPath) {
       if (fs.existsSync(record.baselineBlobPath)) {
         const rawBytes = fs.readFileSync(record.baselineBlobPath)
+        const decoded = decodeTextBuffer(rawBytes)
         return {
           record,
           state: 'snapshot',
           exists: true,
-          content: rawBytes.toString('utf8'),
+          content: decoded.isBinary ? '' : decoded.content,
           rawBytes
         }
       }
@@ -175,7 +182,15 @@ export class BaselineManager {
 
   softDeleteToTrash(sessionId: string, projectRoot: string, relPath: string): string | null {
     const { absPath, relPath: normalized } = resolveProjectFile(projectRoot, relPath)
-    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) return null
+    const caseCheck = inspectExactDiskPathCase(projectRoot, normalized)
+    if (caseCheck.caseMismatch) {
+      throw new Error(
+        `检测到磁盘路径大小写变更（目标「${normalized}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止回撤删除以防 Windows 大小写不敏感文件系统误删同名文件。`
+      )
+    }
+    if (!caseCheck.exactMatch || !fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+      return null
+    }
     this.paths.ensureSessionDirs(sessionId)
     const trashDir = this.paths.sessionTrashDir(sessionId)
     const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 10)

@@ -30,7 +30,8 @@ import { copyToClipboard } from '../utils/clipboard'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import {
   buildDiscardConfirmCopy,
-  buildVcsStatusRows,
+  buildExpandAllChangesConfirmCopy,
+  buildPaginatedVcsStatusRows,
   filterVcsCommits,
   findExactCommitDiffForPath,
   findMatchingCommitForBlame,
@@ -41,12 +42,13 @@ import {
   getDiscardBlockReason,
   getHiddenSelectedVcsPaths,
   getVcsStatusBadge,
-  getVisibleVcsStatusItems,
   hasRestorableDiscardBackups,
   isUncommittedBlameRev,
   partitionDiscardTargets,
   removeHiddenSelectedVcsPaths,
+  stepChangeListLimit,
   toggleSelectVcsPaths,
+  VCS_CHANGE_LIST_PAGE_SIZE,
   type VcsStatusDisplayRow,
   type VcsStatusGroupKey
 } from '../utils/vcsUiHelpers'
@@ -72,6 +74,12 @@ interface VirtualizedStatusListProps {
   discardReason: string | null
   canOpenExternalIde: boolean
   busy: boolean
+  totalFilteredCount: number
+  visibleItemCount: number
+  remainingItemCount: number
+  hasMoreItems: boolean
+  onShowMoreItems: () => void
+  onExpandAllItems: () => void
 }
 
 const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
@@ -86,7 +94,13 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
   canDiscard,
   discardReason,
   canOpenExternalIde,
-  busy
+  busy,
+  totalFilteredCount,
+  visibleItemCount,
+  remainingItemCount,
+  hasMoreItems,
+  onShowMoreItems,
+  onExpandAllItems
 }) => {
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const { scrollRef, range, onScroll } = useFixedVirtualList({
@@ -300,6 +314,21 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
       })}
       {range.paddingBottom > 0 && (
         <div style={{ height: range.paddingBottom }} aria-hidden="true" />
+      )}
+      {hasMoreItems && (
+        <div className="vcs-pagination-bar" role="region" aria-label="变更文件分页控制">
+          <span className="vcs-pagination-meta">
+            已显示 {visibleItemCount} / {totalFilteredCount} 项
+          </span>
+          <div className="vcs-pagination-actions">
+            <button type="button" onClick={onShowMoreItems}>
+              显示更多（剩余 {remainingItemCount} 项）
+            </button>
+            <button type="button" className="ghost" onClick={onExpandAllItems}>
+              展开全部
+            </button>
+          </div>
+        </div>
       )}
     </div>
   )
@@ -825,8 +854,13 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [loadingMoreLog, setLoadingMoreLog] = useState(false)
+  const [statusVisibleLimit, setStatusVisibleLimit] = useState(VCS_CHANGE_LIST_PAGE_SIZE)
   const commitInspectSeqRef = useRef(0)
   const statusFilterInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    setStatusVisibleLimit(VCS_CHANGE_LIST_PAGE_SIZE)
+  }, [projectId, statusFilter])
 
   const setSubTab = useCallback(
     (next: 'status' | 'log' | 'history') => setVcsSubTab(projectId, next),
@@ -881,19 +915,36 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const fileHistoryTargetPath = state?.vcsFileHistoryTargetPath ?? null
   const lastDiscardBackups = state?.lastDiscardBackups ?? []
 
-  const displayStatusRows = useMemo(
-    () => buildVcsStatusRows(statusItems, vcsKind, statusFilter),
-    [statusItems, vcsKind, statusFilter]
+  const paginatedStatus = useMemo(
+    () => buildPaginatedVcsStatusRows(statusItems, vcsKind, statusFilter, statusVisibleLimit),
+    [statusItems, vcsKind, statusFilter, statusVisibleLimit]
   )
-
-  const visibleStatusItems = useMemo(
-    () => getVisibleVcsStatusItems(displayStatusRows),
-    [displayStatusRows]
-  )
+  const displayStatusRows = paginatedStatus.rows
+  const visibleStatusItems = paginatedStatus.visibleItems
   const visibleStatusPaths = useMemo(
     () => visibleStatusItems.map((item) => item.relPath),
     [visibleStatusItems]
   )
+
+  const handleShowMoreStatus = useCallback(() => {
+    setStatusVisibleLimit((prev) => stepChangeListLimit(prev, paginatedStatus.totalFilteredCount))
+  }, [paginatedStatus.totalFilteredCount])
+
+  const handleExpandAllStatus = useCallback(() => {
+    if (!paginatedStatus.hasMore) return
+    const copy = buildExpandAllChangesConfirmCopy(
+      paginatedStatus.remainingCount,
+      paginatedStatus.totalFilteredCount
+    )
+    void confirmAction({
+      ...copy,
+      tone: 'primary'
+    }).then((confirmed) => {
+      if (confirmed) {
+        setStatusVisibleLimit(paginatedStatus.totalFilteredCount)
+      }
+    })
+  }, [paginatedStatus.hasMore, paginatedStatus.remainingCount, paginatedStatus.totalFilteredCount])
   const hiddenSelectedPaths = useMemo(
     () => getHiddenSelectedVcsPaths(selectedFiles, visibleStatusPaths),
     [selectedFiles, visibleStatusPaths]
@@ -1452,6 +1503,12 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               discardReason={caps.discardReason}
               canOpenExternalIde={caps.canOpenExternalIde}
               busy={busy}
+              totalFilteredCount={paginatedStatus.totalFilteredCount}
+              visibleItemCount={paginatedStatus.visibleCount}
+              remainingItemCount={paginatedStatus.remainingCount}
+              hasMoreItems={paginatedStatus.hasMore}
+              onShowMoreItems={handleShowMoreStatus}
+              onExpandAllItems={handleExpandAllStatus}
             />
           )}
 
@@ -1492,7 +1549,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                     setSelectedFiles((prev) => toggleSelectVcsPaths(prev, visibleStatusPaths))
                   }
                 >
-                  {isFilteringStatus
+                  {isFilteringStatus || paginatedStatus.hasMore
                     ? allVisibleSelected
                       ? '取消可见全选'
                       : `全选可见 (${visibleStatusPaths.length})`

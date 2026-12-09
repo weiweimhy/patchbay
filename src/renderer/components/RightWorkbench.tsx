@@ -47,6 +47,7 @@ import type {
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
+import { confirmAction } from '../stores/dialogStore'
 import { useLayoutStore } from '../stores/layoutStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
@@ -96,6 +97,12 @@ import {
   type CsvPreviewViewMode,
   type MarkdownPreviewViewMode
 } from '../utils/workbenchHelpers'
+import {
+  buildExpandAllChangesConfirmCopy,
+  paginateChangeItems,
+  stepChangeListLimit,
+  VCS_CHANGE_LIST_PAGE_SIZE
+} from '../utils/vcsUiHelpers'
 import { resolveWorkbenchSubTabAction } from '../utils/workbenchShortcuts'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
@@ -219,6 +226,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('')
   const [changedFilesOnly, setChangedFilesOnly] = useState(false)
+  const [changedVisibleLimit, setChangedVisibleLimit] = useState(VCS_CHANGE_LIST_PAGE_SIZE)
   const [refreshing, setRefreshing] = useState(false)
   const [deepMatches, setDeepMatches] = useState<FileSearchMatch[]>([])
   const [deepSearching, setDeepSearching] = useState(false)
@@ -241,6 +249,31 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
     if (!q) return sessionDiffs
     return sessionDiffs.filter((item) => item.relPath.toLowerCase().includes(q))
   }, [effectiveChangedOnly, sessionDiffs, searchQuery])
+
+  useEffect(() => {
+    setChangedVisibleLimit(VCS_CHANGE_LIST_PAGE_SIZE)
+  }, [projectId, searchQuery, effectiveChangedOnly])
+
+  const paginatedSessionDiffs = useMemo(
+    () => paginateChangeItems(filteredSessionDiffs, changedVisibleLimit),
+    [filteredSessionDiffs, changedVisibleLimit]
+  )
+
+  const handleExpandAllSessionDiffs = useCallback(() => {
+    if (!paginatedSessionDiffs.hasMore) return
+    const copy = buildExpandAllChangesConfirmCopy(
+      paginatedSessionDiffs.remainingCount,
+      paginatedSessionDiffs.totalCount
+    )
+    void confirmAction({
+      ...copy,
+      tone: 'primary'
+    }).then((confirmed) => {
+      if (confirmed) {
+        setChangedVisibleLimit(paginatedSessionDiffs.totalCount)
+      }
+    })
+  }, [paginatedSessionDiffs.hasMore, paginatedSessionDiffs.remainingCount, paginatedSessionDiffs.totalCount])
 
   const displayRows = useMemo(
     () =>
@@ -549,7 +582,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
               <div className="file-tree-deep-header">
                 当前会话变更文件总览 ({filteredSessionDiffs.length})
               </div>
-              {filteredSessionDiffs.map((item) => {
+              {paginatedSessionDiffs.visibleItems.map((item) => {
                 const fileName = item.relPath.split('/').pop() ?? item.relPath
                 const extTone = getFileExtensionTone(fileName)
                 const isActiveFile = activeFileRelPath === item.relPath
@@ -616,6 +649,28 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                   </div>
                 )
               })}
+              {paginatedSessionDiffs.hasMore && (
+                <div className="vcs-pagination-bar" role="region" aria-label="会话变更分页控制">
+                  <span className="vcs-pagination-meta">
+                    已显示 {paginatedSessionDiffs.visibleCount} / {paginatedSessionDiffs.totalCount} 项
+                  </span>
+                  <div className="vcs-pagination-actions">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setChangedVisibleLimit((prev) =>
+                          stepChangeListLimit(prev, paginatedSessionDiffs.totalCount)
+                        )
+                      }
+                    >
+                      显示更多（剩余 {paginatedSessionDiffs.remainingCount} 项）
+                    </button>
+                    <button type="button" className="ghost" onClick={handleExpandAllSessionDiffs}>
+                      展开全部
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )
         ) : rootLoading ? (
@@ -1444,7 +1499,8 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }} title={file.relPath}>
           {file.relPath}{' '}
           <span style={{ color: 'var(--text-2)' }}>
-            ({file.lineCount} 行 · {file.lineEnding})
+            ({file.lineCount} 行 · {file.lineEnding}
+            {file.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding.toUpperCase()}` : ''})
           </span>
         </span>
         <div className="workbench-subbar-actions">

@@ -62,6 +62,164 @@ const GIT_GROUP_ORDER: Array<{ group: VcsStatusGroupKey; label: string }> = [
   { group: 'untracked', label: '未跟踪 (Untracked)' }
 ]
 
+export const VCS_CHANGE_LIST_PAGE_SIZE = 200
+
+export interface PaginatedChangeSlice<T> {
+  visibleItems: T[]
+  totalCount: number
+  visibleCount: number
+  remainingCount: number
+  hasMore: boolean
+  nextBatchCount: number
+  pageSize: number
+}
+
+/**
+ * Slices an already-filtered change list by a bounded visible limit (default 200 items)
+ * to protect rendering responsiveness in large repositories.
+ */
+export function paginateChangeItems<T>(
+  items: readonly T[],
+  visibleLimit: number = VCS_CHANGE_LIST_PAGE_SIZE,
+  pageSize: number = VCS_CHANGE_LIST_PAGE_SIZE
+): PaginatedChangeSlice<T> {
+  const safePageSize = Math.max(1, Math.floor(pageSize))
+  const safeLimit = Number.isFinite(visibleLimit)
+    ? Math.max(safePageSize, Math.floor(visibleLimit))
+    : items.length
+  const totalCount = items.length
+  const visibleCount = Math.min(totalCount, safeLimit)
+  const remainingCount = Math.max(0, totalCount - visibleCount)
+  return {
+    visibleItems: visibleCount >= totalCount ? [...items] : items.slice(0, visibleCount),
+    totalCount,
+    visibleCount,
+    remainingCount,
+    hasMore: remainingCount > 0,
+    nextBatchCount: Math.min(safePageSize, remainingCount),
+    pageSize: safePageSize
+  }
+}
+
+export function stepChangeListLimit(
+  currentLimit: number,
+  totalCount: number,
+  pageSize: number = VCS_CHANGE_LIST_PAGE_SIZE
+): number {
+  const safePageSize = Math.max(1, Math.floor(pageSize))
+  const base = Number.isFinite(currentLimit) ? Math.max(safePageSize, Math.floor(currentLimit)) : safePageSize
+  const next = base + safePageSize
+  return totalCount > 0 ? Math.min(totalCount, next) : safePageSize
+}
+
+export interface FilterVcsStatusOptions {
+  query?: string
+  predicate?: (item: VcsFileStatus) => boolean
+}
+
+export function filterVcsStatusItems(
+  items: readonly VcsFileStatus[],
+  filterOrOpts: string | FilterVcsStatusOptions = ''
+): VcsFileStatus[] {
+  const opts: FilterVcsStatusOptions =
+    typeof filterOrOpts === 'string' ? { query: filterOrOpts } : filterOrOpts
+  const q = (opts.query ?? '').trim().toLowerCase()
+  const pred = opts.predicate
+  if (!q && !pred) return [...items]
+  return items.filter((item) => {
+    if (pred && !pred(item)) return false
+    if (!q) return true
+    return (
+      item.relPath.toLowerCase().includes(q) ||
+      (item.origPath ? item.origPath.toLowerCase().includes(q) : false)
+    )
+  })
+}
+
+export interface PaginatedVcsStatusResult {
+  rows: VcsStatusDisplayRow[]
+  visibleItems: VcsFileStatus[]
+  totalFilteredCount: number
+  visibleCount: number
+  remainingCount: number
+  hasMore: boolean
+  nextBatchCount: number
+  pageSize: number
+}
+
+/**
+ * Always filters across the FULL VCS status list first (and preserves Git group order),
+ * then paginates to `visibleLimit` items (default 200) before emitting display rows.
+ */
+export function buildPaginatedVcsStatusRows(
+  items: readonly VcsFileStatus[],
+  vcsKind: VcsKind,
+  filterOrOpts: string | FilterVcsStatusOptions = '',
+  visibleLimit: number = VCS_CHANGE_LIST_PAGE_SIZE,
+  pageSize: number = VCS_CHANGE_LIST_PAGE_SIZE
+): PaginatedVcsStatusResult {
+  const filtered = filterVcsStatusItems(items, filterOrOpts)
+  if (filtered.length === 0) {
+    const safePageSize = Math.max(1, Math.floor(pageSize))
+    return {
+      rows: [],
+      visibleItems: [],
+      totalFilteredCount: 0,
+      visibleCount: 0,
+      remainingCount: 0,
+      hasMore: false,
+      nextBatchCount: 0,
+      pageSize: safePageSize
+    }
+  }
+
+  let ordered: VcsFileStatus[]
+  if (vcsKind === 'git') {
+    const staged: VcsFileStatus[] = []
+    const unstaged: VcsFileStatus[] = []
+    const untracked: VcsFileStatus[] = []
+    for (const item of filtered) {
+      const group = classifyGitStatusGroup(item)
+      if (group === 'staged') staged.push(item)
+      else if (group === 'unstaged') unstaged.push(item)
+      else untracked.push(item)
+    }
+    ordered = [...staged, ...unstaged, ...untracked]
+  } else {
+    ordered = filtered
+  }
+
+  const page = paginateChangeItems(ordered, visibleLimit, pageSize)
+  const rows = buildVcsStatusRows(page.visibleItems, vcsKind, '')
+  return {
+    rows,
+    visibleItems: page.visibleItems,
+    totalFilteredCount: page.totalCount,
+    visibleCount: page.visibleCount,
+    remainingCount: page.remainingCount,
+    hasMore: page.hasMore,
+    nextBatchCount: page.nextBatchCount,
+    pageSize: page.pageSize
+  }
+}
+
+export function buildExpandAllChangesConfirmCopy(
+  remainingCount: number,
+  totalCount: number
+): {
+  title: string
+  message: string
+  confirmLabel: string
+  cancelLabel: string
+} {
+  return {
+    title: '确认展开全部变更文件',
+    message: `当前共有 ${totalCount} 个变更文件（还有 ${remainingCount} 项未展开）。一次性展开全部可能增加大仓库列表交互开销，确认继续吗？`,
+    confirmLabel: `展开全部 (${totalCount})`,
+    cancelLabel: '取消'
+  }
+}
+
 /**
  * Builds virtualizable display rows for VCS status items.
  * - Filters by `filterQuery` (case-insensitive substring across `relPath` and `origPath`).
@@ -73,14 +231,7 @@ export function buildVcsStatusRows(
   vcsKind: VcsKind,
   filterQuery = ''
 ): VcsStatusDisplayRow[] {
-  const q = filterQuery.trim().toLowerCase()
-  const filtered = q
-    ? items.filter(
-        (item) =>
-          item.relPath.toLowerCase().includes(q) ||
-          (item.origPath ? item.origPath.toLowerCase().includes(q) : false)
-      )
-    : items
+  const filtered = filterVcsStatusItems(items, filterQuery)
 
   if (filtered.length === 0) return []
 

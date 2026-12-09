@@ -1229,6 +1229,14 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               {relPath}
             </span>
             <span className="badge">{view.lineEnding}</span>
+            {view.encoding && view.encoding !== 'utf-8' && view.encoding !== 'binary' && (
+              <span
+                className="badge"
+                title={`检测到文本编码：${view.encoding.toUpperCase()}`}
+              >
+                {view.encoding.toUpperCase()}
+              </span>
+            )}
             <span className="badge">{displayHunkCount} Hunks</span>
             {eolBomInfo.isOnlyLineEndingOrBom && (
               <span
@@ -1529,6 +1537,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         <div className="diff-notice-banner diff-notice-success">
           <CheckCircle2 size={13} />
           <span>当前文件无未决改动（审阅已完成）。</span>
+        </div>
+      )}
+
+      {/* GB18030 Read-Only Encoding Notice */}
+      {!shouldSkipEditor && view.encoding === 'gb18030' && (
+        <div className="diff-notice-banner diff-notice-info">
+          <Info size={13} />
+          <span>
+            检测到 GB18030 / GBK 中文旧编码，已自动无乱码解码预览；为防止破坏原文件编码，仅支持只读 Diff 审阅。
+          </span>
         </div>
       )}
 

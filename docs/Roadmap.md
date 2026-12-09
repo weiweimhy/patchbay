@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 P8.6b`（`P8.6a` 已闭环；按序推进 **P8 双引擎协议深化与底盘防坑 → P9 审阅批注闭环与工作台效率升级 → R 发布前全量代码审查与质量收敛**）
-- **最新交接与增量基线**：[handoff/P8.6a-chat-review-polish.md](handoff/P8.6a-chat-review-polish.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `P8.6b` → `P9.1`–`P9.5` → `R1.1`–`R.FINAL`。
+- **当前阶段**：`待启动 P9.1`（`P8` 全部 7 项已于 `P8.6b` `[CHECKPOINT]` 闭环，可先执行人工抽检 `M-P8.1` 或直接推进 **P9 审阅批注闭环与工作台效率升级 → R 发布前全量代码审查与质量收敛**）
+- **最新交接与增量基线**：[handoff/P8.6b-dual-engine-protocol-and-p8-closure.md](handoff/P8.6b-dual-engine-protocol-and-p8-closure.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `P9.1`–`P9.5` → `R1.1`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -35,7 +35,7 @@
 | **P5** | 全工作台面板精修与视觉一致性 | 10 / 10 | `M-P5.1` 完成，待 `M-P5.2` | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 | **P6** | 深度体验升级与状态稳定性治理 | 9 / 9 | `M-P6.1` 完成，待 `M-P6.2` | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
-| **P8** | 双引擎协议深化、兼容加固与底层防坑 | 6 / 7 | 待 `M-P8.1` | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
+| **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 待 `M-P8.1` | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 0 / 6 | 待 `M-P9.1` | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 0 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
@@ -53,7 +53,7 @@
 - [x] **P8.4** Codex 协议深化与双引擎审阅/分叉/速度档对齐（Guardian `autoApprovalReview` 与 `fileChange/patchUpdated` 防御解析、原生 `thread/fork` 含 `lastTurnId`、`serviceTiers` 与 `reasoningSummary`） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.4-codex-deep-protocol-and-tiers.md)
 - [x] **P8.5** 工作台高频微调（终端 OSC 实时标题、设置页 `Ctrl+F` 聚焦高亮、超大非图片文件降级路径引用、运行中切模型提示、只读 CSV 表格 500 行分页与 Markdown 视图偏好记忆） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.5-workbench-micro-polish.md)
 - [x] **P8.6a** 对话流审阅体验四项打磨（Steer 分段与压缩期排队、冷启动 24h 中断会话恢复横幅、已完成/失败回合过程折叠保 `Ctrl+F` 展开、中止回合异步基线保 Diff 加固） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.6a-chat-review-polish.md)
-- [ ] **P8.6b** [CHECKPOINT] Git/Windows 底层防坑、200 行变更分页、单坏文件容错与 P8 回归收口（防 `gc` 锁仓、GB18030 解码、大小写改名回撤护栏、`SessionMessageStore` 降级与原子写） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **P8.6b** [CHECKPOINT] Git/Windows 底层防坑、200 行变更分页、单坏文件容错与 P8 回归收口（防 `gc` 锁仓、GB18030 解码、大小写改名回撤护栏、`SessionMessageStore` 降级与原子写） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.6b-dual-engine-protocol-and-p8-closure.md)
 
 ### P9：审阅批注闭环、跨会话全局检索与工作台效率守护 *(零新依赖 / 零 Schema 变更)*
 
