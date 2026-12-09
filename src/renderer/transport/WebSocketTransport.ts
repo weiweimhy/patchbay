@@ -1523,6 +1523,13 @@ export class WebSocketTransport implements IPatchbayTransport {
       input
     )
   focusPrimaryWindow = () => this.invokeRpc<void>('focusPrimaryWindow')
+  dispatchDiffReviewAction = (
+    input: Parameters<NonNullable<IPatchbayTransport['dispatchDiffReviewAction']>>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<NonNullable<IPatchbayTransport['dispatchDiffReviewAction']>>>>(
+      'dispatchDiffReviewAction',
+      input
+    )
 
   subscribeDesktopEvents = () => () => {}
 }

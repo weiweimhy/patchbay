@@ -66,6 +66,7 @@ import {
 } from './utils/chatPaneHelpers'
 import { getModalEscapeStackSize } from './utils/modalEscapeStack'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
+import { diffReviewCommentsStore } from './utils/diffReviewCommentsStore'
 
 function hasBlockingModalOpen(): boolean {
   if (getModalEscapeStackSize() > 0) return true
@@ -691,6 +692,35 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           await useWorkspaceStore.getState().selectSession(evt.sessionId)
         })().catch(() => {
           // Ignore stale notification clicks for deleted sessions
+        })
+        return
+      }
+      if (evt.type === 'diff-review.dispatch') {
+        void (async () => {
+          const ws = useWorkspaceStore.getState()
+          if (!ws.sessions.some((s) => s.id === evt.sessionId)) {
+            await ws.refreshWorkspace()
+          }
+          await useWorkspaceStore.getState().selectSession(evt.sessionId)
+          if (evt.mode === 'insert') {
+            diffReviewCommentsStore.getState().enqueueComposerAction({
+              projectId: evt.projectId,
+              sessionId: evt.sessionId,
+              mode: 'insert',
+              markdown: evt.markdown,
+              commentIds: evt.commentIds
+            })
+          } else {
+            diffReviewCommentsStore.getState().syncFromStorage()
+            pushToast({
+              id: 'diff-review-dispatched-from-detached',
+              tone: 'success',
+              message: `已收到独立审阅窗发送的 ${evt.commentIds.length} 条 Diff 审阅批注`,
+              durationMs: 2800
+            })
+          }
+        })().catch(() => {
+          // Ignore stale session dispatch errors
         })
       }
     })

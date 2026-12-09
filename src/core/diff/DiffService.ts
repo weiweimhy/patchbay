@@ -7,6 +7,7 @@ import type {
   DiffMutationResult,
   FileDiffSummary,
   FileDiffView,
+  ImageDiffPreview,
   VcsKind
 } from '@shared/types'
 import {
@@ -45,6 +46,68 @@ const LIST_DIFF_MAX_FILE_BYTES = 200 * 1024
 const LIST_DIFF_MAX_TOTAL_BYTES = 2 * 1024 * 1024
 const MAX_EXACT_COMPARE_BYTES = 20 * 1024 * 1024
 const COMPARE_CHUNK_BYTES = 64 * 1024
+export const IMAGE_DIFF_MAX_BYTES = 5 * 1024 * 1024
+
+const IMAGE_DIFF_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+}
+
+export function getImageDiffMimeType(relPath: string): string | null {
+  const ext = path.extname(relPath).toLowerCase()
+  return IMAGE_DIFF_MIME_BY_EXT[ext] ?? null
+}
+
+export function buildImageDiffPreview(
+  relPath: string,
+  baselineBuf: Buffer | null,
+  diskBuf: Buffer | null,
+  opts?: {
+    baselineBytes?: number
+    diskBytes?: number
+    maxBytes?: number
+    forceTooLarge?: boolean
+  }
+): ImageDiffPreview | undefined {
+  const mimeType = getImageDiffMimeType(relPath)
+  if (!mimeType) return undefined
+  const maxBytes = opts?.maxBytes ?? IMAGE_DIFF_MAX_BYTES
+  const isSvg = mimeType === 'image/svg+xml'
+  const beforeBytes = baselineBuf !== null ? baselineBuf.length : opts?.baselineBytes
+  const afterBytes = diskBuf !== null ? diskBuf.length : opts?.diskBytes
+  const exceedsLimit =
+    Boolean(opts?.forceTooLarge) ||
+    (beforeBytes !== undefined && beforeBytes > maxBytes) ||
+    (afterBytes !== undefined && afterBytes > maxBytes)
+
+  if (exceedsLimit) {
+    return {
+      beforeDataUrl: null,
+      afterDataUrl: null,
+      mimeType,
+      beforeBytes,
+      afterBytes,
+      tooLarge: true,
+      maxBytes,
+      isSvg
+    }
+  }
+
+  return {
+    beforeDataUrl: baselineBuf ? `data:${mimeType};base64,${baselineBuf.toString('base64')}` : null,
+    afterDataUrl: diskBuf ? `data:${mimeType};base64,${diskBuf.toString('base64')}` : null,
+    mimeType,
+    beforeBytes,
+    afterBytes,
+    tooLarge: false,
+    maxBytes,
+    isSvg
+  }
+}
 
 function areFilesByteEqualSync(pathA: string, pathB: string, maxBytes: number): boolean {
   let fdA: number | null = null
@@ -303,24 +366,94 @@ export class DiffService {
     const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
     const diskStat = fs.statSync(absPath, { throwIfNoEntry: false })
     const diskExists = diskStat?.isFile() === true
-    const summary = (state: DiffBaselineState, baselineBytes: number | undefined, diskBytes: number): FileDiffView => ({
-      relPath: normalized, baselineSource: opts.source, baselineState: state, baselineExists: state === 'snapshot',
-      diskExists, contentOmitted: true, baselineBytes, diskBytes, baselineContent: '', diskContent: '',
-      diskSha256: '', diskMtimeMs: diskStat?.mtimeMs ?? null, isBinary: false, canMutate: false,
-      canRevert: false, canUndo: false, hunks: [], lineEnding: 'LF', externalConflict: false
-    })
-    if (opts.maxFullBytes !== undefined) {
-      let base: { size?: number; state: DiffBaselineState }
-      if (opts.source === 'session') {
-        base = opts.sessionId ? this.baselines.baselineInfo(opts.sessionId, normalized) : { size: 0, state: 'unavailable' }
-      } else {
-        const size = await this.vcs.baseSize(projectRoot, normalized, opts.vcsKind)
-        base = { size: size ?? undefined, state: size !== null ? 'snapshot' : 'unavailable' }
+    const imageMimeType = getImageDiffMimeType(normalized)
+    const isRasterImage = Boolean(imageMimeType && imageMimeType !== 'image/svg+xml')
+    const isSvgImage = imageMimeType === 'image/svg+xml'
+    const resolveCanUndo = () =>
+      opts.source === 'session'
+        ? this.canUndo(opts.sessionId, normalized)
+        : this.canUndoVcs(projectRoot, normalized)
+    const resolveLatestUndoId = () =>
+      opts.source === 'session'
+        ? this.latestUndoId(opts.sessionId, normalized)
+        : this.latestUndoIdVcs(projectRoot, normalized)
+
+    const summary = (state: DiffBaselineState, baselineBytes: number | undefined, diskBytes: number): FileDiffView => {
+      const effectiveMaxBytes =
+        opts.maxFullBytes !== undefined
+          ? Math.min(IMAGE_DIFF_MAX_BYTES, opts.maxFullBytes)
+          : IMAGE_DIFF_MAX_BYTES
+      const imageDiff = imageMimeType
+        ? buildImageDiffPreview(normalized, null, null, {
+            baselineBytes: state === 'snapshot' ? baselineBytes : undefined,
+            diskBytes: diskExists ? diskBytes : undefined,
+            maxBytes: effectiveMaxBytes,
+            forceTooLarge: true
+          })
+        : undefined
+      return {
+        relPath: normalized, baselineSource: opts.source, baselineState: state, baselineExists: state === 'snapshot',
+        diskExists, contentOmitted: true, baselineBytes, diskBytes, baselineContent: '', diskContent: '',
+        diskSha256: '', diskMtimeMs: diskStat?.mtimeMs ?? null, isBinary: isRasterImage, canMutate: false,
+        canRevert: false, canUndo: false, hunks: [], lineEnding: 'LF', externalConflict: false,
+        ...(imageDiff ? { imageDiff } : {})
       }
+    }
+
+    const resolvePreReadBaseInfo = async (): Promise<{ size?: number; state: DiffBaselineState }> => {
+      if (opts.source === 'session') {
+        return opts.sessionId
+          ? this.baselines.baselineInfo(opts.sessionId, normalized)
+          : { size: 0, state: 'unavailable' }
+      }
+      const size = await this.vcs.baseSize(projectRoot, normalized, opts.vcsKind)
+      return { size: size ?? undefined, state: size !== null ? 'snapshot' : 'unavailable' }
+    }
+
+    if (opts.maxFullBytes !== undefined) {
+      const base = await resolvePreReadBaseInfo()
       if (Math.max(diskStat?.size ?? 0, base.size ?? 0) > opts.maxFullBytes) {
         return summary(base.state, base.size, diskStat?.size ?? 0)
       }
     }
+
+    // Hard 5MB per-side memory guard for raster images before reading bytes into memory.
+    if (isRasterImage) {
+      const base = await resolvePreReadBaseInfo()
+      const diskSize = diskExists ? (diskStat?.size ?? 0) : 0
+      const baseSize = base.state === 'snapshot' ? base.size : undefined
+      if (diskSize > IMAGE_DIFF_MAX_BYTES || (baseSize !== undefined && baseSize > IMAGE_DIFF_MAX_BYTES)) {
+        return {
+          relPath: normalized,
+          baselineSource: opts.source,
+          baselineState: base.state,
+          baselineContent: '',
+          diskContent: '',
+          baselineExists: base.state === 'snapshot',
+          diskExists,
+          baselineBytes: baseSize,
+          diskBytes: diskExists ? diskSize : undefined,
+          isBinary: true,
+          encoding: 'binary',
+          imageDiff: buildImageDiffPreview(normalized, null, null, {
+            baselineBytes: baseSize,
+            diskBytes: diskExists ? diskSize : undefined,
+            forceTooLarge: true
+          }),
+          canMutate: false,
+          canRevert: false,
+          diskSha256: '',
+          baselineSha256: undefined,
+          latestUndoId: resolveLatestUndoId(),
+          lineEnding: 'LF',
+          hunks: [],
+          externalConflict: false,
+          canUndo: resolveCanUndo(),
+          diskMtimeMs: diskStat?.mtimeMs ?? null
+        }
+      }
+    }
+
     const diskBuf = diskExists ? fs.readFileSync(absPath) : null
     const diskSha256 = sha256Buffer(diskBuf)
     const diskMtimeMs = diskExists ? fs.statSync(absPath).mtimeMs : null
@@ -368,13 +501,15 @@ export class DiffService {
     }
     const diskDecoded = decodeTextBuffer(diskBuf)
     const baselineDecoded = decodeTextBuffer(baselineBuf)
-    const isBinary = diskDecoded.isBinary || baselineDecoded.isBinary
-    const encoding = resolveCombinedEncoding(
-      diskBuf,
-      diskDecoded.encoding,
-      baselineBuf,
-      baselineDecoded.encoding
-    )
+    const isBinary = isRasterImage || diskDecoded.isBinary || baselineDecoded.isBinary
+    const encoding = isRasterImage
+      ? 'binary'
+      : resolveCombinedEncoding(
+          diskBuf,
+          diskDecoded.encoding,
+          baselineBuf,
+          baselineDecoded.encoding
+        )
     const isNonUtf8Text = !isBinary && encoding === 'gb18030'
     const diskContent = !isBinary && diskBuf ? diskDecoded.content : ''
     const baselineContent = !isBinary && baselineBuf ? baselineDecoded.content : ''
@@ -390,14 +525,12 @@ export class DiffService {
       opts.source === 'session'
         ? canMutate
         : !isBinary && !isNonUtf8Text && baselineState === 'snapshot'
-    const canUndo =
-      opts.source === 'session'
-        ? this.canUndo(opts.sessionId, normalized)
-        : this.canUndoVcs(projectRoot, normalized)
-    const latestUndoId =
-      opts.source === 'session'
-        ? this.latestUndoId(opts.sessionId, normalized)
-        : this.latestUndoIdVcs(projectRoot, normalized)
+    const canUndo = resolveCanUndo()
+    const latestUndoId = resolveLatestUndoId()
+    const imageDiff =
+      imageMimeType && (!isSvgImage || !isBinary)
+        ? buildImageDiffPreview(normalized, baselineBuf, diskBuf)
+        : undefined
 
     return {
       relPath: normalized,
@@ -407,8 +540,11 @@ export class DiffService {
       diskContent,
       baselineExists,
       diskExists,
+      baselineBytes: baselineBuf !== null ? baselineBuf.length : undefined,
+      diskBytes: diskBuf !== null ? diskBuf.length : undefined,
       isBinary,
       encoding,
+      ...(imageDiff ? { imageDiff } : {}),
       canMutate,
       canRevert,
       diskSha256,

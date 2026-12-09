@@ -7,15 +7,23 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Code2,
   Copy,
   ExternalLink,
+  Eye,
   FileWarning,
   FoldVertical,
   FolderSearch,
+  Image as ImageIcon,
   Info,
+  MessageSquarePlus,
+  MessageSquareText,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
+  Trash2,
   Undo2,
   WrapText,
   X
@@ -32,7 +40,13 @@ import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemi
 import { getOriginalDoc, originalDocChangeEffect, unifiedMergeView } from '@codemirror/merge'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
-import type { DiffBaselineSource, DiffHunk, FileDiffSummary, FileDiffView } from '@shared/types'
+import type {
+  DiffBaselineSource,
+  DiffHunk,
+  DiffReviewDispatchMode,
+  FileDiffSummary,
+  FileDiffView
+} from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -66,6 +80,20 @@ import {
   stepHunkIndex
 } from '../utils/workbenchHelpers'
 import { resolveDiffNavigationShortcut } from '../utils/workbenchShortcuts'
+import {
+  diffReviewCommentsStore,
+  formatCommentLineRange,
+  formatDiffReviewCommentsMarkdown,
+  formatImageByteDelta,
+  normalizeReviewFilePath,
+  reconcileDiffCommentLocation,
+  resolveSvgDiffCapabilities,
+  shouldIgnoreDiffCommentKeyEvent,
+  useDiffReviewCommentsStore,
+  type DiffReviewComment,
+  type SvgDiffViewMode
+} from '../utils/diffReviewCommentsStore'
+import { filterOutTestFiles, countTestFiles } from '../utils/vcsUiHelpers'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 
 const setFocusLineEffect = StateEffect.define<number | null>()
@@ -74,6 +102,7 @@ interface InlineHunkActionCallbacks {
   onSelectHunk: (idx: number) => void
   onAcceptHunk: (hunk: DiffHunk, idx: number) => void
   onRevertHunk: (hunk: DiffHunk, idx: number) => void
+  onAnnotateHunk?: (hunk: DiffHunk) => void
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -227,6 +256,24 @@ function renderInlineHunkBarDOM(
     actions.appendChild(acceptBtn)
   }
 
+  const commentBtn = document.createElement('button')
+  commentBtn.type = 'button'
+  commentBtn.className = 'cm-inline-hunk-btn cm-inline-hunk-btn--comment'
+  commentBtn.title = `对改动块 #${hunk.index + 1} 添加审阅批注`
+  commentBtn.setAttribute('aria-label', `对改动块 #${hunk.index + 1} 添加审阅批注`)
+  const commentLabel = document.createElement('span')
+  commentLabel.textContent = '批注'
+  commentBtn.appendChild(commentLabel)
+  commentBtn.addEventListener('mousedown', (e) => {
+    e.stopPropagation()
+  })
+  commentBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    callbacksRef.current.onAnnotateHunk?.(hunk)
+  })
+  actions.appendChild(commentBtn)
+
   capsule.appendChild(actions)
   inner.appendChild(capsule)
   bar.appendChild(inner)
@@ -274,13 +321,21 @@ function hasBlockingModalOverlay(ownEscapeLayerCount: number): boolean {
 }
 
 interface CodeMirrorDiffViewProps {
+  projectId?: string | null
   relPath: string
   view: FileDiffView
   readOnlyCommitDiff?: boolean
+  isDetachedWindow?: boolean
   sessionId?: string | null
   sessionTitle?: string | null
   sessionChangedFiles?: readonly FileDiffSummary[]
   onSelectChangedFile?: (relPath: string, entryHunk?: 'first' | 'last') => void | Promise<void>
+  onOpenCommentFile?: (relPath: string) => void | Promise<void>
+  onDispatchReviewComments?: (
+    mode: DiffReviewDispatchMode,
+    markdown: string,
+    commentIds: string[]
+  ) => Promise<boolean> | boolean
   entryHunk?: 'first' | 'last'
   onEntryHunkConsumed?: () => void
   lineWrap?: boolean
@@ -324,13 +379,17 @@ function isDiffRootVisible(root: HTMLElement | null): boolean {
 }
 
 export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
+  projectId = null,
   relPath,
   view,
   readOnlyCommitDiff = false,
+  isDetachedWindow = false,
   sessionId,
   sessionTitle = null,
   sessionChangedFiles,
   onSelectChangedFile,
+  onOpenCommentFile,
+  onDispatchReviewComments,
   entryHunk,
   onEntryHunkConsumed,
   lineWrap = false,
@@ -395,6 +454,47 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const [actionError, setActionError] = useState<string | null>(null)
   const [activeHunkIndex, setActiveHunkIndex] = useState<number>(-1)
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
+  const [hideTestFilesInMenu, setHideTestFilesInMenu] = useState(false)
+
+  // Image & SVG dual-mode compare state (P9.1)
+  const [svgViewMode, setSvgViewMode] = useState<SvgDiffViewMode>('visual')
+  const [imageCompareMode, setImageCompareMode] = useState<'side-by-side' | 'toggle'>('side-by-side')
+  const [imageToggleSide, setImageToggleSide] = useState<'before' | 'after'>('after')
+
+  // Inline diff review comments state (P9.1)
+  const [commentComposer, setCommentComposer] = useState<{
+    editingId: string | null
+    startLine: number
+    endLine: number
+    lineSnippet: string
+    text: string
+  } | null>(null)
+  const [fileCommentsCollapsed, setFileCommentsCollapsed] = useState(false)
+  const [reviewPopoverOpen, setReviewPopoverOpen] = useState(false)
+  const [dispatchingComments, setDispatchingComments] = useState(false)
+  const reviewPopoverRef = useRef<HTMLDivElement | null>(null)
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const commentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
+  const projectComments = useMemo<DiffReviewComment[]>(
+    () => (projectId ? commentsByProject[projectId] ?? [] : []),
+    [projectId, commentsByProject]
+  )
+  const normalizedRelPath = useMemo(() => normalizeReviewFilePath(relPath), [relPath])
+  const fileComments = useMemo(
+    () => projectComments.filter((c) => normalizeReviewFilePath(c.filePath) === normalizedRelPath),
+    [projectComments, normalizedRelPath]
+  )
+  const projectCommentsByFile = useMemo(() => {
+    const map = new Map<string, DiffReviewComment[]>()
+    for (const c of projectComments) {
+      const fp = normalizeReviewFilePath(c.filePath)
+      const list = map.get(fp) ?? []
+      list.push(c)
+      map.set(fp, list)
+    }
+    return [...map.entries()]
+  }, [projectComments])
 
   // Read-only in-file search (Ctrl+F) & goto-line (Ctrl+G) state
   const [findOpen, setFindOpen] = useState(false)
@@ -406,17 +506,34 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
   const isContentOmitted = Boolean(view.contentOmitted)
   const isBinary = Boolean(view.isBinary)
-  const shouldSkipEditor = isContentOmitted || isBinary
+  const svgCaps = useMemo(
+    () =>
+      resolveSvgDiffCapabilities({
+        imageDiff: view.imageDiff,
+        svgViewMode,
+        isBinary,
+        isContentOmitted,
+        canMutate: Boolean(view.canMutate),
+        canRevert: Boolean(view.canRevert ?? view.canMutate)
+      }),
+    [view.imageDiff, svgViewMode, isBinary, isContentOmitted, view.canMutate, view.canRevert]
+  )
+  const showVisualImageDiff = svgCaps.showVisualImageDiff
+  const isSvgDualMode = svgCaps.isSvgDualMode
+  const shouldSkipEditor = isContentOmitted || isBinary || showVisualImageDiff
   const hunkCount = view.hunks.length
   const displayHunkCount = view.totalHunkCount ?? hunkCount
   const canMutateSession =
-    !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionId) && view.canMutate
+    !readOnlyCommitDiff &&
+    view.baselineSource === 'session' &&
+    Boolean(sessionId) &&
+    svgCaps.canMutateTextChunks
   const canAcceptDiff = canMutateSession
   const canRevertDiff =
     !readOnlyCommitDiff &&
     (canMutateSession ||
       (view.baselineSource === 'vcs' &&
-        Boolean(view.canRevert) &&
+        svgCaps.canRevertTextChunks &&
         Boolean(onRevertHunk || onRevertAll)))
   const canActionDiff = canAcceptDiff || canRevertDiff
 
@@ -488,11 +605,163 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     })
   }, [findOpen, shouldSkipEditor, findQuery, findMode, findCaseSensitive, normalizedDiskText, totalDocLines])
 
-  // Reset active hunk index when file or baseline source changes
+  // Reset active hunk index & SVG visual mode when file or baseline source changes
   useEffect(() => {
     setActiveHunkIndex(-1)
     pendingAdvanceHunkRef.current = null
+    setSvgViewMode('visual')
+    setImageToggleSide('after')
+    setCommentComposer(null)
   }, [relPath, view.baselineSource])
+
+  // Close review comments popover on Escape or outside click
+  useEffect(() => {
+    if (!reviewPopoverOpen) return
+    const popEscape = pushModalEscape(() => setReviewPopoverOpen(false))
+    const onPointerDown = (e: MouseEvent) => {
+      if (!reviewPopoverRef.current?.contains(e.target as Node)) {
+        setReviewPopoverOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => {
+      popEscape()
+      window.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [reviewPopoverOpen])
+
+  // Close inline comment composer on Escape without closing outer modal/drawer
+  useEffect(() => {
+    if (!commentComposer) return
+    const popEscape = pushModalEscape(() => setCommentComposer(null))
+    const raf = window.requestAnimationFrame(() => {
+      commentTextareaRef.current?.focus()
+    })
+    return () => {
+      window.cancelAnimationFrame(raf)
+      popEscape()
+    }
+  }, [commentComposer])
+
+  const openCommentForRange = useCallback(
+    (startLine: number, endLine: number, snippetOverride?: string) => {
+      if (!projectId) {
+        pushToast({ message: '未关联项目，暂无法添加审阅批注', tone: 'warn', durationMs: 2400 })
+        return
+      }
+      const docLines = normalizedDiskText ? normalizedDiskText.split('\n') : ['']
+      const maxLine = Math.max(1, docLines.length)
+      const safeStart = Math.min(Math.max(1, Math.floor(startLine)), maxLine)
+      const safeEnd = Math.min(Math.max(safeStart, Math.floor(endLine)), maxLine)
+      const snippet =
+        snippetOverride !== undefined
+          ? snippetOverride
+          : docLines.slice(safeStart - 1, Math.min(safeEnd, safeStart + 5)).join('\n')
+      setCommentComposer({
+        editingId: null,
+        startLine: safeStart,
+        endLine: safeEnd,
+        lineSnippet: snippet,
+        text: ''
+      })
+    },
+    [projectId, normalizedDiskText]
+  )
+
+  const openCommentFromSelection = useCallback(() => {
+    const editorView = editorViewRef.current
+    if (editorView && editorView.state.doc.lines > 0) {
+      const sel = editorView.state.selection.main
+      const fromLine = editorView.state.doc.lineAt(sel.from).number
+      const toLine = editorView.state.doc.lineAt(sel.to).number
+      if (sel.from !== sel.to) {
+        openCommentForRange(fromLine, toLine)
+        return
+      }
+      if (fromLine > 1 || activeHunkIndex < 0) {
+        openCommentForRange(fromLine, fromLine)
+        return
+      }
+    }
+    const anchorLine =
+      (activeHunkIndex >= 0 ? view.hunks[activeHunkIndex]?.newStart : undefined) ??
+      view.hunks[0]?.newStart ??
+      1
+    openCommentForRange(anchorLine, anchorLine)
+  }, [activeHunkIndex, view.hunks, openCommentForRange])
+
+  const openCommentForLineRef = useRef(openCommentForRange)
+  openCommentForLineRef.current = openCommentForRange
+
+  const handleSaveCommentComposer = useCallback(() => {
+    if (!projectId || !commentComposer) return
+    const trimmed = commentComposer.text.trim()
+    if (!trimmed) {
+      pushToast({ message: '请输入审阅批注内容后再保存', tone: 'warn', durationMs: 2200 })
+      return
+    }
+    if (commentComposer.editingId) {
+      diffReviewCommentsStore
+        .getState()
+        .updateComment(projectId, commentComposer.editingId, trimmed)
+      setCommentComposer(null)
+      setFileCommentsCollapsed(false)
+      return
+    }
+    const res = diffReviewCommentsStore.getState().addComment({
+      projectId,
+      filePath: relPath,
+      startLine: commentComposer.startLine,
+      endLine: commentComposer.endLine,
+      lineSnippet: commentComposer.lineSnippet,
+      comment: trimmed
+    })
+    if (!res.ok) {
+      pushToast({
+        message: res.error ?? '保存审阅批注失败',
+        tone: 'warn',
+        durationMs: 3000
+      })
+      return
+    }
+    setCommentComposer(null)
+    setFileCommentsCollapsed(false)
+  }, [projectId, commentComposer, relPath])
+
+  const handleDispatchComments = useCallback(
+    async (mode: DiffReviewDispatchMode) => {
+      if (!projectId || projectComments.length === 0 || dispatchingComments) return
+      const markdown = formatDiffReviewCommentsMarkdown(projectComments)
+      const ids = projectComments.map((c) => c.id)
+      if (!onDispatchReviewComments) {
+        pushToast({
+          message: '当前视图未绑定目标会话回发通道，批注草稿已保留',
+          tone: 'warn',
+          durationMs: 3000
+        })
+        return
+      }
+      setDispatchingComments(true)
+      try {
+        const ok = await onDispatchReviewComments(mode, markdown, ids)
+        if (ok) {
+          setReviewPopoverOpen(false)
+        }
+      } finally {
+        setDispatchingComments(false)
+      }
+    },
+    [projectId, projectComments, dispatchingComments, onDispatchReviewComments]
+  )
+
+  const reconciledFileComments = useMemo(
+    () =>
+      fileComments.map((item) => ({
+        item,
+        location: reconcileDiffCommentLocation(item, normalizedDiskText)
+      })),
+    [fileComments, normalizedDiskText]
+  )
 
   // Clamp activeHunkIndex whenever hunk list shrinks or empties
   useEffect(() => {
@@ -554,6 +823,21 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({ tabindex: '0', 'aria-label': 'Diff 正文' }),
+        EditorView.domEventHandlers({
+          click(event, viewInstance) {
+            const target = event.target as HTMLElement | null
+            const gutterEl = target?.closest?.('.cm-lineNumbers .cm-gutterElement')
+            if (!gutterEl) return false
+            const lineNum = Number.parseInt((gutterEl.textContent ?? '').trim(), 10)
+            if (!Number.isInteger(lineNum) || lineNum < 1 || lineNum > viewInstance.state.doc.lines) {
+              return false
+            }
+            event.preventDefault()
+            event.stopPropagation()
+            openCommentForLineRef.current(lineNum, lineNum)
+            return true
+          }
+        }),
         mergeCompartment.of(
           buildUnifiedMergeExtension(
             normalizeDocNewlines(initial.baselineContent),
@@ -902,7 +1186,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const restoreDiffFocusIfLost = useCallback(() => {
     const root = rootRef.current
     if (!root || !isDiffRootVisible(root)) return
-    const ownLayers = (findOpen ? 1 : 0) + (fileMenuOpen ? 1 : 0)
+    const ownLayers =
+      (findOpen ? 1 : 0) +
+      (fileMenuOpen ? 1 : 0) +
+      (reviewPopoverOpen ? 1 : 0) +
+      (commentComposer ? 1 : 0)
     if (hasBlockingModalOverlay(ownLayers)) return
     const activeEl = document.activeElement as HTMLElement | null
     const focusLostToBody =
@@ -919,7 +1207,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     if (focusLostToBody || focusOnDisabledOwnButton) {
       root.focus({ preventScroll: true })
     }
-  }, [findOpen, fileMenuOpen])
+  }, [findOpen, fileMenuOpen, reviewPopoverOpen, commentComposer])
 
   const runAction = useCallback(
     async (fn?: () => Promise<void> | void) => {
@@ -953,6 +1241,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       if (!onRevertHunk || !allowRevert) return
       setActiveHunkIndex(idx)
       void runAction(() => onRevertHunk(hunk.index))
+    },
+    onAnnotateHunk: (hunk) => {
+      const start = Math.max(1, hunk.newStart || 1)
+      const end = Math.max(start, start + Math.max(0, hunk.newLines - 1))
+      openCommentForRange(start, end)
     }
   }
 
@@ -963,8 +1256,13 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   )
 
   const changedFiles = !readOnlyCommitDiff && sessionChangedFiles ? sessionChangedFiles : []
-  const previousFile = resolveAdjacentDiffFile(changedFiles, relPath, 'prev')
-  const nextFile = resolveAdjacentDiffFile(changedFiles, relPath, 'next')
+  const menuTestFileCount = useMemo(() => countTestFiles(changedFiles), [changedFiles])
+  const visibleChangedFiles = useMemo(
+    () => filterOutTestFiles(changedFiles, hideTestFilesInMenu),
+    [changedFiles, hideTestFilesInMenu]
+  )
+  const previousFile = resolveAdjacentDiffFile(visibleChangedFiles, relPath, 'prev')
+  const nextFile = resolveAdjacentDiffFile(visibleChangedFiles, relPath, 'next')
   const stepChangedFile = useCallback((direction: 'prev' | 'next') => {
     const target = direction === 'next' ? nextFile : previousFile
     if (!target || !onSelectChangedFile) return
@@ -974,7 +1272,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
   // Tab is local to hunk review; F7 remains available outside the editor.
   useEffect(() => {
-    const ownLayers = (findOpen ? 1 : 0) + (fileMenuOpen ? 1 : 0)
+    const ownLayers =
+      (findOpen ? 1 : 0) +
+      (fileMenuOpen ? 1 : 0) +
+      (reviewPopoverOpen ? 1 : 0) +
+      (commentComposer ? 1 : 0)
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return
@@ -1158,6 +1460,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     shouldSkipEditor,
     findOpen,
     fileMenuOpen,
+    reviewPopoverOpen,
+    commentComposer,
     openFindBar,
     canActionDiff,
     canAcceptDiff,
@@ -1205,12 +1509,12 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     1
 
   const currentChangedIdx = useMemo(() => {
-    if (changedFiles.length === 0) return -1
+    if (visibleChangedFiles.length === 0) return -1
     const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
-    return changedFiles.findIndex(
+    return visibleChangedFiles.findIndex(
       (item) => item.relPath.replace(/\\/g, '/').replace(/^\/+/, '') === norm
     )
-  }, [changedFiles, relPath])
+  }, [visibleChangedFiles, relPath])
 
   return (
     <div ref={rootRef} className="diff-view-root" data-diff-view="1" tabIndex={-1}>
@@ -1278,8 +1582,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                   <span>
                     变更{' '}
                     {currentChangedIdx >= 0
-                      ? `${currentChangedIdx + 1}/${changedFiles.length}`
-                      : `(${changedFiles.length})`}
+                      ? `${currentChangedIdx + 1}/${visibleChangedFiles.length}`
+                      : `(${visibleChangedFiles.length})`}
                   </span>
                   <ChevronDown size={11} />
                 </button>
@@ -1297,44 +1601,219 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 {fileMenuOpen && (
                   <div className="diff-file-switcher-menu" role="menu" aria-label="当前会话变更文件列表">
                     <div className="diff-file-switcher-menu-header">
-                      当前会话变更文件 ({changedFiles.length})
+                      <span>
+                        当前会话变更文件 ({visibleChangedFiles.length}
+                        {hideTestFilesInMenu && menuTestFileCount > 0 ? `/${changedFiles.length}` : ''})
+                      </span>
+                      {menuTestFileCount > 0 && (
+                        <button
+                          type="button"
+                          className={`ghost diff-hide-tests-chip ${hideTestFilesInMenu ? 'is-active' : ''}`}
+                          aria-pressed={hideTestFilesInMenu}
+                          title={`切换隐藏测试文件（共 ${menuTestFileCount} 个测试文件）`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setHideTestFilesInMenu((v) => !v)
+                          }}
+                        >
+                          隐藏测试 ({menuTestFileCount})
+                        </button>
+                      )}
                     </div>
                     <div className="diff-file-switcher-menu-list">
-                      {changedFiles.map((item) => {
-                        const isCurrent = item.relPath === relPath
-                        return (
+                      {visibleChangedFiles.length === 0 ? (
+                        <div className="diff-file-switcher-empty">
+                          当前变更均为测试文件
+                        </div>
+                      ) : (
+                        visibleChangedFiles.map((item) => {
+                          const isCurrent = item.relPath === relPath
+                          return (
+                            <button
+                              key={item.relPath}
+                              type="button"
+                              role="menuitem"
+                              className={`diff-file-switcher-item ${isCurrent ? 'active' : ''}`}
+                              title={item.relPath}
+                              onClick={() => {
+                                setFileMenuOpen(false)
+                                void runAction(() => onSelectChangedFile(item.relPath))
+                              }}
+                            >
+                              <span className="ellipsis diff-file-switcher-path">{item.relPath}</span>
+                              <span className="diff-file-switcher-stats">
+                                {item.statsSkipped ? (
+                                  <span className="badge">大文件</span>
+                                ) : !item.hasBaseline ? (
+                                  <span
+                                    className="badge"
+                                    title="并发修改或缺少会话基线，仅只读审阅"
+                                  >
+                                    只读
+                                  </span>
+                                ) : (
+                                  <>
+                                    <span className="diff-stat-add">+{item.addedLineCount}</span>
+                                    <span className="diff-stat-del">-{item.removedLineCount}</span>
+                                  </>
+                                )}
+                              </span>
+                            </button>
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isSvgDualMode && (
+              <div
+                className="mode-lock diff-svg-mode-switch"
+                role="group"
+                aria-label="SVG Diff 视图模式切换"
+                data-testid="svg-diff-mode-switch"
+              >
+                <button
+                  type="button"
+                  className={svgViewMode === 'visual' ? 'active' : ''}
+                  aria-pressed={svgViewMode === 'visual'}
+                  title="安全隔离的 SVG 视觉对比（禁用文本逐块写回）"
+                  onClick={() => setSvgViewMode('visual')}
+                >
+                  <Eye size={12} />
+                  <span>视觉对比</span>
+                </button>
+                <button
+                  type="button"
+                  className={svgViewMode === 'source' ? 'active' : ''}
+                  aria-pressed={svgViewMode === 'source'}
+                  title="切换为源码内联 Diff（支持逐块接受 / 撤回与行内批注）"
+                  onClick={() => setSvgViewMode('source')}
+                >
+                  <Code2 size={12} />
+                  <span>源码 Diff</span>
+                </button>
+              </div>
+            )}
+
+            {projectId && !shouldSkipEditor && (
+              <button
+                type="button"
+                className={`ghost diff-add-comment-btn ${commentComposer ? 'is-active' : ''}`}
+                title="对当前行或选中代码行添加审阅批注（也可直接点击左侧行号）"
+                aria-label="添加行内审阅批注"
+                onClick={openCommentFromSelection}
+              >
+                <MessageSquarePlus size={12} />
+                <span>批注</span>
+              </button>
+            )}
+
+            {projectId && projectComments.length > 0 && (
+              <div ref={reviewPopoverRef} className="diff-review-capsule-wrap">
+                <button
+                  type="button"
+                  className={`diff-review-capsule ${reviewPopoverOpen ? 'is-active' : ''}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={reviewPopoverOpen}
+                  title={`查看并回发当前项目的 ${projectComments.length} 条待发 Diff 审阅批注`}
+                  onClick={() => setReviewPopoverOpen((v) => !v)}
+                >
+                  <MessageSquareText size={12} />
+                  <span>待发批注 ({projectComments.length})</span>
+                </button>
+
+                {reviewPopoverOpen && (
+                  <div
+                    className="diff-review-popover"
+                    role="dialog"
+                    aria-label="待发 Diff 审阅批注汇总"
+                  >
+                    <div className="diff-review-popover-header">
+                      <span>待发审阅批注 ({projectComments.length})</span>
+                      <button
+                        type="button"
+                        className="ghost diff-review-clear-btn"
+                        disabled={dispatchingComments}
+                        onClick={() => {
+                          diffReviewCommentsStore.getState().clearProjectComments(projectId)
+                          setReviewPopoverOpen(false)
+                        }}
+                      >
+                        清空全部
+                      </button>
+                    </div>
+                    <div className="diff-review-popover-list">
+                      {projectCommentsByFile.map(([file, items]) => (
+                        <div key={file} className="diff-review-popover-group">
                           <button
-                            key={item.relPath}
                             type="button"
-                            role="menuitem"
-                            className={`diff-file-switcher-item ${isCurrent ? 'active' : ''}`}
-                            title={item.relPath}
+                            className="diff-review-popover-file"
+                            title={`打开 ${file} 的 Diff`}
                             onClick={() => {
-                              setFileMenuOpen(false)
-                              void runAction(() => onSelectChangedFile(item.relPath))
+                              setReviewPopoverOpen(false)
+                              if (file !== normalizedRelPath) {
+                                void onOpenCommentFile?.(file)
+                              }
                             }}
                           >
-                            <span className="ellipsis diff-file-switcher-path">{item.relPath}</span>
-                            <span className="diff-file-switcher-stats">
-                              {item.statsSkipped ? (
-                                <span className="badge">大文件</span>
-                              ) : !item.hasBaseline ? (
-                                <span
-                                  className="badge"
-                                  title="并发修改或缺少会话基线，仅只读审阅"
-                                >
-                                  只读
-                                </span>
-                              ) : (
-                                <>
-                                  <span className="diff-stat-add">+{item.addedLineCount}</span>
-                                  <span className="diff-stat-del">-{item.removedLineCount}</span>
-                                </>
-                              )}
-                            </span>
+                            <span className="ellipsis">{file}</span>
+                            <span className="badge">{items.length}</span>
                           </button>
-                        )
-                      })}
+                          {items.map((c) => (
+                            <div key={c.id} className="diff-review-popover-item">
+                              <div className="diff-review-popover-item-head">
+                                <span className="badge">
+                                  {formatCommentLineRange(c.startLine, c.endLine)}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn-sm"
+                                  title="删除此批注"
+                                  aria-label="删除此批注"
+                                  onClick={() =>
+                                    diffReviewCommentsStore.getState().removeComment(projectId, c.id)
+                                  }
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </div>
+                              <p className="diff-review-popover-item-text">{c.comment}</p>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="diff-review-popover-actions">
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={dispatchingComments}
+                        title={
+                          isDetachedWindow
+                            ? '将全部待发批注汇总插入主窗口目标会话输入框'
+                            : '将全部待发批注汇总插入当前会话输入框'
+                        }
+                        onClick={() => void handleDispatchComments('insert')}
+                      >
+                        汇总插入输入框
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={dispatchingComments}
+                        title={
+                          isDetachedWindow
+                            ? '将全部待发批注一键发送给主窗口当前项目活跃会话'
+                            : '将全部待发批注一键发送给当前会话'
+                        }
+                        onClick={() => void handleDispatchComments('send')}
+                      >
+                        <Send size={12} />
+                        <span>{dispatchingComments ? '发送中…' : '一键发送给当前会话'}</span>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1633,8 +2112,347 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         </div>
       )}
 
-      {/* Binary File Card OR Large-File Content Omitted Card OR Full-File Inline Diff Surface */}
-      {isBinary ? (
+      {/* Inline Diff Review Comment Composer Card (IME-safe, Escape closes card only) */}
+      {projectId && commentComposer && !shouldSkipEditor && (
+        <div
+          className="diff-comment-editor"
+          role="region"
+          aria-label="行内审阅批注输入卡片"
+        >
+          <div className="diff-comment-editor-head">
+            <span className="diff-comment-editor-loc">
+              <MessageSquarePlus size={12} />
+              <span>
+                {commentComposer.editingId ? '编辑审阅批注' : '添加审阅批注'} ·{' '}
+                <code>
+                  {relPath}:{formatCommentLineRange(commentComposer.startLine, commentComposer.endLine)}
+                </code>
+              </span>
+            </span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="取消 (Esc)"
+              aria-label="取消审阅批注"
+              onClick={() => setCommentComposer(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+          {commentComposer.lineSnippet.trim() && (
+            <pre className="diff-comment-snippet">{commentComposer.lineSnippet}</pre>
+          )}
+          <textarea
+            ref={commentTextareaRef}
+            rows={2}
+            className="diff-comment-textarea"
+            placeholder="输入针对此代码行的修改建议（Ctrl+Enter 保存，Esc 取消）..."
+            value={commentComposer.text}
+            onChange={(e) =>
+              setCommentComposer((prev) => (prev ? { ...prev, text: e.target.value } : null))
+            }
+            onKeyDown={(e) => {
+              if (shouldIgnoreDiffCommentKeyEvent(e.nativeEvent)) return
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setCommentComposer(null)
+                return
+              }
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault()
+                e.stopPropagation()
+                handleSaveCommentComposer()
+              }
+            }}
+          />
+          <div className="diff-comment-editor-actions">
+            <span className="diff-comment-editor-hint">草稿自动跨窗持久化，刷新 Diff 不丢失</span>
+            <div className="diff-comment-editor-btns">
+              <button type="button" className="ghost" onClick={() => setCommentComposer(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={!commentComposer.text.trim()}
+                onClick={handleSaveCommentComposer}
+              >
+                {commentComposer.editingId ? '保存修改' : '保存批注'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Per-File Pending Review Comments Strip */}
+      {projectId && reconciledFileComments.length > 0 && !shouldSkipEditor && (
+        <div className="diff-file-comments-bar" role="region" aria-label="本文件待发审阅批注">
+          <div className="diff-file-comments-head">
+            <button
+              type="button"
+              className="ghost diff-file-comments-toggle"
+              aria-expanded={!fileCommentsCollapsed}
+              onClick={() => setFileCommentsCollapsed((v) => !v)}
+            >
+              <MessageSquareText size={12} />
+              <span>本文件批注 ({reconciledFileComments.length})</span>
+              {fileCommentsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            </button>
+            <div className="diff-file-comments-head-actions">
+              <button
+                type="button"
+                className="ghost"
+                disabled={dispatchingComments}
+                onClick={() => void handleDispatchComments('insert')}
+              >
+                插入输入框
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={dispatchingComments}
+                onClick={() => void handleDispatchComments('send')}
+              >
+                <Send size={11} />
+                <span>发送全部 ({projectComments.length})</span>
+              </button>
+            </div>
+          </div>
+          {!fileCommentsCollapsed && (
+            <div className="diff-file-comments-list">
+              {reconciledFileComments.map(({ item, location }) => (
+                <div key={item.id} className="diff-file-comment-row">
+                  <button
+                    type="button"
+                    className="badge diff-comment-loc-btn"
+                    title={
+                      location.snippetMatched
+                        ? location.drifted
+                          ? `原行 ${formatCommentLineRange(item.startLine, item.endLine)}，刷新后定位至 ${formatCommentLineRange(location.anchorStartLine, location.anchorEndLine)}（点击跳转）`
+                          : `跳转到 ${formatCommentLineRange(location.anchorStartLine, location.anchorEndLine)}`
+                        : '原代码行已变动，保留摘录引用（点击跳转附近行）'
+                    }
+                    onClick={() => scrollToDocLine(location.anchorStartLine, true)}
+                  >
+                    {formatCommentLineRange(location.anchorStartLine, location.anchorEndLine)}
+                    {!location.snippetMatched ? ' · 已变动' : location.drifted ? ' · 已追踪' : ''}
+                  </button>
+                  <span className="diff-file-comment-body" title={item.comment}>
+                    {item.comment}
+                  </span>
+                  <div className="diff-file-comment-actions">
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-sm"
+                      title="编辑此批注"
+                      aria-label="编辑此批注"
+                      onClick={() =>
+                        setCommentComposer({
+                          editingId: item.id,
+                          startLine: item.startLine,
+                          endLine: item.endLine,
+                          lineSnippet: item.lineSnippet,
+                          text: item.comment
+                        })
+                      }
+                    >
+                      <Pencil size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-sm"
+                      title="删除此批注"
+                      aria-label="删除此批注"
+                      onClick={() =>
+                        diffReviewCommentsStore.getState().removeComment(projectId, item.id)
+                      }
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Visual Image / SVG Diff Surface OR Binary File Card OR Large-File Content Omitted Card OR Full-File Inline Diff Surface */}
+      {showVisualImageDiff && view.imageDiff ? (
+        <div className="diff-image-compare" data-testid="diff-image-compare">
+          <div className="diff-image-compare-bar">
+            <div className="diff-image-compare-meta">
+              <ImageIcon size={13} />
+              <span className="badge">{view.imageDiff.mimeType.replace('image/', '').toUpperCase()}</span>
+              <span className="diff-image-size-delta">
+                {formatImageByteDelta(view.imageDiff.beforeBytes, view.imageDiff.afterBytes)}
+              </span>
+              {isSvgDualMode && (
+                <span className="diff-image-svg-guard-hint">
+                  安全 &lt;img&gt; 隔离渲染 · 视觉态已禁用文本逐块写回
+                </span>
+              )}
+            </div>
+            {!view.imageDiff.tooLarge && (
+              <div className="mode-lock diff-image-layout-switch" role="group" aria-label="图片对比模式">
+                <button
+                  type="button"
+                  className={imageCompareMode === 'side-by-side' ? 'active' : ''}
+                  aria-pressed={imageCompareMode === 'side-by-side'}
+                  onClick={() => setImageCompareMode('side-by-side')}
+                >
+                  并排
+                </button>
+                <button
+                  type="button"
+                  className={imageCompareMode === 'toggle' ? 'active' : ''}
+                  aria-pressed={imageCompareMode === 'toggle'}
+                  onClick={() => setImageCompareMode('toggle')}
+                >
+                  切换
+                </button>
+              </div>
+            )}
+          </div>
+
+          {view.imageDiff.tooLarge ? (
+            <div className="diff-omitted-wrap">
+              <div className="diff-omitted-card">
+                <div className="diff-omitted-icon">
+                  <FileWarning size={26} />
+                </div>
+                <h4 className="diff-omitted-title">图片超出 5MB 预览上限</h4>
+                <p className="diff-omitted-desc">
+                  为避免大体积图片占用过高内存，单边超过{' '}
+                  {formatByteSize(view.imageDiff.maxBytes ?? 5 * 1024 * 1024)} 的图片不直接渲染预览。
+                </p>
+                <div className="diff-omitted-meta">
+                  <div className="diff-omitted-metric">
+                    <span className="diff-omitted-metric-label">变更前体积</span>
+                    <strong>{formatByteSize(view.imageDiff.beforeBytes)}</strong>
+                  </div>
+                  <div className="diff-omitted-metric">
+                    <span className="diff-omitted-metric-label">变更后体积</span>
+                    <strong>{formatByteSize(view.imageDiff.afterBytes)}</strong>
+                  </div>
+                </div>
+                <div className="diff-omitted-actions">
+                  {isSvgDualMode && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => setSvgViewMode('source')}
+                    >
+                      <Code2 size={13} />
+                      切换源码 Diff
+                    </button>
+                  )}
+                  {onOpenInExternalIde && (
+                    <button
+                      type="button"
+                      className={isSvgDualMode ? undefined : 'primary'}
+                      disabled={busy || !allowExternalIde}
+                      onClick={() => {
+                        if (!allowExternalIde) return
+                        onOpenInExternalIde(1)
+                      }}
+                    >
+                      <ExternalLink size={13} />
+                      在外部 IDE 中打开
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : imageCompareMode === 'side-by-side' ? (
+            <div className="diff-image-side-grid">
+              <div className="diff-image-panel">
+                <div className="diff-image-panel-head">
+                  <span>变更前 ({view.baselineSource === 'session' ? 'Baseline' : 'VCS HEAD/BASE'})</span>
+                  <span className="diff-image-panel-bytes">
+                    {formatByteSize(view.imageDiff.beforeBytes)}
+                  </span>
+                </div>
+                <div className="diff-image-stage">
+                  {view.imageDiff.beforeDataUrl ? (
+                    <img
+                      src={view.imageDiff.beforeDataUrl}
+                      alt={`${relPath} 变更前`}
+                      className="diff-image-preview"
+                    />
+                  ) : (
+                    <span className="diff-image-empty">变更前不存在（新增图片）</span>
+                  )}
+                </div>
+              </div>
+              <div className="diff-image-panel">
+                <div className="diff-image-panel-head">
+                  <span>变更后 (当前磁盘)</span>
+                  <span className="diff-image-panel-bytes">
+                    {formatByteSize(view.imageDiff.afterBytes)}
+                  </span>
+                </div>
+                <div className="diff-image-stage">
+                  {view.imageDiff.afterDataUrl ? (
+                    <img
+                      src={view.imageDiff.afterDataUrl}
+                      alt={`${relPath} 变更后`}
+                      className="diff-image-preview"
+                    />
+                  ) : (
+                    <span className="diff-image-empty">磁盘文件已删除</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="diff-image-toggle-view">
+              <div className="diff-image-toggle-controls">
+                <button
+                  type="button"
+                  className={imageToggleSide === 'before' ? 'primary' : 'ghost'}
+                  onClick={() => setImageToggleSide('before')}
+                >
+                  变更前 ({formatByteSize(view.imageDiff.beforeBytes)})
+                </button>
+                <button
+                  type="button"
+                  className={imageToggleSide === 'after' ? 'primary' : 'ghost'}
+                  onClick={() => setImageToggleSide('after')}
+                >
+                  变更后 ({formatByteSize(view.imageDiff.afterBytes)})
+                </button>
+              </div>
+              <div
+                className="diff-image-stage diff-image-stage--single"
+                title="点击快速交替切换变更前/后"
+                onClick={() => setImageToggleSide((prev) => (prev === 'after' ? 'before' : 'after'))}
+              >
+                {imageToggleSide === 'before' ? (
+                  view.imageDiff.beforeDataUrl ? (
+                    <img
+                      src={view.imageDiff.beforeDataUrl}
+                      alt={`${relPath} 变更前`}
+                      className="diff-image-preview"
+                    />
+                  ) : (
+                    <span className="diff-image-empty">变更前不存在（新增图片）</span>
+                  )
+                ) : view.imageDiff.afterDataUrl ? (
+                  <img
+                    src={view.imageDiff.afterDataUrl}
+                    alt={`${relPath} 变更后`}
+                    className="diff-image-preview"
+                  />
+                ) : (
+                  <span className="diff-image-empty">磁盘文件已删除</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : isBinary ? (
         <div className="diff-omitted-wrap">
           <div className="diff-omitted-card">
             <div className="diff-omitted-icon">

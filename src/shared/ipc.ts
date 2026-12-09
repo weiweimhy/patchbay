@@ -22,6 +22,14 @@ export type DesktopHostEvent =
       type: 'settings.changed'
       settings: import('./types').PatchbaySettings
     }
+  | {
+      type: 'diff-review.dispatch'
+      projectId: string
+      sessionId: string
+      mode: import('./types').DiffReviewDispatchMode
+      markdown: string
+      commentIds: string[]
+    }
 
 export interface IpcInvokePayload {
   method: string

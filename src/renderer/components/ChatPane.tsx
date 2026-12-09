@@ -188,6 +188,12 @@ import {
 } from '../utils/chatSelectionHelpers'
 import { useSideChatStore } from '../utils/sideChatStore'
 import {
+  appendReviewMarkdownToDraft,
+  diffReviewCommentsStore,
+  formatDiffReviewCommentsMarkdown,
+  useDiffReviewCommentsStore
+} from '../utils/diffReviewCommentsStore'
+import {
   buildTurnOutline,
   extractTurnReplyPreview,
   resolveActiveTurnMessageId,
@@ -2485,6 +2491,112 @@ export const ChatPane: React.FC = () => {
         : null,
     [messages, activeEditResend]
   )
+
+  const reviewCommentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
+  const pendingDiffReviewAction = useDiffReviewCommentsStore((s) => s.pendingComposerAction)
+  const activeProjectReviewComments = useMemo(
+    () => (activeProject ? reviewCommentsByProject[activeProject.id] ?? [] : []),
+    [activeProject, reviewCommentsByProject]
+  )
+
+  useEffect(() => {
+    if (!pendingDiffReviewAction) return
+    const action = pendingDiffReviewAction
+    diffReviewCommentsStore.getState().consumeComposerAction(action.nonce)
+    const ws = useWorkspaceStore.getState()
+    const targetId = action.sessionId ?? activeSessionIdRef.current
+    const targetSession = targetId
+      ? ws.sessions.find((s) => s.id === targetId && s.projectId === action.projectId) ?? null
+      : null
+    if (!targetSession) {
+      pushToast({
+        message: '当前项目暂无活跃会话，批注草稿已保留',
+        tone: 'warn',
+        durationMs: 3200
+      })
+      return
+    }
+
+    if (action.mode === 'insert') {
+      setPromptText(
+        (prev) => appendReviewMarkdownToDraft(prev, action.markdown),
+        targetSession.id
+      )
+      setFocusSignal((n) => n + 1)
+      diffReviewCommentsStore
+        .getState()
+        .removeCommentsByIds(action.projectId, action.commentIds)
+      pushToast({
+        message: `已将 ${action.commentIds.length} 条 Diff 审阅批注汇总插入输入框`,
+        tone: 'success',
+        durationMs: 2600
+      })
+      return
+    }
+
+    const chatState = useChatStore.getState()
+    if (chatState.sendingBySession[targetSession.id] || chatState.compactingBySession[targetSession.id]) {
+      pushToast({
+        message: '当前会话正忙，批注草稿已保留，可等待完成后重试或先插入输入框',
+        tone: 'warn',
+        durationMs: 3400
+      })
+      return
+    }
+
+    void (async () => {
+      pushHistoryRef.current(action.markdown, targetSession.id)
+      drainControllerRef.current?.markSessionRunning(targetSession.id)
+      const ok = await sendPrompt({
+        sessionId: targetSession.id,
+        text: action.markdown,
+        mode: targetSession.mode,
+        model: targetSession.model
+      })
+      if (ok) {
+        diffReviewCommentsStore
+          .getState()
+          .removeCommentsByIds(action.projectId, action.commentIds)
+        pushToast({
+          message: `已将 ${action.commentIds.length} 条 Diff 审阅批注发送给当前会话`,
+          tone: 'success',
+          durationMs: 2600
+        })
+      } else {
+        pushToast({
+          message: '发送审阅批注失败，批注草稿已保留',
+          tone: 'error',
+          durationMs: 3400
+        })
+      }
+    })()
+  }, [pendingDiffReviewAction, sendPrompt, setPromptText])
+
+  const handleInsertProjectDiffReviewComments = useCallback(() => {
+    if (!activeProject || !activeSession || activeProjectReviewComments.length === 0) return
+    const markdown = formatDiffReviewCommentsMarkdown(activeProjectReviewComments)
+    const commentIds = activeProjectReviewComments.map((c) => c.id)
+    diffReviewCommentsStore.getState().enqueueComposerAction({
+      projectId: activeProject.id,
+      sessionId: activeSession.id,
+      mode: 'insert',
+      markdown,
+      commentIds
+    })
+  }, [activeProject, activeSession, activeProjectReviewComments])
+
+  const handleSendProjectDiffReviewComments = useCallback(() => {
+    if (!activeProject || !activeSession || activeProjectReviewComments.length === 0) return
+    const markdown = formatDiffReviewCommentsMarkdown(activeProjectReviewComments)
+    const commentIds = activeProjectReviewComments.map((c) => c.id)
+    diffReviewCommentsStore.getState().enqueueComposerAction({
+      projectId: activeProject.id,
+      sessionId: activeSession.id,
+      mode: 'send',
+      markdown,
+      commentIds
+    })
+  }, [activeProject, activeSession, activeProjectReviewComments])
 
   useEffect(() => {
     if (!activeSessionId || !activeEditResend) return
@@ -7277,6 +7389,9 @@ export const ChatPane: React.FC = () => {
         quotes={activeQuotes}
         onRemoveQuote={handleRemoveMainQuote}
         onClearQuotes={handleClearMainQuotes}
+        diffReviewCommentCount={activeProjectReviewComments.length}
+        onInsertDiffReviewComments={handleInsertProjectDiffReviewComments}
+        onSendDiffReviewComments={handleSendProjectDiffReviewComments}
         history={history}
         models={availableModels}
         modelsLoading={activeEngineModelsLoading}

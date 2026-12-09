@@ -32,6 +32,7 @@ import {
   buildDiscardConfirmCopy,
   buildExpandAllChangesConfirmCopy,
   buildPaginatedVcsStatusRows,
+  countTestFiles,
   filterVcsCommits,
   findExactCommitDiffForPath,
   findMatchingCommitForBlame,
@@ -43,6 +44,7 @@ import {
   getHiddenSelectedVcsPaths,
   getVcsStatusBadge,
   hasRestorableDiscardBackups,
+  isTestFilePath,
   isUncommittedBlameRev,
   partitionDiscardTargets,
   removeHiddenSelectedVcsPaths,
@@ -854,13 +856,14 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [loadingMoreLog, setLoadingMoreLog] = useState(false)
+  const [hideTestFiles, setHideTestFiles] = useState(false)
   const [statusVisibleLimit, setStatusVisibleLimit] = useState(VCS_CHANGE_LIST_PAGE_SIZE)
   const commitInspectSeqRef = useRef(0)
   const statusFilterInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     setStatusVisibleLimit(VCS_CHANGE_LIST_PAGE_SIZE)
-  }, [projectId, statusFilter])
+  }, [projectId, statusFilter, hideTestFiles])
 
   const setSubTab = useCallback(
     (next: 'status' | 'log' | 'history') => setVcsSubTab(projectId, next),
@@ -915,9 +918,19 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const fileHistoryTargetPath = state?.vcsFileHistoryTargetPath ?? null
   const lastDiscardBackups = state?.lastDiscardBackups ?? []
 
+  const testStatusCount = useMemo(() => countTestFiles(statusItems), [statusItems])
   const paginatedStatus = useMemo(
-    () => buildPaginatedVcsStatusRows(statusItems, vcsKind, statusFilter, statusVisibleLimit),
-    [statusItems, vcsKind, statusFilter, statusVisibleLimit]
+    () =>
+      buildPaginatedVcsStatusRows(
+        statusItems,
+        vcsKind,
+        {
+          query: statusFilter,
+          predicate: hideTestFiles ? (item) => !isTestFilePath(item.relPath) : undefined
+        },
+        statusVisibleLimit
+      ),
+    [statusItems, vcsKind, statusFilter, hideTestFiles, statusVisibleLimit]
   )
   const displayStatusRows = paginatedStatus.rows
   const visibleStatusItems = paginatedStatus.visibleItems
@@ -1276,7 +1289,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   }
 
   const selectedSet = new Set(selectedFiles)
-  const isFilteringStatus = statusFilter.trim().length > 0
+  const isFilteringStatus = statusFilter.trim().length > 0 || hideTestFiles
   const allVisibleSelected =
     visibleStatusPaths.length > 0 && visibleStatusPaths.every((p) => selectedSet.has(p))
 
@@ -1445,6 +1458,17 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                   <X size={11} />
                 </button>
               )}
+              {(testStatusCount > 0 || hideTestFiles) && (
+                <button
+                  type="button"
+                  className={`ghost diff-hide-tests-chip ${hideTestFiles ? 'is-active' : ''}`}
+                  aria-pressed={hideTestFiles}
+                  title={`切换隐藏测试文件（共 ${testStatusCount} 个测试文件）`}
+                  onClick={() => setHideTestFiles((v) => !v)}
+                >
+                  隐藏测试 ({testStatusCount})
+                </button>
+              )}
             </div>
           )}
 
@@ -1479,10 +1503,25 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             </div>
           ) : displayStatusRows.length === 0 ? (
             <div className="vcs-empty-hint">
-              <span>未找到匹配「{statusFilter.trim()}」的改动文件</span>
-              <button type="button" className="ghost" onClick={() => setStatusFilter('')}>
-                清空过滤
-              </button>
+              <span>
+                {statusFilter.trim()
+                  ? `未找到匹配「${statusFilter.trim()}」的改动文件`
+                  : hideTestFiles
+                    ? `当前 ${statusItems.length} 个改动均为测试文件（已隐藏）`
+                    : '暂无匹配改动文件'}
+              </span>
+              <div className="vcs-empty-actions">
+                {statusFilter.trim() && (
+                  <button type="button" className="ghost" onClick={() => setStatusFilter('')}>
+                    清空过滤
+                  </button>
+                )}
+                {hideTestFiles && (
+                  <button type="button" className="ghost" onClick={() => setHideTestFiles(false)}>
+                    显示测试文件
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <VirtualizedStatusList

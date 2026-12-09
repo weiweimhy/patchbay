@@ -1,9 +1,14 @@
-import React, { useCallback, useMemo } from 'react'
-import { ArrowUpLeft, ChevronRight, GitBranch, Sparkles } from 'lucide-react'
+import React, { useCallback, useMemo, useState } from 'react'
+import { ArrowUpLeft, ChevronRight, GitBranch, MessageSquareText, Send, Sparkles } from 'lucide-react'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
+import {
+  diffReviewCommentsStore,
+  formatDiffReviewCommentsMarkdown,
+  useDiffReviewCommentsStore
+} from '../utils/diffReviewCommentsStore'
 import { detectTitleBarPlatformMode } from '../utils/layoutClamp'
 import { RightWorkbench } from './RightWorkbench'
 
@@ -45,6 +50,65 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
         ? sessions.find((s) => s.id === activeSessionId && s.projectId === targetProject.id) ?? null
         : null,
     [sessions, activeSessionId, targetProject]
+  )
+
+  const commentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
+  const pendingComments = useMemo(
+    () => (targetProject ? commentsByProject[targetProject.id] ?? [] : []),
+    [targetProject, commentsByProject]
+  )
+  const [dispatchingComments, setDispatchingComments] = useState(false)
+
+  const handleDetachedDispatchComments = useCallback(
+    async (mode: 'insert' | 'send') => {
+      if (!targetProject || pendingComments.length === 0 || dispatchingComments) return
+      if (typeof transport.dispatchDiffReviewAction !== 'function') {
+        pushToast({
+          message: '当前运行环境不支持跨窗回发批注，批注草稿已保留',
+          tone: 'warn',
+          durationMs: 3200
+        })
+        return
+      }
+      setDispatchingComments(true)
+      try {
+        const markdown = formatDiffReviewCommentsMarkdown(pendingComments)
+        const commentIds = pendingComments.map((c) => c.id)
+        const res = await transport.dispatchDiffReviewAction({
+          projectId: targetProject.id,
+          sessionId: scopedSession?.id ?? null,
+          mode,
+          markdown,
+          commentIds
+        })
+        if (!res.delivered) {
+          pushToast({
+            message: res.message ?? '未能送达主窗口目标会话，批注草稿已保留',
+            tone: 'warn',
+            durationMs: 3600
+          })
+          return
+        }
+        diffReviewCommentsStore.getState().removeCommentsByIds(targetProject.id, commentIds)
+        pushToast({
+          message:
+            mode === 'send'
+              ? `已将 ${commentIds.length} 条审阅批注发送至主窗口活跃会话`
+              : `已将 ${commentIds.length} 条审阅批注插入主窗口输入框`,
+          tone: 'success',
+          durationMs: 2800
+        })
+      } catch (err) {
+        pushToast({
+          message: `回发批注失败（批注已保留）：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3600
+        })
+      } finally {
+        setDispatchingComments(false)
+      }
+    },
+    [targetProject, pendingComments, dispatchingComments, scopedSession]
   )
 
   const handleCopyProjectPath = useCallback(async () => {
@@ -126,6 +190,30 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
         </div>
 
         <div className="titlebar-right">
+          {targetProject && pendingComments.length > 0 && (
+            <div className="detached-review-dispatch-group">
+              <button
+                type="button"
+                className="titlebar-pill-btn detached-review-insert-btn"
+                disabled={dispatchingComments}
+                title={`将 ${pendingComments.length} 条待发批注汇总插入主窗口输入框`}
+                onClick={() => void handleDetachedDispatchComments('insert')}
+              >
+                <MessageSquareText size={12} />
+                <span>插入主窗 ({pendingComments.length})</span>
+              </button>
+              <button
+                type="button"
+                className="titlebar-pill-btn detached-review-send-btn"
+                disabled={dispatchingComments}
+                title={`一键将 ${pendingComments.length} 条待发批注发送给主窗口当前活跃会话`}
+                onClick={() => void handleDetachedDispatchComments('send')}
+              >
+                <Send size={12} />
+                <span>{dispatchingComments ? '发送中…' : '发回主窗会话'}</span>
+              </button>
+            </div>
+          )}
           <span className="detached-workbench-hint">关闭此窗不影响后台任务</span>
           <button
             type="button"

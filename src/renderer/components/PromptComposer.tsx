@@ -698,6 +698,9 @@ export interface PromptComposerProps {
   quotes?: ChatQuoteItem[]
   onRemoveQuote?: (quoteId: string) => void
   onClearQuotes?: () => void
+  diffReviewCommentCount?: number
+  onInsertDiffReviewComments?: () => void
+  onSendDiffReviewComments?: () => void
   history: string[]
   models: ModelOption[]
   modelsLoading?: boolean
@@ -778,6 +781,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   quotes = [],
   onRemoveQuote,
   onClearQuotes,
+  diffReviewCommentCount = 0,
+  onInsertDiffReviewComments,
+  onSendDiffReviewComments,
   history,
   models,
   modelsLoading = false,
@@ -3158,6 +3164,42 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               </button>
             </div>
           )}
+
+          {/* Pending Diff Review Comments Quick Strip (P9.1) */}
+          {diffReviewCommentCount > 0 &&
+            (onInsertDiffReviewComments || onSendDiffReviewComments) && (
+              <div
+                className="composer-diff-review-bar"
+                role="region"
+                aria-label="待发 Diff 审阅批注"
+              >
+                <span className="composer-diff-review-label">
+                  <ListChecks size={12} />
+                  <span>当前项目有 {diffReviewCommentCount} 条待发 Diff 审阅批注</span>
+                </span>
+                <div className="composer-diff-review-actions">
+                  {onInsertDiffReviewComments && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={onInsertDiffReviewComments}
+                    >
+                      汇总插入输入框
+                    </button>
+                  )}
+                  {onSendDiffReviewComments && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={isSending || isCompacting}
+                      onClick={onSendDiffReviewComments}
+                    >
+                      一键发送
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
           {/* Quoted Chat Selection Cards (Codex-style "Add to chat") */}
           {quotes.length > 0 && (

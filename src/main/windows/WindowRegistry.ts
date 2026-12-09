@@ -242,6 +242,13 @@ export class WindowRegistry<TWindow extends ManagedWindowLike = ManagedWindowLik
     return true
   }
 
+  getPrimaryActiveSessionId(): string | null {
+    if (this.primaryId === null) return null
+    const entry = this.entries.get(this.primaryId)
+    if (!entry || !isWindowAlive(entry.window)) return null
+    return entry.activeSessionId
+  }
+
   isAnyWindowFocused(): boolean {
     return this.listAliveWindows().some((win) => {
       try {

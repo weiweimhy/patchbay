@@ -31,6 +31,8 @@ import type {
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
+  DiffReviewDispatchInput,
+  DiffReviewDispatchResult,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
@@ -407,6 +409,7 @@ export interface IPatchbayTransport {
   // Multi-Window & Detached Review Workbench (P7.8 - Host Local IPC Only, L3 denied remotely)
   openDetachedWindow(input: OpenDetachedWindowInput): Promise<OpenDetachedWindowResult>
   focusPrimaryWindow?(): Promise<void>
+  dispatchDiffReviewAction?(input: DiffReviewDispatchInput): Promise<DiffReviewDispatchResult>
 
   // Local Desktop Host One-Way Events (P7.1 - Notification click / sound / Tray DND sync)
   subscribeDesktopEvents?(listener: (event: DesktopHostEvent) => void): () => void

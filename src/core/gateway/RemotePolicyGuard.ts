@@ -40,7 +40,8 @@ const hostOnly = new Set([
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
-  'scanCliHistory', 'importCliHistory', 'openDetachedWindow', 'focusPrimaryWindow'
+  'scanCliHistory', 'importCliHistory', 'openDetachedWindow', 'focusPrimaryWindow',
+  'dispatchDiffReviewAction'
 ])
 const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
 const sessionPatch = new Set([
@@ -93,6 +94,19 @@ export class RemotePolicyGuard {
     if (readOnly.has(method)) {
       // VCS revisions are positional CLI operands, not options.
       if (method === 'getVcsCommitDiff' && (typeof args[1] !== 'string' || !/^[a-zA-Z0-9][\w./~^-]*$/.test(args[1]))) return deny('L0')
+      // Guard getFileDiff options on remote clients (bounded maxFullBytes if supplied).
+      if (method === 'getFileDiff') {
+        const diffOpts = args[2]
+        if (!record(diffOpts) || (diffOpts.source !== 'session' && diffOpts.source !== 'vcs')) {
+          return deny('L0')
+        }
+        if (
+          diffOpts.maxFullBytes !== undefined &&
+          (typeof diffOpts.maxFullBytes !== 'number' || !Number.isFinite(diffOpts.maxFullBytes) || diffOpts.maxFullBytes <= 0)
+        ) {
+          return deny('L0')
+        }
+      }
       // Enforce host TTL cache for remote quota queries to prevent forced CLI probe spam.
       if (method === 'getEngineQuotas') return allow('L0', [])
       return allow('L0')

@@ -565,6 +565,17 @@ export interface FileDiffSummary {
 
 export type DiffBaselineState = 'snapshot' | 'confirmed-new' | 'unavailable'
 
+export interface ImageDiffPreview {
+  beforeDataUrl: string | null
+  afterDataUrl: string | null
+  mimeType: string
+  beforeBytes?: number
+  afterBytes?: number
+  tooLarge?: boolean
+  maxBytes?: number
+  isSvg?: boolean
+}
+
 export interface FileDiffView {
   baselineSha256?: string
   latestUndoId?: string | null
@@ -576,6 +587,8 @@ export interface FileDiffView {
   totalRemovedLines?: number
   /** Detected text encoding (e.g. 'utf-8', 'utf-8-bom', 'gb18030', 'binary'). */
   encoding?: string
+  /** Bounded image preview payload for supported image/SVG files (<= 5MB per side). */
+  imageDiff?: ImageDiffPreview
   relPath: string
   baselineSource: DiffBaselineSource
   baselineState: DiffBaselineState
@@ -1016,4 +1029,28 @@ export interface OpenDetachedWindowResult {
   role: DetachedWindowRole
   projectId: string
   reused: boolean
+}
+
+// ---------------- Cross-Window Diff Review Comments Dispatch (P9.1) ----------------
+
+export type DiffReviewDispatchMode = 'insert' | 'send'
+
+export interface DiffReviewDispatchInput {
+  projectId: string
+  sessionId?: string | null
+  mode: DiffReviewDispatchMode
+  markdown: string
+  commentIds: string[]
+}
+
+export interface DiffReviewDispatchResult {
+  delivered: boolean
+  targetSessionId: string | null
+  reason?:
+    | 'no-primary-window'
+    | 'no-active-session'
+    | 'session-mismatch'
+    | 'remote-unsupported'
+    | 'send-failed'
+  message?: string
 }

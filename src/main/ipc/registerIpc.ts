@@ -15,6 +15,8 @@ import {
 } from '@shared/ipc'
 import type { PatchbayCore } from '@core/services/PatchbayCore'
 import type {
+  DiffReviewDispatchInput,
+  DiffReviewDispatchResult,
   MarkdownExportOptions,
   OpenDetachedWindowInput,
   OpenDetachedWindowResult,
@@ -136,7 +138,9 @@ export interface RegisterIpcWindowSource {
   getPrimaryWindow(): BrowserWindow | null
   findByWebContents?(webContents: Electron.WebContents): BrowserWindow | null
   broadcast?(channel: string, ...args: unknown[]): number
+  sendToPrimary?(channel: string, ...args: unknown[]): boolean
   setWindowActiveSession?(win: BrowserWindow, sessionId: string | null): boolean
+  getPrimaryActiveSessionId?(): string | null
 }
 
 export interface RegisterIpcOptions {
@@ -512,6 +516,148 @@ export function registerIpcBridge(
             }
           }
           return { ok: true, data: null }
+        }
+
+        if (method === 'dispatchDiffReviewAction') {
+          const input = args[0] as DiffReviewDispatchInput | undefined
+          if (
+            !input ||
+            typeof input !== 'object' ||
+            typeof input.projectId !== 'string' ||
+            !input.projectId.trim() ||
+            (input.mode !== 'insert' && input.mode !== 'send') ||
+            typeof input.markdown !== 'string' ||
+            !input.markdown.trim() ||
+            !Array.isArray(input.commentIds)
+          ) {
+            return { ok: false, error: '无效的审阅批注回发参数' }
+          }
+
+          const commentIds = input.commentIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          const primaryActiveId =
+            typeof windowSource !== 'function' && typeof windowSource.getPrimaryActiveSessionId === 'function'
+              ? windowSource.getPrimaryActiveSessionId()
+              : null
+
+          const candidateSessionIds = [primaryActiveId, input.sessionId ?? null].filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0
+          )
+          let targetSession = null
+          for (const cid of candidateSessionIds) {
+            const found = core.repo.getSession(cid)
+            if (found && found.projectId === input.projectId) {
+              targetSession = found
+              break
+            }
+          }
+
+          if (!targetSession) {
+            const res: DiffReviewDispatchResult = {
+              delivered: false,
+              targetSessionId: null,
+              reason: 'no-active-session',
+              message: '主窗口当前项目暂无活跃会话，请先在主窗口选中或新建会话后再回发批注（批注草稿已保留）'
+            }
+            return { ok: true, data: res }
+          }
+
+          const primary =
+            typeof windowSource === 'function' ? windowSource() : windowSource.getPrimaryWindow()
+          const primaryAlive = Boolean(
+            primary && !primary.isDestroyed() && !primary.webContents.isDestroyed()
+          )
+
+          const sendToPrimaryWindow = (eventPayload: DesktopHostEvent): boolean => {
+            if (typeof windowSource !== 'function' && typeof windowSource.sendToPrimary === 'function') {
+              return windowSource.sendToPrimary(IPC_DESKTOP_EVENT_CHANNEL, eventPayload)
+            }
+            if (!primaryAlive || !primary) return false
+            try {
+              primary.webContents.send(IPC_DESKTOP_EVENT_CHANNEL, eventPayload)
+              return true
+            } catch {
+              return false
+            }
+          }
+
+          const focusPrimary = () => {
+            if (options.focusPrimaryWindow) {
+              options.focusPrimaryWindow()
+            } else if (primaryAlive && primary) {
+              if (!primary.isVisible()) primary.show()
+              if (primary.isMinimized()) primary.restore()
+              primary.focus()
+            }
+          }
+
+          if (input.mode === 'insert') {
+            if (!primaryAlive) {
+              const res: DiffReviewDispatchResult = {
+                delivered: false,
+                targetSessionId: null,
+                reason: 'no-primary-window',
+                message: '未找到可用的主窗口，批注草稿已保留'
+              }
+              return { ok: true, data: res }
+            }
+            const delivered = sendToPrimaryWindow({
+              type: 'diff-review.dispatch',
+              projectId: input.projectId,
+              sessionId: targetSession.id,
+              mode: 'insert',
+              markdown: input.markdown,
+              commentIds
+            })
+            if (!delivered) {
+              const res: DiffReviewDispatchResult = {
+                delivered: false,
+                targetSessionId: null,
+                reason: 'no-primary-window',
+                message: '向主窗口投递批注失败，批注草稿已保留'
+              }
+              return { ok: true, data: res }
+            }
+            focusPrimary()
+            const res: DiffReviewDispatchResult = {
+              delivered: true,
+              targetSessionId: targetSession.id
+            }
+            return { ok: true, data: res }
+          }
+
+          try {
+            await core.startPromptAsync({
+              sessionId: targetSession.id,
+              text: input.markdown,
+              mode: targetSession.mode,
+              model: targetSession.model
+            })
+          } catch (err) {
+            const res: DiffReviewDispatchResult = {
+              delivered: false,
+              targetSessionId: targetSession.id,
+              reason: 'send-failed',
+              message: err instanceof Error ? err.message : String(err)
+            }
+            return { ok: true, data: res }
+          }
+
+          if (primaryAlive) {
+            sendToPrimaryWindow({
+              type: 'diff-review.dispatch',
+              projectId: input.projectId,
+              sessionId: targetSession.id,
+              mode: 'send',
+              markdown: input.markdown,
+              commentIds
+            })
+            focusPrimary()
+          }
+          const res: DiffReviewDispatchResult = {
+            delivered: true,
+            targetSessionId: targetSession.id
+          }
+          return { ok: true, data: res }
         }
 
         if (method === 'openExternalUrl') {

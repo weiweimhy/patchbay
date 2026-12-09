@@ -19,8 +19,10 @@ import {
   History,
   List,
   Loader2,
+  MessageSquareText,
   RefreshCw,
   Search,
+  Send,
   Table2,
   Terminal,
   WrapText,
@@ -38,6 +40,7 @@ import {
 } from '@shared/shortcuts'
 import type {
   DetachedWindowTab,
+  DiffReviewDispatchMode,
   FileContentResult,
   FileDiffSummary,
   FileSearchMatch,
@@ -99,10 +102,17 @@ import {
 } from '../utils/workbenchHelpers'
 import {
   buildExpandAllChangesConfirmCopy,
+  countTestFiles,
+  filterOutTestFiles,
   paginateChangeItems,
   stepChangeListLimit,
   VCS_CHANGE_LIST_PAGE_SIZE
 } from '../utils/vcsUiHelpers'
+import {
+  diffReviewCommentsStore,
+  formatDiffReviewCommentsMarkdown,
+  useDiffReviewCommentsStore
+} from '../utils/diffReviewCommentsStore'
 import { resolveWorkbenchSubTabAction } from '../utils/workbenchShortcuts'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
@@ -191,6 +201,8 @@ interface VirtualizedFileTreeProps {
   onOpenDiff: (relPath: string) => void
   onOpenBlame: (relPath: string) => void
   onRevealFile: (relPath: string) => void
+  pendingReviewCommentCount?: number
+  onDispatchAllReviewComments?: (mode: DiffReviewDispatchMode) => void | Promise<void>
 }
 
 const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
@@ -222,10 +234,13 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   onOpenPreview,
   onOpenDiff,
   onOpenBlame,
-  onRevealFile
+  onRevealFile,
+  pendingReviewCommentCount = 0,
+  onDispatchAllReviewComments
 }) => {
   const [searchQuery, setSearchQuery] = useState('')
   const [changedFilesOnly, setChangedFilesOnly] = useState(false)
+  const [hideTestFiles, setHideTestFiles] = useState(false)
   const [changedVisibleLimit, setChangedVisibleLimit] = useState(VCS_CHANGE_LIST_PAGE_SIZE)
   const [refreshing, setRefreshing] = useState(false)
   const [deepMatches, setDeepMatches] = useState<FileSearchMatch[]>([])
@@ -242,17 +257,19 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   }, [hasScopedSession, changedFilesOnly])
 
   const effectiveChangedOnly = hasScopedSession && changedFilesOnly
+  const sessionDiffTestCount = useMemo(() => countTestFiles(sessionDiffs), [sessionDiffs])
 
   const filteredSessionDiffs = useMemo(() => {
     if (!effectiveChangedOnly) return []
+    const base = filterOutTestFiles(sessionDiffs, hideTestFiles)
     const q = searchQuery.trim().toLowerCase()
-    if (!q) return sessionDiffs
-    return sessionDiffs.filter((item) => item.relPath.toLowerCase().includes(q))
-  }, [effectiveChangedOnly, sessionDiffs, searchQuery])
+    if (!q) return base
+    return base.filter((item) => item.relPath.toLowerCase().includes(q))
+  }, [effectiveChangedOnly, sessionDiffs, hideTestFiles, searchQuery])
 
   useEffect(() => {
     setChangedVisibleLimit(VCS_CHANGE_LIST_PAGE_SIZE)
-  }, [projectId, searchQuery, effectiveChangedOnly])
+  }, [projectId, searchQuery, effectiveChangedOnly, hideTestFiles])
 
   const paginatedSessionDiffs = useMemo(
     () => paginateChangeItems(filteredSessionDiffs, changedVisibleLimit),
@@ -564,23 +581,63 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
               <span>
                 {searchQuery.trim()
                   ? `未找到匹配「${searchQuery.trim()}」的会话变更文件`
-                  : '当前会话暂无已记录的变更文件'}
+                  : hideTestFiles && sessionDiffs.length > 0
+                    ? `当前 ${sessionDiffs.length} 个变更文件均为测试文件（已隐藏）`
+                    : '当前会话暂无已记录的变更文件'}
               </span>
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  setSearchQuery('')
-                  setChangedFilesOnly(false)
-                }}
-              >
-                返回完整文件树
-              </button>
+              {hideTestFiles && sessionDiffs.length > 0 ? (
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => setHideTestFiles(false)}
+                >
+                  显示测试文件
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setChangedFilesOnly(false)
+                  }}
+                >
+                  返回完整文件树
+                </button>
+              )}
             </div>
           ) : (
             <div className="file-tree-changed-list">
-              <div className="file-tree-deep-header">
-                当前会话变更文件总览 ({filteredSessionDiffs.length})
+              <div className="file-tree-deep-header file-tree-changed-header">
+                <span>
+                  当前会话变更文件总览 ({filteredSessionDiffs.length}
+                  {hideTestFiles && sessionDiffTestCount > 0 ? `/${sessionDiffs.length}` : ''})
+                </span>
+                <div className="file-tree-changed-header-actions">
+                  {sessionDiffTestCount > 0 && (
+                    <button
+                      type="button"
+                      className={`ghost diff-hide-tests-chip ${hideTestFiles ? 'is-active' : ''}`}
+                      aria-pressed={hideTestFiles}
+                      title={`切换隐藏测试文件（共 ${sessionDiffTestCount} 个测试文件）`}
+                      onClick={() => setHideTestFiles((v) => !v)}
+                    >
+                      隐藏测试 ({sessionDiffTestCount})
+                    </button>
+                  )}
+                  {pendingReviewCommentCount > 0 && onDispatchAllReviewComments && (
+                    <button
+                      type="button"
+                      className="diff-review-capsule diff-review-capsule--compact"
+                      title={`一键发送当前项目的 ${pendingReviewCommentCount} 条待发 Diff 审阅批注给当前会话`}
+                      onClick={() => void onDispatchAllReviewComments('send')}
+                    >
+                      <MessageSquareText size={11} />
+                      <span>待发批注 ({pendingReviewCommentCount})</span>
+                      <Send size={10} />
+                    </button>
+                  )}
+                </div>
               </div>
               {paginatedSessionDiffs.visibleItems.map((item) => {
                 const fileName = item.relPath.split('/').pop() ?? item.relPath
@@ -1881,6 +1938,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     Record<string, number>
   >({})
   const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false)
+  const [hideHubTestFiles, setHideHubTestFiles] = useState(false)
+  const commentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
 
   const tabScrollRef = useRef<HTMLDivElement | null>(null)
   const activeTabElRef = useRef<HTMLDivElement | null>(null)
@@ -1956,6 +2015,94 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const sessionDiffs = useMemo<FileDiffSummary[]>(
     () => (projectScopedSessionId ? sessionDiffsBySession[projectScopedSessionId] ?? [] : []),
     [projectScopedSessionId, sessionDiffsBySession]
+  )
+  const projectReviewComments = useMemo(
+    () => (selectedProject ? commentsByProject[selectedProject.id] ?? [] : []),
+    [selectedProject, commentsByProject]
+  )
+  const hubTestFileCount = useMemo(() => countTestFiles(sessionDiffs), [sessionDiffs])
+  const visibleHubSessionDiffs = useMemo(
+    () => filterOutTestFiles(sessionDiffs, hideHubTestFiles),
+    [sessionDiffs, hideHubTestFiles]
+  )
+
+  const handleDispatchReviewComments = useCallback(
+    async (mode: DiffReviewDispatchMode, markdown: string, commentIds: string[]): Promise<boolean> => {
+      if (!selectedProject || commentIds.length === 0 || !markdown.trim()) return false
+      if (isDetachedWindow) {
+        if (typeof transport.dispatchDiffReviewAction !== 'function') {
+          pushToast({
+            message: '当前运行环境不支持跨窗回发批注，批注草稿已保留',
+            tone: 'warn',
+            durationMs: 3200
+          })
+          return false
+        }
+        try {
+          const res = await transport.dispatchDiffReviewAction({
+            projectId: selectedProject.id,
+            sessionId: projectScopedSessionId,
+            mode,
+            markdown,
+            commentIds
+          })
+          if (!res.delivered) {
+            pushToast({
+              message: res.message ?? '未能将批注送达主窗口目标会话，批注草稿已保留',
+              tone: 'warn',
+              durationMs: 3600
+            })
+            return false
+          }
+          diffReviewCommentsStore.getState().removeCommentsByIds(selectedProject.id, commentIds)
+          pushToast({
+            message:
+              mode === 'send'
+                ? `已将 ${commentIds.length} 条审阅批注发送至主窗口活跃会话`
+                : `已将 ${commentIds.length} 条审阅批注汇总插入主窗口输入框`,
+            tone: 'success',
+            durationMs: 2800
+          })
+          return true
+        } catch (err) {
+          pushToast({
+            message: `跨窗回发批注失败（批注已保留）：${err instanceof Error ? err.message : String(err)}`,
+            tone: 'error',
+            durationMs: 3600
+          })
+          return false
+        }
+      }
+
+      if (!projectScopedSessionId) {
+        pushToast({
+          message: '当前项目暂无活跃会话，请先选中或新建会话后再回发批注（批注草稿已保留）',
+          tone: 'warn',
+          durationMs: 3400
+        })
+        return false
+      }
+
+      diffReviewCommentsStore.getState().enqueueComposerAction({
+        projectId: selectedProject.id,
+        sessionId: projectScopedSessionId,
+        mode,
+        markdown,
+        commentIds
+      })
+      return true
+    },
+    [selectedProject, isDetachedWindow, projectScopedSessionId]
+  )
+
+  const handleDispatchAllProjectReviewComments = useCallback(
+    async (mode: DiffReviewDispatchMode) => {
+      if (projectReviewComments.length === 0) return
+      const markdown = formatDiffReviewCommentsMarkdown(projectReviewComments)
+      const ids = projectReviewComments.map((c) => c.id)
+      await handleDispatchReviewComments(mode, markdown, ids)
+    },
+    [projectReviewComments, handleDispatchReviewComments]
   )
 
   // Fetch current session changed-files overview strictly when projectScopedSessionId !== null
@@ -2707,6 +2854,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             })
           }
           onRevealFile={handleRevealFile}
+          pendingReviewCommentCount={projectReviewComments.length}
+          onDispatchAllReviewComments={handleDispatchAllProjectReviewComments}
         />
       )
     }
@@ -2753,10 +2902,35 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           {projectScopedSessionId !== null && sessionDiffs.length > 0 && (
             <div className="diff-empty-session-card">
               <div className="diff-empty-session-header">
-                当前会话变更文件 ({sessionDiffs.length})
+                <span>
+                  当前会话变更文件 ({visibleHubSessionDiffs.length}
+                  {hideHubTestFiles && hubTestFileCount > 0 ? `/${sessionDiffs.length}` : ''})
+                </span>
+                <div className="file-tree-changed-header-actions">
+                  {hubTestFileCount > 0 && (
+                    <button
+                      type="button"
+                      className={`ghost diff-hide-tests-chip ${hideHubTestFiles ? 'is-active' : ''}`}
+                      aria-pressed={hideHubTestFiles}
+                      onClick={() => setHideHubTestFiles((v) => !v)}
+                    >
+                      隐藏测试 ({hubTestFileCount})
+                    </button>
+                  )}
+                  {projectReviewComments.length > 0 && (
+                    <button
+                      type="button"
+                      className="diff-review-capsule diff-review-capsule--compact"
+                      onClick={() => void handleDispatchAllProjectReviewComments('send')}
+                    >
+                      <MessageSquareText size={11} />
+                      <span>待发批注 ({projectReviewComments.length})</span>
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="diff-empty-session-list">
-                {sessionDiffs.slice(0, 8).map((item) => {
+                {visibleHubSessionDiffs.slice(0, 8).map((item) => {
                   const fileName = item.relPath.split('/').pop() ?? item.relPath
                   const extTone = getFileExtensionTone(fileName)
                   return (
@@ -2899,9 +3073,18 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         return (
           <CodeMirrorDiffView
             key={activeTab.id}
+            projectId={selectedProject.id}
             relPath={activeTab.relPath}
             view={view}
             readOnlyCommitDiff
+            isDetachedWindow={isDetachedWindow}
+            onOpenCommentFile={(nextRelPath) =>
+              openDiffTab(selectedProject.id, nextRelPath, {
+                sessionId: projectScopedSessionId,
+                source: projectScopedSessionId ? 'session' : 'vcs'
+              })
+            }
+            onDispatchReviewComments={handleDispatchReviewComments}
             lineWrap={editorLineWrap}
             onToggleLineWrap={toggleEditorLineWrap}
             collapseUnchanged={diffCollapseUnchanged}
@@ -2958,10 +3141,19 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       return (
         <CodeMirrorDiffView
           key={activeTab.id}
+          projectId={selectedProject.id}
           relPath={relPath}
           view={view}
+          isDetachedWindow={isDetachedWindow}
           sessionId={switchableSessionId}
           sessionTitle={tabSessionTitle}
+          onOpenCommentFile={(nextRelPath) =>
+            openDiffTab(selectedProject.id, nextRelPath, {
+              sessionId: switchableSessionId,
+              source: switchableSessionId ? 'session' : 'vcs'
+            })
+          }
+          onDispatchReviewComments={handleDispatchReviewComments}
           entryHunk={activeTab.jumpNonce !== activeTab.jumpConsumedNonce ? activeTab.entryHunk : undefined}
           onEntryHunkConsumed={() => {
             if (activeTab.jumpNonce !== undefined) handleConsumeJump(activeTab.jumpNonce)

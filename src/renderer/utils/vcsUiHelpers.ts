@@ -339,6 +339,61 @@ export function normalizeVcsRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '')
 }
 
+const TEST_DIR_SEGMENTS = new Set([
+  '__tests__',
+  '__test__',
+  'tests',
+  'test',
+  '__mocks__',
+  'spec',
+  'specs'
+])
+
+/**
+ * Identifies common test/spec files across JS/TS, Go, Python, Rust, Ruby, C#, Java, Kotlin, Scala, Swift.
+ * Uses segment-exact directory matching so production paths like `src/contest/app.ts` are never misclassified.
+ */
+export function isTestFilePath(relPath: string): boolean {
+  const normalized = normalizeVcsRelPath(relPath)
+  if (!normalized) return false
+  const parts = normalized.split('/').filter(Boolean)
+  if (parts.length === 0) return false
+  const fileName = parts[parts.length - 1]!
+
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (TEST_DIR_SEGMENTS.has(parts[i]!.toLowerCase())) {
+      return true
+    }
+  }
+
+  // *.test.*, *.spec.*
+  if (/\.(?:test|spec)\.[^./]+$/i.test(fileName)) return true
+  // *_test.go, *_test.py, *_test.rs, *_spec.rb, *_tests.cs, etc.
+  if (/(?:_tests?|_specs?)\.[^./]+$/i.test(fileName)) return true
+  // Python pytest prefix: test_*.py
+  if (/^test_[^/]+\.py$/i.test(fileName)) return true
+  // PascalCase *Test.cs / *Tests.cs / *Test.java / *Tests.java / *Test.kt / *Spec.scala / *Tests.swift
+  if (/(?:Tests?|Spec)\.(?:cs|java|kt|kts|scala|swift)$/.test(fileName)) return true
+
+  return false
+}
+
+export function filterOutTestFiles<T extends { relPath: string }>(
+  items: readonly T[],
+  hideTestFiles: boolean
+): T[] {
+  if (!hideTestFiles) return [...items]
+  return items.filter((item) => !isTestFilePath(item.relPath))
+}
+
+export function countTestFiles<T extends { relPath: string }>(items: readonly T[]): number {
+  let count = 0
+  for (const item of items) {
+    if (isTestFilePath(item.relPath)) count++
+  }
+  return count
+}
+
 /**
  * Strictly matches a commit diff entry by normalized relative path to avoid
  * opening a wrong same-basename file in another directory.

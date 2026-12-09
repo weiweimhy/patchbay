@@ -442,6 +442,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   openDetachedWindow = (input: Parameters<IPatchbayTransport['openDetachedWindow']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['openDetachedWindow']>>('openDetachedWindow', input)
   focusPrimaryWindow = () => invoke<void>('focusPrimaryWindow')
+  dispatchDiffReviewAction = (
+    input: Parameters<NonNullable<IPatchbayTransport['dispatchDiffReviewAction']>>[0]
+  ) =>
+    invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['dispatchDiffReviewAction']>>>>(
+      'dispatchDiffReviewAction',
+      input
+    )
 
   subscribeDesktopEvents = (
     listener: Parameters<NonNullable<IPatchbayTransport['subscribeDesktopEvents']>>[0]
