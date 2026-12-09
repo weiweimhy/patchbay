@@ -15282,13 +15282,22 @@ input[type='checkbox'] {
 
 .composer-queue-item {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
   padding: 5px 7px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 12px;
   color: var(--text-1);
   transition: background 0.12s ease;
+}
+
+.composer-queue-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
 }
 
 .composer-queue-item:hover {
@@ -15299,8 +15308,11 @@ input[type='checkbox'] {
   border-bottom: none;
 }
 
-.composer-queue-item.is-editing {
+.composer-queue-item.is-editing .composer-queue-item-main {
   align-items: flex-start;
+}
+
+.composer-queue-item.is-editing {
   background: rgba(255, 255, 255, 0.025);
 }
 
@@ -22367,4 +22379,249 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   font-size: 11px;
   color: var(--text-2);
   line-height: 1.35;
+}
+
+/* ===== P9.3: Prompt Stash, Queue Per-Item Model/Slash & Compact-and-Send ===== */
+
+.composer-stash-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.018);
+  min-width: 0;
+}
+
+.composer-stash-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.composer-stash-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.composer-stash-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-2);
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.composer-stash-pill:hover {
+  border-color: var(--tone-info-border);
+  background: var(--bg-3);
+}
+
+.composer-stash-pop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 6px 3px 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-0);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.composer-stash-preview {
+  max-width: 148px;
+}
+
+.composer-stash-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.composer-stash-badge.is-warn {
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+}
+
+.composer-stash-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.composer-stash-remove-btn:hover {
+  color: var(--tone-danger-text);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.composer-stash-trigger:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.composer-queue-lost-img-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px 5px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.composer-queue-slash-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--tone-purple-bg, rgba(168, 85, 247, 0.16));
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  color: var(--purple, #c084fc);
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.composer-queue-model-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-1);
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.composer-queue-lost-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.composer-queue-model-btn.is-custom,
+.composer-queue-model-btn.is-open {
+  color: var(--tone-info-text);
+}
+
+.composer-queue-model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 2px 28px;
+  flex-wrap: wrap;
+}
+
+.composer-queue-model-row-label {
+  font-size: 10.5px;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.composer-queue-model-select,
+.composer-queue-effort-select {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-1);
+  color: var(--text-0);
+  font-size: 11px;
+  max-width: 190px;
+}
+
+.composer-queue-model-done-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.composer-send-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer-compact-send-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--tone-warn-border);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.composer-compact-send-btn:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.composer-compact-send-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.composer-send-menu-rec {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
+  color: var(--tone-warn-text);
+  flex-shrink: 0;
 }

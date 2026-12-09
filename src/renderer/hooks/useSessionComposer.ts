@@ -14,7 +14,6 @@ import {
   appendFileReferencesToDraft,
   clearPersistedDrafts,
   DRAFT_DEBOUNCE_MS,
-  extractClipboardImageFiles,
   formatHandoffBytes,
   getDraftStorageEpoch,
   MAX_IMAGE_ATTACHMENT_BYTES,
@@ -25,6 +24,7 @@ import {
   pruneOrphanPreviewUrls,
   readPersistedDrafts,
   replaceSessionAttachmentsAndPreviews,
+  resolveComposerPasteAction,
   shouldFlushPersistedDrafts,
   subscribeDraftClear,
   toDraftTextRecord,
@@ -419,10 +419,13 @@ export function useSessionComposer(
     (e: ClipboardEvent<HTMLTextAreaElement>) => {
       const target = sessionId
       if (!target) return
-      const pastedImages = extractClipboardImageFiles<File>(e.clipboardData)
-      if (pastedImages.length === 0) return
-      e.preventDefault()
-      stageImageFiles(pastedImages, target)
+      const decision = resolveComposerPasteAction<File>(e.clipboardData)
+      if (decision.preventDefault) {
+        e.preventDefault()
+      }
+      if (decision.images.length > 0) {
+        stageImageFiles(decision.images, target)
+      }
     },
     [sessionId, stageImageFiles]
   )

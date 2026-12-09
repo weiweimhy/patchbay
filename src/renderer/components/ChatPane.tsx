@@ -79,7 +79,11 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useHandoffStore } from '../stores/handoffStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
-import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
+import {
+  copyImageToClipboard,
+  copyToClipboard,
+  extractTableClipboardFromDomSelection
+} from '../utils/clipboard'
 import {
   getCachedSessionAttachmentPreview,
   loadSessionAttachmentPreview,
@@ -156,6 +160,7 @@ import {
   computeNextTurnModelSwitchState,
   countMessagesClearedByEditResend,
   DEFAULT_SWITCH_CONTINUATION_PROMPT,
+  executeCompactAndSend,
   formatHandoffBytes,
   formatMidTurnModelSwitchToast,
   type PendingNextTurnModelState
@@ -165,8 +170,13 @@ import {
   MAX_QUEUED_PROMPTS_PER_SESSION,
   useFollowUpQueueStore,
   type FollowUpDrainControllerDeps,
+  type FollowUpSlashOutcome,
   type QueuedPromptItem
 } from '../utils/followUpQueueStore'
+import {
+  MAX_STASH_ITEMS_PER_SESSION,
+  usePromptStashStore
+} from '../utils/promptStashStore'
 import {
   applyCollaborationModeToPrompt,
   resolveCollaborationMode,
@@ -2186,7 +2196,10 @@ export const ChatPane: React.FC = () => {
       commonEl?.closest('.msg-row')
     if (!rowEl) return null
 
-    const normalized = normalizeSelectedChatText(sel.toString())
+    const tableSelection = extractTableClipboardFromDomSelection(sel, scrollEl)
+    const normalized = tableSelection
+      ? tableSelection.plainText
+      : normalizeSelectedChatText(sel.toString())
     if (!normalized) return null
 
     const msgWrap =
@@ -2361,6 +2374,15 @@ export const ChatPane: React.FC = () => {
       }, 600)
     })
   }, [selectionToolbar, dismissSelectionToolbar])
+
+  const handleChatCopy = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (typeof window === 'undefined' || !scrollRef.current) return
+    const payload = extractTableClipboardFromDomSelection(window.getSelection(), scrollRef.current)
+    if (!payload) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', payload.plainText)
+    e.clipboardData.setData('text/html', payload.html)
+  }, [])
 
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [respondingApprovalIds, setRespondingApprovalIds] = useState<Record<string, 'allow' | 'deny'>>({})
@@ -2612,17 +2634,24 @@ export const ChatPane: React.FC = () => {
     }
   }, [activeSessionId, activeEditResend, activeEditResendStats])
 
-  // Per-session Follow-up Queue state & safe drain controller (P7.2)
+  // Per-session Follow-up Queue & Prompt Stash state (P7.2 + P9.3)
   const queuedItemsBySession = useFollowUpQueueStore((s) => s.itemsBySession)
   const queuePausedBySession = useFollowUpQueueStore((s) => s.pausedBySession)
+  const stashedItemsBySession = usePromptStashStore((s) => s.itemsBySession)
   const activeQueuedItems = useMemo(
     () => (activeSessionId ? queuedItemsBySession[activeSessionId] ?? [] : []),
     [activeSessionId, queuedItemsBySession]
+  )
+  const activeStashedItems = useMemo(
+    () => (activeSessionId ? stashedItemsBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, stashedItemsBySession]
   )
   const activeQueuePaused = activeSessionId ? queuePausedBySession[activeSessionId] ?? null : null
   const [interruptingQueueItemId, setInterruptingQueueItemId] = useState<string | null>(null)
   const [steeringInFlight, setSteeringInFlight] = useState(false)
   const [steeringQueueItemId, setSteeringQueueItemId] = useState<string | null>(null)
+  const [compactAndSendingSessionId, setCompactAndSendingSessionId] = useState<string | null>(null)
+  const compactAndSendingRef = useRef(false)
   const activeSessionSupportsSteer = activeSession
     ? (supportsSteerBySession[activeSession.id] ?? activeSession.engine === 'codex')
     : false
@@ -2632,6 +2661,9 @@ export const ChatPane: React.FC = () => {
     : null
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   activeSessionIdRef.current = activeSessionId
+  const capsRef = useRef(caps)
+  capsRef.current = caps
+  const handleSlashCommandRef = useRef<(commandId: string) => void>(() => {})
   const pushHistoryRef = useRef(pushHistory)
   pushHistoryRef.current = pushHistory
   const drainControllerRef = useRef<ReturnType<typeof createFollowUpDrainController> | null>(null)
@@ -2653,6 +2685,48 @@ export const ChatPane: React.FC = () => {
       },
       isCompacting: (sid) => Boolean(useChatStore.getState().compactingBySession[sid]),
       hasSession: (sid) => useWorkspaceStore.getState().sessions.some((s) => s.id === sid),
+      executeSlashCommand: async (sid, commandId): Promise<FollowUpSlashOutcome> => {
+        const session = useWorkspaceStore.getState().sessions.find((s) => s.id === sid)
+        if (!session) return 'failed'
+        if (commandId === 'compact') {
+          const ok = await useChatStore.getState().triggerCompact(sid)
+          if (!ok) return 'failed'
+          if (sid === activeSessionIdRef.current) {
+            pushToast({
+              id: `followup-compact-ok-${sid}`,
+              tone: 'success',
+              message: '已执行队列中的 /compact 压缩上下文',
+              durationMs: 2400
+            })
+          }
+          return 'continue'
+        }
+        if (
+          commandId === 'readonly' ||
+          commandId === 'approve' ||
+          commandId === 'auto' ||
+          commandId === 'turbo'
+        ) {
+          if (commandId === 'auto' && !capsRef.current.canUseAutoMode) return 'failed'
+          if (commandId === 'turbo' && !capsRef.current.canUseTurboMode) return 'failed'
+          const modeMap: Record<'readonly' | 'approve' | 'auto' | 'turbo', UnifiedMode> = {
+            readonly: 'read-only',
+            approve: 'approve-edits',
+            auto: 'auto',
+            turbo: 'turbo'
+          }
+          try {
+            await useChatStore.getState().setMode(sid, modeMap[commandId])
+            return 'continue'
+          } catch {
+            return 'failed'
+          }
+        }
+        if (sid === activeSessionIdRef.current) {
+          handleSlashCommandRef.current(commandId)
+        }
+        return 'stop'
+      },
       sendQueuedPrompt: async (sid, item: QueuedPromptItem) => {
         const session = useWorkspaceStore.getState().sessions.find((s) => s.id === sid)
         if (!session) return false
@@ -2666,20 +2740,24 @@ export const ChatPane: React.FC = () => {
           sessionId: sid,
           text: textToSend,
           mode: session.mode,
-          model: session.model,
+          model: item.model ?? session.model,
+          ...(item.thoughtLevel ? { thoughtLevel: item.thoughtLevel } : {}),
           attachments: item.attachments && item.attachments.length > 0 ? item.attachments : undefined
         })
       },
       abortTurn: (sid) => useChatStore.getState().abortTurn(sid),
-      onDrained: (sid, _item, mode) => {
+      onDrained: (sid, item, mode) => {
         if (sid === activeSessionIdRef.current) {
           isNearBottomRef.current = true
         }
         if (mode === 'auto') {
+          const cmdToken = item.isSlashCommand ? item.text.trim().split(/\s+/)[0] : null
           pushToast({
             id: `followup-drained-${sid}`,
             tone: 'info',
-            message: '已自动发送队列中的下一条追问',
+            message: cmdToken
+              ? `已自动执行队列命令：${cmdToken}`
+              : '已自动发送队列中的下一条追问',
             durationMs: 2200
           })
         }
@@ -2729,11 +2807,12 @@ export const ChatPane: React.FC = () => {
     drainControllerRef.current?.syncCompactingSessions(compactingBySession)
   }, [compactingBySession])
 
-  // Synchronously prune persisted follow-up queues when sessions are deleted
+  // Synchronously prune persisted follow-up queues & prompt stashes when sessions are deleted
   useEffect(() => {
     if (!settings || workspaceLoading) return
     const validIds = new Set(sessions.map((s) => s.id))
     useFollowUpQueueStore.getState().pruneSessions(validIds)
+    usePromptStashStore.getState().pruneSessions(validIds)
   }, [settings, workspaceLoading, sessions])
 
   const [collaborationModeBySession, setCollaborationModeBySession] = useState<Record<string, string>>({})
@@ -4779,18 +4858,36 @@ export const ChatPane: React.FC = () => {
     return `下一项（${nextActionableCandidate.label}）：${prefix}${nextActionableCandidate.session.title}`
   }, [nextActionableCandidate, projects])
 
-  const executeSend = async (moveOnAfterSend: boolean) => {
-    const sessionQuotes = activeSession ? quotesBySessionRef.current[activeSession.id] ?? [] : []
+  const executeSend = async (
+    moveOnAfterSend: boolean,
+    opts?: {
+      sessionOverride?: typeof activeSession
+      rawTextOverride?: string
+      attachmentsOverride?: StagedAttachment[]
+      previewUrlsOverride?: Record<string, string>
+      quotesOverride?: ChatQuoteItem[]
+    }
+  ): Promise<boolean> => {
+    const targetSession = opts?.sessionOverride ?? activeSession
+    const rawDraft = opts?.rawTextOverride ?? promptText
+    const targetAttachments = opts?.attachmentsOverride ?? attachments
+    const targetPreviewUrls = opts?.previewUrlsOverride ?? previewUrls
+    const sessionQuotes =
+      opts?.quotesOverride ??
+      (targetSession ? quotesBySessionRef.current[targetSession.id] ?? [] : [])
+    const targetIsSending = targetSession
+      ? Boolean(useChatStore.getState().sendingBySession[targetSession.id])
+      : isSending
     if (
-      !activeSession ||
-      (!promptText.trim() && attachments.length === 0 && sessionQuotes.length === 0) ||
-      isSending ||
+      !targetSession ||
+      (!rawDraft.trim() && targetAttachments.length === 0 && sessionQuotes.length === 0) ||
+      targetIsSending ||
       stagingCount > 0
     ) {
-      return
+      return false
     }
-    const sessionId = activeSession.id
-    const submittedRaw = promptText
+    const sessionId = targetSession.id
+    const submittedRaw = rawDraft
     const submittedQuotes = [...sessionQuotes]
     const prevCollabMode = activeCollaborationMode
     const prevEditResend = editResendBySessionRef.current[sessionId] ?? null
@@ -4804,11 +4901,11 @@ export const ChatPane: React.FC = () => {
         ? composePromptWithQuotes(submittedQuotes, submittedRaw)
         : submittedRaw.trim() || '请查看附带的图片'
     const text = applyCollaborationModeToPrompt(baseText, prevCollabMode)
-    const currentAttachments = [...attachments]
+    const currentAttachments = [...targetAttachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const previewSnapshot: Record<string, string> = {}
     for (const att of currentAttachments) {
-      const url = previewUrls[att.id]
+      const url = targetPreviewUrls[att.id]
       if (url) {
         previewSnapshot[att.id] = url
         primeSessionAttachmentPreview(sessionId, att.absPath, url)
@@ -4844,8 +4941,8 @@ export const ChatPane: React.FC = () => {
     const ok = await sendPrompt({
       sessionId,
       text,
-      mode: activeSession.mode,
-      model: activeSession.model,
+      mode: targetSession.mode,
+      model: targetSession.model,
       attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
       rewindFromMessageId
     })
@@ -4866,7 +4963,7 @@ export const ChatPane: React.FC = () => {
       if (currentAttachments.length > 0) {
         restoreAttachments(sessionId, currentAttachments, previewSnapshot)
       }
-      return
+      return false
     }
     if (submittedIds.size > 0) {
       releaseSubmittingAttachments(submittedIds)
@@ -4894,10 +4991,79 @@ export const ChatPane: React.FC = () => {
         })
       }
     }
+    return true
   }
 
-  const handleSend = () => executeSend(false)
-  const handleSendAndMoveOn = () => executeSend(true)
+  const handleSend = () => {
+    void executeSend(false)
+  }
+  const handleSendAndMoveOn = () => {
+    void executeSend(true)
+  }
+
+  const handleCompactAndSend = async () => {
+    if (
+      !activeSession ||
+      isSending ||
+      isCompacting ||
+      stagingCount > 0 ||
+      compactAndSendingRef.current
+    ) {
+      return
+    }
+    const sessionId = activeSession.id
+    if (editResendBySessionRef.current[sessionId]) return
+    const currentQuotes = quotesBySessionRef.current[sessionId] ?? []
+    if (!promptTextRef.current.trim() && attachmentsRef.current.length === 0 && currentQuotes.length === 0) {
+      return
+    }
+
+    const capturedSession = activeSession
+    const capturedRaw = promptTextRef.current
+    const capturedAttachments = [...attachmentsRef.current]
+    const capturedPreviewUrls: Record<string, string> = {}
+    for (const att of capturedAttachments) {
+      const url = previewUrlsRef.current[att.id]
+      if (url) capturedPreviewUrls[att.id] = url
+    }
+    const capturedQuotes = [...currentQuotes]
+
+    compactAndSendingRef.current = true
+    setCompactAndSendingSessionId(sessionId)
+    try {
+      await executeCompactAndSend({
+        sessionId,
+        triggerCompact,
+        sendAfterCompact: async () => {
+          const latestSession =
+            useWorkspaceStore.getState().sessions.find((s) => s.id === sessionId) ?? capturedSession
+          return executeSend(false, {
+            sessionOverride: latestSession,
+            rawTextOverride: capturedRaw,
+            attachmentsOverride: capturedAttachments,
+            previewUrlsOverride: capturedPreviewUrls,
+            quotesOverride: capturedQuotes
+          })
+        },
+        onCompactFailed: (sid) => {
+          const errMsg = useChatStore.getState().compactErrorBySession[sid]
+          const detail = errMsg
+            ? `上下文压缩失败（${errMsg}），已中止发送并保留当前草稿与附件`
+            : '上下文压缩失败，已中止发送并保留当前草稿与附件'
+          showChatNotice('error', detail)
+          pushToast({
+            id: `compact-and-send-fail-${sid}`,
+            tone: 'error',
+            message: detail,
+            durationMs: 4200
+          })
+        }
+      })
+    } finally {
+      compactAndSendingRef.current = false
+      setCompactAndSendingSessionId((cur) => (cur === sessionId ? null : cur))
+    }
+  }
 
   const handleSteerCurrentTurn = useCallback(async () => {
     if (!activeSession || (!isSending && !isCompacting) || stagingCount > 0 || steeringInFlight) {
@@ -5152,7 +5318,8 @@ export const ChatPane: React.FC = () => {
             sessionId,
             text: removed.text || '请查看附带的图片',
             mode: activeSession.mode,
-            model: activeSession.model,
+            model: removed.model ?? activeSession.model,
+            ...(removed.thoughtLevel ? { thoughtLevel: removed.thoughtLevel } : {}),
             attachments: removed.attachments
           })
           if (!ok) {
@@ -5419,6 +5586,116 @@ export const ChatPane: React.FC = () => {
     (itemId: string, nextText: string) => {
       if (!activeSession) return
       useFollowUpQueueStore.getState().updateItem(activeSession.id, itemId, nextText)
+    },
+    [activeSession]
+  )
+
+  const handleUpdateQueueItemOptions = useCallback(
+    (itemId: string, patch: { model?: string | null; thoughtLevel?: string | null }) => {
+      if (!activeSession) return
+      useFollowUpQueueStore.getState().updateItemOptions(activeSession.id, itemId, patch)
+    },
+    [activeSession]
+  )
+
+  const handleStashDraft = useCallback(() => {
+    if (!activeSession || stagingCount > 0) return
+    const sessionId = activeSession.id
+    const rawText = promptTextRef.current
+    const currentAttachments = [...attachmentsRef.current]
+    if (!rawText.trim() && currentAttachments.length === 0) return
+
+    const previewSnapshot: Record<string, string> = {}
+    for (const att of currentAttachments) {
+      const url = previewUrlsRef.current[att.id]
+      if (url) previewSnapshot[att.id] = url
+    }
+
+    const res = usePromptStashStore.getState().stash(sessionId, {
+      text: rawText,
+      attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+      previewUrls: previewSnapshot
+    })
+
+    if (!res.ok) {
+      if (res.reason === 'full') {
+        pushToast({
+          id: `prompt-stash-full-${sessionId}`,
+          tone: 'warn',
+          message: `当前会话暂存箱已满（上限 ${MAX_STASH_ITEMS_PER_SESSION} 条），请先恢复或删除旧暂存；当前草稿已保留`,
+          durationMs: 3200
+        })
+      }
+      return
+    }
+
+    setPromptText((prev) => (prev === rawText ? '' : prev), sessionId)
+    if (currentAttachments.length > 0) {
+      replaceAttachments(sessionId, [])
+    }
+    pushToast({
+      id: `prompt-stash-saved-${sessionId}`,
+      tone: 'info',
+      message: '已暂存草稿到暂存箱（可随时一键恢复）',
+      durationMs: 2000
+    })
+  }, [activeSession, stagingCount, setPromptText, replaceAttachments])
+
+  const handlePopStashItem = useCallback(
+    (itemId: string) => {
+      if (!activeSession) return
+      const sessionId = activeSession.id
+      const popped = usePromptStashStore.getState().pop(sessionId, itemId)
+      if (!popped) return
+
+      const currentText = promptTextRef.current
+      const currentAtts = [...attachmentsRef.current]
+      let swappedCurrent = false
+      if (currentText.trim() || currentAtts.length > 0) {
+        const currentPreviews: Record<string, string> = {}
+        for (const att of currentAtts) {
+          const url = previewUrlsRef.current[att.id]
+          if (url) currentPreviews[att.id] = url
+        }
+        const swapRes = usePromptStashStore.getState().stash(sessionId, {
+          text: currentText,
+          attachments: currentAtts.length > 0 ? currentAtts : undefined,
+          previewUrls: currentPreviews
+        })
+        swappedCurrent = swapRes.ok
+      }
+
+      setPromptText(popped.text, sessionId)
+      replaceAttachments(sessionId, popped.attachments ?? [], popped.previewUrls ?? {})
+      setFocusSignal((v) => v + 1)
+
+      if ((popped.lostImageCount ?? 0) > 0 && !(popped.attachments?.length)) {
+        const names =
+          popped.lostImageNames && popped.lostImageNames.length > 0
+            ? `（${popped.lostImageNames.slice(0, 3).join('、')}）`
+            : ''
+        pushToast({
+          id: `prompt-stash-lost-img-${sessionId}`,
+          tone: 'warn',
+          message: `已恢复暂存草稿；原附带的 ${popped.lostImageCount} 张图片在刷新后已失活${names}，请按需重新附加`,
+          durationMs: 4200
+        })
+      } else if (swappedCurrent) {
+        pushToast({
+          id: `prompt-stash-swapped-${sessionId}`,
+          tone: 'info',
+          message: '已恢复暂存草稿，原输入框草稿已自动暂存',
+          durationMs: 2200
+        })
+      }
+    },
+    [activeSession, setPromptText, replaceAttachments]
+  )
+
+  const handleRemoveStashItem = useCallback(
+    (itemId: string) => {
+      if (!activeSession) return
+      usePromptStashStore.getState().remove(activeSession.id, itemId)
     },
     [activeSession]
   )
@@ -5705,8 +5982,14 @@ export const ChatPane: React.FC = () => {
           })
         }
         break
+      case 'diff':
+        if (activeProject && activeProject.vcsType !== 'none') {
+          handleOpenActiveProjectVcs()
+        }
+        break
     }
   }
+  handleSlashCommandRef.current = handleSlashCommand
 
   const handleEngineSwitched = async (
     result: SwitchSessionEngineResult,
@@ -6758,6 +7041,7 @@ export const ChatPane: React.FC = () => {
             syncSelectionToolbar()
           }}
           onClick={handleMarkdownClick}
+          onCopy={handleChatCopy}
           onContextMenu={(e) => void handleMarkdownContextMenu(e)}
         >
           {messages.length === 0 && !hasLiveTail ? (
@@ -7526,6 +7810,8 @@ export const ChatPane: React.FC = () => {
         turboModeReason={caps.turboModeReason}
         onSend={handleSend}
         onSendAndMoveOn={handleSendAndMoveOn}
+        onCompactAndSend={handleCompactAndSend}
+        isCompactAndSending={compactAndSendingSessionId === activeSession.id}
         nextActionableLabel={nextActionableLabel}
         onAbort={handleAbortTurn}
         supportsSteer={activeSessionSupportsSteer}
@@ -7538,11 +7824,16 @@ export const ChatPane: React.FC = () => {
         queuePaused={activeQueuePaused}
         interruptingQueueItemId={interruptingQueueItemId}
         onUpdateQueueItem={handleUpdateQueueItem}
+        onUpdateQueueItemOptions={handleUpdateQueueItemOptions}
         onRemoveQueueItem={handleRemoveQueueItem}
         onMoveQueueItem={handleMoveQueueItem}
         onClearQueue={handleClearQueue}
         onResumeQueue={handleResumeQueue}
         onInterruptAndSendQueueItem={handleInterruptAndSendQueueItem}
+        stashedItems={activeStashedItems}
+        onStashDraft={handleStashDraft}
+        onPopStashItem={handlePopStashItem}
+        onRemoveStashItem={handleRemoveStashItem}
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
         modelPendingNextTurn={activeModelPendingNextTurn}

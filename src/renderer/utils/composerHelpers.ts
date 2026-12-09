@@ -1078,3 +1078,178 @@ export function resolveComposerEnterAction(input: {
   }
   return 'none'
 }
+
+export interface ClipboardPasteDataLike<T extends ImageFileLike> extends ClipboardDataLike<T> {
+  types?: ArrayLike<string> | Iterable<string> | null
+  getData?: (format: string) => string
+}
+
+export type ComposerPasteActionKind = 'none' | 'plain-text' | 'images-only' | 'mixed'
+
+export interface ComposerPasteDecision<T extends ImageFileLike> {
+  kind: ComposerPasteActionKind
+  preventDefault: boolean
+  images: T[]
+  plainText: string
+}
+
+const OFFICE_RICH_HTML_RE =
+  /urn:schemas-microsoft-com:office|schemas-microsoft-com|Word\.Document|Excel\.Sheet|PowerPoint\.Slide|\bmso-|class=["']?Mso|data-sheets-|content=["'][^"']*(?:Microsoft|WPS)/i
+
+function stripHtmlTagsToText(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isBareImageUrlText(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || /\s/.test(trimmed)) return false
+  return /^(?:https?:\/\/\S+|data:image\/\S+)$/i.test(trimmed)
+}
+
+/**
+ * Classifies a composer textarea paste event to eliminate two classic rich-clipboard bugs:
+ * 1. Word / Excel / WPS / rich-text editors on Windows/macOS attach a synthetic preview bitmap
+ *    (`image.png` / `image.bmp`) alongside `text/plain` + `text/html` (without a real `<img>`).
+ *    Previously calling `e.preventDefault()` swallowed the user's text and turned it into an image.
+ *    We now prefer plain text paste (`kind: 'plain-text'`, `preventDefault: false`, `images: []`).
+ * 2. Explicit mixed text + image paste (e.g., copying prose + `<img>` or text + named image files)
+ *    previously called `e.preventDefault()`, discarding the text. We now return
+ *    `kind: 'mixed'`, `preventDefault: false`, `images` so the textarea pastes the text natively
+ *    while the composer simultaneously stages the image attachment(s).
+ */
+export function resolveComposerPasteAction<T extends ImageFileLike>(
+  clipboardData: ClipboardPasteDataLike<T> | null | undefined
+): ComposerPasteDecision<T> {
+  if (!clipboardData) {
+    return { kind: 'none', preventDefault: false, images: [], plainText: '' }
+  }
+
+  const images = extractClipboardImageFiles<T>(clipboardData)
+  const plainText =
+    typeof clipboardData.getData === 'function' ? clipboardData.getData('text/plain') || '' : ''
+  const html =
+    typeof clipboardData.getData === 'function' ? clipboardData.getData('text/html') || '' : ''
+  const types = toArrayLike(clipboardData.types).map((t) => String(t).toLowerCase())
+
+  if (images.length === 0) {
+    return { kind: 'none', preventDefault: false, images: [], plainText }
+  }
+
+  const trimmedText = plainText.trim()
+  if (!trimmedText) {
+    return { kind: 'images-only', preventDefault: true, images, plainText: '' }
+  }
+
+  const hasExplicitHtmlImg = /<img\b/i.test(html)
+  // Browser "Copy Image" sometimes puts the bare image URL in text/plain alongside <img src="...">
+  if (images.length === 1 && hasExplicitHtmlImg && isBareImageUrlText(trimmedText)) {
+    const htmlProse = stripHtmlTagsToText(html)
+    if (!htmlProse) {
+      return { kind: 'images-only', preventDefault: true, images, plainText: '' }
+    }
+  }
+
+  const allGenericBitmaps = images.every((img) => isGenericClipboardImageName(img.name))
+  const hasRichMarkup =
+    html.trim().length > 0 || types.includes('text/html') || types.includes('text/rtf')
+  const hasOfficeMarkup = OFFICE_RICH_HTML_RE.test(html)
+
+  // Rich text / Office / Spreadsheet synthetic preview bitmap -> paste clean plain text only
+  if (allGenericBitmaps && images.length === 1 && hasRichMarkup) {
+    const isSyntheticOfficeTablePreview =
+      hasOfficeMarkup && /<table\b/i.test(html) && !/<img\b[^>]*src=["']https?:/i.test(html)
+    if (!hasExplicitHtmlImg || isSyntheticOfficeTablePreview) {
+      return { kind: 'plain-text', preventDefault: false, images: [], plainText }
+    }
+  }
+
+  // Explicit mixed text + image paste: let textarea insert text natively AND stage images
+  return {
+    kind: 'mixed',
+    preventDefault: false,
+    images,
+    plainText
+  }
+}
+
+export const COMPACT_AND_SEND_CONTEXT_RATIO = 0.7
+export const COMPACT_AND_SEND_IDLE_MS = 30 * 60 * 1000
+
+export interface CompactAndSendHint {
+  recommended: boolean
+  reason: 'high-context' | 'long-idle' | null
+}
+
+/**
+ * Determines whether the composer should surface a prominent one-click "Compact & Send"
+ * suggestion (when context usage >= 70% or the session has been idle for >= 30 minutes).
+ */
+export function shouldHighlightCompactAndSend(input: {
+  contextRatio: number
+  isContextStale?: boolean
+  hasMessages: boolean
+  lastActiveAt?: number | null
+  now?: number
+  contextThreshold?: number
+  idleThresholdMs?: number
+}): CompactAndSendHint {
+  if (!input.hasMessages || input.isContextStale) {
+    return { recommended: false, reason: null }
+  }
+  const ratioThreshold = input.contextThreshold ?? COMPACT_AND_SEND_CONTEXT_RATIO
+  if (Number.isFinite(input.contextRatio) && input.contextRatio >= ratioThreshold) {
+    return { recommended: true, reason: 'high-context' }
+  }
+  const idleMs = input.idleThresholdMs ?? COMPACT_AND_SEND_IDLE_MS
+  const now = input.now ?? Date.now()
+  if (
+    typeof input.lastActiveAt === 'number' &&
+    Number.isFinite(input.lastActiveAt) &&
+    input.lastActiveAt > 0 &&
+    now - input.lastActiveAt >= idleMs
+  ) {
+    return { recommended: true, reason: 'long-idle' }
+  }
+  return { recommended: false, reason: null }
+}
+
+export interface ExecuteCompactAndSendDeps {
+  sessionId: string
+  triggerCompact: (sessionId: string) => Promise<boolean>
+  sendAfterCompact: () => Promise<boolean>
+  onCompactFailed?: (sessionId: string) => void
+}
+
+export interface ExecuteCompactAndSendResult {
+  status: 'sent' | 'compact-failed' | 'send-failed'
+}
+
+/**
+ * Pure two-phase orchestrator for one-click "Compact & Send":
+ * 1. Invokes the existing re-entrancy-guarded `/compact` flow without clearing draft/attachments.
+ * 2. Only sends the pending draft & attachments if compaction succeeds; aborts on failure so
+ *    draft text and attachments remain untouched.
+ */
+export async function executeCompactAndSend(
+  deps: ExecuteCompactAndSendDeps
+): Promise<ExecuteCompactAndSendResult> {
+  let compacted = false
+  try {
+    compacted = await deps.triggerCompact(deps.sessionId)
+  } catch {
+    compacted = false
+  }
+  if (!compacted) {
+    deps.onCompactFailed?.(deps.sessionId)
+    return { status: 'compact-failed' }
+  }
+  const sent = await deps.sendAfterCompact()
+  return { status: sent ? 'sent' : 'send-failed' }
+}

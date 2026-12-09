@@ -1,16 +1,67 @@
 import { create } from 'zustand'
 import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
-import { subscribeDraftClear, type StorageLike } from './composerHelpers'
+import {
+  extractReferencedFiles,
+  subscribeDraftClear,
+  type StorageLike
+} from './composerHelpers'
 
 export const FOLLOW_UP_QUEUE_STORAGE_KEY = 'patchbay.composer.followupQueue.v1'
 export const MAX_QUEUED_PROMPTS_PER_SESSION = 20
 export const MAX_PERSISTED_QUEUE_SESSIONS = 30
+const MAX_PERSISTED_QUEUE_FILE_REFS = 16
+const MAX_QUEUE_FILE_REF_LENGTH = 300
+
+export const QUEUEABLE_WORKBENCH_SLASH_COMMANDS = new Set([
+  'compact',
+  'switch',
+  'export',
+  'readonly',
+  'approve',
+  'auto',
+  'turbo',
+  'usage',
+  'new',
+  'diff',
+  'settings'
+])
+
+export interface ParsedQueuedSlashCommand {
+  commandId: string
+  command: string
+  args: string
+}
+
+/**
+ * Recognizes workbench slash commands (such as `/compact`, `/readonly`, `/approve`, etc.)
+ * inside a queued prompt so queue drain can route them through workbench/compact handlers
+ * instead of blindly sending them as plain chat text.
+ */
+export function parseQueuedSlashCommand(text: string): ParsedQueuedSlashCommand | null {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('/')) return null
+  const match = trimmed.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/)
+  if (!match) return null
+  const commandId = match[1]!.toLowerCase()
+  if (!QUEUEABLE_WORKBENCH_SLASH_COMMANDS.has(commandId)) return null
+  return {
+    commandId,
+    command: `/${commandId}`,
+    args: (match[2] ?? '').trim()
+  }
+}
 
 export interface QueuedPromptItem {
   id: string
   text: string
   attachments?: StagedAttachment[]
+  fileRefs?: string[]
+  model?: string
+  thoughtLevel?: string
+  isSlashCommand?: boolean
+  lostImageCount?: number
+  lostImageNames?: string[]
   createdAt: number
 }
 
@@ -22,10 +73,22 @@ export interface QueuePauseState {
 export interface PersistedQueuedPromptItem {
   id: string
   text: string
+  fileRefs?: string[]
+  model?: string
+  thoughtLevel?: string
+  isSlashCommand?: boolean
+  lostImageCount?: number
+  lostImageNames?: string[]
   createdAt: number
 }
 
 export type PersistedFollowUpQueueMap = Record<string, PersistedQueuedPromptItem[]>
+
+export interface QueuedPromptUpdatePatch {
+  text?: string
+  model?: string | null
+  thoughtLevel?: string | null
+}
 
 export interface FollowUpQueueState {
   itemsBySession: Record<string, QueuedPromptItem[]>
@@ -36,12 +99,17 @@ export interface FollowUpQueueState {
     input: {
       text: string
       attachments?: StagedAttachment[]
+      fileRefs?: string[]
+      model?: string | null
+      thoughtLevel?: string | null
+      isSlashCommand?: boolean
       id?: string
       createdAt?: number
     }
   ): { item: QueuedPromptItem | null; trimmedCount: number }
   prependItem(sessionId: string, item: QueuedPromptItem): void
   updateItem(sessionId: string, itemId: string, nextText: string): boolean
+  updateItemOptions(sessionId: string, itemId: string, patch: QueuedPromptUpdatePatch): boolean
   removeItem(sessionId: string, itemId: string): QueuedPromptItem | null
   moveItem(sessionId: string, fromIndex: number, toIndex: number): boolean
   clearSession(sessionId: string): void
@@ -87,8 +155,67 @@ function resolveStorage(custom?: StorageLike | null): StorageLike | null {
   return null
 }
 
+function isDataUriLike(raw: string): boolean {
+  return /^data:/i.test(raw.trim())
+}
+
+function sanitizeQueueFileRefs(rawRefs: readonly unknown[] | undefined): string[] {
+  if (!rawRefs || rawRefs.length === 0) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of rawRefs) {
+    if (typeof entry !== 'string') continue
+    const clean = entry.trim()
+    if (!clean || clean.length > MAX_QUEUE_FILE_REF_LENGTH || isDataUriLike(clean)) continue
+    if (seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (out.length >= MAX_PERSISTED_QUEUE_FILE_REFS) break
+  }
+  return out
+}
+
+function sanitizeQueueImageNames(rawNames: readonly unknown[] | undefined): string[] {
+  if (!rawNames || rawNames.length === 0) return []
+  const out: string[] = []
+  for (const entry of rawNames) {
+    if (typeof entry !== 'string') continue
+    const clean = entry.trim()
+    if (!clean || clean.length > 160 || isDataUriLike(clean)) continue
+    out.push(clean)
+    if (out.length >= MAX_PERSISTED_QUEUE_FILE_REFS) break
+  }
+  return out
+}
+
+function collectQueueFileRefs(
+  text: string,
+  explicitRefs?: readonly string[],
+  attachments?: readonly StagedAttachment[]
+): string[] {
+  const candidates: string[] = []
+  if (explicitRefs) candidates.push(...explicitRefs)
+  const extracted = extractReferencedFiles(text)
+  if (extracted.length > 0) candidates.push(...extracted)
+  if (attachments) {
+    for (const att of attachments) {
+      if ((att.mimeType || '').toLowerCase().startsWith('image/')) continue
+      if (att.fileName) candidates.push(att.fileName)
+    }
+  }
+  return sanitizeQueueFileRefs(candidates)
+}
+
+function normalizeOptionalString(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined
+  const clean = val.trim()
+  return clean ? clean : undefined
+}
+
 /**
- * Safely restores lightweight per-session text queues from localStorage.
+ * Safely restores lightweight per-session follow-up queues from localStorage.
+ * Preserves text, lightweight file references, per-item model/thoughtLevel, slash command flags,
+ * and expired-image metadata (never persisting Base64 image blobs or local absPath).
  * Corrupt JSON or invalid entries are silently skipped, and per-session / total session
  * caps are enforced deterministically.
  */
@@ -115,13 +242,39 @@ export function readPersistedFollowUpQueues(
         if (!rawItem || typeof rawItem !== 'object') continue
         const rec = rawItem as Record<string, unknown>
         const text = typeof rec.text === 'string' ? rec.text.trim() : ''
-        if (!text) continue
+        const fileRefs = sanitizeQueueFileRefs(Array.isArray(rec.fileRefs) ? rec.fileRefs : undefined)
+        const lostImageCount =
+          typeof rec.lostImageCount === 'number' &&
+          Number.isFinite(rec.lostImageCount) &&
+          rec.lostImageCount > 0
+            ? Math.floor(rec.lostImageCount)
+            : 0
+        const lostImageNames = sanitizeQueueImageNames(
+          Array.isArray(rec.lostImageNames) ? rec.lostImageNames : undefined
+        )
+        if (!text && fileRefs.length === 0 && lostImageCount === 0) continue
+
         const rawId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : defaultCreateQueueItemId()
         const id = seenIds.has(rawId) ? defaultCreateQueueItemId() : rawId
         seenIds.add(id)
         const createdAt =
           typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : 0
-        items.push({ id, text, createdAt })
+
+        const model = normalizeOptionalString(rec.model)
+        const thoughtLevel = normalizeOptionalString(rec.thoughtLevel)
+        const isSlashCommand =
+          rec.isSlashCommand === true || Boolean(parseQueuedSlashCommand(text))
+
+        const item: QueuedPromptItem = { id, text, createdAt }
+        if (fileRefs.length > 0) item.fileRefs = fileRefs
+        if (model) item.model = model
+        if (thoughtLevel) item.thoughtLevel = thoughtLevel
+        if (isSlashCommand) item.isSlashCommand = true
+        if (lostImageCount > 0) {
+          item.lostImageCount = lostImageCount
+          if (lostImageNames.length > 0) item.lostImageNames = lostImageNames
+        }
+        items.push(item)
       }
       if (items.length === 0) continue
       const capped = items.slice(0, Math.max(1, maxItemsPerSession))
@@ -140,7 +293,9 @@ export function readPersistedFollowUpQueues(
 }
 
 /**
- * Persists lightweight text-only follow-up queues to localStorage (omitting attachments).
+ * Persists lightweight per-session follow-up queues to localStorage:
+ * preserves text, lightweight file references, per-item model/thoughtLevel, slash flags,
+ * and expired-image notice counts while omitting binary/Base64 attachments & absPath.
  */
 export function writePersistedFollowUpQueues(
   itemsBySession: Record<string, QueuedPromptItem[]>,
@@ -157,12 +312,35 @@ export function writePersistedFollowUpQueues(
       const compact: PersistedQueuedPromptItem[] = []
       for (const item of list) {
         const text = item.text.trim()
-        if (!text) continue
-        compact.push({
+        const fileRefs = sanitizeQueueFileRefs(item.fileRefs)
+        const liveImages = (item.attachments ?? []).filter((att) =>
+          (att.mimeType || '').toLowerCase().startsWith('image/')
+        )
+        const lostImageCount =
+          liveImages.length > 0 ? liveImages.length : (item.lostImageCount ?? 0)
+        const lostImageNames =
+          liveImages.length > 0
+            ? sanitizeQueueImageNames(liveImages.map((att) => att.fileName || 'image'))
+            : sanitizeQueueImageNames(item.lostImageNames)
+
+        if (!text && fileRefs.length === 0 && lostImageCount === 0) continue
+
+        const persisted: PersistedQueuedPromptItem = {
           id: item.id,
           text,
           createdAt: item.createdAt
-        })
+        }
+        if (fileRefs.length > 0) persisted.fileRefs = fileRefs
+        if (item.model) persisted.model = item.model
+        if (item.thoughtLevel) persisted.thoughtLevel = item.thoughtLevel
+        if (item.isSlashCommand || parseQueuedSlashCommand(text)) {
+          persisted.isSlashCommand = true
+        }
+        if (lostImageCount > 0) {
+          persisted.lostImageCount = lostImageCount
+          if (lostImageNames.length > 0) persisted.lostImageNames = lostImageNames
+        }
+        compact.push(persisted)
       }
       if (compact.length === 0) continue
       const capped = compact.slice(-Math.max(1, maxItemsPerSession))
@@ -210,15 +388,26 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
       const trimmedText = input.text.trim()
       const cleanAttachments =
         input.attachments && input.attachments.length > 0 ? [...input.attachments] : undefined
-      if (!trimmedText && !cleanAttachments) {
+      const fileRefs = collectQueueFileRefs(trimmedText, input.fileRefs, cleanAttachments)
+      if (!trimmedText && !cleanAttachments && fileRefs.length === 0) {
         return { item: null, trimmedCount: 0 }
       }
+      const model = normalizeOptionalString(input.model)
+      const thoughtLevel = normalizeOptionalString(input.thoughtLevel)
+      const isSlashCommand =
+        input.isSlashCommand === true || Boolean(parseQueuedSlashCommand(trimmedText))
+
       const item: QueuedPromptItem = {
         id: input.id ?? createId(),
         text: trimmedText,
-        attachments: cleanAttachments,
         createdAt: input.createdAt ?? now()
       }
+      if (cleanAttachments) item.attachments = cleanAttachments
+      if (fileRefs.length > 0) item.fileRefs = fileRefs
+      if (model) item.model = model
+      if (thoughtLevel) item.thoughtLevel = thoughtLevel
+      if (isSlashCommand) item.isSlashCommand = true
+
       let trimmedCount = 0
       set((state) => {
         const existing = state.itemsBySession[sessionId] ?? []
@@ -254,22 +443,64 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
     },
 
     updateItem(sessionId, itemId, nextText) {
+      return get().updateItemOptions(sessionId, itemId, { text: nextText })
+    },
+
+    updateItemOptions(sessionId, itemId, patch) {
       if (!sessionId || !itemId) return false
       const list = get().itemsBySession[sessionId]
       if (!list || list.length === 0) return false
       const idx = list.findIndex((item) => item.id === itemId)
       if (idx < 0) return false
       const target = list[idx]!
-      const trimmed = nextText.trim()
-      if (!trimmed && (!target.attachments || target.attachments.length === 0)) {
+
+      const hasTextPatch = patch.text !== undefined
+      const nextText = hasTextPatch ? patch.text!.trim() : target.text
+      const hasLiveAttachments = Boolean(target.attachments && target.attachments.length > 0)
+      const hasFileRefs = Boolean(target.fileRefs && target.fileRefs.length > 0)
+      const hasLostImages = Boolean(target.lostImageCount && target.lostImageCount > 0)
+      if (!nextText && !hasLiveAttachments && !hasFileRefs && !hasLostImages) {
         return false
       }
-      if (target.text === trimmed) return true
+
+      const nextModel =
+        patch.model !== undefined ? normalizeOptionalString(patch.model) : target.model
+      const nextThoughtLevel =
+        patch.thoughtLevel !== undefined
+          ? normalizeOptionalString(patch.thoughtLevel)
+          : target.thoughtLevel
+      const nextIsSlash = Boolean(parseQueuedSlashCommand(nextText))
+      const nextFileRefs = hasTextPatch
+        ? collectQueueFileRefs(nextText, target.fileRefs, target.attachments)
+        : target.fileRefs ?? []
+
       set((state) => {
         const cur = state.itemsBySession[sessionId] ?? []
-        const nextList = cur.map((entry) =>
-          entry.id === itemId ? { ...entry, text: trimmed } : entry
-        )
+        const nextList = cur.map((entry) => {
+          if (entry.id !== itemId) return entry
+          const updated: QueuedPromptItem = {
+            id: entry.id,
+            text: nextText,
+            createdAt: entry.createdAt
+          }
+          // Preserve 100% of existing in-memory attachments & metadata across edits
+          if (entry.attachments && entry.attachments.length > 0) {
+            updated.attachments = [...entry.attachments]
+          }
+          if (nextFileRefs.length > 0) {
+            updated.fileRefs = nextFileRefs
+          }
+          if (nextModel) updated.model = nextModel
+          if (nextThoughtLevel) updated.thoughtLevel = nextThoughtLevel
+          if (nextIsSlash) updated.isSlashCommand = true
+          if (entry.lostImageCount && entry.lostImageCount > 0) {
+            updated.lostImageCount = entry.lostImageCount
+            if (entry.lostImageNames && entry.lostImageNames.length > 0) {
+              updated.lostImageNames = [...entry.lostImageNames]
+            }
+          }
+          return updated
+        })
         const nextItemsBySession = {
           ...state.itemsBySession,
           [sessionId]: nextList
@@ -454,6 +685,8 @@ subscribeDraftClear(() => {
 
 export type FollowUpResumeOutcome = 'drained' | 'resumed-waiting' | 'blocked' | 'empty'
 
+export type FollowUpSlashOutcome = 'continue' | 'stop' | 'failed'
+
 export interface FollowUpDrainControllerDeps {
   store: FollowUpQueueStoreApi
   isSessionSending: (sessionId: string) => boolean
@@ -462,6 +695,11 @@ export interface FollowUpDrainControllerDeps {
   isCompacting: (sessionId: string) => boolean
   hasSession?: (sessionId: string) => boolean
   sendQueuedPrompt: (sessionId: string, item: QueuedPromptItem) => Promise<boolean>
+  executeSlashCommand?: (
+    sessionId: string,
+    commandId: string,
+    item: QueuedPromptItem
+  ) => Promise<FollowUpSlashOutcome>
   abortTurn: (sessionId: string) => Promise<void>
   onDrained?: (sessionId: string, item: QueuedPromptItem, mode: 'auto' | 'priority') => void
   onPaused?: (sessionId: string, reason: string) => void
@@ -547,23 +785,57 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
     return true
   }
 
+  const dispatchQueuedItem = async (
+    sessionId: string,
+    item: QueuedPromptItem,
+    mode: 'auto' | 'priority'
+  ): Promise<{ ok: boolean; chainNext: boolean; pauseReason?: string }> => {
+    const parsedSlash = parseQueuedSlashCommand(item.text)
+    if (parsedSlash && deps.executeSlashCommand) {
+      const outcome = await deps.executeSlashCommand(sessionId, parsedSlash.commandId, item)
+      if (outcome === 'failed') {
+        return {
+          ok: false,
+          chainNext: false,
+          pauseReason:
+            parsedSlash.commandId === 'compact'
+              ? '队列中的 /compact 压缩失败，待发队列已自动暂停'
+              : `队列中的命令 ${parsedSlash.command} 执行失败，待发队列已自动暂停`
+        }
+      }
+      deps.onDrained?.(sessionId, item, mode)
+      return {
+        ok: true,
+        chainNext: outcome === 'continue'
+      }
+    }
+
+    const ok = await deps.sendQueuedPrompt(sessionId, item)
+    if (!ok) {
+      return { ok: false, chainNext: false }
+    }
+    observedRunningSessions.add(sessionId)
+    deps.onDrained?.(sessionId, item, mode)
+    return { ok: true, chainNext: false }
+  }
+
   const drainNextOnce = async (sessionId: string): Promise<boolean> => {
     if (!canSafelySendNow(sessionId)) return false
     drainingSessionIds.add(sessionId)
     let shifted: QueuedPromptItem | null = null
+    let shouldChainNext = false
     try {
       shifted = store.getState().shiftNext(sessionId)
       if (!shifted) return false
-      const ok = await deps.sendQueuedPrompt(sessionId, shifted)
-      if (!ok) {
+      const result = await dispatchQueuedItem(sessionId, shifted, 'auto')
+      if (!result.ok) {
         store.getState().prependItem(sessionId, shifted)
-        const reason = '自动发送下一条追问失败，待发队列已自动暂停'
+        const reason = result.pauseReason ?? '自动发送下一条追问失败，待发队列已自动暂停'
         store.getState().pauseSession(sessionId, reason)
         deps.onPaused?.(sessionId, reason)
         return false
       }
-      observedRunningSessions.add(sessionId)
-      deps.onDrained?.(sessionId, shifted, 'auto')
+      shouldChainNext = result.chainNext
       return true
     } catch (err) {
       if (shifted) {
@@ -576,6 +848,11 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       return false
     } finally {
       drainingSessionIds.delete(sessionId)
+      if (shouldChainNext && hasQueuedItems(sessionId) && !isPaused(sessionId)) {
+        scheduleMicrotask(() => {
+          void drainNextOnce(sessionId)
+        })
+      }
     }
   }
 
@@ -738,6 +1015,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       if (!targetItem) return false
 
       drainingSessionIds.add(sessionId)
+      let shouldChainNext = false
       try {
         const wasRunning =
           deps.isSessionSending(sessionId) || observedRunningSessions.has(sessionId)
@@ -752,16 +1030,15 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
             priorityInterruptingSessions.delete(sessionId)
           }
         }
-        const ok = await deps.sendQueuedPrompt(sessionId, targetItem)
-        if (!ok) {
+        const result = await dispatchQueuedItem(sessionId, targetItem, 'priority')
+        if (!result.ok) {
           store.getState().prependItem(sessionId, targetItem)
-          const reason = '插队发送失败，已恢复至队列首位并暂停自动发送'
+          const reason = result.pauseReason ?? '插队发送失败，已恢复至队列首位并暂停自动发送'
           store.getState().pauseSession(sessionId, reason)
           deps.onPaused?.(sessionId, reason)
           return false
         }
-        observedRunningSessions.add(sessionId)
-        deps.onDrained?.(sessionId, targetItem, 'priority')
+        shouldChainNext = result.chainNext
         return true
       } catch (err) {
         store.getState().prependItem(sessionId, targetItem)
@@ -773,6 +1050,11 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       } finally {
         priorityInterruptingSessions.delete(sessionId)
         drainingSessionIds.delete(sessionId)
+        if (shouldChainNext && hasQueuedItems(sessionId) && !isPaused(sessionId)) {
+          scheduleMicrotask(() => {
+            void drainNextOnce(sessionId)
+          })
+        }
       }
     },
 

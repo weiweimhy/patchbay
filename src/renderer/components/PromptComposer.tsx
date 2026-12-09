@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Archive,
   ArrowLeftRight,
   ArrowUp,
   BarChart3,
@@ -103,8 +104,15 @@ import {
   removeSlashTokenFromText,
   resolveComposerEnterAction,
   resolveHistoryNavigation,
-  shouldHideAttachmentChipName
+  shouldHideAttachmentChipName,
+  shouldHighlightCompactAndSend
 } from '../utils/composerHelpers'
+import { formatEffortLabel } from '@shared/modelSpec'
+import {
+  buildPromptStashPreview,
+  MAX_STASH_ITEMS_PER_SESSION,
+  type PromptStashItem
+} from '../utils/promptStashStore'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   buildQuotaGroupSummaryLines,
@@ -719,6 +727,8 @@ export interface PromptComposerProps {
   turboModeReason?: string | null
   onSend: () => void | Promise<void>
   onSendAndMoveOn?: () => void | Promise<void>
+  onCompactAndSend?: () => void | Promise<void>
+  isCompactAndSending?: boolean
   nextActionableLabel?: string | null
   onAbort: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
@@ -754,11 +764,19 @@ export interface PromptComposerProps {
   onSteerQueueItem?: (itemId: string) => void | Promise<void>
   onEnqueue?: () => void | Promise<void>
   onUpdateQueueItem?: (itemId: string, nextText: string) => void
+  onUpdateQueueItemOptions?: (
+    itemId: string,
+    patch: { model?: string | null; thoughtLevel?: string | null }
+  ) => void
   onRemoveQueueItem?: (itemId: string) => void
   onMoveQueueItem?: (fromIndex: number, toIndex: number) => void
   onClearQueue?: () => void
   onResumeQueue?: () => void | Promise<void>
   onInterruptAndSendQueueItem?: (itemId: string) => void | Promise<void>
+  stashedItems?: PromptStashItem[]
+  onStashDraft?: () => void
+  onPopStashItem?: (itemId: string) => void
+  onRemoveStashItem?: (itemId: string) => void
 }
 
 export const PromptComposer: React.FC<PromptComposerProps> = ({
@@ -804,6 +822,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   turboModeReason = null,
   onSend,
   onSendAndMoveOn,
+  onCompactAndSend,
+  isCompactAndSending = false,
   nextActionableLabel = null,
   onAbort,
   onModeChange,
@@ -834,11 +854,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onSteerQueueItem,
   onEnqueue,
   onUpdateQueueItem,
+  onUpdateQueueItemOptions,
   onRemoveQueueItem,
   onMoveQueueItem,
   onClearQueue,
   onResumeQueue,
-  onInterruptAndSendQueueItem
+  onInterruptAndSendQueueItem,
+  stashedItems = [],
+  onStashDraft,
+  onPopStashItem,
+  onRemoveStashItem
 }) => {
   const shellRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -882,6 +907,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [queueCollapsed, setQueueCollapsed] = useState(false)
   const [editingQueueItemId, setEditingQueueItemId] = useState<string | null>(null)
   const [editingQueueText, setEditingQueueText] = useState('')
+  const [modelEditingQueueItemId, setModelEditingQueueItemId] = useState<string | null>(null)
   const prevNonPlanModeRef = useRef<UnifiedMode>(
     session.mode === 'read-only' ? 'approve-edits' : session.mode
   )
@@ -963,6 +989,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setLightboxAttachmentId(null)
     setEditingQueueItemId(null)
     setEditingQueueText('')
+    setModelEditingQueueItemId(null)
     const raf = window.requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
@@ -974,13 +1001,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     return () => window.cancelAnimationFrame(raf)
   }, [session.id, focusSignal, syncTextareaHeight])
 
-  // Reset inline queue editor if the edited item disappears (e.g. drained or removed)
+  // Reset inline queue editor / model picker if the edited item disappears (e.g. drained or removed)
   useEffect(() => {
     if (editingQueueItemId && !queuedItems.some((item) => item.id === editingQueueItemId)) {
       setEditingQueueItemId(null)
       setEditingQueueText('')
     }
-  }, [editingQueueItemId, queuedItems])
+    if (modelEditingQueueItemId && !queuedItems.some((item) => item.id === modelEditingQueueItemId)) {
+      setModelEditingQueueItemId(null)
+    }
+  }, [editingQueueItemId, modelEditingQueueItemId, queuedItems])
 
   const startEditingQueueItem = useCallback((item: QueuedPromptItem) => {
     setQueueCollapsed(false)
@@ -991,6 +1021,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const cancelEditingQueueItem = useCallback(() => {
     setEditingQueueItemId(null)
     setEditingQueueText('')
+    setModelEditingQueueItemId(null)
   }, [])
 
   const commitEditingQueueItem = useCallback(
@@ -2035,6 +2066,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   }, [activeLightboxItem])
 
   const hasQueueableContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
+  const hasStashableContent = Boolean(value.trim()) || attachments.length > 0
+  const hasLostQueuedImages = useMemo(
+    () => queuedItems.some((item) => (item.lostImageCount ?? 0) > 0 && !(item.attachments?.length)),
+    [queuedItems]
+  )
   const canSteer =
     Boolean(supportsSteer && onSteer) &&
     (isSending || isCompacting) &&
@@ -2052,6 +2088,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     hasQueueableContent &&
     !isSending &&
     !isCompacting &&
+    !isCompactAndSending &&
     stagingCount === 0
   const isAutoModeDegraded =
     (session.mode === 'auto' && !canUseAutoMode) ||
@@ -2075,6 +2112,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const contextRatio =
     hasKnownWindow && ctxUsed !== null && ctxWindow ? Math.min(1, Math.max(0, ctxUsed / ctxWindow)) : 0
   const contextPct = Math.round(contextRatio * 100)
+  const compactAndSendHint = useMemo(
+    () =>
+      shouldHighlightCompactAndSend({
+        contextRatio,
+        isContextStale,
+        hasMessages: hasConversation,
+        lastActiveAt: session.lastActiveAt
+      }),
+    [contextRatio, isContextStale, hasConversation, session.lastActiveAt]
+  )
   const contextRemaining =
     hasKnownWindow && ctxWindow !== null && ctxUsed !== null ? Math.max(0, ctxWindow - ctxUsed) : null
 
@@ -2911,21 +2958,51 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 </div>
               )}
 
+              {hasLostQueuedImages && !queueCollapsed && (
+                <div className="composer-queue-lost-img-banner" role="status">
+                  <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+                  <span>
+                    部分排队消息在刷新前包含内存图片，刷新后图片已失活（轻量文件路径已保留），请按需编辑或重新附加
+                  </span>
+                </div>
+              )}
+
               {!queueCollapsed && (
                 <div className="composer-queue-list">
                   {queuedItems.map((item, idx) => {
                     const isEditing = editingQueueItemId === item.id
+                    const isModelEditing = modelEditingQueueItemId === item.id
                     const isInterrupting = interruptingQueueItemId === item.id
                     const attCount = item.attachments?.length ?? 0
+                    const lostImgCount = attCount === 0 ? (item.lostImageCount ?? 0) : 0
                     const attTitle =
                       attCount > 0
                         ? item.attachments!.map((a) => a.fileName).join('、')
                         : undefined
+                    const lostImgTitle =
+                      lostImgCount > 0
+                        ? `刷新前曾附带 ${lostImgCount} 张图片（${(item.lostImageNames ?? []).join('、') || '内存图片'}），刷新后已失活`
+                        : undefined
+                    const queueModelOption =
+                      models.find((m) => m.id === (item.model ?? session.model)) ?? null
+                    const queueThoughtLevels = queueModelOption?.thoughtLevels ?? []
+                    const queueModelLabel = item.model
+                      ? resolveModelDisplay(item.model, models, session.engine).primary
+                      : null
+                    const queueEffortLabel = item.thoughtLevel
+                      ? formatEffortLabel(item.thoughtLevel)
+                      : null
+                    const queueOverrideSummary = [queueModelLabel, queueEffortLabel]
+                      .filter(Boolean)
+                      .join(' · ')
                     return (
                       <div
                         key={item.id}
-                        className={`composer-queue-item${isEditing ? ' is-editing' : ''}`}
+                        className={`composer-queue-item${isEditing ? ' is-editing' : ''}${
+                          isModelEditing ? ' has-model-picker' : ''
+                        }`}
                       >
+                        <div className="composer-queue-item-main">
                         <span className="composer-queue-index">#{idx + 1}</span>
                         {isEditing ? (
                           <div className="composer-queue-edit-wrap">
@@ -2988,12 +3065,34 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                           <>
                             <div
                               className="composer-queue-item-body"
-                              title={item.text || attTitle || ''}
+                              title={item.text || attTitle || lostImgTitle || ''}
                               onDoubleClick={() => startEditingQueueItem(item)}
                             >
+                              {item.isSlashCommand && (
+                                <span
+                                  className="composer-queue-slash-badge"
+                                  title="出队时将走工作台斜杠命令/防重入压缩路由"
+                                >
+                                  命令
+                                </span>
+                              )}
                               <span className="composer-queue-item-text">
-                                {item.text || '（仅图片附件）'}
+                                {item.text ||
+                                  (attCount > 0
+                                    ? '（仅图片附件）'
+                                    : lostImgCount > 0
+                                      ? '（原图片附件刷新后已失活）'
+                                      : '（文件路径引用）')}
                               </span>
+                              {!item.isSlashCommand && queueOverrideSummary && (
+                                <span
+                                  className="composer-queue-model-badge"
+                                  title={`该条出队时单独使用：${queueOverrideSummary}`}
+                                >
+                                  <Sparkles size={9} />
+                                  <span>{queueOverrideSummary}</span>
+                                </span>
+                              )}
                               {attCount > 0 && (
                                 <span
                                   className="composer-queue-att-badge"
@@ -3003,10 +3102,39 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                                   <span>{attCount}</span>
                                 </span>
                               )}
+                              {lostImgCount > 0 && (
+                                <span
+                                  className="composer-queue-lost-badge"
+                                  title={lostImgTitle}
+                                >
+                                  <AlertTriangle size={10} />
+                                  <span>{lostImgCount} 图失活</span>
+                                </span>
+                              )}
                             </div>
 
                             <div className="composer-queue-item-actions">
-                              {supportsSteer && isSending && onSteerQueueItem && (
+                              {!item.isSlashCommand &&
+                                onUpdateQueueItemOptions &&
+                                models.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className={`icon-btn icon-btn-sm composer-queue-model-btn${
+                                      item.model || item.thoughtLevel ? ' is-custom' : ''
+                                    }${isModelEditing ? ' is-open' : ''}`}
+                                    title="为该条追问单独指定模型或思考档"
+                                    aria-label="指定队列项模型或思考档"
+                                    aria-expanded={isModelEditing}
+                                    onClick={() =>
+                                      setModelEditingQueueItemId((cur) =>
+                                        cur === item.id ? null : item.id
+                                      )
+                                    }
+                                  >
+                                    <Sparkles size={11} />
+                                  </button>
+                                )}
+                              {supportsSteer && isSending && onSteerQueueItem && !item.isSlashCommand && (
                                 <button
                                   type="button"
                                   className="composer-queue-steer-btn"
@@ -3038,8 +3166,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                                   }
                                   title={
                                     isSending
-                                      ? '中止当前生成并立即发送此条追问'
-                                      : '立即发送此条追问'
+                                      ? '中止当前生成并立即执行此条追问'
+                                      : '立即执行此条追问'
                                   }
                                   aria-label={
                                     isSending ? '中止当前并立即发送' : '立即发送此条追问'
@@ -3058,7 +3186,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                                 <button
                                   type="button"
                                   className="icon-btn icon-btn-sm"
-                                  title="编辑文本"
+                                  title="编辑文本（保留原有附件）"
                                   aria-label="编辑队列项"
                                   onClick={() => startEditingQueueItem(item)}
                                 >
@@ -3102,6 +3230,64 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                               )}
                             </div>
                           </>
+                        )}
+                        </div>
+                        {isModelEditing && onUpdateQueueItemOptions && !item.isSlashCommand && (
+                          <div className="composer-queue-model-row">
+                            <span className="composer-queue-model-row-label">出队模型</span>
+                            <select
+                              className="composer-queue-model-select"
+                              aria-label={`选择第 ${idx + 1} 条追问模型`}
+                              value={item.model ?? ''}
+                              onChange={(e) => {
+                                const nextModel = e.target.value || null
+                                const nextOpt =
+                                  models.find((m) => m.id === (nextModel ?? session.model)) ?? null
+                                const nextLevels = nextOpt?.thoughtLevels ?? []
+                                const keepThought =
+                                  item.thoughtLevel && nextLevels.includes(item.thoughtLevel)
+                                    ? item.thoughtLevel
+                                    : null
+                                onUpdateQueueItemOptions(item.id, {
+                                  model: nextModel,
+                                  thoughtLevel: keepThought
+                                })
+                              }}
+                            >
+                              <option value="">跟随会话模型</option>
+                              {models.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label || m.id}
+                                </option>
+                              ))}
+                            </select>
+                            {queueThoughtLevels.length > 0 && (
+                              <select
+                                className="composer-queue-effort-select"
+                                aria-label={`选择第 ${idx + 1} 条追问思考档`}
+                                value={item.thoughtLevel ?? ''}
+                                onChange={(e) =>
+                                  onUpdateQueueItemOptions(item.id, {
+                                    thoughtLevel: e.target.value || null
+                                  })
+                                }
+                              >
+                                <option value="">默认思考档</option>
+                                {queueThoughtLevels.map((lvl) => (
+                                  <option key={lvl} value={lvl}>
+                                    {formatEffortLabel(lvl)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              className="ghost composer-queue-model-done-btn"
+                              onClick={() => setModelEditingQueueItemId(null)}
+                            >
+                              完成
+                            </button>
+                          </div>
                         )}
                       </div>
                     )
@@ -3248,6 +3434,83 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 </div>
               </div>
             )}
+
+          {/* Per-session Prompt Stash Pills (P9.3, independent from AgentQuestionDock) */}
+          {stashedItems.length > 0 && (onPopStashItem || onRemoveStashItem) && (
+            <div
+              className="composer-stash-bar"
+              role="region"
+              aria-label="Prompt 暂存箱"
+              data-testid="composer-stash-bar"
+            >
+              <span className="composer-stash-label">
+                <Archive size={11} />
+                <span>
+                  暂存箱 ({stashedItems.length}/{MAX_STASH_ITEMS_PER_SESSION})
+                </span>
+              </span>
+              <div className="composer-stash-list">
+                {stashedItems.map((item) => {
+                  const liveAtts = item.attachments?.length ?? 0
+                  const lostImgs = liveAtts === 0 ? (item.lostImageCount ?? 0) : 0
+                  const fileRefCount = item.fileRefs?.length ?? 0
+                  const preview = buildPromptStashPreview(item)
+                  const tooltipParts = [
+                    `点击恢复草稿：${item.text.trim() ? item.text.slice(0, 160) : preview}`,
+                    liveAtts > 0 ? `含 ${liveAtts} 个附件` : null,
+                    lostImgs > 0
+                      ? `刷新前曾附带 ${lostImgs} 张图片（${(item.lostImageNames ?? []).join('、') || '内存图片'}），刷新后已失活`
+                      : null,
+                    fileRefCount > 0 ? `文件引用：${item.fileRefs!.join('、')}` : null
+                  ].filter(Boolean)
+                  return (
+                    <div key={item.id} className="composer-stash-pill">
+                      <button
+                        type="button"
+                        className="composer-stash-pop-btn"
+                        title={tooltipParts.join('\n')}
+                        onClick={() => onPopStashItem?.(item.id)}
+                      >
+                        <span className="composer-stash-preview ellipsis">{preview}</span>
+                        {liveAtts > 0 && (
+                          <span className="composer-stash-badge" title={`含 ${liveAtts} 个附件`}>
+                            <Paperclip size={10} />
+                            <span>{liveAtts}</span>
+                          </span>
+                        )}
+                        {lostImgs > 0 && (
+                          <span
+                            className="composer-stash-badge is-warn"
+                            title="刷新前曾含图片，已失活"
+                          >
+                            <AlertTriangle size={10} />
+                            <span>{lostImgs}</span>
+                          </span>
+                        )}
+                        {liveAtts === 0 && lostImgs === 0 && fileRefCount > 0 && (
+                          <span className="composer-stash-badge" title={`含 ${fileRefCount} 个文件引用`}>
+                            <FileCode2 size={10} />
+                            <span>{fileRefCount}</span>
+                          </span>
+                        )}
+                      </button>
+                      {onRemoveStashItem && (
+                        <button
+                          type="button"
+                          className="composer-stash-remove-btn"
+                          title="删除此条暂存"
+                          aria-label="删除暂存草稿"
+                          onClick={() => onRemoveStashItem(item.id)}
+                        >
+                          <X size={10} />
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Quoted Chat Selection Cards (Codex-style "Add to chat") */}
           {quotes.length > 0 && (
@@ -3698,6 +3961,26 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 </button>
               )}
 
+              {onStashDraft && !editResendState && (
+                <button
+                  type="button"
+                  className="composer-hint-btn composer-stash-trigger"
+                  disabled={!hasStashableContent || stagingCount > 0}
+                  title={
+                    stashedItems.length >= MAX_STASH_ITEMS_PER_SESSION
+                      ? `暂存箱已满（${stashedItems.length}/${MAX_STASH_ITEMS_PER_SESSION}），请先恢复或删除旧暂存`
+                      : hasStashableContent
+                        ? `暂存当前草稿到暂存箱（保留缩进与附件，当前 ${stashedItems.length}/${MAX_STASH_ITEMS_PER_SESSION}）`
+                        : '输入草稿或添加附件后可一键暂存'
+                  }
+                  aria-label="暂存当前草稿"
+                  onClick={onStashDraft}
+                >
+                  <Archive size={11} />
+                  <span>暂存</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="composer-hint-btn"
@@ -3838,88 +4121,138 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 >
                   {canUseSteerAction ? <CornerDownRight size={14} /> : <ListPlus size={14} />}
                 </button>
-              ) : onSendAndMoveOn && !editResendState ? (
-                <div className="composer-send-split" data-testid="composer-send-split">
-                  <button
-                    type="button"
-                    className="composer-send-btn is-split-main"
-                    disabled={!canSend}
-                    title={
-                      stagingCount > 0
-                        ? '正在暂存图片附件，请稍候完成后发送'
-                        : isCompacting
-                          ? '正在压缩上下文，完成后方可发送'
-                          : sendOnEnter
-                            ? '发送 (Enter) · Ctrl+Shift+Enter 发送并切下一待处理会话'
-                            : '发送 (Ctrl+Enter) · Ctrl+Shift+Enter 发送并切下一待处理会话'
-                    }
-                    aria-label="发送消息"
-                    onClick={() => {
-                      setOpenPopover(null)
-                      void onSend()
-                    }}
-                  >
-                    <ArrowUp size={16} strokeWidth={2.4} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`composer-send-split-caret${sendPopoverOpen ? ' is-open' : ''}`}
-                    disabled={!canSend}
-                    aria-haspopup="menu"
-                    aria-expanded={sendPopoverOpen}
-                    aria-label="更多发送选项"
-                    title="更多发送方式（含 Ctrl+Shift+Enter 发送并切到下一待处理会话）"
-                    onClick={() => {
-                      setActiveToken(null)
-                      setOpenPopover((cur) => (cur === 'send' ? null : 'send'))
-                    }}
-                  >
-                    <ChevronDown size={11} />
-                  </button>
-                  {sendPopoverOpen && (
-                    <div
-                      className="composer-send-menu"
-                      role="menu"
-                      aria-label="发送选项"
-                      data-testid="composer-send-menu"
+              ) : (onSendAndMoveOn || (onCompactAndSend && hasConversation)) && !editResendState ? (
+                <div className="composer-send-group">
+                  {compactAndSendHint.recommended && onCompactAndSend && canSend && (
+                    <button
+                      type="button"
+                      className="composer-compact-send-btn"
+                      disabled={!canSend}
+                      title={
+                        compactAndSendHint.reason === 'high-context'
+                          ? `当前上下文已达 ${contextPct}%，点击先压缩上下文再自动发送（压缩失败保留草稿与附件）`
+                          : '当前会话闲置较久，点击先压缩上下文再自动发送（压缩失败保留草稿与附件）'
+                      }
+                      aria-label="压缩并发送"
+                      onClick={() => {
+                        setOpenPopover(null)
+                        void onCompactAndSend()
+                      }}
                     >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="composer-send-menu-item"
-                        disabled={!canSend}
-                        onClick={() => {
-                          setOpenPopover(null)
-                          void onSend()
-                        }}
-                      >
-                        <span className="composer-send-menu-row">
-                          <span className="composer-send-menu-label">发送消息</span>
-                          <kbd className="composer-send-menu-kbd">
-                            {sendOnEnter ? 'Enter' : 'Ctrl+↵'}
-                          </kbd>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="composer-send-menu-item"
-                        disabled={!canSend}
-                        onClick={() => {
-                          setOpenPopover(null)
-                          void onSendAndMoveOn()
-                        }}
-                      >
-                        <span className="composer-send-menu-row">
-                          <span className="composer-send-menu-label">发送并切到下一待处理会话</span>
-                          <kbd className="composer-send-menu-kbd">Ctrl+Shift+↵</kbd>
-                        </span>
-                        <span className="composer-send-menu-sub ellipsis">
-                          {nextActionableLabel ?? '当前无其他待审批/待处理会话'}
-                        </span>
-                      </button>
-                    </div>
+                      <Minimize2 size={12} />
+                      <span>压缩并发送</span>
+                    </button>
                   )}
+                  <div className="composer-send-split" data-testid="composer-send-split">
+                    <button
+                      type="button"
+                      className="composer-send-btn is-split-main"
+                      disabled={!canSend}
+                      title={
+                        stagingCount > 0
+                          ? '正在暂存图片附件，请稍候完成后发送'
+                          : isCompacting || isCompactAndSending
+                            ? '正在压缩上下文，完成后方可发送'
+                            : sendOnEnter
+                              ? '发送 (Enter) · Ctrl+Shift+Enter 发送并切下一待处理会话'
+                              : '发送 (Ctrl+Enter) · Ctrl+Shift+Enter 发送并切下一待处理会话'
+                      }
+                      aria-label="发送消息"
+                      onClick={() => {
+                        setOpenPopover(null)
+                        void onSend()
+                      }}
+                    >
+                      <ArrowUp size={16} strokeWidth={2.4} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`composer-send-split-caret${sendPopoverOpen ? ' is-open' : ''}`}
+                      disabled={!canSend}
+                      aria-haspopup="menu"
+                      aria-expanded={sendPopoverOpen}
+                      aria-label="更多发送选项"
+                      title="更多发送方式（发送并切下一待处理会话 / 压缩并发送）"
+                      onClick={() => {
+                        setActiveToken(null)
+                        setOpenPopover((cur) => (cur === 'send' ? null : 'send'))
+                      }}
+                    >
+                      <ChevronDown size={11} />
+                    </button>
+                    {sendPopoverOpen && (
+                      <div
+                        className="composer-send-menu"
+                        role="menu"
+                        aria-label="发送选项"
+                        data-testid="composer-send-menu"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-send-menu-item"
+                          disabled={!canSend}
+                          onClick={() => {
+                            setOpenPopover(null)
+                            void onSend()
+                          }}
+                        >
+                          <span className="composer-send-menu-row">
+                            <span className="composer-send-menu-label">发送消息</span>
+                            <kbd className="composer-send-menu-kbd">
+                              {sendOnEnter ? 'Enter' : 'Ctrl+↵'}
+                            </kbd>
+                          </span>
+                        </button>
+                        {onCompactAndSend && hasConversation && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="composer-send-menu-item"
+                            disabled={!canSend}
+                            onClick={() => {
+                              setOpenPopover(null)
+                              void onCompactAndSend()
+                            }}
+                          >
+                            <span className="composer-send-menu-row">
+                              <span className="composer-send-menu-label">压缩并发送</span>
+                              {compactAndSendHint.recommended && (
+                                <span className="composer-send-menu-rec">推荐</span>
+                              )}
+                            </span>
+                            <span className="composer-send-menu-sub ellipsis">
+                              {compactAndSendHint.reason === 'high-context'
+                                ? `上下文已达 ${contextPct}% · 先 /compact 再自动发送（失败保留草稿）`
+                                : compactAndSendHint.reason === 'long-idle'
+                                  ? '会话闲置较久 · 先 /compact 再自动发送（失败保留草稿）'
+                                  : '先执行 /compact 生成 Checkpoint，成功后自动发送'}
+                            </span>
+                          </button>
+                        )}
+                        {onSendAndMoveOn && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="composer-send-menu-item"
+                            disabled={!canSend}
+                            onClick={() => {
+                              setOpenPopover(null)
+                              void onSendAndMoveOn()
+                            }}
+                          >
+                            <span className="composer-send-menu-row">
+                              <span className="composer-send-menu-label">发送并切到下一待处理会话</span>
+                              <kbd className="composer-send-menu-kbd">Ctrl+Shift+↵</kbd>
+                            </span>
+                            <span className="composer-send-menu-sub ellipsis">
+                              {nextActionableLabel ?? '当前无其他待审批/待处理会话'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <button
