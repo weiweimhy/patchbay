@@ -7,12 +7,12 @@
 
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
-| `Open P0` | 10 | 必须 `= 0` |
-| `Open P1-Core` | 25 | 必须 `= 0` |
+| `Open P0` | 11 | 必须 `= 0` |
+| `Open P1-Core` | 30 | 必须 `= 0` |
 | `fixed-pending-verify`（待独立复审） | 0 | 必须 `= 0` |
-| `Open P1-NonCore` | 3 | 优先清零 |
+| `Open P1-NonCore` | 5 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
-| `deferred-p2` | 9 | 不阻断发布 |
+| `deferred-p2` | 11 | 不阻断发布 |
 | `verified-closed`（已独立复审关闭） | 0 | — |
 
 ## 二、全仓源码审查覆盖进度（Round 1）
@@ -22,7 +22,7 @@
 | `R1.1` | `src/shared/`、`src/main/`、`src/preload/`、构建打包、CI 与 `scripts/` | Done | 10 | [handoff/R1.1-shared-main-preload-build-audit.md](../handoff/R1.1-shared-main-preload-build-audit.md) |
 | `R1.2` | `src/core/{adapters,services,mcp,db,config,backup,import,paths.ts}`（不含 `codex/generated/`） | Done | 22 | [handoff/R1.2-core-adapters-orchestration-db-audit.md](../handoff/R1.2-core-adapters-orchestration-db-audit.md) |
 | `R1.3` | `src/core/{diff,vcs,gateway,approval,handoff,plugins,ide,analytics,files,utils,terminal,ttl,export,compact}` | Done | 15 | [handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md](../handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md) |
-| `R1.4` | `src/renderer/{App,main,index.html,transport,stores,hooks}`、壳层/左栏/全局原语与对应 `utils/` | Pending | 0 | — |
+| `R1.4` | `src/renderer/{App,main,index.html,transport,stores,hooks}`、壳层/左栏/全局原语与对应 `utils/` | Done | 10 | [handoff/R1.4-renderer-shell-transport-stores-sidebar-audit.md](../handoff/R1.4-renderer-shell-transport-stores-sidebar-audit.md) |
 | `R1.5` | `src/renderer/components/` 对话中栏/输入/编排/切引擎/大纲与对应 `utils/` | Pending | 0 | — |
 | `R1.6` | `src/renderer/components/` 右栏工作台/CM6 Diff/VCS/终端与对应 `utils/` | Pending | 0 | — |
 | `R1.7` | `src/renderer/components/` 设置/插件/报表/导入/远端、`mobile/`、`styles.css` 与 `tests/` 覆盖抽审 | Pending | 0 | — |
@@ -80,6 +80,16 @@
 | `RV-045` | `P1-NonCore` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `open` | `R1` | — | — | — |
 | `RV-046` | `P2` | `D6` | `R1.3` | `src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51,74` | `FileTreeService.readFile` 忽略 `readSync` 实际读长可因尾部零字节误判二进制；`clampBoundedText` 可能劈裂 UTF-16 代理对；`taskkill` 未指定 `System32` 绝对路径 | `deferred-p2` | `R1` | — | — | — |
 | `RV-047` | `P2` | `D5` | `R1.3` | `src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294` | `TunnelProbeService` Windows 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚 | `deferred-p2` | `R1` | — | — | — |
+| `RV-048` | `P0` | `D7` | `R1.4` | `src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12` | `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks（切换移动/桌面视图必崩白屏），且全应用缺根级 `ErrorBoundary` 兜底 | `open` | `R1` | — | — | — |
+| `RV-049` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/WebSocketTransport.ts:254-261,347-366,376-426,462-471,626-643,696-792` | `WebSocketTransport` 断线追帧重试覆写丢失 `bufferedLive`、快照后缺口静默丢弃含 `turn.completed` 致永久卡死、心跳超时遇半开连接永不重连、LRU 漏清 `resyncTimers` 且广播/`sendFrame` 无异常隔离 | `open` | `R1` | — | — | — |
+| `RV-050` | `P1-Core` | `D4` | `R1.4` | `src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163` | 切换远程主机/切回本地缺代际并发守卫（慢握手回来可反客为主劫持当前传输），`PluginDockStore` 缺 `generation` 守卫，且切主机未重置 `GlobalSearchStore`/`DialogStore`/`useComposerCatalog` 缓存 | `open` | `R1` | — | — | — |
+| `RV-051` | `P1-Core` | `D4` | `R1.4` | `src/renderer/stores/workbenchStore.ts:604-615,764-888,988-1032,1083-1134,1399-1508,1809-1828` | `WorkbenchStore` 缺跨主机代际守卫、VCS 刷新 seq 守卫与普通打开 Diff/预览 Tab 竞态守卫（慢返回覆写状态/抢焦点），且 `closeTerminal` 未容错远端已销毁终端致孤儿标签无法关闭 | `open` | `R1` | — | — | — |
+| `RV-052` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/transportRegistry.ts:37-55,75-77,91-95,110-114,129-133`; `src/renderer/transport/ElectronIpcTransport.ts:468-510` | `transportRegistry` 事件广播无异常隔离单监听抛错即断流；`createDesktopGatewaySocket` 存在关闭后延迟 `open` 复活与 `fail()` 漏关主进程 socket；`pairDesktopGateway` 未钳制非法 HTTP status | `open` | `R1` | — | — | — |
+| `RV-053` | `P1-Core` | `D1` | `R1.4` | `src/renderer/utils/workbenchShortcuts.ts:32,48,63-86` | `resolveWorkbenchSubTabAction` 忽略入参 `targetInWorkbenchOrBody` 且 `tabClose`/`tabIndex` 缺可编辑输入隔离，焦点在主对话区按 `Ctrl+W` 会误关右侧审阅 Diff/预览标签 | `open` | `R1` | — | — | — |
+| `RV-054` | `P1-NonCore` | `D4` | `R1.4` | `src/renderer/hooks/useComposerCatalog.ts:20-61` | `useComposerCatalog` 切换引擎或项目且新 key 未命中缓存时残留旧引擎/旧项目命令与 Skill 目录，且单次手动 `refresh()` 后 `refreshTick` 不复位致缓存永久失效 | `open` | `R1` | — | — | — |
+| `RV-055` | `P1-NonCore` | `D7` | `R1.4` | `src/renderer/utils/clipboard.ts:78-88,112-158` | `copyImageToClipboard` / `convertDataUrlToPng` 中 `atob()` 无 `try/catch`，畸形图片 Base64 Data URL 触发未处理 Rejection 而非返回 `false` | `open` | `R1` | — | — | — |
+| `RV-056` | `P2` | `D7` | `R1.4` | `src/renderer/components/LeftSidebar.tsx:963-1031,2049-2056,4155-4159,4573-4625`; `src/renderer/utils/leftSidebarHelpers.ts:516-556` | 左栏已暂缓会话右键内联编辑无宿主输入框卡住状态；跨项目多选批量移动隐藏/禁用「未分组」入口；置顶/未置顶分组跨区拖拽松手弹回 | `deferred-p2` | `R1` | — | — | — |
+| `RV-057` | `P2` | `D7` | `R1.4` | `src/renderer/components/{ContextMenuHost,ConfirmDialogHost,GlobalSessionSearchModal,HomeStage,DetachedWorkbenchShell}.tsx`; `src/renderer/utils/{modalEscapeStack,globalSearchStore,clipboard,workbenchShortcuts}.ts`; `src/renderer/hooks/{markdownLink,useSessionComposer}.ts` | 壳层与交互原语 9 项非阻断边角卫生（子菜单 `ArrowLeft` 焦点跌落、弹窗队列复选框延迟一帧、`modalEscapeStack` 缺 `keyCode===229`、全局搜索防抖期换筛选按 Enter 跳旧结果、`HomeStage` `@` 竞态与拖拽锁、空 `href` 未拦截、实体二次反转义、macOS 工作台便携快捷键等） | `deferred-p2` | `R1` | — | — | — |
 
 ## 四、缺陷详情与复审证据记录
 
@@ -751,4 +761,164 @@
 - **修复方向**：
   - `TunnelProbeService` 复用有界进程树执行器；`defaultWhereLookup` 增加超时；`createSwitchedSession` 补齐 `writeMeta`/`appendMessage` 异常回滚。
 - **修复记录**：`deferred-p2`（低频边角健壮性项，不阻断发版）。
+- **独立复审结论**：—
+
+### RV-048：[P0][D7] `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks，且全应用缺少根级 `ErrorBoundary` 兜底
+
+- **位置**：`src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12`
+- **触发条件**：
+  1. 远端浏览器/PWA 场景下用户点击切换「桌面版/移动版」（`onSwitchToDesktop` / `onSwitchToMobile`），或拖动浏览器窗口宽度跨越 `MOBILE_BREAKPOINT_PX` 导致 `useMobileLayout` 在 `true` / `false` 间翻转；
+  2. 桌面主窗、辅窗或移动端任意子组件发生未预期渲染异常。
+- **实际后果与源码证据**：
+  - `src/renderer/App.tsx:780-808` 在 `WorkspaceRuntimeView` 中存在两处条件提前返回（`if (useMobileLayout) return ...` 与 `if (isDetachedWorkbench) return ...`），随后仍在第 `816` 行调用 `useMemo`（`visibleInterruptedSessions`）与第 `831` 行调用 `useCallback`（`handleResumeInterruptedSessions`）。当 `useMobileLayout` 由 `true` 切为 `false`（或反向切换）时，React 19 立即抛出 `Rendered more hooks than during the previous render` / `Rendered fewer hooks than expected` 导致整页白屏崩溃。
+  - 核查 `src/renderer/main.tsx:8-12` 与 `src/renderer/App.tsx`，全仓渲染入口无任何 React `ErrorBoundary`（`getDerivedStateFromError` / `componentDidCatch`）及全局 `unhandledrejection` 兜底，单点异常即导致整个窗口彻底白屏且无自助恢复入口。
+- **修复方向**：
+  1. 将 `visibleInterruptedSessions`（`useMemo`）与 `handleResumeInterruptedSessions`（`useCallback`）整体前移至 `src/renderer/App.tsx` 第 `780` 行所有条件 `return` 之前；
+  2. 在 `src/renderer/main.tsx` 或 `App.tsx` 增加轻量根级 `ErrorBoundary`（提供错误摘要与一键重新加载/恢复工作台按钮），并注册非侵入式全局异常日志/提示兜底；
+  3. 补充 `WorkspaceRuntimeView` 在 `useMobileLayout` 动态翻转时不触发 React Hooks 异常的回归单测。
+- **修复记录**：待 `R1.F2` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-049：[P1-Core][D4] `WebSocketTransport` 断线追帧重试覆写丢失 `bufferedLive`、快照后缺口永久丢帧且心跳半开连接僵死
+
+- **位置**：`src/renderer/transport/WebSocketTransport.ts:254-261, 347-366, 376-426, 462-471, 626-643, 696-792`
+- **触发条件**：
+  1. 弱网重连或乱序触发 `replaySession` 后，在超时重试（`attempt + 1`）或 `res.latestSeq > currentSeq` 续拉期间收到新的实时 `event.session`；
+  2. 触发 `snapshotRequired` 拉取 4 路快照期间实时流发生跳号或超过 `2048` 裁剪，随后进入 `finishBufferedReplay` → `drainEnvelopesInOrder`；
+  3. 心跳连续超时触发 `socket.close(4000)` 后，底层半开 TCP 或桌面代理未回传 `onclose`；
+  4. `onopen` / `auth.ok` / `replaySession` 中 `sendFrame` 遇瞬间断链抛异常，或某订阅回调抛异常，或会话数超 `maxTrackedSessions` 触发 LRU 淘汰。
+- **实际后果与源码证据**：
+  - `WebSocketTransport.ts:388-389` 每次调用 `replaySession`（含第 `420` 行重试与第 `761` 行 `res.latestSeq > currentSeq` 重试）均重新分配空数组 `this.bufferedLiveBySession.set(sessionId, [])`，直接覆写丢失前一次等待期缓存的实时事件，且未清理该会话既有 `pendingReplays` 条目与定时器。
+  - `WebSocketTransport.ts:767-786` `finishBufferedReplay` 先删除 `replayingSessions` 与 `bufferedLiveBySession`，再调用 `drainEnvelopesInOrder`；当 `buffered` 中首个事件 `env.seq !== cursor + 1` 时循环直接 `break`，剩余实时事件（可能包含 `turn.completed` 或审批请求）被永久丢弃且不再触发补帧，导致前端回合永久卡死。
+  - `WebSocketTransport.ts:347-366` `sendPingNow` 在 `missedPongs >= maxMissedPongs` 时调用 `socket.close(4000)`；若底层未抛错但半开连接不触发 `onclose`，`ws.readyState` 处于 `CLOSING (2)` 使后续心跳因 L348 `readyState !== WS_OPEN` 静默跳过，连接永久僵死在 `connected` 态不再重连。
+  - `WebSocketTransport.ts:465, 627, 630, 424` 的 `sendFrame` 与 L696/745/789/897 的监听遍历均无 `try/catch` 隔离；L254-261 LRU 淘汰 `oldestKey` 时遗漏清理 `this.resyncTimers.get(oldestKey)` 导致定时器泄漏。
+- **修复方向**：
+  1. `replaySession` 重试时保留并合并既有 `bufferedLiveBySession`（按 `seq` 去重限容），并在重新发帧前取消该会话旧的 `pendingReplays` 及定时器；
+  2. `drainEnvelopesInOrder` 发现 `env.seq > cursor + 1` 时保留未消费尾事件并重新发起有界 `replaySession` 补齐缺口，不静默丢弃；
+  3. 心跳达到 `maxMissedPongs` 时先解绑旧 socket 回调、尝试 `socket.close(4000)` 并主动执行 `handleSocketClose(socket, 4000, 'Heartbeat timeout')` 立即转入重连；
+  4. 为 `sendFrame` 与全部 listener 广播补 `try/catch` 隔离；LRU 淘汰同步清理 `resyncTimers`；补充对应弱网追帧/半开超时回归单测。
+- **修复记录**：待 `R1.F2` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-050：[P1-Core][D4] 切换远程主机/切回本地缺代际并发守卫，`PluginDockStore` 无 `generation` 且切主机漏清全局检索/弹窗/目录缓存
+
+- **位置**：`src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163`
+- **触发条件**：
+  1. 桌面端点击连接主机 A，在 12s 初始握手期间点击切回本地（`switchToLocal`）或点击连接主机 B；
+  2. 切换主机触发 `resetAllWorkspaceStores()` 时，旧主机尚有未决的 `pluginDockStore.bootstrap()`/`refresh()`，或先前打开过全局搜索/确认弹窗/斜杠目录。
+- **实际后果与源码证据**：
+  - `remoteHostStoreFactory.ts:266-402`（`connectToProfile`）与 L415-432（`switchToLocal`）均无单调递增代际号校验；慢握手成功的主机 A 会在用户切回本地或切至主机 B 之后执行 `detachActiveWs()`、`setActiveTransport(wsA, 'remote-ws')` 与 `resetWorkspaceStores()`，强行将工作台劫持回旧目标主机。
+  - `pluginDockStoreFactory.ts:76-163` 无 `generation` 计数器，`reset()` 后旧主机延迟返回的 `bootstrap()`/`refresh()`/`runIdleHibernationCheck()` 会用旧主机数据覆写新主机的 `plugins`/`runtimeStates`/`dockSettings`。
+  - `remoteHostStore.ts:28-36` `resetAllWorkspaceStores()` 未重置 `useDialogStore`（残留旧主机挂起确认弹窗）、未关闭并清理 `useGlobalSearchStore`（残留跨主机检索与待跳目标）、未清空 `useComposerCatalog` 模块级 `catalogCache`（跨主机串显示旧主机 Skill/Command 列表）。
+- **修复方向**：
+  1. 在 `createRemoteHostStore` 引入单调递增 `switchGen` 守卫 `connectToProfile` 与 `switchToLocal`，过期握手立即 `ws.dispose()` 返回；
+  2. 在 `createPluginDockStore` 引入 `generation` 守卫（`reset()` 递增），全部异步回写前校验代际一致；
+  3. 在 `resetAllWorkspaceStores()` 中同步重置 `useDialogStore`、关闭/重置 `useGlobalSearchStore` 瞬态并清空 `useComposerCatalog` 缓存；补充并发切主机回归单测。
+- **修复记录**：待 `R1.F2` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-051：[P1-Core][D4] `WorkbenchStore` 缺跨主机代际守卫、VCS 刷新 seq 与普通打开 Tab 竞态守卫，`closeTerminal` 未容错远端已清理终端
+
+- **位置**：`src/renderer/stores/workbenchStore.ts:604-615, 764-888, 988-1032, 1083-1134, 1399-1508, 1809-1828`
+- **触发条件**：
+  1. 切换远程主机/切回本地调用 `workbenchStore.reset()` 时，旧主机进行中的 `refreshVcs`、`openDiffTab`、`loadDirectory`、`refreshTerminals` 延迟返回；
+  2. 大仓库中慢 `refreshVcs` 与提交/回撤后快 `refreshVcs` / `refreshVcsStatusSilently` 乱序返回；
+  3. 用户先点击大文件 A 打开 Diff/预览，紧接着点击小文件 B（快返回激活），随后 A 异步返回；
+  4. 用户关闭主机侧已退出并被自动清理的终端标签，`deps.closeTerminal` 返回错误。
+- **实际后果与源码证据**：
+  - `workbenchStore.ts:604-615` `reset()` 未递增全局 `storeGeneration` 也未清空 `fileHistorySeqByProject`；除 `refreshSessionDiffs` 与 `loadFileHistoryAndBlame` 外，所有异步方法均无代际守卫，旧主机过期响应会重新写入 `byProject` 并触发 `localStorage` 持久化。
+  - `refreshVcs`（L1399-1445）与 `refreshVcsStatusSilently`（L1447-1482）无按项目递增序列号，慢查询返回会覆盖较新的 Commit/Discard 状态。
+  - `openFilePreview`（L988-1032）与普通 `openDiffTab`（L1083-1134，L1086 仅在 `entryHunk` 为真时检查）无并发序列守卫，慢返回旧文件会强行覆写 `activeTabId` 抢走用户当前审阅焦点。
+  - `closeTerminal`（L1809-1828）未对 `deps.closeTerminal` 异常做容错（对比 `restartTerminal` L1760-1764），远端已清理的终端标签将永远无法从前端移除。
+- **修复方向**：
+  1. 在 `createWorkbenchStore` 增加全局 `storeGeneration`（`reset()` 时递增并清理 `fileHistorySeqByProject`）守卫所有异步更新；
+  2. 为每项目增加 `vcsRefreshSeqByProject`（`refreshVcs` 与 `refreshVcsStatusSilently` 共享递增序列）与 `docOpenSeqByProject`（过期 `openFilePreview`/`openDiffTab` 不抢占 `activeTabId`）；
+  3. `closeTerminal` 对“已关闭/不存在”类错误容错降级并确保本地标签移除；补充并发竞态回归单测。
+- **修复记录**：待 `R1.F2` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-052：[P1-Core][D4] `transportRegistry` 监听广播无异常隔离，且 `ElectronIpcTransport` 桌面网关 Socket 桥接存在关闭竞态与非法状态码风险
+
+- **位置**：`src/renderer/transport/transportRegistry.ts:37-55, 75-77, 91-95, 110-114, 129-133`; `src/renderer/transport/ElectronIpcTransport.ts:468-510`
+- **触发条件**：
+  1. 任意 `sessionListeners`/`terminalListeners`/`desktopListeners`/`changeListeners` 回调抛出同步异常；
+  2. 桌面端 Remote Host 经 `createDesktopGatewaySocket` 发起连接后立即调用 `close()`，或 `remoteSocketSend` 失败触发 `fail()`；
+  3. `pairDesktopGateway` 收到主进程返回的异常 `result.status`（如 `0` 或超 `200..599` 范围）。
+- **实际后果与源码证据**：
+  - `transportRegistry.ts:38-40, 45-47, 52-54, 75-77, 92-94, 111-113, 130-132` 遍历监听 `Set` 时无快照复制与 `try/catch` 隔离，单点订阅异常会阻断后续全部订阅者的会话/终端/桌面事件投递。
+  - `ElectronIpcTransport.ts:486-503`：`close()` 置 `readyState = 2` 后若迟到 `'open'` 事件到达（L498），未检查 `readyState >= 2`，直接覆盖回 `readyState = 1` 并回调 `socket.onopen`；`remoteSocketSend` 失败进入 `fail()`（L489-495）仅取消本地监听而未调用 `remoteSocketClose`，造成主进程 WebSocket 泄漏。
+  - `ElectronIpcTransport.ts:507-510`：`pairDesktopGateway` 未校验 `result.status` 处于 `200..599` 且缺 `Content-Type: application/json`，非法状态码将导致 `new Response(...)` 直接抛出 `RangeError`。
+- **修复方向**：
+  1. 在 `transportRegistry.ts` 全部广播处改用 `[...set]` 快照并逐项 `try/catch` 隔离；
+  2. `createDesktopGatewaySocket` 在 `readyState >= 2` 时忽略 `'open'`/`'message'`，`close()` 增加幂等保护，`fail()` 主动异步调用 `remoteSocketClose` 释放主进程连接；
+  3. `pairDesktopGateway` 校验并钳制 HTTP 状态码（非法值降级 `502`）并附带 `Content-Type: application/json`；补充回归单测。
+- **修复记录**：待 `R1.F2` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-053：[P1-Core][D1] `resolveWorkbenchSubTabAction` 忽略入参 `targetInWorkbenchOrBody` 且 `tabClose`/`tabIndex` 缺输入焦点隔离，对话区按 `Ctrl+W` 误关右侧 Diff 标签
+
+- **位置**：`src/renderer/utils/workbenchShortcuts.ts:32, 48, 63-86`（调用方：`src/renderer/components/RightWorkbench.tsx:2219-2254`、`src/renderer/components/TerminalPanel.tsx:995-1059`）
+- **触发条件**：右侧工作台展开并打开任意 Diff/预览标签（或终端多标签）时，焦点位于左侧栏搜索框、`PromptComposer` 对话输入框或侧聊输入框（`targetInWorkbenchOrBody === false` 且 `targetInEditable === true`），用户按下 `Ctrl+W`（`tabClose`）、`Ctrl+Alt+1..9`（`tabIndex`）或 `Ctrl+Tab`。
+- **实际后果与源码证据**：
+  - `workbenchShortcuts.ts:32, 48` 在 `WorkbenchSubTabShortcutInput` 中声明并解构了 `targetInWorkbenchOrBody`，但函数体 L50-86 从未引用该字段。
+  - L73-84 对 `tabIndex` 与 `tabClose` 均未检查 `targetInWorkbenchOrBody` 与 `inNonTerminalEditable`；`RightWorkbench.tsx:2197-2254` 将 `keydown` 挂在 `window` 上，在对话区按 `Ctrl+W` 直接关闭右侧 Diff/预览标签；`TerminalPanel.tsx:1001-1059` 先调用 `resolveWorkbenchSubTabAction` 才在 L1059 检查 `if (!targetInTerminal && !targetInWorkbenchOrBody) return`，焦点在工作台外时也会越界切终端标签。
+- **修复方向**：
+  1. 在 `resolveWorkbenchSubTabAction` 中强制校验作用域（`tabClose` 及工作台子标签切换在非工作台可编辑区或 `!targetInWorkbenchOrBody` 时拦截，避免误关/误切 Diff 与终端标签）；
+  2. 补充 `workbenchShortcuts.ts` 针对 `targetInWorkbenchOrBody: false` 与 `targetInEditable: true` 的回归单测。
+- **修复记录**：待 `R1.F2` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-054：[P1-NonCore][D4] `useComposerCatalog` 切换引擎或项目时残留旧目录，且单次 `refresh()` 后缓存永久失效
+
+- **位置**：`src/renderer/hooks/useComposerCatalog.ts:20-61`
+- **触发条件**：保持挂载的 `PromptComposer` 或 `HomeStage` 切换 `engine` 或 `projectId`，且新 `key` 未命中 `catalogCache`（或用户此前点过一次刷新导致 `refreshTick > 0`），在异步请求返回前或 IPC 失败期间打开 `/` / `$` / `@` 补全面板。
+- **实际后果与源码证据**：
+  - `useComposerCatalog.ts:33-36` 仅在 `cached && refreshTick === 0` 时更新 `catalog`，未命中缓存时未清空旧 `catalog`，导致切换引擎/项目后请求返回前（或失败后）持续展示上一个引擎的斜杠命令/Skill 或上一个项目的规则列表。
+  - L25-29 `refreshTick` 只增不减且切换 `key` 不重置，导致单次手动刷新后后续所有切换都绕过缓存并强制传 `refresh: true`。
+- **修复方向**：
+  - 切换 `key` 时立即同步更新为 `catalogCache.get(key) ?? null`，用独立 ref 标记单次手动刷新而不污染后续切换；导出 `clearComposerCatalogCache()` 并设 LRU 上限。
+- **修复记录**：待 `R1.F2` 评估顺手修复。
+- **独立复审结论**：待复审。
+
+### RV-055：[P1-NonCore][D7] `copyImageToClipboard` / `convertDataUrlToPng` 中 `atob()` 缺异常保护，畸形 Base64 Data URL 触发未捕获 Rejection
+
+- **位置**：`src/renderer/utils/clipboard.ts:78-88, 112-158`
+- **触发条件**：向 `copyImageToClipboard(dataUrl)` 传入前缀匹配 `/^data:image\/[a-z0-9.+-]+;base64,/i` 但 Base64 载荷损坏或含非法字符的字符串。
+- **实际后果与源码证据**：
+  - `clipboard.ts:82` `dataUrlToBlob` 直接调用 `atob(match[2]!)` 无 `try/catch`；`convertDataUrlToPng` 的 PNG 快路径（L115-116）在 `try` 之外，且 `catch` 块（L155-157）中再次调用了未保护的 `dataUrlToBlob`。调用方均按 `Promise<boolean>` 消费而未捕获异常，将产生未处理 `InvalidCharacterError` Rejection。
+- **修复方向**：
+  - 在 `dataUrlToBlob` 中以 `try/catch` 包裹 `atob()`，异常返回 `null`，`copyImageToClipboard` 遇空 Blob 返回 `false`；补充畸形 Base64 单测。
+- **修复记录**：待 `R1.F2` 评估顺手修复。
+- **独立复审结论**：待复审。
+
+### RV-056：[P2][D7] 左栏交互细节：已暂缓会话内联编辑无宿主输入框、跨项目批量移动禁用「未分组」与置顶分组跨区拖拽弹回
+
+- **位置**：`src/renderer/components/LeftSidebar.tsx:963-1031, 2049-2056, 4155-4159, 4573-4625`; `src/renderer/utils/leftSidebarHelpers.ts:516-556`
+- **触发条件**：
+  1. 在左栏底部「已暂缓」列表右键点击会话并选择「重命名会话」或「编辑标签」；
+  2. 跨多个项目多选会话后打开批量移动抽屉或右键「批量移至对话分组」；
+  3. 拖拽未置顶分组至置顶分组之间（或反向跨区拖拽）。
+- **实际后果与源码证据**：
+  - `LeftSidebar.tsx:4158` 对已暂缓项传 `source='tree'`，但已暂缓会话未在项目树渲染，导致 `inlineEdit` 状态无输入框可呈现并阻塞 Esc 退出多选；
+  - `LeftSidebar.tsx:4573-4575` 与 `2053` 在 `batchMoveTargets.hint`（文案承诺“仅支持移回「未分组」”）为真时隐藏/禁用了「未分组」操作；
+  - `leftSidebarHelpers.ts:516-556` 允许置顶与未置顶分组跨区改 `sortOrder`，但渲染按 `pinned` 硬分段导致松手弹回。
+- **修复方向**：已暂缓项支持内联编辑或先禁用内联编辑菜单项；跨项目多选保留「未分组」按钮可用；约束置顶/未置顶分组仅同区内拖拽重排。
+- **修复记录**：`deferred-p2`（交互细节打磨，不阻断发版）。
+- **独立复审结论**：—
+
+### RV-057：[P2][D7] 壳层与原语次级交互卫生汇总（`ContextMenuHost`、`ConfirmDialogHost`、`modalEscapeStack`、`GlobalSessionSearchModal`、`HomeStage`、`DetachedWorkbenchShell`、`markdownLink`、`useSessionComposer`、`clipboard`）
+
+- **位置**：`src/renderer/components/{ContextMenuHost,ConfirmDialogHost,GlobalSessionSearchModal,HomeStage,DetachedWorkbenchShell}.tsx`; `src/renderer/utils/{modalEscapeStack,globalSearchStore,clipboard,workbenchShortcuts}.ts`; `src/renderer/hooks/{markdownLink,useSessionComposer}.ts`
+- **触发条件与源码证据**：
+  1. `ContextMenuHost.tsx:52-63, 217-222`：子菜单按 `ArrowLeft` 关闭未回焦 `menuRef`，直接切换新菜单首帧短暂残留旧 `openSubmenuIndex`；
+  2. `ConfirmDialogHost.tsx:14-16`：队列连播带复选框弹窗时 `checkboxChecked` 经 `useEffect` 延迟一帧重置；
+  3. `modalEscapeStack.ts:47, 61`：缺 `keyCode === 229` IME 守卫且冒泡注册晚于早挂载 `window` 监听；
+  4. `GlobalSessionSearchModal.tsx:166-191, 326-339` & `globalSearchStore.ts:216-226`：切换筛选条件后 150ms 防抖期内按 Enter 仅核对 `query` 可能跳旧筛选结果；`closeModal` 未重置 `initialQuery`；
+  5. `HomeStage.tsx:396-420, 594-616, 634-651`：退出 `@` 未递增 `atReqSeqRef`，`addQuickImageFiles` 缺 `reader.onerror`/`try/catch`，`handleFolderDrop` 缺并发 `addingPath` 锁；
+  6. `DetachedWorkbenchShell.tsx:42-46, 142-239`：目标项目被删且存在其他项目时因 `workspaceStoreFactory` 自动回退首项目使空态不可达，720px 最小宽含待发批注时标题栏略拥挤；
+  7. `markdownLink.ts:39-41`：空 `href=""` 未 `preventDefault()`（浏览器 PWA 模式可能刷新页面）；
+  8. `useSessionComposer.ts:77-88, 146-166`：已删会话草稿/暂存图 Base64 未回收，`setDraft` 更新器内调度持久化副作用；
+  9. `clipboard.ts:362-374` `decodeSimpleHtmlEntities` 先解 `&amp;` 致字面 `&amp;lt;` 二次反转义失真；`workbenchShortcuts.ts` 未用 `matchesPortableShortcutEvent` 致 macOS `Cmd` 便携快捷键不一致。
+- **修复方向**：发布后或收口余量阶段按需逐项精修。
+- **修复记录**：`deferred-p2`（低频边角工程卫生汇总，不阻断发版）。
 - **独立复审结论**：—
