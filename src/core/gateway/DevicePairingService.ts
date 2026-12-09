@@ -59,6 +59,10 @@ export class DevicePairingService {
     return { code, ttlMs, expiresAt, baseUrl, qrPayload: JSON.stringify({ v: 1, baseUrl, code, expiresAt }) }
   }
 
+  clearPendingPairingTicket(): void {
+    this.ticket = null
+  }
+
   exchangePairingCode(input: PairExchangeRequest & { remoteAddr?: string | null }) {
     const now = this.now()
     const limit = this.options.maxFailedAttempts ?? 5

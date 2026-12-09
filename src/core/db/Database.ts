@@ -56,8 +56,10 @@ export function runQuickCheckOnDatabase(db: Database.Database): { ok: boolean; d
   }
 }
 
+const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const
+
 function removeSqliteSidecars(dbFilePath: string): void {
-  for (const suffix of ['-wal', '-shm']) {
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
     try {
       fs.rmSync(`${dbFilePath}${suffix}`, { force: true })
     } catch {
@@ -170,21 +172,72 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
     return
   }
 
-  // Step 3: Preserve live DB and perform atomic same-volume swap; keep live WAL/SHM intact until swap succeeds.
+  // Step 3: Relocate live WAL/SHM/journal sidecars alongside backupOldPath and perform atomic
+  // same-volume swap. If any live sidecar cannot be moved away or remains present after swap,
+  // roll back the live DB and sidecars immediately and keep stagedPath for retry on next startup
+  // so SQLite can never replay old WAL frames onto the newly restored database.
   const hadLiveDb = fs.existsSync(paths.dbPath)
   let movedLiveToBackup = false
+  let movedTempToLive = false
+  const movedSidecars: string[] = []
   try {
+    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+      const liveSidecar = `${paths.dbPath}${suffix}`
+      const backupSidecar = `${backupOldPath}${suffix}`
+      if (fs.existsSync(liveSidecar)) {
+        fs.renameSync(liveSidecar, backupSidecar)
+        movedSidecars.push(suffix)
+        if (fs.existsSync(liveSidecar)) {
+          throw new Error(`SQLite sidecar still present after relocation: ${suffix}`)
+        }
+      }
+    }
     if (hadLiveDb) {
       fs.renameSync(paths.dbPath, backupOldPath)
       movedLiveToBackup = true
     }
     fs.renameSync(tempPath, paths.dbPath)
+    movedTempToLive = true
+
+    // Post-swap guard: verify no stale sidecar appeared or remained beside paths.dbPath.
+    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+      const liveSidecar = `${paths.dbPath}${suffix}`
+      if (fs.existsSync(liveSidecar)) {
+        fs.rmSync(liveSidecar, { force: true })
+        if (fs.existsSync(liveSidecar)) {
+          throw new Error(`SQLite sidecar could not be cleared after swap: ${suffix}`)
+        }
+      }
+    }
   } catch {
+    if (movedTempToLive && fs.existsSync(paths.dbPath)) {
+      try {
+        fs.renameSync(paths.dbPath, tempPath)
+      } catch {
+        try {
+          fs.rmSync(paths.dbPath, { force: true })
+        } catch {
+          // ignore
+        }
+      }
+    }
     if (movedLiveToBackup && !fs.existsSync(paths.dbPath) && fs.existsSync(backupOldPath)) {
       try {
         fs.renameSync(backupOldPath, paths.dbPath)
       } catch {
         // Best-effort rollback of live DB
+      }
+    }
+    for (let i = movedSidecars.length - 1; i >= 0; i -= 1) {
+      const suffix = movedSidecars[i]!
+      const liveSidecar = `${paths.dbPath}${suffix}`
+      const backupSidecar = `${backupOldPath}${suffix}`
+      if (!fs.existsSync(liveSidecar) && fs.existsSync(backupSidecar)) {
+        try {
+          fs.renameSync(backupSidecar, liveSidecar)
+        } catch {
+          // Best-effort rollback of live sidecar
+        }
       }
     }
     try {
@@ -196,8 +249,7 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
     return
   }
 
-  // Step 4: Swap succeeded; now safe to remove old WAL/SHM sidecars, temporary live backup, and staged file.
-  removeSqliteSidecars(paths.dbPath)
+  // Step 4: Swap and sidecar clearance succeeded; clean up temporary live backup, its sidecars, and staged file.
   if (movedLiveToBackup) {
     try {
       fs.rmSync(backupOldPath, { force: true })
@@ -205,6 +257,7 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
       // ignore
     }
   }
+  removeSqliteSidecars(backupOldPath)
   try {
     fs.rmSync(stagedPath, { force: true })
   } catch {

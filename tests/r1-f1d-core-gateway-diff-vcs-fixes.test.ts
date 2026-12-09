@@ -212,6 +212,194 @@ describe('R1.F1d Core Gateway, Policy, Attachment & Audit Fixes (RV-033, RV-036,
     client.ws.close()
   })
 
+  it('RV-033 (R2): blocks remote steerSession after mid-turn setSessionMode escalation and never downgrades active turn high-water mark', async () => {
+    const steerTurn = vi.fn(async () => ({ accepted: true as const, turnId: 'turn-r2' }))
+    const releaseBySession = new Map<string, () => void>()
+    const startedSessions = new Set<string>()
+
+    const steerableAdapter: IAgentAdapter = {
+      engine: 'codex',
+      supportsSteer: true,
+      async ensureSession(p) {
+        return p.sessionId
+      },
+      async sendPrompt(p, cb) {
+        startedSessions.add(p.sessionId)
+        cb.onEvent(p.sessionId, { type: 'turn.started', turnId: 'turn-r2' })
+        await new Promise<void>((resolve) => {
+          releaseBySession.set(p.sessionId, resolve)
+        })
+        cb.onEvent(p.sessionId, { type: 'turn.completed', turnId: 'turn-r2', stopReason: 'end_turn' })
+      },
+      steerTurn,
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn(sid) {
+        releaseBySession.get(sid)?.()
+      },
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = makeCore({ adapters: { codex: steerableAdapter } })
+    const project = core.createProject({ rootPath: makeTempDir('patchbay-rv033-r2-') })
+    const roSess1 = core.createSession({ projectId: project.id, engine: 'codex', mode: 'read-only' })
+    const roSess2 = core.createSession({ projectId: project.id, engine: 'codex', mode: 'read-only' })
+
+    const port = (await core.gateway.start({ port: 0 })).port!
+    const client = await pairAndLogin(core, port)
+
+    // 1. Host starts read-only turn (forceApproval=false). Remote elevates session to approve-edits.
+    const turn1 = core.sendPrompt({ sessionId: roSess1.id, text: 'readonly start' })
+    await vi.waitFor(() => expect(startedSessions.has(roSess1.id)).toBe(true))
+    expect(await client.rpc('setSessionMode', roSess1.id, 'approve-edits')).toMatchObject({ ok: true })
+    expect(core.getActiveTurnPolicyContext(roSess1.id)).toMatchObject({
+      active: true,
+      turnMode: 'approve-edits',
+      sessionMode: 'approve-edits',
+      forceApproval: false
+    })
+    // Remote steer MUST now be denied
+    expect(
+      await client.rpc('steerSession', { sessionId: roSess1.id, text: 'bypass after hot-switch' })
+    ).toMatchObject({ ok: false, code: 'REMOTE_POLICY_DENIED' })
+    expect(steerTurn).not.toHaveBeenCalled()
+
+    // 2. Downgrade spoof attempt: remote switches session back to read-only mid-turn.
+    //    Active turn high-water mark MUST stay approve-edits so steer stays denied!
+    expect(await client.rpc('setSessionMode', roSess1.id, 'read-only')).toMatchObject({ ok: true })
+    expect(core.getActiveTurnPolicyContext(roSess1.id)).toMatchObject({
+      active: true,
+      turnMode: 'approve-edits',
+      sessionMode: 'read-only',
+      forceApproval: false
+    })
+    expect(
+      await client.rpc('steerSession', { sessionId: roSess1.id, text: 'bypass after downgrade spoof' })
+    ).toMatchObject({ ok: false, code: 'REMOTE_POLICY_DENIED' })
+    expect(steerTurn).not.toHaveBeenCalled()
+
+    // 3. Host starts read-only turn and host hot-switches to auto -> remote steer MUST be denied
+    const turn2 = core.sendPrompt({ sessionId: roSess2.id, text: 'readonly start 2' })
+    await vi.waitFor(() => expect(startedSessions.has(roSess2.id)).toBe(true))
+    await core.setSessionMode(roSess2.id, 'auto')
+    expect(core.getActiveTurnPolicyContext(roSess2.id)).toMatchObject({
+      active: true,
+      turnMode: 'auto',
+      sessionMode: 'auto',
+      forceApproval: false
+    })
+    expect(
+      await client.rpc('steerSession', { sessionId: roSess2.id, text: 'hijack host auto' })
+    ).toMatchObject({ ok: false, code: 'REMOTE_POLICY_DENIED' })
+    expect(steerTurn).not.toHaveBeenCalled()
+
+    // 4. Direct RemotePolicyGuard defense-in-depth check: both turnMode and inheritedMode must be read-only
+    const guard = new RemotePolicyGuard(createPatchbayPaths(makeTempDir('patchbay-rv033-r2-audit-')))
+    const cfg = { ...DEFAULT_REMOTE_GATEWAY, forceApprovalForRemote: true }
+    expect(
+      guard.evaluateRpc(
+        'steerSession',
+        [{ sessionId: 's1', text: 'hi' }],
+        cfg,
+        'mobile-pwa',
+        'approve-edits',
+        { active: true, turnMode: 'read-only', forceApproval: false }
+      ).allowed
+    ).toBe(false)
+    expect(
+      guard.evaluateRpc(
+        'steerSession',
+        [{ sessionId: 's1', text: 'hi' }],
+        cfg,
+        'mobile-pwa',
+        'read-only',
+        { active: true, turnMode: 'approve-edits', forceApproval: false }
+      ).allowed
+    ).toBe(false)
+    expect(
+      guard.evaluateRpc(
+        'steerSession',
+        [{ sessionId: 's1', text: 'hi' }],
+        cfg,
+        'mobile-pwa',
+        'read-only',
+        { active: true, turnMode: 'read-only', forceApproval: false }
+      ).allowed
+    ).toBe(true)
+
+    releaseBySession.get(roSess1.id)?.()
+    releaseBySession.get(roSess2.id)?.()
+    await Promise.allSettled([turn1, turn2])
+    client.ws.close()
+  })
+
+  it('RV-095 (R2): rejects invalid targetEngine in forkSessionFromMessage across RemotePolicyGuard, PatchbayCore, and HandoffPackService', async () => {
+    const core = makeCore()
+    const project = core.createProject({ rootPath: makeTempDir('patchbay-rv095-repo-') })
+    const session = core.createSession({ projectId: project.id, engine: 'codex', mode: 'read-only' })
+    const msgId = 'msg-rv095-1'
+    core.messageStore.appendMessage(session.id, {
+      id: msgId,
+      sessionId: session.id,
+      role: 'user',
+      content: 'hello',
+      createdAt: Date.now()
+    })
+
+    const port = (await core.gateway.start({ port: 0 })).port!
+    const client = await pairAndLogin(core, port)
+
+    // 1. Remote WS RPC rejects invalid targetEngine values at policy layer
+    for (const badEngine of ['invalid-engine', '__proto__', 'constructor', '', 123]) {
+      expect(
+        await client.rpc('forkSessionFromMessage', {
+          sourceSessionId: session.id,
+          upToMessageId: msgId,
+          targetEngine: badEngine
+        })
+      ).toMatchObject({ ok: false, code: 'REMOTE_POLICY_DENIED' })
+    }
+
+    // 2. PatchbayCore.forkSessionFromMessage rejects invalid targetEngine before touching SQLite
+    await expect(
+      core.forkSessionFromMessage({
+        sourceSessionId: session.id,
+        upToMessageId: msgId,
+        targetEngine: 'invalid-engine' as unknown as 'codex'
+      })
+    ).rejects.toThrow(/不支持的目标引擎/)
+
+    // 3. HandoffPackService.forkSessionFromMessage rejects invalid targetEngine directly
+    expect(() =>
+      core.handoffPack.forkSessionFromMessage({
+        sourceSessionId: session.id,
+        upToMessageId: msgId,
+        targetEngine: '__proto__' as unknown as 'agy'
+      })
+    ).toThrow(/不支持的目标引擎/)
+
+    // Confirm no poisoned session row was persisted
+    expect(core.repo.listSessions(project.id)).toHaveLength(1)
+
+    // 4. Valid targetEngine ('agy' and omitted) still succeeds cleanly
+    const validFork = await client.rpc('forkSessionFromMessage', {
+      sourceSessionId: session.id,
+      upToMessageId: msgId,
+      targetEngine: 'agy'
+    })
+    expect(validFork).toMatchObject({
+      ok: true,
+      data: { newSession: { engine: 'agy', mode: 'read-only' } }
+    })
+    expect(core.repo.listSessions(project.id)).toHaveLength(2)
+
+    client.ws.close()
+  })
+
   it('hardens paths.assertSafeSegment, PatchbayCore.stageImageAttachment session check, and safe image extension/MIME sanitization (RV-037)', () => {
     const dataRoot = makeTempDir('patchbay-r1f1d-att-')
     const paths = createPatchbayPaths(dataRoot)

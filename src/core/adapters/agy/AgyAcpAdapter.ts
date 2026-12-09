@@ -2589,6 +2589,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const evalTargets = hostMcpCall
       ? { paths: [] as string[], truncated: false }
       : extractAgyApprovalTargets(toolCall, diffPreviews)
+    const targetMissing =
+      !hostMcpCall &&
+      ((kind === 'command' && !evalTargets.command) ||
+        (kind === 'file' && evalTargets.paths.length === 0))
 
     const requestId = crypto.randomUUID()
     runtime.approvals.set(requestId, {
@@ -2611,6 +2615,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         ...(evalTargets.command ? { command: evalTargets.command } : {}),
         ...(evalTargets.paths.length > 0 ? { paths: evalTargets.paths } : {}),
         ...(evalTargets.truncated ? { truncated: true } : {}),
+        ...(targetMissing ? { targetMissing: true } : {}),
         ...(escalationReason ? { reason: escalationReason } : {}),
         ...(diffPreviews ? { diffCount: diffPreviews.length } : {})
       }

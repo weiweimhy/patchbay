@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import Database from 'better-sqlite3'
+import WebSocket from 'ws'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgyAcpAdapter } from '@core/adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '@core/adapters/codex/CodexAppServerAdapter'
@@ -212,6 +213,113 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
       expect(fs.existsSync(stagedPath)).toBe(false)
     } finally {
       appliedDb.close()
+    }
+  })
+
+  it('RV-011 (R2): rolls back staged restore and keeps pending-restore.db intact when old -wal cannot be relocated or cleared', async () => {
+    const dataRoot = makeTempDir('patchbay-rv011-r2-data-')
+    const paths = createPatchbayPaths(dataRoot)
+    const stagedPath = path.join(paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
+
+    // Create a clean backup snapshot containing ONLY RestoredBackupProj
+    const backupCore = makeCore()
+    backupCore.createProject({
+      name: 'RestoredBackupProj',
+      rootPath: makeTempDir('patchbay-rv011-r2-backup-repo-')
+    })
+    const backupSnapshotPath = path.join(makeTempDir('patchbay-rv011-r2-snap-'), 'snap.db')
+    await backupCore.database.backupToFile(backupSnapshotPath)
+    await backupCore.dispose()
+    activeCores.pop()
+
+    // Create a live DB with an uncheckpointed WAL transaction containing WalOnlyProject
+    const liveDb = new PatchbayDatabase(paths)
+    const snapshotDir = makeTempDir('patchbay-rv011-r2-wal-snap-')
+    const savedDb = path.join(snapshotDir, 'patchbay.db')
+    const savedWal = path.join(snapshotDir, 'patchbay.db-wal')
+    try {
+      liveDb.db.pragma('wal_autocheckpoint = 0')
+      liveDb.db
+        .prepare(
+          `INSERT INTO projects (id, name, root_path, vcs_type, created_at)
+           VALUES ('p-wal-1', 'WalOnlyProject', ?, 'none', 1000)`
+        )
+        .run(makeTempDir('patchbay-rv011-r2-live-repo-'))
+      expect(fs.existsSync(`${paths.dbPath}-wal`)).toBe(true)
+      expect(fs.statSync(`${paths.dbPath}-wal`).size).toBeGreaterThan(0)
+      // Capture uncheckpointed live DB + WAL before close() checkpoints it
+      fs.copyFileSync(paths.dbPath, savedDb)
+      fs.copyFileSync(`${paths.dbPath}-wal`, savedWal)
+    } finally {
+      liveDb.close()
+    }
+
+    // Restore the uncheckpointed DB + WAL to disk and stage pending-restore.db
+    fs.copyFileSync(savedDb, paths.dbPath)
+    fs.copyFileSync(savedWal, `${paths.dbPath}-wal`)
+    fs.copyFileSync(backupSnapshotPath, stagedPath)
+
+    // Case A: Simulate Windows AV/handle lock refusing renameSync on live -wal
+    const origRenameSync = fs.renameSync.bind(fs)
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (String(oldPath) === `${paths.dbPath}-wal`) {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      }
+      return origRenameSync(oldPath, newPath)
+    })
+    const rolledBackDb1 = new PatchbayDatabase(paths)
+    renameSpy.mockRestore()
+    try {
+      expect(rolledBackDb1.runQuickIntegrityCheck().ok).toBe(true)
+      const names = (
+        rolledBackDb1.db.prepare('SELECT name FROM projects').all() as Array<{ name: string }>
+      ).map((r) => r.name)
+      expect(names).toContain('WalOnlyProject')
+      expect(names).not.toContain('RestoredBackupProj')
+      expect(fs.existsSync(stagedPath)).toBe(true)
+    } finally {
+      rolledBackDb1.close()
+    }
+
+    // Case B: Simulate stale -wal still present after relocation (e.g. copy/lock race) -> must roll back
+    fs.copyFileSync(savedDb, paths.dbPath)
+    fs.copyFileSync(savedWal, `${paths.dbPath}-wal`)
+    const lingeringSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (String(oldPath) === `${paths.dbPath}-wal`) {
+        // Leave original -wal behind instead of moving it
+        fs.copyFileSync(oldPath, newPath)
+        return
+      }
+      return origRenameSync(oldPath, newPath)
+    })
+    const rolledBackDb2 = new PatchbayDatabase(paths)
+    lingeringSpy.mockRestore()
+    try {
+      expect(rolledBackDb2.runQuickIntegrityCheck().ok).toBe(true)
+      const names = (
+        rolledBackDb2.db.prepare('SELECT name FROM projects').all() as Array<{ name: string }>
+      ).map((r) => r.name)
+      expect(names).toContain('WalOnlyProject')
+      expect(names).not.toContain('RestoredBackupProj')
+      expect(fs.existsSync(stagedPath)).toBe(true)
+    } finally {
+      rolledBackDb2.close()
+    }
+
+    // Case C: Once -wal lock clears, next startup applies staged restore cleanly with zero WAL corruption
+    fs.copyFileSync(savedDb, paths.dbPath)
+    fs.copyFileSync(savedWal, `${paths.dbPath}-wal`)
+    const restoredDb = new PatchbayDatabase(paths)
+    try {
+      expect(restoredDb.runQuickIntegrityCheck().ok).toBe(true)
+      const names = (
+        restoredDb.db.prepare('SELECT name FROM projects').all() as Array<{ name: string }>
+      ).map((r) => r.name)
+      expect(names).toContain('RestoredBackupProj')
+      expect(names).not.toContain('WalOnlyProject')
+      expect(fs.existsSync(stagedPath)).toBe(false)
+    } finally {
+      restoredDb.close()
     }
   })
 
@@ -662,6 +770,68 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
     })
     expect(resp.status).toBe(401)
+  })
+
+  it('RV-022 (R2): restoreBackupArchive hot-restore stops LocalGatewayServer, disconnects active remote WS devices, and invalidates pending pairing codes', async () => {
+    const core = makeCore()
+    const repoA = makeTempDir('patchbay-rv022-r2-repoA-')
+    core.createProject({ name: 'GatewayStateA', rootPath: repoA })
+
+    const archiveA = path.join(makeTempDir('patchbay-rv022-r2-arc-'), `a${BACKUP_ARCHIVE_EXTENSION}`)
+    await core.exportBackupArchive(archiveA)
+
+    // Start gateway, pair a live remote WS device, and also issue an unredeemed pairing ticket
+    const gwStatus = await core.gateway.start({ port: 0 })
+    const port = gwStatus.port!
+    const ticket1 = core.createPairingCode()
+    const pairResp = await fetch(`http://127.0.0.1:${port}/api/pair/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: ticket1.code, deviceName: 'LiveRemotePhone', deviceKind: 'mobile-pwa' })
+    })
+    expect(pairResp.status).toBe(200)
+    const { token } = (await pairResp.json()) as { token: string }
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`)
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve())
+      ws.once('error', reject)
+    })
+    const authOk = new Promise<void>((resolve, reject) => {
+      ws.once('message', (raw) => {
+        const msg = JSON.parse(String(raw)) as { type: string }
+        if (msg.type === 'auth.ok') resolve()
+        else reject(new Error(`Unexpected auth response: ${msg.type}`))
+      })
+    })
+    ws.send(JSON.stringify({ type: 'auth.hello', clientKind: 'mobile-pwa', token }))
+    await authOk
+
+    // Issue a second pending pairing code that has NOT been redeemed yet
+    const pendingTicket = core.createPairingCode()
+    expect(core.getGatewayStatus().running).toBe(true)
+    expect(core.getGatewayStatus().activeConnections).toBe(1)
+
+    const wsClosed = new Promise<void>((resolve) => {
+      ws.once('close', () => resolve())
+    })
+
+    // Perform hot restore -> MUST immediately stop gateway, kill active WS, and invalidate pending pairing code
+    const restoreRes = await core.restoreBackupArchive({ filePath: archiveA })
+    expect(restoreRes.hotReloaded).toBe(true)
+
+    await wsClosed
+    expect(core.getGatewayStatus().running).toBe(false)
+    expect(core.getGatewayStatus().activeConnections).toBe(0)
+    expect(core.listPairedDevices()).toHaveLength(0)
+
+    // Pre-restore unused pairing code must no longer be exchangeable
+    const staleExchange = core.pairing.exchangePairingCode({
+      code: pendingTicket.code,
+      deviceName: 'LateAttacker',
+      deviceKind: 'mobile-pwa'
+    })
+    expect(staleExchange.ok).toBe(false)
   })
 
   it('RV-023: serializes setSessionMode with executePrompt and guards switchEmptySessionEngine across await', async () => {

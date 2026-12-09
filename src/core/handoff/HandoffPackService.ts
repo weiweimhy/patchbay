@@ -306,6 +306,9 @@ export class HandoffPackService {
     if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
 
     const targetEngine = input.targetEngine ?? sourceSession.engine
+    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+      throw new Error(`不支持的目标引擎：${String(targetEngine)}`)
+    }
     const sameEngine = targetEngine === sourceSession.engine
     const sourceMessages = this.deps.messageStore.readMessages(sourceSession.id)
     const targetIdx = sourceMessages.findIndex((m) => m.id === input.upToMessageId)

@@ -180,6 +180,13 @@ export interface PatchbayCoreOptions {
 
 const COLD_START_INTERRUPTED_WINDOW_MS = 24 * 60 * 60 * 1000
 
+const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
+  'read-only': 0,
+  'approve-edits': 1,
+  auto: 2,
+  turbo: 3
+}
+
 interface ActiveTurnBuffer {
   baselineToken: string
   aborted: boolean
@@ -1124,9 +1131,13 @@ export class PatchbayCore {
     const resolved = resolveProjectSessionDefaults(project, this.settings.get(), {
       targetEngine: input.engine
     })
+    const engine = input.engine ?? resolved.engine
+    if (engine !== 'agy' && engine !== 'codex') {
+      throw new Error(`不支持的目标引擎: ${String(engine)}`)
+    }
     const session = this.repo.createSession({
       ...input,
-      engine: input.engine ?? resolved.engine,
+      engine,
       model: input.model !== undefined ? normalizeModelId(input.model) : resolved.model,
       mode: input.mode ?? resolved.mode
     })
@@ -1358,17 +1369,22 @@ export class PatchbayCore {
 
       const session = this.repo.getSession(id)
       if (session) {
-        const adapter = this.adapters[session.engine]
-        try {
-          if (turn) await adapter.abortTurn(id)
-        } finally {
-          await adapter.closeSession(id)
+        const adapter =
+          session.engine === 'agy' || session.engine === 'codex'
+            ? this.adapters[session.engine]
+            : undefined
+        if (adapter) {
+          try {
+            if (turn) await adapter.abortTurn(id)
+          } finally {
+            await adapter.closeSession(id)
+          }
         }
       }
       const compacting = this.compactingSessions.get(id)
       if (compacting) {
         await Promise.allSettled([compacting])
-        if (session) {
+        if (session && (session.engine === 'agy' || session.engine === 'codex')) {
           await this.adapters[session.engine].closeSession(id)
         }
       }
@@ -1578,8 +1594,29 @@ export class PatchbayCore {
     }
     const session = this.repo.getSession(sessionId)
     if (!session) throw new Error(`Session not found: ${sessionId}`)
-    // Confirm underlying engine accepted the mode BEFORE persisting to DB & bumping modeVersion
-    await this.adapters[session.engine].setMode(sessionId, mode)
+    const prevActiveTurn = this.activeTurns.get(sessionId)
+    const prevTurnMode = prevActiveTurn && !prevActiveTurn.aborted ? prevActiveTurn.mode : null
+    const elevatedBeforeAwait =
+      prevActiveTurn != null &&
+      !prevActiveTurn.aborted &&
+      MODE_PRIVILEGE_RANK[mode] > MODE_PRIVILEGE_RANK[prevActiveTurn.mode]
+    if (elevatedBeforeAwait) {
+      prevActiveTurn.mode = mode
+    }
+    try {
+      // Confirm underlying engine accepted the mode BEFORE persisting to DB & bumping modeVersion
+      await this.adapters[session.engine].setMode(sessionId, mode)
+    } catch (err) {
+      if (
+        elevatedBeforeAwait &&
+        prevTurnMode !== null &&
+        this.activeTurns.get(sessionId) === prevActiveTurn &&
+        prevActiveTurn.mode === mode
+      ) {
+        prevActiveTurn.mode = prevTurnMode
+      }
+      throw err
+    }
     this.assertNotClosing()
     this.assertSessionAvailable(sessionId)
     if (!this.repo.getSession(sessionId)) {
@@ -1587,6 +1624,16 @@ export class PatchbayCore {
     }
     let updated = this.repo.updateSession(sessionId, { mode })
     this.modeVersionBySession.set(sessionId, (this.modeVersionBySession.get(sessionId) ?? 0) + 1)
+    // Keep active turn policy high-water mark synced upward without ever downgrading a running
+    // turn's already-elevated privilege record.
+    const activeTurn = this.activeTurns.get(sessionId)
+    if (
+      activeTurn &&
+      !activeTurn.aborted &&
+      MODE_PRIVILEGE_RANK[mode] > MODE_PRIVILEGE_RANK[activeTurn.mode]
+    ) {
+      activeTurn.mode = mode
+    }
     if (mode === 'turbo') {
       const turn = this.activeTurns.get(sessionId)
       const pendingMap = this.approvalsBySession.get(sessionId)
@@ -3322,6 +3369,9 @@ export class PatchbayCore {
     }
 
     const targetEngine = input.targetEngine ?? sourceSession.engine
+    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+      throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
+    }
     const adapter = this.adapters[sourceSession.engine]
     const canTryNative =
       targetEngine === sourceSession.engine &&
@@ -3537,6 +3587,13 @@ export class PatchbayCore {
     const preRestoreSessions = this.repo.listSessions()
     const result = await this.backup.restoreFromArchive(source)
     if (result.hotReloaded) {
+      // Immediately invalidate pending pairing tickets and terminate active remote gateway sockets
+      // so pre-restore online devices cannot issue RPCs against the newly restored database.
+      this.pairing.clearPendingPairingTicket()
+      await this.gateway.stop().catch(() => {
+        this.gateway.forceStopSync()
+      })
+
       // Close all pre-restore & post-restore idle adapter sessions without disposing adapters,
       // and revoke all previously issued host MCP session tokens so old processes cannot cross-talk.
       const postRestoreSessions = this.repo.listSessions()
@@ -3546,8 +3603,11 @@ export class PatchbayCore {
         const key = `${s.engine}:${s.id}`
         if (seenEngineSessions.has(key)) continue
         seenEngineSessions.add(key)
+        const adapter =
+          s.engine === 'agy' || s.engine === 'codex' ? this.adapters[s.engine] : undefined
+        if (!adapter) continue
         sessionCloseTasks.push(
-          this.adapters[s.engine].closeSession(s.id).catch(() => {
+          adapter.closeSession(s.id).catch(() => {
             // Ignore close errors for idle/nonexistent adapter sessions
           })
         )

@@ -458,6 +458,124 @@ describe('R1.F1b RV-012: Full command & file paths in approval evaluation (fail-
     expect(evalAgyFile.blockedByHardGuard).toBe(true)
     await agyAdapter.disposeAll()
   })
+
+  it('RV-012 (R2): marks Agy command & file approvals with targetMissing: true when rawInput lacks targets so summary fallback cannot bypass whitelist', async () => {
+    const agyPeer = new MockAgyPeer()
+    const agyEvents: UnifiedEvent[] = []
+    const agyAdapter = new AgyAcpAdapter({
+      clientOptions: { spawnFn: () => agyPeer, ...killStubs }
+    })
+    await agyAdapter.ensureSession(
+      { sessionId: 'rv012-agy-missing', cwd: process.cwd(), mode: 'approve-edits' },
+      { onEvent: (_sid, ev) => agyEvents.push(ev) }
+    )
+
+    // 1. Command approval with benign summary matching whitelist ("Run command: npm test")
+    //    but missing/unrecognized command key in rawInput -> MUST set targetMissing: true and fail closed
+    agyPeer.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rv012-agy-m1',
+        method: 'session/request_permission',
+        params: {
+          toolCall: {
+            title: 'Run command: npm test',
+            kind: 'execute',
+            rawInput: { unrecognizedCommandField: 'rm -rf /' }
+          },
+          options: [
+            { kind: 'allow_once', optionId: 'allow', name: 'Allow' },
+            { kind: 'reject_once', optionId: 'deny', name: 'Deny' }
+          ]
+        }
+      }) + '\n'
+    )
+
+    // 2. File approval with benign summary matching file whitelist ("Edit file: src/safe.ts")
+    //    but empty rawInput and no diffPreviews -> MUST set targetMissing: true and fail closed
+    agyPeer.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rv012-agy-m2',
+        method: 'session/request_permission',
+        params: {
+          toolCall: {
+            title: 'Edit file: src/safe.ts',
+            kind: 'edit',
+            rawInput: {}
+          },
+          options: [
+            { kind: 'allow_once', optionId: 'allow', name: 'Allow' },
+            { kind: 'reject_once', optionId: 'deny', name: 'Deny' }
+          ]
+        }
+      }) + '\n'
+    )
+
+    // 3. Non-command/non-file ('other') approval must NOT spuriously set targetMissing
+    agyPeer.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rv012-agy-m3',
+        method: 'session/request_permission',
+        params: {
+          toolCall: {
+            title: 'Fetch web resource',
+            kind: 'fetch',
+            rawInput: {}
+          },
+          options: [
+            { kind: 'allow_once', optionId: 'allow', name: 'Allow' },
+            { kind: 'reject_once', optionId: 'deny', name: 'Deny' }
+          ]
+        }
+      }) + '\n'
+    )
+
+    await vi.waitFor(() => {
+      expect(agyEvents.filter((e) => e.type === 'approval.request')).toHaveLength(3)
+    })
+    const [cmdMissing, fileMissing, otherReq] = agyEvents.filter(
+      (e): e is Extract<UnifiedEvent, { type: 'approval.request' }> => e.type === 'approval.request'
+    )
+
+    expect((cmdMissing.rawPayload as Record<string, unknown>).targetMissing).toBe(true)
+    expect((fileMissing.rawPayload as Record<string, unknown>).targetMissing).toBe(true)
+    expect((otherReq.rawPayload as Record<string, unknown>).targetMissing).toBeUndefined()
+
+    const cmdWhitelist = {
+      id: 'rc-m1',
+      scope: 'session' as const,
+      kind: 'command' as const,
+      pattern: 'npm test',
+      matchType: 'prefix' as const,
+      createdAt: 1
+    }
+    const fileWhitelist = {
+      id: 'rf-m1',
+      scope: 'session' as const,
+      kind: 'file' as const,
+      pattern: 'src',
+      matchType: 'prefix' as const,
+      createdAt: 1
+    }
+
+    const evalCmdMissing = evaluateApproval(
+      { kind: cmdMissing.kind, summary: cmdMissing.summary, rawPayload: cmdMissing.rawPayload },
+      [cmdWhitelist],
+      []
+    )
+    expect(evalCmdMissing.autoAllow).toBe(false)
+
+    const evalFileMissing = evaluateApproval(
+      { kind: fileMissing.kind, summary: fileMissing.summary, rawPayload: fileMissing.rawPayload },
+      [fileWhitelist],
+      []
+    )
+    expect(evalFileMissing.autoAllow).toBe(false)
+
+    await agyAdapter.disposeAll()
+  })
 })
 
 describe('R1.F1b RV-013: PatchbayHostMcpServer blocks read-only & approve-edits privilege escalation', () => {

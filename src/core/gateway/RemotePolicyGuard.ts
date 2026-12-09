@@ -243,7 +243,11 @@ export class RemotePolicyGuard {
         }
         if (
           method === 'forkSessionFromMessage' &&
-          (typeof input.sourceSessionId !== 'string' || typeof input.upToMessageId !== 'string')
+          (typeof input.sourceSessionId !== 'string' ||
+            typeof input.upToMessageId !== 'string' ||
+            (input.targetEngine != null &&
+              input.targetEngine !== 'codex' &&
+              input.targetEngine !== 'agy'))
         ) {
           return deny('L1')
         }
@@ -273,13 +277,20 @@ export class RemotePolicyGuard {
         }
         // When forceApprovalForRemote is active, refuse steering into any non-read-only turn
         // that was not locked with forceApproval (e.g. host auto/approve-edits with whitelists).
+        // Check BOTH turnMode and inheritedMode so hot-switching a read-only turn upward (or
+        // downgrading a high-privilege session mode mid-turn) can never bypass this guard.
         if (config.forceApprovalForRemote) {
-          const effectiveMode = turnMode ?? inheritedMode
           if (activeTurnContext?.active) {
-            if (effectiveMode !== 'read-only' && activeTurnContext.forceApproval !== true) {
+            const isStrictlyReadOnly =
+              turnMode === 'read-only' &&
+              (inheritedMode == null || inheritedMode === 'read-only')
+            if (!isStrictlyReadOnly && activeTurnContext.forceApproval !== true) {
               return deny('L1')
             }
-          } else if (effectiveMode === 'auto' && activeTurnContext?.forceApproval !== true) {
+          } else if (
+            (turnMode === 'auto' || inheritedMode === 'auto') &&
+            activeTurnContext?.forceApproval !== true
+          ) {
             return deny('L1')
           }
         }
