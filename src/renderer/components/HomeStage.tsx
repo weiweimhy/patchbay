@@ -1597,9 +1597,19 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                 setQuickPrompt(nextVal)
                 setAtToken(detectComposerToken(nextVal, e.target.selectionStart ?? nextVal.length))
               }}
-              onSelect={(e) => {
+              onClick={(e) => {
                 const ta = e.currentTarget
                 setAtToken(detectComposerToken(ta.value, ta.selectionStart ?? ta.value.length))
+              }}
+              onKeyUp={(e) => {
+                if (quickComposingRef.current) return
+                if (
+                  ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key) ||
+                  (!atToken && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))
+                ) {
+                  const ta = e.currentTarget
+                  setAtToken(detectComposerToken(ta.value, ta.selectionStart ?? ta.value.length))
+                }
               }}
               onPaste={(e) => {
                 const pasted = extractClipboardImageFiles<File>(e.clipboardData)
@@ -1618,6 +1628,12 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               }}
               onKeyDown={(e) => {
                 if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
+                if (atToken && e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setAtToken(null)
                   return
                 }
                 const activeCount =
@@ -1662,11 +1678,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                         quickSlashItems.find((item) => !item.disabled)
                       if (target && !target.disabled) applyQuickSlashItem(target)
                     }
-                    return
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault()
-                    setAtToken(null)
                     return
                   }
                 }

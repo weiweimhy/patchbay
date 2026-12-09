@@ -2,6 +2,8 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { CodeMirrorDiffView } from '../../../src/renderer/components/CodeMirrorDiffView'
+import { PromptComposer } from '../../../src/renderer/components/PromptComposer'
+import { HomeStage } from '../../../src/renderer/components/HomeStage'
 import { MobileChangesTab } from '../../../src/renderer/mobile/MobileChangesTab'
 import { MobileChatTab } from '../../../src/renderer/mobile/MobileChatTab'
 import { RemotePairingGate } from '../../../src/renderer/mobile/RemotePairingGate'
@@ -26,6 +28,35 @@ async function until(predicate, hint) {
 const button = label => [...document.querySelectorAll('button')].find(b => b.textContent.includes(label))
 const root = createRoot(document.getElementById('root'), { onUncaughtError: error => console.error(error.message) })
 const render = node => flushSync(() => root.render(node))
+
+window.mountCompletionComposer = async home => {
+  render(null)
+  const project = { id: 'project', name: 'project', rootPath: '/project', vcsType: 'git' }
+  setActiveTransport({
+    searchProjectFiles: async () => home ? [] : [{ relPath: 'left-sidebar.ts' }],
+    listEngineModels: async () => []
+  }, 'local-ipc')
+  function RunningComposer() {
+    const [draft, setDraft] = React.useState('')
+    const unexpected = () => { throw new Error('Esc submitted or interrupted a turn') }
+    return <PromptComposer session={{ id: 'busy', engine: 'agy', mode: 'turbo' }}
+      projectId={project.id} value={draft} onChange={setDraft} isSending
+      attachments={[]} previewUrls={{}} history={[]} models={[]}
+      onSend={unexpected} onAbort={unexpected} onEnqueue={unexpected} />
+  }
+  const onOuterKeyDown = event => {
+    if (event.key === 'Escape') throw new Error('Completion Escape reached the enclosing pane')
+  }
+  render(<div onKeyDown={onOuterKeyDown}>
+    {home ? <HomeStage activeProject={project} /> : <RunningComposer />}
+  </div>)
+  document.querySelector('.composer-textarea').focus()
+}
+
+window.waitForCompletion = home => until(() => {
+  const list = document.querySelector('.composer-popup')
+  return Boolean(home ? list?.textContent.includes('无匹配') : list?.querySelector('[role="option"]'))
+}, 'completion results')
 
 window.checkDesktop = async ticket => {
   const device = await exchangePairingCode({ ...ticket, deviceName: 'Round 1 integration' }, pairDesktopGateway)

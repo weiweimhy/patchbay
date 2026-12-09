@@ -6,6 +6,31 @@ const { once } = require('node:events')
 app.setPath('userData', path.join(__dirname, 'profile'))
 app.disableHardwareAcceleration()
 
+async function checkCompletionEscape(contents) {
+  const evaluate = script => contents.executeJavaScript(script)
+  const debuggerApi = contents.debugger
+  debuggerApi.attach()
+  try {
+    for (const home of [false, true]) {
+      await evaluate('window.mountCompletionComposer(' + home + ')')
+      await debuggerApi.sendCommand('Input.insertText', { text: '@left-sideba' })
+      await evaluate('window.waitForCompletion(' + home + ')')
+      const params = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await debuggerApi.sendCommand('Input.dispatchKeyEvent', { ...params, type })
+      }
+      const closed = await evaluate(`!document.querySelector('.composer-popup') &&
+        document.activeElement.matches('.composer-textarea') && document.activeElement.value === '@left-sideba'`)
+      if (!closed) {
+        const state = await evaluate(`[!!document.querySelector('.composer-popup'), document.activeElement.className, document.activeElement.value]`)
+        throw new Error('Esc failed to dismiss completion and preserve draft: ' + (home ? 'home' : 'session') + ' ' + state)
+      }
+      await debuggerApi.sendCommand('Input.insertText', { text: 'r' })
+      await evaluate('window.waitForCompletion(' + home + ')')
+    }
+  } finally { debuggerApi.detach() }
+}
+
 async function run() {
   const { ticket, mobile } = JSON.parse(process.env.PATCHBAY_BROWSER_FIXTURE)
   delete process.env.PATCHBAY_BROWSER_FIXTURE
@@ -22,6 +47,7 @@ async function run() {
   try {
     await win.loadFile(path.join(__dirname, 'web', 'index.html'))
     await win.webContents.executeJavaScript('window.checkDesktop(' + JSON.stringify(ticket) + ')')
+    await checkCompletionEscape(win.webContents)
     win.setContentSize(390, 844)
     await win.loadURL(ticket.baseUrl + '/')
     await win.webContents.executeJavaScript('window.checkMobile()')

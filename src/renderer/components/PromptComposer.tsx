@@ -973,14 +973,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     })
   }, [openPopover])
 
-  // Register active @file / /slash autocomplete popup on shared LIFO modalEscapeStack
+  const dismissCompletion = useCallback(() => {
+    setActiveToken(null)
+    setAtLoading(false)
+  }, [])
+
+  // Keep Escape available when focus is outside the textarea, without reordering
+  // the layer on every query edit.
+  const completionOpen = activeToken !== null
   useEffect(() => {
-    if (!activeToken) return
-    return pushModalEscape(() => {
-      setActiveToken(null)
-      setAtLoading(false)
-    })
-  }, [activeToken])
+    if (completionOpen) return pushModalEscape(dismissCompletion)
+  }, [completionOpen, dismissCompletion])
 
   const selectModelId = useCallback(
     (modelId: string | null) => {
@@ -1515,6 +1518,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
 
     // 1. Floating @context / /command / $skill menu keyboard navigation
+    if (activeToken && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      dismissCompletion()
+      return
+    }
     if (activeToken?.kind === '@' && atLoading && activeToken.query.length > 0) {
       // Prevent accidental send of partial @query or selecting stale items while debounced search is in flight
       if (e.key === 'Enter' || e.key === 'Tab') {
