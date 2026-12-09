@@ -7,9 +7,27 @@ import { validatePluginEntryInput } from '../src/renderer/utils/pluginDockHelper
 import { exchangePairingCode, PAIR_EXCHANGE_TIMEOUT_MS } from '../src/renderer/utils/remoteHostHelpers'
 import {
   clearPersistedDrafts,
+  DRAFT_STORAGE_KEY,
   PERSISTED_BUSINESS_STORAGE_KEYS,
-  setActiveHostStorageNamespace
+  setActiveHostStorageNamespace,
+  writePersistedDrafts
 } from '../src/renderer/utils/composerHelpers'
+import {
+  createFollowUpQueueStore,
+  FOLLOW_UP_QUEUE_STORAGE_KEY
+} from '../src/renderer/utils/followUpQueueStore'
+import {
+  createPromptStashStore,
+  PROMPT_STASH_STORAGE_KEY
+} from '../src/renderer/utils/promptStashStore'
+import {
+  createSideChatStore,
+  SIDE_CHAT_THREADS_STORAGE_KEY
+} from '../src/renderer/utils/sideChatStore'
+import {
+  createDiffReviewCommentsStore,
+  DIFF_REVIEW_COMMENTS_STORAGE_KEY
+} from '../src/renderer/utils/diffReviewCommentsStore'
 
 const mobileViewport = await vi.importActual<{
   bindMobileVisualViewportHeight(
@@ -196,15 +214,26 @@ describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fix
   })
 
   describe('RV-088: MobileChatTab pure-image send / waiting-approval Force Stop, MobileChangesTab diffLoading & zero-residue sign-out', () => {
-    it('clears all 5 persisted business storage keys including host-scoped entries on clearPersistedDrafts()', () => {
-      const store = new Map<string, string>()
-      for (const baseKey of PERSISTED_BUSINESS_STORAGE_KEYS) {
-        store.set(baseKey, '{"stale":true}')
-        store.set(`${baseKey}::https://host-a.example`, '{"remoteA":true}')
-        store.set(`${baseKey}::https://host-b.example`, '{"remoteB":true}')
-      }
-      store.set('unrelated.preference', 'keep-me')
+    it('matches all 5 canonical store storage keys 1:1 without drift (RV-088 R2)', () => {
+      const storeExportedKeys = [
+        DRAFT_STORAGE_KEY,
+        FOLLOW_UP_QUEUE_STORAGE_KEY,
+        PROMPT_STASH_STORAGE_KEY,
+        SIDE_CHAT_THREADS_STORAGE_KEY,
+        DIFF_REVIEW_COMMENTS_STORAGE_KEY
+      ]
+      expect([...PERSISTED_BUSINESS_STORAGE_KEYS]).toEqual(storeExportedKeys)
+      expect(storeExportedKeys).toEqual([
+        'patchbay.composer.drafts.v1',
+        'patchbay.composer.followupQueue.v1',
+        'patchbay.composer.promptStash.v1',
+        'patchbay.sideChat.threads.v1',
+        'patchbay.diffReviewComments.v1'
+      ])
+    })
 
+    it('clears all 5 real store-written business keys across local and multi-host namespaces on clearPersistedDrafts() (RV-088 R2)', () => {
+      const store = new Map<string, string>()
       const mockStorage = {
         get length() {
           return store.size
@@ -223,13 +252,85 @@ describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fix
         }
       }
 
+      const namespaces = ['', 'https://host-a.example', 'https://host-b.example'] as const
+      for (const ns of namespaces) {
+        setActiveHostStorageNamespace(ns)
+        writePersistedDrafts({ [`s-${ns || 'local'}`]: { text: 'draft body', updatedAt: 100 } }, mockStorage)
+        const queueStore = createFollowUpQueueStore({ storage: mockStorage })
+        queueStore.getState().enqueue(`s-${ns || 'local'}`, { text: 'queued follow-up' })
+        const stashStore = createPromptStashStore({ storage: mockStorage })
+        stashStore.getState().stash(`s-${ns || 'local'}`, { text: 'stashed prompt' })
+        const sideStore = createSideChatStore({ storage: mockStorage, persist: true })
+        sideStore.getState().bindSideSession(`main-${ns || 'local'}`, `side-${ns || 'local'}`, 2, 'read-only')
+        const commentsStore = createDiffReviewCommentsStore(mockStorage)
+        commentsStore.getState().addComment({
+          projectId: `proj-${ns || 'local'}`,
+          filePath: 'src/app.ts',
+          startLine: 1,
+          endLine: 2,
+          lineSnippet: 'const a = 1',
+          comment: 'review note'
+        })
+      }
+      store.set('unrelated.preference', 'keep-me')
+
+      const realKeys = [
+        DRAFT_STORAGE_KEY,
+        FOLLOW_UP_QUEUE_STORAGE_KEY,
+        PROMPT_STASH_STORAGE_KEY,
+        SIDE_CHAT_THREADS_STORAGE_KEY,
+        DIFF_REVIEW_COMMENTS_STORAGE_KEY
+      ]
+      for (const baseKey of realKeys) {
+        expect(store.has(baseKey), `seeded local ${baseKey}`).toBe(true)
+        expect(store.has(`${baseKey}::https://host-a.example`), `seeded hostA ${baseKey}`).toBe(true)
+        expect(store.has(`${baseKey}::https://host-b.example`), `seeded hostB ${baseKey}`).toBe(true)
+      }
+
+      // Sign out while scoped to host-a: must wipe base, active host-a, AND historical host-b keys
       setActiveHostStorageNamespace('https://host-a.example')
       clearPersistedDrafts(mockStorage)
 
-      for (const baseKey of PERSISTED_BUSINESS_STORAGE_KEYS) {
-        expect(store.has(baseKey), `base ${baseKey}`).toBe(false)
-        expect(store.has(`${baseKey}::https://host-a.example`), `scopedA ${baseKey}`).toBe(false)
-        expect(store.has(`${baseKey}::https://host-b.example`), `scopedB ${baseKey}`).toBe(false)
+      for (const baseKey of realKeys) {
+        expect(store.has(baseKey), `cleared local ${baseKey}`).toBe(false)
+        expect(store.has(`${baseKey}::https://host-a.example`), `cleared hostA ${baseKey}`).toBe(false)
+        expect(store.has(`${baseKey}::https://host-b.example`), `cleared hostB ${baseKey}`).toBe(false)
+      }
+      expect(store.get('unrelated.preference')).toBe('keep-me')
+    })
+
+    it('clears all 5 real base and active host-scoped keys even on non-enumerable StorageLike (RV-088 R2)', () => {
+      const store = new Map<string, string>()
+      const minimalStorage = {
+        getItem(key: string) {
+          return store.get(key) ?? null
+        },
+        setItem(key: string, value: string) {
+          store.set(key, value)
+        },
+        removeItem(key: string) {
+          store.delete(key)
+        }
+      }
+      const realKeys = [
+        DRAFT_STORAGE_KEY,
+        FOLLOW_UP_QUEUE_STORAGE_KEY,
+        PROMPT_STASH_STORAGE_KEY,
+        SIDE_CHAT_THREADS_STORAGE_KEY,
+        DIFF_REVIEW_COMMENTS_STORAGE_KEY
+      ]
+      for (const baseKey of realKeys) {
+        store.set(baseKey, '{"local":true}')
+        store.set(`${baseKey}::https://host-active.example`, '{"remote":true}')
+      }
+      store.set('unrelated.preference', 'keep-me')
+
+      setActiveHostStorageNamespace('https://host-active.example')
+      clearPersistedDrafts(minimalStorage)
+
+      for (const baseKey of realKeys) {
+        expect(store.has(baseKey), `minimal cleared local ${baseKey}`).toBe(false)
+        expect(store.has(`${baseKey}::https://host-active.example`), `minimal cleared active ${baseKey}`).toBe(false)
       }
       expect(store.get('unrelated.preference')).toBe('keep-me')
     })

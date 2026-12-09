@@ -3,13 +3,14 @@ import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 import {
   extractReferencedFiles,
+  FOLLOW_UP_QUEUE_STORAGE_KEY,
   resolveHostScopedStorageKey,
   subscribeDraftClear,
   subscribeHostStorageNamespaceChange,
   type StorageLike
 } from './composerHelpers'
 
-export const FOLLOW_UP_QUEUE_STORAGE_KEY = 'patchbay.composer.followupQueue.v1'
+export { FOLLOW_UP_QUEUE_STORAGE_KEY }
 export const MAX_QUEUED_PROMPTS_PER_SESSION = 20
 export const MAX_PERSISTED_QUEUE_SESSIONS = 30
 const MAX_PERSISTED_QUEUE_FILE_REFS = 16

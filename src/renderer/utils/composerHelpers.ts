@@ -1,6 +1,10 @@
 import type { ChatMessage, StagedAttachment } from '@shared/types'
 
 export const DRAFT_STORAGE_KEY = 'patchbay.composer.drafts.v1'
+export const FOLLOW_UP_QUEUE_STORAGE_KEY = 'patchbay.composer.followupQueue.v1'
+export const PROMPT_STASH_STORAGE_KEY = 'patchbay.composer.promptStash.v1'
+export const SIDE_CHAT_THREADS_STORAGE_KEY = 'patchbay.sideChat.threads.v1'
+export const DIFF_REVIEW_COMMENTS_STORAGE_KEY = 'patchbay.diffReviewComments.v1'
 export const MAX_PERSISTED_DRAFTS = 30
 export const DRAFT_DEBOUNCE_MS = 280
 export const MAX_PROMPT_HISTORY = 50
@@ -408,10 +412,10 @@ export function shouldFlushPersistedDrafts(
 
 export const PERSISTED_BUSINESS_STORAGE_KEYS = [
   DRAFT_STORAGE_KEY,
-  'patchbay.followUpQueues.v1',
-  'patchbay.promptStashes.v1',
-  'patchbay.sideChatThreads.v1',
-  'patchbay.diffReviewComments.v1'
+  FOLLOW_UP_QUEUE_STORAGE_KEY,
+  PROMPT_STASH_STORAGE_KEY,
+  SIDE_CHAT_THREADS_STORAGE_KEY,
+  DIFF_REVIEW_COMMENTS_STORAGE_KEY
 ] as const
 
 /**

@@ -2,13 +2,14 @@ import { create } from 'zustand'
 import type { StagedAttachment } from '@shared/types'
 import {
   extractReferencedFiles,
+  PROMPT_STASH_STORAGE_KEY,
   resolveHostScopedStorageKey,
   subscribeDraftClear,
   subscribeHostStorageNamespaceChange,
   type StorageLike
 } from './composerHelpers'
 
-export const PROMPT_STASH_STORAGE_KEY = 'patchbay.composer.promptStash.v1'
+export { PROMPT_STASH_STORAGE_KEY }
 export const MAX_STASH_ITEMS_PER_SESSION = 10
 export const MAX_PERSISTED_STASH_SESSIONS = 30
 const MAX_PERSISTED_FILE_REFS = 16

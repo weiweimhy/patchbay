@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 R2.F2`（`R2.F1` 已清零 Core/Main/工程层全部 5 项阻断缺陷〔`RV-011`/`RV-012`/`RV-033`/`RV-022`/`RV-095`〕并补齐回归单测置为 `fixed-pending-verify`，台账 `Open P0 = 0`、`Open P1-Core = 1`〔仅剩 `RV-088`〕）
-- **最新交接与增量基线**：[handoff/R2.F1-core-security-restore-fixes.md](handoff/R2.F1-core-security-restore-fixes.md) · [reviews/release-review-ledger.md](reviews/release-review-ledger.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R2.F2`–`R2.G`（清零剩余 `RV-088`、独立对抗复审全部 6 项并复核门禁）后进入 `R.FINAL`。
+- **当前阶段**：`待启动 R2.V1`（`R2.F2` 已清零台账最后 1 项 `open` `P1-Core` 缺陷 `RV-088` 并补齐真实 Store 读写全清回归单测置为 `fixed-pending-verify`，台账 `Open P0 = 0`、`Open P1-Core = 0`、`fixed-pending-verify = 6`）
+- **最新交接与增量基线**：[handoff/R2.F2-renderer-mobile-storage-key-fix.md](handoff/R2.F2-renderer-mobile-storage-key-fix.md) · [reviews/release-review-ledger.md](reviews/release-review-ledger.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R2.V1`–`R2.G`（独立对抗复审全部 6 项 `fixed-pending-verify` 并复核 5 大门禁与 `pack:dir`）后进入 `R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -37,7 +37,7 @@
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
-| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 20 / 24 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 21 / 24 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
 
@@ -86,7 +86,7 @@
 - [x] **R1.V2** Round 1 独立复审 2/2：对抗式复核 Renderer/移动端/样式层全部 `fixed-pending-verify` 修复与跨面板回归 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run` | [交接](handoff/R1.V2-renderer-mobile-css-verification.md)
 - [x] **R1.G** Round 1 发布门禁总评与自动循环调度：核算 5 大发布标准与 `pack:dir`，达标放行 `R.FINAL`，未达标在 `R.FINAL` 前动态追加下一轮循环（上限 4 轮） | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.G-round1-gate-and-round2-dispatch.md)
 - [x] **R2.F1** Round 2 定向修复（Core/Main/工程层）：清零台账剩余 open 的 P0 与 P1-Core 缺陷（`RV-011`、`RV-012`、`RV-033`、`RV-022`、`RV-095`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R2.F1-core-security-restore-fixes.md)
-- [ ] **R2.F2** Round 2 定向修复（Renderer/移动端/样式层）：清零台账剩余 open 的 P1-Core 缺陷（`RV-088`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **R2.F2** Round 2 定向修复（Renderer/移动端/样式层）：清零台账剩余 open 的 P1-Core 缺陷（`RV-088`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R2.F2-renderer-mobile-storage-key-fix.md)
 - [ ] **R2.V1** Round 2 独立对抗复审：核验全部 `fixed-pending-verify` 修复提交、关联调用方与回归测试并排查新引入隐患 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **R2.G** Round 2 发布门禁总评与循环调度：核算 5 大发布标准与 `pack:dir`，达标放行至 `R.FINAL`，未达标则追加下一轮（满 4 轮熔断阻塞） | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **R.FINAL** [CHECKPOINT] 发布就绪收口：冻结 `docs/reviews/release-readiness-report.md`、执行全量构建与 `pack:dir` 终验并停机等待最终发版签收 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

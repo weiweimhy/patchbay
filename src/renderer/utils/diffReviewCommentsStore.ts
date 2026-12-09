@@ -1,12 +1,13 @@
 import { createStore, useStore } from 'zustand'
 import type { DiffReviewDispatchMode, ImageDiffPreview } from '@shared/types'
 import {
+  DIFF_REVIEW_COMMENTS_STORAGE_KEY,
   resolveHostScopedStorageKey,
   subscribeDraftClear,
   subscribeHostStorageNamespaceChange
 } from './composerHelpers'
 
-export const DIFF_REVIEW_COMMENTS_STORAGE_KEY = 'patchbay.diffReviewComments.v1'
+export { DIFF_REVIEW_COMMENTS_STORAGE_KEY }
 export const MAX_DIFF_REVIEW_COMMENTS_PER_PROJECT = 100
 export const MAX_DIFF_COMMENT_TEXT_LENGTH = 4000
 export const MAX_DIFF_COMMENT_SNIPPET_LENGTH = 600

@@ -10,6 +10,7 @@ import {
 } from './chatSelectionHelpers'
 import {
   resolveHostScopedStorageKey,
+  SIDE_CHAT_THREADS_STORAGE_KEY,
   subscribeDraftClear,
   subscribeHostStorageNamespaceChange,
   type StorageLike
@@ -20,7 +21,7 @@ export const SIDE_CHAT_MAX_WIDTH = 560
 export const SIDE_CHAT_DEFAULT_WIDTH = 380
 
 const SIDE_CHAT_WIDTH_STORAGE_KEY = 'patchbay.sideChat.width.v1'
-export const SIDE_CHAT_THREADS_STORAGE_KEY = 'patchbay.sideChat.threads.v1'
+export { SIDE_CHAT_THREADS_STORAGE_KEY }
 const MAX_PERSISTED_SIDE_THREADS = 30
 
 interface PersistedSideChatMeta {
