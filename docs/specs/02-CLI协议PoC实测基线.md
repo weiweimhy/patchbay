@@ -98,3 +98,22 @@
 2. **`agy -p` 参数陷阱**：`-p` 必须带值（`-p="prompt"`），且与 `--disable-slash-commands` 同用时 `--mode plan` 静默失效；主通道一律走 `agy acp --sandbox --process-per-session`。
 3. **`codex exec` stdin 挂起陷阱**：非 TTY 子进程不关闭 stdin 会卡在 `Reading additional input from stdin...`；调用时必须用 `-` 参数经 stdin 写入 prompt 后立即关闭 EOF。
 4. **Codex 非致命配置告警**：用户 `~/.codex/config.toml` 若含废弃键（如 `preferred_auth_method`），会发 `configWarning` / `item.type="error"`，Adapter 必须归类为非阻塞 `warning` 而非中断任务。
+
+---
+
+## 四、Codex `0.174.0` / `0.175.0` 协议演进与兼容记录（P8.1 实测）
+
+> 增量实测日期：2026-12-09 | 环境：Windows（本机实测 `codex-cli 0.175.0`，`--print-startup-config` 返回 `appServerVersion: "0.175.0"`、`supportsIndependentSpeedModes: true`）
+
+1. **弃用 `-c` / `--config` 命令行覆写（`#65357`）**：
+   - `codex-cli 0.175.0` 弃用 CLI `-c` 参数并限制仅保留 legacy 键，直接命中宿主 MCP 注入；
+   - 实测通过 JSON-RPC `thread/start` / `thread/resume` 的 `config` 对象字段传入 `{ "mcp_servers.<name>.url": "...", "mcp_servers.<name>.bearer_token_env_var": "PATCHBAY_HOST_MCP_TOKEN" }`，配合子进程 `env` 注入 Token，可完整触发 Bearer 鉴权连接且零泄露至命令行；
+   - 兼容回退：若旧版服务拒绝带 `config` 的请求且错误信息表明不支持，自动移除 `config` 重试并发出非致命 `warning`。
+2. **服务端交互请求补全与 `serverRequest/resolved`**：
+   - `item/permissions/requestApproval`（`PermissionsRequestApprovalParams`）：申请额外目录读写/网络权限，响应为 `PermissionsRequestApprovalResponse`（`{ permissions, scope: "turn" }`；拒绝或 `read-only` 锁下返回空权限集 `{}`）；
+   - `item/commandExecution/requestApproval`：新增 `kind`（`command` / `writeStdin` / 标注 `Requires experimentalApi` 的 `humanCommand`）与 `networkApprovalContext`（`{ host, protocol }`）；
+   - `serverRequest/resolved`（`{ threadId, requestId }`）：服务端超时或取消审批/问答时主动通知，其中 `requestId` 为服务端 JSON-RPC 请求的原始 `rpcId`，Adapter 需按 `rpcId` 反查内部挂起表并广播 `approval.resolved`（`resolvedBy: "server"`）或清空挂起问答，杜绝僵尸审批卡；
+   - `item/tool/requestUserInput`（协议标注 `EXPERIMENTAL`）：在坚守 `capabilities.experimentalApi = false` 前提下提供被动防御兼容分支，若服务端下发则接入结构化问答坞并按 `ToolRequestUserInputResponse` 回传。
+3. **结构化错误码与模型自动路由通知**：
+   - `error` 通知中的 `TurnError.codexErrorInfo`（`usageLimitExceeded` / `rateLimitExceeded` / `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded` / `sessionBudgetExceeded` / `contextWindowExceeded` / `modelNotFound` / `sandboxError` / `misalignmentPolicyViolation` / `unauthorized` / `serverOverloaded` 等）及 `misalignment.detailedExplanation` 映射为 Patchbay `UnifiedErrorCode` 与可行动中文提示；
+   - `model/rerouted`（`{ fromModel, toModel, reason }`）映射为非致命 `warning` 提示用户当前模型已被服务端自动路由。

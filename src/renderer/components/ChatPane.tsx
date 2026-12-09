@@ -1609,6 +1609,7 @@ export const ChatPane: React.FC = () => {
     steerTurn,
     setMode,
     respondApproval,
+    respondUserInput,
     abortTurn,
     dismissStall,
     resumeSession,
@@ -2289,11 +2290,11 @@ export const ChatPane: React.FC = () => {
       if (
         env.sessionId === activeSessionIdRef.current &&
         env.event.type === 'approval.resolved' &&
-        env.event.resolvedBy === 'rule' &&
+        (env.event.resolvedBy === 'rule' || env.event.resolvedBy === 'server') &&
         env.event.auditReason
       ) {
         pushToast({
-          id: `approval-rule-allow-${env.event.requestId}`,
+          id: `approval-${env.event.resolvedBy}-${env.event.requestId}`,
           tone: 'info',
           message: env.event.auditReason,
           durationMs: 2800
@@ -2633,6 +2634,16 @@ export const ChatPane: React.FC = () => {
     () => (activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []),
     [activeSessionId, approvalsBySession]
   )
+  const activeStreamingQuestionRequest = useMemo(
+    () =>
+      streaming?.questionRequestId && streamingParsedQuestions.length > 0
+        ? {
+            requestId: streaming.questionRequestId,
+            questions: streamingParsedQuestions
+          }
+        : null,
+    [streaming?.questionRequestId, streamingParsedQuestions]
+  )
   const activePendingQuestions = useMemo(
     () =>
       findActivePendingQuestions(messages, {
@@ -2641,10 +2652,12 @@ export const ChatPane: React.FC = () => {
       }),
     [messages, isSending, streaming]
   )
+  const activeQuestionDockKey =
+    activeStreamingQuestionRequest?.requestId ?? activePendingQuestions?.messageId ?? null
   const [questionDockCollapsed, setQuestionDockCollapsed] = useState(false)
   useEffect(() => {
     setQuestionDockCollapsed(false)
-  }, [activeSessionId, activePendingQuestions?.messageId])
+  }, [activeSessionId, activeQuestionDockKey])
 
   const handleExpandQuestionDock = useCallback(() => {
     setQuestionDockCollapsed(false)
@@ -2658,6 +2671,22 @@ export const ChatPane: React.FC = () => {
       textarea?.focus()
     })
   }, [])
+
+  const handleSubmitStreamingQuestionAnswers = useCallback(
+    async (answersByQuestionId: Record<string, string[]>): Promise<boolean> => {
+      if (!activeSession || !activeStreamingQuestionRequest) return false
+      const ok = await respondUserInput(
+        activeSession.id,
+        activeStreamingQuestionRequest.requestId,
+        answersByQuestionId
+      )
+      if (!ok) {
+        showChatNotice('error', '提交问题回答失败，请重试。')
+      }
+      return ok
+    },
+    [activeSession, activeStreamingQuestionRequest, respondUserInput, showChatNotice]
+  )
 
   const handleSubmitQuestionAnswers = useCallback(
     async (answerPromptText: string): Promise<boolean> => {
@@ -2797,9 +2826,25 @@ export const ChatPane: React.FC = () => {
       ? 'CLI 进程异常退出'
       : recoverableError?.code === 'heartbeat-timeout'
         ? 'CLI 响应心跳超时'
-        : recoverableError && recoverableError.recoverable === false
-          ? '不可恢复错误'
-          : '会话错误'
+        : recoverableError?.code === 'rate-limit'
+          ? '触发速率或额度限制'
+          : recoverableError?.code === 'spend-limit'
+            ? '已达消费限额'
+            : recoverableError?.code === 'context-window'
+              ? '上下文窗口已满'
+              : recoverableError?.code === 'model-not-found'
+                ? '模型不可用或已退役'
+                : recoverableError?.code === 'safety-policy'
+                  ? '触发安全策略拦截'
+                  : recoverableError?.code === 'sandbox-error'
+                    ? '沙箱执行异常'
+                    : recoverableError?.code === 'unauthorized'
+                      ? '登录认证失效'
+                      : recoverableError?.code === 'server-overloaded'
+                        ? '服务端繁忙'
+                        : recoverableError && recoverableError.recoverable === false
+                          ? '不可恢复错误'
+                          : '会话错误'
   const activeCollaborationMode = useMemo(
     () =>
       activeSession
@@ -6560,17 +6605,29 @@ export const ChatPane: React.FC = () => {
         </div>
       )}
 
-      {/* Interactive Ask-Question Dock anchored directly above Composer (Antigravity-style) */}
-      {activePendingQuestions && (
+      {/* Interactive Ask-Question Dock anchored directly above Composer (Antigravity / Codex requestUserInput) */}
+      {activeStreamingQuestionRequest ? (
         <AgentQuestionDock
-          messageId={activePendingQuestions.messageId}
-          questions={activePendingQuestions.questions}
-          disabled={isSending}
+          messageId={`req:${activeStreamingQuestionRequest.requestId}`}
+          questions={activeStreamingQuestionRequest.questions}
+          disabled={false}
           collapsed={questionDockCollapsed}
           onCollapsedChange={setQuestionDockCollapsed}
           onSubmitAnswers={handleSubmitQuestionAnswers}
-          onFocusComposer={handleFocusComposerFromQuestion}
+          onSubmitStructuredAnswers={handleSubmitStreamingQuestionAnswers}
         />
+      ) : (
+        activePendingQuestions && (
+          <AgentQuestionDock
+            messageId={activePendingQuestions.messageId}
+            questions={activePendingQuestions.questions}
+            disabled={isSending}
+            collapsed={questionDockCollapsed}
+            onCollapsedChange={setQuestionDockCollapsed}
+            onSubmitAnswers={handleSubmitQuestionAnswers}
+            onFocusComposer={handleFocusComposerFromQuestion}
+          />
+        )
       )}
 
       {/* Cursor / Codex / Antigravity Grade Floating Composer */}

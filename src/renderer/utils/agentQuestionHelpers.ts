@@ -12,6 +12,7 @@ export interface ParsedAgentQuestion {
   header?: string
   question: string
   isMultiSelect: boolean
+  isSecret?: boolean
   options: ParsedAgentQuestionOption[]
 }
 
@@ -72,6 +73,7 @@ export function normalizeQuestionItems(
       header: item.header?.trim() || undefined,
       question,
       isMultiSelect: Boolean(item.isMultiSelect),
+      ...(item.isSecret ? { isSecret: true } : {}),
       options
     })
   }
@@ -443,4 +445,26 @@ export function formatQuestionAnswersPrompt(
     }
   })
   return lines.join('\n').trim()
+}
+
+export function extractStructuredQuestionAnswers(
+  questions: readonly ParsedAgentQuestion[],
+  answersById: Record<string, QuestionDraftAnswer | undefined>
+): Record<string, string[]> {
+  const result: Record<string, string[]> = {}
+  for (const q of questions) {
+    const ans = answersById[q.id]
+    if (!isQuestionAnswered(ans)) continue
+    const values: string[] = []
+    for (const idx of [...(ans?.selectedIndices ?? [])].sort((a, b) => a - b)) {
+      const opt = q.options[idx]
+      if (opt) values.push(opt.rawText || opt.label)
+    }
+    const customText = ans?.customEnabled ? ans.customText.trim() : ''
+    if (customText) values.push(customText)
+    if (values.length > 0) {
+      result[q.id] = values
+    }
+  }
+  return result
 }

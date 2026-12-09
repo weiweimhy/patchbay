@@ -194,7 +194,7 @@ export class PatchbayCore {
   private readonly resolvedApprovals = new Map<string, {
     sessionId: string
     decision: 'allow' | 'deny'
-    resolvedBy: 'local' | 'remote' | 'rule'
+    resolvedBy: 'local' | 'remote' | 'rule' | 'server'
     deviceId?: string
     resolvedAt: number
     completion: Promise<void>
@@ -239,6 +239,7 @@ export class PatchbayCore {
     ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }]
   ])
   private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
+  private readonly pendingUserInputsBySession = new Map<string, string>()
   private readonly sessionApprovalRules = new Map<string, ApprovalRule[]>()
   private readonly turnBaselines: TurnBaselineTracker
   private readonly closingBaselines = new Map<string, Promise<void>>()
@@ -815,6 +816,7 @@ export class PatchbayCore {
       this.events.clearSession(id)
       this.hostMcp.revokeSessionEndpoint(id)
       this.approvalsBySession.delete(id)
+      this.pendingUserInputsBySession.delete(id)
       this.sessionApprovalRules.delete(id)
       this.activeTurns.delete(id)
       this.modeVersionBySession.delete(id)
@@ -917,6 +919,7 @@ export class PatchbayCore {
       this.turnWatchdog.endTurn(sessionId)
       await adapter.closeSession(sessionId)
       this.approvalsBySession.delete(sessionId)
+      this.pendingUserInputsBySession.delete(sessionId)
       this.assertNotClosing()
       const previousError = this.recoverableErrorsBySession.get(sessionId)
       const start = {
@@ -1244,6 +1247,7 @@ export class PatchbayCore {
         }
         if (cancelled()) return
         this.approvalsBySession.delete(session.id)
+        this.pendingUserInputsBySession.delete(session.id)
         this.recoverableErrorsBySession.delete(session.id)
         const resetSession = this.repo.updateSession(session.id, {
           externalSessionId: null,
@@ -1422,6 +1426,9 @@ export class PatchbayCore {
     const previous = this.resolvedApprovals.get(key)
     if (previous) {
       if (blocked) throw new Error(readOnlyError)
+      if (previous.resolvedBy === 'server') {
+        throw new Error('该审批已由服务端超时或取消。')
+      }
       if (previous.decision !== input.decision) {
         const actor =
           previous.resolvedBy === 'local'
@@ -1457,6 +1464,25 @@ export class PatchbayCore {
     if (this.resolvedApprovals.size > 500) this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
     await completion
     if (blocked) throw new Error(readOnlyError)
+  }
+
+  async respondUserInput(input: {
+    sessionId: string
+    requestId: string
+    answers: Record<string, string[]>
+  }): Promise<void> {
+    const session = this.repo.getSession(input.sessionId)
+    if (!session) return
+    const adapter = this.adapters[session.engine]
+    if (!adapter.respondUserInput) return
+    if (this.pendingUserInputsBySession.get(input.sessionId) === input.requestId) {
+      this.pendingUserInputsBySession.delete(input.sessionId)
+      const pendingApprovals = this.approvalsBySession.get(input.sessionId)
+      if (!pendingApprovals || pendingApprovals.size === 0) {
+        this.turnWatchdog.resumeFromApproval(input.sessionId, '已提交问题回答，等待继续响应')
+      }
+    }
+    await adapter.respondUserInput(input.sessionId, input.requestId, input.answers)
   }
 
   // ---------------- Session & Project Approval Whitelist Rules (P7.5) ----------------
@@ -1697,6 +1723,7 @@ export class PatchbayCore {
   async abortTurn(sessionId: string): Promise<void> {
     const session = this.repo.getSession(sessionId)
     if (!session) return
+    this.pendingUserInputsBySession.delete(sessionId)
     this.turnWatchdog.endTurn(sessionId)
     const project = this.repo.getProject(session.projectId) ?? null
     const turn = this.activeTurns.get(sessionId)
@@ -2363,6 +2390,7 @@ export class PatchbayCore {
       this.modelsBySession.clear()
       this.rateLimitBySession.clear()
       this.approvalsBySession.clear()
+      this.pendingUserInputsBySession.clear()
       this.sessionApprovalRules.clear()
       this.recoverableErrorsBySession.clear()
       this.resolvedApprovals.clear()
@@ -2601,8 +2629,18 @@ export class PatchbayCore {
             ...(q.header ? { header: q.header.slice(0, 120) } : {}),
             question: q.question.slice(0, 500),
             options: q.options.slice(0, 16).map((opt) => opt.slice(0, 500)),
-            ...(q.isMultiSelect ? { isMultiSelect: true } : {})
+            ...(q.isMultiSelect ? { isMultiSelect: true } : {}),
+            ...(q.isSecret ? { isSecret: true } : {})
           }))
+        }
+        if (event.requestId && event.questions.length > 0) {
+          this.pendingUserInputsBySession.set(sessionId, event.requestId)
+          this.turnWatchdog.pauseForApproval(sessionId)
+        } else if (event.questions.length === 0 && this.pendingUserInputsBySession.delete(sessionId)) {
+          const pendingApprovals = this.approvalsBySession.get(sessionId)
+          if (!pendingApprovals || pendingApprovals.size === 0) {
+            this.turnWatchdog.resumeFromApproval(sessionId, '问答已结束，等待继续响应')
+          }
         }
         break
       }
@@ -2773,11 +2811,44 @@ export class PatchbayCore {
         this.turnWatchdog.pauseForApproval(sessionId)
         break
       }
+      case 'approval.resolved': {
+        const map = this.approvalsBySession.get(sessionId)
+        const wasPending = map?.delete(event.requestId) ?? false
+        if (wasPending && map && map.size === 0 && this.activeTurns.has(sessionId)) {
+          if (this.repo.getSession(sessionId)) {
+            this.repo.updateSession(sessionId, { status: 'running' })
+          }
+          if (!this.pendingUserInputsBySession.has(sessionId)) {
+            this.turnWatchdog.resumeFromApproval(
+              sessionId,
+              event.resolvedBy === 'server'
+                ? '审批已由服务端结束，等待继续响应'
+                : '审批已处理，等待继续响应'
+            )
+          }
+        }
+        const key = JSON.stringify([sessionId, event.requestId])
+        if (!this.resolvedApprovals.has(key)) {
+          this.resolvedApprovals.set(key, {
+            sessionId,
+            decision: event.decision,
+            resolvedBy: event.resolvedBy,
+            deviceId: event.deviceId,
+            resolvedAt: event.resolvedAt,
+            completion: Promise.resolve()
+          })
+          if (this.resolvedApprovals.size > 500) {
+            this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
+          }
+        }
+        break
+      }
       case 'usage.updated': {
         if (turn) turn.latestUsage = event.usage
         break
       }
       case 'turn.completed': {
+        this.pendingUserInputsBySession.delete(sessionId)
         this.turnWatchdog.endTurn(sessionId)
         this.finalizeTurnBaselines(sessionId)
         const session = this.repo.getSession(sessionId)
@@ -2821,6 +2892,7 @@ export class PatchbayCore {
         if (event.fatal || event.recoverable || event.code === 'process-exited' || event.code === 'heartbeat-timeout') {
           this.activeTurns.delete(sessionId)
           this.approvalsBySession.delete(sessionId)
+          this.pendingUserInputsBySession.delete(sessionId)
           this.turnWatchdog.endTurn(sessionId)
           this.finalizeTurnBaselines(sessionId)
           this.recoverableErrorsBySession.set(sessionId, {

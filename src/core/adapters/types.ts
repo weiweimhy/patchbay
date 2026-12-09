@@ -47,6 +47,11 @@ export interface IAgentAdapter {
   steerTurn?(params: AgentSteerParams): Promise<AgentSteerResult>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
+  respondUserInput?(
+    sessionId: string,
+    requestId: string,
+    answers: Record<string, string[]>
+  ): Promise<void>
   abortTurn(sessionId: string): Promise<void>
   compactSession(
     sessionId: string,

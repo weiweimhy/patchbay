@@ -57,6 +57,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'steerSession',
   'setSessionMode',
   'respondApproval',
+  'respondUserInput',
   'listSessionApprovalRules',
   'addApprovalRule',
   'removeApprovalRule',

@@ -133,6 +133,8 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['setSessionMode']>>('setSessionMode', sessionId, mode)
   respondApproval = (input: Parameters<IPatchbayTransport['respondApproval']>[0]) =>
     invoke<void>('respondApproval', input)
+  respondUserInput = (input: Parameters<NonNullable<IPatchbayTransport['respondUserInput']>>[0]) =>
+    invoke<void>('respondUserInput', input)
   listSessionApprovalRules = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['listSessionApprovalRules']>>(
       'listSessionApprovalRules',

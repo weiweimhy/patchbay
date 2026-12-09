@@ -201,6 +201,11 @@ export interface IPatchbayTransport {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void>
+  respondUserInput?(input: {
+    sessionId: string
+    requestId: string
+    answers: Record<string, string[]>
+  }): Promise<void>
   listSessionApprovalRules(sessionId: string): Promise<ApprovalRule[]>
   addApprovalRule(input: AddApprovalRuleInput): Promise<ApprovalRule>
   removeApprovalRule(input: RemoveApprovalRuleInput): Promise<void>

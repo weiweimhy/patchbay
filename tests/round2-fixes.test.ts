@@ -233,6 +233,8 @@ describe('Round 2 Audit Fixes (R2-01 ~ R2-29)', () => {
     const projDir = makeTempDir('pb-r2-core-proj-')
     let sendCount = 0
     let resolveTurn: (() => void) | null = null
+    let markPartialEmitted: (() => void) | null = null
+    const partialEmitted = new Promise<void>((r) => { markPartialEmitted = r })
 
     const fakeAdapter: IAgentAdapter = {
       engine: 'codex',
@@ -253,7 +255,9 @@ describe('Round 2 Audit Fixes (R2-01 ~ R2-29)', () => {
             totalTokens: 125
           }
         })
-        await new Promise<void>((r) => { resolveTurn = r })
+        const turnGate = new Promise<void>((r) => { resolveTurn = r })
+        markPartialEmitted?.()
+        await turnGate
       },
       async setMode() {},
       async respondApproval() { resolveTurn?.() },
@@ -269,7 +273,7 @@ describe('Round 2 Audit Fixes (R2-01 ~ R2-29)', () => {
 
     // R2-12: Start turn, receive partial text + usage, then abortTurn
     const promptPromise = core.sendPrompt({ sessionId: sess.id, text: 'hello' })
-    await new Promise((r) => setTimeout(r, 30))
+    await partialEmitted
     await core.abortTurn(sess.id)
     await promptPromise
 

@@ -4,7 +4,18 @@ export type EngineId = 'agy' | 'codex'
 
 export type UnifiedMode = 'read-only' | 'approve-edits' | 'auto' | 'turbo'
 
-export type UnifiedErrorCode = 'process-exited' | 'heartbeat-timeout' | 'unknown'
+export type UnifiedErrorCode =
+  | 'process-exited'
+  | 'heartbeat-timeout'
+  | 'rate-limit'
+  | 'spend-limit'
+  | 'context-window'
+  | 'model-not-found'
+  | 'safety-policy'
+  | 'sandbox-error'
+  | 'unauthorized'
+  | 'server-overloaded'
+  | 'unknown'
 
 export type AgentStepStatus = 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed'
 
@@ -19,6 +30,7 @@ export interface AgentQuestionItem {
   question: string
   options: string[]
   isMultiSelect?: boolean
+  isSecret?: boolean
 }
 
 export interface ModelOption {
@@ -88,7 +100,7 @@ export type UnifiedEvent =
   | { type: 'thinking.delta'; text: string }
   | { type: 'steps.updated'; steps: AgentStepItem[]; explanation?: string }
   | { type: 'focus.updated'; focus: string }
-  | { type: 'questions.updated'; questions: AgentQuestionItem[] }
+  | { type: 'questions.updated'; questions: AgentQuestionItem[]; requestId?: string }
   | {
       type: 'tool.call'
       callId: string
@@ -110,7 +122,7 @@ export type UnifiedEvent =
       type: 'approval.resolved'
       requestId: string
       decision: 'allow' | 'deny'
-      resolvedBy: 'local' | 'remote' | 'rule'
+      resolvedBy: 'local' | 'remote' | 'rule' | 'server'
       deviceId?: string
       ruleId?: string
       ruleScope?: 'session' | 'project'

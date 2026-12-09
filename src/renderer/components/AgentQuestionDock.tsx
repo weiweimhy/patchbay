@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import {
   createEmptyDraftAnswer,
+  extractStructuredQuestionAnswers,
   formatQuestionAnswersPrompt,
   getRecommendedOptionIndex,
   hasAnyRecommendedOption,
@@ -29,6 +30,10 @@ export interface AgentQuestionDockProps {
   onCollapsedChange?: (collapsed: boolean) => void
   compact?: boolean
   onSubmitAnswers: (promptText: string) => Promise<boolean> | boolean | void
+  onSubmitStructuredAnswers?: (
+    answersByQuestionId: Record<string, string[]>,
+    promptText: string
+  ) => Promise<boolean> | boolean | void
   onFocusComposer?: () => void
 }
 
@@ -40,6 +45,7 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
   onCollapsedChange,
   compact = false,
   onSubmitAnswers,
+  onSubmitStructuredAnswers,
   onFocusComposer
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState(false)
@@ -221,7 +227,12 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
     if (!prompt) return
     setSubmitting(true)
     try {
-      const ok = await onSubmitAnswers(prompt)
+      const ok = onSubmitStructuredAnswers
+        ? await onSubmitStructuredAnswers(
+            extractStructuredQuestionAnswers(questions, answersById),
+            prompt
+          )
+        : await onSubmitAnswers(prompt)
       if (ok === false) {
         setSubmitting(false)
       }
@@ -449,7 +460,7 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
                   </span>
                   <input
                     ref={customInputRef}
-                    type="text"
+                    type={activeQuestion.isSecret ? 'password' : 'text'}
                     className="agent-question-custom-input"
                     disabled={isBusy}
                     value={activeAnswer.customText}

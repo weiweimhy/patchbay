@@ -16,7 +16,7 @@ const readOnly = new Set([
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])
 const controlled = new Set([
-  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'abortTurn',
+  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
   'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -160,6 +160,10 @@ export class RemotePolicyGuard {
       case 'respondApproval':
         if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||
             (input.decision !== 'allow' && input.decision !== 'deny')) return deny('L1')
+        break
+      case 'respondUserInput':
+        if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||
+            !record(input.answers)) return deny('L1')
         break
       case 'stageImageAttachment': {
         if (!record(input) || typeof input.base64Data !== 'string') return deny('L1')

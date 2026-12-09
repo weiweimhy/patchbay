@@ -5,10 +5,12 @@ import {
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
 import type {
+  AgentQuestionItem,
   AgentStepItem,
   AgentStepStatus,
   ModelOption,
   ToolMutationScope,
+  UnifiedErrorCode,
   UnifiedMode,
   UnifiedUsage
 } from '@shared/events'
@@ -23,14 +25,22 @@ import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
 import type { ReviewDecision } from './generated/ReviewDecision'
+import type { JsonValue } from './generated/serde_json/JsonValue'
 import type { AskForApproval } from './generated/v2/AskForApproval'
 import type { CommandExecutionRequestApprovalResponse } from './generated/v2/CommandExecutionRequestApprovalResponse'
 import type { FileChangeRequestApprovalResponse } from './generated/v2/FileChangeRequestApprovalResponse'
+import type { GrantedPermissionProfile } from './generated/v2/GrantedPermissionProfile'
+import type { ModelReroutedNotification } from './generated/v2/ModelReroutedNotification'
+import type { PermissionsRequestApprovalParams } from './generated/v2/PermissionsRequestApprovalParams'
+import type { PermissionsRequestApprovalResponse } from './generated/v2/PermissionsRequestApprovalResponse'
 import type { SandboxMode } from './generated/v2/SandboxMode'
 import type { SandboxPolicy } from './generated/v2/SandboxPolicy'
+import type { ServerRequestResolvedNotification } from './generated/v2/ServerRequestResolvedNotification'
 import type { ThreadCompactStartParams } from './generated/v2/ThreadCompactStartParams'
+import type { ThreadResumeParams } from './generated/v2/ThreadResumeParams'
 import type { ThreadStartParams } from './generated/v2/ThreadStartParams'
 import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification'
+import type { ToolRequestUserInputResponse } from './generated/v2/ToolRequestUserInputResponse'
 import type { TurnPlanUpdatedNotification } from './generated/v2/TurnPlanUpdatedNotification'
 import type { TurnStartParams } from './generated/v2/TurnStartParams'
 import type { TurnSteerParams } from './generated/v2/TurnSteerParams'
@@ -49,6 +59,13 @@ import type {
 interface PendingCodexApproval {
   rpcId: string | number
   method: string
+  requestedPermissions?: GrantedPermissionProfile
+}
+
+interface PendingCodexUserInput {
+  rpcId: string | number
+  questionIds: string[]
+  optionLabelMap: Map<string, string>
 }
 
 export interface CodexAppServerAdapterOptions extends StdioAdapterOptions {
@@ -68,6 +85,7 @@ interface CodexSessionRuntime {
   toolMutations?: Map<string, ToolMutationScope>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingCodexApproval>
+  pendingUserInputs: Map<string, PendingCodexUserInput>
   pendingTurnResolve?: () => void
   pendingTurnReject?: (err: Error) => void
 }
@@ -126,6 +144,388 @@ function asRecord(v: unknown): Record<string, unknown> {
 
 function toNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+function sanitizeInlineText(raw: unknown, maxChars = 240): string {
+  if (typeof raw !== 'string') return ''
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned ? clampBoundedText(cleaned, maxChars) : ''
+}
+
+export function buildCodexHostMcpConfig(hostMcp: HostMcpEndpoint): Record<string, JsonValue> {
+  return {
+    [`mcp_servers.${hostMcp.serverName}.url`]: hostMcp.url,
+    [`mcp_servers.${hostMcp.serverName}.bearer_token_env_var`]: PATCHBAY_HOST_MCP_TOKEN_ENV_VAR
+  }
+}
+
+export function isUnsupportedThreadConfigError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '')
+  if (!message) return false
+  if (
+    /unknown\s+field\s+[`"']?config[`"']?|unexpected\s+field\s+[`"']?config[`"']?|unrecognized\s+field\s+[`"']?config[`"']?/i.test(
+      message
+    )
+  ) {
+    return true
+  }
+  return (
+    /\bconfig\b/i.test(message) &&
+    /(unsupported|not[\s_-]?supported|invalid\s+param|unknown\s+field|unexpected\s+field|unrecognized|not\s+allowed|forbidden)/i.test(
+      message
+    )
+  )
+}
+
+function formatFsSandboxPath(raw: unknown): string {
+  const rec = asRecord(raw)
+  if (rec.type === 'path' && typeof rec.path === 'string') return sanitizeInlineText(rec.path, 120)
+  if (rec.type === 'glob_pattern' && typeof rec.pattern === 'string') {
+    return sanitizeInlineText(rec.pattern, 120)
+  }
+  if (rec.type === 'special' && typeof rec.value === 'string') {
+    return sanitizeInlineText(rec.value, 60)
+  }
+  return ''
+}
+
+export function toGrantedPermissionProfile(raw: unknown): GrantedPermissionProfile {
+  const rec = asRecord(raw)
+  const granted: GrantedPermissionProfile = {}
+  const net = asRecord(rec.network)
+  if (typeof net.enabled === 'boolean') {
+    granted.network = { enabled: net.enabled }
+  }
+  const fsPerm = asRecord(rec.fileSystem)
+  const hasFsFields =
+    Array.isArray(fsPerm.read) ||
+    Array.isArray(fsPerm.write) ||
+    Array.isArray(fsPerm.entries) ||
+    typeof fsPerm.globScanMaxDepth === 'number'
+  if (hasFsFields) {
+    const read = Array.isArray(fsPerm.read)
+      ? fsPerm.read.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : null
+    const write = Array.isArray(fsPerm.write)
+      ? fsPerm.write.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : null
+    granted.fileSystem = {
+      read,
+      write,
+      ...(typeof fsPerm.globScanMaxDepth === 'number'
+        ? { globScanMaxDepth: fsPerm.globScanMaxDepth }
+        : {}),
+      ...(Array.isArray(fsPerm.entries) ? { entries: fsPerm.entries } : {})
+    }
+  }
+  return granted
+}
+
+export function formatCodexPermissionsApprovalSummary(rawParams: unknown): {
+  kind: 'file' | 'other'
+  summary: string
+  scopes: string[]
+} {
+  const params = asRecord(rawParams) as Partial<PermissionsRequestApprovalParams>
+  const perm = asRecord(params.permissions)
+  const fsPerm = asRecord(perm.fileSystem)
+  const netPerm = asRecord(perm.network)
+
+  const readPaths: string[] = []
+  const writePaths: string[] = []
+  if (Array.isArray(fsPerm.read)) {
+    for (const p of fsPerm.read) {
+      const cleaned = sanitizeInlineText(p, 120)
+      if (cleaned) readPaths.push(cleaned)
+    }
+  }
+  if (Array.isArray(fsPerm.write)) {
+    for (const p of fsPerm.write) {
+      const cleaned = sanitizeInlineText(p, 120)
+      if (cleaned) writePaths.push(cleaned)
+    }
+  }
+  if (Array.isArray(fsPerm.entries)) {
+    for (const entry of fsPerm.entries) {
+      const rec = asRecord(entry)
+      const label = formatFsSandboxPath(rec.path)
+      if (!label) continue
+      if (rec.access === 'write') writePaths.push(label)
+      else if (rec.access === 'read') readPaths.push(label)
+    }
+  }
+
+  const scopes: string[] = []
+  const formatList = (items: string[]): string => {
+    const unique = [...new Set(items)]
+    const head = unique.slice(0, 3).join(', ')
+    return unique.length > 3 ? `${head} 等 ${unique.length} 处` : head
+  }
+  if (writePaths.length > 0) scopes.push(`写入目录 [${formatList(writePaths)}]`)
+  if (readPaths.length > 0) scopes.push(`读取目录 [${formatList(readPaths)}]`)
+  const wantsNetwork = netPerm.enabled === true
+  if (wantsNetwork) scopes.push('网络访问')
+
+  const reason = sanitizeInlineText(params.reason, 200)
+  const hasFileOnly = (writePaths.length > 0 || readPaths.length > 0) && !wantsNetwork
+  const kind: 'file' | 'other' = hasFileOnly ? 'file' : 'other'
+
+  let summary = ''
+  if (scopes.length > 0 && reason) {
+    summary = `申请额外权限：${scopes.join('；')}（${reason}）`
+  } else if (scopes.length > 0) {
+    summary = `申请额外权限：${scopes.join('；')}`
+  } else if (reason) {
+    summary = `申请额外权限：${reason}`
+  } else {
+    summary = '允许 Codex 申请额外权限'
+  }
+  return { kind, summary: clampBoundedText(summary, 320), scopes }
+}
+
+export function formatCodexCommandApprovalSummary(rawParams: unknown): {
+  summary: string
+  actionKind?: string
+  networkHost?: string
+} {
+  const params = asRecord(rawParams)
+  const kindRaw = typeof params.kind === 'string' ? params.kind : 'command'
+  const command = sanitizeInlineText(params.command, 220)
+  const reason = sanitizeInlineText(params.reason, 200)
+  const netCtx = asRecord(params.networkApprovalContext)
+  const networkHost = sanitizeInlineText(netCtx.host, 120)
+  const protocol = sanitizeInlineText(netCtx.protocol, 24)
+
+  const netEndpoint = networkHost
+    ? protocol === 'http' || protocol === 'https'
+      ? `${protocol}://${networkHost}`
+      : protocol
+        ? `${protocol}:${networkHost}`
+        : networkHost
+    : ''
+  const netTag = netEndpoint ? `[网络访问 ${netEndpoint}]` : ''
+
+  const detail = command || reason
+  let summary = ''
+  let actionKind: string | undefined
+
+  if (kindRaw === 'writeStdin') {
+    actionKind = 'writeStdin'
+    const body = detail || '向运行中终端发送输入'
+    summary = netTag ? `[终端输入] ${netTag} ${body}` : `[终端输入] ${body}`
+  } else if (kindRaw === 'humanCommand') {
+    actionKind = 'humanCommand'
+    const body = detail || '执行人工确认命令'
+    summary = netTag ? `[人工命令] ${netTag} ${body}` : `[人工命令] ${body}`
+  } else if (netTag) {
+    actionKind = 'command'
+    summary = detail ? `${netTag} ${detail}` : `允许 Codex 访问网络：${netEndpoint}`
+  } else {
+    summary = detail || '允许 Codex 执行命令'
+  }
+
+  return {
+    summary: clampBoundedText(summary, 320),
+    ...(actionKind ? { actionKind } : {}),
+    ...(networkHost ? { networkHost } : {})
+  }
+}
+
+export function extractCodexUserInputQuestions(rawParams: unknown): {
+  questions: AgentQuestionItem[]
+  questionIds: string[]
+  optionLabelMap: Map<string, string>
+} {
+  const params = asRecord(rawParams)
+  const rawQuestions = Array.isArray(params.questions) ? params.questions : []
+  const questions: AgentQuestionItem[] = []
+  const questionIds: string[] = []
+  const optionLabelMap = new Map<string, string>()
+
+  for (let i = 0; i < rawQuestions.length && questions.length < 12; i++) {
+    const rec = asRecord(rawQuestions[i])
+    const questionText = sanitizeInlineText(rec.question, 500)
+    if (!questionText) continue
+    const id = sanitizeInlineText(rec.id, 80) || `q-${i + 1}`
+    const header = sanitizeInlineText(rec.header, 120)
+    const isSecret = rec.isSecret === true
+    const options: string[] = []
+
+    if (Array.isArray(rec.options)) {
+      for (const rawOpt of rec.options) {
+        if (options.length >= 16) break
+        const optRec = asRecord(rawOpt)
+        const label = sanitizeInlineText(optRec.label, 240)
+        if (!label) continue
+        const description = sanitizeInlineText(optRec.description, 240)
+        const display = description && description !== label ? `${label} — ${description}` : label
+        options.push(display)
+        optionLabelMap.set(`${id}::${display}`, label)
+      }
+    }
+
+    questionIds.push(id)
+    questions.push({
+      id,
+      ...(header ? { header } : {}),
+      question: questionText,
+      options,
+      isMultiSelect: false,
+      ...(isSecret ? { isSecret: true } : {})
+    })
+  }
+
+  return { questions, questionIds, optionLabelMap }
+}
+
+function extractCodexErrorKind(
+  info: unknown
+): { kind: string; httpStatusCode?: number | null } | null {
+  if (typeof info === 'string' && info.trim()) {
+    return { kind: info.trim() }
+  }
+  if (info && typeof info === 'object') {
+    const entries = Object.entries(info as Record<string, unknown>)
+    if (entries.length > 0) {
+      const [kind, val] = entries[0]!
+      const inner = asRecord(val)
+      const httpStatusCode =
+        typeof inner.httpStatusCode === 'number' ? inner.httpStatusCode : undefined
+      return { kind, httpStatusCode }
+    }
+  }
+  return null
+}
+
+export function classifyCodexTurnError(rawError: unknown): {
+  code?: UnifiedErrorCode
+  message: string
+} {
+  const errObj = asRecord(rawError)
+  const rawMessage = sanitizeInlineText(errObj.message, 400) || 'Codex error'
+  const additionalDetails = sanitizeInlineText(errObj.additionalDetails, 240)
+  const info = extractCodexErrorKind(errObj.codexErrorInfo)
+  const misalignment = asRecord(errObj.misalignment)
+  const misalignmentExplanation = sanitizeInlineText(misalignment.detailedExplanation, 500)
+
+  const appendDetail = (prefix: string): string => {
+    const detail = rawMessage && rawMessage !== 'Codex error' ? clampBoundedText(rawMessage, 220) : ''
+    if (!detail || prefix.includes(detail)) return prefix
+    return `${prefix}（详情：${detail}）`
+  }
+
+  if (!info || info.kind === 'other') {
+    const msg =
+      additionalDetails && !rawMessage.includes(additionalDetails)
+        ? `${rawMessage}（${additionalDetails}）`
+        : rawMessage
+    return { message: msg }
+  }
+
+  switch (info.kind) {
+    case 'usageLimitExceeded':
+      return {
+        code: 'rate-limit',
+        message: appendDetail('Codex 账号额度已用尽，请等待配额重置、升级套餐或切换其他模型/引擎。')
+      }
+    case 'rateLimitExceeded':
+      return {
+        code: 'rate-limit',
+        message: appendDetail('Codex 请求触发速率限制，请稍后重试或切换其他模型。')
+      }
+    case 'apiKeySpendLimitExceeded':
+      return {
+        code: 'spend-limit',
+        message: appendDetail('当前 API Key 已达到消费限额，请检查账单预算或更换凭据后重试。')
+      }
+    case 'projectSpendLimitExceeded':
+      return {
+        code: 'spend-limit',
+        message: appendDetail('当前项目已达到 OpenAI 消费限额，请调整项目预算后重试。')
+      }
+    case 'organizationSpendLimitExceeded':
+      return {
+        code: 'spend-limit',
+        message: appendDetail('当前组织已达到 OpenAI 消费限额，请联系管理员或调整预算后重试。')
+      }
+    case 'sessionBudgetExceeded':
+      return {
+        code: 'spend-limit',
+        message: appendDetail('当前会话已达到预算上限，建议新建会话或调整预算配置。')
+      }
+    case 'contextWindowExceeded':
+      return {
+        code: 'context-window',
+        message: appendDetail('上下文窗口已满，请点击「压缩上下文」或新建会话后继续。')
+      }
+    case 'modelNotFound':
+      return {
+        code: 'model-not-found',
+        message: appendDetail('所选 Codex 模型不存在或已退役，请在模型选择器中切换至可用模型后重试。')
+      }
+    case 'sandboxError':
+      return {
+        code: 'sandbox-error',
+        message: appendDetail('Codex 沙箱执行失败，请检查工作区权限或调整会话权限档位。')
+      }
+    case 'misalignmentPolicyViolation':
+    case 'cyberPolicy':
+    case 'bioPolicy':
+    case 'inferenceHookDenied':
+    case 'tooManyDenials': {
+      const base = misalignmentExplanation
+        ? `触发 Codex 安全策略拦截：${misalignmentExplanation}`
+        : '触发 Codex 安全或合规策略拦截，请调整指令表述或缩小操作范围后重试。'
+      return {
+        code: 'safety-policy',
+        message: misalignmentExplanation ? base : appendDetail(base)
+      }
+    }
+    case 'unauthorized':
+      return {
+        code: 'unauthorized',
+        message: appendDetail('Codex 登录认证无效或已过期，请在终端执行 codex login 重新登录后重试。')
+      }
+    case 'serverOverloaded':
+    case 'policyCapacityUnavailable':
+    case 'flexUnavailable':
+      return {
+        code: 'server-overloaded',
+        message: appendDetail('Codex 服务端当前繁忙或容量不足，请稍后重试或切换其他模型。')
+      }
+    case 'httpConnectionFailed':
+    case 'responseStreamConnectionFailed':
+    case 'responseStreamDisconnected':
+    case 'responseTooManyFailedAttempts': {
+      const statusPart =
+        typeof info.httpStatusCode === 'number' ? ` (HTTP ${info.httpStatusCode})` : ''
+      return {
+        message: appendDetail(`Codex 网络连接或响应流中断${statusPart}，请检查网络或代理设置后重试。`)
+      }
+    }
+    default: {
+      const msg =
+        additionalDetails && !rawMessage.includes(additionalDetails)
+          ? `${rawMessage}（${additionalDetails}）`
+          : rawMessage
+      return { message: msg }
+    }
+  }
+}
+
+export function formatCodexModelReroutedWarning(rawParams: unknown): string | null {
+  const params = asRecord(rawParams) as Partial<ModelReroutedNotification>
+  const fromModel = sanitizeInlineText(params.fromModel, 120)
+  const toModel = sanitizeInlineText(params.toModel, 120)
+  if (!fromModel && !toModel) return null
+  const reasonRaw = sanitizeInlineText(params.reason, 120)
+  const reasonLabel =
+    reasonRaw === 'highRiskCyberActivity'
+      ? '高风险网络安全策略路由'
+      : reasonRaw
+  const suffix = reasonLabel ? `（原因：${reasonLabel}）` : ''
+  return `Codex 服务端已将当前模型从 ${fromModel || '原模型'} 自动路由至 ${toModel || '目标模型'}${suffix}。`
 }
 
 function mapCodexPlanStepStatus(status: unknown): AgentStepStatus {
@@ -239,14 +639,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       ? await this.options.resolveHostMcp(params.sessionId).catch(() => null)
       : null
     const codexArgs = ['app-server']
-    if (hostMcp) {
-      codexArgs.push(
-        '-c',
-        `mcp_servers.${hostMcp.serverName}.url=${JSON.stringify(hostMcp.url)}`,
-        '-c',
-        `mcp_servers.${hostMcp.serverName}.bearer_token_env_var=${JSON.stringify(PATCHBAY_HOST_MCP_TOKEN_ENV_VAR)}`
-      )
-    }
+    const hostMcpConfig = hostMcp ? buildCodexHostMcpConfig(hostMcp) : null
     const clientOptions = hostMcp
       ? {
           ...this.options.clientOptions,
@@ -317,18 +710,46 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
       const policy = mapModeToCodexPolicy(params.mode, params.cwd)
       let threadId: string | null = null
+      let hostMcpConfigDowngraded = false
+
+      const emitConfigDowngradeWarning = (): void => {
+        if (hostMcpConfigDowngraded) return
+        hostMcpConfigDowngraded = true
+        callbacks.onEvent(params.sessionId, {
+          type: 'warning',
+          message:
+            '当前 Codex 服务版本不支持通过 thread/start 或 thread/resume 注入宿主 MCP config，已安全降级为普通对话模式。'
+        })
+      }
 
       if (params.externalSessionId) {
         try {
-          const resumed = asRecord(
-            await client.request('thread/resume', {
-              threadId: params.externalSessionId,
-              cwd: params.cwd,
-              sandbox: policy.sandbox,
-              approvalPolicy: policy.approvalPolicy,
-              ...(hostMcp ? { developerInstructions: hostMcp.systemInstruction } : {})
-            })
-          )
+          const baseResumeParams: ThreadResumeParams = {
+            threadId: params.externalSessionId,
+            cwd: params.cwd,
+            sandbox: policy.sandbox,
+            approvalPolicy: policy.approvalPolicy
+          }
+          const resumeWithMcp: ThreadResumeParams =
+            hostMcp && hostMcpConfig
+              ? {
+                  ...baseResumeParams,
+                  config: hostMcpConfig,
+                  developerInstructions: hostMcp.systemInstruction
+                }
+              : baseResumeParams
+          let resumedRaw: unknown
+          try {
+            resumedRaw = await client.request('thread/resume', resumeWithMcp)
+          } catch (resumeErr) {
+            if (hostMcpConfig && isUnsupportedThreadConfigError(resumeErr)) {
+              emitConfigDowngradeWarning()
+              resumedRaw = await client.request('thread/resume', baseResumeParams)
+            } else {
+              throw resumeErr
+            }
+          }
+          const resumed = asRecord(resumedRaw)
           const threadObj = asRecord(resumed.thread)
           threadId =
             typeof threadObj.id === 'string'
@@ -345,14 +766,32 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
       if (!threadId) {
         const { model: resolvedModel } = resolveAdapterModelAndEffort(params.model)
-        const startParams: ThreadStartParams = {
+        const baseStartParams: ThreadStartParams = {
           cwd: params.cwd,
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
-          model: resolvedModel,
-          ...(hostMcp ? { developerInstructions: hostMcp.systemInstruction } : {})
+          model: resolvedModel
         }
-        const started = asRecord(await client.request('thread/start', startParams))
+        const startWithMcp: ThreadStartParams =
+          hostMcp && hostMcpConfig && !hostMcpConfigDowngraded
+            ? {
+                ...baseStartParams,
+                config: hostMcpConfig,
+                developerInstructions: hostMcp.systemInstruction
+              }
+            : baseStartParams
+        let startedRaw: unknown
+        try {
+          startedRaw = await client.request('thread/start', startWithMcp)
+        } catch (startErr) {
+          if (hostMcpConfig && !hostMcpConfigDowngraded && isUnsupportedThreadConfigError(startErr)) {
+            emitConfigDowngradeWarning()
+            startedRaw = await client.request('thread/start', baseStartParams)
+          } else {
+            throw startErr
+          }
+        }
+        const started = asRecord(startedRaw)
         const threadObj = asRecord(started.thread)
         threadId =
           typeof threadObj.id === 'string'
@@ -372,7 +811,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         turnUsageByTurnId: new Map(),
         callbacks,
         terminalErrorEmitted: false,
-        approvals: new Map()
+        approvals: new Map(),
+        pendingUserInputs: new Map()
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
@@ -423,7 +863,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       runtime.pendingTurnReject = reject
     })
 
-    runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
+    runtime.client.watchTurn(
+      this.options,
+      () => runtime.approvals.size > 0 || runtime.pendingUserInputs.size > 0,
+      (message) => {
       runtime.terminalErrorEmitted = true
       this.retireRuntime(runtime, message)
       void runtime.client.kill(new Error(message))
@@ -579,6 +1022,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       return
     }
 
+    if (pending.method === 'item/permissions/requestApproval') {
+      const resp: PermissionsRequestApprovalResponse = {
+        permissions: effectiveDecision === 'allow' ? (pending.requestedPermissions ?? {}) : {},
+        scope: 'turn'
+      }
+      runtime.client.respond(pending.rpcId, resp)
+      return
+    }
+
     if (pending.method === 'execCommandApproval' || pending.method === 'applyPatchApproval') {
       const legacyDecision: ReviewDecision =
         effectiveDecision === 'allow'
@@ -591,6 +1043,38 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.client.respond(pending.rpcId, {
       decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
     })
+  }
+
+  async respondUserInput(
+    sessionId: string,
+    requestId: string,
+    answers: Record<string, string[]>
+  ): Promise<void> {
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime) return
+    const pending = runtime.pendingUserInputs.get(requestId)
+    if (!pending) return
+    runtime.pendingUserInputs.delete(requestId)
+
+    const formatted: ToolRequestUserInputResponse = { answers: {} }
+    for (const qId of pending.questionIds) {
+      const rawVals = Array.isArray(answers[qId]) ? answers[qId] : []
+      const mapped = rawVals
+        .map((v) => pending.optionLabelMap.get(`${qId}::${v}`) ?? v)
+        .map((v) => v.trim())
+        .filter(Boolean)
+      formatted.answers[qId] = { answers: mapped }
+    }
+    for (const [qId, vals] of Object.entries(answers)) {
+      if (!(qId in formatted.answers) && Array.isArray(vals)) {
+        formatted.answers[qId] = {
+          answers: vals.map((v) => v.trim()).filter(Boolean)
+        }
+      }
+    }
+
+    runtime.client.respond(pending.rpcId, formatted)
+    runtime.callbacks.onEvent(sessionId, { type: 'questions.updated', questions: [] })
   }
 
   async abortTurn(sessionId: string): Promise<void> {
@@ -628,6 +1112,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   private retireRuntime(runtime: CodexSessionRuntime, message: string): void {
     runtime.client.stopHeartbeat()
     runtime.approvals.clear()
+    runtime.pendingUserInputs.clear()
     if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
     runtime.pendingTurnReject?.(new Error(message))
     runtime.pendingTurnResolve = undefined
@@ -826,6 +1311,54 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         }
         break
       }
+      case 'serverRequest/resolved': {
+        const notif = rawParams as Partial<ServerRequestResolvedNotification>
+        const targetRpcId = notif?.requestId
+        if (targetRpcId === undefined || targetRpcId === null) break
+
+        let matchedApprovalId: string | null = null
+        for (const [approvalId, pending] of runtime.approvals.entries()) {
+          if (pending.rpcId === targetRpcId || String(pending.rpcId) === String(targetRpcId)) {
+            matchedApprovalId = approvalId
+            break
+          }
+        }
+        if (matchedApprovalId) {
+          runtime.approvals.delete(matchedApprovalId)
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'approval.resolved',
+            requestId: matchedApprovalId,
+            decision: 'deny',
+            resolvedBy: 'server',
+            auditReason: '该审批请求已由 Codex 服务端超时或取消，已自动清理。',
+            resolvedAt: Date.now()
+          })
+          break
+        }
+
+        let matchedUserInputId: string | null = null
+        for (const [reqId, pending] of runtime.pendingUserInputs.entries()) {
+          if (pending.rpcId === targetRpcId || String(pending.rpcId) === String(targetRpcId)) {
+            matchedUserInputId = reqId
+            break
+          }
+        }
+        if (matchedUserInputId) {
+          runtime.pendingUserInputs.delete(matchedUserInputId)
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'questions.updated',
+            questions: []
+          })
+        }
+        break
+      }
+      case 'model/rerouted': {
+        const warningMsg = formatCodexModelReroutedWarning(rawParams)
+        if (warningMsg) {
+          runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message: warningMsg })
+        }
+        break
+      }
       case 'configWarning':
       case 'warning':
       case 'deprecationNotice':
@@ -841,20 +1374,19 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         break
       }
       case 'error': {
-        const errObj = asRecord(params.error)
-        const message =
-          typeof errObj.message === 'string'
-            ? errObj.message
-            : typeof params.message === 'string'
-              ? params.message
-              : 'Codex error'
+        const errPayload = params.error && typeof params.error === 'object' ? params.error : params
+        const classified = classifyCodexTurnError(errPayload)
         const willRetry = Boolean(params.willRetry)
         if (willRetry) {
-          runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message })
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'warning',
+            message: classified.message
+          })
         } else {
           runtime.callbacks.onEvent(runtime.sessionId, {
             type: 'error',
-            message,
+            message: classified.message,
+            ...(classified.code ? { code: classified.code } : {}),
             fatal: false
           })
         }
@@ -895,6 +1427,46 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   ): void {
     const params = asRecord(rawParams)
 
+    if (method === 'item/permissions/requestApproval') {
+      const parsed = formatCodexPermissionsApprovalSummary(params)
+      const requestedPermissions = toGrantedPermissionProfile(params.permissions)
+
+      if (runtime.mode === 'read-only') {
+        const denyResp: PermissionsRequestApprovalResponse = { permissions: {}, scope: 'turn' }
+        runtime.client.respond(rpcId, denyResp)
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'warning',
+          message: `只读模式锁已自动拦截 Codex 权限申请：${parsed.summary}`
+        })
+        return
+      }
+
+      if (runtime.mode === 'turbo') {
+        const allowResp: PermissionsRequestApprovalResponse = {
+          permissions: requestedPermissions,
+          scope: 'turn'
+        }
+        runtime.client.respond(rpcId, allowResp)
+        return
+      }
+
+      const requestId = crypto.randomUUID()
+      runtime.approvals.set(requestId, { rpcId, method, requestedPermissions })
+      // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'approval.request',
+        requestId,
+        kind: parsed.kind,
+        summary: parsed.summary,
+        rawPayload: {
+          kind: parsed.kind,
+          summary: parsed.summary,
+          ...(parsed.scopes.length > 0 ? { scopes: parsed.scopes } : {})
+        }
+      })
+      return
+    }
+
     if (
       method === 'item/commandExecution/requestApproval' ||
       method === 'execCommandApproval' ||
@@ -902,9 +1474,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       method === 'applyPatchApproval'
     ) {
       const isFile = method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval'
+      const cmdSummary = isFile ? null : formatCodexCommandApprovalSummary(params)
       const summary = isFile
         ? String(params.reason ?? params.grantRoot ?? '允许 Codex 修改文件')
-        : String(params.command ?? params.reason ?? '允许 Codex 执行命令')
+        : cmdSummary!.summary
 
       // Hard read-only mode lock: auto-decline write/command requests immediately
       if (runtime.mode === 'read-only') {
@@ -936,7 +1509,37 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         requestId,
         kind: isFile ? 'file' : 'command',
         summary,
-        rawPayload: { kind: isFile ? 'file' : 'command', summary }
+        rawPayload: isFile
+          ? { kind: 'file', summary }
+          : {
+              kind: 'command',
+              summary,
+              ...(cmdSummary?.actionKind ? { actionKind: cmdSummary.actionKind } : {}),
+              ...(cmdSummary?.networkHost ? { networkHost: cmdSummary.networkHost } : {})
+            }
+      })
+      return
+    }
+
+    // Passive defensive compatibility for EXPERIMENTAL item/tool/requestUserInput
+    // while strictly keeping capabilities.experimentalApi = false (Invariant #4).
+    if (method === 'item/tool/requestUserInput') {
+      const extracted = extractCodexUserInputQuestions(rawParams)
+      if (extracted.questions.length === 0) {
+        const emptyResp: ToolRequestUserInputResponse = { answers: {} }
+        runtime.client.respond(rpcId, emptyResp)
+        return
+      }
+      const requestId = crypto.randomUUID()
+      runtime.pendingUserInputs.set(requestId, {
+        rpcId,
+        questionIds: extracted.questionIds,
+        optionLabelMap: extracted.optionLabelMap
+      })
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'questions.updated',
+        requestId,
+        questions: extracted.questions
       })
       return
     }

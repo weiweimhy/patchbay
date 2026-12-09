@@ -626,7 +626,7 @@ describe('AgyAcpAdapter & CodexAppServerAdapter host MCP wiring', () => {
     await adapter.disposeAll()
   })
 
-  it('passes Codex host MCP URL via CLI config, token strictly via env, and developerInstructions via thread/start', async () => {
+  it('passes Codex host MCP URL via thread/start config without CLI -c flags, token strictly via env, and developerInstructions via thread/start', async () => {
     let capturedArgs: string[] = []
     let capturedEnv: NodeJS.ProcessEnv | undefined
     const peer = new FakeCodexMcpPeer()
@@ -648,15 +648,19 @@ describe('AgyAcpAdapter & CodexAppServerAdapter host MCP wiring', () => {
       { onEvent: () => {} }
     )
 
-    expect(capturedArgs).toContain(`mcp_servers.patchbay.url=${JSON.stringify(sampleEndpoint.url)}`)
-    expect(capturedArgs).toContain(
-      `mcp_servers.patchbay.bearer_token_env_var=${JSON.stringify(PATCHBAY_HOST_MCP_TOKEN_ENV_VAR)}`
-    )
+    expect(capturedArgs).toEqual(['app-server'])
+    expect(capturedArgs).not.toContain('-c')
+    expect(capturedArgs).not.toContain('--config')
     // Token must NEVER appear in command-line args
     expect(capturedArgs.join(' ')).not.toContain(sampleEndpoint.token)
     expect(capturedEnv?.[PATCHBAY_HOST_MCP_TOKEN_ENV_VAR]).toBe(sampleEndpoint.token)
 
     const startReq = peer.requests.find((r) => r.method === 'thread/start')
+    expect(startReq?.params.config).toEqual({
+      'mcp_servers.patchbay.url': sampleEndpoint.url,
+      'mcp_servers.patchbay.bearer_token_env_var': PATCHBAY_HOST_MCP_TOKEN_ENV_VAR
+    })
+    expect(JSON.stringify(startReq?.params ?? {})).not.toContain(sampleEndpoint.token)
     expect(startReq?.params.developerInstructions).toBe(sampleEndpoint.systemInstruction)
     await adapter.disposeAll()
   })

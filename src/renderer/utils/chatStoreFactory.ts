@@ -99,6 +99,7 @@ export interface StreamingTurnState {
   stepsExplanation?: string
   focus?: string
   questions: ChatQuestionItem[]
+  questionRequestId?: string
   toolCalls: ChatToolCallItem[]
   warnings: string[]
 }
@@ -158,6 +159,11 @@ export interface ChatState {
   steerTurn(input: SteerTurnInput): Promise<SteerTurnResult>
   setMode(sessionId: string, mode: UnifiedMode): Promise<void>
   respondApproval(sessionId: string, requestId: string, decision: 'allow' | 'deny'): Promise<void>
+  respondUserInput(
+    sessionId: string,
+    requestId: string,
+    answers: Record<string, string[]>
+  ): Promise<boolean>
   abortTurn(sessionId: string): Promise<void>
   dismissStall(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<boolean>
@@ -185,7 +191,7 @@ export interface ChatStoreDeps {
     Partial<
       Pick<
         IPatchbayTransport,
-        'resetTurnWatchdog' | 'listEngineModels' | 'setMessageFeedback' | 'steerSession'
+        'resetTurnWatchdog' | 'listEngineModels' | 'setMessageFeedback' | 'steerSession' | 'respondUserInput'
       >
     >
   refreshWorkspace: () => Promise<void>
@@ -621,7 +627,8 @@ export function createChatStore(deps: ChatStoreDeps) {
                 ...state.streamingBySession,
                 [sessionId]: {
                   ...currentStream,
-                  questions: event.questions
+                  questions: event.questions,
+                  questionRequestId: event.questions.length > 0 ? event.requestId : undefined
                 }
               }
             }
@@ -989,6 +996,30 @@ export function createChatStore(deps: ChatStoreDeps) {
         }
       }))
       await refreshWorkspace()
+    },
+
+    async respondUserInput(sessionId, requestId, answers) {
+      if (!transport.respondUserInput) return false
+      try {
+        await transport.respondUserInput({ sessionId, requestId, answers })
+        set((state) => {
+          const cur = state.streamingBySession[sessionId]
+          if (!cur || cur.questionRequestId !== requestId) return state
+          return {
+            streamingBySession: {
+              ...state.streamingBySession,
+              [sessionId]: {
+                ...cur,
+                questions: [],
+                questionRequestId: undefined
+              }
+            }
+          }
+        })
+        return true
+      } catch {
+        return false
+      }
     },
 
     async abortTurn(sessionId) {
