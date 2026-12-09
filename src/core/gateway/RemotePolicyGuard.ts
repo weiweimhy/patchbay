@@ -23,7 +23,10 @@ const controlled = new Set([
   'createSessionGroup', 'updateSessionGroup', 'reorderSessionGroups', 'reorderProjects', 'reorderSessions',
   'batchSessions'
 ])
-const discard = new Set(['revertDiffHunk', 'revertAllDiff', 'vcsRevertFiles', 'vcsRestoreTrash', 'vcsCommit'])
+const discard = new Set([
+  'revertDiffHunk', 'revertAllDiff', 'revertVcsDiffHunk', 'revertAllVcsDiff', 'undoVcsDiffAction',
+  'vcsRevertFiles', 'vcsRestoreTrash', 'vcsCommit'
+])
 const terminals = new Set(['listTerminals', 'createTerminal', 'writeTerminal', 'resizeTerminal', 'closeTerminal'])
 const ide = new Set(['testExternalIde', 'openInExternalIde'])
 const hostWrites = new Set([

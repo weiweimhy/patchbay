@@ -10,11 +10,12 @@ import {
   EditorView,
   WidgetType
 } from '@codemirror/view'
-import type { DiffHunk } from '@shared/types'
+import type { DiffBaselineSource, DiffHunk } from '@shared/types'
 import { resolveInlineHunkWidgetPlacement } from './workbenchHelpers'
 
 export interface InlineHunkControlsConfig {
   enabled: boolean
+  baselineSource?: DiffBaselineSource
   hunks: readonly DiffHunk[]
   activeHunkIndex: number
   busy: boolean
@@ -26,6 +27,7 @@ export interface InlineHunkControlsConfig {
 
 export interface InlineHunkWidgetRenderArgs {
   hunk: DiffHunk
+  baselineSource?: DiffBaselineSource
   displayIdx: number
   isActive: boolean
   busy: boolean
@@ -57,6 +59,7 @@ class InlineHunkControlsWidget extends WidgetType {
       a.hunk.index === b.hunk.index &&
       a.hunk.oldLines === b.hunk.oldLines &&
       a.hunk.newLines === b.hunk.newLines &&
+      a.baselineSource === b.baselineSource &&
       a.displayIdx === b.displayIdx &&
       a.isActive === b.isActive &&
       a.busy === b.busy &&
@@ -123,6 +126,7 @@ function buildInlineHunkControlsDecorations(
         widget: new InlineHunkControlsWidget(
           {
             hunk,
+            baselineSource: config.baselineSource,
             displayIdx,
             isActive: config.activeHunkIndex === displayIdx,
             busy: config.busy,

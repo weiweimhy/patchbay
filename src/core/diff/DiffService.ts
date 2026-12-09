@@ -33,6 +33,14 @@ interface UndoSnapshot {
   status: 'modified' | 'added' | 'deleted' | 'accepted' | 'reverted'
 }
 
+interface VcsUndoSnapshot {
+  id: string
+  diskExists: boolean
+  diskBytes: Buffer | null
+  afterDiskSha256: string
+  baselineSha256: string
+}
+
 const LIST_DIFF_MAX_FILE_BYTES = 200 * 1024
 const LIST_DIFF_MAX_TOTAL_BYTES = 2 * 1024 * 1024
 const MAX_EXACT_COMPARE_BYTES = 20 * 1024 * 1024
@@ -100,6 +108,7 @@ function withOriginalBom(text: string, original: Buffer | null): string {
 
 export class DiffService {
   private readonly undoStacks = new Map<string, UndoSnapshot[]>()
+  private readonly vcsUndoStacks = new Map<string, VcsUndoSnapshot[]>()
   private readonly maxUndoDepth = 30
 
   constructor(
@@ -109,6 +118,17 @@ export class DiffService {
 
   private stackKey(sessionId: string, relPath: string): string {
     return `${sessionId}::${normalizeRelPath(relPath)}`
+  }
+
+  private vcsStackKey(projectRoot: string, relPath: string): string {
+    let realRoot = path.resolve(projectRoot)
+    try {
+      realRoot = fs.realpathSync(projectRoot)
+    } catch {
+      // Fallback to resolved path when realpath is unavailable
+    }
+    const rootKey = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot
+    return `vcs::${rootKey}::${normalizeRelPath(relPath)}`
   }
 
   private pushUndo(sessionId: string, relPath: string, snap: UndoSnapshot): void {
@@ -121,6 +141,16 @@ export class DiffService {
     this.undoStacks.set(key, stack)
   }
 
+  private pushVcsUndo(projectRoot: string, relPath: string, snap: VcsUndoSnapshot): void {
+    const key = this.vcsStackKey(projectRoot, relPath)
+    const stack = this.vcsUndoStacks.get(key) ?? []
+    stack.push(snap)
+    if (stack.length > this.maxUndoDepth) {
+      stack.splice(0, stack.length - this.maxUndoDepth)
+    }
+    this.vcsUndoStacks.set(key, stack)
+  }
+
   private canUndo(sessionId: string | null | undefined, relPath: string): boolean {
     if (!sessionId) return false
     const stack = this.undoStacks.get(this.stackKey(sessionId, relPath))
@@ -130,6 +160,16 @@ export class DiffService {
   private latestUndoId(sessionId: string | null | undefined, relPath: string): string | null {
     if (!sessionId) return null
     const stack = this.undoStacks.get(this.stackKey(sessionId, relPath))
+    return stack && stack.length > 0 ? stack[stack.length - 1].id : null
+  }
+
+  private canUndoVcs(projectRoot: string, relPath: string): boolean {
+    const stack = this.vcsUndoStacks.get(this.vcsStackKey(projectRoot, relPath))
+    return Boolean(stack && stack.length > 0)
+  }
+
+  private latestUndoIdVcs(projectRoot: string, relPath: string): string | null {
+    const stack = this.vcsUndoStacks.get(this.vcsStackKey(projectRoot, relPath))
     return stack && stack.length > 0 ? stack[stack.length - 1].id : null
   }
 
@@ -243,7 +283,7 @@ export class DiffService {
       relPath: normalized, baselineSource: opts.source, baselineState: state, baselineExists: state === 'snapshot',
       diskExists, contentOmitted: true, baselineBytes, diskBytes, baselineContent: '', diskContent: '',
       diskSha256: '', diskMtimeMs: diskStat?.mtimeMs ?? null, isBinary: false, canMutate: false,
-      canUndo: false, hunks: [], lineEnding: 'LF', externalConflict: false
+      canRevert: false, canUndo: false, hunks: [], lineEnding: 'LF', externalConflict: false
     })
     if (opts.maxFullBytes !== undefined) {
       let base: { size?: number; state: DiffBaselineState }
@@ -312,6 +352,18 @@ export class DiffService {
       Boolean(opts.sessionId) &&
       !isBinary &&
       (baselineState === 'snapshot' || baselineState === 'confirmed-new')
+    const canRevert =
+      opts.source === 'session'
+        ? canMutate
+        : !isBinary && baselineState === 'snapshot'
+    const canUndo =
+      opts.source === 'session'
+        ? this.canUndo(opts.sessionId, normalized)
+        : this.canUndoVcs(projectRoot, normalized)
+    const latestUndoId =
+      opts.source === 'session'
+        ? this.latestUndoId(opts.sessionId, normalized)
+        : this.latestUndoIdVcs(projectRoot, normalized)
 
     return {
       relPath: normalized,
@@ -323,13 +375,14 @@ export class DiffService {
       diskExists,
       isBinary,
       canMutate,
+      canRevert,
       diskSha256,
       baselineSha256: sha256Buffer(baselineBuf),
-      latestUndoId: this.latestUndoId(opts.sessionId, normalized),
+      latestUndoId,
       lineEnding,
       hunks,
       externalConflict,
-      canUndo: this.canUndo(opts.sessionId, normalized),
+      canUndo,
       diskMtimeMs
     }
   }
@@ -666,6 +719,253 @@ export class DiffService {
       vcsKind
     })
     return { view, undoId: top.id }
+  }
+
+  async revertVcsHunk(
+    projectRoot: string,
+    relPath: string,
+    hunkIndex: number,
+    vcsKind?: VcsKind,
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedHunkId?: string
+  ): Promise<DiffMutationResult> {
+    const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
+    const before = await this.requireRevertableVcsBaseline(
+      projectRoot,
+      normalized,
+      vcsKind,
+      expectedDiskSha256,
+      expectedBaselineSha256
+    )
+
+    checkHunkIndex(before.view, hunkIndex)
+    if (expectedHunkId !== undefined && before.view.hunks[hunkIndex].id !== expectedHunkId) {
+      throw new Error('目标 Hunk 已改变，请先刷新 Diff 视图。')
+    }
+
+    const undoId = crypto.randomUUID()
+    const nextDisk = revertHunkOnDisk(
+      before.view.baselineContent,
+      before.view.diskContent,
+      hunkIndex,
+      before.view.lineEnding
+    )
+    const nextBytes = Buffer.from(
+      withOriginalBom(nextDisk, before.diskBytes ?? before.baselineBytes),
+      'utf8'
+    )
+
+    const trashPath = before.diskExists
+      ? (this.baselines.backupFileToVcsTrash(projectRoot, normalized) ?? undefined)
+      : undefined
+
+    const latestStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (latestStat && !latestStat.isFile()) {
+      throw new Error('目标路径不是普通文件，已禁止回撤写回。')
+    }
+    fs.mkdirSync(path.dirname(absPath), { recursive: true })
+    fs.writeFileSync(absPath, nextBytes)
+
+    this.pushVcsUndo(projectRoot, normalized, {
+      id: undoId,
+      diskExists: before.diskExists,
+      diskBytes: before.diskBytes,
+      afterDiskSha256: sha256Buffer(nextBytes),
+      baselineSha256: before.baselineSha256
+    })
+
+    const view = await this.getFileDiff(projectRoot, normalized, {
+      source: 'vcs',
+      vcsKind
+    })
+    return { view, undoId, trashPath }
+  }
+
+  async revertAllVcs(
+    projectRoot: string,
+    relPath: string,
+    vcsKind?: VcsKind,
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedHunkId?: string
+  ): Promise<DiffMutationResult> {
+    const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
+    const before = await this.requireRevertableVcsBaseline(
+      projectRoot,
+      normalized,
+      vcsKind,
+      expectedDiskSha256,
+      expectedBaselineSha256
+    )
+
+    if (expectedHunkId !== undefined && !before.view.hunks.some((h) => h.id === expectedHunkId)) {
+      throw new Error('目标 Hunk 已改变，请先刷新 Diff 视图。')
+    }
+
+    const undoId = crypto.randomUUID()
+    const trashPath = before.diskExists
+      ? (this.baselines.backupFileToVcsTrash(projectRoot, normalized) ?? undefined)
+      : undefined
+
+    const latestStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (latestStat && !latestStat.isFile()) {
+      throw new Error('目标路径不是普通文件，已禁止全部回撤写回。')
+    }
+    fs.mkdirSync(path.dirname(absPath), { recursive: true })
+    fs.writeFileSync(absPath, before.baselineBytes)
+
+    this.pushVcsUndo(projectRoot, normalized, {
+      id: undoId,
+      diskExists: before.diskExists,
+      diskBytes: before.diskBytes,
+      afterDiskSha256: sha256Buffer(before.baselineBytes),
+      baselineSha256: before.baselineSha256
+    })
+
+    const view = await this.getFileDiff(projectRoot, normalized, {
+      source: 'vcs',
+      vcsKind
+    })
+    return { view, undoId, trashPath }
+  }
+
+  async undoVcsAction(
+    projectRoot: string,
+    relPath: string,
+    vcsKind?: VcsKind,
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string,
+    expectedUndoId?: string
+  ): Promise<DiffMutationResult> {
+    const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
+    const key = this.vcsStackKey(projectRoot, normalized)
+    const stack = this.vcsUndoStacks.get(key)
+    const top = stack?.[stack.length - 1]
+    if (!top) {
+      const view = await this.getFileDiff(projectRoot, normalized, {
+        source: 'vcs',
+        vcsKind
+      })
+      return { view }
+    }
+
+    if (expectedUndoId !== undefined && top.id !== expectedUndoId) {
+      throw new Error('撤销栈已发生其他视图变更，已阻止 Undo 以防误撤其他操作；请先刷新视图。')
+    }
+
+    const curStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (curStat && !curStat.isFile()) {
+      throw new Error('目标路径不是普通文件，已阻止 Undo。')
+    }
+    const curBuf = curStat?.isFile() ? fs.readFileSync(absPath) : null
+    const curSha = sha256Buffer(curBuf)
+    if (curSha !== top.afterDiskSha256) {
+      throw new Error('检测到外部程序改写了磁盘文件，已阻止 Undo 以防覆盖新改动；请先刷新视图。')
+    }
+    if (expectedDiskSha256 && curSha !== expectedDiskSha256) {
+      throw new Error('检测到外部程序改写了磁盘文件，已阻止 Undo 以防覆盖新改动；请先刷新视图。')
+    }
+
+    if (expectedBaselineSha256 !== undefined) {
+      const vcsBuf = await this.vcs.getFileBaseContent(projectRoot, normalized, undefined, vcsKind)
+      const curBaseSha = sha256Buffer(vcsBuf)
+      if (curBaseSha !== expectedBaselineSha256) {
+        throw new Error('检测到 VCS 基线已改变，已阻止 Undo；请先刷新视图。')
+      }
+    }
+
+    if (top.diskExists && top.diskBytes !== null) {
+      fs.mkdirSync(path.dirname(absPath), { recursive: true })
+      fs.writeFileSync(absPath, top.diskBytes)
+    } else if (curStat?.isFile()) {
+      fs.unlinkSync(absPath)
+    }
+
+    stack!.pop()
+
+    const view = await this.getFileDiff(projectRoot, normalized, {
+      source: 'vcs',
+      vcsKind
+    })
+    return { view, undoId: top.id }
+  }
+
+  private async requireRevertableVcsBaseline(
+    projectRoot: string,
+    relPath: string,
+    vcsKind?: VcsKind,
+    expectedDiskSha256?: string,
+    expectedBaselineSha256?: string
+  ): Promise<{
+    view: FileDiffView
+    baselineBytes: Buffer
+    baselineSha256: string
+    diskExists: boolean
+    diskBytes: Buffer | null
+  }> {
+    const absPath = resolveSafeProjectPath(projectRoot, relPath)
+    const diskStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (diskStat && !diskStat.isFile()) {
+      throw new Error('目标路径不是普通文件，已禁止回撤写回。')
+    }
+    const diskExists = diskStat?.isFile() === true
+    const diskBytes = diskExists ? fs.readFileSync(absPath) : null
+    const diskSha256 = sha256Buffer(diskBytes)
+
+    if (expectedDiskSha256 && diskSha256 !== expectedDiskSha256) {
+      throw new Error('磁盘文件已发生外部变更，请先刷新 Diff 视图后再执行回撤操作。')
+    }
+
+    const vcsBuf = await this.vcs.getFileBaseContent(projectRoot, relPath, undefined, vcsKind)
+    if (vcsBuf === null) {
+      throw new Error(
+        '当前文件缺少可靠的 VCS HEAD/BASE 基线快照，已禁止回撤以防误删或覆盖本地修改。'
+      )
+    }
+    const baselineSha256 = sha256Buffer(vcsBuf)
+    if (expectedBaselineSha256 !== undefined && expectedBaselineSha256 !== baselineSha256) {
+      throw new Error('VCS 基线已改变，请先刷新 Diff 视图。')
+    }
+
+    const isBinary = isLikelyBinaryBuffer(diskBytes) || isLikelyBinaryBuffer(vcsBuf)
+    if (isBinary) {
+      throw new Error('二进制或非 UTF-8 文件不支持文本逐块 Diff 回撤操作。')
+    }
+
+    const diskContent = diskBytes ? stripUtf8Bom(diskBytes.toString('utf8')) : ''
+    const baselineContent = stripUtf8Bom(vcsBuf.toString('utf8'))
+    const lineEnding = detectLineEnding(diskContent.includes('\n') ? diskContent : baselineContent)
+    const hunks = computeDiffHunks(baselineContent, diskContent)
+
+    const view: FileDiffView = {
+      relPath,
+      baselineSource: 'vcs',
+      baselineState: 'snapshot',
+      baselineContent,
+      diskContent,
+      baselineExists: true,
+      diskExists,
+      isBinary: false,
+      canMutate: false,
+      canRevert: true,
+      diskSha256,
+      baselineSha256,
+      latestUndoId: this.latestUndoIdVcs(projectRoot, relPath),
+      lineEnding,
+      hunks,
+      externalConflict: false,
+      canUndo: this.canUndoVcs(projectRoot, relPath),
+      diskMtimeMs: diskStat?.mtimeMs ?? null
+    }
+
+    return {
+      view,
+      baselineBytes: vcsBuf,
+      baselineSha256,
+      diskExists,
+      diskBytes
+    }
   }
 
   private verifyMutation(sessionId: string, root: string, relPath: string, view: FileDiffView, expectedBaseline?: string, expectedHunkId?: string): void {

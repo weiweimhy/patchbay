@@ -2027,6 +2027,56 @@ export class PatchbayCore {
     )
   }
 
+  async revertVcsDiffHunk(
+    projectId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ): Promise<DiffMutationResult> {
+    const project = this.requireProject(projectId)
+    return this.diff.revertVcsHunk(
+      project.rootPath,
+      relPath,
+      hunkIndex,
+      project.vcsType,
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedHunkId
+    )
+  }
+
+  async revertAllVcsDiff(
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ): Promise<DiffMutationResult> {
+    const project = this.requireProject(projectId)
+    return this.diff.revertAllVcs(
+      project.rootPath,
+      relPath,
+      project.vcsType,
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedHunkId
+    )
+  }
+
+  async undoVcsDiffAction(
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+  ): Promise<DiffMutationResult> {
+    const project = this.requireProject(projectId)
+    return this.diff.undoVcsAction(
+      project.rootPath,
+      relPath,
+      project.vcsType,
+      opts?.expectedDiskSha256,
+      opts?.expectedBaselineSha256,
+      opts?.expectedUndoId
+    )
+  }
+
   // ---------------- Unified VCS (Git & SVN) ----------------
 
   getVcsKind(projectId: string): VcsKind {

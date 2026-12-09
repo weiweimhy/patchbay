@@ -911,8 +911,20 @@ export function saveWorkbenchEditorPrefs(
  */
 export function buildDiffRevertAllConfirmOptions(
   relPath: string,
-  externalConflict: boolean
+  externalConflict: boolean,
+  baselineSource: DiffBaselineSource = 'session'
 ): ConfirmActionOptions {
+  if (baselineSource === 'vcs') {
+    return {
+      title: '确认全部回撤至 VCS HEAD/BASE（安全护栏）',
+      message: `即将把 ${relPath} 全部回撤到 VCS HEAD/BASE。回撤前会自动将当前磁盘版本备份至私有 trash/ 目录，随后可点击 Undo 一键恢复。`,
+      details: [relPath],
+      confirmLabel: '确认全部回撤',
+      cancelLabel: '取消',
+      tone: 'danger'
+    }
+  }
+
   if (externalConflict) {
     return {
       title: '高危警告：外部手改冲突 — 确认全部回撤',

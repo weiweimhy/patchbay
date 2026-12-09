@@ -186,6 +186,20 @@ export class BaselineManager {
     return trashPath
   }
 
+  backupFileToVcsTrash(projectRoot: string, relPath: string): string | null {
+    const { absPath, relPath: normalized } = resolveProjectFile(projectRoot, relPath)
+    const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (!stat || !stat.isFile()) return null
+    const trashDir = path.join(this.paths.sessionsDir, '_vcs_trash')
+    fs.mkdirSync(trashDir, { recursive: true })
+    const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 10)
+    const nonce = crypto.randomUUID().replaceAll('-', '').slice(0, 8)
+    const baseName = trashBaseName(normalized)
+    const trashPath = path.join(trashDir, `${Date.now()}-${nonce}-${hash}-${baseName}`)
+    fs.copyFileSync(absPath, trashPath, fs.constants.COPYFILE_EXCL)
+    return trashPath
+  }
+
   writeBaselineBytes(
     sessionId: string,
     relPath: string,

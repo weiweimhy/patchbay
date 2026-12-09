@@ -563,6 +563,7 @@ export interface FileDiffView {
   diskExists: boolean
   isBinary: boolean
   canMutate: boolean
+  canRevert?: boolean
   diskSha256: string
   lineEnding: 'CRLF' | 'LF'
   hunks: DiffHunk[]

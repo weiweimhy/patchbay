@@ -389,7 +389,13 @@ export class LocalGatewayServer {
   // check containment and ensure a path cannot be interpreted as a provider CLI option/URL.
   private validateVcsOperands(method: string, args: unknown[]): void {
     let files: unknown[]
-    if (method === 'getVcsBlame' || method === 'getFileDiff') files = [args[1]]
+    if (
+      method === 'getVcsBlame' ||
+      method === 'getFileDiff' ||
+      method === 'revertVcsDiffHunk' ||
+      method === 'revertAllVcsDiff' ||
+      method === 'undoVcsDiffAction'
+    ) files = [args[1]]
     else if (method === 'getVcsLog' && object(args[1]) && args[1].filePath) files = [args[1].filePath]
     else if (method === 'vcsCommit' || method === 'vcsRevertFiles') {
       if (!Array.isArray(args[1])) throw new Error('Invalid file list')

@@ -283,6 +283,22 @@ export interface IPatchbayTransport {
     relPath: string,
     opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
   ): Promise<DiffMutationResult>
+  revertVcsDiffHunk(
+    projectId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ): Promise<DiffMutationResult>
+  revertAllVcsDiff(
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ): Promise<DiffMutationResult>
+  undoVcsDiffAction(
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+  ): Promise<DiffMutationResult>
 
   // Unified VCS (Git & SVN)
   getVcsKind(projectId: string): Promise<VcsKind>

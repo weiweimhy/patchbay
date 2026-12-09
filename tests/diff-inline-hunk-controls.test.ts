@@ -237,5 +237,17 @@ describe('Inline per-hunk accept/revert controls in CodeMirrorDiffView', () => {
       changes: { from: 0, to: reducedState.doc.length, insert: 'short' }
     }).state
     expect(shrunkState.field(field).decorations.size).toBe(1)
+
+    // VCS HEAD/BASE revert-only mode (canAccept: false, canRevert: true) renders inline revert controls
+    const vcsRevertOnlyState = state.update({
+      effects: setInlineHunkControlsEffect.of({
+        ...initialConfig,
+        enabled: true,
+        baselineSource: 'vcs',
+        canAccept: false,
+        canRevert: true
+      })
+    }).state
+    expect(vcsRevertOnlyState.field(field).decorations.size).toBe(2)
   })
 })

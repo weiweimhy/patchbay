@@ -257,6 +257,41 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
   ) =>
     invoke<ReturnType<IPatchbayTransport['undoDiffAction']>>('undoDiffAction', sessionId, relPath, opts)
+  revertVcsDiffHunk = (
+    projectId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['revertVcsDiffHunk']>>(
+      'revertVcsDiffHunk',
+      projectId,
+      relPath,
+      hunkIndex,
+      opts
+    )
+  revertAllVcsDiff = (
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['revertAllVcsDiff']>>(
+      'revertAllVcsDiff',
+      projectId,
+      relPath,
+      opts
+    )
+  undoVcsDiffAction = (
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['undoVcsDiffAction']>>(
+      'undoVcsDiffAction',
+      projectId,
+      relPath,
+      opts
+    )
 
   getVcsKind = (projectId: string) =>
     invoke<ReturnType<IPatchbayTransport['getVcsKind']>>('getVcsKind', projectId)

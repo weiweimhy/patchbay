@@ -1239,6 +1239,41 @@ export class WebSocketTransport implements IPatchbayTransport {
       relPath,
       opts
     )
+  revertVcsDiffHunk = (
+    projectId: string,
+    relPath: string,
+    hunkIndex: number,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['revertVcsDiffHunk']>>>(
+      'revertVcsDiffHunk',
+      projectId,
+      relPath,
+      hunkIndex,
+      opts
+    )
+  revertAllVcsDiff = (
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['revertAllVcsDiff']>>>(
+      'revertAllVcsDiff',
+      projectId,
+      relPath,
+      opts
+    )
+  undoVcsDiffAction = (
+    projectId: string,
+    relPath: string,
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['undoVcsDiffAction']>>>(
+      'undoVcsDiffAction',
+      projectId,
+      relPath,
+      opts
+    )
 
   getVcsKind = (projectId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsKind']>>>('getVcsKind', projectId)

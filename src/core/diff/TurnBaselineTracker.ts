@@ -35,6 +35,8 @@ interface TurnOrigin {
   complete: boolean
   dirty: Set<string>
   dirtyPreimages: Map<string, DirtyPreimage>
+  svnUnversionedFiles: Set<string>
+  svnUnversionedComplete: boolean
   head: string | null
   reliableStatus: boolean
   overlappingSiblings: Set<string>
@@ -44,6 +46,7 @@ interface TurnOrigin {
   sawToolActivity: boolean
   hasBroadWrite: boolean
   touchedPathKeys: Set<string>
+  touchedRelPaths: Map<string, string>
   recordedInTurn: Map<string, RecordedTurnBaseline>
 }
 
@@ -123,6 +126,57 @@ async function inventoryAsync(
         }
       } catch {
         complete = false
+      }
+    }
+  }
+  return { files, complete }
+}
+
+async function collectFilesUnderDirAsync(
+  projectRoot: string,
+  relDir: string,
+  privateRoot: string,
+  cancelled: () => boolean,
+  budget: { count: number }
+): Promise<{ files: string[]; complete: boolean }> {
+  const files: string[] = []
+  let complete = true
+  let startAbs: string
+  try {
+    startAbs = resolveProjectFile(projectRoot, relDir).absPath
+  } catch {
+    return { files, complete: false }
+  }
+  const queue: string[] = [startAbs]
+  while (queue.length > 0) {
+    if (cancelled()) {
+      complete = false
+      break
+    }
+    const dir = queue.pop()!
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    } catch {
+      complete = false
+      continue
+    }
+    for (const entry of entries) {
+      if (cancelled()) {
+        complete = false
+        break
+      }
+      const absolute = path.join(dir, entry.name)
+      if (SKIPPED_SCAN_DIRS.has(entry.name) || absolute === privateRoot) continue
+      if (entry.isDirectory()) {
+        queue.push(absolute)
+      } else if (entry.isFile()) {
+        if (budget.count >= MAX_NON_VCS_SCAN_FILES) {
+          complete = false
+          return { files, complete }
+        }
+        budget.count++
+        files.push(path.relative(projectRoot, absolute).split(path.sep).join('/'))
       }
     }
   }
@@ -214,6 +268,8 @@ export class TurnBaselineTracker {
       complete: false,
       dirty: new Set(),
       dirtyPreimages: new Map(),
+      svnUnversionedFiles: new Set(),
+      svnUnversionedComplete: true,
       head: null,
       reliableStatus: false,
       overlappingSiblings: new Set(),
@@ -223,6 +279,7 @@ export class TurnBaselineTracker {
       sawToolActivity: false,
       hasBroadWrite: false,
       touchedPathKeys: new Set(),
+      touchedRelPaths: new Map(),
       recordedInTurn: new Map()
     }
 
@@ -283,6 +340,7 @@ export class TurnBaselineTracker {
       origin.reliableStatus = true
       origin.complete = true
       const budget = { totalBytes: 0 }
+      const unversionedBudget = { count: 0 }
       for (const change of changes) {
         for (const file of [change.relPath, change.origPath]) {
           if (!file) continue
@@ -291,7 +349,52 @@ export class TurnBaselineTracker {
             return
           }
           try {
-            const { relPath } = resolveProjectFile(project.rootPath, file)
+            const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
+            if (
+              project.vcsType === 'svn' &&
+              change.status === 'untracked' &&
+              file === change.relPath
+            ) {
+              let entryStat: fs.Stats | null = null
+              try {
+                entryStat = await fs.promises.lstat(absPath)
+              } catch {
+                entryStat = null
+              }
+              if (cancelled()) {
+                this.removeActive(project.id, id)
+                return
+              }
+              if (entryStat?.isDirectory()) {
+                const scan = await collectFilesUnderDirAsync(
+                  project.rootPath,
+                  relPath,
+                  this.privateRoot,
+                  cancelled,
+                  unversionedBudget
+                )
+                if (!scan.complete) origin.svnUnversionedComplete = false
+                for (const subRel of scan.files) {
+                  if (cancelled()) {
+                    this.removeActive(project.id, id)
+                    return
+                  }
+                  origin.svnUnversionedFiles.add(subRel)
+                  if (origin.dirty.has(subRel)) continue
+                  origin.dirty.add(subRel)
+                  if (this.baselines.hasPendingRecord(id, subRel)) continue
+                  const pre = await this.capturePreimage(project.rootPath, subRel, cancelled, budget)
+                  if (cancelled()) {
+                    this.removeActive(project.id, id)
+                    return
+                  }
+                  if (pre) {
+                    origin.dirtyPreimages.set(subRel, pre)
+                  }
+                }
+                continue
+              }
+            }
             if (origin.dirty.has(relPath)) continue
             origin.dirty.add(relPath)
             if (this.baselines.hasPendingRecord(id, relPath)) continue
@@ -339,6 +442,7 @@ export class TurnBaselineTracker {
       if (!normalized) continue
       const key = toPathMatchKey(normalized)
       origin.touchedPathKeys.add(key)
+      origin.touchedRelPaths.set(key, normalized)
       for (const sibId of origin.overlappingSiblings) {
         const sib = this.origins.get(sibId)
         if (sib) sib.siblingTouchedPathKeys.add(key)
@@ -568,6 +672,9 @@ export class TurnBaselineTracker {
     }
 
     const statusByPath = new Map<string, VcsFileStatus>()
+    const svnUnversionedDirs: string[] = []
+    const svnUnversionedDiscovered = new Set<string>()
+    const unversionedBudget = { count: 0 }
     for (const change of changes) {
       for (const file of [change.relPath, change.origPath]) {
         if (!file) continue
@@ -575,9 +682,55 @@ export class TurnBaselineTracker {
           const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
           if (file === change.relPath) statusByPath.set(relPath, change)
           const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
-          if (!stat || stat.isFile()) changed.add(relPath)
+          if (
+            project.vcsType === 'svn' &&
+            change.status === 'untracked' &&
+            file === change.relPath &&
+            stat?.isDirectory()
+          ) {
+            svnUnversionedDirs.push(relPath)
+            const scan = await collectFilesUnderDirAsync(
+              project.rootPath,
+              relPath,
+              this.privateRoot,
+              () => this.origins.get(id) !== origin,
+              unversionedBudget
+            )
+            for (const subRel of scan.files) {
+              svnUnversionedDiscovered.add(subRel)
+              changed.add(subRel)
+            }
+          } else if (!stat || stat.isFile()) {
+            changed.add(relPath)
+          }
         } catch {
           /* outside workspace / special path */
+        }
+      }
+    }
+
+    if (project.vcsType === 'svn' && statusAvailable) {
+      for (const prevUnversioned of origin.svnUnversionedFiles) {
+        if (!svnUnversionedDiscovered.has(prevUnversioned)) {
+          changed.add(prevUnversioned)
+        }
+      }
+      if (svnUnversionedDirs.length > 0) {
+        const dirPrefixes = svnUnversionedDirs.map((dir) => `${toPathMatchKey(dir)}/`)
+        for (const [key, touchedRel] of origin.touchedRelPaths) {
+          if (changed.has(touchedRel)) continue
+          if (dirPrefixes.some((prefix) => key.startsWith(prefix))) {
+            try {
+              const { absPath, relPath } = resolveProjectFile(project.rootPath, touchedRel)
+              const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+              if (!stat || stat.isFile()) {
+                changed.add(relPath)
+                if (stat?.isFile()) svnUnversionedDiscovered.add(relPath)
+              }
+            } catch {
+              /* outside workspace / special path */
+            }
+          }
         }
       }
     }
@@ -667,11 +820,16 @@ export class TurnBaselineTracker {
         }
       } else if (project.vcsType === 'svn') {
         const entry = statusByPath.get(file)
-        if (entry?.status === 'untracked' || entry?.status === 'added') {
+        const isUnversionedTreeFile = svnUnversionedDiscovered.has(file)
+        if (entry?.status === 'untracked' || entry?.status === 'added' || isUnversionedTreeFile) {
           if (!curExists) continue
           const base = await this.vcs.getFileBaseContent(project.rootPath, file, 'BASE', 'svn')
           if (base !== null && (await diskMatchesBytes(base))) continue
-          record(file, base === null ? null : undefined, undefined, forceReadOnly)
+          const safeNew =
+            base === null &&
+            origin.complete &&
+            (!isUnversionedTreeFile || origin.svnUnversionedComplete)
+          record(file, safeNew ? null : undefined, undefined, forceReadOnly)
         } else {
           const bytes = await this.vcs.getFileBaseContent(project.rootPath, file, 'BASE', 'svn')
           if (bytes !== null && (await diskMatchesBytes(bytes))) continue
