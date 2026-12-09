@@ -8,12 +8,12 @@
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
 | `Open P0` | 3 | 必须 `= 0` |
-| `Open P1-Core` | 2 | 必须 `= 0` |
-| `fixed-pending-verify`（待独立复审） | 40 | 必须 `= 0` |
+| `Open P1-Core` | 3 | 必须 `= 0` |
+| `fixed-pending-verify`（待独立复审） | 0 | 必须 `= 0` |
 | `Open P1-NonCore` | 0 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
 | `deferred-p2` | 15 | 不阻断发布 |
-| `verified-closed`（已独立复审关闭） | 35 | — |
+| `verified-closed`（已独立复审关闭） | 74 | — |
 
 ## 二、全仓源码审查覆盖进度（Round 1）
 
@@ -104,52 +104,52 @@
 | `RV-045` | `P1-Core` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/external-ide.test.ts` |
 | `RV-046` | `P2` | `D6` | `R1.3` | `src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51,74` | `FileTreeService.readFile` 忽略 `readSync` 实际读长可因尾部零字节误判二进制；`clampBoundedText` 可能劈裂 UTF-16 代理对；`taskkill` 未指定 `System32` 绝对路径 | `deferred-p2` | `R1` | — | — | — |
 | `RV-047` | `P2` | `D5` | `R1.3` | `src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294` | `TunnelProbeService` Windows 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚 | `deferred-p2` | `R1` | — | — | — |
-| `RV-048` | `P0` | `D7` | `R1.4` | `src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12` | `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks（切换移动/桌面视图必崩白屏），且全应用缺根级 `ErrorBoundary` 兜底 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-049` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/WebSocketTransport.ts:254-261,347-366,376-426,462-471,626-643,696-792` | `WebSocketTransport` 断线追帧重试覆写丢失 `bufferedLive`、快照后缺口静默丢弃含 `turn.completed` 致永久卡死、心跳超时遇半开连接永不重连、LRU 漏清 `resyncTimers` 且广播/`sendFrame` 无异常隔离 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-050` | `P1-Core` | `D4` | `R1.4` | `src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163` | 切换远程主机/切回本地缺代际并发守卫、`connectToProfile` 引导失败未回滚已销毁 WS 且 `switchToLocal` 缺错捕（归并自 `RV-087`），`PluginDockStore` 缺 `generation`，且切主机未重置 `GlobalSearchStore`/`DialogStore`/`useComposerCatalog` 缓存 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-051` | `P1-Core` | `D4` | `R1.4` | `src/renderer/stores/workbenchStore.ts:604-615,764-888,988-1032,1083-1134,1399-1508,1809-1828` | `WorkbenchStore` 缺跨主机代际守卫、VCS 刷新 seq 守卫与普通打开 Diff/预览 Tab 竞态守卫（慢返回覆写状态/抢焦点），且 `closeTerminal` 未容错远端已销毁终端致孤儿标签无法关闭 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-052` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/transportRegistry.ts:37-55,75-77,91-95,110-114,129-133`; `src/renderer/transport/ElectronIpcTransport.ts:468-510` | `transportRegistry` 事件广播无异常隔离单监听抛错即断流；`createDesktopGatewaySocket` 存在关闭后延迟 `open` 复活与 `fail()` 漏关主进程 socket；`pairDesktopGateway` 未钳制非法 HTTP status | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-053` | `P1-Core` | `D1` | `R1.4` | `src/renderer/utils/workbenchShortcuts.ts:32,48,63-86` | `resolveWorkbenchSubTabAction` 忽略入参 `targetInWorkbenchOrBody` 且 `tabClose`/`tabIndex` 缺可编辑输入隔离，焦点在主对话区按 `Ctrl+W` 会误关右侧审阅 Diff/预览标签 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-054` | `P1-NonCore` | `D4` | `R1.4` | `src/renderer/hooks/useComposerCatalog.ts:20-61` | `useComposerCatalog` 切换引擎或项目且新 key 未命中缓存时残留旧引擎/旧项目命令与 Skill 目录，且单次手动 `refresh()` 后 `refreshTick` 不复位致缓存永久失效 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
-| `RV-055` | `P1-NonCore` | `D7` | `R1.4` | `src/renderer/utils/clipboard.ts:78-88,112-158` | `copyImageToClipboard` / `convertDataUrlToPng` 中 `atob()` 无 `try/catch`，畸形图片 Base64 Data URL 触发未处理 Rejection 而非返回 `false` | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-048` | `P0` | `D7` | `R1.4` | `src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12` | `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks（切换移动/桌面视图必崩白屏），且全应用缺根级 `ErrorBoundary` 兜底 | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-049` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/WebSocketTransport.ts:254-261,347-366,376-426,462-471,626-643,696-792` | `WebSocketTransport` 断线追帧重试覆写丢失 `bufferedLive`、快照后缺口静默丢弃含 `turn.completed` 致永久卡死、心跳超时遇半开连接永不重连、LRU 漏清 `resyncTimers` 且广播/`sendFrame` 无异常隔离 | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-050` | `P1-Core` | `D4` | `R1.4` | `src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163` | 切换远程主机/切回本地缺代际并发守卫、`connectToProfile` 引导失败未回滚已销毁 WS 且 `switchToLocal` 缺错捕（归并自 `RV-087`），`PluginDockStore` 缺 `generation`，且切主机未重置 `GlobalSearchStore`/`DialogStore`/`useComposerCatalog` 缓存 | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-051` | `P1-Core` | `D4` | `R1.4` | `src/renderer/stores/workbenchStore.ts:604-615,764-888,988-1032,1083-1134,1399-1508,1809-1828` | `WorkbenchStore` 缺跨主机代际守卫、VCS 刷新 seq 守卫与普通打开 Diff/预览 Tab 竞态守卫（慢返回覆写状态/抢焦点），且 `closeTerminal` 未容错远端已销毁终端致孤儿标签无法关闭 | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-052` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/transportRegistry.ts:37-55,75-77,91-95,110-114,129-133`; `src/renderer/transport/ElectronIpcTransport.ts:468-510` | `transportRegistry` 事件广播无异常隔离单监听抛错即断流；`createDesktopGatewaySocket` 存在关闭后延迟 `open` 复活与 `fail()` 漏关主进程 socket；`pairDesktopGateway` 未钳制非法 HTTP status | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-053` | `P1-Core` | `D1` | `R1.4` | `src/renderer/utils/workbenchShortcuts.ts:32,48,63-86` | `resolveWorkbenchSubTabAction` 忽略入参 `targetInWorkbenchOrBody` 且 `tabClose`/`tabIndex` 缺可编辑输入隔离，焦点在主对话区按 `Ctrl+W` 会误关右侧审阅 Diff/预览标签 | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-054` | `P1-NonCore` | `D4` | `R1.4` | `src/renderer/hooks/useComposerCatalog.ts:20-61` | `useComposerCatalog` 切换引擎或项目且新 key 未命中缓存时残留旧引擎/旧项目命令与 Skill 目录，且单次手动 `refresh()` 后 `refreshTick` 不复位致缓存永久失效 | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
+| `RV-055` | `P1-NonCore` | `D7` | `R1.4` | `src/renderer/utils/clipboard.ts:78-88,112-158` | `copyImageToClipboard` / `convertDataUrlToPng` 中 `atob()` 无 `try/catch`，畸形图片 Base64 Data URL 触发未处理 Rejection 而非返回 `false` | `verified-closed` | `R1` | `R1.F2` | `R1` | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
 | `RV-056` | `P2` | `D7` | `R1.4` | `src/renderer/components/LeftSidebar.tsx:963-1031,2049-2056,4155-4159,4573-4625`; `src/renderer/utils/leftSidebarHelpers.ts:516-556` | 左栏已暂缓会话右键内联编辑无宿主输入框卡住状态；跨项目多选批量移动隐藏/禁用「未分组」入口；置顶/未置顶分组跨区拖拽松手弹回 | `deferred-p2` | `R1` | — | — | — |
 | `RV-057` | `P2` | `D7` | `R1.4` | `src/renderer/components/{ContextMenuHost,ConfirmDialogHost,GlobalSessionSearchModal,HomeStage,DetachedWorkbenchShell}.tsx`; `src/renderer/utils/{modalEscapeStack,globalSearchStore,clipboard,workbenchShortcuts}.ts`; `src/renderer/hooks/{markdownLink,useSessionComposer}.ts` | 壳层与交互原语 9 项非阻断边角卫生（子菜单 `ArrowLeft` 焦点跌落、弹窗队列复选框延迟一帧、`modalEscapeStack` 缺 `keyCode===229`、全局搜索防抖期换筛选按 Enter 跳旧结果、`HomeStage` `@` 竞态与拖拽锁、空 `href` 未拦截、实体二次反转义、macOS 工作台便携快捷键等） | `deferred-p2` | `R1` | — | — | — |
-| `RV-058` | `P1-Core` | `D4` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:444-460,570,618-699,985,1023-1068,1132-1261` | `chatStoreFactory` 5 处异步动作缺跨主机 `generation` 守卫，`loadSession` 与 `turn.steered`/回卷并发覆写消息，`applySnapshotSync` 漏检 `workspace===undefined` 且未重置 `compactingBySession`，`abortTurn` 与多处清审批漏清或漏增 `approvalVersions` | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-059` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:44,966-1000`; `src/renderer/components/ChatPane.tsx:3355-3366,5745,7377-7383` | 非致命 `error` 事件终止回合后残留 `streamingBySession` 致 UI 永久旋转并屏蔽重试卡片，且 `ChatPane` 重试分支硬编码错误乐观前缀 `'__optimistic_user__'` 致 `loadSession` 永不触发 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-060` | `P1-Core` | `D2` | `R1.5` | `src/renderer/utils/safeMarkdown.ts:342-379,828-852` | `safeMarkdown.ts` `isSafeHref` 采用黑名单而非协议白名单，放行非标准危险 URI Scheme、单斜杠 `file:` 与 `/\`/`\/` 网络路径变体（暴露于移动端 PWA 及原生点击/中键导航） | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-061` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/followUpQueueStore.ts:822-868,919-926,956-970,1003-1065`; `src/renderer/components/ChatPane.tsx:2794-2813` | 追问队列插队中断窗口过早释放且 `waitUntilIdle` 超时静默放行致旧回合 `aborted` 误暂停队列，失败回滚漏检 `hasSession` 复活已删会话，且 `lastSeqBySession` 在主机重启/切主机时永不重置致后续事件全丢 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-062` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1085-1092,1320-1336,1502-1510,1713-1754,1838-1977`; `src/renderer/components/ChatPane.tsx:5016-5155,5164-5226` | 「压缩并发送」键盘发送路径漏检 `isCompactAndSending` 可双发且切会话串读新会话草稿/协作模式/暂存计数；`@`/`/`/`$` 补全浮层缺修饰键隔离并死锁运行中 `/compact` 入队 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-063` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/AgentQuestionDock.tsx:67-78,224-256` | `AgentQuestionDock` 受控折叠切换在 `useEffect` 清空全部待确认问题答案与进度，提交返回 `true`/`void` 永锁按钮且静默吞错，自定义输入缺 `keyCode===229` IME 守卫 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-064` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/SideChatDrawer.tsx:139-140,201-206,263-302,333-446,475-495`; `src/renderer/components/ChatPane.tsx:2825-2830,8116`; `src/renderer/utils/sideChatStore.ts:17,280-306,545-569,577-579` | `SideChatDrawer` 复用实例切主会话污染局部状态、建侧聊缺同步互斥锁与重置代际校验；`sideChatStore.reset()` 漏清 `localStorage` 且未订阅登出清空，4 个输入持久化键无主机命名空间隔离致切主机误删本地队列/暂存箱/侧聊绑定 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-065` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/ChatPane.tsx:664-666,833,908-924,1114-1144,1453,1597-1617,3788-3856,4160-4276` | `ChatPane` `Ctrl+F` 命中工具输出或 Checkpoint 摘要时目标折叠块仍未挂载；全局搜索跳转在缓存命中时过早消费 nonce 致加载后错位；历史阅读锚点恢复与虚拟列表 8 帧校准冲突弹回偏移 `0` | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-066` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/ChatPane.tsx:2405,2863,2872-2873,4521-4633,5601-5606,5650-5788,7174,7505` | 看门狗「强制中止」`handleAbortTurn` 缺 `try/catch`；审批批量拒绝与看门狗恢复/重试使用全局布尔状态并在切会话清零，导致跨会话提前解锁、重入与通知串会话 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-067` | `P1-Core` | `D5` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:224-255`; `src/renderer/utils/attachmentPreviewCache.ts:9-13,19-29,72-101` | `chatStoreFactory` 20+ 会话缓存缺删会话清理与 LRU 上限；`attachmentPreviewCache` 缺总字节上限、全仓零清理调用点且无 `cacheEpoch` 防清缓存后在途加载回写污染 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-068` | `P1-NonCore` | `D7` | `R1.5` | `src/renderer/components/ModelPickerPopover.tsx:296-353`; `src/renderer/components/ComposerPlusMenu.tsx:228-255`; `src/renderer/components/PromptComposer.tsx:1115-1144` | `ModelPickerPopover` 根 `Enter` 拦截破坏 Portal 子菜单/档位芯片/工具按钮操作；工具栏 `+`/权限模式弹出层点击输入框不关闭且 `Enter` 发送穿透误触菜单项 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-069` | `P1-NonCore` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1903,1935,3250-3258,3508-3546,4396` | 运行中默认 Steer 模式提交工作台斜杠命令未分流至追问队列；队列单条模型选择器未解析 `<model>::<effort>` 致 Codex 思考档下拉消失与切换误清 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-070` | `P1-NonCore` | `D4` | `R1.5` | `src/renderer/components/SwitchEngineModal.tsx:202-245`; `src/renderer/components/ChatPane.tsx:6115-6139,6203-6219,6398-6430` | `SwitchEngineModal` 重新生成确认与提交缺竞态/防重入守卫且关窗后报错不可见；`ChatPane` 分叉与导出缺同步并发锁，分叉异步返回强切当前会话且导出通知串会话 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
-| `RV-071` | `P1-NonCore` | `D5` | `R1.5` | `src/renderer/utils/chatProcessSummary.ts:46-58`; `src/renderer/utils/followUpQueueStore.ts:813-818,951-955,1020-1026` | `extractThinkingPreview` 在流式思考期每 delta 全量分割正则清洗形成 $O(N^2)$ 性能退化；`followUpQueueStore` `observedRunningSessions` 在 `await` 后标记可遗留脏运行态 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-058` | `P1-Core` | `D4` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:444-460,570,618-699,985,1023-1068,1132-1261` | `chatStoreFactory` 5 处异步动作缺跨主机 `generation` 守卫，`loadSession` 与 `turn.steered`/回卷并发覆写消息，`applySnapshotSync` 漏检 `workspace===undefined` 且未重置 `compactingBySession`，`abortTurn` 与多处清审批漏清或漏增 `approvalVersions` | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-059` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:44,966-1000`; `src/renderer/components/ChatPane.tsx:3355-3366,5745,7377-7383` | 非致命 `error` 事件终止回合后残留 `streamingBySession` 致 UI 永久旋转并屏蔽重试卡片，且 `ChatPane` 重试分支硬编码错误乐观前缀 `'__optimistic_user__'` 致 `loadSession` 永不触发 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-060` | `P1-Core` | `D2` | `R1.5` | `src/renderer/utils/safeMarkdown.ts:342-379,828-852` | `safeMarkdown.ts` `isSafeHref` 采用黑名单而非协议白名单，放行非标准危险 URI Scheme、单斜杠 `file:` 与 `/\`/`\/` 网络路径变体（暴露于移动端 PWA 及原生点击/中键导航） | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-061` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/followUpQueueStore.ts:822-868,919-926,956-970,1003-1065`; `src/renderer/components/ChatPane.tsx:2794-2813` | 追问队列插队中断窗口过早释放且 `waitUntilIdle` 超时静默放行致旧回合 `aborted` 误暂停队列，失败回滚漏检 `hasSession` 复活已删会话，且 `lastSeqBySession` 在主机重启/切主机时永不重置致后续事件全丢 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-062` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1085-1092,1320-1336,1502-1510,1713-1754,1838-1977`; `src/renderer/components/ChatPane.tsx:5016-5155,5164-5226` | 「压缩并发送」键盘发送路径漏检 `isCompactAndSending` 可双发且切会话串读新会话草稿/协作模式/暂存计数；`@`/`/`/`$` 补全浮层缺修饰键隔离并死锁运行中 `/compact` 入队 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-063` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/AgentQuestionDock.tsx:67-78,224-256` | `AgentQuestionDock` 受控折叠切换在 `useEffect` 清空全部待确认问题答案与进度，提交返回 `true`/`void` 永锁按钮且静默吞错，自定义输入缺 `keyCode===229` IME 守卫 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-064` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/SideChatDrawer.tsx:139-140,201-206,263-302,333-446,475-495`; `src/renderer/components/ChatPane.tsx:2825-2830,8116`; `src/renderer/utils/sideChatStore.ts:17,280-306,545-569,577-579` | `SideChatDrawer` 复用实例切主会话污染局部状态、建侧聊缺同步互斥锁与重置代际校验；`sideChatStore.reset()` 漏清 `localStorage` 且未订阅登出清空，4 个输入持久化键无主机命名空间隔离致切主机误删本地队列/暂存箱/侧聊绑定 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-065` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/ChatPane.tsx:664-666,833,908-924,1114-1144,1453,1597-1617,3788-3856,4160-4276` | `ChatPane` `Ctrl+F` 命中工具输出或 Checkpoint 摘要时目标折叠块仍未挂载；全局搜索跳转在缓存命中时过早消费 nonce 致加载后错位；历史阅读锚点恢复与虚拟列表 8 帧校准冲突弹回偏移 `0` | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-066` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/ChatPane.tsx:2405,2863,2872-2873,4521-4633,5601-5606,5650-5788,7174,7505` | 看门狗「强制中止」`handleAbortTurn` 缺 `try/catch`；审批批量拒绝与看门狗恢复/重试使用全局布尔状态并在切会话清零，导致跨会话提前解锁、重入与通知串会话 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-067` | `P1-Core` | `D5` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:224-255`; `src/renderer/utils/attachmentPreviewCache.ts:9-13,19-29,72-101` | `chatStoreFactory` 20+ 会话缓存缺删会话清理与 LRU 上限；`attachmentPreviewCache` 缺总字节上限、全仓零清理调用点且无 `cacheEpoch` 防清缓存后在途加载回写污染 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-068` | `P1-NonCore` | `D7` | `R1.5` | `src/renderer/components/ModelPickerPopover.tsx:296-353`; `src/renderer/components/ComposerPlusMenu.tsx:228-255`; `src/renderer/components/PromptComposer.tsx:1115-1144` | `ModelPickerPopover` 根 `Enter` 拦截破坏 Portal 子菜单/档位芯片/工具按钮操作；工具栏 `+`/权限模式弹出层点击输入框不关闭且 `Enter` 发送穿透误触菜单项 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-069` | `P1-NonCore` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1903,1935,3250-3258,3508-3546,4396` | 运行中默认 Steer 模式提交工作台斜杠命令未分流至追问队列；队列单条模型选择器未解析 `<model>::<effort>` 致 Codex 思考档下拉消失与切换误清 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-070` | `P1-NonCore` | `D4` | `R1.5` | `src/renderer/components/SwitchEngineModal.tsx:202-245`; `src/renderer/components/ChatPane.tsx:6115-6139,6203-6219,6398-6430` | `SwitchEngineModal` 重新生成确认与提交缺竞态/防重入守卫且关窗后报错不可见；`ChatPane` 分叉与导出缺同步并发锁，分叉异步返回强切当前会话且导出通知串会话 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-071` | `P1-NonCore` | `D5` | `R1.5` | `src/renderer/utils/chatProcessSummary.ts:46-58`; `src/renderer/utils/followUpQueueStore.ts:813-818,951-955,1020-1026` | `extractThinkingPreview` 在流式思考期每 delta 全量分割正则清洗形成 $O(N^2)$ 性能退化；`followUpQueueStore` `observedRunningSessions` 在 `await` 后标记可遗留脏运行态 | `verified-closed` | `R1` | `R1.F2b` | `R1` | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
 | `RV-072` | `P2` | `D7` | `R1.5` | `src/renderer/components/{SideChatDrawer,PromptComposer,ChatPane,AgentQuestionDock,TurnMinimapRail,ComposerCompletionPopup}.tsx` | 对话中栏组件次级交互与状态卫生汇总（侧聊模式失败未回滚/转主提前清线程、暂存箱恢复未禁暂存中、代码块双击永久改文案、外链图灯箱复制必败、`AgentQuestionDock` updater 内定时、`TurnMinimapRail` Esc 冒泡等） | `deferred-p2` | `R1` | — | — | — |
 | `RV-073` | `P2` | `D1` | `R1.5` | `src/renderer/utils/{safeMarkdown,markdownLinkHelpers,contextBreakdownHelpers,chatPaneHelpers,outputTrim,virtualList,sideChatStore,followUpQueueStore,agentQuestionHelpers,composerCompletionHelpers,composerHelpers}.ts` | 对话辅助工具边界与防御卫生汇总（含 `%` 中文路径解码与 `codespan` `&` 双重转义、`contextRatio<=0.6` 预警反超、`aborted` 重试漏判 `hasSteps`、`sideChatStore` 淘汰序、队列编辑丢非内置斜杠标志、越界选项校验与 Codex 同名 `$skill` 隐藏等） | `deferred-p2` | `R1` | — | — | — |
-| `RV-074` | `P1-Core` | `D7` | `R1.6` | `src/renderer/components/TerminalPanel.tsx:131-134,193-217,402,442,683-701,735-738,934-973,1156-1179,1319-1332`; `src/renderer/components/RightWorkbench.tsx:3742-3758` | 隐藏保活 `TerminalPanel` 未按 `visible` 释放 `modalEscapeStack` 劫持全局 `Esc` 并致全工作台 Diff/预览/VCS 快捷键失灵；存在已销毁 xterm 异步访问、PTY 写/缩放未捕获拒绝、监听无异常隔离与并发建/关/重启缺锁 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-075` | `P1-Core` | `D4` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1088-1092,1246-1333,3048,3106,3174`; `src/renderer/components/CodeMirrorDiffView.tsx:459,619-627,708-741` | `RightWorkbench` 对 `CodeMirrorDiffView` 与 `ReadOnlyCodePreview` 仅以无项目前缀的 `activeTab.id` 作为 React `key`，跨项目切换同名文件串用滚动位、未保存批注草稿（保存串项目）与查找/跳行态 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-076` | `P1-Core` | `D1` | `R1.6` | `src/renderer/components/CodeMirrorDiffView.tsx:646-656,1011-1032,1295-1314,1344-1398,1474-1544,2180-2189,2236-2251,2759-2772`; `src/renderer/components/RightWorkbench.tsx:1426-1446` | `CodeMirrorDiffView` 批注编辑每键重推 `modalEscapeStack` 抢焦点且 IME `Esc` 冒泡清空草稿，折叠隐藏/批注弹窗态仍拦截 `F7`/`Ctrl+PageDown`，高危确认操作缺并发锁与过期闭包守卫，搜索更新器内调 `editorView.dispatch` | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-077` | `P1-Core` | `D4` | `R1.6` | `src/renderer/utils/diffReviewCommentsStore.ts:4,184,236-349,368-372`; `src/renderer/components/RightWorkbench.tsx:633-644,2034-2111,2945-2954`; `src/renderer/components/CodeMirrorDiffView.tsx:743-767,1820-1830`; `src/renderer/components/DetachedWorkbenchShell.tsx:66-116` | Diff 审阅批注跨窗 `insert` 未待主窗落盘即先删草稿且双窗无合并覆写 `localStorage`，同窗入队即判成功并缺并发锁/异常捕获（文件树/Hub 双击双发），无主机隔离/登出清理且「清空全部」无确认 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-078` | `P1-Core` | `D4` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1999-2006,2127-2173,2416-2492` | `RightWorkbench` 按需恢复 `rehydrateDiffTab`/`rehydratePreviewTab` 因 `validProjectSessionIds` 随任意会话更新重建而反复清空错误重触发请求风暴，且实时 Diff 自动刷新缺卸载/切会话取消守卫与外层 `.catch()` | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-079` | `P1-Core` | `D3` | `R1.6` | `src/renderer/components/VcsPanel.tsx:1055-1154,1361-1375,1588`; `src/renderer/components/CodeMirrorDiffView.tsx:1432,2731` | `VcsPanel` 批量 Undo 在首项缺 `trashPath` 时直接抛错阻断后续有效备份恢复，提交/回撤/撤销缺同步并发锁与卸载守卫，Undo 按钮未受远端 `canDiscardOrRevert` 策略门禁，提交框缺 `keyCode===229` IME 守卫 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-080` | `P1-Core` | `D6` | `R1.6` | `src/renderer/utils/codeMirrorShared.ts:10-17,76-86`; `src/renderer/components/CodeMirrorDiffView.tsx:590-598,956-985`; `src/renderer/components/RightWorkbench.tsx:1228-1235,1349-1364` | `codeMirrorShared.normalizeDocNewlines` 未规范化独立 `\r`，导致含 `\r` 文件在 CM6 Diff/预览中每次渲染反复触发伪增量替换与滚动跳动，且 `findTextMatchesInDoc`/`totalDocLines` 漏计行数致跳行错位 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-081` | `P1-NonCore` | `D1` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1145-1183,1216-1222,1368-1423,1719-1735` | `ReadOnlyCodePreview` 从 Markdown 渲染/CSV 表格态跳行切回源码态遗漏行高亮脉冲且切换模式残留 `findOpen`，预览内 Markdown 相对链接按项目根而非当前文档目录解析并静默吞错 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
-| `RV-082` | `P1-NonCore` | `D7` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:421-427,2845-2865,2973-2977,3069-3080,3112-3117,3181-3186,3195-3200`; `src/renderer/components/VcsPanel.tsx:1546-1551,1770-1775` | `RightWorkbench` 与 `VcsPanel` 多处打开预览/Diff 与刷新目录树调用缺 `.catch()` 错误反馈，文件被删或断网时产生未处理 Promise Rejection 且无 Toast 提示 | `fixed-pending-verify` | `R1` | `R1.F3` | — | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-074` | `P1-Core` | `D7` | `R1.6` | `src/renderer/components/TerminalPanel.tsx:131-134,193-217,402,442,683-701,735-738,934-973,1156-1179,1319-1332`; `src/renderer/components/RightWorkbench.tsx:3742-3758` | 隐藏保活 `TerminalPanel` 未按 `visible` 释放 `modalEscapeStack` 劫持全局 `Esc` 并致全工作台 Diff/预览/VCS 快捷键失灵；存在已销毁 xterm 异步访问、PTY 写/缩放未捕获拒绝、监听无异常隔离与并发建/关/重启缺锁 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-075` | `P1-Core` | `D4` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1088-1092,1246-1333,3048,3106,3174`; `src/renderer/components/CodeMirrorDiffView.tsx:459,619-627,708-741` | `RightWorkbench` 对 `CodeMirrorDiffView` 与 `ReadOnlyCodePreview` 仅以无项目前缀的 `activeTab.id` 作为 React `key`，跨项目切换同名文件串用滚动位、未保存批注草稿（保存串项目）与查找/跳行态 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-076` | `P1-Core` | `D1` | `R1.6` | `src/renderer/components/CodeMirrorDiffView.tsx:646-656,1011-1032,1295-1314,1344-1398,1474-1544,2180-2189,2236-2251,2759-2772`; `src/renderer/components/RightWorkbench.tsx:1426-1446` | `CodeMirrorDiffView` 批注编辑每键重推 `modalEscapeStack` 抢焦点且 IME `Esc` 冒泡清空草稿，折叠隐藏/批注弹窗态仍拦截 `F7`/`Ctrl+PageDown`，高危确认操作缺并发锁与过期闭包守卫，搜索更新器内调 `editorView.dispatch` | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-077` | `P1-Core` | `D4` | `R1.6` | `src/renderer/utils/diffReviewCommentsStore.ts:4,184,236-349,368-372`; `src/renderer/components/RightWorkbench.tsx:633-644,2034-2111,2945-2954`; `src/renderer/components/CodeMirrorDiffView.tsx:743-767,1820-1830`; `src/renderer/components/DetachedWorkbenchShell.tsx:66-116` | Diff 审阅批注跨窗 `insert` 未待主窗落盘即先删草稿且双窗无合并覆写 `localStorage`，同窗入队即判成功并缺并发锁/异常捕获（文件树/Hub 双击双发），无主机隔离/登出清理且「清空全部」无确认 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-078` | `P1-Core` | `D4` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1999-2006,2127-2173,2416-2492` | `RightWorkbench` 按需恢复 `rehydrateDiffTab`/`rehydratePreviewTab` 因 `validProjectSessionIds` 随任意会话更新重建而反复清空错误重触发请求风暴，且实时 Diff 自动刷新缺卸载/切会话取消守卫与外层 `.catch()` | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-079` | `P1-Core` | `D3` | `R1.6` | `src/renderer/components/VcsPanel.tsx:1055-1154,1361-1375,1588`; `src/renderer/components/CodeMirrorDiffView.tsx:1432,2731` | `VcsPanel` 批量 Undo 在首项缺 `trashPath` 时直接抛错阻断后续有效备份恢复，提交/回撤/撤销缺同步并发锁与卸载守卫，Undo 按钮未受远端 `canDiscardOrRevert` 策略门禁，提交框缺 `keyCode===229` IME 守卫 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-080` | `P1-Core` | `D6` | `R1.6` | `src/renderer/utils/codeMirrorShared.ts:10-17,76-86`; `src/renderer/components/CodeMirrorDiffView.tsx:590-598,956-985`; `src/renderer/components/RightWorkbench.tsx:1228-1235,1349-1364` | `codeMirrorShared.normalizeDocNewlines` 未规范化独立 `\r`，导致含 `\r` 文件在 CM6 Diff/预览中每次渲染反复触发伪增量替换与滚动跳动，且 `findTextMatchesInDoc`/`totalDocLines` 漏计行数致跳行错位 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-081` | `P1-NonCore` | `D1` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1145-1183,1216-1222,1368-1423,1719-1735` | `ReadOnlyCodePreview` 从 Markdown 渲染/CSV 表格态跳行切回源码态遗漏行高亮脉冲且切换模式残留 `findOpen`，预览内 Markdown 相对链接按项目根而非当前文档目录解析并静默吞错 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
+| `RV-082` | `P1-NonCore` | `D7` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:421-427,2845-2865,2973-2977,3069-3080,3112-3117,3181-3186,3195-3200`; `src/renderer/components/VcsPanel.tsx:1546-1551,1770-1775` | `RightWorkbench` 与 `VcsPanel` 多处打开预览/Diff 与刷新目录树调用缺 `.catch()` 错误反馈，文件被删或断网时产生未处理 Promise Rejection 且无 Toast 提示 | `verified-closed` | `R1` | `R1.F3` | `R1` | `tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts` |
 | `RV-083` | `P2` | `D5` | `R1.6` | `src/renderer/components/{RightWorkbench,VcsPanel,CodeMirrorDiffView}.tsx`; `src/renderer/utils/{codeMirrorShared,diffTabLru}.ts` | 右栏工作台次级性能与边界卫生汇总（`mountedTerminalProjectIds` 无上限、`vcsInitLoadedRef` 不重置、展开全部确认旧闭包、`ReadOnlyCodePreview` 非源码态预建隐藏 CM6、本文件批注条文案歧义、Unicode 长度变体查找偏移与 patch 空上下文行计数） | `deferred-p2` | `R1` | — | — | — |
-| `RV-084` | `P1-Core` | `D5` | `R1.7` | `src/renderer/components/SettingsModal.tsx:498,600-639,881,1332-1372,2791,3196-3210` | `SettingsModal` Doctor 自检失败因 `useEffect` 依赖循环无限重触发 CLI 探针风暴；「快速验证 SVN」临时改写持久化 `settings.json` 与保存竞态覆写；异步加载缺 `seq` 守卫、确认前缺锁、`isProjectDefaultsDirty` 未入脏保护且审批规则框缺 IME 守卫 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-085` | `P0` | `D7` | `R1.7` | `src/renderer/utils/pluginDockHelpers.ts:132,183-192`; `src/renderer/components/GlobalPluginDock.tsx:455-458,506-552,598-637,750-753` | `validatePluginEntryInput` 对 `file://` URL 直接调用 `decodeURIComponent` 无 `try/catch`，键入含裸 `%` 路径即在渲染期抛 `URIError` 白屏崩溃；前端放行 `file:////` UNC 路径；插件管理多处异步动作缺错捕/并发锁且「唤醒」绕过脏表单确认 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-086` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteGatewaySettings.tsx:138,180-198,235-290,360-498` | `RemoteGatewaySettings` 混用非响应式 `getTransportMode()`、首挂载双发无 `seq`/卸载守卫，配对码生成/网关启停/设备吊销缺同步并发锁，停网关先写 `enabled:false` 失败脱节，外部单字段更新覆写全部未保存表单 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-087` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteHostConnectView.tsx:96-131,149-171,197,297-309,353,637,701`; `src/renderer/utils/remoteHostHelpers.ts:276-344` | 副机配对缺前端超时保护（联动 `RV-007` 锁死 `RemoteHostConnectView` 弹窗）且缺并发提交锁、移除错误捕获与重命名 IME 守卫（注：原 `remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050`） | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-088` | `P1-Core` | `D6` | `R1.7` | `src/renderer/mobile/MobileChatTab.tsx:491-512,600-602,796-876,1085,1426,1438-1472`; `src/renderer/mobile/MobileChangesTab.tsx:119,286-298,344-387`; `src/renderer/mobile/MobilePwaShell.tsx:168-171`; `src/renderer/mobile/RemotePairingGate.tsx:114-129,327-368` | 移动端 `MobileChatTab` 发送按钮漏判附件致纯图无法发送、`waiting-approval` 卡死态无强停入口、审批/发消息/强停缺并发锁；`MobileChangesTab` 加载中折叠或切范围致 `diffLoading` 永久卡死；`RemotePairingGate` 退出漏清队列/暂存箱/侧聊/批注缓存 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-089` | `P1-Core` | `D7` | `R1.7` | `src/renderer/styles.css:150,190,4740-4749,5380,5884-5886,8537,16331,20677-22019,23142-23304`; `src/renderer/components/RemoteGatewaySettings.tsx:602`; `src/renderer/mobile/mobile.css:1732,1928-1962` | `.composer-shell`/`.composer-card` `container-type` 锁死堆叠上下文致输入区弹出层被上方浮层遮挡，`.model-picker-submenu` `z-index:9999` 越级盖过确认框与右键菜单，`.mobile-force-stop-btn.is-armed` 红底被 `button:hover` 覆写，且 8 处未定义暗色变量致告警与边框失效 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-084` | `P1-Core` | `D5` | `R1.7` | `src/renderer/components/SettingsModal.tsx:498,600-639,881,1332-1372,2791,3196-3210` | `SettingsModal` Doctor 自检失败因 `useEffect` 依赖循环无限重触发 CLI 探针风暴；「快速验证 SVN」临时改写持久化 `settings.json` 与保存竞态覆写；异步加载缺 `seq` 守卫、确认前缺锁、`isProjectDefaultsDirty` 未入脏保护且审批规则框缺 IME 守卫 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-085` | `P0` | `D7` | `R1.7` | `src/renderer/utils/pluginDockHelpers.ts:132,183-192`; `src/renderer/components/GlobalPluginDock.tsx:455-458,506-552,598-637,750-753` | `validatePluginEntryInput` 对 `file://` URL 直接调用 `decodeURIComponent` 无 `try/catch`，键入含裸 `%` 路径即在渲染期抛 `URIError` 白屏崩溃；前端放行 `file:////` UNC 路径；插件管理多处异步动作缺错捕/并发锁且「唤醒」绕过脏表单确认 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-086` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteGatewaySettings.tsx:138,180-198,235-290,360-498` | `RemoteGatewaySettings` 混用非响应式 `getTransportMode()`、首挂载双发无 `seq`/卸载守卫，配对码生成/网关启停/设备吊销缺同步并发锁，停网关先写 `enabled:false` 失败脱节，外部单字段更新覆写全部未保存表单 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-087` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteHostConnectView.tsx:96-131,149-171,197,297-309,353,637,701`; `src/renderer/utils/remoteHostHelpers.ts:276-344` | 副机配对缺前端超时保护（联动 `RV-007` 锁死 `RemoteHostConnectView` 弹窗）且缺并发提交锁、移除错误捕获与重命名 IME 守卫（注：原 `remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050`） | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-088` | `P1-Core` | `D6` | `R1.7` | `src/renderer/mobile/MobileChatTab.tsx:491-512,600-602,796-876,1085,1426,1438-1472`; `src/renderer/mobile/MobileChangesTab.tsx:119,286-298,344-387`; `src/renderer/mobile/MobilePwaShell.tsx:168-171`; `src/renderer/mobile/RemotePairingGate.tsx:114-129,327-368`; `src/renderer/utils/composerHelpers.ts:409-415` | 移动端 `MobileChatTab` 发送按钮漏判附件致纯图无法发送、`waiting-approval` 卡死态无强停入口、审批/发消息/强停缺并发锁；`MobileChangesTab` 加载中折叠或切范围致 `diffLoading` 永久卡死；`RemotePairingGate` 退出漏清队列/暂存箱/侧聊/批注缓存（`R1.V2` 打回：`composerHelpers.ts:409-415` `PERSISTED_BUSINESS_STORAGE_KEYS` 中队列/暂存箱/侧聊 3 个键名硬编码拼写错误，与各 Store 真实键名不匹配且回归单测同义反复） | `open` | `R1` | `R1.F3b` | `R1`（打回） | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-089` | `P1-Core` | `D7` | `R1.7` | `src/renderer/styles.css:150,190,4740-4749,5380,5884-5886,8537,16331,20677-22019,23142-23304`; `src/renderer/components/RemoteGatewaySettings.tsx:602`; `src/renderer/mobile/mobile.css:1732,1928-1962` | `.composer-shell`/`.composer-card` `container-type` 锁死堆叠上下文致输入区弹出层被上方浮层遮挡，`.model-picker-submenu` `z-index:9999` 越级盖过确认框与右键菜单，`.mobile-force-stop-btn.is-armed` 红底被 `button:hover` 覆写，且 8 处未定义暗色变量致告警与边框失效 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-090` | `P1-Core` | `D8` | `R1.7` *(归 `R1.F1d`)* | `tests/security-and-build-smoke.test.ts:408-414,435-443,455-496`; `tests/fixtures/round1/main.cjs:98-102`; `tests/terminal-manager.test.ts:1-35`; `tests/p7-approval-rules.test.ts:603-605` | 核心安全与主进程测试守卫存在严重盲区与假绿：`security-and-build-smoke` 漏检 `sandbox:true` 且无构建产物时零断言早退、`src/main/index.ts` 与 `registerIpc.ts` 零运行时单测、`terminal-manager` 仅 35 行未验进程退出、10+ 核心弹窗全靠 `readFileSync` 源码 grep | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/security-and-build-smoke.test.ts` + `tests/r1-f1-main-ipc-security.test.ts` + `tests/terminal-manager.test.ts` + `tests/p7-approval-rules.test.ts` |
-| `RV-091` | `P1-NonCore` | `D4` | `R1.7` | `src/renderer/components/UsageReportModal.tsx:130,168-220,424-463` | `UsageReportModal` 将报表查询与配额探针耦合在同一 `Promise.all` 致配额失败拖垮账本页，无效自定义日期早退未作废在途请求，常驻挂载切主机残留筛选与缓存，导出缺同步锁 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-092` | `P1-NonCore` | `D1` | `R1.7` | `src/renderer/components/CliHistoryImportModal.tsx:190-198,221-227,255-355,370`; `src/renderer/components/OnboardingWizardModal.tsx:77-90,120-137,175-181,213-219,266-311,317,662` | `CliHistoryImportModal` 筛选后提交仍导入隐藏已选项、关窗未作废在途扫描且导入重扫缺 `seq`；`OnboardingWizardModal` IDE 探测慢返回覆写手选预设、`handleSkip` 失败仍叠开设置中心、缺 `cursor` 预设且指引路径文案过时 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-093` | `P1-NonCore` | `D6` | `R1.7` | `src/renderer/mobile/mobile.css:7,301,401,870-913,945,953,1345,1750,1887,1928-1962`; `src/renderer/styles.css:4964,5009,5014,8179-8208`; `src/renderer/public/manifest.webmanifest:8,11-24` | 移动端缺 `visualViewport` 软键盘高度适配与灯箱安全区、`320-375px` 聊天二级头横向裁切、输入与导航栏安全区双倍叠加、`manifest.webmanifest` 锁竖屏与横屏策略冲突且触屏 `@media (hover: none)` 遗漏多处按钮 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-091` | `P1-NonCore` | `D4` | `R1.7` | `src/renderer/components/UsageReportModal.tsx:130,168-220,424-463` | `UsageReportModal` 将报表查询与配额探针耦合在同一 `Promise.all` 致配额失败拖垮账本页，无效自定义日期早退未作废在途请求，常驻挂载切主机残留筛选与缓存，导出缺同步锁 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-092` | `P1-NonCore` | `D1` | `R1.7` | `src/renderer/components/CliHistoryImportModal.tsx:190-198,221-227,255-355,370`; `src/renderer/components/OnboardingWizardModal.tsx:77-90,120-137,175-181,213-219,266-311,317,662` | `CliHistoryImportModal` 筛选后提交仍导入隐藏已选项、关窗未作废在途扫描且导入重扫缺 `seq`；`OnboardingWizardModal` IDE 探测慢返回覆写手选预设、`handleSkip` 失败仍叠开设置中心、缺 `cursor` 预设且指引路径文案过时 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
+| `RV-093` | `P1-NonCore` | `D6` | `R1.7` | `src/renderer/mobile/mobile.css:7,301,401,870-913,945,953,1345,1750,1887,1928-1962`; `src/renderer/styles.css:4964,5009,5014,8179-8208`; `src/renderer/public/manifest.webmanifest:8,11-24` | 移动端缺 `visualViewport` 软键盘高度适配与灯箱安全区、`320-375px` 聊天二级头横向裁切、输入与导航栏安全区双倍叠加、`manifest.webmanifest` 锁竖屏与横屏策略冲突且触屏 `@media (hover: none)` 遗漏多处按钮 | `verified-closed` | `R1` | `R1.F3b` | `R1` | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-094` | `P2` | `D5` | `R1.7` | `src/renderer/components/{TokenSpeedChart,RemoteHostConnectView,OnboardingWizardModal}.tsx`; `src/renderer/utils/{tokenSpeedHelpers,settingsHelpers,usageReportHelpers,remoteHostHelpers,pluginDockHelpers,qrSvg}.ts`; `src/renderer/types/webview.d.ts` | 弹窗/图表/辅助工具次级性能与边界卫生汇总（`TokenSpeedChart` 空闲每帧 `Date.now()` 击穿 `useMemo`、时长格式化 `60.0s`/`1m60s` 溢出、`__proto__` 与 `NaN` 容错、`qrSvg` 参数未转义、`[::1]` 别名、`allowpopups` 类型定义等） | `deferred-p2` | `R1` | — | — | — |
 | `RV-095` | `P1-Core` | `D2` | `R1.V1` | `src/core/gateway/RemotePolicyGuard.ts:245-249`; `src/core/services/PatchbayCore.ts:3324-3329`; `src/core/handoff/HandoffPackService.ts:308,338` | `forkSessionFromMessage` 在远端策略、Core 与 Handoff 层均未校验 `targetEngine`，远端可写入非法引擎名至 SQLite `sessions.engine` 致会话后续操作/删会话/热还原全部抛错卡死 | `open` | `R1-V` | — | — | — |
 
@@ -839,7 +839,7 @@
   2. 在 `src/renderer/main.tsx` 或 `App.tsx` 增加轻量根级 `ErrorBoundary`（提供错误摘要与一键重新加载/恢复工作台按钮），并注册非侵入式全局异常日志/提示兜底；
   3. 补充 `WorkspaceRuntimeView` 在 `useMobileLayout` 动态翻转时不触发 React Hooks 异常的回归单测。
 - **修复记录**：`R1.F2` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/App.tsx`（将 `visibleInterruptedSessions` 与 `handleResumeInterruptedSessions` 前移至全部条件 `return` 之前并在 `App` 顶层挂载 `RootErrorBoundary`）、`src/renderer/components/RootErrorBoundary.tsx`（新增根级错误边界与节流全局异常守卫 `installGlobalErrorGuards`）、`src/renderer/main.tsx`（接入根级边界与全局异常守卫）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`（AST 校验 `WorkspaceRuntimeView` 全部 Hook 顺序 + `RootErrorBoundary` & `installGlobalErrorGuards` 实测）。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `src/renderer/App.tsx:780-856` 全部 Hook 已位于 `if (useMobileLayout)` / `if (isDetachedWorkbench)` 之前，`src/renderer/main.tsx:10-25` 与 `App.tsx:1038` 双层接入 `RootErrorBoundary` 及 4s 节流全局异常守卫，且 `RootErrorBoundary.tsx` 内联样式变量均带有效回退色；AST 校验与运行时回归单测全绿。
 
 ### RV-049：[P1-Core][D4] `WebSocketTransport` 断线追帧重试覆写丢失 `bufferedLive`、快照后缺口永久丢帧且心跳半开连接僵死
 
@@ -860,7 +860,7 @@
   3. 心跳达到 `maxMissedPongs` 时先解绑旧 socket 回调、尝试 `socket.close(4000)` 并主动执行 `handleSocketClose(socket, 4000, 'Heartbeat timeout')` 立即转入重连；
   4. 为 `sendFrame` 与全部 listener 广播补 `try/catch` 隔离；LRU 淘汰同步清理 `resyncTimers`；补充对应弱网追帧/半开超时回归单测。
 - **修复记录**：`R1.F2` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/transport/WebSocketTransport.ts`（`replayTokenBySession` 代际令牌 + `mergeBufferedLive` 保留合并实时缓冲并清旧 `pendingReplays`；`drainEnvelopesInOrder` 返回未消费尾事件并在 `finishBufferedReplay`/`handleReplayResponse` 遇缺口保留重拉；`forceCloseAndReconnect` 先解绑旧回调再关并立即 `handleSocketClose` 解决半开僵死；LRU 淘汰调用 `untrackSession` 清 `resyncTimers`；`trySendFrame` 与 4 类 listener 快照 `try/catch` 隔离）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `WebSocketTransport.ts:269-281,355-386,397-506,832-938` 完整保留并去重合并重试期实时帧、快照后尾缺口有界重拉、`forceCloseAndReconnect` 彻底解绑半开 socket 并即时重连、`untrackSession` 同步清理 `resyncTimers`/`pendingReplays` 且全部广播与 `trySendFrame` 具备异常隔离；单测与既有 `tests/ws-transport-and-sync.test.ts` 全绿。
 
 ### RV-050：[P1-Core][D4] 切换远程主机/切回本地缺代际并发守卫与引导失败回滚，`PluginDockStore` 无 `generation` 且切主机漏清全局检索/弹窗/目录缓存（R1.8 归并原 `RV-087` 中 `remoteHostStoreFactory.ts:366-432`）
 
@@ -879,7 +879,7 @@
   2. 在 `createPluginDockStore` 引入 `generation` 守卫（`reset()` 递增），全部异步回写前校验代际一致；
   3. 在 `resetAllWorkspaceStores()` 中同步重置 `useDialogStore`、关闭/重置 `useGlobalSearchStore` 瞬态并清空 `useComposerCatalog` 缓存；补充并发切主机与引导失败回滚回归单测。
 - **修复记录**：`R1.F2` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/remoteHostStoreFactory.ts`（引入 `switchGen` 并发代际守卫、`connectToProfile` 在 `bootstrapWorkspace` 失败时完整回滚至 `local-ipc` 与 `localTransport`、`switchToLocal` 包裹 `try/catch`）、`src/renderer/utils/pluginDockStoreFactory.ts`（引入 `generation` 守卫全部异步回写并在 `reset()` 递增）、`src/renderer/utils/globalSearchStore.ts`（新增 `resetTransient()`）、`src/renderer/stores/remoteHostStore.ts`（`resetAllWorkspaceStores` 同步重置 `useDialogStore`、`useGlobalSearchStore` 与 `clearComposerCatalogCache()`）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `remoteHostStoreFactory.ts:275-496` 代际校验覆盖握手/引导/回滚/切回本地，`bootstrapWorkspace` 失败时同步回滚 `localTransport` 与主机命名空间；`pluginDockStoreFactory.ts` 全路径校验 `generation`；`remoteHostStore.ts:33-45` 同步清理 `DialogStore`/`GlobalSearchStore`/`ComposerCatalog`/`AttachmentPreviewCache`；回归单测通过。
 
 ### RV-051：[P1-Core][D4] `WorkbenchStore` 缺跨主机代际守卫、VCS 刷新 seq 与普通打开 Tab 竞态守卫，`closeTerminal` 未容错远端已清理终端
 
@@ -899,7 +899,7 @@
   2. 为每项目增加 `vcsRefreshSeqByProject`（`refreshVcs` 与 `refreshVcsStatusSilently` 共享递增序列）与 `docOpenSeqByProject`（过期 `openFilePreview`/`openDiffTab` 不抢占 `activeTabId`）；
   3. `closeTerminal` 对“已关闭/不存在”类错误容错降级并确保本地标签移除；补充并发竞态回归单测。
 - **修复记录**：`R1.F2` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/stores/workbenchStore.ts`（引入全局 `storeGeneration` 并在 `reset()` 递增清理全量序号 Map；`refreshVcs`/`refreshVcsStatusSilently` 共享 `vcsRefreshSeqByProject`；`openFilePreview`/`openDiffTab`/`setActiveTab`/`openCommitFileDiffTab` 共享 `docOpenSeqByProject`；`closeTerminal` 对“不存在/已关闭/已退出”容错降级移除孤儿标签并保留策略拒绝抛错）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `workbenchStore.ts:612-627,1011-1171,1438-1532,1872-1911` 完整覆盖 `storeGeneration`、`vcsRefreshSeqByProject`、`docOpenSeqByProject` 竞态守卫与孤儿终端清理降级（策略拒绝继续抛错）；回归单测通过。
 
 ### RV-052：[P1-Core][D4] `transportRegistry` 监听广播无异常隔离，且 `ElectronIpcTransport` 桌面网关 Socket 桥接存在关闭竞态与非法状态码风险
 
@@ -917,7 +917,7 @@
   2. `createDesktopGatewaySocket` 在 `readyState >= 2` 时忽略 `'open'`/`'message'`，`close()` 增加幂等保护，`fail()` 主动异步调用 `remoteSocketClose` 释放主进程连接；
   3. `pairDesktopGateway` 校验并钳制 HTTP 状态码（非法值降级 `502`）并附带 `Content-Type: application/json`；补充回归单测。
 - **修复记录**：`R1.F2` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/transport/transportRegistry.ts`（统一 `notifyListeners` 快照 + `try/catch` 隔离全部广播）、`src/renderer/transport/ElectronIpcTransport.ts`（`createDesktopGatewaySocket` 关闭后忽略延迟 `open`/`message`、`close()` 幂等、`fail()` 主动调 `remoteSocketClose` 释放主进程连接；`pairDesktopGateway` 钳制非法 status 至 `502` 并设 `Content-Type: application/json`）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `transportRegistry.ts:28-39,48-138` 全部广播经快照 + `try/catch` 隔离；`ElectronIpcTransport.ts:483-560` 杜绝已关闭桌面 socket 复活、失败主动释放主进程连接并钳制非法 HTTP 状态码至 `502`；回归单测通过。
 
 ### RV-053：[P1-Core][D1] `resolveWorkbenchSubTabAction` 忽略入参 `targetInWorkbenchOrBody` 且 `tabClose`/`tabIndex` 缺输入焦点隔离，对话区按 `Ctrl+W` 误关右侧 Diff 标签
 
@@ -930,7 +930,7 @@
   1. 在 `resolveWorkbenchSubTabAction` 中强制校验作用域（`tabClose` 及工作台子标签切换在非工作台可编辑区或 `!targetInWorkbenchOrBody` 时拦截，避免误关/误切 Diff 与终端标签）；
   2. 补充 `workbenchShortcuts.ts` 针对 `targetInWorkbenchOrBody: false` 与 `targetInEditable: true` 的回归单测。
 - **修复记录**：`R1.F2` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/workbenchShortcuts.ts`（`resolveWorkbenchSubTabAction` 强制校验 `!targetInWorkbenchOrBody && !targetInTerminal` 作用域守卫，并在 `inNonTerminalEditable` 拦截 `tab-index` 与 `tab-close`）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `workbenchShortcuts.ts:62-92` 及调用方 `RightWorkbench.tsx:2318-2358`、`TerminalPanel.tsx:1026-1070` 作用域判定与可编辑输入隔离闭环，对话区/左栏按 `Ctrl+W`/`Ctrl+Tab`/`Ctrl+Alt+1` 不再误伤工作台标签；回归单测与 `tests/shortcuts-and-native-terminal.test.ts` 全绿。
 
 ### RV-054：[P1-NonCore][D4] `useComposerCatalog` 切换引擎或项目时残留旧目录，且单次 `refresh()` 后缓存永久失效
 
@@ -942,7 +942,7 @@
 - **修复方向**：
   - 切换 `key` 时立即同步更新为 `catalogCache.get(key) ?? null`，用独立 ref 标记单次手动刷新而不污染后续切换；导出 `clearComposerCatalogCache()` 并设 LRU 上限。
 - **修复记录**：`R1.F2` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/hooks/useComposerCatalog.ts`（切换 key 立即同步缓存或清 `null`、`handledRefreshTickRef` 保证单次 `refresh()` 复位、导出 `clearComposerCatalogCache()` 含 `catalogCacheEpoch` 跨代防回写与 32 条 LRU 上限）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `useComposerCatalog.ts:6-105` 切 key 同步清空未命中旧目录、单次 `refresh()` 自动复位、32 条 LRU 上限与 `catalogCacheEpoch` 跨主机防污染完备；回归单测通过。
 
 ### RV-055：[P1-NonCore][D7] `copyImageToClipboard` / `convertDataUrlToPng` 中 `atob()` 缺异常保护，畸形 Base64 Data URL 触发未捕获 Rejection
 
@@ -953,7 +953,7 @@
 - **修复方向**：
   - 在 `dataUrlToBlob` 中以 `try/catch` 包裹 `atob()`，异常返回 `null`，`copyImageToClipboard` 遇空 Blob 返回 `false`；补充畸形 Base64 单测。
 - **修复记录**：`R1.F2` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/clipboard.ts`（`dataUrlToBlob` 以 `try/catch` 包裹 `atob()` 异常返回 `null`，`copyImageToClipboard` 遇 `!pngBlob` 直接返回 `false`）；回归测试：`tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `clipboard.ts:78-93,189-192` 对畸形 Base64 PNG/非 PNG Data URL 均安全返回 `false` 无未处理拒绝；回归单测通过。
 
 ### RV-056：[P2][D7] 左栏交互细节：已暂缓会话内联编辑无宿主输入框、跨项目批量移动禁用「未分组」与置顶分组跨区拖拽弹回
 
@@ -1005,7 +1005,7 @@
   2. 引入 `messageVersionBySession`（在 `turn.steered` 与 `sendPrompt` rewind/retry 时递增），在 `loadSession` 发现落后时保留领先变更或触发重新拉取；所有清理 `approvalsBySession` 分支与 `applySnapshotSync` 均递增 `approvalVersions`，并在 `abortTurn` 清空挂起审批；
   3. `applySnapshotSync` 改为 `if (!messages || !runtime || !workspace) return` 并同步重置 `compactingBySession[sessionId]: false`；补充并发/跨主机/快照同步回归单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatStoreFactory.ts`（为 `setMode`/`respondApproval`/`respondUserInput`/`abortTurn`/`forceStopSession`/`resumeSession` 统一补齐 `generation` 跨主机守卫；新增 `messageVersions` 防慢 `loadSession` 覆写 `turn.steered` 或复活回卷历史；全量清审批路径与 `applySnapshotSync`/`abortTurn` 递增 `approvalVersions` 并在 `abortTurn` 清空挂起审批；`applySnapshotSync` 严格校验 `!workspace` 并复位 `compactingBySession[sessionId]: false`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `chatStoreFactory.ts:521-699,738-749,844,1210-1215,1329-1475` 6 个异步动作 `try`/`catch` 均受 `generation` 守卫，`messageVersions` 与 `approvalVersions` 覆盖 `turn.steered`/回卷/中止/快照同步全部竞态窗口，`applySnapshotSync` 严守 `!workspace` 并重置 `compactingBySession`；回归单测通过。
 
 ### RV-059：[P1-Core][D1] 非致命 `error` 事件终止回合后残留 `streamingBySession` 致 UI 永久旋转，且 `ChatPane` 重试分支硬编码错误乐观前缀 `'__optimistic_user__'`
 
@@ -1020,7 +1020,7 @@
   1. 在 `chatStoreFactory.ts:case 'error'` 终止回合时统一清理 `streamingBySession[sessionId]: undefined` 并按需安全调用 `loadSession(sessionId).catch(() => undefined)`；
   2. 导出 `OPTIMISTIC_USER_PREFIX` 常量并在 `ChatPane.tsx:5745` 复用，补充对应单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatStoreFactory.ts`（导出 `OPTIMISTIC_USER_PREFIX`；`case 'error'` 终止回合时统一清理 `streamingBySession[sessionId]`、对非致命错误保留 `localSendErrorBySession` 以免落盘收敛清空错误条并安全触发 `loadSession`）、`src/renderer/components/ChatPane.tsx`（复用 `OPTIMISTIC_USER_PREFIX` 消除 `'__optimistic_user__'` 错误字面量）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `chatStoreFactory.ts:1148-1187` 统一清空 `streamingBySession` 并借 `localSendErrorBySession` 在收敛加载后保留错误提示，`ChatPane.tsx:5955` 直接复用导出常量 `OPTIMISTIC_USER_PREFIX`；回归单测通过。
 
 ### RV-060：[P1-Core][D2] `safeMarkdown.ts` `isSafeHref` 采用黑名单而非协议白名单，放行危险外部 Scheme、单斜杠 `file:` 与 `/\`/`\/` 变体
 
@@ -1032,7 +1032,7 @@
 - **修复方向**：
   - 将 `isSafeHref` 改造为**严格协议白名单**：仅放行 `http://`、`https://`、`mailto:`、`#anchor`、规范本地 `file:///`（含 `file://localhost/` 且首字符非 `/`/`\`）、Windows 盘符路径（`/^[a-zA-Z]:[\\/]/`）及无 scheme 的工作区相对路径；显式拒绝单斜杠 `file:`、`/\`、`\/` 及任何其他 `scheme:` 前缀，并补充单测矩阵。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/safeMarkdown.ts`（将 `isSafeHref` 改造并导出为严格协议白名单，仅放行 `http://`/`https://`/`mailto:`/`#anchor`/规范本地 `file:///` 与 `file://localhost/`/Windows 盘符路径/无 scheme 工作区相对路径，拒绝单斜杠 `file:`、`/\`/`\/`/`//`/`\\` 及一切非白名单 `scheme:`；`resolveInlineCodeFileRef` 对裸 `file:line` 补 `./` 规避浏览器误解析为协议）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `safeMarkdown.ts:342-415,758-785` 严格执行协议白名单并对 HTML 实体解码 + URI 解码二次校验（拦截 `file:/`、`file:///%5c%5c`、`/\`、`\/`、`ms-msdt:`、`smb:` 等），同时 `resolveInlineCodeFileRef` 正常兼容裸 `file:line`；回归单测通过。
 
 ### RV-061：[P1-Core][D1] 追问队列插队中断窗口过早释放且超时静默放行，失败回滚复活已删会话，且 `lastSeqBySession` 缺主机重启/切主机重置
 
@@ -1050,7 +1050,7 @@
   2. 两处回滚与 `interruptAndSendItem` 跨 `await` 后均校验 `deps.hasSession?.(sessionId) !== false`；
   3. 为控制器增加 `resetAll()` 与 `resetSessionTracking` 清理 `observedCompactingSessions`，并在 `ChatPane` 传输切换/快照同步时重置对应 `lastSeqBySession`；补充回归单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/followUpQueueStore.ts`（`waitUntilIdle` 返回收敛布尔、超时走失败回滚不重叠双发；新增 `pendingPriorityAbortSessions` 将插队屏蔽窗口延续至旧回合 `turn.completed(aborted)` 消费或新 `turn.started` 到达；跨 `await` 与失败回滚均校验 `hasSession` 防复活已删会话；`resetSessionTracking` 补清 `observedCompactingSessions` 并新增 `resetAll()`）、`src/renderer/components/ChatPane.tsx`（接入 `subscribeTransportChange` 调 `resetAll()` 与 `subscribeSnapshotSync` 调 `resetSessionTracking()`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `followUpQueueStore.ts:865-909,970-1158` 与 `ChatPane.tsx:2893-2926` 完整闭环超时回滚、迟到 `aborted` 屏蔽、删会话防复活与切传输/快照同步重置 seq；回归单测与 `tests/p7-followup-queue.test.ts` 全绿。
 
 ### RV-062：[P1-Core][D1] 「压缩并发送」键盘路径漏检锁且跨会话串读状态；`@`/`/`/`$` 补全浮层缺 `Esc` 关闭与修饰键隔离并死锁运行中 `/compact`
 
@@ -1066,7 +1066,7 @@
   1. `PromptComposer.handleKeyDown` 统一拦截 `isCompactAndSending`，`ChatPane.handleCompactAndSend` 捕获会话 A 的 `collaborationMode`、在 `executeSend` 内严格按 `sessionId` 取状态且在 `triggerCompact` 返回后确认会话仍存在，跨会话不触发 `isNearBottomRef`/`showChatNotice`；
   2. 为 `activeToken` 补充 `Escape` 关闭逻辑，限制补全 `Enter`/`Tab` 仅无修饰键生效，当 `/` 浮层全项禁用且处于可入队态时允许 `Enter` 关闭浮层并走入队路径；补充单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/PromptComposer.tsx`（3 条键盘发送分支均拦截 `isCompactAndSending`；`@`/`/`/`$` 补全 `Enter`/`Tab`/`Arrow` 严格校验无修饰键 `hasNoModifiers`；运行/压缩态 `/` 浮层全禁用且命中 `parseQueuedSlashCommand` 时放行 `Enter` 关闭浮层并走入队路径；注：经核查既有 Chromium E2E 守卫 `tests/fixtures/round1/main.cjs:73-82` 及提交 `06d0069`，`@` 存在期间 `Esc` 不关闭补全浮层属明确保留的产品契约，已完整保留未改动）、`src/renderer/components/ChatPane.tsx` + `src/renderer/hooks/useSessionComposer.ts`（`executeSend` 补 `compactAndSendingRef.current` 锁并按目标 `sessionId` 读取 `stagingCountBySession`/`messagesBySession`/捕获的 `collaborationModeOverride`；`handleCompactAndSend` 校验目标会话仍存在不回退已删会话，跨会话不触发 `isNearBottomRef`/`showChatNotice`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts` + `tests/round1-browser.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `PromptComposer.tsx:1740-2035`、`ChatPane.tsx:5170-5399` 及 `tests/fixtures/round1/main.cjs:73-89`（确认 `@` 期 `Esc` 保留属既定 E2E 契约），压缩并发送防双发/按目标会话取状态、补全修饰键隔离与运行中 `/compact` 入队全部闭环；单测与 Chromium E2E 全绿。
 
 ### RV-063：[P1-Core][D1] `AgentQuestionDock` 受控折叠切换清空用户全部问题答案，提交返回 `true`/`void` 锁死按钮且静默吞错
 
@@ -1082,7 +1082,7 @@
 - **修复方向**：
   - 从重置 `answersById`/`activeIndex` 的 `useEffect` 依赖中移除 `controlledCollapsed`（仅随 `messageId` 重置）；`handleSubmit` 增加同步 `submittingRef`、在 `finally` 安全复位 `submitting` 并对异常透传错误提示；自定义输入框补齐 `composingRef` + `keyCode === 229` IME 守卫；补充单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/AgentQuestionDock.tsx`（移除重置效应对 `controlledCollapsed` 的依赖仅随 `messageId` 重置；新增 `submittingRef` 同步防连击锁、`mountedRef` 保护、`finally` 恒定复位 `submitting` 与 `pushToast` 异常提示；自定义输入补齐 `composingRef` + `keyCode === 229` IME 守卫）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `AgentQuestionDock.tsx:58-92,234-268,501-510` 受控折叠不再清空答案、同步防重入锁与 `finally` 复位完备、异常可见反馈且 IME 守卫完整；回归单测通过。
 
 ### RV-064：[P1-Core][D4] `SideChatDrawer` 复用实例切会话状态污染与建会话竞态，`sideChatStore` 登出漏清且 4 类输入持久化键切主机互删
 
@@ -1098,7 +1098,7 @@
   1. `SideChatDrawer` 按 `mainSession.id` 重置局部状态（含 `!isOpen` 时复位 `resizing`），为 `sendSideMessage` 引入同步 `sendingLockRef` 与 `threadEpochRef`（在 `handleResetSideChat`/切会话时递增并校验所有 `await` 后未过期）；
   2. `sideChatStore` 接入 `subscribeDraftClear` 并在 `reset()` 清理持久化；为 4 类输入 `localStorage` 键增加主机/profile 命名空间隔离（或在远程态禁用破坏本地持久化的全局 `pruneSessions`）；补充回归单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/SideChatDrawer.tsx` + `src/renderer/components/ChatPane.tsx`（切 `mainSession.id` 重置局部态且 `!isOpen` 取消拖拽、`SideChatDrawer` 加 `key={activeSession.id}`；`sendSideMessage` 加同步 `sendingLockRef` 与 `threadEpochRef` 代际校验并在过期后清理孤儿侧聊会话）；`src/renderer/utils/composerHelpers.ts` + `src/renderer/utils/followUpQueueStore.ts` + `src/renderer/utils/promptStashStore.ts` + `src/renderer/utils/sideChatStore.ts` + `src/renderer/hooks/useSessionComposer.ts` + `src/renderer/utils/remoteHostStoreFactory.ts` + `src/renderer/stores/remoteHostStore.ts`（新增向后兼容的主机持久化命名空间 `resolveHostScopedStorageKey`/`setActiveHostStorageNamespace` 隔离 4 类输入 `localStorage` 键，切主机自动重载不互相覆盖删除；`sideChatStore.reset()` 清理持久化并接入 `subscribeDraftClear`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `SideChatDrawer.tsx:213-552`、`ChatPane.tsx:8333` 与 4 类输入持久化 Store 均已接入 `resolveHostScopedStorageKey`/`subscribeHostStorageNamespaceChange`/`subscribeDraftClear` 且切主机自动隔离重载（注：`clearPersistedDrafts()` 中 `PERSISTED_BUSINESS_STORAGE_KEYS` 键名拼写缺口归口在 `RV-088` 打回追踪）；回归单测通过。
 
 ### RV-065：[P1-Core][D1] `ChatPane` `Ctrl+F` 命中工具输出或 Checkpoint 摘要仍折叠不可见，全局搜索跳转与阅读锚点恢复存在竞态错位
 
@@ -1116,7 +1116,7 @@
   2. 全局搜索跳转在 `sessionHydratedForId !== activeSessionId` 时等待 `loadSession` 完成后再消费 nonce；
   3. 阅读锚点恢复改在 `scrollToMessageIndex(targetIdx, 'start', onSettled)` 的 `onSettled` 回调中应用 `savedAnchor.topOffsetPx` 并释放 `programmaticScrollRef`；补充单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/ChatPane.tsx`（向 `ChatMessageCard`/`ToolCallsFold`/`ToolCallItemView` 透传 `activeSearchQuery`/`searchHighlightQuery`，命中工具参数/输出/审阅原因自动展开 `expanded` 与 `argsExpanded`/`outputExpanded`，命中 Checkpoint 自动展开 `checkpointOpen`；全局搜索跳转严格等待 `sessionHydratedForId === activeSessionId` 后再消费 `nonce`；阅读锚点恢复改在 `scrollToMessageIndex(targetIdx, 'start', onSettled)` 回调内施加 `savedAnchor.topOffsetPx` 并释放 `programmaticScrollRef`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `ChatPane.tsx:662-695,1483-1493,3936-3978,4345-4360,7564` 工具输出/Checkpoint 搜索自动展开、全局跳转水合门控与阅读锚点 `onSettled` 恢复三项闭环；回归单测通过。
 
 ### RV-066：[P1-Core][D4] 看门狗「强制中止」`handleAbortTurn` 缺异常兜底，审批批量拒绝与看门狗恢复/重试存在跨会话锁污染
 
@@ -1130,7 +1130,7 @@
 - **修复方向**：
   - 为 `handleAbortTurn` 补 `try/catch` 与错误提示；将 `denyingAllApprovals`/`restartingStalledMode`/`retryingLastPrompt` 改为按 `sessionId` 维护的状态 + `ref` 锁，移除切会话强清逻辑，异步完成后从 store 读取最新 session 并在 `activeSessionIdRef.current === sessionId` 时再操作提示/滚底。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/ChatPane.tsx`（为 `handleAbortTurn` 补 `try/catch` 与错误反馈；将 `denyingAllApprovals`/`restartingStalledMode`/`retryingLastPrompt` 重构为按 `sessionId` 维护的状态 Map + 同步 `ref` 锁并移除切会话强清逻辑；异步完成后从 store 读取最新 session 并在 `activeSessionIdRef.current === sessionId` 时再触发 `showChatNotice`/`isNearBottomRef`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `ChatPane.tsx:4743-4780,5774-5995` 已补全 `handleAbortTurn` 异常捕获，审批批量拒绝与看门狗恢复/重试全面按 `sessionId` 隔离并读取最新会话态；回归单测通过。
 
 ### RV-067：[P1-Core][D5] `chatStoreFactory` 会话缓存与 `attachmentPreviewCache` 缺清理/字节上限及清空代际守卫，长程运行持续涨内存
 
@@ -1143,7 +1143,7 @@
   1. 在 `chatStoreFactory` 增加 `evictSessions(removedIds)`（在删会话/prune 时调用）与非活跃会话 `messagesBySession` 有界 LRU 裁剪；
   2. 为 `attachmentPreviewCache` 增加 `cacheEpoch`、近似总字节上限（如 64MB）与 `evictSessionAttachmentPreviews(sessionId)`，并在 `resetAllWorkspaceStores` 与删会话时接入清理；补充回归单测。
 - **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatStoreFactory.ts`（新增 `evictSessions`/`pruneSessions` 清理全部会话态与闭包 Map/Set，并为非活跃 `messagesBySession` 增加默认 40 会话有界 LRU 淘汰且保护活跃/待审批会话）、`src/renderer/utils/attachmentPreviewCache.ts`（新增 64MB 总字节上限、`blob:` URL `revokeObjectURL` 回收、`cacheEpoch` + `sessionEpochs` 防清缓存/删会话后在途加载回写与 `evictSessionAttachmentPreviews`）、`src/renderer/stores/remoteHostStore.ts` + `src/renderer/components/ChatPane.tsx`（切主机重置调用 `clearSessionAttachmentPreviewCache()`，删会话同步调用 `useChatStore.pruneSessions` 与 `evictSessionAttachmentPreviews`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `chatStoreFactory.ts:360-434`、`attachmentPreviewCache.ts:9-190`、`remoteHostStore.ts:44` 与 `ChatPane.tsx:2956-2959` 均已闭环内存有界淘汰、blob URL 释放、跨代回写拦截与删会话联动清理；回归单测通过。
 
 ### RV-068：[P1-NonCore][D7] `ModelPickerPopover` 与 `ComposerPlusMenu`/`PromptComposer` 弹窗键盘 `Enter` 拦截越界
 
@@ -1157,7 +1157,7 @@
 - **修复方向**：
   - `ModelPickerPopover` 仅在焦点位于主列表选项或搜索框时拦截 `Enter`；`PromptComposer` 在 `<textarea>` `onFocus`/`onClick` 关闭 `openPopover`，为 `window` 级监听补 IME 守卫与可编辑区隔离，并随 `items` 修正 `ComposerPlusMenu` 的 `highlightIdx`。
 - **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/ModelPickerPopover.tsx`（根 `Enter` 仅对搜索框与主列表行生效，放行 Portal 子菜单/档位芯片/工具按钮）、`src/renderer/components/ComposerPlusMenu.tsx`（随 `items` 同步修正 `highlightIdx`，`window` 键盘监听补 IME 与可编辑区隔离）、`src/renderer/components/PromptComposer.tsx`（`<textarea>` 聚焦/点击关闭 `openPopover`，模式弹出层 `window` 监听补 IME 与可编辑区隔离）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证三处弹窗键盘拦截范围、可编辑区隔离、IME 守卫与 `highlightIdx` 同步修正全部落地；回归单测通过。
 
 ### RV-069：[P1-NonCore][D1] 运行中 Steer 模式未将工作台斜杠命令分流至追问队列，且队列单条模型选择器未解析 `<model>::<effort>`
 
@@ -1171,7 +1171,7 @@
 - **修复方向**：
   - Steer 提交前检测 `parseQueuedSlashCommand(value)` 命中工作台命令时强制转入 `onEnqueue?.()`；队列模型面板改用 `resolveSelectedModelOption` 解析基础模型与 `thoughtLevels`。
 - **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/PromptComposer.tsx`（新增 `dispatchSteerOrSlashQueue` 将 Steer 路径命中 `parseQueuedSlashCommand(value)` 的工作台命令自动分流至 `onEnqueue`；队列单条模型面板改用 `resolveSelectedModelOption` 解析 `<model>::<effort>` 恢复 Codex 思考档下拉并避免误清）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `PromptComposer.tsx:1723-1731,1962,2010,3318,3578,4472` 三处 Steer 入口统一分流工作台斜杠命令，队列单条模型解析复用 `resolveSelectedModelOption`；回归单测通过。
 
 ### RV-070：[P1-NonCore][D4] `SwitchEngineModal` 确认/提交与 `ChatPane` 分叉/导出缺少并发防重入与跨会话守卫
 
@@ -1185,7 +1185,7 @@
 - **修复方向**：
   - 分别为重新生成、切引擎提交、分叉与导出补齐同步防重入锁与会话/开窗状态守卫，并在关窗后错误改走 `pushToast`。
 - **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/SwitchEngineModal.tsx`（补齐 `regeneratingRef`/`submittingRef`/`openRef`/`sessionIdRef` 并发与过期守卫，关窗后异常改走 `pushToast`）、`src/renderer/components/ChatPane.tsx`（`handleEngineSwitched` 在刷新切会话后再关窗；`handleExport` 加 `exportingRef` 锁与跨会话通知分流；`handleForkFromMessage` 加 `forkingRef` 锁且切离原会话后不强切当前视图）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `SwitchEngineModal.tsx:91-285` 与 `ChatPane.tsx:6407-6644` 并发锁、过期守卫与跨会话反馈分流全部落地；回归单测通过。
 
 ### RV-071：[P1-NonCore][D5] `extractThinkingPreview` 流式思考期 $O(N^2)$ 全文分割退化，`followUpQueueStore` 延迟标记 `observedRunningSessions` 遗留脏态
 
@@ -1199,7 +1199,7 @@
 - **修复方向**：
   - `extractThinkingPreview` 改为从末尾反向扫描截取最后一条非空行（均摊 $O(1)$）；`dispatchQueuedItem` 改为发送前预标记运行态（失败则删除）或仅在 `deps.isSessionSending(sessionId)` 仍为真时标记。
 - **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatProcessSummary.ts`（`extractThinkingPreview` 改为末尾反向行扫描，由 $O(N^2)$ 降至均摊 $O(1)$）、`src/renderer/utils/followUpQueueStore.ts`（`dispatchQueuedItem` 发送前预标记 `observedRunningSessions` 并在失败/异常时清理，杜绝快回合完成残留脏运行态）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `chatProcessSummary.ts:46-70` 反向扫描兼容 CRLF/LF/空行/列表前缀达均摊 $O(1)$，`followUpQueueStore.ts:840-852` 预标记并在失败/异常分支清理；回归单测通过。
 
 ### RV-072：[P2][D7] 对话中栏组件次级交互与状态卫生汇总（`SideChatDrawer`、`PromptComposer`、`ChatPane`、`AgentQuestionDock`、`TurnMinimapRail`、`ComposerCompletionPopup`）
 
@@ -1247,7 +1247,7 @@
   2. 为 `TerminalSessionHost` 增加 `disposed` 校验保护异步 `copySelection`/`pasteClipboard`，为 `writeTerminal`/`resizeTerminal` 补 `.catch(() => {})`，并在 `dispatchGlobalTerminalEvent` 对回调加快照与 `try/catch`；
   3. 将 `updateFontSize` 持久化副作用移出 `setFontSize` 更新器，为新建/重启/关闭补同步 ref 锁与 `mountedRef` 保护，为重命名输入补 `skipBlurCommitRef`，并用稳定空数组常量稳定 `terminals` 引用；补充回归单测。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/TerminalPanel.tsx`（`modalEscapeStack` 注册与搜索框自动聚焦均纳入 `visible` 门控；`dispatchGlobalTerminalEvent` 改为快照遍历 + `try/catch` 隔离；`copySelection`/`pasteClipboard`/`performFit` 核验 `xtermRef.current === term` 并为 `copySelection`/`resizeTerminal`/`writeTerminal` 补 `.catch`；持久化字号副作用移出 `setFontSize` 更新器；新增 `creatingRef`/`restartingRef`/`closingIdsRef`/`skipBlurCommitRef` 与 `mountedRef` 保护；以模块级 `EMPTY_TERMINALS` 稳定空数组引用）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `TerminalPanel.tsx:104-143,203-241,421-470,714-780,994-1022` 已将 `modalEscapeStack` 与聚焦收口至 `visible`、全量隔离事件广播与异步 xterm/PTY 调用、移出字号更新器副作用并补齐并发 ref 锁与稳定空数组；回归单测通过。
 
 ### RV-075：[P1-Core][D4] `RightWorkbench` 对 `CodeMirrorDiffView` 与 `ReadOnlyCodePreview` 仅用无项目前缀的 `activeTab.id` 作 `key`，跨项目同名文件切换串用滚动位与未保存批注草稿
 
@@ -1261,7 +1261,7 @@
 - **修复方向**：
   - 在 `RightWorkbench.tsx:3048, 3106, 3174` 将组件 `key` 统一改为 `` `${selectedProject.id}:${activeTab.id}` ``（同时在 `CodeMirrorDiffView` 的重置效应依赖中补入 `projectId` 作为纵深防御），并补充跨项目同名文件切换回归单测。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/RightWorkbench.tsx`（`ReadOnlyCodePreview`、Commit Diff 与 Live Diff 三处挂载均改用 `` key={`${selectedProject.id}:${activeTab.id}`} ``）、`src/renderer/components/CodeMirrorDiffView.tsx`（重置效应依赖补入 `projectId` 并同步清空 `actionError`）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `RightWorkbench.tsx:3212,3270,3338` 三处组件挂载均采用 `${selectedProject.id}:${activeTab.id}` 复合键，`CodeMirrorDiffView.tsx:656-665` 重置效应依赖包含 `projectId` 且清空 `actionError`；回归单测通过。
 
 ### RV-076：[P1-Core][D1] `CodeMirrorDiffView` 批注编辑每键重推 `modalEscapeStack` 抢焦点且 IME `Esc` 误删草稿，隐藏/浮层态快捷键越界且确认类高危操作缺并发锁
 
@@ -1282,7 +1282,7 @@
   3. 将 `confirmAction` 纳入同步 `actionInFlightRef` 防重入保护并通过最新 ref/代际校验防过期闭包写回，仅在进入 `runAction` 后设置 pending hunk ref；
   4. 将两处 `editorView.dispatch(...)` 移出 `setFindActiveIndex` 状态更新器；补充回归单测。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/CodeMirrorDiffView.tsx`（以 `isCommentComposerOpen` 与 `commentComposerTargetKey` 拆分 Escape 栈与聚焦效应；新增 `commentComposingRef` 与 IME `Escape` 双层阻断；在 `handleKeyDown` 入口加 `isDiffRootVisible` 守卫并在切文件/Tab/Esc/F7 分支加 `!reviewPopoverOpen && !isCommentComposerOpen`；新增 `runConfirmedAction` 将 `confirmAction` 纳入 `actionInFlightRef` 并核验 `projectId`/`relPath`/`baselineSource`/`baselineSha256`/`diskSha256` 最新态；为 `runAction` 增 `onStart` 回调延后写入 pending hunk ref；将 `editorView.dispatch` 移出 `setFindActiveIndex` 更新器）、`src/renderer/components/RightWorkbench.tsx`（`ReadOnlyCodePreview` 将 `editorView.dispatch` 移出 `setFindActiveIndex` 更新器）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `CodeMirrorDiffView.tsx:549-552,684-706,1346-1392,1469-1635,2322,2375-2400,2910` 与 `RightWorkbench.tsx:1471-1489` 已完整闭环稳定 Escape 栈、IME `Escape` 双重拦截、隐藏/弹窗态快捷键隔离、两处高危确认操作 `runConfirmedAction` 并发与过期校验及消除更新器 `dispatch` 副作用；回归单测通过。
 
 ### RV-077：[P1-Core][D4] Diff 审阅批注跨窗回发存在「先删后插」丢批注竞态与 `localStorage` 覆写，同窗回发缺结果反馈与并发锁，且缺主机隔离与清零确认
 
@@ -1300,7 +1300,7 @@
   2. 为 `pendingComposerAction` 改为队列或附送达回执 Promise，为 `CodeMirrorDiffView` / `RightWorkbench` / `DetachedWorkbenchShell` 所有批注回发入口补同步 ref 防重入锁、`disabled` 态与 `catch` 提示；
   3. 为 `diffReviewCommentsStore` 接入 `subscribeDraftClear` 与主机命名空间隔离，为「清空全部」补 `confirmAction` 二次确认；补充回归单测。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/diffReviewCommentsStore.ts`（所有写操作基于最新 storage 增量合并避免双窗覆写；新增 FIFO 队列 + `dispatchComposerAction`/`resolveComposerAction` 异步回执与超时保护；接入 `resolveHostScopedStorageKey`/`subscribeHostStorageNamespaceChange`/`subscribeDraftClear` 与 `reloadFromStorage`/`reset`）、`src/renderer/components/DetachedWorkbenchShell.tsx` + `src/renderer/components/RightWorkbench.tsx`（跨窗 `insert` 不再提前盲删，由主窗写入草稿后删除并通过 storage 同步；同窗改走 `dispatchComposerAction` 按真实结果返回；文件树与 diff-hub 胶囊按钮加 `disabled` 与 `dispatchingCommentsRef` 防重入锁）、`src/renderer/App.tsx`（主窗 `insert` 定位会话失败弹警告 Toast）、`src/renderer/components/ChatPane.tsx`（所有分支调用 `resolveComposerAction` 回传结果并补 `try/catch`）、`src/renderer/components/CodeMirrorDiffView.tsx`（回发补 `dispatchingCommentsRef` + `catch` Toast；「清空全部」补 `confirmAction` 二次确认与 `clearingCommentsRef` 锁）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证跨窗 `DetachedWorkbenchShell.tsx:106-118` → `App.tsx:709-743` → `ChatPane.tsx:2587-2690` → `diffReviewCommentsStore.ts:380-515` 全链路形成增量合并、主窗落盘后再删、同窗回执队列、并发锁与「清空全部」二次确认闭环，且 `DIFF_REVIEW_COMMENTS_STORAGE_KEY` 与主机命名空间/登出清理一致；回归单测通过。
 
 ### RV-078：[P1-Core][D4] `RightWorkbench` 按需恢复 `rehydrateDiffTab` 随任意会话更新反复重触发请求风暴，且实时 Diff 自动刷新缺取消守卫与外层异常捕获
 
@@ -1316,7 +1316,7 @@
   1. 以当前项目排序会话 ID 签名字符串稳定 `validProjectSessionIds` 引用，在按需恢复效应中仅在目标标签变化或用户显式点击「重试」（`rehydrateNonce`）时清空 `rehydrateError` 并避免因无关 `diffViewByKey` 变更重复重发在途请求；
   2. 为 L2127-2173 自动刷新效应增加 `let cancelled = false` 守卫（cleanup 置 `true`）与 `.catch(() => {})`；补充回归单测。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/RightWorkbench.tsx`（以 `selectedProjectSessionIdsKey` 稳定 `validProjectSessionIds` 引用；提取 `activePreviewReady`/`activeDiffReady`/`rehydrateTargetKey`/`rehydrateAttemptKey` 与 `failedRehydrateAttemptRef`，去除整个 `fileContentByPath`/`diffViewByKey` 依赖杜绝报错风暴与在途重复重发；实时 Diff 自动刷新补 `let cancelled = false` 清理守卫与外层 `.catch(() => {})`）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `RightWorkbench.tsx:2054-2064,2235-2287,2531-2659` 已稳定 `validProjectSessionIds`、基于 `rehydrateAttemptKey` 与 `failedRehydrateAttemptRef` 消除失败重拉风暴，并为实时 Diff 自动刷新补齐 `cancelled` 守卫与外层 `.catch()`；回归单测通过。
 
 ### RV-079：[P1-Core][D3] `VcsPanel` 批量 Undo 在首项缺 `trashPath` 时直接抛错锁死后续有效备份恢复，核心写操作缺并发锁，且 Undo 未受远端策略门禁
 
@@ -1334,7 +1334,7 @@
   2. 为 `handleCommit`/`requestSafeDiscard`/`handleUndoDiscard` 增加同步 `inFlightRef` 并发锁（覆盖 `confirmAction` 阶段）与 `mountedRef` 保护；
   3. 将 `VcsPanel` Undo 与 `CodeMirrorDiffView` Session Diff Undo 统一对齐 `!allowRevert` / `!caps.canDiscardOrRevert` 策略门禁，并为提交框补 `composingRef` + `keyCode === 229` 守卫；补充回归单测。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/vcsUiHelpers.ts`（新增纯异步编排 `runUndoDiscardBackups` 跳过无 `trashPath` 条目继续还原有效备份并仅保留未还原有效项）、`src/renderer/components/VcsPanel.tsx`（接入 `runUndoDiscardBackups`；新增 `writeActionInFlightRef` 覆盖 `confirmAction` 与 `mountedRef` 守卫；Undo 按钮与处理器接入 `caps.canDiscardOrRevert` 策略门禁；提交框补 `commitComposingRef` + `e.keyCode === 229` IME 守卫）、`src/renderer/components/CodeMirrorDiffView.tsx`（Session/VCS Undo 快捷键、`runUndoAction` 与底栏按钮统一收口至 `!allowRevert` 门禁）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `vcsUiHelpers.ts:524-567`、`VcsPanel.tsx:1360-1445,1649-1665` 与 `CodeMirrorDiffView.tsx:1394-1402,1551` 完整实现缺 `trashPath` 跳过续还、写操作同步锁与卸载守卫、前后端远端 Undo 策略对齐（匹配 `RV-036`）及提交框 IME 守卫；回归单测通过。
 
 ### RV-080：[P1-Core][D6] `codeMirrorShared.normalizeDocNewlines` 未规范化独立 `\r`，导致含 `\r` 文件在 CM6 Diff/预览中反复触发伪增量替换与查找行号错位
 
@@ -1346,7 +1346,7 @@
 - **修复方向**：
   - 将 `normalizeDocNewlines` 与 `stripBomAndNormalizeNewlines` 统一改为 `.replace(/\r\n?/g, '\n')`，并补充含独立 `\r` 与混合换行文件的单测覆盖。
 - **修复记录**：`R1.F3` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/codeMirrorShared.ts`（`normalizeDocNewlines` 与 `stripBomAndNormalizeNewlines` 统一改为 `.replace(/\r\n?/g, '\n')`，`findTextMatchesInDoc` 行号扫描亦兼容独立 `\r`）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `codeMirrorShared.ts:10-17,76-82` 完整规范化独立 `\r` 与 `\r\n`，与 CM6 内部行切分语义及查找行号计数完全一致；回归单测通过。
 
 ### RV-081：[P1-NonCore][D1] `ReadOnlyCodePreview` 从 Markdown/CSV 渲染态跳行切回源码态遗漏行高亮脉冲，且相对 Markdown 链接按项目根解析并静默吞错
 
@@ -1360,7 +1360,7 @@
 - **修复方向**：
   - 将 `isSourceView` 加入 L1368-1423 效应依赖（避免与 L1145-1168 重复消费 nonce），切离源码态时复位 `findOpen`；为预览内相对 Markdown 链接基于 `file.relPath` 所在目录规范化后再交给 `resolveWorkspaceLink`，失败时给轻量提示。
 - **修复记录**：`R1.F3` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/markdownLinkHelpers.ts` + `src/renderer/hooks/markdownLink.ts`（新增 `resolveRelativeMarkdownHref` 与 `baseFileRelPath` 选项，优先按当前文档目录解析相对链接并对非显式相对路径回退项目根）、`src/renderer/components/RightWorkbench.tsx`（`ReadOnlyCodePreview` 提取共享 `applyPreviewJumpAndPulse` 使非源码态切回源码态完整触发 1.2s 脉冲高亮并保留既有 P6 依赖守卫；切离源码态自动关闭 `findOpen` 清高亮；Markdown 点击传 `baseFileRelPath` 且失败弹警告 Toast）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `markdownLinkHelpers.ts` 相对目录解析与根回退路径规范（禁止越出仓库根）、`RightWorkbench.tsx:1168-1318` 切源码保留 1.2s 脉冲高亮且切离源码关闭查找条、链接失败弹警告 Toast；回归单测通过。
 
 ### RV-082：[P1-NonCore][D7] `RightWorkbench` 与 `VcsPanel` 多处打开预览/Diff 与刷新目录树调用缺失错误捕获反馈
 
@@ -1371,7 +1371,7 @@
 - **修复方向**：
   - 封装统一的带错误 Toast 兜底的 `safeOpenPreview` / `safeOpenDiff` 回调，并为 `handleRefresh` 补 `.catch(...)` 提示。
 - **修复记录**：`R1.F3` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/RightWorkbench.tsx`（`VirtualizedFileTree.handleRefresh` 补 `.catch` Toast 与 `mountedRef` 保护；封装 `safeOpenFilePreview`/`safeOpenDiffTab` 覆盖全部预览/Diff 入口）、`src/renderer/components/VcsPanel.tsx`（封装 `handleOpenWorkingDiff` 统一为 Status 与 Blame 入口补 `.catch` Toast）；回归测试：`tests/r1-f3-renderer-workbench-diff-vcs-terminal-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `RightWorkbench.tsx:2191-2219` 及各预览/Diff 入口与 `VcsPanel.tsx:1616,1843` 均经统一 `.catch` Toast 兜底；回归单测通过。
 
 ### RV-083：[P2][D5] 右侧工作台与 Diff/VCS 辅助模块次级性能与边界卫生汇总（`RightWorkbench`、`VcsPanel`、`CodeMirrorDiffView`、`codeMirrorShared`、`diffTabLru`）
 
@@ -1402,7 +1402,7 @@
   2. 为 `ProbeService` / `refreshProbe` 增加只读候选 `svnPathOverride` 参数（或独立只读验证方法），禁止「快速验证 SVN」临时修改持久化 `settings.json`；
   3. 为异步加载补 `seq` + `mountedRef` 守卫，为保存/恢复/清理/确认弹窗补同步 `inFlightRef` 锁；将 `isProjectDefaultsDirty` 纳入 `hasAnyDirty` 并在跳转向导/导入前检查脏状态；补全 `try/catch` 与审批输入框 IME 守卫及回归单测。
 - **修复记录**：`R1.F3b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/shared/transport.ts`、`src/core/services/PatchbayCore.ts`、`src/core/gateway/LocalGatewayServer.ts`（为 `probeEnvironment` 增加向后兼容只读 `svnPathOverride` 且在远端网关剥离参数防越权）、`src/renderer/transport/{ElectronIpcTransport,WebSocketTransport}.ts`、`src/renderer/components/SettingsModal.tsx`（增加 `doctorAttemptedRef` + `!doctorError` 切断 Doctor 失败重试风暴；「快速验证 SVN」改走只读 `probeEnvironment({ svnPathOverride })` 零写盘；为加载链路补 `seq`/`mountedRef`/主机切换守卫；补全保存/恢复/清理/审批规则/切换导航/浏览同步 `inFlightRef` 锁与错误捕获；`isProjectDefaultsDirty` 纳入 `hasAnyDirty` 并保护向导/导入跳转；审批规则输入框补 `ruleComposingRef` + `keyCode===229` IME 守卫）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证端到端链路：`registerIpc.ts:31,817` 透传本地 `probeEnvironment(options)`、`LocalGatewayServer.ts:412-413` 强制剥离远端参数防任意路径探针、`PatchbayCore.ts:864-871` 只读探测零写盘、`SettingsModal.tsx:739-744,991,1507-1552,1585-1865,3056-3068` 彻底切断 Doctor 失败循环并补齐并发锁/脏保护/IME 守卫；回归单测通过。
 
 ### RV-085：[P0][D7] `pluginDockHelpers.validatePluginEntryInput` 对 `file://` URL 调用 `decodeURIComponent` 缺异常保护导致渲染白屏崩溃，且放行 `file:////` UNC 与弹窗操作缺并发/脏保护（R1.8 由 `P1-Core` 上调，命中 Spec 1.1 `P0.3`）
 
@@ -1419,7 +1419,7 @@
   1. 在 `validatePluginEntryInput` 中以 `try/catch` 包裹 `decodeURIComponent` 并拦截 `parsed.pathname.startsWith('//')` 的 `file:////` UNC 变体；
   2. 在 `PluginManageModal` 中为所有异步操作补同步锁与错误处理反馈，「唤醒」前若 `isFormDirty` 经由 `handleRequestClose()` 确认；补充 `URIError` 与 `file:////` 回归单测。
 - **修复记录**：`R1.F3b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/pluginDockHelpers.ts`（`validatePluginEntryInput` 用 `try/catch` 包裹 `decodeURIComponent` 杜绝 `URIError` 崩溃，并在解码前后双重拦截 `file:////` / `\\` UNC 变体）、`src/renderer/components/GlobalPluginDock.tsx`（为关闭确认/删除/移动/提交/浏览/保存休眠策略/行操作补 `actionInFlightRef` + `mountedRef` 与错误反馈；「唤醒」走 `handleWakePlugin` 先经脏表单确认）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `pluginDockHelpers.ts:187-208` 彻底兜住畸形百分号 `URIError` 并双重拒绝 `file:////` 与解码后 `\\` UNC 变体，`GlobalPluginDock.tsx:511-751` 全量补齐 `actionInFlightRef`/`mountedRef`/错误反馈与 `handleWakePlugin` 脏表单确认；回归单测通过。
 
 ### RV-086：[P1-Core][D4] `RemoteGatewaySettings` 混用非响应式传输判断、首挂载双发无 `seq`/卸载守卫、配对发码/启停/吊销缺并发锁且外部更新覆写未保存草稿
 
@@ -1437,7 +1437,7 @@
   2. 为启停网关/保存策略/生成配对码/吊销设备引入同步 `inFlightRef` 并发锁，停止网关先 `stopGateway()` 成功后再同步 `enabled: false`；
   3. 仅在字段非脏或基准切换时同步草稿字段，避免覆写用户未保存输入；补充并发发码与状态同步单测。
 - **修复记录**：`R1.F3b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/RemoteGatewaySettings.tsx`（改用响应式 `useRemoteCapabilities().isRemote`；以 `prevCfgRef` 做字段级增量同步避免覆写未保存草稿；合并首挂载双发并为 `refreshAll`/`refreshTunnels`/`refreshAudit` 补 `seq` + `mountedRef`；启停/保存/发码/吊销加 `actionInFlightRef` 同步锁且吊销按钮绑定 `disabled={busy}`；停网关改为先 `stopGateway()` 成功后再写 `enabled: false`）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `RemoteGatewaySettings.tsx:139,195-355,424-606` 响应式模式判定、字段级防覆写同步、首挂载单发 + `seq`/`mountedRef`、统一 `actionInFlightRef` 锁及先 `stopGateway()` 后持久化 `enabled: false` 全部闭环；回归单测通过。
 
 ### RV-087：[P1-Core][D4] 副机配对无前端超时可锁死 `RemoteHostConnectView`，且提交/移除缺并发锁与异常捕获、重命名缺 IME 守卫（注：`remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050`）
 
@@ -1452,7 +1452,7 @@
   1. 为 `remoteHostHelpers.exchangePairingCode` 增加 `AbortController` + `12s` 超时控制（与 `RV-007` 主进程超时对齐）；
   2. 为 `handleSubmitPair`/`handleRemoveProfile`/`switchToLocal` 按钮调用补同步 `inFlightRef` 锁与错误捕获，为别名重命名框补 IME 守卫与 `modalEscapeStack` 集成；补充超时与并发锁回归单测。
 - **修复记录**：`R1.F3b` 已修复（置 `fixed-pending-verify`；原 `remoteHostStoreFactory.ts:366-432` 回滚项已由 `R1.F2` 随 `RV-050` 修复）。变更文件：`src/renderer/utils/remoteHostHelpers.ts`（`exchangePairingCode` 新增 `AbortController` + `12_000ms` `Promise.race` 双路径超时与统一中文超时报错）、`src/renderer/components/RemoteHostConnectView.tsx`（补 `submitInFlightRef`/`removeInFlightRef`/`switchInFlightRef` 并发锁与异常提示，内联重命名补 `renameComposingRef` + `keyCode===229` IME 守卫与 `pushModalEscape` 集成）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `remoteHostHelpers.ts:291-353` 对 `fetch` 与 `desktopPair` 双路径均实施 `12_000ms` `Promise.race` + `AbortController` 超时保护，`RemoteHostConnectView.tsx:92-235,354-376,658-785` 并发锁、切回本地错误兜底与重命名 IME/Esc 栈全部落地；回归单测通过。
 
 ### RV-088：[P1-Core][D6] 移动端 `MobileChatTab` 纯图片发送按钮被错误禁用、`waiting-approval` 态缺强停入口且操作缺并发锁；`MobileChangesTab` 加载中折叠致 `diffLoading` 永久卡死
 
@@ -1472,7 +1472,7 @@
   2. 在 `MobileChangesTab.tsx:287, 347` 递增 `diffReqCounter` 取消在途请求时同步执行 `setDiffLoading(false)`；
   3. 在 `RemotePairingGate.teardownTransport` 中统一清理所有本地业务持久化草稿/缓存键；补充移动端纯图发送、折叠复位 `diffLoading` 与强停可用性回归单测。
 - **修复记录**：`R1.F3b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/mobile/MobileChatTab.tsx`（发送按钮改判 `(!draft.trim() && attachments.length === 0) || readOnlyDegraded`；新增 `canStopTurn` 覆盖 `waiting-approval` 与待审批态暴露强停入口；补 `sendInFlightRef`/`approvalInFlightRef`/`abortInFlightRef`/`forceStopInFlightRef`/`forkInFlightRef`、切会话清 `approvalBusyId`、`keyCode===229` IME 守卫、`resumeSession` `.catch` 与分叉归属校验）、`src/renderer/mobile/MobileChangesTab.tsx`（切范围/折叠文件同步 `setDiffLoading(false)`，折叠提交同步清理 `commitDiffLoadingRev`）、`src/renderer/mobile/MobilePwaShell.tsx`（`selectSession` 补 `.catch`）、`src/renderer/mobile/RemotePairingGate.tsx`（`handleSubmitPairing` 补 `submittingRef` 锁）与 `src/renderer/utils/composerHelpers.ts`（`clearPersistedDrafts` 统一清除全部 5 类业务缓存键及其主机命名空间变体）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 对抗复审**打回 `open`**（缺口位于零残留登出清缓存链路与回归测试）。`MobileChatTab.tsx`、`MobileChangesTab.tsx`、`MobilePwaShell.tsx` 与 `RemotePairingGate.tsx` 的移动端交互/并发/折叠修复均已核验通过；但 `src/renderer/utils/composerHelpers.ts:409-415` 中 `PERSISTED_BUSINESS_STORAGE_KEYS` 硬编码错了 5 个持久化键中的 3 个——写为 `'patchbay.followUpQueues.v1'`（真实键 `FOLLOW_UP_QUEUE_STORAGE_KEY = 'patchbay.composer.followupQueue.v1'`）、`'patchbay.promptStashes.v1'`（真实键 `PROMPT_STASH_STORAGE_KEY = 'patchbay.composer.promptStash.v1'`）与 `'patchbay.sideChatThreads.v1'`（真实键 `SIDE_CHAT_THREADS_STORAGE_KEY = 'patchbay.sideChat.threads.v1'`），导致 `clearPersistedDrafts()` 无法直接清除上述 3 类键及其所有 `::*` 主机命名空间残留（若对应 store 模块未初始化或存在历史多主机键将滞留于 `localStorage`）。同时 `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts:199-235` 遍历 `PERSISTED_BUSINESS_STORAGE_KEYS` 自证形成同义反复假绿。**待 Round 2 补修**：将 `PERSISTED_BUSINESS_STORAGE_KEYS` 修正为 5 个真实键名，并在回归测试中直接导入各 Store 导出的 5 个 `*_STORAGE_KEY` 常量校验 1:1 相等与登出全清。
 
 ### RV-089：[P1-Core][D7] CSS 堆叠上下文锁死与特异性冲突：输入区弹出层被上方浮层遮挡、模型子菜单 `z-index:9999` 越级、强停红底被 `:hover` 抹除及 8 处未定义暗色变量失效
 
@@ -1493,7 +1493,7 @@
   3. 提高 `.mobile-force-stop-btn.is-armed` 与 `:hover` 规则特异性（如 `button.mobile-force-stop-btn.is-armed, button.mobile-force-stop-btn.is-armed:hover:not(:disabled)`），保护危险二段确认高亮态；
   4. 统一修正全部未定义 CSS 变量引用（`--yellow` → `--amber`、`--tone-warning-*` → `--tone-warn-*`、`--font-mono` → `--mono`，并在 `:root` 补齐 `--text-3`、`--radius-xs`、`--amber-soft`）；新增 CSS 变量完整性与 z-index/特异性单测守卫。
 - **修复记录**：`R1.F3b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/styles.css`（`.composer-dock` 提至 `calc(var(--z-popover) + 2)`、窄屏 `.side-chat-drawer` 提至 `calc(var(--z-popover) + 10)`、`.model-picker-submenu` 收敛为 `calc(var(--z-popover) + 15)`；提升 `button.mobile-force-stop-btn.is-armed` 及 `:hover:not(:disabled)` 特异性；`:root` 补齐 `--text-3`/`--amber-soft`/`--radius-xs` 并修正 `--yellow`→`--amber`、`--font-mono`→`--mono`、`--tone-warning-*`→`--tone-warn-*`）、`src/renderer/components/RemoteGatewaySettings.tsx`（修正 `--tone-warning-text`→`--tone-warn-text`）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`（含全量无未定义 CSS 变量守卫）。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `styles.css:49-56` `--z-popover: 65`，堆叠序清晰为 `.scroll-to-bottom-btn(20) < .turn-rail-anchor/.chat-selection-toolbar(65) < .composer-dock(67) < 窄屏 .side-chat-drawer(75) < .model-picker-submenu(80) < --z-drawer(850)/--z-modal(900)/--z-confirm(960)/--z-toast(1150)/--z-menu(1200)`；`button.mobile-force-stop-btn.is-armed:hover:not(:disabled)` 特异性胜过全局 `button:hover:not(:disabled)`；全仓 `.css`/`.tsx`/`.ts` 零未定义暗色变量（单测全量扫描通过）。
 
 ### RV-090：[P1-Core][D8] 核心安全与主进程测试守卫存在严重覆盖盲区与假绿风险：`security-and-build-smoke` 漏检 `sandbox:true` 且无构建产物静默早退、主进程/IPC 零运行时单测、`terminal-manager` 覆测极薄
 
@@ -1521,7 +1521,7 @@
 - **修复方向**：
   - 改用 `Promise.allSettled` 将报表账本与配额刷新彻底解耦（仅首次打开或手动刷新时重拉配额）；无效日期分支递增 `requestSeqRef`；监听主机切换重置筛选与模型列表；为 `handleExport` 补同步锁。
 - **修复记录**：`R1.F3b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/UsageReportModal.tsx`（以 `Promise.allSettled` 与 `quotasLoadedRef` 将配额探测与 SQLite 账本解耦；无效日期分支递增 `requestSeqRef` 并复位 `loading`；监听 `hostSessionKey` 切换重置筛选/模型表/缓存；`handleExport` 补 `exportInFlightRef` 锁与 `mountedRef`）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `UsageReportModal.tsx:155-296` 已解耦配额与账本、无效日期作废在途请求、切主机清筛选与模型缓存并保护导出并发；回归单测通过。
 
 ### RV-092：[P1-NonCore][D1] `CliHistoryImportModal` 筛选与提交范围不一致、关窗未作废扫描；`OnboardingWizardModal` IDE 探测竞态覆写手选预设与向导跳转异常
 
@@ -1536,7 +1536,7 @@
   - `CliHistoryImportModal` 将提交范围对齐可见已选项（或显式提示隐藏已选数并允许一键清空）、关窗作废 `scanSeqRef` 并重置筛选、补同步锁与 `try/catch`；
   - `OnboardingWizardModal` 为 IDE 探测补 `seq` 与 `ideTouched` 守卫、`handleSkip` 返回成功布尔控制设置中心打开、补 `cursor` 卡片与正确文案。
 - **修复记录**：`R1.F3b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/CliHistoryImportModal.tsx`（`selectedCandidates` 对齐 `visibleImportable`；关窗递增 `scanSeqRef` 并重置筛选与缓存；补 `pickInFlightRef`/`importInFlightRef` 与导入后重扫 `scanSeqRef` 守卫；`handleOpenImportedSession` 补 `try/catch` 并按实际会话归档态展开）、`src/renderer/components/OnboardingWizardModal.tsx`（补 `ideSeqRef`/`ideTouchedRef` 防止慢探测覆写手选预设；补 `cursor` 预设卡；`handleSkip` 返回成功布尔控制 `setSettingsOpen(true)`；浏览按钮补锁与 `try/catch`；`ModalShell` 传 `busy={saving || probing}`；修正指引文案为「设置 → 审阅与终端」）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `CliHistoryImportModal.tsx:199-420` 与 `OnboardingWizardModal.tsx:85-370` 筛选范围对齐、扫描作废、IDE 探测防覆写、跳过失败不叠开设置与 `cursor` 卡片/文案修正均已落地；回归单测通过。
 
 ### RV-093：[P1-NonCore][D6] 移动端 PWA 软键盘视口与灯箱安全区适配不足、窄屏聊天二级头溢出、`manifest.webmanifest` 锁竖屏冲突及多处触屏 `:hover` 粘滞
 
@@ -1550,7 +1550,7 @@
 - **修复方向**：
   - 将 `manifest.webmanifest:8` 调整为 `"orientation": "any"`（或移除硬锁定），补齐窄屏 `.mobile-chat-header-sub` 换行/滚动与条件安全区留白，扩展 `@media (hover: none)` 覆盖全部移动端按钮，并为灯箱/模态框迁移 `dvh` 与安全区内边距（视口适配同步接入 `visualViewport` 监听）。
 - **修复记录**：`R1.F3b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/mobile/mobileViewport.ts`（新增 `bindMobileVisualViewportHeight` 同步 `--mobile-vvh`）并接入 `MobilePwaShell.tsx`/`RemotePairingGate.tsx`、`src/renderer/mobile/mobile.css`（`.mobile-gate`/`.mobile-shell` 接入 `var(--mobile-vvh, 100dvh)`、`.mobile-chat-header-sub` 补 `flex-wrap: wrap`、条件化 `.mobile-shell.is-tabbar-hidden .mobile-composer` 底部安全区避免双倍留白、扩展 `@media (hover: none)` 覆盖全部移动按钮）、`src/renderer/styles.css`（`.modal-backdrop`/`.modal-card`/灯箱迁移 `dvh`/`--mobile-vvh` 与 `safe-area-inset-*`）、`src/renderer/public/manifest.webmanifest`（`orientation` 改为 `any` 并补 `maskable` 图标声明）；回归测试：`tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V2` 复审。
+- **独立复审结论**：`R1.V2` 核验通过（`verified-closed`）。实证 `mobileViewport.ts:83-109`、`MobilePwaShell.tsx:122,227`、`RemotePairingGate.tsx:120-125`、`mobile.css`、`styles.css` 与 `manifest.webmanifest` 软键盘视口变量绑定/卸载清理、窄屏换行、条件安全区、触屏 hover 覆盖与横屏策略全部一致；回归单测通过。
 
 ### RV-094：[P2][D5] 弹窗、图表与辅助工具次级性能及边界卫生汇总（`TokenSpeedChart`、`tokenSpeedHelpers`、`settingsHelpers`、`usageReportHelpers`、`remoteHostHelpers`、`qrSvg`、`webview.d.ts`）
 
