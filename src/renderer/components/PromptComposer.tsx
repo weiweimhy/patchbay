@@ -92,7 +92,8 @@ import {
   isAcceptedImageFile,
   removeReferencedFileFromText,
   removeSlashTokenFromText,
-  resolveHistoryNavigation
+  resolveHistoryNavigation,
+  shouldHideAttachmentChipName
 } from '../utils/composerHelpers'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
@@ -128,6 +129,9 @@ import { ModelBrandIcon, ModelPickerPopover } from './ModelPickerPopover'
 import { ComposerSpeedPopover, SpeedMiniSparkBars } from './TokenSpeedChart'
 
 const SEND_KEY_PREF_STORAGE = 'patchbay.composer.sendOnEnter'
+const RUNNING_SEND_MODE_STORAGE = 'patchbay.composer.runningSendMode'
+
+export type RunningSendMode = 'steer' | 'enqueue'
 
 export interface SlashCommandItem {
   id: string
@@ -153,6 +157,16 @@ function readSendOnEnterPref(): boolean {
     return raw === '1'
   } catch {
     return true
+  }
+}
+
+function readRunningSendModePref(): RunningSendMode {
+  if (typeof window === 'undefined') return 'steer'
+  try {
+    const raw = window.localStorage.getItem(RUNNING_SEND_MODE_STORAGE)
+    return raw === 'enqueue' ? 'enqueue' : 'steer'
+  } catch {
+    return 'steer'
   }
 }
 
@@ -772,6 +786,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const browsingHistoryUneditedRef = useRef<boolean>(false)
 
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(readSendOnEnterPref)
+  const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>(readRunningSendModePref)
   const settingsSendOnEnter = useWorkspaceStore((s) => s.settings?.chatBehavior?.sendOnEnter)
   const settingsChatBehavior = useWorkspaceStore((s) => s.settings?.chatBehavior)
   const updateSettings = useWorkspaceStore((s) => s.updateSettings)
@@ -972,18 +987,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       window.requestAnimationFrame(() => textareaRef.current?.focus())
     })
   }, [openPopover])
-
-  const dismissCompletion = useCallback(() => {
-    setActiveToken(null)
-    setAtLoading(false)
-  }, [])
-
-  // Keep Escape available when focus is outside the textarea, without reordering
-  // the layer on every query edit.
-  const completionOpen = activeToken !== null
-  useEffect(() => {
-    if (completionOpen) return pushModalEscape(dismissCompletion)
-  }, [completionOpen, dismissCompletion])
 
   const selectModelId = useCallback(
     (modelId: string | null) => {
@@ -1491,6 +1494,24 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
   }
 
+  const selectRunningSendMode = (next: RunningSendMode) => {
+    setRunningSendMode(next)
+    try {
+      window.localStorage.setItem(RUNNING_SEND_MODE_STORAGE, next)
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const canUseSteerAction = Boolean(supportsSteer && onSteer && !editResendState)
+  const canUseEnqueueAction = Boolean(onEnqueue && !editResendState)
+  const canSwitchRunningMode = canUseSteerAction && canUseEnqueueAction
+  const effectiveRunningMode: RunningSendMode = canSwitchRunningMode
+    ? runningSendMode
+    : canUseSteerAction
+      ? 'steer'
+      : 'enqueue'
+
   const toggleSendOnEnter = () => {
     setSendOnEnter((prev) => {
       const next = !prev
@@ -1518,12 +1539,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
 
     // 1. Floating @context / /command / $skill menu keyboard navigation
-    if (activeToken && e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      dismissCompletion()
-      return
-    }
     if (activeToken?.kind === '@' && atLoading && activeToken.query.length > 0) {
       // Prevent accidental send of partial @query or selecting stale items while debounced search is in flight
       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -1600,26 +1615,42 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       }
     }
 
-    // 3. Send, Steer, or Enqueue shortcut (Shift+Enter always inserts newline; Alt+Enter enqueues while running)
+    // 3. Send, Steer, or Enqueue shortcut (Shift+Enter always inserts newline; Alt+Enter triggers the alternate running mode)
     if (e.key === 'Enter') {
       const hasModifier = e.ctrlKey || e.metaKey
       const hasQueueContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
-      const preferSteerWhileRunning = Boolean(supportsSteer && onSteer && !editResendState)
+      const preferSteerWhileRunning = effectiveRunningMode === 'steer' && canUseSteerAction
 
-      // Alt+Enter explicitly enqueues while running even when primary key steers
-      if (e.altKey && !hasModifier && !e.shiftKey && isSending && onEnqueue && !isCompacting) {
-        if (!hasQueueContent) return
+      // Alt+Enter explicitly triggers the opposite running mode when both are available (or the sole available one)
+      if (e.altKey && !hasModifier && !e.shiftKey && isSending && !isCompacting && !editResendState) {
+        const altTarget: RunningSendMode | null = canSwitchRunningMode
+          ? preferSteerWhileRunning
+            ? 'enqueue'
+            : 'steer'
+          : canUseEnqueueAction
+            ? 'enqueue'
+            : canUseSteerAction
+              ? 'steer'
+              : null
+        if (!altTarget || !hasQueueContent) return
         e.preventDefault()
         if (stagingCount > 0) {
           pushToast({
             id: 'composer-staging-send',
             tone: 'info',
-            message: '正在暂存图片附件，请稍候完成后再加入队列',
+            message:
+              altTarget === 'steer'
+                ? '正在暂存图片附件，请稍候完成后再补充'
+                : '正在暂存图片附件，请稍候完成后再加入队列',
             durationMs: 2400
           })
           return
         }
-        void onEnqueue()
+        if (altTarget === 'steer') {
+          if (!steeringInFlight) void onSteer?.()
+        } else {
+          void onEnqueue?.()
+        }
         return
       }
 
@@ -1642,16 +1673,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         } else if (isSending) {
           if (preferSteerWhileRunning && hasQueueContent) {
             if (!steeringInFlight) void onSteer?.()
-          } else if (onEnqueue && hasQueueContent) {
-            void onEnqueue()
+          } else if (canUseEnqueueAction && hasQueueContent) {
+            void onEnqueue?.()
           } else {
             pushToast({
               id: 'composer-busy-send',
               tone: 'info',
               message: preferSteerWhileRunning
-                ? '输入补充内容后可无损注入当前回合（Alt+Enter 加入待发队列）'
-                : onEnqueue
-                  ? '输入追问内容后可加入待发队列，或点击停止中断当前生成'
+                ? canUseEnqueueAction
+                  ? '输入补充内容后可无损注入当前回合（Alt+Enter 加入待发队列）'
+                  : '输入补充内容后可无损注入当前回合'
+                : canUseEnqueueAction
+                  ? canUseSteerAction
+                    ? '输入追问内容后可加入待发队列（Alt+Enter 补充当前轮），或点击停止中断当前生成'
+                    : '输入追问内容后可加入待发队列，或点击停止中断当前生成'
                   : '模型正在生成中，点击停止可中断或等待完成后发送',
               durationMs: 2600
             })
@@ -1682,7 +1717,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             if (!steeringInFlight) void onSteer?.()
             return
           }
-          if (!onEnqueue) return
+          if (!canUseEnqueueAction) return
           e.preventDefault()
           if (stagingCount > 0) {
             pushToast({
@@ -1693,7 +1728,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             })
             return
           }
-          void onEnqueue()
+          void onEnqueue?.()
           return
         }
         e.preventDefault()
@@ -2978,35 +3013,51 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
               {attachments.map((att) => {
                 const thumb = previewUrls[att.id]
+                const compactThumbOnly = shouldHideAttachmentChipName(att.fileName, Boolean(thumb))
                 return (
-                  <div key={att.id} className="composer-attachment-chip" title={att.fileName}>
+                  <div
+                    key={att.id}
+                    className={`composer-attachment-chip${compactThumbOnly ? ' is-thumb-only' : ''}`}
+                    title={
+                      compactThumbOnly ? `粘贴的图片 (${formatHandoffBytes(att.size)})` : att.fileName
+                    }
+                  >
                     <button
                       type="button"
                       className="composer-attachment-preview-trigger"
                       disabled={!thumb}
                       title={
                         thumb
-                          ? `点击查看大图：${att.fileName} (${formatHandoffBytes(att.size)})`
+                          ? compactThumbOnly
+                            ? `点击查看大图 (${formatHandoffBytes(att.size)})`
+                            : `点击查看大图：${att.fileName} (${formatHandoffBytes(att.size)})`
                           : att.fileName
                       }
+                      aria-label={compactThumbOnly ? '查看大图' : `查看大图 ${att.fileName}`}
                       onClick={() => {
                         if (thumb) setLightboxAttachmentId(att.id)
                       }}
                     >
                       {thumb ? (
-                        <img src={thumb} alt={att.fileName} className="composer-attachment-thumb" />
+                        <img
+                          src={thumb}
+                          alt={compactThumbOnly ? '粘贴的图片' : att.fileName}
+                          className="composer-attachment-thumb"
+                        />
                       ) : att.mimeType.startsWith('image/') ? (
                         <ImagePlus size={14} className="composer-attachment-fallback-icon" />
                       ) : (
                         <Paperclip size={14} className="composer-attachment-fallback-icon" />
                       )}
-                      <span className="ellipsis composer-attachment-name">{att.fileName}</span>
+                      {!compactThumbOnly && (
+                        <span className="ellipsis composer-attachment-name">{att.fileName}</span>
+                      )}
                     </button>
                     <button
                       type="button"
                       className="icon-btn icon-btn-sm"
                       title="移除附件"
-                      aria-label={`移除附件 ${att.fileName}`}
+                      aria-label={compactThumbOnly ? '移除粘贴的图片' : `移除附件 ${att.fileName}`}
                       onClick={() => onRemoveAttachment(att.id)}
                     >
                       <X size={12} />
@@ -3047,9 +3098,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             className="composer-textarea"
             placeholder={
               isSending
-                ? onEnqueue
-                  ? '正在生成中，可继续输入追问并加入待发队列（Shift+Enter 换行）…'
-                  : '正在生成中，可提前起草下一条指令…'
+                ? effectiveRunningMode === 'steer' && canUseSteerAction
+                  ? canUseEnqueueAction
+                    ? '正在生成中，输入补充指令注入当前回合（Alt+Enter 加入队列，Shift+Enter 换行）…'
+                    : '正在生成中，输入补充指令注入当前回合（Shift+Enter 换行）…'
+                  : canUseEnqueueAction
+                    ? canUseSteerAction
+                      ? '正在生成中，输入追问加入待发队列（Alt+Enter 补充当前轮，Shift+Enter 换行）…'
+                      : '正在生成中，可继续输入追问并加入待发队列（Shift+Enter 换行）…'
+                    : '正在生成中，可提前起草下一条指令…'
                 : quotes.length > 0
                   ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
                   : isCollaborationModeActive && activeCollaborationMode.command
@@ -3077,6 +3134,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 }
                 updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
               }
+            }}
+            onBlur={() => {
+              composingRef.current = false
             }}
             onCompositionStart={() => {
               composingRef.current = true
@@ -3299,10 +3359,50 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
               {isSending ? (
                 <div className="composer-running-actions">
-                  {supportsSteer && onSteer && !isCompacting && !editResendState && (
+                  {canSwitchRunningMode && !isCompacting && (
+                    <div
+                      className="composer-running-mode-switch"
+                      role="radiogroup"
+                      aria-label="运行中发送方式"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={effectiveRunningMode === 'steer'}
+                        className={`composer-running-mode-option is-steer${
+                          effectiveRunningMode === 'steer' ? ' is-active' : ''
+                        }`}
+                        title="补充当前轮 · 不中断正在执行的工具，下一步推理生效"
+                        aria-label="切换为补充当前轮"
+                        onClick={() => selectRunningSendMode('steer')}
+                      >
+                        <CornerDownRight size={12} aria-hidden="true" />
+                        {effectiveRunningMode === 'steer' && (
+                          <span className="composer-running-mode-label">补充</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={effectiveRunningMode === 'enqueue'}
+                        className={`composer-running-mode-option is-enqueue${
+                          effectiveRunningMode === 'enqueue' ? ' is-active' : ''
+                        }`}
+                        title="加入队列 · 等待本轮完整结束后开启下一轮"
+                        aria-label="切换为加入队列"
+                        onClick={() => selectRunningSendMode('enqueue')}
+                      >
+                        <ListPlus size={12} aria-hidden="true" />
+                        {effectiveRunningMode === 'enqueue' && (
+                          <span className="composer-running-mode-label">队列</span>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                  {!isCompacting && !editResendState && effectiveRunningMode === 'steer' && canUseSteerAction && (
                     <button
                       type="button"
-                      className="composer-steer-btn"
+                      className="composer-send-btn composer-steer-btn"
                       disabled={!canSteer}
                       title={
                         steeringInFlight
@@ -3310,43 +3410,43 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                           : stagingCount > 0
                             ? '正在暂存图片附件，请稍候完成后补充'
                             : !hasQueueableContent
-                              ? '输入补充约束或纠偏指令，不打断正在执行的工具，下一步推理生效'
+                              ? '补充当前轮：输入补充约束或纠偏指令，不打断正在执行的工具，下一步推理生效'
                               : sendOnEnter
-                                ? '补充当前轮 (Enter / Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效；Alt+Enter 加入队列'
-                                : '补充当前轮 (Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效；Alt+Enter 加入队列'
+                                ? `补充当前轮 (Enter / Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
+                                : `补充当前轮 (Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
                       }
                       aria-label="补充当前轮"
-                      onClick={() => void onSteer()}
+                      onClick={() => void onSteer?.()}
                     >
                       {steeringInFlight ? (
-                        <Loader2 size={13} className="spin" />
+                        <Loader2 size={14} className="spin" />
                       ) : (
-                        <CornerDownRight size={13} />
+                        <CornerDownRight size={14} />
                       )}
-                      <span className="composer-steer-label">补充当前轮</span>
                     </button>
                   )}
-                  {onEnqueue && !isCompacting && !editResendState && (
+                  {!isCompacting && !editResendState && effectiveRunningMode === 'enqueue' && canUseEnqueueAction && (
                     <button
                       type="button"
-                      className="composer-enqueue-btn"
+                      className="composer-send-btn composer-enqueue-btn"
                       disabled={!canEnqueue}
                       title={
                         stagingCount > 0
                           ? '正在暂存图片附件，请稍候完成后加入队列'
                           : !hasQueueableContent
-                            ? '输入追问内容或添加图片后可一键加入待发队列'
-                            : supportsSteer
-                              ? '加入待发队列 (Alt+Enter) · 等待本轮完整结束后开启下一轮'
+                            ? '加入队列：输入追问内容或添加图片后可一键加入待发队列'
+                            : canUseSteerAction
+                              ? sendOnEnter
+                                ? '加入队列 (Enter / Ctrl+Enter) · 等待本轮完整结束后开启下一轮；Alt+Enter 补充当前轮'
+                                : '加入队列 (Ctrl+Enter) · 等待本轮完整结束后开启下一轮；Alt+Enter 补充当前轮'
                               : sendOnEnter
-                                ? '加入待发队列 (Enter / Ctrl+Enter) · 当前引擎暂不支持运行中无损补充，将等待本轮结束后自动发送'
-                                : '加入待发队列 (Ctrl+Enter) · 当前引擎暂不支持运行中无损补充，将等待本轮结束后自动发送'
+                                ? '加入队列 (Enter / Ctrl+Enter) · 当前引擎暂不支持运行中无损补充，将等待本轮结束后自动发送'
+                                : '加入队列 (Ctrl+Enter) · 当前引擎暂不支持运行中无损补充，将等待本轮结束后自动发送'
                       }
                       aria-label="加入待发队列"
-                      onClick={() => void onEnqueue()}
+                      onClick={() => void onEnqueue?.()}
                     >
-                      <ListPlus size={13} />
-                      <span className="composer-enqueue-label">加入队列</span>
+                      <ListPlus size={14} />
                     </button>
                   )}
                   <button

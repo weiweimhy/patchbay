@@ -11,7 +11,11 @@ import {
   primeSessionAttachmentPreview
 } from '@renderer/utils/attachmentPreviewCache'
 import { copyImageToClipboard } from '@renderer/utils/clipboard'
-import { extractClipboardImageFiles, type ImageFileLike } from '@renderer/utils/composerHelpers'
+import {
+  extractClipboardImageFiles,
+  shouldHideAttachmentChipName,
+  type ImageFileLike
+} from '@renderer/utils/composerHelpers'
 import { normalizeOrderedListMarkdown, renderSafeMarkdownHtml } from '@renderer/utils/safeMarkdown'
 
 const TINY_PNG_BASE64 =
@@ -180,6 +184,17 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
         files: [f1, f2]
       })
       expect(result.map((f) => f.name)).toEqual(['diagram-1.png', 'diagram-2.png'])
+    })
+
+    it('hides meaningless generic pasted filenames (image.png / paste-*.png) when thumbnail is ready while keeping named files', () => {
+      expect(shouldHideAttachmentChipName('image.png', true)).toBe(true)
+      expect(shouldHideAttachmentChipName('IMAGE.WEBP', true)).toBe(true)
+      expect(shouldHideAttachmentChipName('paste-1796787095704.png', true)).toBe(true)
+      expect(shouldHideAttachmentChipName('', true)).toBe(true)
+
+      expect(shouldHideAttachmentChipName('image.png', false)).toBe(false)
+      expect(shouldHideAttachmentChipName('architecture-diagram.png', true)).toBe(false)
+      expect(shouldHideAttachmentChipName('error-screenshot.jpg', true)).toBe(false)
     })
 
     it('keeps composer attachment files and previewUrls in atomic state without stale effect pruning', () => {

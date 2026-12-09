@@ -459,6 +459,8 @@ describe('Mid-turn steering (Codex native turn/steer + capability-aware Patchbay
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
     const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
 
+    expect(composerSrc).toContain('composer-running-mode-switch')
+    expect(composerSrc).toContain('RUNNING_SEND_MODE_STORAGE')
     expect(composerSrc).toContain('composer-steer-btn')
     expect(composerSrc).toContain('composer-queue-steer-btn')
     expect(composerSrc).toContain('补充当前轮')
@@ -469,6 +471,7 @@ describe('Mid-turn steering (Codex native turn/steer + capability-aware Patchbay
     expect(chatPaneSrc).toContain('msg-steered-badge')
     expect(chatPaneSrc).toContain('运行中补充')
 
+    expect(stylesSrc).toContain('.composer-running-mode-switch {')
     expect(stylesSrc).toContain('.composer-steer-btn {')
     expect(stylesSrc).toContain('.composer-queue-steer-btn {')
     expect(stylesSrc).toContain('.msg-steered-badge {')

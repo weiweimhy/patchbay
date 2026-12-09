@@ -41,6 +41,7 @@ import {
 import { formatRelativeMessageTime, resolveTrailingRetryContext } from '../utils/chatPaneHelpers'
 import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
 import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
+import { shouldHideAttachmentChipName } from '../utils/composerHelpers'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import {
   formatContextWindow,
@@ -1331,21 +1332,24 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       <form className="mobile-composer" onSubmit={(e) => void handleSend(e)}>
         {attachments.length > 0 && (
           <div className="mobile-composer-attachments" aria-label="已选图片附件">
-            {attachments.map((a) => (
-              <button
-                type="button"
-                key={a.id}
-                className="mobile-attachment-chip"
-                title={`点击移除 ${a.fileName}`}
-                onClick={() => removeAttachment(a.id)}
-              >
-                {previewUrls[a.id] && (
-                  <img src={previewUrls[a.id]} alt="" className="mobile-attachment-thumb" />
-                )}
-                <span className="ellipsis mobile-attachment-name">{a.fileName}</span>
-                <span aria-hidden="true">×</span>
-              </button>
-            ))}
+            {attachments.map((a) => {
+              const thumb = previewUrls[a.id]
+              const hideName = shouldHideAttachmentChipName(a.fileName, Boolean(thumb))
+              return (
+                <button
+                  type="button"
+                  key={a.id}
+                  className="mobile-attachment-chip"
+                  title={hideName ? '点击移除粘贴的图片' : `点击移除 ${a.fileName}`}
+                  aria-label={hideName ? '移除粘贴的图片' : `移除 ${a.fileName}`}
+                  onClick={() => removeAttachment(a.id)}
+                >
+                  {thumb && <img src={thumb} alt="" className="mobile-attachment-thumb" />}
+                  {!hideName && <span className="ellipsis mobile-attachment-name">{a.fileName}</span>}
+                  <span aria-hidden="true">×</span>
+                </button>
+              )
+            })}
           </div>
         )}
 

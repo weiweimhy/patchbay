@@ -124,7 +124,7 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
             {activeToken.query ? `匹配 "${activeToken.query}"` : '变更 / 已打开 / 规则 / 文件与目录'}
             {atLoading && <Loader2 size={11} className="spin" style={{ marginLeft: 6 }} />}
           </span>
-          <span>↑↓ 选择 · ↵/Tab 插入 · Esc 关闭</span>
+          <span>↑↓ 选择 · ↵/Tab 插入</span>
         </div>
 
         {!hasProject ? (
@@ -226,7 +226,7 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
               <RefreshCw size={11} className={catalogLoading ? 'spin' : ''} />
             </button>
           )}
-          <span>↑↓ 选择 · ↵/Tab 应用 · Esc 关闭</span>
+          <span>↑↓ 选择 · ↵/Tab 应用</span>
         </div>
       </div>
 

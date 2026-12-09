@@ -1611,6 +1611,9 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   setAtToken(detectComposerToken(ta.value, ta.selectionStart ?? ta.value.length))
                 }
               }}
+              onBlur={() => {
+                quickComposingRef.current = false
+              }}
               onPaste={(e) => {
                 const pasted = extractClipboardImageFiles<File>(e.clipboardData)
                 if (pasted.length > 0) {
@@ -1628,12 +1631,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               }}
               onKeyDown={(e) => {
                 if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
-                  return
-                }
-                if (atToken && e.key === 'Escape') {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setAtToken(null)
                   return
                 }
                 const activeCount =
