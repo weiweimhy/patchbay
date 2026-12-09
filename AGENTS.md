@@ -57,7 +57,8 @@
 
 | 任务场景 | 先读 |
 |---|---|
-| 查看当前阶段进度与下一步任务 | [docs/Roadmap.md](docs/Roadmap.md) |
+| 查看当前阶段进度与活跃自动推进队列 | [docs/Roadmap.md](docs/Roadmap.md) |
+| 查看已完成阶段归档、人工实机核验清单、痛点对照与远期 Backlog | [docs/roadmap/01-已完成阶段归档.md](docs/roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md) · [03-核心痛点与任务对照.md](docs/roadmap/03-核心痛点与任务对照.md) · [04-远期扩展Backlog.md](docs/roadmap/04-远期扩展Backlog.md) |
 | 了解全局架构、Diff 状态机、Adapter/VCS/DB 契约 | [docs/architecture.md](docs/architecture.md) |
 | 核对需求背景、痛点清单与 Non-Goals | [docs/specs/01-背景与需求边界.md](docs/specs/01-背景与需求边界.md) |
 | 编写或调试 `agy` / `codex` 协议适配层 | [docs/specs/02-CLI协议PoC实测基线.md](docs/specs/02-CLI协议PoC实测基线.md) |

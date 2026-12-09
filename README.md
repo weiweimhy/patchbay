@@ -106,7 +106,7 @@ npm run checksums:win
 | [SECURITY.md](SECURITY.md) | 安全边界、沙箱策略与漏洞上报流程 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [AGENTS.md](AGENTS.md) | 面向 AI 协作的项目基座、系统不变量与实测避坑指南 |
-| [docs/Roadmap.md](docs/Roadmap.md) | P0–P3 首版路线图与 P4 远程扩展规划 |
+| [docs/Roadmap.md](docs/Roadmap.md) | 统筹薄索引与活跃阶段推进队列（归档/实机核验/痛点对照/远期 Backlog 细分于 `docs/roadmap/`） |
 | [docs/architecture.md](docs/architecture.md) | 全局架构契约（四区布局、Adapter、Diff 状态机、VCS、缓存/TTL、SQLite Schema） |
 | [docs/specs/](docs/specs/01-背景与需求边界.md) | 立项需求边界、CLI 协议 PoC 与各阶段施工图 |
 
