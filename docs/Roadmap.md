@@ -3,20 +3,20 @@
 > 本文档作为项目路线图唯一入口与 `roadmap-runner` 自动调度清单，遵循三层文档解耦规范：
 > - 全局契约：[architecture.md](architecture.md)
 > - 默认验证命令：`npm run typecheck && npm run test:run`
-> - 模块施工图：[docs/specs/](specs/01-背景与需求边界.md) · 阶段交接：[docs/handoff/](handoff/P8.6b-dual-engine-protocol-and-p8-closure.md) · 审查台账：[docs/reviews/release-review-ledger.md](reviews/release-review-ledger.md)
+> - 模块施工图：[docs/specs/](specs/01-背景与需求边界.md) · 阶段交接：[docs/handoff/](handoff/P9.5-review-annotations-search-and-p9-closure.md) · 审查台账：[docs/reviews/release-review-ledger.md](reviews/release-review-ledger.md)
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`P9 已闭环（待启动 R1.1）`（`P9.5 [CHECKPOINT]` 已收口，按序进入 **R 发布前全量代码审查与质量收敛循环**）
+- **当前阶段**：`待启动 R1.1`（`P9` 全部 6 项、`M-P9.1` 人工抽检及 P9 审计修复已全部闭环，可按序进入 **R 发布前全量代码审查与质量收敛循环**）
 - **最新交接与增量基线**：[handoff/P9.5-review-annotations-search-and-p9-closure.md](handoff/P9.5-review-annotations-search-and-p9-closure.md)。
-- **下一步直接执行**：人工可选抽检 `M-P9.1` 后，运行 `roadmap-runner` 按序推进 `R1.1`–`R.FINAL`。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.1`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
 | 细分文档 | 职责与内容 |
 |---|---|
 | [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）与 `P0`–`P7` 共 60 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
-| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测完成 9 项，待核验 7 项；独立于自动队列） |
+| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测完成 10 项，待核验 6 项；独立于自动队列） |
 | [03-核心痛点与任务对照.md](roadmap/03-核心痛点与任务对照.md) | 立项 15 项核心痛点与各里程碑/施工图模块落点对照矩阵 |
 | [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) | `v0.2.0` / `P10` 候选方向（Worktree 托管、多目录项目、FTS5 等，不进入当前自动队列） |
 
@@ -36,7 +36,7 @@
 | **P6** | 深度体验升级与状态稳定性治理 | 9 / 9 | `M-P6.1` 完成，待 `M-P6.2` | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
-| **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 待 `M-P9.1` | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
+| **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 0 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
