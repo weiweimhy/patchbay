@@ -72,6 +72,7 @@ export interface WorkspaceState {
   setActiveTagFilter(tag: string | null): void
   setShowArchived(show: boolean): void
   setBatchMode(enabled: boolean): void
+  setBatchSelection(sessionIds: string[], enabled: boolean): void
   toggleSessionSelection(sessionId: string): void
   setSelectedSessionIds(sessionIds: string[]): void
   clearSessionSelection(): void
@@ -436,6 +437,14 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         selectedSessionIds: enabled
           ? pruneSelectedSessionIds(get().selectedSessionIds, validIds)
           : []
+      })
+    },
+
+    setBatchSelection(sessionIds, enabled) {
+      const validIds = new Set(get().sessions.map((s) => s.id))
+      set({
+        batchMode: enabled,
+        selectedSessionIds: enabled ? pruneSelectedSessionIds(sessionIds, validIds) : []
       })
     },
 

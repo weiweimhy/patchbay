@@ -15,6 +15,7 @@ import {
   canAcceptDrop,
   collectSidebarTags,
   computeMoveGroupByOffset,
+  computeOrderedVisibleTreeSessionIds,
   computeProjectGroupReorderIds,
   computeSessionGroupReorderIds,
   computeSidebarFilterVisibility,
@@ -25,7 +26,9 @@ import {
   pruneSelectedSessionIds,
   readCollapsedProjectIds,
   readSidebarBoardCollapsed,
+  resolveSessionMultiSelectClick,
   selectCrossProjectBoardSessions,
+  summarizeBatchSelectionState,
   toggleFilterCollapseOverride,
   toggleSelectAllVisibleSessions,
   writeCollapsedProjectIds,
@@ -618,6 +621,318 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
       expect(css).toContain('.board-item.is-error')
       expect(css).toContain('.sidebar-drop-hint-strip')
       expect(css).toMatch(/\.sidebar-board-header\s*\{[\s\S]*position:\s*sticky;/)
+      expect(css).toContain('.sidebar-batch-dock')
+      expect(css).toContain('.left-sidebar .sidebar-session-row.is-batch-selected')
+    })
+  })
+
+  describe('Direct Shift/Ctrl multi-select & auto-popped batch menu', () => {
+    it('computes exact top-to-bottom visual tree order and skips collapsed groups/projects', () => {
+      const pg1 = makeProjectGroup({ id: 'pg-1', sortOrder: 0, collapsed: false })
+      const pg2 = makeProjectGroup({ id: 'pg-2', sortOrder: 1, collapsed: true })
+      const p1 = makeProject({ id: 'p-1', groupId: 'pg-1', sortOrder: 0 })
+      const p2 = makeProject({ id: 'p-2', groupId: 'pg-2', sortOrder: 0 })
+      const p3 = makeProject({ id: 'p-3', groupId: null, sortOrder: 0 })
+      const p4 = makeProject({ id: 'p-4', groupId: null, sortOrder: 1 })
+      const sg1 = makeSessionGroup({ id: 'sg-1', projectId: 'p-1', sortOrder: 0, collapsed: false })
+      const sg2 = makeSessionGroup({ id: 'sg-2', projectId: 'p-1', sortOrder: 1, collapsed: true })
+
+      const sessions = [
+        makeSession({ id: 's-p3-ungrouped', projectId: 'p-3', sortOrder: 0 }),
+        makeSession({ id: 's-p1-ungrouped', projectId: 'p-1', groupId: null, sortOrder: 0 }),
+        makeSession({ id: 's-p1-sg1-b', projectId: 'p-1', groupId: 'sg-1', sortOrder: 1 }),
+        makeSession({ id: 's-p1-sg1-a', projectId: 'p-1', groupId: 'sg-1', sortOrder: 0 }),
+        makeSession({ id: 's-p1-sg2-hidden', projectId: 'p-1', groupId: 'sg-2', sortOrder: 0 }),
+        makeSession({ id: 's-p2-pg-collapsed', projectId: 'p-2', sortOrder: 0 }),
+        makeSession({ id: 's-p4-proj-collapsed', projectId: 'p-4', sortOrder: 0 })
+      ]
+
+      const filterVisibility = computeSidebarFilterVisibility({
+        projectGroups: [pg1, pg2],
+        projects: [p1, p2, p3, p4],
+        sessionGroups: [sg1, sg2],
+        filteredSessions: sessions,
+        searchQuery: '',
+        activeTagFilter: null,
+        filterCollapsedOverrideIds: new Set()
+      })
+
+      const ordered = computeOrderedVisibleTreeSessionIds({
+        projectGroups: [pg1, pg2],
+        projects: [p1, p2, p3, p4],
+        sessionGroups: [sg1, sg2],
+        filteredSessions: sessions,
+        collapsedProjectIds: new Set(['p-4']),
+        filterVisibility,
+        filterCollapsedOverrideIds: new Set()
+      })
+
+      expect(ordered).toEqual([
+        's-p1-sg1-a',
+        's-p1-sg1-b',
+        's-p1-ungrouped',
+        's-p3-ungrouped'
+      ])
+    })
+
+    it('handles Ctrl+Click toggle, Shift+Click range (down/up/shrink), Ctrl+Shift+Click additive range, and plain-click exit vs manual batch mode', () => {
+      const ordered = ['s-1', 's-2', 's-3', 's-4', 's-5', 's-6']
+
+      // 1. Ctrl+Click from normal mode enters modifier multi-select with ONLY clicked session (never silently includes activeSessionId)
+      const r1 = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-4',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: [],
+        anchorSessionId: null,
+        activeSessionId: 's-1',
+        batchMode: false,
+        batchEntrySource: null,
+        ctrlOrMeta: true,
+        shift: false
+      })
+      expect(r1).toEqual({
+        kind: 'update-selection',
+        nextSelectedIds: ['s-4'],
+        nextBatchMode: true,
+        nextBatchEntrySource: 'modifier',
+        nextAnchorSessionId: 's-4'
+      })
+
+      // 2. Ctrl+Click a second session adds it and moves anchor
+      const r2 = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-6',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: r1.nextSelectedIds,
+        anchorSessionId: r1.nextAnchorSessionId,
+        activeSessionId: 's-1',
+        batchMode: r1.nextBatchMode,
+        batchEntrySource: r1.nextBatchEntrySource,
+        ctrlOrMeta: true,
+        shift: false
+      })
+      expect(r2.nextSelectedIds).toEqual(['s-4', 's-6'])
+      expect(r2.nextAnchorSessionId).toBe('s-6')
+      expect(r2.nextBatchMode).toBe(true)
+
+      // 3. Ctrl+Click unchecking the last remaining session auto-exits modifier multi-select
+      const rUncheckLast = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-4',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: ['s-4'],
+        anchorSessionId: 's-4',
+        activeSessionId: 's-1',
+        batchMode: true,
+        batchEntrySource: 'modifier',
+        ctrlOrMeta: true,
+        shift: false
+      })
+      expect(rUncheckLast.nextSelectedIds).toEqual([])
+      expect(rUncheckLast.nextBatchMode).toBe(false)
+      expect(rUncheckLast.nextBatchEntrySource).toBeNull()
+
+      // 4. Shift+Click from normal mode uses activeSessionId as anchor and selects range inclusively
+      const rShiftDown = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-5',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: [],
+        anchorSessionId: null,
+        activeSessionId: 's-2',
+        batchMode: false,
+        batchEntrySource: null,
+        ctrlOrMeta: false,
+        shift: true
+      })
+      expect(rShiftDown).toEqual({
+        kind: 'update-selection',
+        nextSelectedIds: ['s-2', 's-3', 's-4', 's-5'],
+        nextBatchMode: true,
+        nextBatchEntrySource: 'modifier',
+        nextAnchorSessionId: 's-2',
+        shouldClearBrowserSelection: true
+      })
+
+      // 5. Subsequent Shift+Click upward or shrinking keeps anchor fixed at s-2
+      const rShiftShrink = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-3',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: rShiftDown.nextSelectedIds,
+        anchorSessionId: rShiftDown.nextAnchorSessionId,
+        activeSessionId: 's-2',
+        batchMode: true,
+        batchEntrySource: 'modifier',
+        ctrlOrMeta: false,
+        shift: true
+      })
+      expect(rShiftShrink.nextSelectedIds).toEqual(['s-2', 's-3'])
+      expect(rShiftShrink.nextAnchorSessionId).toBe('s-2')
+
+      const rShiftUp = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-1',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: rShiftShrink.nextSelectedIds,
+        anchorSessionId: rShiftShrink.nextAnchorSessionId,
+        activeSessionId: 's-2',
+        batchMode: true,
+        batchEntrySource: 'modifier',
+        ctrlOrMeta: false,
+        shift: true
+      })
+      expect(rShiftUp.nextSelectedIds).toEqual(['s-1', 's-2'])
+      expect(rShiftUp.nextAnchorSessionId).toBe('s-2')
+
+      // 6. Ctrl+Shift+Click performs additive range union
+      const rAdditive = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-6',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: ['s-1', 's-4'],
+        anchorSessionId: 's-4',
+        activeSessionId: 's-1',
+        batchMode: true,
+        batchEntrySource: 'modifier',
+        ctrlOrMeta: true,
+        shift: true
+      })
+      expect(rAdditive.nextSelectedIds).toEqual(['s-1', 's-4', 's-5', 's-6'])
+      expect(rAdditive.nextAnchorSessionId).toBe('s-4')
+
+      // 7. Plain click exits modifier-entered multi-select and opens the clicked session
+      const rPlainExit = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-3',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: ['s-1', 's-2'],
+        anchorSessionId: 's-2',
+        activeSessionId: 's-1',
+        batchMode: true,
+        batchEntrySource: 'modifier',
+        ctrlOrMeta: false,
+        shift: false
+      })
+      expect(rPlainExit).toEqual({
+        kind: 'open-session',
+        nextSelectedIds: [],
+        nextBatchMode: false,
+        nextBatchEntrySource: null,
+        nextAnchorSessionId: 's-3'
+      })
+
+      // 8. Plain click in manual batch mode toggles selection and keeps manual mode open
+      const rManualToggle = resolveSessionMultiSelectClick({
+        clickedSessionId: 's-3',
+        orderedVisibleIds: ordered,
+        selectedSessionIds: ['s-3'],
+        anchorSessionId: 's-3',
+        activeSessionId: 's-1',
+        batchMode: true,
+        batchEntrySource: 'manual',
+        ctrlOrMeta: false,
+        shift: false
+      })
+      expect(rManualToggle).toEqual({
+        kind: 'update-selection',
+        nextSelectedIds: [],
+        nextBatchMode: true,
+        nextBatchEntrySource: 'manual',
+        nextAnchorSessionId: 's-3'
+      })
+    })
+
+    it('atomically enables/disables batchMode and prunes selection via setBatchSelection', async () => {
+      const s1 = makeSession({ id: 's-1', projectId: 'p-1' })
+      const s2 = makeSession({ id: 's-2', projectId: 'p-1' })
+      const mock = createMockTransport({
+        projectGroups: [],
+        projects: [makeProject({ id: 'p-1' })],
+        sessionGroups: [],
+        sessions: [s1, s2]
+      })
+      const store = createWorkspaceStore({
+        transport: mock.transport,
+        getTransportMode: () => 'local-ipc'
+      })
+      await store.getState().refreshWorkspace()
+
+      store.getState().setBatchSelection(['s-1', 's-2', 'ghost'], true)
+      expect(store.getState().batchMode).toBe(true)
+      expect(store.getState().selectedSessionIds).toEqual(['s-1', 's-2'])
+
+      store.getState().setBatchSelection([], false)
+      expect(store.getState().batchMode).toBe(false)
+      expect(store.getState().selectedSessionIds).toEqual([])
+    })
+
+    it('wires direct Shift/Ctrl selection, batch context menu, and bottom pop-up dock in LeftSidebar.tsx', () => {
+      const src = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
+        'utf8'
+      )
+      expect(src).toContain('computeOrderedVisibleTreeSessionIds')
+      expect(src).toContain('resolveSessionMultiSelectClick')
+      expect(src).toContain('handleSessionInteraction')
+      expect(src).toContain('handleShiftArrowSession')
+      expect(src).toContain('openBatchSessionContextMenu')
+      expect(src).toContain('sidebar-batch-dock')
+      expect(src).toContain('sidebar-batch-toolbar')
+      expect(src).toContain('sidebar-batch-drawer')
+      expect(src).toContain('is-batch-selected')
+    })
+
+    it('summarizes pin, archive, tag, and group states for context-aware compact batch actions', () => {
+      expect(summarizeBatchSelectionState([])).toEqual({
+        total: 0,
+        pinnedCount: 0,
+        archivedCount: 0,
+        pinState: 'none',
+        archiveState: 'none',
+        commonTags: [],
+        partialTags: [],
+        commonGroupId: 'empty'
+      })
+
+      const s1 = makeSession({
+        id: 's-1',
+        projectId: 'p-1',
+        pinned: true,
+        archivedAt: null,
+        tags: ['feat', 'review'],
+        groupId: 'sg-1'
+      })
+      const s2 = makeSession({
+        id: 's-2',
+        projectId: 'p-1',
+        pinned: true,
+        archivedAt: null,
+        tags: ['feat', 'bug'],
+        groupId: 'sg-1'
+      })
+      expect(summarizeBatchSelectionState([s1, s2])).toEqual({
+        total: 2,
+        pinnedCount: 2,
+        archivedCount: 0,
+        pinState: 'all',
+        archiveState: 'none',
+        commonTags: ['feat'],
+        partialTags: ['review', 'bug'],
+        commonGroupId: 'sg-1'
+      })
+
+      const s3 = makeSession({
+        id: 's-3',
+        projectId: 'p-1',
+        pinned: false,
+        archivedAt: 1700000000000,
+        tags: ['feat'],
+        groupId: null
+      })
+      expect(summarizeBatchSelectionState([s1, s3])).toEqual({
+        total: 2,
+        pinnedCount: 1,
+        archivedCount: 1,
+        pinState: 'mixed',
+        archiveState: 'mixed',
+        commonTags: ['feat'],
+        partialTags: ['review'],
+        commonGroupId: 'mixed'
+      })
     })
   })
 })

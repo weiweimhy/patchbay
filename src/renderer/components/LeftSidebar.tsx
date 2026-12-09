@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowUp,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -18,6 +19,7 @@ import {
   History,
   Layers,
   Loader2,
+  Minus,
   Palette,
   Pencil,
   Pin,
@@ -35,6 +37,7 @@ import {
 } from 'lucide-react'
 import type { UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
+import { DEFAULT_SHORTCUT_SETTINGS, formatShortcutDisplay } from '@shared/shortcuts'
 import type { Project, ProjectGroup, Session, SessionGroup } from '@shared/types'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useChatStore } from '../stores/chatStore'
@@ -56,6 +59,7 @@ import {
   collectSidebarTags,
   computeActiveSidebarPath,
   computeMoveGroupByOffset,
+  computeOrderedVisibleTreeSessionIds,
   computeProjectGroupReorderIds,
   computeProjectReorderItems,
   computeRevealSessionPlan,
@@ -74,6 +78,7 @@ import {
   readSidebarBoardCollapsed,
   resolveBatchMoveTargetGroups,
   resolveEffectiveSessionStatus,
+  resolveSessionMultiSelectClick,
   resolveSessionRowStatusMeta,
   resolveSessionStatusVisual,
   resolveSidebarTagStripMode,
@@ -83,11 +88,13 @@ import {
   sortProjectsByOrder,
   sortSessionGroupsByOrder,
   sortSessionsByOrder,
+  summarizeBatchSelectionState,
   summarizeBoardStatusCounts,
   toggleFilterCollapseOverride,
   toggleSelectAllVisibleSessions,
   writeCollapsedProjectIds,
   writeSidebarBoardCollapsed,
+  type BatchEntrySource,
   type BoardStatusCounts,
   type DragPayload,
   type DropIndicator,
@@ -141,9 +148,9 @@ export const LeftSidebar: React.FC = () => {
     setActiveTagFilter,
     setShowArchived,
     setBatchMode,
+    setBatchSelection,
     setCliHistoryImportOpen,
     openProjectDefaultsSettings,
-    toggleSessionSelection,
     setSelectedSessionIds,
     clearSessionSelection,
     createProjectGroup,
@@ -187,7 +194,12 @@ export const LeftSidebar: React.FC = () => {
   const [newSessionGroupForProject, setNewSessionGroupForProject] = useState<string | null>(null)
   const [newSessionGroupName, setNewSessionGroupName] = useState('')
   const [batchTagInput, setBatchTagInput] = useState('')
-  const [batchTargetGroupId, setBatchTargetGroupId] = useState<string>('')
+  const [activeBatchDrawer, setActiveBatchDrawer] = useState<'tags' | 'move' | null>(null)
+  const [batchSplitMenu, setBatchSplitMenu] = useState<'pin' | 'archive' | null>(null)
+  const batchDockRef = useRef<HTMLDivElement | null>(null)
+  const batchTagInputRef = useRef<HTMLInputElement | null>(null)
+  const [batchEntrySource, setBatchEntrySource] = useState<BatchEntrySource>(null)
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null)
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null)
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null)
   const [boardCollapsed, setBoardCollapsed] = useState<boolean>(() => readSidebarBoardCollapsed())
@@ -219,9 +231,87 @@ export const LeftSidebar: React.FC = () => {
 
   useEffect(() => {
     if (sessions.length === 0 && batchMode) {
+      setBatchEntrySource(null)
       setBatchMode(false)
     }
   }, [sessions.length, batchMode, setBatchMode])
+
+  useEffect(() => {
+    if (!batchMode) {
+      if (batchEntrySource !== null) setBatchEntrySource(null)
+      if (activeBatchDrawer !== null) setActiveBatchDrawer(null)
+      if (batchSplitMenu !== null) setBatchSplitMenu(null)
+    }
+  }, [batchMode, batchEntrySource, activeBatchDrawer, batchSplitMenu])
+
+  useEffect(() => {
+    if (!batchSplitMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (batchDockRef.current?.contains(e.target as Node)) return
+      setBatchSplitMenu(null)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => window.removeEventListener('mousedown', onPointerDown)
+  }, [batchSplitMenu])
+
+  useEffect(() => {
+    if (activeBatchDrawer === 'tags') {
+      requestAnimationFrame(() => batchTagInputRef.current?.focus())
+    }
+  }, [activeBatchDrawer])
+
+  useEffect(() => {
+    if (batchMode && batchEntrySource === 'modifier' && selectedSessionIds.length === 0) {
+      setBatchEntrySource(null)
+      setBatchMode(false)
+    }
+  }, [batchMode, batchEntrySource, selectedSessionIds.length, setBatchMode])
+
+  useEffect(() => {
+    if (!batchMode) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+      if (
+        inlineEdit ||
+        showGroupInput ||
+        showManualPath ||
+        newSessionGroupForProject ||
+        addMenuOpen
+      ) {
+        return
+      }
+      if (useContextMenuStore.getState().menu) return
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return
+      const activeEl = document.activeElement as HTMLElement | null
+      const tag = activeEl?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+        return
+      }
+      e.preventDefault()
+      if (batchSplitMenu) {
+        setBatchSplitMenu(null)
+        return
+      }
+      if (activeBatchDrawer) {
+        setActiveBatchDrawer(null)
+        return
+      }
+      setBatchEntrySource(null)
+      setBatchMode(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    batchMode,
+    batchSplitMenu,
+    activeBatchDrawer,
+    inlineEdit,
+    showGroupInput,
+    showManualPath,
+    newSessionGroupForProject,
+    addMenuOpen,
+    setBatchMode
+  ])
 
   useEffect(() => {
     if (!addMenuOpen) return
@@ -364,6 +454,33 @@ export const LeftSidebar: React.FC = () => {
   const visibleFilteredSessionIdSet = useMemo(
     () => new Set(visibleFilteredSessionIds),
     [visibleFilteredSessionIds]
+  )
+
+  const orderedVisibleTreeSessionIds = useMemo(
+    () =>
+      computeOrderedVisibleTreeSessionIds({
+        projectGroups: sortedProjectGroups,
+        projects,
+        sessionGroups,
+        filteredSessions,
+        collapsedProjectIds,
+        filterVisibility,
+        filterCollapsedOverrideIds
+      }),
+    [
+      sortedProjectGroups,
+      projects,
+      sessionGroups,
+      filteredSessions,
+      collapsedProjectIds,
+      filterVisibility,
+      filterCollapsedOverrideIds
+    ]
+  )
+
+  const boardOrderedSessionIds = useMemo(
+    () => crossProjectBoard.map((s) => s.id),
+    [crossProjectBoard]
   )
 
   const activeSidebarPath = useMemo(
@@ -509,11 +626,20 @@ export const LeftSidebar: React.FC = () => {
     [selectedVisibleSessions, sessionGroups]
   )
 
-  const effectiveBatchTargetGroupId = batchMoveTargets.groups.some(
-    (g) => g.id === batchTargetGroupId
+  const batchSelectionSummary = useMemo(
+    () => summarizeBatchSelectionState(selectedVisibleSessions),
+    [selectedVisibleSessions]
   )
-    ? batchTargetGroupId
-    : ''
+
+  const batchCommonTagSet = useMemo(
+    () => new Set(batchSelectionSummary.commonTags),
+    [batchSelectionSummary.commonTags]
+  )
+
+  const batchPartialTagSet = useMemo(
+    () => new Set(batchSelectionSummary.partialTags),
+    [batchSelectionSummary.partialTags]
+  )
 
   const batchParsedTags = useMemo(
     () => parseSessionTagsInput(batchTagInput),
@@ -1011,6 +1137,49 @@ export const LeftSidebar: React.FC = () => {
       })
     } catch (err) {
       reportActionError(action === 'add-tag' ? '批量打标签失败' : '批量移除标签失败', err)
+    }
+  }
+
+  const handleBatchToggleAction = async (
+    action: 'pin' | 'unpin' | 'archive' | 'unarchive'
+  ) => {
+    if (visibleSelectedIds.length === 0) return
+    setBatchSplitMenu(null)
+    const count = visibleSelectedIds.length
+    const errorTitles: Record<typeof action, string> = {
+      pin: '批量置顶失败',
+      unpin: '批量取消置顶失败',
+      archive: '批量归档失败',
+      unarchive: '批量恢复归档失败'
+    }
+    const successMessages: Record<typeof action, string> = {
+      pin: `已置顶 ${count} 个会话`,
+      unpin: `已取消置顶 ${count} 个会话`,
+      archive: `已归档 ${count} 个会话`,
+      unarchive: `已恢复归档 ${count} 个会话`
+    }
+    try {
+      setLocalError(null)
+      await runBatchAction({ action }, visibleSelectedIds)
+      pushToast({ tone: 'success', message: successMessages[action] })
+    } catch (err) {
+      reportActionError(errorTitles[action], err)
+    }
+  }
+
+  const handleBatchMoveToGroup = async (groupId: string | null, groupLabel: string) => {
+    if (visibleSelectedIds.length === 0) return
+    const count = visibleSelectedIds.length
+    try {
+      setLocalError(null)
+      await runBatchAction({ action: 'move-group', groupId }, visibleSelectedIds)
+      setActiveBatchDrawer(null)
+      pushToast({
+        tone: 'success',
+        message: `已将 ${count} 个会话移至「${groupLabel}」`
+      })
+    } catch (err) {
+      reportActionError('批量移动分组失败', err)
     }
   }
 
@@ -1532,12 +1701,232 @@ export const LeftSidebar: React.FC = () => {
     openMenu({ x, y, title: `对话分组 · ${sg.name}`, items })
   }
 
+  const exitBatchMode = () => {
+    setBatchEntrySource(null)
+    setBatchMode(false)
+  }
+
+  const handleSessionInteraction = (
+    session: Session,
+    source: 'tree' | 'board',
+    options: {
+      ctrlOrMeta: boolean
+      shift: boolean
+      fromCheckbox?: boolean
+    }
+  ) => {
+    const orderedVisibleIds =
+      source === 'board' ? boardOrderedSessionIds : orderedVisibleTreeSessionIds
+    const result = resolveSessionMultiSelectClick({
+      clickedSessionId: session.id,
+      orderedVisibleIds,
+      selectedSessionIds,
+      anchorSessionId: selectionAnchorId,
+      activeSessionId,
+      batchMode,
+      batchEntrySource,
+      ctrlOrMeta: options.ctrlOrMeta,
+      shift: options.shift,
+      fromCheckbox: options.fromCheckbox
+    })
+
+    if (result.shouldClearBrowserSelection) {
+      window.getSelection?.()?.removeAllRanges()
+    }
+
+    setSelectionAnchorId(result.nextAnchorSessionId)
+
+    if (result.kind === 'update-selection') {
+      setBatchEntrySource(result.nextBatchEntrySource)
+      setBatchSelection(result.nextSelectedIds, result.nextBatchMode)
+      return
+    }
+
+    if (batchMode || selectedSessionIds.length > 0) {
+      setBatchEntrySource(null)
+      setBatchSelection([], false)
+    }
+    if (source === 'board') {
+      revealSessionInTree(session, { focusRow: false })
+    }
+    void selectSession(session.id).catch((err) => reportActionError('切换会话失败', err))
+  }
+
+  const handleShiftArrowSession = (
+    session: Session,
+    source: 'tree' | 'board',
+    delta: 1 | -1
+  ) => {
+    const orderedVisibleIds =
+      source === 'board' ? boardOrderedSessionIds : orderedVisibleTreeSessionIds
+    const idx = orderedVisibleIds.indexOf(session.id)
+    const nextIdx = idx + delta
+    if (idx < 0 || nextIdx < 0 || nextIdx >= orderedVisibleIds.length) return
+    const nextId = orderedVisibleIds[nextIdx]
+    const anchor =
+      selectionAnchorId && orderedVisibleIds.includes(selectionAnchorId)
+        ? selectionAnchorId
+        : session.id
+    const result = resolveSessionMultiSelectClick({
+      clickedSessionId: nextId,
+      orderedVisibleIds,
+      selectedSessionIds,
+      anchorSessionId: anchor,
+      activeSessionId,
+      batchMode,
+      batchEntrySource,
+      ctrlOrMeta: false,
+      shift: true
+    })
+    setSelectionAnchorId(result.nextAnchorSessionId)
+    setBatchEntrySource(result.nextBatchEntrySource)
+    setBatchSelection(result.nextSelectedIds, result.nextBatchMode)
+    focusNavRowByKey(`sess:${source}:${nextId}`)
+  }
+
+  const openBatchSessionContextMenu = (x: number, y: number) => {
+    const count = visibleSelectedIds.length
+    if (count === 0) return
+
+    const hasUnpinned = selectedVisibleSessions.some((s) => !s.pinned)
+    const hasPinned = selectedVisibleSessions.some((s) => s.pinned)
+    const hasUnarchived = selectedVisibleSessions.some((s) => s.archivedAt === null)
+    const hasArchived = selectedVisibleSessions.some((s) => s.archivedAt !== null)
+
+    const moveChildren: ContextMenuItem[] = [
+      {
+        id: 'batch-move-ungrouped',
+        label: '未分组',
+        onSelect: async () => {
+          try {
+            setLocalError(null)
+            await runBatchAction({ action: 'move-group', groupId: null }, visibleSelectedIds)
+          } catch (err) {
+            reportActionError('批量移动分组失败', err)
+          }
+        }
+      },
+      ...batchMoveTargets.groups.map((sg, idx) => ({
+        id: `batch-move-${sg.id}`,
+        label: sg.name,
+        dividerBefore: idx === 0,
+        onSelect: async () => {
+          try {
+            setLocalError(null)
+            await runBatchAction({ action: 'move-group', groupId: sg.id }, visibleSelectedIds)
+          } catch (err) {
+            reportActionError('批量移动分组失败', err)
+          }
+        }
+      }))
+    ]
+
+    const items: ContextMenuItem[] = [
+      ...(hasUnpinned
+        ? [
+            {
+              id: 'batch-ctx-pin',
+              label: `批量置顶到看板 (${count})`,
+              icon: <Pin size={13} />,
+              onSelect: () =>
+                void runBatchAction({ action: 'pin' }, visibleSelectedIds).catch((err) =>
+                  reportActionError('批量置顶失败', err)
+                )
+            } satisfies ContextMenuItem
+          ]
+        : []),
+      ...(hasPinned
+        ? [
+            {
+              id: 'batch-ctx-unpin',
+              label: `批量取消置顶 (${count})`,
+              icon: <PinOff size={13} />,
+              onSelect: () =>
+                void runBatchAction({ action: 'unpin' }, visibleSelectedIds).catch((err) =>
+                  reportActionError('批量取消置顶失败', err)
+                )
+            } satisfies ContextMenuItem
+          ]
+        : []),
+      {
+        id: 'batch-ctx-move-group',
+        label: '批量移至对话分组',
+        icon: <FolderInput size={13} />,
+        disabled: Boolean(batchMoveTargets.hint),
+        disabledReason: batchMoveTargets.hint ?? undefined,
+        children: moveChildren
+      },
+      ...(hasUnarchived
+        ? [
+            {
+              id: 'batch-ctx-archive',
+              label: `批量归档 (${count})`,
+              icon: <Archive size={13} />,
+              dividerBefore: true,
+              onSelect: () =>
+                void runBatchAction({ action: 'archive' }, visibleSelectedIds).catch((err) =>
+                  reportActionError('批量归档失败', err)
+                )
+            } satisfies ContextMenuItem
+          ]
+        : []),
+      ...(hasArchived
+        ? [
+            {
+              id: 'batch-ctx-unarchive',
+              label: `批量恢复归档 (${count})`,
+              icon: <ArchiveRestore size={13} />,
+              dividerBefore: !hasUnarchived,
+              onSelect: () =>
+                void runBatchAction({ action: 'unarchive' }, visibleSelectedIds).catch((err) =>
+                  reportActionError('批量恢复归档失败', err)
+                )
+            } satisfies ContextMenuItem
+          ]
+        : []),
+      {
+        id: 'batch-ctx-select-all',
+        label: allVisibleSelected ? '取消全选可见' : '全选可见会话',
+        icon: <CheckSquare size={13} />,
+        dividerBefore: true,
+        disabled: visibleFilteredSessionIds.length === 0,
+        onSelect: () =>
+          setSelectedSessionIds(
+            toggleSelectAllVisibleSessions(selectedSessionIds, visibleFilteredSessionIds)
+          )
+      },
+      {
+        id: 'batch-ctx-exit',
+        label: '退出多选',
+        icon: <X size={13} />,
+        hint: 'Esc',
+        onSelect: () => exitBatchMode()
+      },
+      {
+        id: 'batch-ctx-delete',
+        label: `批量删除 ${count} 个会话`,
+        icon: <Trash2 size={13} />,
+        dividerBefore: true,
+        danger: true,
+        disabled: !caps.canDeleteResources,
+        disabledReason: caps.deleteResourcesReason ?? undefined,
+        onSelect: () => void handleConfirmBatchDelete()
+      }
+    ]
+
+    openMenu({ x, y, title: `已选 ${count} 个会话`, items })
+  }
+
   const openSessionContextMenu = (
     session: Session,
     source: 'tree' | 'board',
     x: number,
     y: number
   ) => {
+    if (batchMode && visibleSelectedSet.has(session.id) && visibleSelectedIds.length >= 2) {
+      openBatchSessionContextMenu(x, y)
+      return
+    }
     const sameProjectGroups = sortSessionGroupsByOrder(
       sessionGroups.filter((g) => g.projectId === session.projectId)
     )
@@ -1735,6 +2124,8 @@ export const LeftSidebar: React.FC = () => {
     e: React.KeyboardEvent<HTMLDivElement>,
     handlers: {
       onActivate: () => void
+      onToggleSelect?: () => void
+      onShiftMove?: (delta: 1 | -1) => void
       onRename?: () => void
       onContextMenuAt?: (x: number, y: number) => void
       isExpanded?: boolean
@@ -1751,12 +2142,20 @@ export const LeftSidebar: React.FC = () => {
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      moveRowFocus(e.currentTarget, 1)
+      if (e.shiftKey && handlers.onShiftMove) {
+        handlers.onShiftMove(1)
+      } else {
+        moveRowFocus(e.currentTarget, 1)
+      }
       return
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
-      moveRowFocus(e.currentTarget, -1)
+      if (e.shiftKey && handlers.onShiftMove) {
+        handlers.onShiftMove(-1)
+      } else {
+        moveRowFocus(e.currentTarget, -1)
+      }
       return
     }
     if (e.key === 'Home') {
@@ -1789,7 +2188,11 @@ export const LeftSidebar: React.FC = () => {
     }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      handlers.onActivate()
+      if ((e.ctrlKey || e.metaKey) && handlers.onToggleSelect) {
+        handlers.onToggleSelect()
+      } else {
+        handlers.onActivate()
+      }
       return
     }
     if (e.key === 'F2' && handlers.onRename) {
@@ -1991,9 +2394,12 @@ export const LeftSidebar: React.FC = () => {
     return (
       <React.Fragment key={s.id}>
         <div
-          className={`tree-row sidebar-session-row ${isActive ? 'active' : ''} ${statusMeta.rowClass} ${
+          className={`tree-row sidebar-session-row ${isActive ? 'active' : ''} ${
+            isChecked ? 'is-batch-selected' : ''
+          } ${statusMeta.rowClass} ${
             s.archivedAt ? 'is-archived' : ''
           } ${highlightedSessionId === s.id ? 'is-reveal-flash' : ''} ${dropCls}`}
+          aria-selected={batchMode ? isChecked : undefined}
           tabIndex={isRenaming ? -1 : 0}
           data-sidebar-nav-row={isRenaming ? undefined : '1'}
           data-nav-key={`sess:tree:${s.id}`}
@@ -2058,34 +2464,58 @@ export const LeftSidebar: React.FC = () => {
           onKeyDown={(e) =>
             handleNavRowKeyDown(e, {
               onActivate: () => {
-                if (batchMode) toggleSessionSelection(s.id)
-                else
+                if (batchMode) {
+                  handleSessionInteraction(s, 'tree', {
+                    ctrlOrMeta: true,
+                    shift: false
+                  })
+                } else {
+                  setSelectionAnchorId(s.id)
                   void selectSession(s.id).catch((err) =>
                     reportActionError('切换会话失败', err)
                   )
+                }
               },
+              onToggleSelect: () =>
+                handleSessionInteraction(s, 'tree', { ctrlOrMeta: true, shift: false }),
+              onShiftMove: (delta) => handleShiftArrowSession(s, 'tree', delta),
               onRename: () => startInlineEdit({ kind: 'session', id: s.id, source: 'tree' }, s.title),
               onContextMenuAt: (x, y) => openSessionContextMenu(s, 'tree', x, y),
               parentNavKey,
-              onDelete: caps.canDeleteResources ? () => void handleConfirmDeleteSession(s) : undefined
+              onDelete: caps.canDeleteResources
+                ? () => {
+                    if (batchMode && visibleSelectedSet.has(s.id) && visibleSelectedIds.length > 0) {
+                      void handleConfirmBatchDelete()
+                    } else {
+                      void handleConfirmDeleteSession(s)
+                    }
+                  }
+                : undefined
             })
           }
-          onClick={() => {
+          onClick={(e) => {
             if (isRenaming) return
-            if (batchMode) {
-              toggleSessionSelection(s.id)
-            } else {
-              void selectSession(s.id).catch((err) => reportActionError('切换会话失败', err))
-            }
+            handleSessionInteraction(s, 'tree', {
+              ctrlOrMeta: e.ctrlKey || e.metaKey,
+              shift: e.shiftKey
+            })
           }}
         >
           {batchMode && (
             <input
               type="checkbox"
+              className="sidebar-session-checkbox"
               tabIndex={-1}
               checked={isChecked}
-              onChange={() => toggleSessionSelection(s.id)}
-              onClick={(e) => e.stopPropagation()}
+              onChange={() => {}}
+              onClick={(e) => {
+                e.stopPropagation()
+                handleSessionInteraction(s, 'tree', {
+                  ctrlOrMeta: e.ctrlKey || e.metaKey,
+                  shift: e.shiftKey,
+                  fromCheckbox: true
+                })
+              }}
             />
           )}
           {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
@@ -2621,7 +3051,38 @@ export const LeftSidebar: React.FC = () => {
     draggedProjectRecord !== null && draggedProjectRecord.groupId !== null
 
   return (
-    <aside ref={sidebarRef} className="panel left-sidebar">
+    <aside
+      ref={sidebarRef}
+      className="panel left-sidebar"
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (
+          (e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.key.toLowerCase() === 'a'
+        ) {
+          const target = e.target as HTMLElement | null
+          const tag = target?.tagName
+          if (
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            target?.isContentEditable
+          ) {
+            return
+          }
+          const targetIds =
+            orderedVisibleTreeSessionIds.length > 0
+              ? orderedVisibleTreeSessionIds
+              : visibleFilteredSessionIds
+          if (targetIds.length === 0) return
+          e.preventDefault()
+          setBatchEntrySource(batchMode && batchEntrySource !== 'modifier' ? 'manual' : 'modifier')
+          setBatchSelection(targetIds, true)
+        }
+      }}
+    >
       {/* Sleek Search & Governance Top Strip (no duplication with TitleBar) */}
       <div className="sidebar-search-bar">
         <div className="sidebar-search-input-wrap">
@@ -2629,7 +3090,14 @@ export const LeftSidebar: React.FC = () => {
           <input
             data-sidebar-search="1"
             className="sidebar-search-input"
-            placeholder="搜索会话/引擎/模型… (Ctrl+K)"
+            placeholder={
+              settings?.shortcuts?.focusSidebarSearch === ''
+                ? '搜索会话/引擎/模型…'
+                : `搜索会话/引擎/模型… (${formatShortcutDisplay(
+                    settings?.shortcuts?.focusSidebarSearch ??
+                      DEFAULT_SHORTCUT_SETTINGS.focusSidebarSearch
+                  )})`
+            }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -2686,10 +3154,17 @@ export const LeftSidebar: React.FC = () => {
             <button
               type="button"
               className={`icon-btn ${batchMode ? 'is-active' : ''}`}
-              title="批量整理会话"
+              title="批量整理会话（也可直接 Ctrl / Shift + 左键多选）"
               aria-label="批量整理会话"
               aria-pressed={batchMode}
-              onClick={() => setBatchMode(!batchMode)}
+              onClick={() => {
+                if (batchMode) {
+                  exitBatchMode()
+                } else {
+                  setBatchEntrySource('manual')
+                  setBatchMode(true)
+                }
+              }}
             >
               <CheckSquare size={14} />
             </button>
@@ -2762,8 +3237,8 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* On-demand Tag Filter Pills & Batch Panel */}
-      {(tagStripMode !== 'hidden' || batchMode) && (
+      {/* On-demand Tag Filter Pills */}
+      {tagStripMode !== 'hidden' && (
         <div className="sidebar-tag-strip">
           {tagStripMode === 'full' && (
             <div className={`sidebar-tag-pills ${tagsExpanded ? 'is-expanded' : ''}`}>
@@ -2837,203 +3312,6 @@ export const LeftSidebar: React.FC = () => {
               </button>
             </div>
           )}
-
-          {batchMode && (
-            <div className="sidebar-batch-panel">
-              <div className="sidebar-batch-header">
-                <span className="ellipsis">已选 {visibleSelectedIds.length} 个会话</span>
-                <div className="sidebar-batch-header-actions">
-                  <button
-                    type="button"
-                    className="ghost sidebar-batch-done"
-                    disabled={visibleFilteredSessionIds.length === 0}
-                    onClick={() =>
-                      setSelectedSessionIds(
-                        toggleSelectAllVisibleSessions(selectedSessionIds, visibleFilteredSessionIds)
-                      )
-                    }
-                  >
-                    {allVisibleSelected ? '取消全选' : '全选可见'}
-                  </button>
-                  {selectedSessionIds.length > 0 && (
-                    <button
-                      type="button"
-                      className="ghost sidebar-batch-done"
-                      onClick={() => clearSessionSelection()}
-                    >
-                      清空
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="ghost sidebar-batch-done"
-                    onClick={() => setBatchMode(false)}
-                  >
-                    完成
-                  </button>
-                </div>
-              </div>
-              {hiddenSelectedIds.length > 0 && (
-                <div className="sidebar-batch-hint sidebar-batch-hidden-warn">
-                  <span>另有 {hiddenSelectedIds.length} 个已选项被筛选隐藏（操作仅作用于可见项）</span>
-                  <button
-                    type="button"
-                    className="ghost sidebar-batch-done"
-                    onClick={() => setSelectedSessionIds(visibleSelectedIds)}
-                  >
-                    剔除隐藏
-                  </button>
-                </div>
-              )}
-              <div className="sidebar-batch-actions">
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0}
-                  onClick={() =>
-                    void runBatchAction({ action: 'pin' }, visibleSelectedIds).catch((err) =>
-                      reportActionError('批量置顶失败', err)
-                    )
-                  }
-                >
-                  批量 Pin
-                </button>
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0}
-                  onClick={() =>
-                    void runBatchAction({ action: 'unpin' }, visibleSelectedIds).catch((err) =>
-                      reportActionError('批量取消置顶失败', err)
-                    )
-                  }
-                >
-                  取消 Pin
-                </button>
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0}
-                  onClick={() =>
-                    void runBatchAction({ action: 'archive' }, visibleSelectedIds).catch((err) =>
-                      reportActionError('批量归档失败', err)
-                    )
-                  }
-                >
-                  批量归档
-                </button>
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0}
-                  onClick={() =>
-                    void runBatchAction({ action: 'unarchive' }, visibleSelectedIds).catch((err) =>
-                      reportActionError('批量恢复归档失败', err)
-                    )
-                  }
-                >
-                  恢复归档
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={visibleSelectedIds.length === 0 || !caps.canDeleteResources}
-                  title={
-                    caps.canDeleteResources ? undefined : caps.deleteResourcesReason ?? undefined
-                  }
-                  onClick={() => void handleConfirmBatchDelete()}
-                >
-                  批量删除
-                </button>
-              </div>
-              <div className="sidebar-batch-row">
-                <input
-                  placeholder="标签（逗号/空格分隔）"
-                  value={batchTagInput}
-                  onChange={(e) => setBatchTagInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return
-                    if (
-                      e.key === 'Enter' &&
-                      visibleSelectedIds.length > 0 &&
-                      batchParsedTags.length > 0
-                    ) {
-                      e.preventDefault()
-                      void handleBatchTagsSubmit('add-tag')
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0 || batchParsedTags.length === 0}
-                  onClick={() => void handleBatchTagsSubmit('add-tag')}
-                >
-                  打标
-                </button>
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0 || batchParsedTags.length === 0}
-                  onClick={() => void handleBatchTagsSubmit('remove-tag')}
-                >
-                  移除
-                </button>
-              </div>
-              <div className="sidebar-inline-tag-suggestions" aria-label="推荐预设标签">
-                {RECOMMENDED_SESSION_TAGS.map((preset) => {
-                  const active = batchParsedTags.includes(preset.id)
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`tag-pill ${active ? 'active' : ''}`}
-                      title={formatSessionTagTooltip(preset.id)}
-                      onClick={() => {
-                        const next = active
-                          ? batchParsedTags.filter((t) => t !== preset.id)
-                          : [...batchParsedTags, preset.id]
-                        setBatchTagInput(next.join(', '))
-                      }}
-                    >
-                      #{preset.id}
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="sidebar-batch-row">
-                <select
-                  aria-label="选择批量移动的目标对话分组"
-                  value={effectiveBatchTargetGroupId}
-                  onChange={(e) => setBatchTargetGroupId(e.target.value)}
-                >
-                  <option value="">移至：未分组</option>
-                  {batchMoveTargets.groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      移至分组：{g.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={visibleSelectedIds.length === 0}
-                  onClick={async () => {
-                    try {
-                      setLocalError(null)
-                      await runBatchAction(
-                        {
-                          action: 'move-group',
-                          groupId: effectiveBatchTargetGroupId || null
-                        },
-                        visibleSelectedIds
-                      )
-                    } catch (err) {
-                      reportActionError('批量移动分组失败', err)
-                    }
-                  }}
-                >
-                  移动
-                </button>
-              </div>
-              {batchMoveTargets.hint && (
-                <div className="sidebar-batch-hint">{batchMoveTargets.hint}</div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
@@ -3094,20 +3372,23 @@ export const LeftSidebar: React.FC = () => {
                 inlineEdit?.kind === 'session-tags' &&
                 inlineEdit.id === s.id &&
                 inlineEdit.source === 'board'
+              const isBoardChecked = selectedSessionIds.includes(s.id)
               return (
                 <React.Fragment key={s.id}>
                   <div
-                    className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${statusMeta.rowClass}`}
+                    className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${
+                      isBoardChecked ? 'is-batch-selected' : ''
+                    } ${statusMeta.rowClass}`}
+                    aria-selected={batchMode ? isBoardChecked : undefined}
                     tabIndex={isRenamingBoard ? -1 : 0}
                     data-sidebar-nav-row={isRenamingBoard ? undefined : '1'}
                     data-nav-key={`sess:board:${s.id}`}
-                    onClick={() => {
-                      if (!isRenamingBoard) {
-                        revealSessionInTree(s, { focusRow: false })
-                        void selectSession(s.id).catch((err) =>
-                          reportActionError('切换会话失败', err)
-                        )
-                      }
+                    onClick={(e) => {
+                      if (isRenamingBoard) return
+                      handleSessionInteraction(s, 'board', {
+                        ctrlOrMeta: e.ctrlKey || e.metaKey,
+                        shift: e.shiftKey
+                      })
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault()
@@ -3117,20 +3398,58 @@ export const LeftSidebar: React.FC = () => {
                     onKeyDown={(e) =>
                       handleNavRowKeyDown(e, {
                         onActivate: () => {
-                          revealSessionInTree(s, { focusRow: true })
-                          void selectSession(s.id).catch((err) =>
-                            reportActionError('切换会话失败', err)
-                          )
+                          if (batchMode) {
+                            handleSessionInteraction(s, 'board', {
+                              ctrlOrMeta: true,
+                              shift: false
+                            })
+                          } else {
+                            setSelectionAnchorId(s.id)
+                            revealSessionInTree(s, { focusRow: true })
+                            void selectSession(s.id).catch((err) =>
+                              reportActionError('切换会话失败', err)
+                            )
+                          }
                         },
+                        onToggleSelect: () =>
+                          handleSessionInteraction(s, 'board', { ctrlOrMeta: true, shift: false }),
+                        onShiftMove: (delta) => handleShiftArrowSession(s, 'board', delta),
                         onRename: () =>
                           startInlineEdit({ kind: 'session', id: s.id, source: 'board' }, s.title),
                         onContextMenuAt: (x, y) => openSessionContextMenu(s, 'board', x, y),
                         onDelete: caps.canDeleteResources
-                          ? () => void handleConfirmDeleteSession(s)
+                          ? () => {
+                              if (
+                                batchMode &&
+                                visibleSelectedSet.has(s.id) &&
+                                visibleSelectedIds.length > 0
+                              ) {
+                                void handleConfirmBatchDelete()
+                              } else {
+                                void handleConfirmDeleteSession(s)
+                              }
+                            }
                           : undefined
                       })
                     }
                   >
+                    {batchMode && (
+                      <input
+                        type="checkbox"
+                        className="sidebar-session-checkbox"
+                        tabIndex={-1}
+                        checked={isBoardChecked}
+                        onChange={() => {}}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleSessionInteraction(s, 'board', {
+                            ctrlOrMeta: e.ctrlKey || e.metaKey,
+                            shift: e.shiftKey,
+                            fromCheckbox: true
+                          })
+                        }}
+                      />
+                    )}
                     {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
                     <span className="board-proj-pill" title={proj?.rootPath}>
                       {proj?.name ?? '项目'}
@@ -3537,6 +3856,425 @@ export const LeftSidebar: React.FC = () => {
           </>
         )}
       </div>
+
+      {/* Auto-popped Bottom Multi-Select Action Menu (compact toolbar + on-demand drawer) */}
+      {batchMode && (
+        <div
+          ref={batchDockRef}
+          className="sidebar-batch-dock"
+          role="region"
+          aria-label="多选会话批量操作菜单"
+        >
+          <div className="sidebar-batch-panel">
+            <div className="sidebar-batch-header">
+              <div className="sidebar-batch-status">
+                <span className="sidebar-batch-count" aria-live="polite">
+                  <strong className="sidebar-batch-badge">{visibleSelectedIds.length}</strong>
+                  <span>已选</span>
+                </span>
+                {hiddenSelectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="sidebar-batch-hidden-pill"
+                    title={`另有 ${hiddenSelectedIds.length} 个已选项被当前筛选隐藏（操作仅作用于可见项）；点击剔除隐藏项`}
+                    onClick={() => setSelectedSessionIds(visibleSelectedIds)}
+                  >
+                    +{hiddenSelectedIds.length} 隐藏
+                  </button>
+                )}
+              </div>
+              <div className="sidebar-batch-header-actions">
+                <button
+                  type="button"
+                  className="ghost sidebar-batch-done"
+                  disabled={visibleFilteredSessionIds.length === 0}
+                  title={allVisibleSelected ? '取消全选可见会话' : '全选可见会话'}
+                  onClick={() =>
+                    setSelectedSessionIds(
+                      toggleSelectAllVisibleSessions(selectedSessionIds, visibleFilteredSessionIds)
+                    )
+                  }
+                >
+                  {allVisibleSelected ? '取消全选' : '全选'}
+                </button>
+                {selectedSessionIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="ghost sidebar-batch-done"
+                    onClick={() => {
+                      if (batchEntrySource === 'modifier') {
+                        exitBatchMode()
+                      } else {
+                        clearSessionSelection()
+                      }
+                    }}
+                  >
+                    清空
+                  </button>
+                )}
+                <span className="sidebar-batch-vsep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="ghost sidebar-batch-close"
+                  title="完成并退出多选 (Esc)"
+                  aria-label="完成并退出多选"
+                  onClick={() => exitBatchMode()}
+                >
+                  <X size={13} strokeWidth={1.9} />
+                </button>
+              </div>
+            </div>
+
+            <div className="sidebar-batch-toolbar" role="toolbar" aria-label="批量会话快捷操作">
+              {/* Context-aware Pin / Unpin (with split popover on mixed selection) */}
+              <div className="sidebar-batch-split-wrap">
+                <div className="sidebar-batch-split">
+                  <button
+                    type="button"
+                    className={`sidebar-batch-tool ${batchSelectionSummary.pinState === 'all' ? 'is-state-on' : ''}`}
+                    disabled={visibleSelectedIds.length === 0}
+                    title={
+                      batchSelectionSummary.pinState === 'all'
+                        ? '批量取消置顶'
+                        : batchSelectionSummary.pinState === 'mixed'
+                          ? `批量置顶（当前 ${batchSelectionSummary.pinnedCount}/${batchSelectionSummary.total} 已置顶）`
+                          : '批量置顶'
+                    }
+                    onClick={() =>
+                      void handleBatchToggleAction(
+                        batchSelectionSummary.pinState === 'all' ? 'unpin' : 'pin'
+                      )
+                    }
+                  >
+                    {batchSelectionSummary.pinState === 'all' ? (
+                      <PinOff size={13} strokeWidth={1.8} />
+                    ) : (
+                      <Pin size={13} strokeWidth={1.8} />
+                    )}
+                    <span className="sidebar-batch-tool-label">
+                      {batchSelectionSummary.pinState === 'all' ? '取置' : '置顶'}
+                    </span>
+                  </button>
+                  {batchSelectionSummary.pinState === 'mixed' && (
+                    <button
+                      type="button"
+                      className={`sidebar-batch-split-caret ${batchSplitMenu === 'pin' ? 'is-open' : ''}`}
+                      disabled={visibleSelectedIds.length === 0}
+                      aria-label="更多置顶操作"
+                      aria-expanded={batchSplitMenu === 'pin'}
+                      title="更多置顶操作"
+                      onClick={() =>
+                        setBatchSplitMenu((prev) => (prev === 'pin' ? null : 'pin'))
+                      }
+                    >
+                      <ChevronDown size={11} strokeWidth={2} />
+                    </button>
+                  )}
+                </div>
+                {batchSplitMenu === 'pin' && batchSelectionSummary.pinState === 'mixed' && (
+                  <div className="sidebar-batch-popover" role="menu" aria-label="批量置顶选项">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sidebar-batch-popover-item"
+                      onClick={() => void handleBatchToggleAction('pin')}
+                    >
+                      <Pin size={12.5} strokeWidth={1.8} />
+                      <span>全部置顶</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sidebar-batch-popover-item"
+                      onClick={() => void handleBatchToggleAction('unpin')}
+                    >
+                      <PinOff size={12.5} strokeWidth={1.8} />
+                      <span>全部取消置顶</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Context-aware Archive / Restore (with split popover on mixed selection) */}
+              <div className="sidebar-batch-split-wrap">
+                <div className="sidebar-batch-split">
+                  <button
+                    type="button"
+                    className={`sidebar-batch-tool ${batchSelectionSummary.archiveState === 'all' ? 'is-state-on' : ''}`}
+                    disabled={visibleSelectedIds.length === 0}
+                    title={
+                      batchSelectionSummary.archiveState === 'all'
+                        ? '批量恢复归档'
+                        : batchSelectionSummary.archiveState === 'mixed'
+                          ? `批量归档（当前 ${batchSelectionSummary.archivedCount}/${batchSelectionSummary.total} 已归档）`
+                          : '批量归档'
+                    }
+                    onClick={() =>
+                      void handleBatchToggleAction(
+                        batchSelectionSummary.archiveState === 'all' ? 'unarchive' : 'archive'
+                      )
+                    }
+                  >
+                    {batchSelectionSummary.archiveState === 'all' ? (
+                      <ArchiveRestore size={13} strokeWidth={1.8} />
+                    ) : (
+                      <Archive size={13} strokeWidth={1.8} />
+                    )}
+                    <span className="sidebar-batch-tool-label">
+                      {batchSelectionSummary.archiveState === 'all' ? '恢复' : '归档'}
+                    </span>
+                  </button>
+                  {batchSelectionSummary.archiveState === 'mixed' && (
+                    <button
+                      type="button"
+                      className={`sidebar-batch-split-caret ${batchSplitMenu === 'archive' ? 'is-open' : ''}`}
+                      disabled={visibleSelectedIds.length === 0}
+                      aria-label="更多归档操作"
+                      aria-expanded={batchSplitMenu === 'archive'}
+                      title="更多归档操作"
+                      onClick={() =>
+                        setBatchSplitMenu((prev) => (prev === 'archive' ? null : 'archive'))
+                      }
+                    >
+                      <ChevronDown size={11} strokeWidth={2} />
+                    </button>
+                  )}
+                </div>
+                {batchSplitMenu === 'archive' && batchSelectionSummary.archiveState === 'mixed' && (
+                  <div className="sidebar-batch-popover" role="menu" aria-label="批量归档选项">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sidebar-batch-popover-item"
+                      onClick={() => void handleBatchToggleAction('archive')}
+                    >
+                      <Archive size={12.5} strokeWidth={1.8} />
+                      <span>全部归档</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sidebar-batch-popover-item"
+                      onClick={() => void handleBatchToggleAction('unarchive')}
+                    >
+                      <ArchiveRestore size={12.5} strokeWidth={1.8} />
+                      <span>全部恢复归档</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Drawer toggle: Tags */}
+              <button
+                type="button"
+                className={`sidebar-batch-tool ${activeBatchDrawer === 'tags' ? 'is-active' : ''}`}
+                disabled={visibleSelectedIds.length === 0}
+                aria-expanded={activeBatchDrawer === 'tags'}
+                title="批量打标 / 移除标签"
+                onClick={() => {
+                  setBatchSplitMenu(null)
+                  setActiveBatchDrawer((prev) => (prev === 'tags' ? null : 'tags'))
+                }}
+              >
+                <Tag size={13} strokeWidth={1.8} />
+                <span className="sidebar-batch-tool-label">标签</span>
+                {batchParsedTags.length > 0 && (
+                  <span className="sidebar-batch-tool-dot" aria-hidden="true" />
+                )}
+              </button>
+
+              {/* Drawer toggle: Move Group */}
+              <button
+                type="button"
+                className={`sidebar-batch-tool ${activeBatchDrawer === 'move' ? 'is-active' : ''}`}
+                disabled={visibleSelectedIds.length === 0}
+                aria-expanded={activeBatchDrawer === 'move'}
+                title="批量移动到对话分组"
+                onClick={() => {
+                  setBatchSplitMenu(null)
+                  setActiveBatchDrawer((prev) => (prev === 'move' ? null : 'move'))
+                }}
+              >
+                <FolderInput size={13} strokeWidth={1.8} />
+                <span className="sidebar-batch-tool-label">分组</span>
+              </button>
+
+              {/* Physically isolated destructive action */}
+              <div className="sidebar-batch-danger-slot">
+                <span className="sidebar-batch-vsep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="sidebar-batch-tool is-danger"
+                  disabled={visibleSelectedIds.length === 0 || !caps.canDeleteResources}
+                  aria-label="批量删除选中会话"
+                  title={
+                    caps.canDeleteResources
+                      ? `批量删除 ${visibleSelectedIds.length} 个会话`
+                      : caps.deleteResourcesReason ?? '当前模式不支持删除'
+                  }
+                  onClick={() => {
+                    setBatchSplitMenu(null)
+                    void handleConfirmBatchDelete()
+                  }}
+                >
+                  <Trash2 size={13.5} strokeWidth={1.8} />
+                </button>
+              </div>
+            </div>
+
+            {/* On-demand Drawer A: Batch Tagging */}
+            {activeBatchDrawer === 'tags' && (
+              <div className="sidebar-batch-drawer" role="region" aria-label="批量标签操作">
+                <div className="sidebar-batch-tag-composer">
+                  <input
+                    ref={batchTagInputRef}
+                    placeholder="输入标签（逗号/空格分隔），回车打标…"
+                    value={batchTagInput}
+                    onChange={(e) => setBatchTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
+                      if (
+                        e.key === 'Enter' &&
+                        visibleSelectedIds.length > 0 &&
+                        batchParsedTags.length > 0
+                      ) {
+                        e.preventDefault()
+                        void handleBatchTagsSubmit('add-tag')
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (batchTagInput) {
+                          setBatchTagInput('')
+                        } else {
+                          setActiveBatchDrawer(null)
+                        }
+                      }
+                    }}
+                  />
+                  <div className="sidebar-batch-tag-submit-group">
+                    <button
+                      type="button"
+                      className="sidebar-batch-tag-submit is-add"
+                      title="为已选会话添加标签 (Enter)"
+                      aria-label="添加标签"
+                      disabled={visibleSelectedIds.length === 0 || batchParsedTags.length === 0}
+                      onClick={() => void handleBatchTagsSubmit('add-tag')}
+                    >
+                      <Plus size={12.5} strokeWidth={2.2} />
+                      <span>打标</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sidebar-batch-tag-submit is-remove"
+                      title="从已选会话移除标签"
+                      aria-label="移除标签"
+                      disabled={visibleSelectedIds.length === 0 || batchParsedTags.length === 0}
+                      onClick={() => void handleBatchTagsSubmit('remove-tag')}
+                    >
+                      <Minus size={12.5} strokeWidth={2.2} />
+                      <span>移除</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="sidebar-batch-tag-chips" aria-label="推荐预设标签">
+                  {RECOMMENDED_SESSION_TAGS.map((preset) => {
+                    const active = batchParsedTags.includes(preset.id)
+                    const isCommon = batchCommonTagSet.has(preset.id)
+                    const isPartial = !isCommon && batchPartialTagSet.has(preset.id)
+                    const baseTooltip = formatSessionTagTooltip(preset.id)
+                    const stateSuffix = isCommon
+                      ? '（已选会话均包含）'
+                      : isPartial
+                        ? '（部分已选会话包含）'
+                        : ''
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`sidebar-batch-chip ${active ? 'is-selected' : ''} ${isCommon ? 'is-common' : isPartial ? 'is-partial' : ''}`}
+                        title={`${baseTooltip}${stateSuffix}`}
+                        onClick={() => {
+                          const next = active
+                            ? batchParsedTags.filter((t) => t !== preset.id)
+                            : [...batchParsedTags, preset.id]
+                          setBatchTagInput(next.join(', '))
+                        }}
+                      >
+                        {(isCommon || isPartial) && (
+                          <span className="sidebar-batch-chip-dot" aria-hidden="true" />
+                        )}
+                        <span>#{preset.id}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* On-demand Drawer B: One-Click Move Group */}
+            {activeBatchDrawer === 'move' && (
+              <div className="sidebar-batch-drawer" role="region" aria-label="批量移动对话分组">
+                <div className="sidebar-batch-drawer-title">
+                  <span>移动 {visibleSelectedIds.length} 个会话至</span>
+                </div>
+                {batchMoveTargets.hint ? (
+                  <div className="sidebar-batch-hint">{batchMoveTargets.hint}</div>
+                ) : (
+                  <div className="sidebar-batch-group-list" role="listbox" aria-label="目标对话分组">
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={batchSelectionSummary.commonGroupId === null}
+                      className={`sidebar-batch-group-item ${batchSelectionSummary.commonGroupId === null ? 'is-current' : ''}`}
+                      disabled={
+                        visibleSelectedIds.length === 0 ||
+                        batchSelectionSummary.commonGroupId === null
+                      }
+                      onClick={() => void handleBatchMoveToGroup(null, '未分组')}
+                    >
+                      <Folder size={12.5} strokeWidth={1.75} className="sidebar-batch-group-icon" />
+                      <span className="ellipsis">未分组</span>
+                      {batchSelectionSummary.commonGroupId === null && (
+                        <span className="sidebar-batch-group-current">
+                          <Check size={11.5} strokeWidth={2.2} />
+                          当前
+                        </span>
+                      )}
+                    </button>
+                    {batchMoveTargets.groups.map((g) => {
+                      const isCurrent = batchSelectionSummary.commonGroupId === g.id
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          className={`sidebar-batch-group-item ${isCurrent ? 'is-current' : ''}`}
+                          disabled={visibleSelectedIds.length === 0 || isCurrent}
+                          onClick={() => void handleBatchMoveToGroup(g.id, g.name)}
+                        >
+                          <FolderOpen
+                            size={12.5}
+                            strokeWidth={1.75}
+                            className="sidebar-batch-group-icon"
+                          />
+                          <span className="ellipsis">{g.name}</span>
+                          {isCurrent && (
+                            <span className="sidebar-batch-group-current">
+                              <Check size={11.5} strokeWidth={2.2} />
+                              当前
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Footer actions */}
       <div className="sidebar-footer">

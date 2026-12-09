@@ -971,3 +971,301 @@ export function computeRevealSessionPlan(input: {
     shouldEnableShowArchived
   }
 }
+
+export type BatchEntrySource = 'manual' | 'modifier' | null
+
+export interface SessionMultiSelectClickInput {
+  clickedSessionId: string
+  orderedVisibleIds: ReadonlyArray<string>
+  selectedSessionIds: ReadonlyArray<string>
+  anchorSessionId: string | null
+  activeSessionId: string | null
+  batchMode: boolean
+  batchEntrySource: BatchEntrySource
+  ctrlOrMeta: boolean
+  shift: boolean
+  fromCheckbox?: boolean
+}
+
+export interface SessionMultiSelectClickResult {
+  kind: 'open-session' | 'update-selection'
+  nextSelectedIds: string[]
+  nextBatchMode: boolean
+  nextBatchEntrySource: BatchEntrySource
+  nextAnchorSessionId: string | null
+  shouldClearBrowserSelection?: boolean
+}
+
+/**
+ * Compute the exact top-to-bottom visual order of rendered session IDs in the workspace tree
+ * (skipping collapsed project groups, collapsed projects, collapsed session groups, and filtered-out items).
+ */
+export function computeOrderedVisibleTreeSessionIds(input: {
+  projectGroups: ReadonlyArray<ProjectGroup>
+  projects: ReadonlyArray<Project>
+  sessionGroups: ReadonlyArray<SessionGroup>
+  filteredSessions: ReadonlyArray<Session>
+  collapsedProjectIds: ReadonlySet<string>
+  filterVisibility: SidebarFilterVisibility
+  filterCollapsedOverrideIds: ReadonlySet<string>
+}): string[] {
+  const result: string[] = []
+  const sortedProjectGroups = sortProjectGroupsByOrder(input.projectGroups)
+
+  const appendProjectSessions = (project: Project) => {
+    if (
+      input.filterVisibility.filterActive &&
+      !input.filterVisibility.visibleProjectIds.has(project.id)
+    ) {
+      return
+    }
+    const projectExpanded = input.filterVisibility.filterActive
+      ? !input.filterCollapsedOverrideIds.has(makeFilterCollapseKey('proj', project.id))
+      : !input.collapsedProjectIds.has(project.id)
+    if (!projectExpanded) return
+
+    const projSessionGroups = sortSessionGroupsByOrder(
+      input.sessionGroups.filter((g) => g.projectId === project.id)
+    )
+    const visibleProjSessionGroups = input.filterVisibility.filterActive
+      ? projSessionGroups.filter((sg) => input.filterVisibility.visibleSessionGroupIds.has(sg.id))
+      : projSessionGroups
+    const projSessions = sortSessionsByOrder(
+      input.filteredSessions.filter((s) => s.projectId === project.id)
+    )
+
+    for (const sg of visibleProjSessionGroups) {
+      const sgExpanded =
+        input.filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
+      if (!sgExpanded) continue
+      for (const s of projSessions) {
+        if (s.groupId === sg.id) result.push(s.id)
+      }
+    }
+
+    for (const s of projSessions) {
+      if (!s.groupId) result.push(s.id)
+    }
+  }
+
+  for (const pg of sortedProjectGroups) {
+    if (
+      input.filterVisibility.filterActive &&
+      !input.filterVisibility.visibleProjectGroupIds.has(pg.id)
+    ) {
+      continue
+    }
+    const pgExpanded =
+      input.filterVisibility.effectiveProjectGroupExpanded.get(pg.id) ?? !pg.collapsed
+    if (!pgExpanded) continue
+    const members = sortProjectsByOrder(input.projects.filter((p) => p.groupId === pg.id))
+    for (const project of members) {
+      appendProjectSessions(project)
+    }
+  }
+
+  const ungroupedProjects = sortProjectsByOrder(input.projects.filter((p) => !p.groupId))
+  for (const project of ungroupedProjects) {
+    appendProjectSessions(project)
+  }
+
+  return result
+}
+
+function unionSessionIds(
+  baseIds: ReadonlyArray<string>,
+  extraIds: ReadonlyArray<string>
+): string[] {
+  const seen = new Set(baseIds)
+  const next = [...baseIds]
+  for (const id of extraIds) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      next.push(id)
+    }
+  }
+  return next
+}
+
+/**
+ * Resolve standard desktop multi-select interactions (Shift+Click range, Ctrl/Cmd+Click toggle,
+ * Ctrl/Cmd+Shift+Click additive range, checkbox toggle, and plain-click exit/toggle) for sidebar sessions.
+ */
+export function resolveSessionMultiSelectClick(
+  input: SessionMultiSelectClickInput
+): SessionMultiSelectClickResult {
+  const {
+    clickedSessionId,
+    orderedVisibleIds,
+    selectedSessionIds,
+    anchorSessionId,
+    activeSessionId,
+    batchMode,
+    batchEntrySource,
+    ctrlOrMeta,
+    shift,
+    fromCheckbox = false
+  } = input
+
+  const isManualBatch = batchMode && batchEntrySource !== 'modifier'
+
+  if (shift) {
+    const resolvedAnchor =
+      anchorSessionId && orderedVisibleIds.includes(anchorSessionId)
+        ? anchorSessionId
+        : activeSessionId && orderedVisibleIds.includes(activeSessionId)
+          ? activeSessionId
+          : null
+
+    const anchorIdx = resolvedAnchor ? orderedVisibleIds.indexOf(resolvedAnchor) : -1
+    const clickedIdx = orderedVisibleIds.indexOf(clickedSessionId)
+
+    let rangeIds: string[]
+    let nextAnchor: string
+    if (anchorIdx >= 0 && clickedIdx >= 0) {
+      const start = Math.min(anchorIdx, clickedIdx)
+      const end = Math.max(anchorIdx, clickedIdx)
+      rangeIds = orderedVisibleIds.slice(start, end + 1)
+      nextAnchor = resolvedAnchor!
+    } else {
+      rangeIds = [clickedSessionId]
+      nextAnchor = clickedSessionId
+    }
+
+    const nextSelectedIds =
+      ctrlOrMeta || fromCheckbox
+        ? unionSessionIds(selectedSessionIds, rangeIds)
+        : rangeIds
+
+    return {
+      kind: 'update-selection',
+      nextSelectedIds,
+      nextBatchMode: true,
+      nextBatchEntrySource: isManualBatch ? 'manual' : 'modifier',
+      nextAnchorSessionId: nextAnchor,
+      shouldClearBrowserSelection: true
+    }
+  }
+
+  if (ctrlOrMeta || fromCheckbox) {
+    const exists = selectedSessionIds.includes(clickedSessionId)
+    const nextSelectedIds = exists
+      ? selectedSessionIds.filter((id) => id !== clickedSessionId)
+      : [...selectedSessionIds, clickedSessionId]
+
+    if (isManualBatch) {
+      return {
+        kind: 'update-selection',
+        nextSelectedIds,
+        nextBatchMode: true,
+        nextBatchEntrySource: 'manual',
+        nextAnchorSessionId: clickedSessionId
+      }
+    }
+
+    const stayActive = nextSelectedIds.length > 0
+    return {
+      kind: 'update-selection',
+      nextSelectedIds,
+      nextBatchMode: stayActive,
+      nextBatchEntrySource: stayActive ? 'modifier' : null,
+      nextAnchorSessionId: clickedSessionId
+    }
+  }
+
+  if (isManualBatch) {
+    const exists = selectedSessionIds.includes(clickedSessionId)
+    const nextSelectedIds = exists
+      ? selectedSessionIds.filter((id) => id !== clickedSessionId)
+      : [...selectedSessionIds, clickedSessionId]
+    return {
+      kind: 'update-selection',
+      nextSelectedIds,
+      nextBatchMode: true,
+      nextBatchEntrySource: 'manual',
+      nextAnchorSessionId: clickedSessionId
+    }
+  }
+
+  return {
+    kind: 'open-session',
+    nextSelectedIds: [],
+    nextBatchMode: false,
+    nextBatchEntrySource: null,
+    nextAnchorSessionId: clickedSessionId
+  }
+}
+
+export type BatchSelectionToggleState = 'none' | 'all' | 'mixed'
+
+export interface BatchSelectionSummary {
+  total: number
+  pinnedCount: number
+  archivedCount: number
+  pinState: BatchSelectionToggleState
+  archiveState: BatchSelectionToggleState
+  commonTags: string[]
+  partialTags: string[]
+  commonGroupId: string | null | 'mixed' | 'empty'
+}
+
+/**
+ * Summarize aggregate pin, archive, tag, and group states across currently visible selected sessions
+ * so the compact batch dock can present context-aware primary actions without redundant buttons.
+ */
+export function summarizeBatchSelectionState(
+  selectedSessions: readonly Pick<Session, 'pinned' | 'archivedAt' | 'tags' | 'groupId'>[]
+): BatchSelectionSummary {
+  const total = selectedSessions.length
+  if (total === 0) {
+    return {
+      total: 0,
+      pinnedCount: 0,
+      archivedCount: 0,
+      pinState: 'none',
+      archiveState: 'none',
+      commonTags: [],
+      partialTags: [],
+      commonGroupId: 'empty'
+    }
+  }
+
+  let pinnedCount = 0
+  let archivedCount = 0
+  const tagCounts = new Map<string, number>()
+  const firstGroupId = selectedSessions[0].groupId ?? null
+  let sameGroup = true
+
+  for (const session of selectedSessions) {
+    if (session.pinned) pinnedCount += 1
+    if (session.archivedAt !== null) archivedCount += 1
+    if ((session.groupId ?? null) !== firstGroupId) {
+      sameGroup = false
+    }
+    const uniqueSessionTags = new Set(session.tags ?? [])
+    for (const tag of uniqueSessionTags) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+    }
+  }
+
+  const commonTags: string[] = []
+  const partialTags: string[] = []
+  for (const [tag, count] of tagCounts.entries()) {
+    if (count === total) {
+      commonTags.push(tag)
+    } else if (count > 0) {
+      partialTags.push(tag)
+    }
+  }
+
+  return {
+    total,
+    pinnedCount,
+    archivedCount,
+    pinState: pinnedCount === 0 ? 'none' : pinnedCount === total ? 'all' : 'mixed',
+    archiveState: archivedCount === 0 ? 'none' : archivedCount === total ? 'all' : 'mixed',
+    commonTags,
+    partialTags,
+    commonGroupId: sameGroup ? firstGroupId : 'mixed'
+  }
+}
