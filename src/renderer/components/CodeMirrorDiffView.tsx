@@ -75,9 +75,9 @@ import {
   detectLineEndingOrBomOnlyDiff,
   formatByteSize,
   resolveAdjacentDiffFile,
-  resolveHunkAnchorLine,
+  resolveHunkScrollTarget,
   shouldTriggerDiffUndoShortcut,
-  stepHunkIndex
+  stepHunkIndexFromCursor
 } from '../utils/workbenchHelpers'
 import { resolveDiffNavigationShortcut } from '../utils/workbenchShortcuts'
 import {
@@ -426,6 +426,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const nextHunkButtonRef = useRef<HTMLButtonElement | null>(null)
   const fileSwitcherRef = useRef<HTMLDivElement | null>(null)
   const pendingAdvanceHunkRef = useRef<number | null>(null)
+  const pendingRemovedHunkRef = useRef<{ idx: number; hunkId: string; prevLength: number } | null>(null)
+  const removedHunkGapRef = useRef<number | null>(null)
+  const scrollRestoreRafRef = useRef<number | null>(null)
+
+  const cancelPendingScrollRestore = useCallback(() => {
+    if (scrollRestoreRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRestoreRafRef.current)
+      scrollRestoreRafRef.current = null
+    }
+  }, [])
 
   const initialContentRef = useRef({
     relPath,
@@ -609,6 +619,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   useEffect(() => {
     setActiveHunkIndex(-1)
     pendingAdvanceHunkRef.current = null
+    pendingRemovedHunkRef.current = null
+    removedHunkGapRef.current = null
     setSvgViewMode('visual')
     setImageToggleSide('after')
     setCommentComposer(null)
@@ -880,6 +892,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
     return () => {
       window.cancelAnimationFrame(restoreRaf)
+      cancelPendingScrollRestore()
       if (scrollRaf !== null) {
         window.cancelAnimationFrame(scrollRaf)
         scrollRaf = null
@@ -971,16 +984,20 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       effects: effects.length > 0 ? effects : undefined
     })
 
-    // Preserve scroll position smoothly across incremental document/baseline updates
-    const rafId = window.requestAnimationFrame(() => {
+    // Preserve scroll position smoothly across incremental document/baseline updates,
+    // unless a keyboard hunk advance is already queued to jump to the next hunk.
+    cancelPendingScrollRestore()
+    if (pendingAdvanceHunkRef.current !== null) return
+    scrollRestoreRafRef.current = window.requestAnimationFrame(() => {
+      scrollRestoreRafRef.current = null
       if (editorViewRef.current !== editorView) return
       const maxTop = Math.max(0, scrollDom.scrollHeight - scrollDom.clientHeight)
       const maxLeft = Math.max(0, scrollDom.scrollWidth - scrollDom.clientWidth)
       scrollDom.scrollTop = Math.min(savedTop, maxTop)
       scrollDom.scrollLeft = Math.min(savedLeft, maxLeft)
     })
-    return () => window.cancelAnimationFrame(rafId)
-  }, [relPath, view.baselineContent, view.diskContent, shouldSkipEditor])
+    return () => cancelPendingScrollRestore()
+  }, [relPath, view.baselineContent, view.diskContent, shouldSkipEditor, cancelPendingScrollRestore])
 
   // Sync per-hunk inline accept/revert controls inside CM6 without remounting EditorView
   useEffect(() => {
@@ -1014,34 +1031,39 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     })
   }, [findOpen, findMatches, shouldSkipEditor])
 
-  const scrollToDocLine = useCallback((lineNumber: number, highlight = true) => {
-    const editorView = editorViewRef.current
-    if (!editorView || editorView.state.doc.lines === 0) return
-    const clampedLine = Math.min(Math.max(1, lineNumber), editorView.state.doc.lines)
-    const lineObj = editorView.state.doc.line(clampedLine)
-    editorView.dispatch({
-      effects: [
-        ...(highlight ? [setFocusLineEffect.of(clampedLine)] : []),
-        EditorView.scrollIntoView(lineObj.from, { y: 'center' })
-      ]
-    })
-    if (highlight) {
-      if (focusTimerRef.current !== null) {
-        window.clearTimeout(focusTimerRef.current)
-      }
-      focusTimerRef.current = window.setTimeout(() => {
-        focusTimerRef.current = null
-        if (editorViewRef.current === editorView) {
-          editorView.dispatch({ effects: setFocusLineEffect.of(null) })
+  const scrollToDocLine = useCallback(
+    (lineNumber: number, highlight = true) => {
+      const editorView = editorViewRef.current
+      if (!editorView || editorView.state.doc.lines === 0) return
+      cancelPendingScrollRestore()
+      const clampedLine = Math.min(Math.max(1, lineNumber), editorView.state.doc.lines)
+      const lineObj = editorView.state.doc.line(clampedLine)
+      editorView.dispatch({
+        effects: [
+          ...(highlight ? [setFocusLineEffect.of(clampedLine)] : []),
+          EditorView.scrollIntoView(lineObj.from, { y: 'center' })
+        ]
+      })
+      if (highlight) {
+        if (focusTimerRef.current !== null) {
+          window.clearTimeout(focusTimerRef.current)
         }
-      }, 1400)
-    }
-  }, [])
+        focusTimerRef.current = window.setTimeout(() => {
+          focusTimerRef.current = null
+          if (editorViewRef.current === editorView) {
+            editorView.dispatch({ effects: setFocusLineEffect.of(null) })
+          }
+        }, 1400)
+      }
+    },
+    [cancelPendingScrollRestore]
+  )
 
   const scrollToSearchMatch = useCallback(
     (index: number) => {
       const editorView = editorViewRef.current
       if (!editorView || index < 0 || index >= findMatches.length) return
+      cancelPendingScrollRestore()
       const target = findMatches[index]
       setFindActiveIndex(index)
       editorView.dispatch({
@@ -1051,7 +1073,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         ]
       })
     },
-    [findMatches]
+    [findMatches, cancelPendingScrollRestore]
   )
 
   const handleStepFindMatch = useCallback(
@@ -1089,32 +1111,38 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     (index: number) => {
       if (index < 0 || index >= view.hunks.length) return
       const hunk = view.hunks[index]
+      removedHunkGapRef.current = null
+      pendingRemovedHunkRef.current = null
       setActiveHunkIndex(index)
       const editorView = editorViewRef.current
-      if (!editorView) return
+      if (!editorView || editorView.state.doc.lines === 0) return
 
-      const clampedLine = resolveHunkAnchorLine(hunk, editorView.state.doc.lines)
-      const lineObj = editorView.state.doc.line(clampedLine)
-      const isPureDeletion = hunk.newLines === 0 && hunk.oldLines > 0
+      cancelPendingScrollRestore()
+      const target = resolveHunkScrollTarget(
+        hunk,
+        editorView.state.doc.lines,
+        (lineNo) => {
+          const line = editorView.state.doc.line(lineNo)
+          return { from: line.from, to: line.to }
+        },
+        editorView.state.doc.length
+      )
 
+      const viewportHeight = editorView.scrollDOM.clientHeight
+      const scrollEffect =
+        !target.isPureDeletion && viewportHeight > 0
+          ? EditorView.scrollIntoView(target.pos, {
+              y: 'start',
+              yMargin: Math.round(viewportHeight * 0.35)
+            })
+          : EditorView.scrollIntoView(target.pos, { y: 'center' })
+
+      // Delegate positioning to CM6's native measure+scroll loop so viewport shifting,
+      // .cm-deletedChunk / .cm-inline-hunk-bar widget measurement, and coordsAt alignment
+      // stay pixel-accurate even immediately after hunk accept/revert mutations.
       editorView.dispatch({
-        effects: setFocusLineEffect.of(clampedLine)
+        effects: [setFocusLineEffect.of(target.anchorLine), scrollEffect]
       })
-
-      try {
-        const block = editorView.lineBlockAt(lineObj.from)
-        const viewportRatio = isPureDeletion ? 0.45 : 0.35
-        const targetTop = Math.max(0, block.top - editorView.scrollDOM.clientHeight * viewportRatio)
-        if (typeof editorView.scrollDOM.scrollTo === 'function') {
-          editorView.scrollDOM.scrollTo({ top: targetTop, behavior: 'smooth' })
-        } else {
-          editorView.scrollDOM.scrollTop = targetTop
-        }
-      } catch {
-        editorView.dispatch({
-          effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' })
-        })
-      }
 
       if (focusTimerRef.current !== null) {
         window.clearTimeout(focusTimerRef.current)
@@ -1126,7 +1154,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         }
       }, 1400)
     },
-    [view.hunks]
+    [view.hunks, cancelPendingScrollRestore]
   )
 
   // Horizontally scroll the active hunk chip into view inside `.diff-hunk-strip`
@@ -1140,22 +1168,43 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     }
   }, [activeHunkIndex, view.hunks.length])
 
-  // Auto-advance to the next remaining hunk after keyboard Alt+Enter / Alt+Backspace review
+  // Reconcile hunk cursor after keyboard advance OR mouse-click inline accept/revert
   useEffect(() => {
-    const pendingIdx = pendingAdvanceHunkRef.current
-    if (pendingIdx === null) return
-    pendingAdvanceHunkRef.current = null
-    if (view.hunks.length === 0) {
-      setActiveHunkIndex(-1)
+    const pendingAdvanceIdx = pendingAdvanceHunkRef.current
+    if (pendingAdvanceIdx !== null) {
+      pendingAdvanceHunkRef.current = null
+      pendingRemovedHunkRef.current = null
+      removedHunkGapRef.current = null
+      if (view.hunks.length === 0) {
+        setActiveHunkIndex(-1)
+        return
+      }
+      const nextIdx = Math.min(Math.max(0, pendingAdvanceIdx), view.hunks.length - 1)
+      scrollToHunk(nextIdx)
       return
     }
-    const nextIdx = Math.min(Math.max(0, pendingIdx), view.hunks.length - 1)
-    scrollToHunk(nextIdx)
+
+    const pendingRemoved = pendingRemovedHunkRef.current
+    if (pendingRemoved !== null) {
+      const changed =
+        view.hunks.length !== pendingRemoved.prevLength ||
+        view.hunks[pendingRemoved.idx]?.id !== pendingRemoved.hunkId
+      if (changed) {
+        pendingRemovedHunkRef.current = null
+        setActiveHunkIndex(-1)
+        removedHunkGapRef.current = view.hunks.length > 0 ? pendingRemoved.idx : null
+      }
+    }
   }, [view.hunks, scrollToHunk])
 
   const navigateHunk = useCallback(
     (direction: 'prev' | 'next') => {
-      const nextIdx = stepHunkIndex(activeHunkIndex, view.hunks.length, direction)
+      const nextIdx = stepHunkIndexFromCursor(
+        activeHunkIndex,
+        view.hunks.length,
+        direction,
+        removedHunkGapRef.current
+      )
       if (nextIdx >= 0) {
         scrollToHunk(nextIdx)
       }
@@ -1210,7 +1259,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   }, [findOpen, fileMenuOpen, reviewPopoverOpen, commentComposer])
 
   const runAction = useCallback(
-    async (fn?: () => Promise<void> | void) => {
+    async (fn?: () => Promise<void> | void, onError?: () => void) => {
       if (!fn || busy || actionInFlightRef.current) return
       actionInFlightRef.current = true
       setBusy(true)
@@ -1218,6 +1267,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       try {
         await fn()
       } catch (err) {
+        onError?.()
         setActionError(err instanceof Error ? err.message : String(err))
       } finally {
         actionInFlightRef.current = false
@@ -1228,19 +1278,39 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     [busy, restoreDiffFocusIfLost]
   )
 
+  const runUndoAction = useCallback(() => {
+    if (!onUndo) return
+    removedHunkGapRef.current = null
+    pendingRemovedHunkRef.current = null
+    pendingAdvanceHunkRef.current = null
+    setActiveHunkIndex(-1)
+    void runAction(onUndo)
+  }, [onUndo, runAction])
+
   inlineHunkCallbacksRef.current = {
     onSelectHunk: (idx) => {
+      removedHunkGapRef.current = null
       setActiveHunkIndex(idx)
     },
     onAcceptHunk: (hunk, idx) => {
       if (!onAcceptHunk) return
-      setActiveHunkIndex(idx)
-      void runAction(() => onAcceptHunk(hunk.index))
+      pendingRemovedHunkRef.current = { idx, hunkId: hunk.id, prevLength: view.hunks.length }
+      void runAction(
+        () => onAcceptHunk(hunk.index),
+        () => {
+          pendingRemovedHunkRef.current = null
+        }
+      )
     },
     onRevertHunk: (hunk, idx) => {
       if (!onRevertHunk || !allowRevert) return
-      setActiveHunkIndex(idx)
-      void runAction(() => onRevertHunk(hunk.index))
+      pendingRemovedHunkRef.current = { idx, hunkId: hunk.id, prevLength: view.hunks.length }
+      void runAction(
+        () => onRevertHunk(hunk.index),
+        () => {
+          pendingRemovedHunkRef.current = null
+        }
+      )
     },
     onAnnotateHunk: (hunk) => {
       const start = Math.max(1, hunk.newStart || 1)
@@ -1387,7 +1457,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       ) {
         e.preventDefault()
         e.stopPropagation()
-        void runAction(onUndo)
+        runUndoAction()
         return
       }
 
@@ -1410,7 +1480,12 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           e.preventDefault()
           e.stopPropagation()
           pendingAdvanceHunkRef.current = targetIdx
-          void runAction(() => onAcceptHunk(targetHunk.index))
+          void runAction(
+            () => onAcceptHunk(targetHunk.index),
+            () => {
+              pendingAdvanceHunkRef.current = null
+            }
+          )
           return
         }
         if (e.key === 'Backspace' && canRevertDiff && onRevertHunk) {
@@ -1418,7 +1493,12 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           e.stopPropagation()
           if (!allowRevert) return
           pendingAdvanceHunkRef.current = targetIdx
-          void runAction(() => onRevertHunk(targetHunk.index))
+          void runAction(
+            () => onRevertHunk(targetHunk.index),
+            () => {
+              pendingAdvanceHunkRef.current = null
+            }
+          )
           return
         }
       }
@@ -1476,6 +1556,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     onUndo,
     allowRevert,
     runAction,
+    runUndoAction,
     onSelectChangedFile,
     nextFile,
     previousFile,
@@ -1605,20 +1686,23 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                         当前会话变更文件 ({visibleChangedFiles.length}
                         {hideTestFilesInMenu && menuTestFileCount > 0 ? `/${changedFiles.length}` : ''})
                       </span>
-                      {menuTestFileCount > 0 && (
-                        <button
-                          type="button"
-                          className={`ghost diff-hide-tests-chip ${hideTestFilesInMenu ? 'is-active' : ''}`}
-                          aria-pressed={hideTestFilesInMenu}
-                          title={`切换隐藏测试文件（共 ${menuTestFileCount} 个测试文件）`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setHideTestFilesInMenu((v) => !v)
-                          }}
-                        >
-                          隐藏测试 ({menuTestFileCount})
-                        </button>
-                      )}
+                      <label
+                        className={`diff-hide-tests-chip ${hideTestFilesInMenu ? 'is-active' : ''}`}
+                        title={
+                          menuTestFileCount > 0
+                            ? `勾选隐藏测试文件（共 ${menuTestFileCount} 个测试文件，匹配 *.test.* / *.spec.* / tests/ / __tests__/ 等）`
+                            : '勾选隐藏测试文件（当前列表暂无测试文件，勾选后新出现的测试文件也会自动隐藏）'
+                        }
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          className="diff-hide-tests-checkbox"
+                          checked={hideTestFilesInMenu}
+                          onChange={(e) => setHideTestFilesInMenu(e.target.checked)}
+                        />
+                        <span>隐藏测试文件 ({menuTestFileCount})</span>
+                      </label>
                     </div>
                     <div className="diff-file-switcher-menu-list">
                       {visibleChangedFiles.length === 0 ? (
@@ -2650,7 +2734,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                     ? revertDisabledReason ?? '主机远端安全策略已禁用回撤与还原操作'
                     : '撤销上一次审阅写回操作 (Ctrl+Z)'
                 }
-                onClick={() => void runAction(onUndo)}
+                onClick={runUndoAction}
               >
                 <Undo2 size={13} />
                 <span>Undo</span>

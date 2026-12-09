@@ -1291,6 +1291,8 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   getVcsKind = (projectId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsKind']>>>('getVcsKind', projectId)
+  getVcsBranch = (projectId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsBranch']>>>('getVcsBranch', projectId)
   getVcsStatus = (projectId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsStatus']>>>('getVcsStatus', projectId)
   getVcsLog = (projectId: string, opts: Parameters<IPatchbayTransport['getVcsLog']>[1]) =>

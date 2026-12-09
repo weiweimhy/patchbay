@@ -336,6 +336,7 @@ export const LeftSidebar: React.FC = () => {
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[aria-modal="true"], .modal-backdrop')) return
         e.stopPropagation()
         setAddMenuOpen(false)
       }

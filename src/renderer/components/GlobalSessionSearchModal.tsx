@@ -17,6 +17,7 @@ import type {
   SessionMessageSearchResult,
   SessionSearchMatchedField
 } from '@shared/types'
+import { useDialogStore } from '../stores/dialogStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
@@ -189,6 +190,28 @@ export const GlobalSessionSearchModal: React.FC = () => {
     }
   }, [open, trimmedQuery, executeSearch])
 
+  // Capture-phase Escape handler so Esc always closes the search modal even if a background
+  // non-modal popover/drawer registered a listener or re-pushed onto modalEscapeStack.
+  useEffect(() => {
+    if (!open) return
+    const onEscapeKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      const isEsc =
+        e.key === 'Escape' ||
+        e.key === 'Esc' ||
+        (e.code === 'Escape' && e.key !== 'Process')
+      if (!isEsc) return
+      if (useDialogStore.getState().active) return
+      e.preventDefault()
+      e.stopPropagation()
+      closeModal()
+    }
+    window.addEventListener('keydown', onEscapeKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onEscapeKeyDown, true)
+    }
+  }, [open, closeModal])
+
   // Keep active search result scrolled into view
   useEffect(() => {
     if (!open || hits.length === 0) return
@@ -253,6 +276,19 @@ export const GlobalSessionSearchModal: React.FC = () => {
     (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
 
+      if (
+        e.key === 'Escape' ||
+        e.key === 'Esc' ||
+        (e.code === 'Escape' && e.key !== 'Process')
+      ) {
+        if (!useDialogStore.getState().active) {
+          e.preventDefault()
+          e.stopPropagation()
+          closeModal()
+        }
+        return
+      }
+
       if (!trimmedQuery) {
         if (recentQueries.length === 0) return
         if (e.key === 'ArrowDown') {
@@ -312,7 +348,8 @@ export const GlobalSessionSearchModal: React.FC = () => {
       result?.query,
       handleSelectHit,
       recordHistory,
-      executeSearch
+      executeSearch,
+      closeModal
     ]
   )
 

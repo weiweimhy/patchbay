@@ -10,7 +10,7 @@ const readOnly = new Set([
   'probeEnvironment', 'listEngineModels', 'getComposerCatalog', 'getSettings', 'getWorkspace', 'getSessionMessages', 'searchSessionMessages', 'getSessionRuntime',
   'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
-  'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats',
+  'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats',
   'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'

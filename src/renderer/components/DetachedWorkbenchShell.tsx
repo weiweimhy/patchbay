@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import { ArrowUpLeft, ChevronRight, GitBranch, MessageSquareText, Send, Sparkles } from 'lucide-react'
 import { pushToast } from '../stores/toastStore'
+import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
@@ -42,6 +43,9 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
     () =>
       projects.find((p) => p.id === (selectedProjectId ?? requestedProjectId)) ?? null,
     [projects, selectedProjectId, requestedProjectId]
+  )
+  const targetProjectVcsBranch = useWorkbenchStore((s) =>
+    targetProject ? s.byProject[targetProject.id]?.vcsBranch ?? null : null
   )
 
   const scopedSession = useMemo(
@@ -165,10 +169,16 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
               {targetProject.vcsType !== 'none' && (
                 <span
                   className={`pill-vcs ${targetProject.vcsType}`}
-                  title={`当前项目版本控制：${targetProject.vcsType.toUpperCase()}`}
+                  title={
+                    targetProjectVcsBranch
+                      ? `当前项目版本控制：${targetProject.vcsType.toUpperCase()}（${targetProjectVcsBranch}）`
+                      : `当前项目版本控制：${targetProject.vcsType.toUpperCase()}`
+                  }
                 >
                   <GitBranch size={11} strokeWidth={2} />
-                  {targetProject.vcsType.toUpperCase()}
+                  <span className="ellipsis">
+                    {targetProjectVcsBranch || targetProject.vcsType.toUpperCase()}
+                  </span>
                 </span>
               )}
               {scopedSession && (

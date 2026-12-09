@@ -332,11 +332,17 @@ describe('P5.7 VcsPanel & TerminalPanel UI Helpers and Keep-Alive Regressions', 
       }
       const listTerminals = vi.fn().mockResolvedValueOnce([liveTerm]).mockResolvedValueOnce([])
 
+      const getVcsBranch = vi
+        .fn()
+        .mockResolvedValueOnce('main')
+        .mockResolvedValueOnce('feat/vcs-branch')
+
       const store = createWorkbenchStore({
         listDirectory: vi.fn(async () => []),
         readProjectFile: vi.fn(),
         getFileDiff: vi.fn(),
         getVcsKind: vi.fn(async () => 'git' as const),
+        getVcsBranch,
         getVcsStatus: vi.fn(async () => []),
         getVcsLog,
         getVcsCommitDiff: vi.fn(async () => []),
@@ -347,8 +353,12 @@ describe('P5.7 VcsPanel & TerminalPanel UI Helpers and Keep-Alive Regressions', 
       })
 
       await store.getState().refreshVcs('p1')
+      expect(store.getState().byProject.p1.vcsBranch).toBe('main')
       expect(store.getState().byProject.p1.vcsLog).toHaveLength(200)
       expect(store.getState().byProject.p1.vcsLogHasMore).toBe(true)
+
+      await store.getState().refreshVcsStatusSilently('p1')
+      expect(store.getState().byProject.p1.vcsBranch).toBe('feat/vcs-branch')
 
       const added = await store.getState().loadMoreVcsLog('p1', 100)
       expect(getVcsLog).toHaveBeenLastCalledWith('p1', { limit: 100, offset: 200 })

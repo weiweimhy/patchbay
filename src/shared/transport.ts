@@ -328,6 +328,7 @@ export interface IPatchbayTransport {
 
   // Unified VCS (Git & SVN)
   getVcsKind(projectId: string): Promise<VcsKind>
+  getVcsBranch(projectId: string): Promise<string | null>
   getVcsStatus(projectId: string): Promise<VcsFileStatus[]>
   getVcsLog(
     projectId: string,

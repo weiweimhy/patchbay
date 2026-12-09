@@ -153,6 +153,16 @@ export class GitProvider implements IVcsProvider {
     return exists.exitCode === 1 ? 'unborn:' + ref : null
   }
 
+  async getBranch(repoPath: string): Promise<string | null> {
+    const symbolic = await this.runner(repoPath, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+    const branch = symbolic.stdout.toString('utf8').trim()
+    if (symbolic.exitCode === 0 && branch) return branch
+    const shortHead = await this.runner(repoPath, ['rev-parse', '--short', 'HEAD'])
+    const sha = shortHead.stdout.toString('utf8').trim()
+    if (shortHead.exitCode === 0 && sha) return `@${sha}`
+    return null
+  }
+
   async blobSize(root: string, rel: string, rev = 'HEAD'): Promise<number | null> {
     const result = await this.runner(root, ['cat-file', '-s', `${rev}:./${rel}`])
     return result.exitCode === 0 ? Number(result.stdout.toString().trim()) : null

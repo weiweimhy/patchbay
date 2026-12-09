@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Copy,
   FileDiff,
+  GitBranch,
   History,
   Loader2,
   Lock,
@@ -839,6 +840,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   } = useWorkbenchStore()
 
   const state = byProject[projectId]
+  const vcsBranch = state?.vcsBranch ?? null
   const subTab = state?.vcsSubTab ?? 'status'
   const selectedFiles = state?.vcsSelectedFiles ?? []
   const statusFilter = state?.vcsStatusFilter ?? ''
@@ -1299,6 +1301,12 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       <div className="vcs-header">
         <div className="vcs-header-tabs">
           <span className={`badge ${vcsKind}`}>{vcsKind.toUpperCase()}</span>
+          {vcsBranch && (
+            <span className="vcs-branch-badge" title={`当前分支：${vcsBranch}`}>
+              <GitBranch size={11} strokeWidth={2} />
+              <span className="ellipsis">{vcsBranch}</span>
+            </span>
+          )}
           <div className="mode-lock vcs-mode-tabs" role="tablist" aria-label="VCS 子视图切换">
             <button
               type="button"
@@ -1426,7 +1434,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {/* Subtab 1: Status & Commit & Safe Discard */}
       {subTab === 'status' && (
         <div className="vcs-subtab-body">
-          {!vcsError && (statusItems.length > 0 || statusFilter.length > 0) && (
+          {!vcsError && (statusItems.length > 0 || statusFilter.length > 0 || hideTestFiles) && (
             <div className="vcs-filter-bar">
               <Search size={12} className="vcs-filter-icon" />
               <input
@@ -1458,17 +1466,22 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                   <X size={11} />
                 </button>
               )}
-              {(testStatusCount > 0 || hideTestFiles) && (
-                <button
-                  type="button"
-                  className={`ghost diff-hide-tests-chip ${hideTestFiles ? 'is-active' : ''}`}
-                  aria-pressed={hideTestFiles}
-                  title={`切换隐藏测试文件（共 ${testStatusCount} 个测试文件）`}
-                  onClick={() => setHideTestFiles((v) => !v)}
-                >
-                  隐藏测试 ({testStatusCount})
-                </button>
-              )}
+              <label
+                className={`diff-hide-tests-chip ${hideTestFiles ? 'is-active' : ''}`}
+                title={
+                  testStatusCount > 0
+                    ? `勾选隐藏测试文件（共 ${testStatusCount} 个测试文件，匹配 *.test.* / *.spec.* / tests/ / __tests__/ 等）`
+                    : '勾选隐藏测试文件（当前改动暂无测试文件，勾选后新出现的测试文件也会自动隐藏）'
+                }
+              >
+                <input
+                  type="checkbox"
+                  className="diff-hide-tests-checkbox"
+                  checked={hideTestFiles}
+                  onChange={(e) => setHideTestFiles(e.target.checked)}
+                />
+                <span>隐藏测试文件 ({testStatusCount})</span>
+              </label>
             </div>
           )}
 

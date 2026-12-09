@@ -15,7 +15,9 @@ import {
   formatByteSize,
   getAncestorDirs,
   getFileExtensionTone,
-  stepHunkIndex
+  resolveHunkScrollTarget,
+  stepHunkIndex,
+  stepHunkIndexFromCursor
 } from '@renderer/utils/workbenchHelpers'
 
 function makeEntry(relPath: string, isDirectory = false): FileTreeEntry {
@@ -291,6 +293,49 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       expect(stepHunkIndex(-1, 3, 'prev')).toBe(2)
       expect(stepHunkIndex(0, 3, 'prev')).toBe(2)
       expect(stepHunkIndex(2, 3, 'prev')).toBe(1)
+    })
+
+    it('steps accurately from a post-accept/revert removal gap without skipping adjacent hunks', () => {
+      // Removed hunk #1 (gap=0) out of 3 -> 2 remaining [old #2 (0), old #3 (1)]
+      expect(stepHunkIndexFromCursor(-1, 2, 'next', 0)).toBe(0)
+      expect(stepHunkIndexFromCursor(-1, 2, 'prev', 0)).toBe(1)
+
+      // Removed middle hunk #2 (gap=1) out of 3 -> 2 remaining [old #1 (0), old #3 (1)]
+      expect(stepHunkIndexFromCursor(-1, 2, 'next', 1)).toBe(1)
+      expect(stepHunkIndexFromCursor(-1, 2, 'prev', 1)).toBe(0)
+
+      // Removed last hunk #3 (gap=2) out of 3 -> 2 remaining [old #1 (0), old #2 (1)]
+      expect(stepHunkIndexFromCursor(-1, 2, 'next', 2)).toBe(0)
+      expect(stepHunkIndexFromCursor(-1, 2, 'prev', 2)).toBe(1)
+
+      // Once a hunk is active (currentIndex >= 0), delegates to regular circular stepping
+      expect(stepHunkIndexFromCursor(0, 2, 'next', 1)).toBe(1)
+      expect(stepHunkIndexFromCursor(-1, 0, 'next', 0)).toBe(-1)
+    })
+
+    it('resolves CM6 scroll target positions for normal, pure-deletion, and EOF-deletion hunks', () => {
+      const getBounds = (lineNo: number) => ({ from: (lineNo - 1) * 10, to: lineNo * 10 - 1 })
+      // Normal hunk at line 5
+      expect(resolveHunkScrollTarget({ newStart: 5, newLines: 2, oldLines: 1 }, 10, getBounds, 99)).toEqual({
+        anchorLine: 5,
+        pos: 40,
+        isPureDeletion: false,
+        isEofDeletion: false
+      })
+      // Pure deletion inside document (before line 4)
+      expect(resolveHunkScrollTarget({ newStart: 4, newLines: 0, oldLines: 3 }, 10, getBounds, 99)).toEqual({
+        anchorLine: 4,
+        pos: 30,
+        isPureDeletion: true,
+        isEofDeletion: false
+      })
+      // Pure deletion past EOF anchors at docLength so the trailing deleted block is centered
+      expect(resolveHunkScrollTarget({ newStart: 11, newLines: 0, oldLines: 2 }, 10, getBounds, 99)).toEqual({
+        anchorLine: 10,
+        pos: 99,
+        isPureDeletion: true,
+        isEofDeletion: true
+      })
     })
 
     it('closes other tabs, tabs to the right, and all closable tabs while preserving built-ins and cleaning LRU cache', async () => {

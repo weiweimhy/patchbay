@@ -682,6 +682,7 @@ export interface PromptComposerProps {
   session: Session
   projectId: string | null
   project?: Project | null
+  vcsBranch?: string | null
   vcsDirtyCount?: number
   hostContext?: ComposerHostContext | null
   hasConversation?: boolean
@@ -781,6 +782,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   session,
   projectId,
   project = null,
+  vcsBranch,
   vcsDirtyCount = 0,
   hostContext = null,
   hasConversation = false,
@@ -948,6 +950,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     return out
   }, [projectWorkbench?.tabs])
   const vcsFiles = projectWorkbench?.vcsStatus ?? []
+  const resolvedVcsBranch = vcsBranch ?? projectWorkbench?.vcsBranch ?? null
 
   useEffect(() => {
     if (session.mode !== 'read-only') {
@@ -3026,27 +3029,38 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     </button>
                   )}
 
-                  {project && project.vcsType !== 'none' && (
-                    <button
-                      type="button"
-                      className={`composer-cap-item composer-cap-vcs vcs-${project.vcsType}${
-                        vcsDirtyCount > 0 ? ' is-dirty' : ''
-                      }`}
-                      title={
-                        vcsDirtyCount > 0
-                          ? `${project.vcsType.toUpperCase()} · ${vcsDirtyCount} 项未提交变更（点击在右侧工作台查看）`
-                          : `${project.vcsType.toUpperCase()} 版本控制（点击在右侧工作台打开）`
-                      }
-                      aria-label={`打开 ${project.vcsType.toUpperCase()} 变更面板`}
-                      onClick={() => onOpenVcsPanel?.()}
-                    >
-                      <GitBranch size={11} strokeWidth={2} />
-                      <span>{project.vcsType.toUpperCase()}</span>
-                      {vcsDirtyCount > 0 && (
-                        <span className="composer-cap-dirty-count">{vcsDirtyCount}</span>
-                      )}
-                    </button>
-                  )}
+                  {project && project.vcsType !== 'none' && (() => {
+                    const vcsLabel = project.vcsType.toUpperCase()
+                    const displayLabel = resolvedVcsBranch || vcsLabel
+                    const branchDetail = resolvedVcsBranch
+                      ? `${vcsLabel} (${resolvedVcsBranch})`
+                      : vcsLabel
+                    return (
+                      <button
+                        type="button"
+                        className={`composer-cap-item composer-cap-vcs vcs-${project.vcsType}${
+                          vcsDirtyCount > 0 ? ' is-dirty' : ''
+                        }`}
+                        title={
+                          vcsDirtyCount > 0
+                            ? `${branchDetail} · ${vcsDirtyCount} 项未提交变更（点击在右侧工作台查看）`
+                            : `${branchDetail} 版本控制（点击在右侧工作台打开）`
+                        }
+                        aria-label={
+                          resolvedVcsBranch
+                            ? `打开 ${vcsLabel} 变更面板（当前分支：${resolvedVcsBranch}）`
+                            : `打开 ${vcsLabel} 变更面板`
+                        }
+                        onClick={() => onOpenVcsPanel?.()}
+                      >
+                        <GitBranch size={11} strokeWidth={2} />
+                        <span className="ellipsis">{displayLabel}</span>
+                        {vcsDirtyCount > 0 && (
+                          <span className="composer-cap-dirty-count">{vcsDirtyCount}</span>
+                        )}
+                      </button>
+                    )
+                  })()}
 
                   {rateLimit &&
                     (rateLimit.primary ||

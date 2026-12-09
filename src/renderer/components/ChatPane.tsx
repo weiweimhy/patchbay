@@ -2578,11 +2578,16 @@ export const ChatPane: React.FC = () => {
     }
 
     void (async () => {
-      pushHistoryRef.current(action.markdown, targetSession.id)
+      const outboundText = applyPinnedSkillToPrompt(action.markdown, {
+        engine: targetSession.engine,
+        pinnedSkill: targetSession.pinnedSkill,
+        permissionMode: targetSession.mode
+      })
+      pushHistoryRef.current(outboundText, targetSession.id)
       drainControllerRef.current?.markSessionRunning(targetSession.id)
       const ok = await sendPrompt({
         sessionId: targetSession.id,
-        text: action.markdown,
+        text: outboundText,
         mode: targetSession.mode,
         model: targetSession.model
       })
@@ -2832,11 +2837,13 @@ export const ChatPane: React.FC = () => {
   const scrollAnchorBySessionRef = useRef(new SessionScrollAnchorCache(MAX_SCROLL_ANCHOR_SESSIONS))
   const programmaticScrollRef = useRef(false)
   const programmaticResetRafRef = useRef<number | null>(null)
+  const jumpBottomLockUntilRef = useRef(0)
   const twoStageBottomActiveRef = useRef(false)
   const twoStageBottomRafRef = useRef<number | null>(null)
   const restoreScrollRafRef = useRef<number | null>(null)
   const pendingRestoreSessionRef = useRef<string | null>(null)
   const lastScrollTopRef = useRef(0)
+  const [sessionHydratedForId, setSessionHydratedForId] = useState<string | null>(null)
 
   // In-session lightweight Ctrl+F search state
   const [searchOpen, setSearchOpen] = useState(false)
@@ -2865,14 +2872,24 @@ export const ChatPane: React.FC = () => {
     setRestartingStalledMode(null)
     setRetryingLastPrompt(false)
     setDismissedUnansweredKey(null)
+    let cancelled = false
+    setSessionHydratedForId(null)
     if (activeSessionId) {
-      void loadSession(activeSessionId)
-      void loadSessionHandoffs(activeSessionId)
+      const targetSid = activeSessionId
+      void loadSession(targetSid).finally(() => {
+        if (!cancelled) {
+          setSessionHydratedForId(targetSid)
+        }
+      })
+      void loadSessionHandoffs(targetSid)
       closeHandoffDrawer()
       setSwitchModalOpen(false)
       setTagsOpen(false)
       setExportOpen(false)
       setEditingTitle(false)
+    }
+    return () => {
+      cancelled = true
     }
   }, [activeSessionId, loadSession, loadSessionHandoffs, closeHandoffDrawer, clearChatNotice])
 
@@ -3506,7 +3523,8 @@ export const ChatPane: React.FC = () => {
     estimateSize: estimateMessageHeight,
     overscan: 6,
     gap: CHAT_MESSAGE_GAP,
-    scrollContainerRef: scrollRef
+    scrollContainerRef: scrollRef,
+    containerMountKey: Boolean(activeSessionId)
   })
 
   const visibleMessages = useMemo(
@@ -3753,12 +3771,15 @@ export const ChatPane: React.FC = () => {
     if (activeSessionId && pendingGlobalJump && pendingGlobalJump.sessionId === activeSessionId) {
       isNearBottomRef.current = false
       pendingRestoreSessionRef.current = null
+      jumpBottomLockUntilRef.current = Date.now() + 900
     } else if (activeSessionId && savedAnchor && !savedAnchor.atBottom) {
       isNearBottomRef.current = false
       pendingRestoreSessionRef.current = activeSessionId
+      jumpBottomLockUntilRef.current = 0
     } else {
       isNearBottomRef.current = true
       pendingRestoreSessionRef.current = null
+      jumpBottomLockUntilRef.current = 0
       setShowScrollBottom(false)
     }
   }, [activeSessionId, cancelScrollAnimations, resetMessageMeasurements])
@@ -3888,6 +3909,7 @@ export const ChatPane: React.FC = () => {
     const el = scrollRef.current
     if (!el) return
     cancelScrollAnimations()
+    jumpBottomLockUntilRef.current = 0
     pendingRestoreSessionRef.current = null
     isNearBottomRef.current = true
     twoStageBottomActiveRef.current = true
@@ -4063,8 +4085,12 @@ export const ChatPane: React.FC = () => {
       pendingRestoreSessionRef.current = null
       isNearBottomRef.current = false
       programmaticScrollRef.current = true
+      jumpBottomLockUntilRef.current = Date.now() + 900
 
       const container = scrollRef.current
+      const hadNodeBeforeJump = Boolean(
+        container?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(messageId)}"]`)
+      )
       let usedSmooth = false
       if (preferSmooth && container) {
         const existingNode = container.querySelector<HTMLElement>(
@@ -4085,36 +4111,47 @@ export const ChatPane: React.FC = () => {
         }
       }
 
+      const scheduleReleaseAfterSettle = () => {
+        if (programmaticResetRafRef.current !== null) {
+          window.cancelAnimationFrame(programmaticResetRafRef.current)
+        }
+        programmaticResetRafRef.current = window.requestAnimationFrame(() => {
+          programmaticResetRafRef.current = null
+          programmaticScrollRef.current = false
+          const el = scrollRef.current
+          if (el) {
+            lastScrollTopRef.current = el.scrollTop
+            setShowScrollBottom(
+              shouldShowScrollToBottom({
+                scrollHeight: el.scrollHeight,
+                scrollTop: el.scrollTop,
+                clientHeight: el.clientHeight
+              })
+            )
+            captureScrollAnchor(activeSessionId)
+            scheduleSyncActiveOutlineTurn()
+          }
+        })
+      }
+
       if (!usedSmooth) {
-        scrollToMessageIndex(messageIndex, align)
+        scrollToMessageIndex(messageIndex, align, () => {
+          if (!hadNodeBeforeJump) {
+            triggerSearchPulse(messageId)
+          }
+          scheduleReleaseAfterSettle()
+        })
+      } else {
+        scheduleReleaseAfterSettle()
       }
       triggerSearchPulse(messageId)
-
-      if (programmaticResetRafRef.current !== null) {
-        window.cancelAnimationFrame(programmaticResetRafRef.current)
-      }
-      programmaticResetRafRef.current = window.requestAnimationFrame(() => {
-        programmaticResetRafRef.current = null
-        programmaticScrollRef.current = false
-        const el = scrollRef.current
-        if (el) {
-          lastScrollTopRef.current = el.scrollTop
-          setShowScrollBottom(
-            shouldShowScrollToBottom({
-              scrollHeight: el.scrollHeight,
-              scrollTop: el.scrollTop,
-              clientHeight: el.clientHeight
-            })
-          )
-          captureScrollAnchor(activeSessionId)
-        }
-      })
     },
     [
       activeSessionId,
       cancelTwoStageBottom,
       captureScrollAnchor,
       messages.length,
+      scheduleSyncActiveOutlineTurn,
       scrollToMessageIndex,
       triggerSearchPulse
     ]
@@ -4159,19 +4196,36 @@ export const ChatPane: React.FC = () => {
   useEffect(() => {
     if (!activeSessionId || !pendingGlobalSearchJump) return
     if (pendingGlobalSearchJump.sessionId !== activeSessionId) return
-    if (messages.length === 0) return
 
-    const resolved = resolveJumpTargetMessage(messages, pendingGlobalSearchJump)
-    if (!resolved) {
-      consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
+    // Lock auto-bottom pinning immediately (also covers same-session jumps where activeSessionId didn't change)
+    isNearBottomRef.current = false
+    pendingRestoreSessionRef.current = null
+    jumpBottomLockUntilRef.current = Math.max(jumpBottomLockUntilRef.current, Date.now() + 900)
+
+    const isHydrated = sessionHydratedForId === activeSessionId
+    if (messages.length === 0) {
+      if (isHydrated) {
+        consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
+      }
       return
     }
 
+    const resolved = resolveJumpTargetMessage(messages, pendingGlobalSearchJump)
+    if (!resolved) {
+      if (isHydrated) {
+        consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
+      }
+      return
+    }
+
+    let expandedFold = false
     if (pendingGlobalSearchJump.matchedField === 'thinking') {
+      expandedFold = true
       setFoldStateByMsgId((prev) =>
         updateMessageFoldStateMap(prev, resolved.messageId, { thinkingOpen: true })
       )
     } else if (pendingGlobalSearchJump.matchedField === 'toolCalls') {
+      expandedFold = true
       setFoldStateByMsgId((prev) =>
         updateMessageFoldStateMap(prev, resolved.messageId, {
           toolsOpen: true,
@@ -4179,6 +4233,7 @@ export const ChatPane: React.FC = () => {
         })
       )
     } else if (pendingGlobalSearchJump.matchedField === 'steps') {
+      expandedFold = true
       setFoldStateByMsgId((prev) =>
         updateMessageFoldStateMap(prev, resolved.messageId, { stepsOpen: true })
       )
@@ -4187,15 +4242,34 @@ export const ChatPane: React.FC = () => {
     const targetNonce = pendingGlobalSearchJump.nonce
     if (globalSearchJumpRafRef.current !== null) {
       window.cancelAnimationFrame(globalSearchJumpRafRef.current)
+      globalSearchJumpRafRef.current = null
     }
-    globalSearchJumpRafRef.current = window.requestAnimationFrame(() => {
+
+    const runJump = () => {
       globalSearchJumpRafRef.current = null
       jumpToMessageIndex(resolved.messageIndex, resolved.messageId, 'center', false)
       consumeGlobalSearchJump(targetNonce)
-    })
+    }
+
+    if (expandedFold) {
+      // Wait an extra frame so expanded thinking/tool/step blocks commit before centering
+      globalSearchJumpRafRef.current = window.requestAnimationFrame(() => {
+        globalSearchJumpRafRef.current = window.requestAnimationFrame(runJump)
+      })
+    } else {
+      globalSearchJumpRafRef.current = window.requestAnimationFrame(runJump)
+    }
+
+    return () => {
+      if (globalSearchJumpRafRef.current !== null) {
+        window.cancelAnimationFrame(globalSearchJumpRafRef.current)
+        globalSearchJumpRafRef.current = null
+      }
+    }
   }, [
     activeSessionId,
     messages,
+    sessionHydratedForId,
     pendingGlobalSearchJump,
     consumeGlobalSearchJump,
     jumpToMessageIndex
@@ -4360,13 +4434,15 @@ export const ChatPane: React.FC = () => {
   }, [activeSessionId, refreshSessionDiffs])
 
   useEffect(() => {
-    if (!sessionChangesExpanded) return
-    if (pendingDiffsSummary.fileCount === 0) {
+    if (sessionChangesExpanded && pendingDiffsSummary.fileCount === 0) {
       setSessionChangesExpanded(false)
-      return
     }
-    return pushModalEscape(() => setSessionChangesExpanded(false))
   }, [sessionChangesExpanded, pendingDiffsSummary.fileCount])
+
+  useEffect(() => {
+    if (!sessionChangesExpanded) return
+    return pushModalEscape(() => setSessionChangesExpanded(false))
+  }, [sessionChangesExpanded])
 
   const handleOpenReviewFile = useCallback(
     async (relPath: string) => {
@@ -6371,6 +6447,9 @@ export const ChatPane: React.FC = () => {
   const activeProjectVcsDirtyCount = activeProject
     ? workbenchByProject[activeProject.id]?.vcsStatus?.length ?? 0
     : 0
+  const activeProjectVcsBranch = activeProject
+    ? workbenchByProject[activeProject.id]?.vcsBranch ?? null
+    : null
 
   const hasConversation = Boolean(
     activeSession &&
@@ -7107,12 +7186,14 @@ export const ChatPane: React.FC = () => {
           className={`scroll-area chat-messages${turnOutlineItems.length > 0 ? ' has-turn-rail' : ''}`}
           ref={scrollRef}
           onWheel={(e) => {
+            jumpBottomLockUntilRef.current = 0
             if (e.deltaY < 0) {
               cancelTwoStageBottom()
               isNearBottomRef.current = false
             }
           }}
           onTouchStart={() => {
+            jumpBottomLockUntilRef.current = 0
             if (twoStageBottomActiveRef.current) {
               cancelTwoStageBottom()
             }
@@ -7128,15 +7209,19 @@ export const ChatPane: React.FC = () => {
               const nearBottom = el.scrollHeight - curTop - el.clientHeight <= 80
 
               if (programmaticScrollRef.current || twoStageBottomActiveRef.current) {
-                // Only yield bottom lock if user explicitly dragged scrollbar upward
-                if (curTop < prevTop - 24 && !nearBottom) {
+                // Only yield bottom lock if user explicitly dragged scrollbar upward during bottom chase
+                if (twoStageBottomActiveRef.current && curTop < prevTop - 24 && !nearBottom) {
                   cancelTwoStageBottom()
                   isNearBottomRef.current = false
                 }
               } else {
                 const scrolledUp = curTop < prevTop - 1
+                const scrolledDown = curTop > prevTop + 1
+                const jumpLocked = Date.now() < jumpBottomLockUntilRef.current
                 if (nearBottom) {
-                  isNearBottomRef.current = true
+                  if (!jumpLocked && (scrolledDown || isNearBottomRef.current)) {
+                    isNearBottomRef.current = true
+                  }
                 } else if (scrolledUp) {
                   isNearBottomRef.current = false
                 }
@@ -7899,6 +7984,7 @@ export const ChatPane: React.FC = () => {
         session={activeSession}
         projectId={activeProject?.id ?? null}
         project={activeProject}
+        vcsBranch={activeProjectVcsBranch}
         vcsDirtyCount={activeProjectVcsDirtyCount}
         hostContext={composerHostContext}
         hasConversation={hasConversation}

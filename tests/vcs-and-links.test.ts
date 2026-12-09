@@ -6,7 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { parseWorkspaceLink } from '@core/files/FileTreeService'
 import { createPatchbayPaths } from '@core/paths'
-import { parseSvnBlameXml, parseSvnLogXml, parseSvnStatusXml } from '@core/vcs/SvnProvider'
+import {
+  extractSvnBranchLabel,
+  parseSvnBlameXml,
+  parseSvnLogXml,
+  parseSvnStatusXml,
+  SvnProvider
+} from '@core/vcs/SvnProvider'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import type { IAgentAdapter } from '@core/adapters/types'
 import { GitProvider } from '@core/vcs/GitProvider'
@@ -236,5 +242,53 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
       date: '2026-12-01',
       content: 'public class MainMenu {}'
     })
+  })
+
+  it('resolves Git branch names, detached HEAD short SHA, and SVN branch labels', async () => {
+    const dir = makeTempDir('patchbay-git-branch-')
+    execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
+    execFileSync('git', ['config', 'user.email', 'test@patchbay.local'], { cwd: dir })
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: dir })
+
+    const git = new GitProvider()
+    // Unborn branch right after git init
+    expect(await git.getBranch(dir)).toBe('main')
+
+    fs.writeFileSync(path.join(dir, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: dir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
+    expect(await git.getBranch(dir)).toBe('main')
+
+    execFileSync('git', ['checkout', '-b', 'feat/show-branch'], { cwd: dir })
+    expect(await git.getBranch(dir)).toBe('feat/show-branch')
+
+    const headSha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: dir })
+      .toString('utf8')
+      .trim()
+    execFileSync('git', ['checkout', '--detach', 'HEAD'], { cwd: dir })
+    expect(await git.getBranch(dir)).toBe(`@${headSha}`)
+
+    const dataDir = makeTempDir('patchbay-vcs-branch-data-')
+    const paths = createPatchbayPaths(dataDir)
+    const vcs = new VcsService(paths, new SettingsStore(paths))
+    expect(await vcs.getBranch(dir, 'git')).toBe(`@${headSha}`)
+
+    expect(extractSvnBranchLabel('trunk/client/src')).toBe('trunk')
+    expect(extractSvnBranchLabel('branches/release-1.2/app')).toBe('branches/release-1.2')
+    expect(extractSvnBranchLabel('tags/v2.0.0')).toBe('tags/v2.0.0')
+    expect(extractSvnBranchLabel('')).toBeNull()
+
+    const svn = new SvnProvider(
+      () => 'svn',
+      async () => ({
+        stdout: Buffer.from(
+          '<info><entry><relative-url>^/branches/feat-ui/src</relative-url></entry></info>',
+          'utf8'
+        ),
+        stderr: '',
+        exitCode: 0
+      })
+    )
+    expect(await svn.getBranch(dir)).toBe('branches/feat-ui')
   })
 })

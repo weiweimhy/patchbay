@@ -1,6 +1,7 @@
 import WebSocket from 'ws'
 import { normalizeGatewayBaseUrl, requireSecureGateway } from '@shared/gatewayUrl'
 import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
+import { applyPinnedSkillToPrompt } from '@shared/pinnedSkill'
 import fs from 'node:fs'
 import { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from 'electron'
 import {
@@ -89,6 +90,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'revertAllVcsDiff',
   'undoVcsDiffAction',
   'getVcsKind',
+  'getVcsBranch',
   'getVcsStatus',
   'getVcsLog',
   'getVcsCommitDiff',
@@ -629,9 +631,14 @@ export function registerIpcBridge(
           }
 
           try {
+            const outboundText = applyPinnedSkillToPrompt(input.markdown, {
+              engine: targetSession.engine,
+              pinnedSkill: core.getSessionPinnedSkill(targetSession.id),
+              permissionMode: targetSession.mode
+            })
             await core.startPromptAsync({
               sessionId: targetSession.id,
-              text: input.markdown,
+              text: outboundText,
               mode: targetSession.mode,
               model: targetSession.model
             })

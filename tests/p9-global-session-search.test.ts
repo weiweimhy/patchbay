@@ -505,4 +505,47 @@ describe('P9.2a Recent 10 History Store, Jump Resolution, Ctrl+Shift+F Shortcut 
     expect(chatPaneSrc).toContain('resolveJumpTargetMessage')
     expect(chatPaneSrc).toContain('pendingGlobalSearchJump')
   })
+
+  it('guards against double focus borders, blocked Esc close, and jump-to-turn snapping to bottom', () => {
+    const root = path.resolve(__dirname, '..')
+    const stylesSrc = fs.readFileSync(path.join(root, 'src/renderer/styles.css'), 'utf8')
+    const modalSrc = fs.readFileSync(
+      path.join(root, 'src/renderer/components/GlobalSessionSearchModal.tsx'),
+      'utf8'
+    )
+    const chatPaneSrc = fs.readFileSync(
+      path.join(root, 'src/renderer/components/ChatPane.tsx'),
+      'utf8'
+    )
+    const virtualListSrc = fs.readFileSync(
+      path.join(root, 'src/renderer/hooks/useVirtualList.ts'),
+      'utf8'
+    )
+    const homeStageSrc = fs.readFileSync(
+      path.join(root, 'src/renderer/components/HomeStage.tsx'),
+      'utf8'
+    )
+    const leftSidebarSrc = fs.readFileSync(
+      path.join(root, 'src/renderer/components/LeftSidebar.tsx'),
+      'utf8'
+    )
+
+    // 1. No double focus ring on global search input or select
+    expect(stylesSrc).toMatch(/\.global-search-input:focus,\s*\.global-search-input:focus-visible\s*\{[^}]*box-shadow:\s*none !important/)
+    expect(stylesSrc).toMatch(/\.global-search-select:focus,\s*\.global-search-select:focus-visible\s*\{[^}]*box-shadow:\s*none !important/)
+
+    // 2. Capture-phase IME-safe Escape closing in GlobalSessionSearchModal & background popover modal guards
+    expect(modalSrc).toContain("window.addEventListener('keydown', onEscapeKeyDown, true)")
+    expect(modalSrc).toContain('useDialogStore.getState().active')
+    expect(homeStageSrc).toContain("document.querySelector('[aria-modal=\"true\"], .modal-backdrop')")
+    expect(leftSidebarSrc).toContain("document.querySelector('[aria-modal=\"true\"], .modal-backdrop')")
+
+    // 3. Jump-to-turn lock, hydration guard, and multi-pass virtual list calibration
+    expect(chatPaneSrc).toContain('jumpBottomLockUntilRef')
+    expect(chatPaneSrc).toContain('sessionHydratedForId')
+    expect(chatPaneSrc).toContain('twoStageBottomActiveRef.current && curTop < prevTop - 24')
+    expect(chatPaneSrc).toContain('containerMountKey: Boolean(activeSessionId)')
+    expect(virtualListSrc).toContain('settledMountedFrames')
+    expect(virtualListSrc).toContain('pendingSettledRef')
+  })
 })

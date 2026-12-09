@@ -25,6 +25,8 @@ export interface UseVariableVirtualListOptions {
   gap?: number
   fallbackViewportHeight?: number
   scrollContainerRef?: RefObject<HTMLDivElement | null>
+  /** Optional key that re-binds the scroll container ResizeObserver when the DOM node mounts later. */
+  containerMountKey?: string | number | boolean | null
 }
 
 export interface VirtualListResult {
@@ -34,12 +36,20 @@ export interface VirtualListResult {
   viewportHeight: number
   onScroll: () => void
   syncScrollNow: () => void
-  scrollToIndex: (index: number, align?: 'start' | 'center' | 'end') => void
+  scrollToIndex: (
+    index: number,
+    align?: 'start' | 'center' | 'end',
+    onSettled?: () => void
+  ) => void
   measureElement: (key: string) => (el: HTMLElement | null) => void
   resetMeasurements: () => void
 }
 
-function useScrollViewport(externalRef?: RefObject<HTMLDivElement | null>, fallbackHeight = DEFAULT_FALLBACK_VIEWPORT) {
+function useScrollViewport(
+  externalRef?: RefObject<HTMLDivElement | null>,
+  fallbackHeight = DEFAULT_FALLBACK_VIEWPORT,
+  containerMountKey?: string | number | boolean | null
+) {
   const internalRef = useRef<HTMLDivElement | null>(null)
   const scrollRef = externalRef ?? internalRef
   const [scrollTop, setScrollTop] = useState(0)
@@ -95,7 +105,7 @@ function useScrollViewport(externalRef?: RefObject<HTMLDivElement | null>, fallb
         rafRef.current = null
       }
     }
-  }, [scrollRef, syncScrollNow])
+  }, [scrollRef, syncScrollNow, containerMountKey])
 
   return { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow, resetScrollTop }
 }
@@ -130,9 +140,12 @@ export function useFixedVirtualList(options: UseFixedVirtualListOptions): Virtua
   )
 
   const scrollToIndex = useCallback(
-    (index: number, align: 'start' | 'center' | 'end' = 'start') => {
+    (index: number, align: 'start' | 'center' | 'end' = 'start', onSettled?: () => void) => {
       const el = scrollRef.current
-      if (!el || itemCount === 0) return
+      if (!el || itemCount === 0) {
+        onSettled?.()
+        return
+      }
       const clamped = Math.max(0, Math.min(itemCount - 1, index))
       const top = clamped * itemHeight
       const vh = el.clientHeight || viewportHeight
@@ -144,6 +157,7 @@ export function useFixedVirtualList(options: UseFixedVirtualListOptions): Virtua
       }
       el.scrollTop = target
       syncScrollNow()
+      onSettled?.()
     },
     [scrollRef, itemCount, itemHeight, viewportHeight, syncScrollNow]
   )
@@ -175,11 +189,12 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
     overscan = 5,
     gap = 0,
     fallbackViewportHeight = DEFAULT_FALLBACK_VIEWPORT,
-    scrollContainerRef
+    scrollContainerRef,
+    containerMountKey
   } = options
 
   const { scrollRef, scrollTop, viewportHeight, onScroll, syncScrollNow, resetScrollTop } =
-    useScrollViewport(scrollContainerRef, fallbackViewportHeight)
+    useScrollViewport(scrollContainerRef, fallbackViewportHeight, containerMountKey)
 
   const measuredByKeyRef = useRef<Map<string, number>>(new Map())
   const observedElsRef = useRef<Map<HTMLElement, string>>(new Map())
@@ -187,6 +202,7 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
   const measureCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map())
   const observerRef = useRef<ResizeObserver | null>(null)
   const calibrationRafRef = useRef<number | null>(null)
+  const pendingSettledRef = useRef<(() => void) | null>(null)
   const latestOptionsRef = useRef({ itemCount, getItemKey, estimateSize, gap })
   latestOptionsRef.current = { itemCount, getItemKey, estimateSize, gap }
   const [measureVersion, setMeasureVersion] = useState(0)
@@ -196,6 +212,9 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
       window.cancelAnimationFrame(calibrationRafRef.current)
       calibrationRafRef.current = null
     }
+    const pendingSettled = pendingSettledRef.current
+    pendingSettledRef.current = null
+    pendingSettled?.()
   }, [])
 
   useEffect(() => {
@@ -385,35 +404,56 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
   )
 
   const scrollToIndex = useCallback(
-    (index: number, align: 'start' | 'center' | 'end' = 'start') => {
+    (index: number, align: 'start' | 'center' | 'end' = 'start', onSettled?: () => void) => {
       const el = scrollRef.current
       const opts = latestOptionsRef.current
-      if (!el || opts.itemCount === 0) return
+      if (!el || opts.itemCount === 0) {
+        onSettled?.()
+        return
+      }
       cancelPendingCalibration()
 
       const clamped = Math.max(0, Math.min(opts.itemCount - 1, index))
       const targetKey = opts.getItemKey(clamped)
       const vh = el.clientHeight || viewportHeight
       const initialTarget = computeScrollTargetForIndex(clamped, align, vh)
-      if (initialTarget === null) return
+      if (initialTarget === null) {
+        onSettled?.()
+        return
+      }
 
       el.scrollTop = initialTarget
       syncScrollNow()
 
-      // Second-pass calibration after target window items mount and ResizeObserver measures them
-      let remainingPasses = 2
+      pendingSettledRef.current = onSettled ?? null
+      const finishCalibration = () => {
+        calibrationRafRef.current = null
+        const cb = pendingSettledRef.current
+        pendingSettledRef.current = null
+        cb?.()
+      }
+
+      // Multi-pass calibration: keep refining until the target card mounts and remains aligned
+      // across one quiet frame after ResizeObserver measures newly mounted neighbor heights.
+      let remainingPasses = 8
+      let settledMountedFrames = 0
       const calibrate = () => {
         calibrationRafRef.current = null
         const container = scrollRef.current
-        if (!container) return
+        if (!container) {
+          finishCalibration()
+          return
+        }
         const currentOpts = latestOptionsRef.current
         if (clamped >= currentOpts.itemCount || currentOpts.getItemKey(clamped) !== targetKey) {
+          finishCalibration()
           return
         }
         const currentVh = container.clientHeight || viewportHeight
         const mountedNode = observedByKeyRef.current.get(targetKey)
         let desiredTop: number | null = null
-        if (mountedNode && container.contains(mountedNode)) {
+        const isMounted = Boolean(mountedNode && container.contains(mountedNode))
+        if (isMounted && mountedNode) {
           const cRect = container.getBoundingClientRect()
           const mRect = mountedNode.getBoundingClientRect()
           const itemTopInScroll = container.scrollTop + (mRect.top - cRect.top)
@@ -429,14 +469,28 @@ export function useVariableVirtualList(options: UseVariableVirtualListOptions): 
           desiredTop = computeScrollTargetForIndex(clamped, align, currentVh)
         }
 
-        if (desiredTop !== null && Math.abs(container.scrollTop - desiredTop) > 1) {
-          container.scrollTop = desiredTop
-          syncScrollNow()
+        let moved = false
+        if (desiredTop !== null) {
+          const maxScrollTop = Math.max(0, container.scrollHeight - currentVh)
+          const clampedDesired = Math.min(Math.max(0, desiredTop), maxScrollTop)
+          if (Math.abs(container.scrollTop - clampedDesired) > 1.5) {
+            container.scrollTop = clampedDesired
+            syncScrollNow()
+            moved = true
+          }
+        }
+
+        if (isMounted && !moved) {
+          settledMountedFrames += 1
+        } else {
+          settledMountedFrames = 0
         }
 
         remainingPasses -= 1
-        if (remainingPasses > 0 && !mountedNode) {
+        if (remainingPasses > 0 && settledMountedFrames < 2) {
           calibrationRafRef.current = window.requestAnimationFrame(calibrate)
+        } else {
+          finishCalibration()
         }
       }
 

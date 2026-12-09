@@ -55,7 +55,9 @@ const DOCTOR_REDACT_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]'],
   [/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@'],
   [/\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|cookie)\s*[:=]\s*[^\s,;'"`]+/gi, '$1=[redacted]'],
+  [/([A-Za-z]:\\Users\\)[^\\/\r\n"'<>|:]+(?=\\)/gi, '$1<user>'],
   [/([A-Za-z]:\\Users\\)[^\\/\s]+/gi, '$1<user>'],
+  [/(\/(?:Users|home)\/)[^/\r\n"'<>|:]+(?=\/)/g, '$1<user>'],
   [/(\/(?:Users|home)\/)[^/\s]+/g, '$1<user>']
 ]
 

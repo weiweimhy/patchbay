@@ -80,6 +80,13 @@ export class VcsService {
     return provider.getStatus(repoPath)
   }
 
+  async getBranch(repoPath: string, hint?: VcsKind): Promise<string | null> {
+    const provider = this.getProvider(repoPath, hint)
+    if (provider === this.git) return this.git.getBranch(repoPath)
+    if (provider === this.svn) return this.svn.getBranch(repoPath)
+    return null
+  }
+
   async getFileBaseContent(
     repoPath: string,
     relPath: string,

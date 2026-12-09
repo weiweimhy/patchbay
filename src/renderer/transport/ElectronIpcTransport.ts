@@ -302,6 +302,8 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getVcsKind = (projectId: string) =>
     invoke<ReturnType<IPatchbayTransport['getVcsKind']>>('getVcsKind', projectId)
+  getVcsBranch = (projectId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsBranch']>>('getVcsBranch', projectId)
   getVcsStatus = (projectId: string) =>
     invoke<ReturnType<IPatchbayTransport['getVcsStatus']>>('getVcsStatus', projectId)
   getVcsLog = (projectId: string, opts: Parameters<IPatchbayTransport['getVcsLog']>[1]) =>

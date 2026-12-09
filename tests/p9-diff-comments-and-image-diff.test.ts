@@ -558,6 +558,36 @@ describe('P9.1 Bounded 5MB Image Diff & SVG Dual-Mode Security', () => {
     expect(diffViewSrc).toContain('svg-diff-mode-switch')
   })
 
+  it('short-circuits oversized (>5MB) SVG files in DiffService.getFileDiff before reading disk bytes', async () => {
+    const { repoRoot, diff, sess } = setupDiffFixture()
+
+    const svgRel = 'assets/huge.svg'
+    const svgAbs = path.join(repoRoot, svgRel)
+    fs.mkdirSync(path.dirname(svgAbs), { recursive: true })
+    const payload = '<svg xmlns="http://www.w3.org/2000/svg">' + 'a'.repeat(IMAGE_DIFF_MAX_BYTES + 128) + '</svg>'
+    fs.writeFileSync(svgAbs, payload, 'utf8')
+
+    const readSpy = vi.spyOn(fs, 'readFileSync')
+    try {
+      const view = await diff.getFileDiff(repoRoot, svgRel, {
+        sessionId: sess.id,
+        source: 'session'
+      })
+      expect(view.contentOmitted).toBe(true)
+      expect(view.isBinary).toBe(false)
+      expect(view.canMutate).toBe(false)
+      expect(view.canRevert).toBe(false)
+      expect(view.hunks).toEqual([])
+      expect(view.imageDiff?.isSvg).toBe(true)
+      expect(view.imageDiff?.tooLarge).toBe(true)
+      expect(view.imageDiff?.afterDataUrl).toBeNull()
+      const readTargets = readSpy.mock.calls.map((c) => String(c[0]))
+      expect(readTargets.some((t) => path.resolve(t) === path.resolve(svgAbs))).toBe(false)
+    } finally {
+      readSpy.mockRestore()
+    }
+  })
+
   it('forwards imageDiff seamlessly through PatchbayCore.getFileDiff', async () => {
     const adapter: IAgentAdapter = {
       engine: 'agy',

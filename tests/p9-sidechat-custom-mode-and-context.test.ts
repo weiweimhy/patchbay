@@ -480,5 +480,56 @@ describe('P9.4: side-chat thread summary quote, Always-on Skill & dual-dimension
     expect(composerSrc).toContain('在侧聊中分析上下文瘦身建议')
     expect(chatPaneSrc).toContain('applyPinnedSkillToPrompt')
     expect(chatPaneSrc).toContain('handleAnalyzeContextInSideChat')
+
+    // Verify Diff Review one-click send paths (both main window ChatPane and detached window IPC) inject pinnedSkill
+    const registerIpcSrc = fs.readFileSync(path.join(repoRoot, 'src/main/ipc/registerIpc.ts'), 'utf8')
+    expect(registerIpcSrc).toContain("from '@shared/pinnedSkill'")
+    expect(registerIpcSrc).toContain('core.getSessionPinnedSkill(targetSession.id)')
+    expect(registerIpcSrc).toContain('applyPinnedSkillToPrompt(input.markdown')
+    expect(chatPaneSrc).toContain('applyPinnedSkillToPrompt(action.markdown')
+  })
+
+  it('clears in-memory pinnedSkillBySession cache on backup archive hot reload', async () => {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-p94-backup-pin-'))
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-p94-backup-repo-'))
+    tempDirs.push(dataRoot, repoDir)
+
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      ensureSession: async () => 'ext-pin-backup',
+      sendPrompt: async () => {},
+      setMode: async () => {},
+      abortTurn: async () => {},
+      closeSession: async () => {},
+      respondApproval: async () => {},
+      compactSession: async () => ({ method: 'mock' }),
+      disposeAll: async () => {}
+    }
+
+    const core = new PatchbayCore({ dataRoot, adapters: { agy: adapter } })
+    cores.push(core)
+
+    const project = core.createProject({ rootPath: repoDir })
+    const session = core.createSession({ projectId: project.id, engine: 'agy' })
+    core.updateSession(session.id, {
+      pinnedSkill: { name: 'review-old', pinnedAt: 1000 }
+    })
+    expect(core.getSessionPinnedSkill(session.id)?.name).toBe('review-old')
+
+    // Export backup while pinnedSkill is 'review-old' and cached in memory
+    const backupFile = path.join(dataRoot, 'snapshot.patchbay-backup.json.gz')
+    await core.exportBackupArchive(backupFile)
+
+    // Update meta.json directly on disk while stale 'review-old' remains in pinnedSkillBySession cache
+    const metaPath = core.paths.sessionMetaPath(session.id)
+    const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Record<string, unknown>
+    rawMeta.pinnedSkill = { name: 'review-disk', pinnedAt: 2000 }
+    fs.writeFileSync(metaPath, JSON.stringify(rawMeta, null, 2), 'utf8')
+    expect(core.getSessionPinnedSkill(session.id)?.name).toBe('review-old')
+
+    // Restore backup; hot reload MUST evict stale pinnedSkillBySession cache and re-read disk meta.json
+    const restoreRes = await core.restoreBackupArchive({ filePath: backupFile })
+    expect(restoreRes.hotReloaded).toBe(true)
+    expect(core.getSessionPinnedSkill(session.id)?.name).toBe('review-disk')
   })
 })

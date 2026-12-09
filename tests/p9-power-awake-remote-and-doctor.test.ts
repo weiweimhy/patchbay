@@ -780,4 +780,83 @@ describe('P9.5 Patchbay Doctor zero-credential diagnostics & remote host-only gu
     expect(mobileChatSrc).toContain('forceStopSession')
     expect(mobileChatSrc).toContain('armedForceStop')
   })
+
+  it('blocks concurrent sendPrompt and coalesces duplicate forceStopSession while closeSession is pending', async () => {
+    let releaseClose: (() => void) | null = null
+    let sendCount = 0
+    const closeSessionSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseClose = resolve
+        })
+    )
+    const adapter: IAgentAdapter = {
+      engine: 'agy',
+      ensureSession: vi.fn(async () => 'ext-race-1'),
+      sendPrompt: vi.fn(async (params, cb) => {
+        sendCount += 1
+        if (sendCount === 1) {
+          // Hang first turn until Force Stop kills it
+          await new Promise<void>(() => {})
+        }
+        cb.onEvent(params.sessionId, { type: 'text.delta', delta: 'second turn ok' })
+        cb.onEvent(params.sessionId, { type: 'turn.completed', turnId: 'turn-2', stopReason: 'end_turn' })
+      }),
+      setMode: vi.fn(async () => {}),
+      abortTurn: vi.fn(async () => {}),
+      closeSession: closeSessionSpy,
+      respondApproval: vi.fn(async () => {}),
+      compactSession: vi.fn(async () => ({ method: 'mock' })),
+      disposeAll: vi.fn(async () => {})
+    }
+
+    const core = createHostCore({ adapters: { agy: adapter } })
+    const project = core.createProject({ rootPath: makeTempDir('patchbay-p95-race-') })
+    const session = core.createSession({ projectId: project.id, engine: 'agy', mode: 'auto' })
+
+    // Start hanging turn 1 and wait until adapter.sendPrompt is actually entered
+    const firstTurn = core.startPromptAsync({ sessionId: session.id, text: 'hang 1', mode: 'auto' })
+    await vi.waitFor(() => {
+      expect(sendCount).toBe(1)
+    })
+
+    // Trigger two concurrent forceStopSession calls while closeSession is pending
+    const stop1 = core.forceStopSession(session.id)
+    const stop2 = core.forceStopSession(session.id)
+    await vi.waitFor(() => {
+      expect(closeSessionSpy).toHaveBeenCalledTimes(1)
+    })
+
+    // A concurrent sendPrompt during closeSession MUST be rejected instead of racing with finally
+    await expect(
+      core.sendPrompt({ sessionId: session.id, text: 'too early', mode: 'auto' })
+    ).rejects.toThrow(/强杀进程/)
+    expect(sendCount).toBe(1)
+
+    // Release closeSession; both forceStop promises resolve cleanly and status settles to idle
+    releaseClose!()
+    await Promise.all([stop1, stop2])
+    await firstTurn.catch(() => {})
+    expect(closeSessionSpy).toHaveBeenCalledTimes(1)
+    expect(core.repo.getSession(session.id)?.status).toBe('idle')
+
+    // After forceStop completes, sending a new prompt succeeds cleanly without being overwritten
+    await core.sendPrompt({ sessionId: session.id, text: 'fresh turn 2', mode: 'auto' })
+    expect(sendCount).toBe(2)
+    expect(core.repo.getSession(session.id)?.status).toBe('completed-unread')
+  })
+
+  it('redacts Windows and Unix user directories containing spaces without eating trailing prose', () => {
+    expect(
+      sanitizeDoctorText('failed reading "C:\\Users\\Alice Smith\\AppData\\Roaming\\patchbay\\settings.json"')
+    ).toBe('failed reading "C:\\Users\\<user>\\AppData\\Roaming\\patchbay\\settings.json"')
+
+    expect(
+      sanitizeDoctorText('path C:\\Users\\Bob Jones\\bin\\git.exe and /Users/Jane Doe/Library/Logs')
+    ).toBe('path C:\\Users\\<user>\\bin\\git.exe and /Users/<user>/Library/Logs')
+
+    expect(sanitizeDoctorText('home C:\\Users\\mhy failed on /tmp/foo')).toBe(
+      'home C:\\Users\\<user> failed on /tmp/foo'
+    )
+  })
 })

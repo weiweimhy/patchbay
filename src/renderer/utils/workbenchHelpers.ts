@@ -299,6 +299,33 @@ export function stepHunkIndex(
   return currentIndex - 1
 }
 
+/**
+ * Advances hunk navigation while respecting a post-accept/revert removal gap.
+ * When `currentIndex < 0` and `removedGapIndex` records the index of a hunk that was just
+ * accepted or reverted (leaving the viewport at the gap between `removedGapIndex - 1` and
+ * `removedGapIndex`), `'next'` lands on the hunk now occupying `removedGapIndex` (wrapping
+ * to 0 if the last hunk was removed) instead of skipping it, and `'prev'` lands on the hunk
+ * immediately preceding the gap.
+ */
+export function stepHunkIndexFromCursor(
+  currentIndex: number,
+  totalCount: number,
+  direction: 'prev' | 'next',
+  removedGapIndex: number | null = null
+): number {
+  const count = Math.floor(totalCount)
+  if (!Number.isFinite(count) || count <= 0) return -1
+  if (currentIndex < 0 && removedGapIndex !== null && Number.isFinite(removedGapIndex)) {
+    const gap = Math.max(0, Math.floor(removedGapIndex))
+    if (direction === 'next') {
+      return gap < count ? gap : 0
+    }
+    if (gap <= 0) return count - 1
+    return Math.min(gap - 1, count - 1)
+  }
+  return stepHunkIndex(currentIndex, count, direction)
+}
+
 export function formatByteSize(bytes?: number | null): string {
   if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) {
     return '未知大小'
@@ -499,6 +526,40 @@ export function resolveHunkAnchorLine(
   }
 
   return Math.min(Math.max(1, rawStart || 1), safeDocLines)
+}
+
+export interface HunkScrollTarget {
+  anchorLine: number
+  pos: number
+  isPureDeletion: boolean
+  isEofDeletion: boolean
+}
+
+/**
+ * Resolves the exact CM6 document position to scroll to for a DiffHunk.
+ * Pure deletions past EOF anchor at `docLength` so the trailing deleted chunk widget
+ * enters view; all other hunks anchor at the start of their calibrated anchor line.
+ */
+export function resolveHunkScrollTarget(
+  hunk: Pick<DiffHunk, 'newStart' | 'newLines' | 'oldLines'>,
+  docLines: number,
+  getLineBounds: (lineNumber: number) => { from: number; to: number },
+  docLength: number
+): HunkScrollTarget {
+  const safeDocLines = Math.max(1, Math.floor(docLines || 1))
+  const safeDocLength = Math.max(0, Math.floor(docLength || 0))
+  const rawStart = Number.isFinite(hunk.newStart) ? Math.floor(hunk.newStart) : 1
+  const isPureDeletion = hunk.newLines === 0 && hunk.oldLines > 0
+  const isEofDeletion = isPureDeletion && rawStart > safeDocLines
+  const anchorLine = resolveHunkAnchorLine(hunk, safeDocLines)
+  const rawPos = isEofDeletion ? safeDocLength : getLineBounds(anchorLine).from
+  const pos = Math.min(Math.max(0, rawPos), safeDocLength)
+  return {
+    anchorLine,
+    pos,
+    isPureDeletion,
+    isEofDeletion
+  }
 }
 
 export interface InlineHunkWidgetPlacement {

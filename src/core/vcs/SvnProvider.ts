@@ -174,6 +174,16 @@ export function parseSvnBlameXml(xml: string, fileContent: string): VcsBlameLine
   return result
 }
 
+export function extractSvnBranchLabel(relativePath: string): string | null {
+  const parts = normalizeRelPath(relativePath).split('/').filter(Boolean)
+  if (parts.length === 0) return null
+  if (parts[0] === 'trunk') return 'trunk'
+  if ((parts[0] === 'branches' || parts[0] === 'tags') && parts[1]) {
+    return `${parts[0]}/${parts[1]}`
+  }
+  return parts[0]
+}
+
 export class SvnProvider implements IVcsProvider {
   public readonly kind = 'svn' as const
 
@@ -262,6 +272,12 @@ export class SvnProvider implements IVcsProvider {
     }
     // e.g. "^/trunk/client" -> "trunk/client"
     return normalizeRelPath(decoded.replace(/^\^\/?/, ''))
+  }
+
+  async getBranch(repoPath: string): Promise<string | null> {
+    const prefix = await this.getRepoRelativePrefix(repoPath)
+    if (!prefix) return null
+    return extractSvnBranchLabel(prefix)
   }
 
   async getCommitDiff(repoPath: string, rev: string): Promise<VcsFileDiff[]> {

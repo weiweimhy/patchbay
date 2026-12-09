@@ -267,6 +267,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     return out
   }, [activeProjectWorkbench?.tabs])
   const quickVcsFiles = activeProjectWorkbench?.vcsStatus ?? []
+  const activeProjectVcsBranch = activeProjectWorkbench?.vcsBranch ?? null
 
   useEffect(() => {
     if (quickMode !== 'read-only') {
@@ -354,6 +355,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[aria-modal="true"], .modal-backdrop')) return
         if (splitMenuOpen) {
           e.stopPropagation()
           setSplitMenuOpen(false)
@@ -1246,9 +1248,18 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
 
             <div className="home-launcher-meta" title={activeProject.rootPath}>
               {activeProject.vcsType !== 'none' && (
-                <span className={`pill-vcs ${activeProject.vcsType}`}>
+                <span
+                  className={`pill-vcs ${activeProject.vcsType}`}
+                  title={
+                    activeProjectVcsBranch
+                      ? `${activeProject.vcsType.toUpperCase()} · 当前分支：${activeProjectVcsBranch}`
+                      : activeProject.vcsType.toUpperCase()
+                  }
+                >
                   <GitBranch size={10} />
-                  {activeProject.vcsType.toUpperCase()}
+                  <span className="ellipsis">
+                    {activeProjectVcsBranch || activeProject.vcsType.toUpperCase()}
+                  </span>
                 </span>
               )}
               {activeProjectVcsCount > 0 && (

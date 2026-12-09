@@ -77,6 +77,7 @@ export interface ProjectWorkbenchState {
   diffMetaByTabId: Record<string, DiffTabMetaSnapshot>
   tabScrollById: Record<string, TabScrollSnapshot>
   vcsKind: VcsKind
+  vcsBranch: string | null
   vcsStatus: VcsFileStatus[]
   vcsLog: VcsCommit[]
   vcsLogHasMore: boolean
@@ -111,6 +112,7 @@ export interface WorkbenchTransportDeps {
   ): Promise<FileDiffView>
   listSessionDiffs?(sessionId: string): Promise<FileDiffSummary[]>
   getVcsKind(projectId: string): Promise<VcsKind>
+  getVcsBranch?(projectId: string): Promise<string | null>
   getVcsStatus(projectId: string): Promise<VcsFileStatus[]>
   getVcsLog(
     projectId: string,
@@ -161,6 +163,7 @@ function defaultProjectState(
     diffMetaByTabId: {},
     tabScrollById: {},
     vcsKind: 'none',
+    vcsBranch: null,
     vcsStatus: [],
     vcsLog: [],
     vcsLogHasMore: false,
@@ -1402,6 +1405,7 @@ export function createWorkbenchStore(
             updateProjectState(projectId, (prev) => ({
               ...prev,
               vcsKind,
+              vcsBranch: null,
               vcsStatus: [],
               vcsSelectedFiles: [],
               vcsLog: [],
@@ -1410,9 +1414,10 @@ export function createWorkbenchStore(
             }))
             return
           }
-          const [vcsStatus, vcsLog] = await Promise.all([
+          const [vcsStatus, vcsLog, vcsBranch] = await Promise.all([
             deps.getVcsStatus(projectId),
-            deps.getVcsLog(projectId, { limit: initialLogLimit })
+            deps.getVcsLog(projectId, { limit: initialLogLimit }),
+            deps.getVcsBranch ? deps.getVcsBranch(projectId).catch(() => null) : Promise.resolve(null)
           ])
           const validPaths = new Set(vcsStatus.map((item) => item.relPath))
           updateProjectState(projectId, (prev) => {
@@ -1420,6 +1425,7 @@ export function createWorkbenchStore(
             return {
               ...prev,
               vcsKind,
+              vcsBranch,
               vcsStatus,
               vcsSelectedFiles:
                 prunedSelected.length === prev.vcsSelectedFiles.length
@@ -1446,13 +1452,22 @@ export function createWorkbenchStore(
               ? current.vcsKind
               : await deps.getVcsKind(projectId)
           if (kind === 'none') return
-          const vcsStatus = await deps.getVcsStatus(projectId)
+          const [vcsStatus, branchResult] = await Promise.all([
+            deps.getVcsStatus(projectId),
+            deps.getVcsBranch
+              ? deps
+                  .getVcsBranch(projectId)
+                  .then((value) => ({ ok: true as const, value }))
+                  .catch(() => ({ ok: false as const, value: null }))
+              : Promise.resolve({ ok: false as const, value: null })
+          ])
           const validPaths = new Set(vcsStatus.map((item) => item.relPath))
           updateProjectState(projectId, (prev) => {
             const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
             return {
               ...prev,
               vcsKind: kind,
+              vcsBranch: branchResult.ok ? branchResult.value : prev.vcsBranch,
               vcsStatus,
               vcsSelectedFiles:
                 prunedSelected.length === prev.vcsSelectedFiles.length

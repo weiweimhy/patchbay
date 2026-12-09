@@ -369,6 +369,7 @@ export class PatchbayCore {
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
   private readonly compactingSessions = new Map<string, Promise<void>>()
+  private readonly forceStoppingSessions = new Map<string, Promise<void>>()
 
   constructor(options?: PatchbayCoreOptions) {
     this.nowFn = options?.now ?? (() => Date.now())
@@ -591,7 +592,7 @@ export class PatchbayCore {
     this.rescheduleSnoozeWakeTimer()
   }
 
-  private getSessionPinnedSkill(sessionId: string): PinnedSkillBinding | null {
+  getSessionPinnedSkill(sessionId: string): PinnedSkillBinding | null {
     if (this.pinnedSkillBySession.has(sessionId)) {
       return this.pinnedSkillBySession.get(sessionId) ?? null
     }
@@ -1123,7 +1124,8 @@ export class PatchbayCore {
     if (
       this.activeTurns.has(sessionId) ||
       this.resumingSessions.has(sessionId) ||
-      this.compactingSessions.has(sessionId)
+      this.compactingSessions.has(sessionId) ||
+      this.forceStoppingSessions.has(sessionId)
     ) {
       throw new Error('当前会话正在运行，无法直接切换引擎。')
     }
@@ -1302,6 +1304,8 @@ export class PatchbayCore {
     try {
       const recovery = this.resumingSessions.get(id)
       if (recovery) await Promise.allSettled([recovery])
+      const forceStopping = this.forceStoppingSessions.get(id)
+      if (forceStopping) await Promise.allSettled([forceStopping])
 
       const session = this.repo.getSession(id)
       if (session) {
@@ -1403,6 +1407,7 @@ export class PatchbayCore {
     if (!session) throw new Error(`会话不存在：${sessionId}`)
     const project = this.repo.getProject(session.projectId)
     if (!project) throw new Error(`项目不存在：${session.projectId}`)
+    if (this.forceStoppingSessions.has(sessionId)) throw new Error('当前会话正在强杀进程，暂不能恢复。')
     if (this.compactingSessions.has(sessionId)) throw new Error('当前会话正在压缩上下文，暂不能恢复。')
     const activeTurn = this.activeTurns.get(sessionId)
     if (activeTurn && !activeTurn.aborted) throw new Error('当前会话有进行中的回合，暂不能恢复。')
@@ -1561,6 +1566,13 @@ export class PatchbayCore {
   async steerSession(input: SteerTurnInput): Promise<SteerTurnResult> {
     this.assertNotClosing()
     this.assertSessionAvailable(input.sessionId)
+    if (this.forceStoppingSessions.has(input.sessionId)) {
+      return {
+        accepted: false,
+        reason: 'not-steerable',
+        errorMessage: '当前会话正在强杀进程，请稍候重试。'
+      }
+    }
     if (this.resumingSessions.has(input.sessionId)) {
       return {
         accepted: false,
@@ -1720,6 +1732,9 @@ export class PatchbayCore {
   ): Promise<void> {
     this.assertNotClosing()
     this.assertSessionAvailable(input.sessionId)
+    if (this.forceStoppingSessions.has(input.sessionId)) {
+      throw new Error('当前会话正在强杀进程，请稍候重试。')
+    }
     if (this.resumingSessions.has(input.sessionId)) throw new Error('当前会话正在恢复，请等待恢复完成。')
     if (this.compactingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
@@ -2383,81 +2398,106 @@ export class PatchbayCore {
    */
   async forceStopSession(sessionId: string): Promise<void> {
     if (this.dbClosed) return
+    const existingStop = this.forceStoppingSessions.get(sessionId)
+    if (existingStop) return existingStop
     const session = this.repo.getSession(sessionId)
     if (!session) return
     const project = this.repo.getProject(session.projectId) ?? null
 
-    this.pendingUserInputsBySession.delete(sessionId)
-    this.turnWatchdog.endTurn(sessionId)
-    this.recoverableErrorsBySession.delete(sessionId)
+    const task = (async () => {
+      this.pendingUserInputsBySession.delete(sessionId)
+      this.turnWatchdog.endTurn(sessionId)
+      this.recoverableErrorsBySession.delete(sessionId)
 
-    // Resolve and clear any lingering approval prompts immediately
-    const pendingApprovals = this.approvalsBySession.get(sessionId)
-    if (pendingApprovals && pendingApprovals.size > 0) {
-      const requestIds = [...pendingApprovals.keys()]
-      this.approvalsBySession.delete(sessionId)
-      for (const requestId of requestIds) {
-        this.emitSessionEvent(sessionId, {
-          type: 'approval.resolved',
-          requestId,
-          decision: 'deny',
-          resolvedBy: 'server',
-          resolvedAt: this.nowFn()
-        })
-      }
-    }
-
-    const turn = this.activeTurns.get(sessionId)
-    if (turn) {
-      turn.aborted = true
-      turn.settled = true
-      this.activeTurns.delete(sessionId)
-    }
-    this.compactingSessions.delete(sessionId)
-    this.turnBaselines.markInterrupted(sessionId)
-
-    const preStopDiscover = Promise.resolve(
-      this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true })
-    ).catch(() => {})
-
-    try {
-      await this.adapters[session.engine].closeSession(sessionId)
-    } catch {
-      // Force Stop continues cleaning up host locks even if the child process already exited
-    } finally {
-      await preStopDiscover
-      await this.finalizeTurnBaselines(sessionId, { interrupted: true }).catch(() => {})
-      if (turn) {
-        this.finalizeTurnOnce(
-          project,
-          sessionId,
-          turn,
-          'force-stopped',
-          turn.assistantMessageId,
-          turn.latestUsage
-        )
-      }
-      if (!this.dbClosed) {
-        this.emitSessionEvent(sessionId, {
-          type: 'warning',
-          message:
-            '已强杀会话底层进程树（Force Stop），运行锁已释放且追问队列已暂停；可继续发送新消息或 Resume 重建进程。'
-        })
-        this.emitSessionEvent(sessionId, {
-          type: 'turn.completed',
-          turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
-          stopReason: 'force-stopped',
-          usage: turn?.latestUsage
-        })
-        if (this.repo.getSession(sessionId)) {
-          this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: this.nowFn() })
+      // Resolve and clear any lingering approval prompts immediately
+      const pendingApprovals = this.approvalsBySession.get(sessionId)
+      if (pendingApprovals && pendingApprovals.size > 0) {
+        const requestIds = [...pendingApprovals.keys()]
+        this.approvalsBySession.delete(sessionId)
+        for (const requestId of requestIds) {
+          this.emitSessionEvent(sessionId, {
+            type: 'approval.resolved',
+            requestId,
+            decision: 'deny',
+            resolvedBy: 'server',
+            resolvedAt: this.nowFn()
+          })
         }
+      }
+
+      const turn = this.activeTurns.get(sessionId)
+      if (turn) {
+        turn.aborted = true
+        turn.settled = true
+      }
+      const compactingTask = this.compactingSessions.get(sessionId)
+      this.turnBaselines.markInterrupted(sessionId)
+
+      const preStopDiscover = Promise.resolve(
+        this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true })
+      ).catch(() => {})
+
+      try {
+        await this.adapters[session.engine].closeSession(sessionId)
+      } catch {
+        // Force Stop continues cleaning up host locks even if the child process already exited
+      } finally {
+        await preStopDiscover
+        await this.finalizeTurnBaselines(sessionId, { interrupted: true }).catch(() => {})
+        if (turn) {
+          this.finalizeTurnOnce(
+            project,
+            sessionId,
+            turn,
+            'force-stopped',
+            turn.assistantMessageId,
+            turn.latestUsage
+          )
+          if (this.activeTurns.get(sessionId) === turn) {
+            this.activeTurns.delete(sessionId)
+          }
+        }
+        if (compactingTask && this.compactingSessions.get(sessionId) === compactingTask) {
+          this.compactingSessions.delete(sessionId)
+        }
+        if (!this.dbClosed) {
+          const noNewerActiveTurn =
+            !this.activeTurns.has(sessionId) || (turn !== undefined && this.activeTurns.get(sessionId) === turn)
+          if (noNewerActiveTurn) {
+            this.emitSessionEvent(sessionId, {
+              type: 'warning',
+              message:
+                '已强杀会话底层进程树（Force Stop），运行锁已释放且追问队列已暂停；可继续发送新消息或 Resume 重建进程。'
+            })
+            this.emitSessionEvent(sessionId, {
+              type: 'turn.completed',
+              turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
+              stopReason: 'force-stopped',
+              usage: turn?.latestUsage
+            })
+            if (this.repo.getSession(sessionId)) {
+              this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: this.nowFn() })
+            }
+          }
+        }
+      }
+    })()
+
+    this.forceStoppingSessions.set(sessionId, task)
+    try {
+      await task
+    } finally {
+      if (this.forceStoppingSessions.get(sessionId) === task) {
+        this.forceStoppingSessions.delete(sessionId)
       }
     }
   }
 
   async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
     this.assertSessionAvailable(sessionId)
+    if (this.forceStoppingSessions.has(sessionId)) {
+      throw new Error('当前会话正在强杀进程，请等待完成后再执行压缩。')
+    }
     if (this.resumingSessions.has(sessionId)) throw new Error('当前会话正在恢复，请等待恢复后再执行压缩。')
     if (this.activeTurns.has(sessionId)) {
       throw new Error('当前会话有进行中的回合，请等待回合结束后再执行压缩。')
@@ -2853,6 +2893,11 @@ export class PatchbayCore {
     return this.vcs.getStatus(project.rootPath, project.vcsType)
   }
 
+  async getVcsBranch(projectId: string): Promise<string | null> {
+    const project = this.requireProject(projectId)
+    return this.vcs.getBranch(project.rootPath, project.vcsType)
+  }
+
   async getVcsLog(
     projectId: string,
     opts: { limit: number; filePath?: string; offset?: number }
@@ -3221,6 +3266,7 @@ export class PatchbayCore {
       this.recoverableErrorsBySession.clear()
       this.resolvedApprovals.clear()
       this.modeVersionBySession.clear()
+      this.pinnedSkillBySession.clear()
       this.sessionSearch.clearCache()
       this.bootstrapSnoozeTimers()
       const refreshedSettings = this.settings.get()

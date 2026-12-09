@@ -614,17 +614,22 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                   {hideTestFiles && sessionDiffTestCount > 0 ? `/${sessionDiffs.length}` : ''})
                 </span>
                 <div className="file-tree-changed-header-actions">
-                  {sessionDiffTestCount > 0 && (
-                    <button
-                      type="button"
-                      className={`ghost diff-hide-tests-chip ${hideTestFiles ? 'is-active' : ''}`}
-                      aria-pressed={hideTestFiles}
-                      title={`切换隐藏测试文件（共 ${sessionDiffTestCount} 个测试文件）`}
-                      onClick={() => setHideTestFiles((v) => !v)}
-                    >
-                      隐藏测试 ({sessionDiffTestCount})
-                    </button>
-                  )}
+                  <label
+                    className={`diff-hide-tests-chip ${hideTestFiles ? 'is-active' : ''}`}
+                    title={
+                      sessionDiffTestCount > 0
+                        ? `勾选隐藏测试文件（共 ${sessionDiffTestCount} 个测试文件，匹配 *.test.* / *.spec.* / tests/ / __tests__/ 等）`
+                        : '勾选隐藏测试文件（当前列表暂无测试文件，勾选后新出现的测试文件也会自动隐藏）'
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      className="diff-hide-tests-checkbox"
+                      checked={hideTestFiles}
+                      onChange={(e) => setHideTestFiles(e.target.checked)}
+                    />
+                    <span>隐藏测试文件 ({sessionDiffTestCount})</span>
+                  </label>
                   {pendingReviewCommentCount > 0 && onDispatchAllReviewComments && (
                     <button
                       type="button"
@@ -2378,13 +2383,27 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     }
   }, [selectedProjectId, ensureProject, loadDirectory, refreshDirectoryTree])
 
-  // Lazily warm VCS status once per VCS project so file tree dots appear immediately
+  // Lazily warm VCS status once per VCS project so file tree dots and branch badge appear immediately
   useEffect(() => {
     if (!selectedProject || selectedProject.vcsType === 'none') return
     if (vcsInitLoadedRef.current.has(selectedProject.id)) return
     vcsInitLoadedRef.current.add(selectedProject.id)
     void refreshVcs(selectedProject.id)
   }, [selectedProject, refreshVcs])
+
+  // Refresh VCS status & branch silently when the window regains focus (e.g. after switching branches externally)
+  useEffect(() => {
+    if (!selectedProject || selectedProject.vcsType === 'none') return
+    let lastRefreshAt = 0
+    const handleFocus = () => {
+      const now = Date.now()
+      if (now - lastRefreshAt < 2000) return
+      lastRefreshAt = now
+      void refreshVcsStatusSilently(selectedProject.id)
+    }
+    window.addEventListener('focus', handleFocus)
+    return () => window.removeEventListener('focus', handleFocus)
+  }, [selectedProject, refreshVcsStatusSilently])
 
   // Auto-scroll active closable tab into view when activeTabId changes
   useEffect(() => {
@@ -2907,16 +2926,22 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                   {hideHubTestFiles && hubTestFileCount > 0 ? `/${sessionDiffs.length}` : ''})
                 </span>
                 <div className="file-tree-changed-header-actions">
-                  {hubTestFileCount > 0 && (
-                    <button
-                      type="button"
-                      className={`ghost diff-hide-tests-chip ${hideHubTestFiles ? 'is-active' : ''}`}
-                      aria-pressed={hideHubTestFiles}
-                      onClick={() => setHideHubTestFiles((v) => !v)}
-                    >
-                      隐藏测试 ({hubTestFileCount})
-                    </button>
-                  )}
+                  <label
+                    className={`diff-hide-tests-chip ${hideHubTestFiles ? 'is-active' : ''}`}
+                    title={
+                      hubTestFileCount > 0
+                        ? `勾选隐藏测试文件（共 ${hubTestFileCount} 个测试文件，匹配 *.test.* / *.spec.* / tests/ / __tests__/ 等）`
+                        : '勾选隐藏测试文件（当前列表暂无测试文件，勾选后新出现的测试文件也会自动隐藏）'
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      className="diff-hide-tests-checkbox"
+                      checked={hideHubTestFiles}
+                      onChange={(e) => setHideHubTestFiles(e.target.checked)}
+                    />
+                    <span>隐藏测试文件 ({hubTestFileCount})</span>
+                  </label>
                   {projectReviewComments.length > 0 && (
                     <button
                       type="button"
@@ -2930,7 +2955,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 </div>
               </div>
               <div className="diff-empty-session-list">
-                {visibleHubSessionDiffs.slice(0, 8).map((item) => {
+                {visibleHubSessionDiffs.length === 0 ? (
+                  <div className="diff-file-switcher-empty">
+                    当前 {sessionDiffs.length} 个变更均为测试文件（已隐藏）
+                  </div>
+                ) : (
+                  visibleHubSessionDiffs.slice(0, 8).map((item) => {
                   const fileName = item.relPath.split('/').pop() ?? item.relPath
                   const extTone = getFileExtensionTone(fileName)
                   return (
@@ -2971,7 +3001,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                       </span>
                     </button>
                   )
-                })}
+                })
+                )}
               </div>
             </div>
           )}

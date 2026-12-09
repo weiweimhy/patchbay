@@ -417,8 +417,8 @@ export class DiffService {
       }
     }
 
-    // Hard 5MB per-side memory guard for raster images before reading bytes into memory.
-    if (isRasterImage) {
+    // Hard 5MB per-side memory guard for raster images & SVGs before reading bytes into memory.
+    if (isRasterImage || isSvgImage) {
       const base = await resolvePreReadBaseInfo()
       const diskSize = diskExists ? (diskStat?.size ?? 0) : 0
       const baseSize = base.state === 'snapshot' ? base.size : undefined
@@ -431,10 +431,11 @@ export class DiffService {
           diskContent: '',
           baselineExists: base.state === 'snapshot',
           diskExists,
+          ...(isSvgImage ? { contentOmitted: true } : {}),
           baselineBytes: baseSize,
           diskBytes: diskExists ? diskSize : undefined,
-          isBinary: true,
-          encoding: 'binary',
+          isBinary: isRasterImage,
+          encoding: isRasterImage ? 'binary' : 'utf-8',
           imageDiff: buildImageDiffPreview(normalized, null, null, {
             baselineBytes: baseSize,
             diskBytes: diskExists ? diskSize : undefined,
