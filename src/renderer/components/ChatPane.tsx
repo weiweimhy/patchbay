@@ -42,7 +42,13 @@ import {
   isDangerousApproval,
   type QuickApprovalRuleDraft
 } from '@shared/approvalRules'
-import type { EngineId, ModelOption, RateLimitInfo, UnifiedMode } from '@shared/events'
+import type {
+  EngineId,
+  ModelOption,
+  RateLimitInfo,
+  ReasoningSummaryLevel,
+  UnifiedMode
+} from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import type {
@@ -78,6 +84,7 @@ import {
   primeSessionAttachmentPreview
 } from '../utils/attachmentPreviewCache'
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
+import { resolveModelServiceTiers } from '../utils/composerPickerHelpers'
 import {
   CHAT_MESSAGES_BASE_PADDING_BOTTOM,
   computeChatBottomSpacerHeight,
@@ -1709,6 +1716,9 @@ export const ChatPane: React.FC = () => {
     recoverableErrorBySession,
     stalledBySession,
     supportsSteerBySession,
+    serviceTierBySession,
+    reasoningSummaryBySession,
+    setSessionCodexPrefs,
     loadSession,
     loadEngineModels,
     sendPrompt,
@@ -2322,6 +2332,10 @@ export const ChatPane: React.FC = () => {
   const activeSessionSupportsSteer = activeSession
     ? (supportsSteerBySession[activeSession.id] ?? activeSession.engine === 'codex')
     : false
+  const activeServiceTier = activeSession ? (serviceTierBySession[activeSession.id] ?? null) : null
+  const activeReasoningSummary = activeSession
+    ? (reasoningSummaryBySession[activeSession.id] ?? null)
+    : null
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   activeSessionIdRef.current = activeSessionId
   const pushHistoryRef = useRef(pushHistory)
@@ -4890,11 +4904,49 @@ export const ChatPane: React.FC = () => {
   const handleModelChange = async (model: string | null) => {
     if (!activeSession) return
     try {
-      await updateSession(activeSession.id, { model })
+      let nextServiceTierPatch: { serviceTier?: string | null } = {}
+      if (activeSession.engine === 'codex' && activeServiceTier) {
+        const { tiers } = resolveModelServiceTiers(model, availableModels)
+        if (!tiers.some((t) => t.id === activeServiceTier)) {
+          nextServiceTierPatch = { serviceTier: null }
+          setSessionCodexPrefs(activeSession.id, { serviceTier: null })
+        }
+      }
+      await updateSession(activeSession.id, { model, ...nextServiceTierPatch })
     } catch (err) {
       showChatNotice(
         'error',
         `切换模型失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }
+
+  const handleServiceTierChange = async (serviceTier: string | null) => {
+    if (!activeSession || activeSession.engine !== 'codex') return
+    const prev = activeServiceTier
+    setSessionCodexPrefs(activeSession.id, { serviceTier })
+    try {
+      await updateSession(activeSession.id, { serviceTier })
+    } catch (err) {
+      setSessionCodexPrefs(activeSession.id, { serviceTier: prev })
+      showChatNotice(
+        'error',
+        `切换速度档位失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }
+
+  const handleReasoningSummaryChange = async (reasoningSummary: ReasoningSummaryLevel | null) => {
+    if (!activeSession || activeSession.engine !== 'codex') return
+    const prev = activeReasoningSummary
+    setSessionCodexPrefs(activeSession.id, { reasoningSummary })
+    try {
+      await updateSession(activeSession.id, { reasoningSummary })
+    } catch (err) {
+      setSessionCodexPrefs(activeSession.id, { reasoningSummary: prev })
+      showChatNotice(
+        'error',
+        `切换思考摘要档位失败：${err instanceof Error ? err.message : String(err)}`
       )
     }
   }
@@ -6811,6 +6863,12 @@ export const ChatPane: React.FC = () => {
         onInterruptAndSendQueueItem={handleInterruptAndSendQueueItem}
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
+        serviceTier={activeServiceTier}
+        reasoningSummary={activeReasoningSummary}
+        onServiceTierChange={activeSession.engine === 'codex' ? handleServiceTierChange : undefined}
+        onReasoningSummaryChange={
+          activeSession.engine === 'codex' ? handleReasoningSummaryChange : undefined
+        }
         canSwitchEngineDirectly={canSwitchEngineDirectly}
         onSwitchEmptyEngine={handleSwitchEmptyEngine}
         onCompactContext={handleTriggerCompact}

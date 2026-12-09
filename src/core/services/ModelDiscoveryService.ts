@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import os from 'node:os'
 import { promisify } from 'node:util'
-import type { EngineId, ModelOption } from '@shared/events'
+import type { EngineId, ModelOption, ModelServiceTierOption } from '@shared/events'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
 import { JsonRpcStdioClient, type JsonRpcStdioClientOptions } from '@core/adapters/JsonRpcStdioClient'
 import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
@@ -72,12 +72,46 @@ export function parseCodexModelListResult(raw: unknown): ModelOption[] {
       typeof rec.defaultReasoningEffort === 'string' && rec.defaultReasoningEffort
         ? rec.defaultReasoningEffort
         : undefined
+    const serviceTiers: ModelServiceTierOption[] = []
+    const seenTierIds = new Set<string>()
+    if (Array.isArray(rec.serviceTiers)) {
+      for (const rawTier of rec.serviceTiers) {
+        const tierRec = asRecord(rawTier)
+        const tierId = typeof tierRec.id === 'string' ? tierRec.id.trim() : ''
+        if (!tierId || seenTierIds.has(tierId)) continue
+        seenTierIds.add(tierId)
+        const tierName =
+          typeof tierRec.name === 'string' && tierRec.name.trim() ? tierRec.name.trim() : tierId
+        const tierDesc =
+          typeof tierRec.description === 'string' && tierRec.description.trim()
+            ? tierRec.description.trim()
+            : undefined
+        serviceTiers.push({
+          id: tierId,
+          name: tierName,
+          ...(tierDesc ? { description: tierDesc } : {})
+        })
+      }
+    } else if (Array.isArray(rec.additionalSpeedTiers)) {
+      for (const rawTierId of rec.additionalSpeedTiers) {
+        const tierId = typeof rawTierId === 'string' ? rawTierId.trim() : ''
+        if (!tierId || seenTierIds.has(tierId)) continue
+        seenTierIds.add(tierId)
+        serviceTiers.push({ id: tierId, name: tierId })
+      }
+    }
+    const defaultServiceTier =
+      typeof rec.defaultServiceTier === 'string' && rec.defaultServiceTier.trim()
+        ? rec.defaultServiceTier.trim()
+        : undefined
     models.push({
       id,
       label,
       description,
       thoughtLevels: efforts.length > 0 ? efforts : undefined,
-      defaultThoughtLevel
+      defaultThoughtLevel,
+      ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
+      ...(defaultServiceTier ? { defaultServiceTier } : {})
     })
   }
   return models

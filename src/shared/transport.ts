@@ -2,6 +2,7 @@ import type {
   EngineId,
   EventEnvelope,
   ModelOption,
+  ReasoningSummaryLevel,
   TerminalEvent,
   UnifiedMode
 } from './events'
@@ -169,7 +170,11 @@ export interface IPatchbayTransport {
         | 'sortOrder'
         | 'archivedAt'
       >
-    > & { thoughtLevel?: string | null }
+    > & {
+      thoughtLevel?: string | null
+      serviceTier?: string | null
+      reasoningSummary?: ReasoningSummaryLevel | null
+    }
   ): Promise<Session>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
   batchSessions(action: SessionBatchAction): Promise<void>
@@ -191,6 +196,8 @@ export interface IPatchbayTransport {
     mode?: UnifiedMode
     model?: string | null
     thoughtLevel?: string | null
+    serviceTier?: string | null
+    reasoningSummary?: ReasoningSummaryLevel | null
     attachments?: StagedAttachment[]
     rewindFromMessageId?: string
     retryMessageId?: string

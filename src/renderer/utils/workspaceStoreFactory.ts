@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { EngineId, UnifiedMode } from '@shared/events'
+import type { EngineId, ReasoningSummaryLevel, UnifiedMode } from '@shared/events'
 import type { TransportMode } from '@shared/gateway'
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
@@ -130,7 +130,11 @@ export interface WorkspaceState {
         | 'sortOrder'
         | 'archivedAt'
       >
-    >
+    > & {
+      thoughtLevel?: string | null
+      serviceTier?: string | null
+      reasoningSummary?: ReasoningSummaryLevel | null
+    }
   ): Promise<void>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
   runBatchAction(

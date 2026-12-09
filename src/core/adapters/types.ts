@@ -1,4 +1,4 @@
-import type { EngineId, UnifiedEvent, UnifiedMode } from '@shared/events'
+import type { EngineId, ReasoningSummaryLevel, UnifiedEvent, UnifiedMode } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 
 export interface AgentStartSessionParams {
@@ -7,6 +7,8 @@ export interface AgentStartSessionParams {
   mode: UnifiedMode
   model?: string | null
   thoughtLevel?: string | null
+  serviceTier?: string | null
+  reasoningSummary?: ReasoningSummaryLevel | null
   externalSessionId?: string | null
 }
 
@@ -17,6 +19,8 @@ export interface AgentPromptParams {
   mode: UnifiedMode
   model?: string | null
   thoughtLevel?: string | null
+  serviceTier?: string | null
+  reasoningSummary?: ReasoningSummaryLevel | null
   attachments?: StagedAttachment[]
   externalSessionId?: string | null
 }
@@ -46,6 +50,8 @@ export interface AgentForkSessionParams {
   mode: UnifiedMode
   model?: string | null
   thoughtLevel?: string | null
+  serviceTier?: string | null
+  reasoningSummary?: ReasoningSummaryLevel | null
   sourceExternalSessionId: string
   isLatestMessage: boolean
   lastTurnId?: string | null

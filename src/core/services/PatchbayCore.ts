@@ -18,6 +18,7 @@ import type {
   EventReplayResult,
   ModelOption,
   RateLimitInfo,
+  ReasoningSummaryLevel,
   TerminalEvent,
   ToolAutoReviewInfo,
   UnifiedEvent,
@@ -178,6 +179,7 @@ interface ActiveTurnBuffer {
   isRemoteTriggered?: boolean
   forceApproval?: boolean
   assistantMessageId: string
+  externalTurnId?: string
   startedAt: number
   text: string
   thinking: string
@@ -190,6 +192,19 @@ interface ActiveTurnBuffer {
   latestUsage?: UnifiedUsage
 }
 
+function normalizeSessionServiceTier(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed ? trimmed.slice(0, 64) : null
+}
+
+function normalizeSessionReasoningSummary(raw: unknown): ReasoningSummaryLevel | null {
+  if (raw === 'auto' || raw === 'concise' || raw === 'detailed' || raw === 'none') {
+    return raw
+  }
+  return null
+}
+
 function mergeModelOptionsWithThoughtLevels(
   existing: readonly ModelOption[] | undefined,
   incoming: readonly ModelOption[]
@@ -197,7 +212,8 @@ function mergeModelOptionsWithThoughtLevels(
   if (!existing || existing.length === 0) {
     return incoming.map((m) => ({
       ...m,
-      ...(m.thoughtLevels ? { thoughtLevels: [...m.thoughtLevels] } : {})
+      ...(m.thoughtLevels ? { thoughtLevels: [...m.thoughtLevels] } : {}),
+      ...(m.serviceTiers ? { serviceTiers: m.serviceTiers.map((t) => ({ ...t })) } : {})
     }))
   }
   const existingById = new Map(existing.map((m) => [m.id, m]))
@@ -210,10 +226,19 @@ function mergeModelOptionsWithThoughtLevels(
           ? [...prev.thoughtLevels]
           : undefined
     const defaultThoughtLevel = m.defaultThoughtLevel ?? prev?.defaultThoughtLevel
+    const serviceTiers =
+      m.serviceTiers && m.serviceTiers.length > 0
+        ? m.serviceTiers.map((t) => ({ ...t }))
+        : prev?.serviceTiers && prev.serviceTiers.length > 0
+          ? prev.serviceTiers.map((t) => ({ ...t }))
+          : undefined
+    const defaultServiceTier = m.defaultServiceTier ?? prev?.defaultServiceTier
     return {
       ...m,
       ...(thoughtLevels ? { thoughtLevels } : {}),
-      ...(defaultThoughtLevel ? { defaultThoughtLevel } : {})
+      ...(defaultThoughtLevel ? { defaultThoughtLevel } : {}),
+      ...(serviceTiers ? { serviceTiers } : {}),
+      ...(defaultServiceTier ? { defaultServiceTier } : {})
     }
   })
 }
@@ -827,7 +852,14 @@ export class PatchbayCore {
         | 'sortOrder'
         | 'archivedAt'
       >
-    > & { thoughtLevel?: string | null; engine?: never; parentSessionId?: never; handoffPath?: never }
+    > & {
+      thoughtLevel?: string | null
+      serviceTier?: string | null
+      reasoningSummary?: ReasoningSummaryLevel | null
+      engine?: never
+      parentSessionId?: never
+      handoffPath?: never
+    }
   ): Session {
     const existing = this.repo.getSession(id)
     const rawPatch = patch as Record<string, unknown>
@@ -839,7 +871,12 @@ export class PatchbayCore {
     if (patch.mode !== undefined && existing && patch.mode !== existing.mode) {
       throw new Error('请通过 setSessionMode 切换会话权限模式以确保底层引擎确认生效。')
     }
-    const { thoughtLevel: explicitThoughtLevel, ...repoPatch } = patch
+    const {
+      thoughtLevel: explicitThoughtLevel,
+      serviceTier: explicitServiceTier,
+      reasoningSummary: explicitReasoningSummary,
+      ...repoPatch
+    } = patch
     const statusReset =
       repoPatch.unread === false && existing?.status === 'completed-unread'
         ? { status: 'idle' as const }
@@ -856,9 +893,23 @@ export class PatchbayCore {
         nextThoughtLevel = null
       }
     }
+    const metaPatch: {
+      thoughtLevel?: string | null
+      serviceTier?: string | null
+      reasoningSummary?: ReasoningSummaryLevel | null
+    } = {}
+    if (nextThoughtLevel !== undefined) {
+      metaPatch.thoughtLevel = nextThoughtLevel
+    }
+    if (explicitServiceTier !== undefined) {
+      metaPatch.serviceTier = normalizeSessionServiceTier(explicitServiceTier)
+    }
+    if (explicitReasoningSummary !== undefined) {
+      metaPatch.reasoningSummary = normalizeSessionReasoningSummary(explicitReasoningSummary)
+    }
     this.messageStore.writeMeta(
       updated,
-      nextThoughtLevel !== undefined ? { thoughtLevel: nextThoughtLevel } : undefined
+      Object.keys(metaPatch).length > 0 ? metaPatch : undefined
     )
     return updated
   }
@@ -959,7 +1010,9 @@ export class PatchbayCore {
       stalledSince: watchdogState?.stalledSince ?? null,
       lastActivityLabel: watchdogState?.lastActivityLabel ?? null,
       supportsSteer: session ? Boolean(this.adapters[session.engine]?.supportsSteer) : false,
-      thoughtLevel: meta?.thoughtLevel ?? null
+      thoughtLevel: meta?.thoughtLevel ?? null,
+      serviceTier: normalizeSessionServiceTier(meta?.serviceTier),
+      reasoningSummary: normalizeSessionReasoningSummary(meta?.reasoningSummary)
     }
   }
 
@@ -1016,7 +1069,10 @@ export class PatchbayCore {
       this.pendingUserInputsBySession.delete(sessionId)
       this.assertNotClosing()
       const previousError = this.recoverableErrorsBySession.get(sessionId)
-      const savedThoughtLevel = this.messageStore.readMeta(sessionId)?.thoughtLevel ?? null
+      const savedMeta = this.messageStore.readMeta(sessionId)
+      const savedThoughtLevel = savedMeta?.thoughtLevel ?? null
+      const savedServiceTier = normalizeSessionServiceTier(savedMeta?.serviceTier)
+      const savedReasoningSummary = normalizeSessionReasoningSummary(savedMeta?.reasoningSummary)
       const start = {
         requireResume: true,
         sessionId,
@@ -1024,6 +1080,8 @@ export class PatchbayCore {
         mode: session.mode,
         model: session.model,
         thoughtLevel: savedThoughtLevel,
+        serviceTier: savedServiceTier,
+        reasoningSummary: savedReasoningSummary,
         externalSessionId: session.externalSessionId
       }
       const externalSessionId = await adapter.ensureSession(start, this.createAdapterCallbacks(project, sessionId))
@@ -1220,6 +1278,8 @@ export class PatchbayCore {
       mode?: UnifiedMode
       model?: string | null
       thoughtLevel?: string | null
+      serviceTier?: string | null
+      reasoningSummary?: ReasoningSummaryLevel | null
       attachments?: StagedAttachment[]
       rewindFromMessageId?: string
       retryMessageId?: string
@@ -1445,16 +1505,37 @@ export class PatchbayCore {
         lastActiveAt: Date.now()
       })
       const parsedModelSpec = parseModelEffortSpec(effectiveModel)
-      const persistedThoughtLevel = this.messageStore.readMeta(session.id)?.thoughtLevel ?? null
+      const persistedMeta = this.messageStore.readMeta(session.id)
+      const persistedThoughtLevel = persistedMeta?.thoughtLevel ?? null
       const hasExplicitThoughtLevel = input.thoughtLevel !== undefined
       const effectiveThoughtLevel = hasExplicitThoughtLevel
         ? input.thoughtLevel?.trim() || null
         : parsedModelSpec.effort ?? persistedThoughtLevel
+      const hasExplicitServiceTier = input.serviceTier !== undefined
+      const effectiveServiceTier = hasExplicitServiceTier
+        ? normalizeSessionServiceTier(input.serviceTier)
+        : normalizeSessionServiceTier(persistedMeta?.serviceTier)
+      const hasExplicitReasoningSummary = input.reasoningSummary !== undefined
+      const effectiveReasoningSummary = hasExplicitReasoningSummary
+        ? normalizeSessionReasoningSummary(input.reasoningSummary)
+        : normalizeSessionReasoningSummary(persistedMeta?.reasoningSummary)
+      const promptMetaPatch: {
+        thoughtLevel?: string | null
+        serviceTier?: string | null
+        reasoningSummary?: ReasoningSummaryLevel | null
+      } = {}
+      if (hasExplicitThoughtLevel || parsedModelSpec.effort !== null) {
+        promptMetaPatch.thoughtLevel = effectiveThoughtLevel
+      }
+      if (hasExplicitServiceTier) {
+        promptMetaPatch.serviceTier = effectiveServiceTier
+      }
+      if (hasExplicitReasoningSummary) {
+        promptMetaPatch.reasoningSummary = effectiveReasoningSummary
+      }
       this.messageStore.writeMeta(
         updatedSession,
-        hasExplicitThoughtLevel || parsedModelSpec.effort !== null
-          ? { thoughtLevel: effectiveThoughtLevel }
-          : undefined
+        Object.keys(promptMetaPatch).length > 0 ? promptMetaPatch : undefined
       )
 
       const adapter = this.adapters[session.engine]
@@ -1469,6 +1550,8 @@ export class PatchbayCore {
           mode: effectiveMode,
           model: effectiveModel,
           thoughtLevel: effectiveThoughtLevel,
+          serviceTier: effectiveServiceTier,
+          reasoningSummary: effectiveReasoningSummary,
           attachments: input.attachments,
           externalSessionId: updatedSession.externalSessionId
         },
@@ -1786,6 +1869,9 @@ export class PatchbayCore {
         const warnings = isCancelled && !turn.warnings.some((w) => w.includes('已中止'))
           ? [...turn.warnings, '本回合已被用户中止，已保留已生成的部分内容。']
           : turn.warnings
+        const persistedTurnId =
+          turn.externalTurnId ??
+          (turnId && turnId !== turn.assistantMessageId ? turnId : undefined)
         this.messageStore.appendMessage(sessionId, {
           id: turn.assistantMessageId,
           sessionId,
@@ -1799,6 +1885,7 @@ export class PatchbayCore {
           warnings: warnings.length > 0 ? warnings : undefined,
           usage,
           durationMs: durationMs ?? undefined,
+          ...(persistedTurnId ? { turnId: persistedTurnId } : {}),
           createdAt: Date.now()
         })
       }
@@ -2387,6 +2474,13 @@ export class PatchbayCore {
     if (canTryNative) {
       const newSessionId = crypto.randomUUID()
       const isLatestMessage = targetIdx === sourceMessages.length - 1
+      const targetMessage = sourceMessages[targetIdx]!
+      const targetTurnId =
+        targetMessage.role === 'assistant' &&
+        typeof targetMessage.turnId === 'string' &&
+        targetMessage.turnId.trim()
+          ? targetMessage.turnId.trim()
+          : null
       const sourceMeta = this.messageStore.readMeta(sourceSession.id)
       try {
         const nativeFork = await adapter.forkExternalSession!(
@@ -2397,8 +2491,11 @@ export class PatchbayCore {
             mode: input.mode ?? sourceSession.mode,
             model: sourceSession.model,
             thoughtLevel: sourceMeta?.thoughtLevel ?? null,
+            serviceTier: normalizeSessionServiceTier(sourceMeta?.serviceTier),
+            reasoningSummary: normalizeSessionReasoningSummary(sourceMeta?.reasoningSummary),
             sourceExternalSessionId: sourceSession.externalSessionId!,
-            isLatestMessage
+            isLatestMessage,
+            lastTurnId: targetTurnId
           },
           this.createAdapterCallbacks(project, newSessionId)
         )
@@ -2759,6 +2856,9 @@ export class PatchbayCore {
     switch (event.type) {
       case 'turn.started': {
         this.recoverableErrorsBySession.delete(sessionId)
+        if (turn && typeof event.turnId === 'string' && event.turnId.trim()) {
+          turn.externalTurnId = event.turnId.trim()
+        }
         break
       }
       case 'session.meta': {

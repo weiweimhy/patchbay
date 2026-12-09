@@ -1,4 +1,10 @@
-import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
+import type {
+  EngineId,
+  ModelOption,
+  ModelServiceTierOption,
+  ReasoningSummaryLevel,
+  UnifiedMode
+} from '@shared/events'
 import { formatEffortLabel, formatModelEffortSpec, parseModelEffortSpec } from '@shared/modelSpec'
 
 export interface ComposerModeMeta {
@@ -568,4 +574,102 @@ export function buildModelPickerGroups(
   }
 
   return groups
+}
+
+export interface ReasoningSummaryOptionMeta {
+  value: ReasoningSummaryLevel | null
+  label: string
+  shortLabel: string
+  description: string
+}
+
+export const CODEX_REASONING_SUMMARY_OPTIONS: readonly ReasoningSummaryOptionMeta[] = [
+  {
+    value: null,
+    label: '默认',
+    shortLabel: '默认',
+    description: '不覆写服务端默认配置（兼容自定义 Provider）'
+  },
+  {
+    value: 'auto',
+    label: '自动',
+    shortLabel: '自动',
+    description: '由模型按任务复杂度自动决定思考摘要详略'
+  },
+  {
+    value: 'concise',
+    label: '简明',
+    shortLabel: '简明',
+    description: '输出精炼的思考摘要'
+  },
+  {
+    value: 'detailed',
+    label: '详细',
+    shortLabel: '详细',
+    description: '输出更完整的思考过程摘要'
+  },
+  {
+    value: 'none',
+    label: '关闭',
+    shortLabel: '关',
+    description: '显式关闭思考摘要（防止不支持 summary 的自定义 Provider 拒请求）'
+  }
+] as const
+
+export function resolveSelectedModelOption(
+  selectedModelId: string | null,
+  models: readonly ModelOption[]
+): ModelOption | null {
+  if (!selectedModelId || models.length === 0) return null
+  const direct = models.find((m) => m.id === selectedModelId)
+  if (direct) return direct
+  const parsed = parseModelEffortSpec(selectedModelId)
+  if (parsed.baseModel) {
+    return models.find((m) => m.id === parsed.baseModel) ?? null
+  }
+  return null
+}
+
+export function resolveModelServiceTiers(
+  selectedModelId: string | null,
+  models: readonly ModelOption[]
+): { tiers: ModelServiceTierOption[]; defaultServiceTier?: string } {
+  const matched = resolveSelectedModelOption(selectedModelId, models)
+  if (matched) {
+    return {
+      tiers: matched.serviceTiers ?? [],
+      defaultServiceTier: matched.defaultServiceTier
+    }
+  }
+  if (!selectedModelId && models.length > 0) {
+    const firstWithTiers = models.find((m) => (m.serviceTiers?.length ?? 0) > 0)
+    if (firstWithTiers) {
+      return {
+        tiers: firstWithTiers.serviceTiers ?? [],
+        defaultServiceTier: firstWithTiers.defaultServiceTier
+      }
+    }
+  }
+  return { tiers: [] }
+}
+
+export function isHighCostServiceTier(tierId: string | null | undefined, tierName?: string): boolean {
+  const combined = `${tierId ?? ''} ${tierName ?? ''}`.trim().toLowerCase()
+  if (!combined) return false
+  if (combined === 'default' || combined === 'standard' || combined === 'flex') return false
+  return /(fast|ultrafast|ultra|priority|turbo|express|premium|speed)/i.test(combined)
+}
+
+export function formatServiceTierLabel(
+  tierId: string | null | undefined,
+  tiers: readonly ModelServiceTierOption[]
+): string {
+  if (!tierId) return '默认速度'
+  const matched = tiers.find((t) => t.id === tierId)
+  return matched?.name || tierId
+}
+
+export function formatReasoningSummaryLabel(summary: ReasoningSummaryLevel | null | undefined): string {
+  if (!summary) return '默认'
+  return CODEX_REASONING_SUMMARY_OPTIONS.find((item) => item.value === summary)?.label ?? summary
 }

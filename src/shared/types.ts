@@ -6,6 +6,7 @@ import type {
   EngineId,
   ModelOption,
   RateLimitInfo,
+  ReasoningSummaryLevel,
   ToolAutoReviewInfo,
   UnifiedErrorCode,
   UnifiedMode,
@@ -203,6 +204,8 @@ export interface ChatMessage {
   feedback?: ChatMessageFeedback | null
   /** Marks a user message injected mid-turn via native engine steering (e.g. Codex turn/steer). */
   steered?: boolean
+  /** Engine-native turn identifier when available (e.g. Codex turnId for lossless mid-history fork). */
+  turnId?: string
   createdAt: number
 }
 
@@ -697,6 +700,10 @@ export interface SessionRuntimeState {
   supportsSteer?: boolean
   /** Persisted per-session thought level stored in private sessions/<id>/meta.json. */
   thoughtLevel?: string | null
+  /** Persisted per-session Codex service tier (e.g. fast / ultrafast) stored in sessions/<id>/meta.json. */
+  serviceTier?: string | null
+  /** Persisted per-session Codex reasoning summary preference stored in sessions/<id>/meta.json. */
+  reasoningSummary?: ReasoningSummaryLevel | null
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState

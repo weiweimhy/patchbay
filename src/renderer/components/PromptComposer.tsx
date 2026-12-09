@@ -45,7 +45,14 @@ import {
   X,
   Zap
 } from 'lucide-react'
-import type { EngineId, ModelOption, RateLimitInfo, RateLimitWindow, UnifiedMode } from '@shared/events'
+import type {
+  EngineId,
+  ModelOption,
+  RateLimitInfo,
+  RateLimitWindow,
+  ReasoningSummaryLevel,
+  UnifiedMode
+} from '@shared/events'
 import type {
   AutoCompactConfig,
   ChatMessage,
@@ -111,8 +118,12 @@ import {
 import {
   COMPOSER_MODES,
   detectModelBrand,
+  formatReasoningSummaryLabel,
+  formatServiceTierLabel,
   getComposerModeMeta,
-  resolveModelDisplay
+  isHighCostServiceTier,
+  resolveModelDisplay,
+  resolveModelServiceTiers
 } from '../utils/composerPickerHelpers'
 import type { QueuedPromptItem, QueuePauseState } from '../utils/followUpQueueStore'
 import {
@@ -702,6 +713,10 @@ export interface PromptComposerProps {
   onAbort: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
   onModelChange: (model: string | null) => void | Promise<void>
+  serviceTier?: string | null
+  reasoningSummary?: ReasoningSummaryLevel | null
+  onServiceTierChange?: (serviceTier: string | null) => void | Promise<void>
+  onReasoningSummaryChange?: (summary: ReasoningSummaryLevel | null) => void | Promise<void>
   canSwitchEngineDirectly?: boolean
   onSwitchEmptyEngine?: (engine: EngineId) => void | Promise<void>
   onCompactContext?: () => void | Promise<void>
@@ -777,6 +792,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onAbort,
   onModeChange,
   onModelChange,
+  serviceTier = null,
+  reasoningSummary = null,
+  onServiceTierChange,
+  onReasoningSummaryChange,
   canSwitchEngineDirectly = false,
   onSwitchEmptyEngine,
   onCompactContext,
@@ -2346,6 +2365,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             models={models}
             loading={modelsLoading}
             ariaLabel="切换当前会话模型"
+            selectedServiceTier={serviceTier}
+            onSelectServiceTier={onServiceTierChange}
+            selectedReasoningSummary={reasoningSummary}
+            onSelectReasoningSummary={onReasoningSummaryChange}
             onSelect={selectModelId}
             onRefresh={onRefreshModels}
             onClose={() => {
@@ -3334,7 +3357,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 className={`composer-picker-trigger composer-model-trigger${modelPopoverOpen ? ' open' : ''}`}
                 aria-haspopup="listbox"
                 aria-expanded={modelPopoverOpen}
-                title={`切换模型（当前：${session.model ?? `默认模型 (${session.engine.toUpperCase()})`}）`}
+                title={
+                  `切换模型（当前：${session.model ?? `默认模型 (${session.engine.toUpperCase()})`}` +
+                  (session.engine === 'codex' && reasoningSummary
+                    ? ` · 思考摘要：${formatReasoningSummaryLabel(reasoningSummary)}`
+                    : '') +
+                  '）'
+                }
                 onClick={toggleModelPopover}
               >
                 {session.model ? (
@@ -3357,6 +3386,50 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   aria-hidden="true"
                 />
               </button>
+
+              {/* Lightweight Codex Service Tier Quick Switcher (shown when model exposes serviceTiers) */}
+              {session.engine === 'codex' &&
+                onServiceTierChange &&
+                (() => {
+                  const { tiers, defaultServiceTier } = resolveModelServiceTiers(
+                    session.model,
+                    models
+                  )
+                  if (tiers.length === 0) return null
+                  const activeTier = tiers.find((t) => t.id === serviceTier) ?? null
+                  const isHighCost = isHighCostServiceTier(serviceTier, activeTier?.name)
+                  const tierLabel = serviceTier
+                    ? formatServiceTierLabel(serviceTier, tiers)
+                    : '默认速度'
+                  const cycleOrder: Array<string | null> = [null, ...tiers.map((t) => t.id)]
+                  const curIdx = cycleOrder.indexOf(serviceTier ?? null)
+                  const nextTier = cycleOrder[(curIdx + 1) % cycleOrder.length] ?? null
+                  return (
+                    <button
+                      type="button"
+                      className={`composer-picker-trigger composer-tier-trigger${
+                        serviceTier ? ' is-active' : ''
+                      }${isHighCost ? ' is-high-cost' : ''}`}
+                      title={
+                        [
+                          `Codex 速度档位：${tierLabel}${
+                            !serviceTier && defaultServiceTier ? `（${defaultServiceTier}）` : ''
+                          }`,
+                          activeTier?.description ?? '',
+                          isHighCost ? '高消耗提示：高速档位会加速额度与消费消耗' : '',
+                          '点击快速切换档位（或在模型面板精细调整）'
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      }
+                      aria-label={`切换 Codex 速度档位（当前：${tierLabel}）`}
+                      onClick={() => void onServiceTierChange(nextTier)}
+                    >
+                      <Zap size={11} aria-hidden="true" />
+                      <span className="composer-tier-label">{tierLabel}</span>
+                    </button>
+                  )
+                })()}
 
               {/* Engine-Native Collaboration Mode Selector (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
               <button

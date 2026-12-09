@@ -347,18 +347,27 @@ export class HandoffPackService {
     }
 
     try {
-      const clonedMessages: ChatMessage[] = prefixMessages.map((msg) => ({
-        ...msg,
-        id: crypto.randomUUID(),
-        sessionId: newSession.id,
-        attachments: msg.attachments?.map((att) =>
-          this.deps.messageStore.cloneAttachmentToSession(sourceSession.id, newSession.id, att)
-        )
-      }))
+      const clonedMessages: ChatMessage[] = prefixMessages.map((msg) => {
+        const { turnId: _discardedTurnId, ...rest } = msg
+        return {
+          ...rest,
+          id: crypto.randomUUID(),
+          sessionId: newSession.id,
+          attachments: msg.attachments?.map((att) =>
+            this.deps.messageStore.cloneAttachmentToSession(sourceSession.id, newSession.id, att)
+          )
+        }
+      })
       this.deps.messageStore.writeMeta(newSession, {
         handoffInjected: false,
         ...(sameEngine && sourceMeta?.thoughtLevel !== undefined
           ? { thoughtLevel: sourceMeta.thoughtLevel }
+          : {}),
+        ...(sameEngine && sourceMeta?.serviceTier !== undefined
+          ? { serviceTier: sourceMeta.serviceTier }
+          : {}),
+        ...(sameEngine && sourceMeta?.reasoningSummary !== undefined
+          ? { reasoningSummary: sourceMeta.reasoningSummary }
           : {})
       })
       this.deps.messageStore.saveMessages(newSession.id, clonedMessages)
@@ -427,7 +436,11 @@ export class HandoffPackService {
       }))
       this.deps.messageStore.writeMeta(newSession, {
         handoffInjected: true,
-        ...(sourceMeta?.thoughtLevel !== undefined ? { thoughtLevel: sourceMeta.thoughtLevel } : {})
+        ...(sourceMeta?.thoughtLevel !== undefined ? { thoughtLevel: sourceMeta.thoughtLevel } : {}),
+        ...(sourceMeta?.serviceTier !== undefined ? { serviceTier: sourceMeta.serviceTier } : {}),
+        ...(sourceMeta?.reasoningSummary !== undefined
+          ? { reasoningSummary: sourceMeta.reasoningSummary }
+          : {})
       })
       this.deps.messageStore.saveMessages(newSession.id, clonedMessages)
 

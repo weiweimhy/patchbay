@@ -8,7 +8,10 @@ import type {
   AgentQuestionItem,
   AgentStepItem,
   AgentStepStatus,
+  ApprovalDiffPreview,
   ModelOption,
+  ReasoningSummaryLevel,
+  ToolAutoReviewInfo,
   ToolMutationScope,
   UnifiedErrorCode,
   UnifiedMode,
@@ -25,6 +28,7 @@ import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
 import { parseCodexRateLimitsPayload } from '../../services/CodexQuotaService'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
+import type { ReasoningSummary } from './generated/ReasoningSummary'
 import type { ReviewDecision } from './generated/ReviewDecision'
 import type { JsonValue } from './generated/serde_json/JsonValue'
 import type { AskForApproval } from './generated/v2/AskForApproval'
@@ -38,6 +42,7 @@ import type { SandboxMode } from './generated/v2/SandboxMode'
 import type { SandboxPolicy } from './generated/v2/SandboxPolicy'
 import type { ServerRequestResolvedNotification } from './generated/v2/ServerRequestResolvedNotification'
 import type { ThreadCompactStartParams } from './generated/v2/ThreadCompactStartParams'
+import type { ThreadForkParams } from './generated/v2/ThreadForkParams'
 import type { ThreadResumeParams } from './generated/v2/ThreadResumeParams'
 import type { ThreadStartParams } from './generated/v2/ThreadStartParams'
 import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification'
@@ -50,6 +55,8 @@ import type { UserInput } from './generated/v2/UserInput'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
+  AgentForkSessionParams,
+  AgentForkSessionResult,
   AgentPromptParams,
   AgentStartSessionParams,
   AgentSteerParams,
@@ -73,6 +80,13 @@ export interface CodexAppServerAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
 }
 
+interface CodexToolSnapshot {
+  name: string
+  argsPreview: string
+  status: 'running' | 'done' | 'error'
+  outputPreview?: string
+}
+
 interface CodexSessionRuntime {
   terminalErrorEmitted: boolean
   sessionId: string
@@ -84,6 +98,11 @@ interface CodexSessionRuntime {
   startingTurnPromise?: Promise<void>
   turnUsageByTurnId: Map<string, UnifiedUsage>
   toolMutations?: Map<string, ToolMutationScope>
+  toolAutoReviews?: Map<string, ToolAutoReviewInfo>
+  toolSnapshots?: Map<string, CodexToolSnapshot>
+  escalationReasonsByItemId?: Map<string, string>
+  pendingStrictReviewReason?: string | null
+  fileChangePatchesByItemId?: Map<string, ApprovalDiffPreview[]>
   callbacks: AgentAdapterCallbacks
   approvals: Map<string, PendingCodexApproval>
   pendingUserInputs: Map<string, PendingCodexUserInput>
@@ -145,6 +164,258 @@ function asRecord(v: unknown): Record<string, unknown> {
 
 function toNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+const MAX_GUARDIAN_REASON_CHARS = 240
+const MAX_APPROVAL_DIFF_PREVIEWS = 8
+const MAX_APPROVAL_DIFF_CHARS_PER_HUNK = 1600
+const MAX_APPROVAL_DIFF_TOTAL_CHARS = 6000
+const MAX_APPROVAL_DIFF_PATH_CHARS = 240
+const MAX_CACHED_PATCH_ITEMS = 64
+
+function truncateStrict(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  if (maxChars === 1) return '…'
+  return `${text.slice(0, maxChars - 1)}…`
+}
+
+function sanitizeStrictInlineText(raw: unknown, maxChars = MAX_GUARDIAN_REASON_CHARS): string {
+  if (typeof raw !== 'string') return ''
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned ? truncateStrict(cleaned, maxChars) : ''
+}
+
+function sanitizeStrictDiffText(raw: unknown, maxChars: number): string {
+  if (typeof raw !== 'string') return ''
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '')
+  if (!cleaned.trim()) return ''
+  return truncateStrict(cleaned, maxChars)
+}
+
+export function normalizeCodexServiceTier(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = sanitizeStrictInlineText(raw, 64)
+  return cleaned || null
+}
+
+export function normalizeCodexReasoningSummary(raw: unknown): ReasoningSummaryLevel | null {
+  if (raw === 'auto' || raw === 'concise' || raw === 'detailed' || raw === 'none') {
+    return raw
+  }
+  return null
+}
+
+function formatGuardianRiskLabel(riskLevel: unknown): string {
+  if (typeof riskLevel !== 'string') return ''
+  switch (riskLevel.trim().toLowerCase()) {
+    case 'high':
+      return '高风险'
+    case 'medium':
+      return '中风险'
+    case 'low':
+      return '低风险'
+    default:
+      return ''
+  }
+}
+
+/**
+ * Defensively parses Codex `[UNSTABLE]` `item/autoApprovalReview/completed` notifications
+ * into Patchbay's shared `ToolAutoReviewInfo` and optional escalation reason.
+ * Never throws on missing/null/drifted fields and never leaks raw protocol payloads (Invariant #4).
+ */
+export function extractCodexGuardianAutoReview(rawParams: unknown): {
+  targetItemId: string | null
+  autoReview: ToolAutoReviewInfo
+  escalationReason?: string
+} | null {
+  const params = asRecord(rawParams)
+  const review = asRecord(params.review)
+  const statusRaw =
+    typeof review.status === 'string' && review.status.trim()
+      ? review.status.trim()
+      : typeof params.status === 'string' && params.status.trim()
+        ? params.status.trim()
+        : ''
+  if (!statusRaw) return null
+
+  const normalizedStatus = statusRaw.toLowerCase()
+  let decision: ToolAutoReviewInfo['decision'] | null = null
+  let fallbackReason = ''
+
+  if (
+    normalizedStatus === 'approved' ||
+    normalizedStatus === 'auto-approved' ||
+    normalizedStatus === 'auto_approved' ||
+    normalizedStatus === 'allow' ||
+    normalizedStatus === 'allowed'
+  ) {
+    decision = 'auto-approved'
+  } else if (
+    normalizedStatus === 'denied' ||
+    normalizedStatus === 'deny' ||
+    normalizedStatus === 'rejected' ||
+    normalizedStatus === 'blocked'
+  ) {
+    decision = 'denied'
+    fallbackReason = 'Guardian 自动审阅已拒绝该操作'
+  } else if (normalizedStatus === 'timedout' || normalizedStatus === 'timed_out') {
+    decision = 'escalated'
+    fallbackReason = 'Guardian 自动审阅超时，已转交人工确认'
+  } else if (normalizedStatus === 'aborted') {
+    decision = 'escalated'
+    fallbackReason = 'Guardian 自动审阅已中止，已转交人工确认'
+  } else if (
+    normalizedStatus === 'escalated' ||
+    normalizedStatus === 'require_approval' ||
+    normalizedStatus === 'needs_approval'
+  ) {
+    decision = 'escalated'
+    fallbackReason = 'Guardian 要求人工审批该操作'
+  } else {
+    // e.g. `inProgress` or unrecognized interim state
+    return null
+  }
+
+  const targetItemId =
+    typeof params.targetItemId === 'string' && params.targetItemId.trim()
+      ? params.targetItemId.trim()
+      : typeof params.itemId === 'string' && params.itemId.trim()
+        ? params.itemId.trim()
+        : null
+
+  const riskLabel = formatGuardianRiskLabel(review.riskLevel ?? params.riskLevel)
+  const rationale = sanitizeStrictInlineText(
+    review.rationale ?? params.rationale ?? review.reason ?? params.reason,
+    MAX_GUARDIAN_REASON_CHARS
+  )
+
+  let reason = ''
+  if (rationale && riskLabel) {
+    reason = truncateStrict(`[${riskLabel}] ${rationale}`, MAX_GUARDIAN_REASON_CHARS)
+  } else if (rationale) {
+    reason = rationale
+  } else if (fallbackReason && riskLabel) {
+    reason = truncateStrict(`[${riskLabel}] ${fallbackReason}`, MAX_GUARDIAN_REASON_CHARS)
+  } else if (fallbackReason) {
+    reason = fallbackReason
+  } else if (decision === 'auto-approved' && riskLabel) {
+    reason = truncateStrict(`Guardian 自动放行（${riskLabel}）`, MAX_GUARDIAN_REASON_CHARS)
+  }
+
+  const autoReview: ToolAutoReviewInfo = reason ? { decision, reason } : { decision }
+  const escalationReason =
+    decision === 'escalated' || decision === 'denied' ? reason || fallbackReason : undefined
+
+  return {
+    targetItemId,
+    autoReview,
+    ...(escalationReason ? { escalationReason } : {})
+  }
+}
+
+export function extractCodexStrictReviewNotice(rawParams: unknown): {
+  itemId: string | null
+  reason: string
+} {
+  const params = asRecord(rawParams)
+  const itemId =
+    typeof params.itemId === 'string' && params.itemId.trim()
+      ? params.itemId.trim()
+      : typeof params.targetItemId === 'string' && params.targetItemId.trim()
+        ? params.targetItemId.trim()
+        : null
+  const detail = sanitizeStrictInlineText(
+    params.reason ?? params.message ?? params.rationale,
+    MAX_GUARDIAN_REASON_CHARS
+  )
+  const reason = detail
+    ? truncateStrict(`Guardian 已触发严格人工审阅：${detail}`, MAX_GUARDIAN_REASON_CHARS)
+    : 'Guardian 已触发严格人工审阅，需人工确认敏感操作。'
+  return { itemId, reason }
+}
+
+function formatCodexPatchKindLabel(rawKind: unknown): string {
+  if (typeof rawKind === 'string') {
+    const low = rawKind.trim().toLowerCase()
+    if (low === 'add') return '新增文件'
+    if (low === 'delete') return '删除文件'
+    if (low === 'update') return '修改文件'
+    return ''
+  }
+  const rec = asRecord(rawKind)
+  const kindType = typeof rec.type === 'string' ? rec.type.trim().toLowerCase() : ''
+  if (kindType === 'add') return '新增文件'
+  if (kindType === 'delete') return '删除文件'
+  if (kindType === 'update') {
+    const movePath = sanitizeStrictInlineText(rec.move_path ?? rec.movePath, 120)
+    return movePath ? `修改并重命名至 ${movePath}` : '修改文件'
+  }
+  return ''
+}
+
+/**
+ * Extracts strictly bounded, sanitized diff previews from Codex `item/fileChange/patchUpdated`
+ * or legacy `applyPatchApproval` payloads.
+ */
+export function extractCodexPatchPreviews(rawParams: unknown): {
+  itemId: string | null
+  diffPreviews: ApprovalDiffPreview[]
+} {
+  const params = asRecord(rawParams)
+  const itemId =
+    typeof params.itemId === 'string' && params.itemId.trim()
+      ? params.itemId.trim()
+      : typeof params.callId === 'string' && params.callId.trim()
+        ? params.callId.trim()
+        : null
+
+  const collected: ApprovalDiffPreview[] = []
+  let totalChars = 0
+
+  const pushPreview = (rawPath: unknown, rawDiff: unknown, rawKind?: unknown): void => {
+    if (collected.length >= MAX_APPROVAL_DIFF_PREVIEWS) return
+    const remaining = MAX_APPROVAL_DIFF_TOTAL_CHARS - totalChars
+    if (remaining <= 0) return
+    const cleanPath = sanitizeStrictInlineText(rawPath, MAX_APPROVAL_DIFF_PATH_CHARS) || undefined
+    let diff = sanitizeStrictDiffText(
+      rawDiff,
+      Math.min(MAX_APPROVAL_DIFF_CHARS_PER_HUNK, remaining)
+    )
+    if (!diff) {
+      const kindLabel = formatCodexPatchKindLabel(rawKind)
+      if (!cleanPath && !kindLabel) return
+      const fallbackText = kindLabel
+        ? `[${kindLabel}] ${cleanPath ?? ''}`.trim()
+        : `[文件变更] ${cleanPath}`
+      diff = truncateStrict(fallbackText, Math.min(MAX_APPROVAL_DIFF_CHARS_PER_HUNK, remaining))
+    }
+    collected.push(cleanPath ? { path: cleanPath, diff } : { diff })
+    totalChars += diff.length
+  }
+
+  if (Array.isArray(params.changes)) {
+    for (const entry of params.changes) {
+      if (collected.length >= MAX_APPROVAL_DIFF_PREVIEWS) break
+      const rec = asRecord(entry)
+      pushPreview(rec.path ?? rec.filePath, rec.diff ?? rec.unified_diff ?? rec.patch, rec.kind)
+    }
+  } else if (params.fileChanges && typeof params.fileChanges === 'object' && !Array.isArray(params.fileChanges)) {
+    for (const [filePath, rawChange] of Object.entries(params.fileChanges as Record<string, unknown>)) {
+      if (collected.length >= MAX_APPROVAL_DIFF_PREVIEWS) break
+      const rec = asRecord(rawChange)
+      pushPreview(
+        filePath,
+        rec.unified_diff ?? rec.diff ?? rec.patch ?? rec.content,
+        rec.type ?? rec.kind
+      )
+    }
+  }
+
+  return { itemId, diffPreviews: collected }
 }
 
 function sanitizeInlineText(raw: unknown, maxChars = 240): string {
@@ -710,6 +981,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       client.notify('initialized', {})
 
       const policy = mapModeToCodexPolicy(params.mode, params.cwd)
+      const normalizedServiceTier = normalizeCodexServiceTier(params.serviceTier)
       let threadId: string | null = null
       let hostMcpConfigDowngraded = false
 
@@ -729,7 +1001,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
             threadId: params.externalSessionId,
             cwd: params.cwd,
             sandbox: policy.sandbox,
-            approvalPolicy: policy.approvalPolicy
+            approvalPolicy: policy.approvalPolicy,
+            ...(normalizedServiceTier ? { serviceTier: normalizedServiceTier } : {})
           }
           const resumeWithMcp: ThreadResumeParams =
             hostMcp && hostMcpConfig
@@ -771,7 +1044,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           cwd: params.cwd,
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
-          model: resolvedModel
+          model: resolvedModel,
+          ...(normalizedServiceTier ? { serviceTier: normalizedServiceTier } : {})
         }
         const startWithMcp: ThreadStartParams =
           hostMcp && hostMcpConfig && !hostMcpConfigDowngraded
@@ -810,6 +1084,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         mode: params.mode,
         activeTurnId: null,
         turnUsageByTurnId: new Map(),
+        toolAutoReviews: new Map(),
+        toolSnapshots: new Map(),
+        escalationReasonsByItemId: new Map(),
+        pendingStrictReviewReason: null,
+        fileChangePatchesByItemId: new Map(),
         callbacks,
         terminalErrorEmitted: false,
         approvals: new Map(),
@@ -842,6 +1121,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         cwd: params.cwd,
         mode: params.mode,
         model: params.model,
+        serviceTier: params.serviceTier,
+        reasoningSummary: params.reasoningSummary,
         externalSessionId: params.externalSessionId
       },
       callbacks
@@ -880,6 +1161,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       params.model,
       params.thoughtLevel
     )
+    const normalizedServiceTier = normalizeCodexServiceTier(params.serviceTier)
+    const normalizedReasoningSummary = normalizeCodexReasoningSummary(params.reasoningSummary)
     const turnParams: TurnStartParams = {
       threadId: runtime.threadId,
       input: inputs,
@@ -887,7 +1170,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       approvalPolicy: policy.approvalPolicy,
       sandboxPolicy: policy.sandboxPolicy,
       model: resolvedModel,
-      effort: (resolvedEffort as ReasoningEffort | null | undefined) ?? null
+      effort: (resolvedEffort as ReasoningEffort | null | undefined) ?? null,
+      ...(normalizedServiceTier ? { serviceTier: normalizedServiceTier } : {}),
+      ...(normalizedReasoningSummary
+        ? { summary: normalizedReasoningSummary as ReasoningSummary }
+        : {})
     }
 
     try {
@@ -1110,10 +1397,175 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     return { method: 'codex:thread/compact/start' }
   }
 
+  /**
+   * Native Codex `thread/fork` supporting both tip-of-thread forks and lossless historical
+   * mid-thread forks via `lastTurnId` (with `excludeTurns: true`).
+   * Returns `null` when unavailable or unsupported so callers fall back to `HandoffPackService`.
+   */
+  async forkExternalSession(
+    params: AgentForkSessionParams,
+    _callbacks: AgentAdapterCallbacks
+  ): Promise<AgentForkSessionResult | null> {
+    const sourceThreadId = params.sourceExternalSessionId?.trim()
+    if (!sourceThreadId) return null
+
+    const lastTurnId =
+      typeof params.lastTurnId === 'string' && params.lastTurnId.trim()
+        ? params.lastTurnId.trim()
+        : null
+
+    // Historical mid-thread branches require an exact `lastTurnId` so later turns are omitted.
+    if (!params.isLatestMessage && !lastTurnId) return null
+
+    const sourceRuntime = this.sessions.get(params.sourceSessionId)
+    if (sourceRuntime?.activeTurnId && lastTurnId && sourceRuntime.activeTurnId === lastTurnId) {
+      // Codex rejects forking a turn that is currently in progress.
+      return null
+    }
+
+    const policy = mapModeToCodexPolicy(params.mode, params.cwd)
+    const { model: resolvedModel } = resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
+    const normalizedServiceTier = normalizeCodexServiceTier(params.serviceTier)
+    const hostMcp = this.options.resolveHostMcp
+      ? await this.options.resolveHostMcp(params.targetSessionId).catch(() => null)
+      : null
+    const hostMcpConfig = hostMcp ? buildCodexHostMcpConfig(hostMcp) : null
+
+    const baseForkParams: ThreadForkParams = {
+      threadId: sourceThreadId,
+      excludeTurns: true,
+      cwd: params.cwd,
+      sandbox: policy.sandbox,
+      approvalPolicy: policy.approvalPolicy,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(normalizedServiceTier ? { serviceTier: normalizedServiceTier } : {}),
+      ...(lastTurnId ? { lastTurnId } : {})
+    }
+    const forkWithMcp: ThreadForkParams =
+      hostMcp && hostMcpConfig
+        ? {
+            ...baseForkParams,
+            config: hostMcpConfig,
+            developerInstructions: hostMcp.systemInstruction
+          }
+        : baseForkParams
+
+    const runForkRequest = async (client: JsonRpcStdioClient): Promise<string | null> => {
+      let rawRes: unknown
+      try {
+        rawRes = await client.request('thread/fork', forkWithMcp, 30_000)
+      } catch (err) {
+        if (hostMcpConfig && isUnsupportedThreadConfigError(err)) {
+          rawRes = await client.request('thread/fork', baseForkParams, 30_000)
+        } else {
+          throw err
+        }
+      }
+      const res = asRecord(rawRes)
+      const threadObj = asRecord(res.thread)
+      const forkedThreadId =
+        typeof threadObj.id === 'string' && threadObj.id.trim()
+          ? threadObj.id.trim()
+          : typeof res.threadId === 'string' && res.threadId.trim()
+            ? res.threadId.trim()
+            : null
+      return forkedThreadId
+    }
+
+    // Reuse an idle live source app-server process when available to avoid extra cold startup.
+    if (
+      sourceRuntime &&
+      sourceRuntime.client.isRunning() &&
+      sourceRuntime.activeTurnId === null &&
+      !sourceRuntime.startingTurnPromise
+    ) {
+      try {
+        const forkedThreadId = await runForkRequest(sourceRuntime.client)
+        return forkedThreadId ? { externalSessionId: forkedThreadId } : null
+      } catch {
+        return null
+      }
+    }
+
+    const clientOptions = hostMcp
+      ? {
+          ...this.options.clientOptions,
+          env: {
+            ...this.options.clientOptions?.env,
+            [PATCHBAY_HOST_MCP_TOKEN_ENV_VAR]: hostMcp.token
+          }
+        }
+      : this.options.clientOptions
+
+    const tempClient = new JsonRpcStdioClient(
+      'codex',
+      ['app-server'],
+      params.cwd,
+      {
+        onNotification: () => {},
+        onServerRequest: (rpcId, method) => {
+          tempClient.respondError(rpcId, -32601, `Unsupported server request during fork: ${method}`)
+        }
+      },
+      undefined,
+      clientOptions
+    )
+    tempClient.start()
+    this.clients.add(tempClient)
+    try {
+      // Invariant #4: Always pin capabilities.experimentalApi = false
+      const initParams: InitializeParams = {
+        clientInfo: {
+          name: 'patchbay',
+          title: 'Patchbay',
+          version: '0.1.0'
+        },
+        capabilities: {
+          experimentalApi: false,
+          requestAttestation: false
+        }
+      }
+      await tempClient.request('initialize', initParams, 15_000)
+      tempClient.notify('initialized', {})
+      const forkedThreadId = await runForkRequest(tempClient)
+      return forkedThreadId ? { externalSessionId: forkedThreadId } : null
+    } catch {
+      return null
+    } finally {
+      await tempClient.kill().catch(() => {})
+      this.clients.delete(tempClient)
+    }
+  }
+
+  private clearTurnReviewState(runtime: CodexSessionRuntime): void {
+    runtime.toolAutoReviews?.clear()
+    runtime.toolSnapshots?.clear()
+    runtime.escalationReasonsByItemId?.clear()
+    runtime.pendingStrictReviewReason = null
+    runtime.fileChangePatchesByItemId?.clear()
+  }
+
+  private consumeEscalationReason(runtime: CodexSessionRuntime, itemId: string | null): string | undefined {
+    if (itemId && runtime.escalationReasonsByItemId) {
+      const byItem = runtime.escalationReasonsByItemId.get(itemId)
+      if (byItem) {
+        runtime.escalationReasonsByItemId.delete(itemId)
+        return byItem
+      }
+    }
+    if (runtime.pendingStrictReviewReason) {
+      const reason = runtime.pendingStrictReviewReason
+      runtime.pendingStrictReviewReason = null
+      return reason
+    }
+    return undefined
+  }
+
   private retireRuntime(runtime: CodexSessionRuntime, message: string): void {
     runtime.client.stopHeartbeat()
     runtime.approvals.clear()
     runtime.pendingUserInputs.clear()
+    this.clearTurnReviewState(runtime)
     if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
     runtime.pendingTurnReject?.(new Error(message))
     runtime.pendingTurnResolve = undefined
@@ -1168,6 +1620,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         if (runtime.activeTurnId !== turnId) {
           runtime.activeTurnId = turnId
           runtime.toolMutations?.clear()
+          this.clearTurnReviewState(runtime)
           if (this.abortRequested.has(runtime.sessionId)) void this.abortTurn(runtime.sessionId)
           runtime.callbacks.onEvent(runtime.sessionId, { type: 'turn.started', turnId })
         }
@@ -1222,18 +1675,92 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           const prevMutation = mutationCache.get(callId)
           const mutation = mergeToolMutationScopes(prevMutation, classifyCodexItem(item))
           mutationCache.set(callId, mutation)
+          const argsPreview = clampBoundedText(
+            typeof args === 'string' ? args : JSON.stringify(args),
+            TOOL_ARGS_CORE_MAX_CHARS
+          )
+          const outputPreview =
+            output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS)
+          const snapshotCache = (runtime.toolSnapshots ??= new Map<string, CodexToolSnapshot>())
+          snapshotCache.set(callId, {
+            name: itemType,
+            argsPreview,
+            status,
+            outputPreview
+          })
+          const autoReview = runtime.toolAutoReviews?.get(callId)
           runtime.callbacks.onEvent(runtime.sessionId, {
             type: 'tool.call',
             callId,
             name: itemType,
-            argsPreview: clampBoundedText(
-              typeof args === 'string' ? args : JSON.stringify(args),
-              TOOL_ARGS_CORE_MAX_CHARS
-            ),
-            outputPreview: output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS),
+            argsPreview,
+            outputPreview,
             status,
-            mutation
+            mutation,
+            ...(autoReview ? { autoReview } : {})
           })
+        }
+        break
+      }
+      case 'item/autoApprovalReview/completed': {
+        const parsed = extractCodexGuardianAutoReview(rawParams)
+        if (!parsed) break
+        if (parsed.targetItemId) {
+          const autoReviews = (runtime.toolAutoReviews ??= new Map<string, ToolAutoReviewInfo>())
+          autoReviews.set(parsed.targetItemId, parsed.autoReview)
+          if (parsed.escalationReason) {
+            const escalations = (runtime.escalationReasonsByItemId ??= new Map<string, string>())
+            escalations.set(parsed.targetItemId, parsed.escalationReason)
+          }
+          const snapshot = runtime.toolSnapshots?.get(parsed.targetItemId)
+          if (snapshot) {
+            const mutation = runtime.toolMutations?.get(parsed.targetItemId)
+            runtime.callbacks.onEvent(runtime.sessionId, {
+              type: 'tool.call',
+              callId: parsed.targetItemId,
+              name: snapshot.name,
+              argsPreview: snapshot.argsPreview,
+              outputPreview: snapshot.outputPreview,
+              status: snapshot.status,
+              ...(mutation ? { mutation } : {}),
+              autoReview: parsed.autoReview
+            })
+          }
+        } else if (parsed.escalationReason) {
+          runtime.pendingStrictReviewReason = parsed.escalationReason
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'warning',
+            message: `Guardian 审阅提示：${parsed.escalationReason}`
+          })
+        }
+        break
+      }
+      case 'autoApprovalReview/strictReviewRequired': {
+        const notice = extractCodexStrictReviewNotice(rawParams)
+        if (notice.itemId) {
+          const escalations = (runtime.escalationReasonsByItemId ??= new Map<string, string>())
+          escalations.set(notice.itemId, notice.reason)
+        } else {
+          runtime.pendingStrictReviewReason = notice.reason
+        }
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'warning',
+          message: notice.reason
+        })
+        break
+      }
+      case 'item/fileChange/patchUpdated': {
+        const extracted = extractCodexPatchPreviews(rawParams)
+        if (extracted.itemId && extracted.diffPreviews.length > 0) {
+          const patchCache = (runtime.fileChangePatchesByItemId ??= new Map<
+            string,
+            ApprovalDiffPreview[]
+          >())
+          if (!patchCache.has(extracted.itemId) && patchCache.size >= MAX_CACHED_PATCH_ITEMS) {
+            const oldestKey = patchCache.keys().next().value
+            if (oldestKey !== undefined) patchCache.delete(oldestKey)
+          }
+          patchCache.set(extracted.itemId, extracted.diffPreviews)
         }
         break
       }
@@ -1382,6 +1909,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const completedUsage = runtime.turnUsageByTurnId.get(turnId)
         runtime.turnUsageByTurnId.delete(turnId)
         runtime.toolMutations?.clear()
+        this.clearTurnReviewState(runtime)
         runtime.activeTurnId = null
         runtime.client.stopHeartbeat()
         runtime.callbacks.onEvent(runtime.sessionId, {
@@ -1433,6 +1961,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
 
       const requestId = crypto.randomUUID()
+      const itemId =
+        typeof params.itemId === 'string' && params.itemId.trim() ? params.itemId.trim() : null
+      const escalationReason = this.consumeEscalationReason(runtime, itemId)
       runtime.approvals.set(requestId, { rpcId, method, requestedPermissions })
       // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
       runtime.callbacks.onEvent(runtime.sessionId, {
@@ -1440,10 +1971,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         requestId,
         kind: parsed.kind,
         summary: parsed.summary,
+        ...(escalationReason ? { escalationReason } : {}),
         rawPayload: {
           kind: parsed.kind,
           summary: parsed.summary,
-          ...(parsed.scopes.length > 0 ? { scopes: parsed.scopes } : {})
+          ...(parsed.scopes.length > 0 ? { scopes: parsed.scopes } : {}),
+          ...(escalationReason ? { escalationReason } : {})
         }
       })
       return
@@ -1458,7 +1991,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       const isFile = method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval'
       const cmdSummary = isFile ? null : formatCodexCommandApprovalSummary(params)
       const summary = isFile
-        ? String(params.reason ?? params.grantRoot ?? '允许 Codex 修改文件')
+        ? sanitizeStrictInlineText(params.reason ?? params.grantRoot, 320) || '允许 Codex 修改文件'
         : cmdSummary!.summary
 
       // Hard read-only mode lock: auto-decline write/command requests immediately
@@ -1484,6 +2017,23 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
 
       const requestId = crypto.randomUUID()
+      const itemId =
+        typeof params.itemId === 'string' && params.itemId.trim()
+          ? params.itemId.trim()
+          : typeof params.callId === 'string' && params.callId.trim()
+            ? params.callId.trim()
+            : null
+      const escalationReason = this.consumeEscalationReason(runtime, itemId)
+      let diffPreviews: ApprovalDiffPreview[] | undefined
+      if (isFile) {
+        const cached = itemId ? runtime.fileChangePatchesByItemId?.get(itemId) : undefined
+        if (cached && cached.length > 0) {
+          diffPreviews = cached
+        } else {
+          const inline = extractCodexPatchPreviews(params).diffPreviews
+          if (inline.length > 0) diffPreviews = inline
+        }
+      }
       runtime.approvals.set(requestId, { rpcId, method })
       // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
       runtime.callbacks.onEvent(runtime.sessionId, {
@@ -1491,13 +2041,21 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         requestId,
         kind: isFile ? 'file' : 'command',
         summary,
+        ...(escalationReason ? { escalationReason } : {}),
+        ...(diffPreviews && diffPreviews.length > 0 ? { diffPreviews } : {}),
         rawPayload: isFile
-          ? { kind: 'file', summary }
+          ? {
+              kind: 'file',
+              summary,
+              ...(escalationReason ? { escalationReason } : {}),
+              ...(diffPreviews && diffPreviews.length > 0 ? { diffCount: diffPreviews.length } : {})
+            }
           : {
               kind: 'command',
               summary,
               ...(cmdSummary?.actionKind ? { actionKind: cmdSummary.actionKind } : {}),
-              ...(cmdSummary?.networkHost ? { networkHost: cmdSummary.networkHost } : {})
+              ...(cmdSummary?.networkHost ? { networkHost: cmdSummary.networkHost } : {}),
+              ...(escalationReason ? { escalationReason } : {})
             }
       })
       return

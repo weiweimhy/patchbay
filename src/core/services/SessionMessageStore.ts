@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { stripUtf8Bom } from '../files/FileTreeService'
+import type { ReasoningSummaryLevel } from '@shared/events'
 import type { ChatMessage, ChatMessageFeedback, Session, StagedAttachment } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 
@@ -16,6 +17,8 @@ export interface SessionMetaFile {
   handoffPath?: string | null
   handoffInjected?: boolean
   thoughtLevel?: string | null
+  serviceTier?: string | null
+  reasoningSummary?: ReasoningSummaryLevel | null
   importSourceHash?: string | null
   importedFromPath?: string | null
   importedAt?: number | null
@@ -40,6 +43,8 @@ export class SessionMessageStore {
     opts?: {
       handoffInjected?: boolean
       thoughtLevel?: string | null
+      serviceTier?: string | null
+      reasoningSummary?: ReasoningSummaryLevel | null
       importSourceHash?: string | null
       importedFromPath?: string | null
       importedAt?: number | null
@@ -66,6 +71,16 @@ export class SessionMessageStore {
       opts?.thoughtLevel !== undefined ? opts.thoughtLevel : prev?.thoughtLevel
     if (nextThoughtLevel !== undefined) {
       meta.thoughtLevel = nextThoughtLevel
+    }
+    const nextServiceTier =
+      opts?.serviceTier !== undefined ? opts.serviceTier : prev?.serviceTier
+    if (nextServiceTier !== undefined) {
+      meta.serviceTier = nextServiceTier
+    }
+    const nextReasoningSummary =
+      opts?.reasoningSummary !== undefined ? opts.reasoningSummary : prev?.reasoningSummary
+    if (nextReasoningSummary !== undefined) {
+      meta.reasoningSummary = nextReasoningSummary
     }
     const nextImportHash =
       opts?.importSourceHash !== undefined ? opts.importSourceHash : prev?.importSourceHash

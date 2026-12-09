@@ -43,7 +43,20 @@ const hostOnly = new Set([
   'scanCliHistory', 'importCliHistory', 'openDetachedWindow', 'focusPrimaryWindow'
 ])
 const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
-const sessionPatch = new Set(['title', 'groupId', 'model', 'thoughtLevel', 'pinned', 'unread', 'tags', 'sortOrder', 'archivedAt'])
+const sessionPatch = new Set([
+  'title',
+  'groupId',
+  'model',
+  'thoughtLevel',
+  'serviceTier',
+  'reasoningSummary',
+  'pinned',
+  'unread',
+  'tags',
+  'sortOrder',
+  'archivedAt'
+])
+const reasoningSummaryLevels = new Set<unknown>(['auto', 'concise', 'detailed', 'none'])
 const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
 const modes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
 
@@ -114,6 +127,20 @@ export class RemotePolicyGuard {
           return deny('L1')
         }
         if (
+          method === 'sendPrompt' &&
+          input.reasoningSummary != null &&
+          !reasoningSummaryLevels.has(input.reasoningSummary)
+        ) {
+          return deny('L1')
+        }
+        if (
+          method === 'sendPrompt' &&
+          input.serviceTier != null &&
+          typeof input.serviceTier !== 'string'
+        ) {
+          return deny('L1')
+        }
+        if (
           method === 'forkSessionFromMessage' &&
           (typeof input.sourceSessionId !== 'string' || typeof input.upToMessageId !== 'string')
         ) {
@@ -153,9 +180,17 @@ export class RemotePolicyGuard {
       case 'setSessionMode':
         if (!modes.has(args[1]) || (config.forceApprovalForRemote && args[1] === 'auto')) return deny('L1')
         break
-      case 'updateSession':
-        if (!record(args[1]) || Object.keys(args[1]).some(key => !sessionPatch.has(key))) return deny('L1')
+      case 'updateSession': {
+        const patch = args[1]
+        if (!record(patch) || Object.keys(patch).some(key => !sessionPatch.has(key))) return deny('L1')
+        if (patch.reasoningSummary != null && !reasoningSummaryLevels.has(patch.reasoningSummary)) {
+          return deny('L1')
+        }
+        if (patch.serviceTier != null && typeof patch.serviceTier !== 'string') {
+          return deny('L1')
+        }
         break
+      }
       case 'switchEmptySessionEngine':
         if (typeof args[0] !== 'string' || (args[1] !== 'codex' && args[1] !== 'agy')) return deny('L1')
         break

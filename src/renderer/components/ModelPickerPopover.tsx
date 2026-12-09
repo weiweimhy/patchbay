@@ -9,11 +9,15 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  X
+  X,
+  Zap
 } from 'lucide-react'
-import type { EngineId, ModelOption } from '@shared/events'
+import type { EngineId, ModelOption, ReasoningSummaryLevel } from '@shared/events'
 import {
   buildModelPickerGroups,
+  CODEX_REASONING_SUMMARY_OPTIONS,
+  isHighCostServiceTier,
+  resolveModelServiceTiers,
   type ModelBrand,
   type ModelPickerGroup
 } from '../utils/composerPickerHelpers'
@@ -127,6 +131,10 @@ export interface ModelPickerPopoverProps {
   models: ModelOption[]
   loading?: boolean
   ariaLabel?: string
+  selectedServiceTier?: string | null
+  onSelectServiceTier?: (tierId: string | null) => void
+  selectedReasoningSummary?: ReasoningSummaryLevel | null
+  onSelectReasoningSummary?: (summary: ReasoningSummaryLevel | null) => void
   onSelect: (modelId: string | null) => void
   onRefresh?: () => void
   onClose?: () => void
@@ -144,6 +152,10 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   models,
   loading = false,
   ariaLabel = '选择模型',
+  selectedServiceTier = null,
+  onSelectServiceTier,
+  selectedReasoningSummary = null,
+  onSelectReasoningSummary,
   onSelect,
   onRefresh,
   onClose
@@ -171,6 +183,21 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
 
   const hasDiscoveredModels = models.length > 0
   const engineName = engine === 'agy' ? 'Antigravity' : 'Codex'
+  const { tiers: availableServiceTiers, defaultServiceTier } = useMemo(
+    () => (engine === 'codex' ? resolveModelServiceTiers(selectedModelId, models) : { tiers: [] }),
+    [engine, selectedModelId, models]
+  )
+  const showServiceTierSection =
+    engine === 'codex' && Boolean(onSelectServiceTier) && availableServiceTiers.length > 0
+  const showReasoningSummarySection = engine === 'codex' && Boolean(onSelectReasoningSummary)
+  const activeTierObj = useMemo(
+    () => availableServiceTiers.find((t) => t.id === selectedServiceTier) ?? null,
+    [availableServiceTiers, selectedServiceTier]
+  )
+  const activeTierHighCost = isHighCostServiceTier(
+    selectedServiceTier,
+    activeTierObj?.name
+  )
 
   useEffect(() => {
     const onResize = () => {
@@ -535,6 +562,120 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
           )
         })}
       </div>
+
+      {/* Codex Service Tiers (Fast / Ultrafast) & Reasoning Summary Controls */}
+      {(showServiceTierSection || showReasoningSummarySection) && (
+        <div className="model-picker-codex-prefs" aria-label="Codex 会话级速度与思考摘要设置">
+          {showServiceTierSection && onSelectServiceTier && (
+            <div className="model-picker-pref-block">
+              <div className="model-picker-pref-head">
+                <span className="model-picker-pref-title">
+                  <Zap size={11} aria-hidden="true" />
+                  <span>速度档位</span>
+                </span>
+                {activeTierHighCost && (
+                  <span className="model-picker-pref-warn-badge">高消耗</span>
+                )}
+              </div>
+              <div className="model-picker-pref-chips" role="radiogroup" aria-label="Codex 速度档位">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!selectedServiceTier}
+                  className={`model-picker-pref-chip${!selectedServiceTier ? ' is-active' : ''}`}
+                  title={
+                    defaultServiceTier
+                      ? `跟随模型默认速度档（${defaultServiceTier}）`
+                      : '跟随模型默认速度档'
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onSelectServiceTier(null)
+                  }}
+                >
+                  默认
+                </button>
+                {availableServiceTiers.map((tier) => {
+                  const selected = selectedServiceTier === tier.id
+                  const highCost = isHighCostServiceTier(tier.id, tier.name)
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`model-picker-pref-chip${selected ? ' is-active' : ''}${
+                        highCost ? ' is-high-cost' : ''
+                      }`}
+                      title={
+                        [
+                          tier.description || tier.name,
+                          highCost ? '提示：高速档位会加快额度/Token 消耗' : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onSelectServiceTier(tier.id)
+                      }}
+                    >
+                      <span>{tier.name}</span>
+                      {highCost && (
+                        <Zap size={10} className="model-picker-pref-chip-zap" aria-hidden="true" />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+              {activeTierHighCost && (
+                <div className="model-picker-pref-hint is-warn">
+                  高速档位响应更快，但会显著加速配额与消费消耗。
+                </div>
+              )}
+            </div>
+          )}
+
+          {showReasoningSummarySection && onSelectReasoningSummary && (
+            <div className="model-picker-pref-block">
+              <div className="model-picker-pref-head">
+                <span className="model-picker-pref-title">思考摘要</span>
+                <span className="model-picker-pref-meta">
+                  {selectedReasoningSummary === 'none'
+                    ? '已关闭'
+                    : selectedReasoningSummary
+                      ? selectedReasoningSummary
+                      : '不覆写'}
+                </span>
+              </div>
+              <div className="model-picker-pref-chips" role="radiogroup" aria-label="Codex 思考摘要档位">
+                {CODEX_REASONING_SUMMARY_OPTIONS.map((opt) => {
+                  const selected = (selectedReasoningSummary ?? null) === opt.value
+                  return (
+                    <button
+                      key={opt.value ?? 'default'}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`model-picker-pref-chip${selected ? ' is-active' : ''}`}
+                      title={opt.description}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onSelectReasoningSummary(opt.value)
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="model-picker-pref-hint">
+                默认不覆写以兼容自定义 Provider；若接口不支持 summary 可切换「关闭」。
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Empty Discovery Fallback Footer */}
       {!loading && !hasDiscoveredModels && !query && (

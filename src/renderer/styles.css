@@ -20556,3 +20556,123 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   color: var(--text-2);
   flex-shrink: 0;
 }
+
+/* P8.4 Codex Service Tiers & Reasoning Summary Controls */
+.model-picker-codex-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 9px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-2);
+}
+
+.model-picker-pref-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.model-picker-pref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.model-picker-pref-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.model-picker-pref-meta {
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.model-picker-pref-warn-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.model-picker-pref-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.model-picker-pref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  font-size: 11px;
+  line-height: 1.25;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-1);
+  color: var(--text-1);
+  cursor: pointer;
+}
+
+.model-picker-pref-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-0);
+}
+
+.model-picker-pref-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-0);
+  font-weight: 600;
+}
+
+.model-picker-pref-chip.is-high-cost.is-active {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.model-picker-pref-chip-zap {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
+.model-picker-pref-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-2);
+}
+
+.model-picker-pref-hint.is-warn {
+  color: var(--amber);
+}
+
+.composer-tier-trigger {
+  gap: 4px;
+  max-width: 112px;
+}
+
+.composer-tier-trigger.is-active {
+  color: var(--accent);
+}
+
+.composer-tier-trigger.is-high-cost {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.composer-tier-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

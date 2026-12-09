@@ -35,12 +35,22 @@ export interface AgentQuestionItem {
   isSecret?: boolean
 }
 
+export interface ModelServiceTierOption {
+  id: string
+  name: string
+  description?: string
+}
+
+export type ReasoningSummaryLevel = 'auto' | 'concise' | 'detailed' | 'none'
+
 export interface ModelOption {
   id: string
   label: string
   description?: string
   thoughtLevels?: string[]
   defaultThoughtLevel?: string
+  serviceTiers?: ModelServiceTierOption[]
+  defaultServiceTier?: string
 }
 
 export interface EngineCommandOption {

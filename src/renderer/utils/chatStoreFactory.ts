@@ -1,5 +1,13 @@
 import { create } from 'zustand'
-import type { EngineId, EventEnvelope, ModelOption, RateLimitInfo, UnifiedMode, UnifiedUsage } from '@shared/events'
+import type {
+  EngineId,
+  EventEnvelope,
+  ModelOption,
+  RateLimitInfo,
+  ReasoningSummaryLevel,
+  UnifiedMode,
+  UnifiedUsage
+} from '@shared/events'
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
   ChatMessage,
@@ -132,9 +140,15 @@ export interface ChatState {
   recoverableErrorBySession: Record<string, SessionRecoverableError | null>
   stalledBySession: Record<string, TurnStallInfo | null>
   supportsSteerBySession: Record<string, boolean>
+  serviceTierBySession: Record<string, string | null | undefined>
+  reasoningSummaryBySession: Record<string, ReasoningSummaryLevel | null | undefined>
 
   loadSession(sessionId: string): Promise<void>
   loadEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
+  setSessionCodexPrefs(
+    sessionId: string,
+    patch: { serviceTier?: string | null; reasoningSummary?: ReasoningSummaryLevel | null }
+  ): void
   reset(): void
   applySnapshotSync(payload: {
     sessionId: string
@@ -152,6 +166,8 @@ export interface ChatState {
     mode?: UnifiedMode
     model?: string | null
     thoughtLevel?: string | null
+    serviceTier?: string | null
+    reasoningSummary?: ReasoningSummaryLevel | null
     attachments?: StagedAttachment[]
     rewindFromMessageId?: string
     retryMessageId?: string
@@ -229,6 +245,29 @@ export function createChatStore(deps: ChatStoreDeps) {
     recoverableErrorBySession: {},
     stalledBySession: {},
     supportsSteerBySession: {},
+    serviceTierBySession: {},
+    reasoningSummaryBySession: {},
+
+    setSessionCodexPrefs(sessionId, patch) {
+      set((state) => ({
+        ...(patch.serviceTier !== undefined
+          ? {
+              serviceTierBySession: {
+                ...state.serviceTierBySession,
+                [sessionId]: patch.serviceTier
+              }
+            }
+          : {}),
+        ...(patch.reasoningSummary !== undefined
+          ? {
+              reasoningSummaryBySession: {
+                ...state.reasoningSummaryBySession,
+                [sessionId]: patch.reasoningSummary
+              }
+            }
+          : {})
+      }))
+    },
 
     reset() {
       generation++
@@ -260,7 +299,9 @@ export function createChatStore(deps: ChatStoreDeps) {
         errorBySession: {},
         recoverableErrorBySession: {},
         stalledBySession: {},
-        supportsSteerBySession: {}
+        supportsSteerBySession: {},
+        serviceTierBySession: {},
+        reasoningSummaryBySession: {}
       })
     },
 
@@ -373,6 +414,22 @@ export function createChatStore(deps: ChatStoreDeps) {
                 }
               }
             : {}),
+          ...(runtime.serviceTier !== undefined
+            ? {
+                serviceTierBySession: {
+                  ...state.serviceTierBySession,
+                  [sessionId]: runtime.serviceTier
+                }
+              }
+            : {}),
+          ...(runtime.reasoningSummary !== undefined
+            ? {
+                reasoningSummaryBySession: {
+                  ...state.reasoningSummaryBySession,
+                  [sessionId]: runtime.reasoningSummary
+                }
+              }
+            : {}),
           errorBySession: nextErrorBySession
         }
       })
@@ -434,6 +491,22 @@ export function createChatStore(deps: ChatStoreDeps) {
                 supportsSteerBySession: {
                   ...state.supportsSteerBySession,
                   [sessionId]: runtime.supportsSteer
+                }
+              }
+            : {}),
+          ...(runtime.serviceTier !== undefined
+            ? {
+                serviceTierBySession: {
+                  ...state.serviceTierBySession,
+                  [sessionId]: runtime.serviceTier
+                }
+              }
+            : {}),
+          ...(runtime.reasoningSummary !== undefined
+            ? {
+                reasoningSummaryBySession: {
+                  ...state.reasoningSummaryBySession,
+                  [sessionId]: runtime.reasoningSummary
                 }
               }
             : {}),
