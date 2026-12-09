@@ -7,12 +7,12 @@
 
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
-| `Open P0` | 7 | 必须 `= 0` |
-| `Open P1-Core` | 16 | 必须 `= 0` |
+| `Open P0` | 10 | 必须 `= 0` |
+| `Open P1-Core` | 25 | 必须 `= 0` |
 | `fixed-pending-verify`（待独立复审） | 0 | 必须 `= 0` |
-| `Open P1-NonCore` | 2 | 优先清零 |
+| `Open P1-NonCore` | 3 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
-| `deferred-p2` | 7 | 不阻断发布 |
+| `deferred-p2` | 9 | 不阻断发布 |
 | `verified-closed`（已独立复审关闭） | 0 | — |
 
 ## 二、全仓源码审查覆盖进度（Round 1）
@@ -21,7 +21,7 @@
 |---|---|---|---:|---|
 | `R1.1` | `src/shared/`、`src/main/`、`src/preload/`、构建打包、CI 与 `scripts/` | Done | 10 | [handoff/R1.1-shared-main-preload-build-audit.md](../handoff/R1.1-shared-main-preload-build-audit.md) |
 | `R1.2` | `src/core/{adapters,services,mcp,db,config,backup,import,paths.ts}`（不含 `codex/generated/`） | Done | 22 | [handoff/R1.2-core-adapters-orchestration-db-audit.md](../handoff/R1.2-core-adapters-orchestration-db-audit.md) |
-| `R1.3` | `src/core/{diff,vcs,gateway,approval,handoff,plugins,ide,analytics,files,utils,terminal,ttl,export,compact}` | Pending | 0 | — |
+| `R1.3` | `src/core/{diff,vcs,gateway,approval,handoff,plugins,ide,analytics,files,utils,terminal,ttl,export,compact}` | Done | 15 | [handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md](../handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md) |
 | `R1.4` | `src/renderer/{App,main,index.html,transport,stores,hooks}`、壳层/左栏/全局原语与对应 `utils/` | Pending | 0 | — |
 | `R1.5` | `src/renderer/components/` 对话中栏/输入/编排/切引擎/大纲与对应 `utils/` | Pending | 0 | — |
 | `R1.6` | `src/renderer/components/` 右栏工作台/CM6 Diff/VCS/终端与对应 `utils/` | Pending | 0 | — |
@@ -65,6 +65,21 @@
 | `RV-030` | `P2` | `D1` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:910-912,1183-1194,1628-1638,1892`; `src/core/adapters/agy/AgyAcpAdapter.ts:1549,1665` | `CodexAppServerAdapter` 吞掉宿主 MCP 启动告警、随机占位 `turnId` 通知竞态与 `configWarning` 原始 JSON 回退；`AgyAcpAdapter.compactSession` 丢 `thoughtLevel` 且未防 `setMode` 误杀 | `deferred-p2` | `R1` | — | — | — |
 | `RV-031` | `P2` | `D4` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:559-575,934-953`; `src/core/import/CliHistoryImportService.ts:725-730` | `PatchbayHostMcpServer` 停服竞态残留 token 且默认引擎推断与 Core 不一致；`CliHistoryImportService` 缺 `session_meta` 时误用 `payload.id` 计算幂等哈希 | `deferred-p2` | `R1` | — | — | — |
 | `RV-032` | `P2` | `D5` | `R1.2` | `src/core/services/TurnWatchdog.ts:113-124,174-182,206-209`; `src/core/services/ComposerCatalogService.ts:308-326,495-496` | `TurnWatchdog.syncConfig()` 重启未刷新静默时间戳且禁用态空转定时器；`ComposerCatalogService` 项目 Skill 软链缺边界校验且 Windows 缓存键未归一大小写 | `deferred-p2` | `R1` | — | — | — |
+| `RV-033` | `P0` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:19,247-257`; `src/core/gateway/LocalGatewayServer.ts:342-357,398`; `src/core/services/PatchbayCore.ts:1566-1633` | 远端 `steerSession` 未校验会话与回合模式，绕过 `forceApprovalForRemote` 与禁 `turbo` 策略，可向桌面运行中全自动/免沙箱回合注入任意指令 | `open` | `R1` | — | — | — |
+| `RV-034` | `P0` | `D2` | `R1.3` | `src/core/vcs/VcsService.ts:258-261`; `src/core/diff/BaselineManager.ts:195-218` | `VcsService.restoreFromTrash` 兼容分支放行无 `.meta.json` 的 `BaselineManager` 回收文件，跳过项目/路径归属与外部修改校验，可跨项目静默覆写任意文件 | `open` | `R1` | — | — | — |
+| `RV-035` | `P0` | `D2` | `R1.3` | `src/core/plugins/PluginService.ts:547-607` | `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机网关/服务且在缺 `partition` 时 fail-open 放行 `file://` | `open` | `R1` | — | — | — |
+| `RV-036` | `P1-Core` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:22`; `src/core/diff/DiffService.ts:858-865` | `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）策略门禁 | `open` | `R1` | — | — | — |
+| `RV-037` | `P1-Core` | `D2` | `R1.3` | `src/core/files/FileTreeService.ts:45-54,597-624`; `src/core/gateway/RemotePolicyGuard.ts:346-351`; `src/core/services/PatchbayCore.ts:2582-2589`; `src/core/paths.ts:38-44` | `stageImageAttachment` 缺会话存在校验与扩展名清洗，且 `assertSafeSegment` 放行 `.`/`_vcs_trash`/控制字符，远端可在伪造/保留目录落盘任意后缀文件 | `open` | `R1` | — | — | — |
+| `RV-038` | `P1-Core` | `D3` | `R1.3` | `src/core/diff/DiffService.ts:657-667,836,855-857,910-946,971-995,1035-1064,1092-1104,1169` | `DiffService.revertHunk` 修改现有文件前未备份至私有 `trash/`，且 VCS 回撤/Undo 跨子进程 `await` 存在静默覆写外部修改的 TOCTOU 竞态 | `open` | `R1` | — | — | — |
+| `RV-039` | `P1-Core` | `D5` | `R1.3` | `src/core/diff/DiffService.ts:195-197,219-237`; `src/core/diff/BaselineManager.ts:25` | `DiffService` 内存撤销栈与 `BaselineManager.lastSeenDiskHash` 缺总字节上限及删会话/删项目清理，长程审阅持续涨内存 | `open` | `R1` | — | — | — |
+| `RV-040` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/SvnProvider.ts:24-37,91-92,197-289,315-373` | `SvnProvider` 缺失 `--non-interactive` 与超时/进程树清理可永久挂死；`getCommitDiff`/`getBlame` 缺 GB18030/二进制解码、peg 版本与目录过滤 | `open` | `R1` | — | — | — |
+| `RV-041` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/GitProvider.ts:45-58,206-216` | `GitProvider.restoreIndex` 在仓库子目录项目下用相对 `cwd` 路径写 `--cacheinfo` 损坏顶层暂存区，且 `defaultGitRunner` 缺非交互环境与超时保护 | `open` | `R1` | — | — | — |
+| `RV-042` | `P1-Core` | `D5` | `R1.3` | `src/core/terminal/TerminalManager.ts:196-246,260-303` | `TerminalManager.emit` 未隔离订阅者异常致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 异常兜底与并发终端上限 | `open` | `R1` | — | — | — |
+| `RV-043` | `P1-Core` | `D3` | `R1.3` | `src/core/ttl/TtlCleanupService.ts:151-193,234-268` | `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写差异致基线表残留孤儿记录 | `open` | `R1` | — | — | — |
+| `RV-044` | `P1-Core` | `D5` | `R1.3` | `src/core/gateway/LocalGatewayServer.ts:238-240,277-286,388-408`; `src/core/gateway/RemotePolicyGuard.ts:387-393`; `src/core/approval/ApprovalRuleEngine.ts:61-68` | `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽 8 路并发上限；审计日志缺目录确保与轮转容错可致正常 RPC 返回前断链 | `open` | `R1` | — | — | — |
+| `RV-045` | `P1-NonCore` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `open` | `R1` | — | — | — |
+| `RV-046` | `P2` | `D6` | `R1.3` | `src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51,74` | `FileTreeService.readFile` 忽略 `readSync` 实际读长可因尾部零字节误判二进制；`clampBoundedText` 可能劈裂 UTF-16 代理对；`taskkill` 未指定 `System32` 绝对路径 | `deferred-p2` | `R1` | — | — | — |
+| `RV-047` | `P2` | `D5` | `R1.3` | `src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294` | `TunnelProbeService` Windows 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚 | `deferred-p2` | `R1` | — | — | — |
 
 ## 四、缺陷详情与复审证据记录
 
@@ -512,4 +527,228 @@
 - **修复方向**：
   - `TurnWatchdog` 追踪 `wasEnabled` 在禁用时停表、重开时重置活跃时间戳；`ComposerCatalogService` 对项目 Skill 软链校验实路径归属并在 Windows 归一 `cacheKey`。
 - **修复记录**：`deferred-p2`（低风险边缘优化，不阻断发版）。
+- **独立复审结论**：—
+
+### RV-033：[P0][D2] 远端 `steerSession` 绕过 `forceApprovalForRemote` 与禁 `turbo` 策略，可向运行中桌面全自动/免沙箱回合注入指令
+
+- **位置**：`src/core/gateway/RemotePolicyGuard.ts:19, 247-257`; `src/core/gateway/LocalGatewayServer.ts:342-357, 398`; `src/core/services/PatchbayCore.ts:1566-1633`
+- **触发条件**：主机桌面端以 `auto`（Codex `approvalPolicy: 'never'`）或 `turbo`（`danger-full-access` 免沙箱）模式运行活跃回合期间，任意已配对远端设备通过 WebSocket RPC 调用 `steerSession({ sessionId, text: '...' })`。
+- **实际后果与源码证据**：
+  - `RemotePolicyGuard.ts:19` 将 `steerSession` 列入 `controlled`（`L1`），但第 `247-257` 行仅校验 `sessionId`/`text` 为字符串，完全未检查 `config.forceApprovalForRemote` 与目标会话/活跃回合的权限模式。
+  - `LocalGatewayServer.ts:342-356` 未对 `steerSession` 查询 `inheritedMode` 或活跃回合状态，第 `398` 行直接通过 `invoke.apply(core, args)` 调用 `core.steerSession(input)`。
+  - 由于运行中的桌面 `auto`/`turbo` 回合在底层 CLI 侧已固化 `approvalPolicy: 'never'` / 免沙箱状态，远端设备无需经过任何审批即可借 `steerSession` 向免审批/免沙箱回合注入任意命令或文件写指令，直接击穿远端网关 `forceApprovalForRemote` 与禁 `turbo` 安全边界（区别于 `RV-014` 的桌面中途切 `turbo` 路径）。
+- **修复方向**：
+  1. 在 `LocalGatewayServer.ts` 处理 `steerSession` 时向 `RemotePolicyGuard.evaluateRpc` 传入目标会话与活跃回合的真实运行模式及 `forceApproval` 标志；
+  2. 在 `RemotePolicyGuard.ts:247-257` 中硬拒绝向 `turbo` 回合执行远端 `steerSession`；当 `config.forceApprovalForRemote === true` 时，拒绝向非 `read-only` 且未锁定 `forceApproval`（或处于 `auto`/`turbo`）的活跃回合执行远端 `steerSession`；
+  3. 在 `tests/gateway-security.test.ts` 与 `tests/turn-steer.test.ts` 补充远端 `steerSession` 试图劫持桌面 `auto`/`turbo` 回合被拒绝的回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-034：[P0][D2] `VcsService.restoreFromTrash` 兼容分支放行无 `.meta.json` 的 `BaselineManager` 回收文件，可跨项目静默覆写任意文件
+
+- **位置**：`src/core/vcs/VcsService.ts:258-261`; `src/core/diff/BaselineManager.ts:195-218`
+- **触发条件**：会话或 VCS Diff 执行过 `softDeleteToTrash` / `backupFileToVcsTrash` 留存回收文件后，任意调用方（含开启 `allowRemoteDiscard` 的远端 `L2` RPC `vcsRestoreTrash`）传入该 `trashPath` 以及任意 `projectId` 与 `relPath`。
+- **实际后果与源码证据**：
+  - `BaselineManager.ts:200`（`softDeleteToTrash`）与 `215`（`backupFileToVcsTrash`）写入的回收文件名为 `${Date.now()}-${nonce}-${hash}-${baseName}`（13 位十进制时间戳开头），且**不写入** `.meta.json` 元数据文件。
+  - `VcsService.ts:258-261` 在 `!fs.existsSync(manifest)` 时仅用 `/^[a-f0-9]{16}-/` 拦截 `safeRevertFiles` 生成的 16 位十六进制前缀文件，随即落入 `return restoreDisk(true) // legacy raw backups`——**彻底跳过**第 `264` 行的 `meta.repo` / `meta.rel` 项目归属校验与第 `266` 行的 `fingerprint(targetAbs) !== meta.afterDiskSha256` 外部手改保护！
+  - 调用方可将项目 A 的任意回收文件直接覆写至项目 B 的任意现有或已被外部手改的业务文件，且被覆写文件无二次备份，同时违背数据完整（P0.1）与安全隔离（P0.2）红线。
+- **修复方向**：
+  1. 在 `BaselineManager.softDeleteToTrash` 与 `backupFileToVcsTrash` 中统一写入带 `repo`、`rel`、`existed`、`afterDiskSha256` 的 `.meta.json`（或为 `VcsService.restoreFromTrash` 移除无元数据裸覆写分支，强制要求合法 `.meta.json` 存在并校验 `meta.repo`、`meta.rel` 与 `afterDiskSha256`）；
+  2. 核对现有测试（`vcs-and-links.test.ts`、`review-hardening.test.ts`）确保所有合法 Undo 路径均携带完整 `.meta.json` 校验，并补充跨项目/伪造 `relPath`/外部手改后拒绝覆写的回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-035：[P0][D2] `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机服务并在缺 `partition` 时 fail-open 放行 `file://`
+
+- **位置**：`src/core/plugins/PluginService.ts:547-607`（与主进程 `RV-002` 联动但属 Core 策略层独立漏洞）
+- **触发条件**：
+  1. 已安装的任意 `https://` 网络插件或 `local-html` 本地插件内部页面跳转到 `http://127.0.0.1:<port>/` 或 `http://localhost:<port>/`（例如 Patchbay 自身监听在 `http://127.0.0.1:39281` 的 `LocalGatewayServer` 或本机其他开发/管理服务）；
+  2. 调用 `authorizeGuestNavigation(currentUrl, 'file:///C:/Users/.../other.html')` 时 `partition` 为 `undefined`/空串；
+  3. 已在运行中的插件被用户禁用或删除后继续在 `<webview>` 内触发导航。
+- **实际后果与源码证据**：
+  - `PluginService.ts:563-575` 仅拦截 `http(s)` -> `local-html`，未拦截 `https://` 或 `local-html` -> `http://127.0.0.1` / `http://localhost`；`validateResolvedPluginUrl`（`126-138`）将任意本机端口的 `http://127.0.0.1` 放行为 `http-localhost`，导致公网插件页面可直接导航进入 `http://127.0.0.1:39281/`（获得通过 `LocalGatewayServer.ts:148` Origin 校验的同源上下文）或探测/交互本机回环服务。
+  - `PluginService.ts:577` 写作 `if (target.kind === 'local-html' && partition)`，当 `partition` 缺失时直接落入第 `606` 行 `return { allowed: true }`（fail-open），绕过本地插件目录隔离。
+  - 对非 `local-html` 导航，函数从未校验 `partition` 对应插件是否仍存在且 `enabled === true`，也未限制 `http-localhost` 目标必须匹配该插件自身注册的 localhost origin。
+- **修复方向**：
+  1. 在 `PluginService.authorizeGuestNavigation` 中强制 fail-closed：若 `partition` 缺失或对应插件不存在/已禁用，一律拒绝导航；
+  2. 禁止 `https` / `local-html` 插件导航至 `http://localhost` / `http://127.0.0.1`；对 `http-localhost` 插件仅允许同源（`origin` 精确匹配注册入口）导航；同时禁止 `http(s)` 插件跳转至 `file://`；
+  3. 在 `tests/plugin-service-and-guard.test.ts` 补充 `https -> http://127.0.0.1`、缺失 `partition` 放行 `file://` 与禁用插件导航拦截的回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-036：[P1-Core][D2] `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）门禁
+
+- **位置**：`src/core/gateway/RemotePolicyGuard.ts:22`; `src/core/diff/DiffService.ts:858-865`
+- **触发条件**：主机关闭 `allowRemoteDiscard: false`（默认安全配置），桌面端刚对某文件执行过 `revertDiffHunk`/`revertAllDiff`，远端设备通过 WebSocket RPC 调用 `undoDiffAction`。
+- **实际后果与源码证据**：
+  - `RemotePolicyGuard.ts:27` 将 `revertDiffHunk`、`revertAllDiff`、`revertVcsDiffHunk`、`revertAllVcsDiff` 与 `undoVcsDiffAction` 均划入 `discard`（`L2`，需 `config.allowRemoteDiscard === true`）；但第 `22` 行将 `undoDiffAction` 留在了 `controlled`（`L1`）。
+  - `DiffService.ts:858-865` 在执行 `undoAction` 时会直接对用户业务仓执行 `fs.writeFileSync(absPath, top.diskBytes)` 或 `fs.unlinkSync(absPath)`，远端设备可在未授权 `allowRemoteDiscard` 的情况下改写或删除主机业务仓文件。
+- **修复方向**：
+  1. 将 `undoDiffAction` 从 `controlled`（`L1`）移至 `discard`（`L2`），与 `undoVcsDiffAction` 保持一致（均受 `config.allowRemoteDiscard` 约束）；
+  2. 在 `tests/gateway-security.test.ts` 补充 `allowRemoteDiscard: false` 时拒绝 `undoDiffAction` 的回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-037：[P1-Core][D2] `stageImageAttachment` 缺会话存在校验与扩展名清洗，`assertSafeSegment` 放行 `.`/`_vcs_trash`/控制字符
+
+- **位置**：`src/core/files/FileTreeService.ts:45-54, 597-624`; `src/core/gateway/RemotePolicyGuard.ts:346-351`; `src/core/services/PatchbayCore.ts:2582-2589`; `src/core/paths.ts:38-44`
+- **触发条件**：远端设备通过 `L1` RPC `stageImageAttachment` 传入 `sessionId: '.'`、`sessionId: '_vcs_trash'`、不存在的伪造 `sessionId`，或含特殊字符/可执行后缀的 `fileName`（如 `a.exe`、`a.png:ads`、`a.png\r\n`）。
+- **实际后果与源码证据**：
+  - `src/core/paths.ts:38-44` 的 `assertSafeSegment` 未拦截 `.`、`_vcs_trash` 与 ASCII 控制字符（`[\x00-\x1f\x7f]`）：传入 `.` 使 `sessionDir('.')` 退化为 `sessionsDir` 根目录并在其下建出 `sessions/tmp/` 等目录。
+  - `PatchbayCore.ts:2582-2589` 未校验 `this.repo.getSession(input.sessionId)`；`RemotePolicyGuard.ts:346-351` 未校验 `sessionId`/`fileName`/`mimeType` 类型与合法性。
+  - `FileTreeService.ts:606-615` 仅对 `base` 做字符替换，完全未清洗或白名单限制 `ext = path.extname(input.fileName)`（可在私有目录落盘 `.exe`/`.bat`/`.html` 或在 Windows 触发 `:` NTFS ADS/非法字符报错）；且伪造会话目录会绕过 `TtlCleanupService` 的 2GB LRU 回收（参见 `RV-043`）。此外 `resolveSafeRasterImageMime`（`45-54`）对 `hint` 仅做 `startsWith('image/') && !includes('svg')` 检查，允许注入非法 MIME 参数字符。
+- **修复方向**：
+  1. 加固 `paths.ts:assertSafeSegment`：拒绝 `.`、`..`、`_vcs_trash`（或仅由专用辅助生成 `_vcs_trash`）、控制字符及非法首尾点号/空格；
+  2. 在 `PatchbayCore.stageImageAttachment` 中强制校验会话存在（`this.repo.getSession(input.sessionId)`），在 `RemotePolicyGuard.ts:346-351` 校验 `sessionId`/`fileName`/`mimeType` 为合法字符串；
+  3. 在 `FileTreeService.stageImageAttachment` 中清洗 `ext` 并限制为安全图片白名单扩展名（如 `.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`/`.bmp`，否则回退 `.bin`），并收紧 `resolveSafeRasterImageMime` 对 `hint` 的正则校验（`/^image\/[a-z0-9.+-]+$/` 且不含 `svg`）；
+  4. 补充相关边界与远端安全回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-038：[P1-Core][D3] `DiffService.revertHunk` 修改现有文件前未备份至私有 `trash/`，且 VCS 回撤/Undo 跨子进程 `await` 存在外部编辑 TOCTOU 竞态
+
+- **位置**：`src/core/diff/DiffService.ts:657-667, 836, 855-857, 910-946, 971-995, 1035-1064, 1092-1104, 1169`
+- **触发条件**：
+  1. 在 Session Diff 中对已修改文件执行单块回撤 `revertHunk` 后应用崩溃/重启；
+  2. 在 VCS Diff 中执行 `revertVcsHunk`、`revertAllVcs` 或 `undoVcsAction` 期间，子进程 `await this.vcs.getFileBaseContent(...)` 尚未返回时外部编辑器或 Agent 改写目标文件。
+- **实际后果与源码证据**：
+  - `DiffService.ts:662-667`（`revertHunk` 非空文件分支）直接覆写 `absPath`，未将原文件内容备份至 `sessions/<id>/trash/`（对比 `revertAll:778` 与 `revertVcsHunk:936` 均落盘备份），一旦进程重启内存 `undoStacks` 清空即永久丢失被回撤改动。
+  - `DiffService.ts:1092-1104`（`requireRevertableVcsBaseline`）与 `1039-1062`（`undoVcsAction`）均在 `await this.vcs.getFileBaseContent(...)` 之前读取磁盘并校验 `expectedDiskSha256` / `top.afterDiskSha256`，但在 `await` 返回后写盘（`945, 994, 1059, 1061`）前**未再次核对磁盘 SHA-256**，会静默覆盖子进程等待窗口内的外部修改。
+  - 此外 `undoAction:836` 使用 `fs.statSync`（跟随符号链接而非 `lstatSync`），`verifyMutation:1169` 未判 `isFile()` 即 `fs.readFileSync(disk)`，且 `855` 与 `857` 行重复调用 `assertExactDiskCaseForMutation`。
+- **修复方向**：
+  1. 在 `revertHunk` 覆写已有文件前先备份当前磁盘字节至 `sessions/<id>/trash/`（写入 `trashPath` 返回给调用方）；
+  2. 在 `revertVcsHunk`、`revertAllVcs`、`undoVcsAction` 完成 `await this.vcs.getFileBaseContent(...)` 之后、真正写入/删除磁盘前，再次 `lstatSync` + 读取并校验磁盘 SHA-256 未变化（同时按文件键串行化并发变更）；
+  3. 统一将 `undoAction:836` 与 `verifyMutation:1169` 改为 `lstatSync` + `isFile()` 守卫，移除重复行，并补齐 TOCTOU 与 `revertHunk` 备份回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-039：[P1-Core][D5] `DiffService` 内存撤销栈与 `BaselineManager.lastSeenDiskHash` 缺少总字节上限及删会话/删项目清理
+
+- **位置**：`src/core/diff/DiffService.ts:195-197, 219-237`; `src/core/diff/BaselineManager.ts:25`
+- **触发条件**：长程使用中对多个大文件执行 Diff 接受/回撤操作，随后删除会话或项目。
+- **实际后果与源码证据**：
+  - `DiffService.ts:195-197` 对每个 `(sessionId::relPath)` 与 `(vcs::root::relPath)` 维护最多 `30` 条全量原始字节快照（每条同时保留 `baselineBytes` 与 `diskBytes` 两份 `Buffer`），全局无总字节上限，且 `DiffService` 与 `BaselineManager` 均未暴露并在 `PatchbayCore.deleteSession`/`deleteProject` 中调用清理方法。
+  - 删除会话或项目后，所有历史 `Buffer` 快照与 `BaselineManager.lastSeenDiskHash` 键值永久滞留主进程内存直至重启。
+- **修复方向**：
+  1. 为 `DiffService` 增加全局内存字节预算（例如 `undoStacks` + `vcsUndoStacks` 合计上限 `64 MiB`，按最旧快照逐条 LRU 淘汰）并提供 `clearSession(sessionId)` / `clearProject(projectRoot)`；
+  2. 为 `BaselineManager` 提供 `clearSession(sessionId)` 清理 `lastSeenDiskHash`，并在 `PatchbayCore.deleteSession` / `deleteProject` / `restoreBackupArchive` 中联动调用；
+  3. 补充总字节上限淘汰与删会话释放内存映射的单元测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-040：[P1-Core][D6] `SvnProvider` 缺 `--non-interactive` 与超时/进程树清理易永久挂死，`getCommitDiff`/`getBlame` 缺 GB18030 解码、peg 版本与目录过滤
+
+- **位置**：`src/core/vcs/SvnProvider.ts:24-37, 91-92, 197-289, 315-373`
+- **触发条件**：
+  1. SVN 仓库需要重新认证、自签名 SSL 证书确认或服务端不可达时，打开 VCS Log/Blame、查询大文件 `baseSize` 或执行 `commit`；
+  2. 在提交记录中查看被删除/重命名文件、含目录变更的 SVN 提交或 GB18030 编码/二进制文件；
+  3. 仓库根目录存在 `svn:ignore`/`svn:mergeinfo` 属性修改时运行 `svn status --xml`。
+- **实际后果与源码证据**：
+  - `SvnProvider.ts:24-37`（`defaultSvnRunner`）调用 `execFileAsync` 未设 `timeout`（也无 Windows 进程树清理），且所有 SVN 子命令均未传入 `--non-interactive`；联网命令遇到交互认证/证书询问或网络黑洞将永久挂死 IPC 与 `svn.exe` 进程。
+  - `SvnProvider.ts:296-329`（`getCommitDiff`）：未过滤 `kind="dir"` 导致对目录误调 `svn cat` 并产出空 Diff 条目；第 `318/321` 行调用 `svn cat -r <rev> -- <wcRelPath>` 缺少 `@<rev>` peg 版本，导致历史已删除文件必然报错返回空；第 `326-327` 行直接 `toString('utf8')` 而未复用 `decodeTextBuffer`，导致二进制文件乱码、GB18030 中文文件乱码。
+  - `SvnProvider.ts:343`（`getBlame`）直接 `fs.readFileSync(abs, 'utf8')` 同样乱码 GB18030 文件；`revertFile:355-363` 使用 `fs.statSync` 且缺 `inspectExactDiskPathCase` 大小写护栏；`parseSvnStatusXml:91-92` 未过滤 `relPath === '.'` 导致根属性变更混入文件列表。
+- **修复方向**：
+  1. 在 `defaultSvnRunner` 中统一为子命令注入 `--non-interactive`（不重复追加）并接入有界 `spawn` + 超时 + `terminateProcessTree`（读命令如 30s、commit 如 120s）；
+  2. 修复 `getCommitDiff`：跳过 `kind="dir"`、按历史 URL/peg 版本拉取已删文件、使用 `decodeTextBuffer` 正确处理二进制与 GB18030；`getBlame` 改用 `decodeTextBuffer`；`revertFile` 改用 `lstatSync` + `inspectExactDiskPathCase`；`parseSvnStatusXml` 过滤 `relPath === '.'`；
+  3. 在 `tests/svn-and-vcs-diff-revert.test.ts` 补齐上述全部场景单测。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-041：[P1-Core][D6] `GitProvider.restoreIndex` 在 Git 仓库子目录项目下写 `--cacheinfo` 路径错位损坏暂存区，且 `defaultGitRunner` 缺非交互环境与超时
+
+- **位置**：`src/core/vcs/GitProvider.ts:45-58, 206-216`
+- **触发条件**：将 Git Monorepo 的某个子目录（如 `packages/app`）作为 Patchbay 项目打开，对已暂存文件执行 Discard 后触发回滚或 Undo；或执行 `git commit` 时触发等待终端输入的钩子/凭据/GPG 提示。
+- **实际后果与源码证据**：
+  - `GitProvider.ts:86-108` 支持将 Git 仓库子目录作为项目并剥离 `subdirPrefix`；然而 `restoreIndex`（`212` 行）执行 `git update-index --add --cacheinfo <mode> <sha> <rel>` 时直接传入项目相对路径 `rel`（而非拼接 `subdirPrefix` 后的仓库根相对路径）。Git 的 `--cacheinfo` 始终按仓库顶层解析路径，结果会在 Monorepo 根目录写入错误幽灵暂存项，而真实子目录文件的暂存状态丢失。
+  - `GitProvider.ts:45-58`（`defaultGitRunner`）未设置 `GIT_TERMINAL_PROMPT=0` / `GCM_INTERACTIVE=never` 环境变量，也无超时与进程树清理，钩子或凭据提示阻塞时将永久挂死。
+- **修复方向**：
+  1. 在 `GitProvider.restoreIndex` 中先通过 `getSubdirPrefix(root)` 计算完整仓库根相对路径 `repoRel = prefix ? `${prefix}/${normalizeRelPath(rel)}` : normalizeRelPath(rel)`，并传给 `--cacheinfo`（格式 `--cacheinfo=${mode},${sha},${repoRel}` 规避 `-` 前缀）；
+  2. 在 `defaultGitRunner` 中注入 `GIT_TERMINAL_PROMPT: '0'`、`GCM_INTERACTIVE: 'never'` 及有界超时 + `terminateProcessTree` 清理；
+  3. 在 `tests/vcs-and-links.test.ts` 补充 Git 子目录项目暂存文件 Discard -> Undo 完整恢复真实路径暂存区的回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-042：[P1-Core][D5] `TerminalManager.emit` 未隔离订阅者异常导致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 兜底与并发终端上限
+
+- **位置**：`src/core/terminal/TerminalManager.ts:196-246, 260-303`
+- **触发条件**：多窗口或远端终端订阅场景下某个监听器抛错、PTY 刚退出尚未触发 `onExit` 时写入输入、关停期并发创建终端或远端高频创建终端。
+- **实际后果与源码证据**：
+  - `TerminalManager.ts:299-303`（`emit`）遍历 `this.listeners` 未包 `try/catch`；且 `onExit`（`232-237`）先调用 `this.emit(...)` 再执行 `this.instances.delete(terminalId)`（`236` 行）。单一监听器异常会中断后续窗口/远端推送并跳过 `instances.delete`，永久泄漏已退出终端条目。
+  - `write()`（`242-246`）直接调用 `inst.proc.write(data)` 无 `try/catch`，ConPTY 竞态关闭时可抛出未捕获异常；`close()` 后未屏蔽滞留 `onData` 且未释放 `onData`/`onExit` disposable；缺少 `disposed` 标志允许退出期继续创建孤儿 ConPTY；缺少最大并发终端数限制（含远端 `L2` 通道）。
+- **修复方向**：
+  1. 在 `emit()` 中对每个监听器包裹 `try/catch`，并在 `onExit` 中先将 `this.instances.delete(terminalId)` 与 `this.closing.delete(inst)` 移至 `this.emit(...)` 之前；
+  2. 为 `write()` 增加 `try/catch` 兜底，在 `onData` 检查 `inst.info.alive` 并在关闭时释放 disposable；增加 `disposed` 守卫与合理并发终端上限（如每项目 8 个 / 全局 24 个）；
+  3. 在 `tests/terminal-manager.test.ts` 补充坏监听器不泄漏实例、退出态拒绝创建与 `write` 容错的回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-043：[P1-Core][D3] `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写致基线表残留
+
+- **位置**：`src/core/ttl/TtlCleanupService.ts:151-193, 234-268`
+- **触发条件**：
+  1. `_vcs_trash` 或已删除/孤儿会话目录体积超过 `maxDiskBytes`（2GB）触发 LRU 淘汰；
+  2. 有正在运行回合或刚暂存待发送图片附件的会话期间用户点击「立即清理临时缓存」（`forceTmpAndTrash: true`）；
+  3. Windows 环境下 `APPDATA` 盘符大小写与数据库中 `baseline_blob_path` 不一致时执行基线清理。
+- **实际后果与源码证据**：
+  - `TtlCleanupService.ts:236-267` 的 `getCacheStats` 统计了 `_vcs_trash` 与所有磁盘会话目录，但 LRU 淘汰仅遍历 `this.repo.listSessions()`，既不清理 `_vcs_trash` 也不清理孤儿目录，导致超限时反向误清正常活跃非置顶会话的 `baselines/`、`checkpoints/` 与 `handoff/`。
+  - `TtlCleanupService.ts:171-178` 在 `forceTmpAndTrash: true` 时无差别删除全部非置顶会话的 `tmp/` 文件，未排除正在运行中的会话或已被消息/暂存附件引用的图片文件。
+  - `TtlCleanupService.ts:189, 256` 在 Windows 上以区分大小写的 `path.resolve(...) === path.resolve(...)` 匹配 `baselineBlobPath`，盘符大小写差异会删掉 `.blob` 文件却保留 SQLite 孤儿 `diff_baselines` 行。
+- **修复方向**：
+  1. 在 2GB LRU 淘汰中优先清理孤儿会话目录与 `_vcs_trash`（按文件 `mtimeMs` 从旧到新），再按 `lastActiveAt` 淘汰非置顶/非豁免且非运行中的会话缓存；
+  2. 为 `runCleanup` 支持传入活跃会话集合 `activeSessionIds?: ReadonlySet<string>`，跳过运行中会话的 `tmp/` 与 `baselines/`；
+  3. 路径比对在 `win32` 下统一规范化小写，并在 `tests/compact-ttl-export.test.ts` 补齐三类场景回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-044：[P1-Core][D5] `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽并发上限；审计日志缺目录确保与轮转容错可中断正常 RPC
+
+- **位置**：`src/core/gateway/LocalGatewayServer.ts:238-240, 277-286, 388-408`; `src/core/gateway/RemotePolicyGuard.ts:387-393`; `src/core/approval/ApprovalRuleEngine.ts:61-68`
+- **触发条件**：
+  1. 恶意或弱网客户端连入 `/ws` 后不发送 `auth.hello` 且忽略 Close 帧（或连续触发 `AUTH_TIMEOUT`/`INVALID_TOKEN`）；
+  2. 私有 `logs/` 目录被清理或 Windows 防病毒/索引器短暂占用轮转目标 `.2.jsonl` 时执行远端 RPC 或触发审批自动放行。
+- **实际后果与源码证据**：
+  - `LocalGatewayServer.ts:277-286`（`authError`）仅调用 `conn.ws.close(closeCode, code)` 而未立即 `release(conn)`，也没有像 `disconnectDevice:455` 那样设置短时 `terminate()` 兜底定时器；若对端不回复 Close 帧，失效连接持续占据 `this.connections` 槽位（默认上限仅 `8`），可快速耗尽全部远端接入容量。
+  - `RemotePolicyGuard.ts:387-392` 未调用 `this.paths.ensureBaseDirs()` 即直接 `appendFileSync`，且 `LocalGatewayServer.ts:175, 194, 256, 311, 365, 408` 调用 `writeAudit` 均未包 `try/catch`——一旦日志目录缺失或 Windows 轮转 `renameSync` 遇 `EPERM`，第 `408` 行会在核心 RPC 已成功落库/执行之后抛错并触发 `ws.close(1011)`，丢失 `rpc.res`。`ApprovalRuleEngine.ts:62-67` 轮转同样缺少对目标占用/失败的容错保护。
+- **修复方向**：
+  1. 在 `LocalGatewayServer.authError` 中立即调用 `this.release(conn)` 并附加短超时 `setTimeout(() => conn.ws.terminate(), 100)` 兜底释放底层 socket；
+  2. 在 `RemotePolicyGuard.writeAudit` 调用 `this.paths.ensureBaseDirs()`，为 `RemotePolicyGuard` 与 `ApprovalAuditLogger` 的轮转 `renameSync` 增加先删旧 `.2.jsonl` / 容错降级处理，避免日志 I/O 异常击断已完成的业务 RPC；
+  3. 在 `tests/gateway-security.test.ts` 与 `tests/p7-approval-rules.test.ts` 补充相应回归测试。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
+
+### RV-045：[P1-NonCore][D7] `ExternalIdeService.spawnDetachedIde` 超时移除 `error` 监听器，延迟 spawn 失败可致未捕获事件崩溃主进程
+
+- **位置**：`src/core/ide/ExternalIdeService.ts:584-627`
+- **触发条件**：Windows 安全软件扫描或慢磁盘导致外部 IDE 进程 `spawn` 超过 `400ms` 后才触发 `'error'`（如 `EACCES`/`EBUSY`/`ENOENT`）。
+- **实际后果与源码证据**：
+  - `ExternalIdeService.ts:615-623` 在 `400ms` 超时后调用 `finish(...)`，而 `finish`（`591` 行）执行了 `child.removeListener('error', onError)`；随后 `ChildProcess` 若在 `400ms` 后触发 `'error'` 事件，因无任何监听器绑定，Node.js 将抛出未捕获异常（`Unhandled 'error' event`）直接崩溃主进程。
+- **修复方向**：
+  - 在超时分支结算返回前，为 `child` 绑定兜底空 `error` 监听器（或仅在 `onSpawn` 后再移除 `onError`），并补充超时后触发 `error` 不抛出未捕获异常的单元测试。
+- **修复记录**：待 `R1.F1` 评估顺手修复。
+- **独立复审结论**：待复审。
+
+### RV-046：[P2][D6] `FileTreeService.readFile` 忽略 `readSync` 实际读长；`OutputRingBuffer.clampBoundedText` 未避开 UTF-16 代理对；`taskkill` 未用绝对路径
+
+- **位置**：`src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51, 74`
+- **触发条件**：文件在 `statSync` 与 `readSync` 之间被截短；`clampBoundedText` 恰好截断在 emoji/扩展汉字代理对中间；进程 `cwd` 下存在同名 `taskkill.exe`。
+- **实际后果与源码证据**：
+  - `FileTreeService.ts:455` 未取 `fs.readSync` 返回的 `bytesRead` 截断 `Buffer.alloc(readLen)`，残留尾零会导致 `decodeTextBuffer` 误判为二进制；且未先校验 `st.isFile()`。
+  - `OutputRingBuffer.ts:37` 直接 `copyPrefix(text, maxChars)` 未调用已有的 `safePrefixEnd(text, maxChars)`，可能产生孤立高代理码元。
+  - `processTree.ts:51, 74` 直接调用裸名 `'taskkill'` 而未优先使用 `%SystemRoot%\System32\taskkill.exe`。
+- **修复方向**：
+  - `readFile` 校验 `st.isFile()` 并按 `bytesRead` 切片；`clampBoundedText` 复用 `safePrefixEnd`；`processTree` 优先使用 `System32\taskkill.exe`。
+- **修复记录**：`deferred-p2`（窄边界工程卫生项，不阻断发版）。
+- **独立复审结论**：—
+
+### RV-047：[P2][D5] `TunnelProbeService` 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚
+
+- **位置**：`src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294`
+- **触发条件**：Windows 下隧道探针子进程超时（同 `RV-027` 类别）；`PATH` 含慢网络路径时调用 `listPresets()`；跨引擎切换建库后写 `meta.json`/`messages.json` 失败。
+- **实际后果与源码证据**：
+  - `TunnelProbeService.ts:12` 使用 `execFileAsync` + `timeout: 4_000` 未做 Windows 进程树清理；
+  - `ExternalIdeService.ts:216` 在主进程事件循环同步调用无超时的 `execFileSync('where.exe', ...)`；
+  - `HandoffPackService.ts:277-293` 在 `repo.createSession` 之后写 `meta.json` 与首条系统消息缺少 `try/catch` 回滚（对比同文件 `forkSessionFromMessage:349-391` 已具备完整回滚）。
+- **修复方向**：
+  - `TunnelProbeService` 复用有界进程树执行器；`defaultWhereLookup` 增加超时；`createSwitchedSession` 补齐 `writeMeta`/`appendMessage` 异常回滚。
+- **修复记录**：`deferred-p2`（低频边角健壮性项，不阻断发版）。
 - **独立复审结论**：—
