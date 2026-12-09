@@ -6,10 +6,16 @@ export interface WorkspaceLinkResolutionResult {
   externalUrl?: string
 }
 
+export interface SessionHandoffCandidate {
+  fileName: string
+  filePath?: string | null
+}
+
 export type MarkdownLinkResolution =
   | { kind: 'external'; target: string }
   | { kind: 'mailto'; target: string }
   | { kind: 'anchor'; target: string }
+  | { kind: 'handoff'; target: string }
   | { kind: 'workspace'; target: string }
 
 export type MarkdownLinkHandledKind = MarkdownLinkResolution['kind'] | null
@@ -29,6 +35,8 @@ export interface MarkdownLinkRouteDeps {
   openExternal: (url: string) => void
   resolveWorkspaceLink: (projectId: string, href: string) => Promise<WorkspaceLinkResolutionResult>
   openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>
+  resolveSessionHandoff?: (href: string) => string | null
+  openSessionHandoff?: (fileName: string) => void | Promise<void>
   anchorContainer?: AnchorContainerLike | null
 }
 
@@ -108,6 +116,115 @@ export function scrollToMarkdownAnchor(
   return false
 }
 
+function safeDecodeUri(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+function normalizeComparableHandoffPath(raw: string): string {
+  let cleaned = raw.trim()
+  if (!cleaned) return ''
+  // Strip optional #fragment and trailing :line(:col)? suffix
+  const hashIdx = cleaned.indexOf('#')
+  if (hashIdx >= 0) {
+    cleaned = cleaned.slice(0, hashIdx)
+  }
+  cleaned = cleaned.replace(/:\d+(?::\d+)?$/, '').trim()
+  if (!cleaned) return ''
+
+  let wasFileUrl = false
+  if (/^file:\/\//i.test(cleaned)) {
+    wasFileUrl = true
+    cleaned = cleaned.replace(/^file:\/\/localhost(?=\/)/i, '').replace(/^file:\/\//i, '')
+  }
+
+  cleaned = safeDecodeUri(cleaned).replace(/\\/g, '/')
+  if (wasFileUrl && /^\/[a-zA-Z]:\//.test(cleaned)) {
+    cleaned = cleaned.slice(1)
+  }
+  cleaned = cleaned.replace(/([^:])\/{2,}/g, '$1/')
+  return cleaned.toLowerCase()
+}
+
+export function collectSessionHandoffCandidates(params: {
+  handoffs?: readonly SessionHandoffCandidate[] | null
+  sessionHandoffPath?: string | null
+  lineageHandoffFileName?: string | null
+}): SessionHandoffCandidate[] {
+  const byName = new Map<string, SessionHandoffCandidate>()
+
+  const upsert = (fileName: string | null | undefined, filePath?: string | null) => {
+    const cleanName = (fileName ?? '').trim()
+    if (!cleanName) return
+    const key = cleanName.toLowerCase()
+    const prev = byName.get(key)
+    byName.set(key, {
+      fileName: prev?.fileName || cleanName,
+      filePath: prev?.filePath || filePath?.trim() || null
+    })
+  }
+
+  for (const item of params.handoffs ?? []) {
+    upsert(item.fileName, item.filePath)
+  }
+
+  if (params.sessionHandoffPath?.trim()) {
+    const rawPath = params.sessionHandoffPath.trim()
+    const baseName = rawPath.replace(/\\/g, '/').split('/').pop()
+    upsert(baseName, rawPath)
+  }
+
+  if (params.lineageHandoffFileName?.trim()) {
+    upsert(params.lineageHandoffFileName)
+  }
+
+  return Array.from(byName.values())
+}
+
+/**
+ * Matches a Markdown link href against the active session's isolated private `handoff/` files.
+ * Supports bare filename (`switch-engine-....md`), `./<file>`, `handoff/<file>`,
+ * and exact absolute path / `file:///` URI pointing to the isolated handoff file.
+ */
+export function matchSessionHandoffHref(
+  rawHref: string,
+  candidates: readonly SessionHandoffCandidate[]
+): SessionHandoffCandidate | null {
+  if (!rawHref || candidates.length === 0) return null
+  const classified = classifyMarkdownHref(rawHref)
+  if (classified.kind !== 'workspace') return null
+
+  const normalized = normalizeComparableHandoffPath(classified.target)
+  if (!normalized) return null
+
+  // 1. Exact absolute/file-URL path match against known isolated handoff filePath
+  for (const candidate of candidates) {
+    if (!candidate.filePath) continue
+    const candidatePath = normalizeComparableHandoffPath(candidate.filePath)
+    if (candidatePath && normalized === candidatePath) {
+      return candidate
+    }
+  }
+
+  // 2. Relative bare filename or `handoff/<fileName>` match (rejecting traversal or repo subdirs)
+  const relNormalized = normalized.replace(/^(?:\.\/)+/, '')
+  if (!relNormalized || relNormalized.includes('..') || relNormalized.startsWith('/')) {
+    return null
+  }
+  for (const candidate of candidates) {
+    const nameLower = candidate.fileName.trim().toLowerCase()
+    if (!nameLower) continue
+    if (relNormalized === nameLower || relNormalized === `handoff/${nameLower}`) {
+      return candidate
+    }
+  }
+
+  return null
+}
+
 export async function routeMarkdownHref(
   href: string,
   projectId: string | undefined,
@@ -122,6 +239,12 @@ export async function routeMarkdownHref(
   if (classified.kind === 'anchor') {
     scrollToMarkdownAnchor(deps.anchorContainer, classified.target)
     return 'anchor'
+  }
+
+  const matchedHandoffFile = deps.resolveSessionHandoff?.(classified.target) ?? null
+  if (matchedHandoffFile && deps.openSessionHandoff) {
+    await deps.openSessionHandoff(matchedHandoffFile)
+    return 'handoff'
   }
 
   if (!projectId) throw new Error('请先选择文件所属项目')

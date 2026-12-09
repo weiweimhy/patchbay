@@ -54,7 +54,11 @@ import type {
   StagedAttachment,
   SwitchSessionEngineResult
 } from '@shared/types'
-import { handleMarkdownLink } from '../hooks/markdownLink'
+import {
+  collectSessionHandoffCandidates,
+  handleMarkdownLink,
+  matchSessionHandoffHref
+} from '../hooks/markdownLink'
 import { useSessionComposer } from '../hooks/useSessionComposer'
 import { useVariableVirtualList } from '../hooks/useVirtualList'
 import { useChatStore } from '../stores/chatStore'
@@ -3766,6 +3770,15 @@ export const ChatPane: React.FC = () => {
     }
   }, [activeSession, approvals, denyingAllApprovals, respondApproval, showChatNotice])
 
+  const getActiveSessionHandoffCandidates = () => {
+    if (!activeSessionId) return []
+    return collectSessionHandoffCandidates({
+      handoffs: useHandoffStore.getState().handoffsBySession[activeSessionId],
+      sessionHandoffPath: activeSession?.handoffPath,
+      lineageHandoffFileName: lineage?.handoffFileName
+    })
+  }
+
   // Unified Markdown click handler: code block copy/collapse + workspace link interceptor (Invariant #7)
   const handleMarkdownClickInternal = async (
     e: React.MouseEvent<HTMLDivElement>,
@@ -3861,8 +3874,18 @@ export const ChatPane: React.FC = () => {
     }
 
     try {
-      const handledKind = await handleMarkdownLink(e, activeProject?.id, (rel, range) =>
-        openFilePreview(activeProject!.id, rel, range)
+      const handoffCandidates = getActiveSessionHandoffCandidates()
+      const handledKind = await handleMarkdownLink(
+        e,
+        activeProject?.id,
+        (rel, range) => openFilePreview(activeProject!.id, rel, range),
+        activeSessionId
+          ? {
+              resolveSessionHandoff: (rawHref) =>
+                matchSessionHandoffHref(rawHref, handoffCandidates)?.fileName ?? null,
+              openSessionHandoff: (fileName) => openHandoffDrawer(activeSessionId, fileName)
+            }
+          : undefined
       )
       if (handledKind === 'workspace' && opts?.closeHandoffOnWorkspace) {
         closeHandoffDrawer()
@@ -3942,19 +3965,65 @@ export const ChatPane: React.FC = () => {
       })
       return
     }
-    if (!activeProject) return
     const href = target.getAttribute('href')
     if (!href) return
     if (href.trim().startsWith('#')) return
 
     const clientX = e.clientX
     const clientY = e.clientY
-    e.preventDefault()
-    setSelectionToolbar(null)
-
     const selectionTailItems = buildSelectionMenuItems().map((item, idx) =>
       idx === 0 ? { ...item, dividerBefore: true } : item
     )
+
+    if (activeSessionId) {
+      const matchedHandoff = matchSessionHandoffHref(href, getActiveSessionHandoffCandidates())
+      if (matchedHandoff) {
+        e.preventDefault()
+        setSelectionToolbar(null)
+        openMenu({
+          x: clientX,
+          y: clientY,
+          title: matchedHandoff.fileName,
+          items: [
+            {
+              id: 'md-open-handoff-drawer',
+              label: '查看交接包文档',
+              onSelect: () => {
+                void openHandoffDrawer(activeSessionId, matchedHandoff.fileName)
+              }
+            },
+            {
+              id: 'md-copy-handoff-name',
+              label: '复制交接文件名',
+              onSelect: () => {
+                void copyToClipboard(matchedHandoff.fileName).then((ok) => {
+                  if (!ok) showChatNotice('error', '复制交接文件名失败：剪贴板不可用')
+                })
+              }
+            },
+            ...(matchedHandoff.filePath
+              ? [
+                  {
+                    id: 'md-copy-handoff-path',
+                    label: '复制交接文件完整路径',
+                    onSelect: () => {
+                      void copyToClipboard(matchedHandoff.filePath!).then((ok) => {
+                        if (!ok) showChatNotice('error', '复制交接文件路径失败：剪贴板不可用')
+                      })
+                    }
+                  }
+                ]
+              : []),
+            ...selectionTailItems
+          ]
+        })
+        return
+      }
+    }
+
+    if (!activeProject) return
+    e.preventDefault()
+    setSelectionToolbar(null)
 
     try {
       const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)

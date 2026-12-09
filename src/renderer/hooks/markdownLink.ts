@@ -2,25 +2,37 @@ import type { MouseEvent } from 'react'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
   classifyMarkdownHref,
+  collectSessionHandoffCandidates,
+  matchSessionHandoffHref,
   routeMarkdownHref,
   scrollToMarkdownAnchor,
   slugifyMarkdownHeading,
   type MarkdownLinkHandledKind,
-  type MarkdownLinkResolution
+  type MarkdownLinkResolution,
+  type SessionHandoffCandidate
 } from '../utils/markdownLinkHelpers'
 
 export {
   classifyMarkdownHref,
+  collectSessionHandoffCandidates,
+  matchSessionHandoffHref,
   scrollToMarkdownAnchor,
   slugifyMarkdownHeading,
   type MarkdownLinkHandledKind,
-  type MarkdownLinkResolution
+  type MarkdownLinkResolution,
+  type SessionHandoffCandidate
+}
+
+export interface HandleMarkdownLinkOptions {
+  resolveSessionHandoff?: (href: string) => string | null
+  openSessionHandoff?: (fileName: string) => void | Promise<void>
 }
 
 export async function handleMarkdownLink(
   event: MouseEvent,
   projectId: string | undefined,
-  openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>
+  openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>,
+  options?: HandleMarkdownLinkOptions
 ): Promise<MarkdownLinkHandledKind> {
   const targetEl = event.target as Element | null
   const anchor = targetEl?.closest?.('a') ?? null
@@ -39,6 +51,8 @@ export async function handleMarkdownLink(
     },
     resolveWorkspaceLink: (pid, rawHref) => transport.resolveWorkspaceLink(pid, rawHref),
     openFile,
+    resolveSessionHandoff: options?.resolveSessionHandoff,
+    openSessionHandoff: options?.openSessionHandoff,
     anchorContainer
   })
 }

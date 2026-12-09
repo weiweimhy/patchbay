@@ -16,6 +16,8 @@ import type {
 } from '@shared/types'
 import {
   classifyMarkdownHref,
+  collectSessionHandoffCandidates,
+  matchSessionHandoffHref,
   routeMarkdownHref,
   scrollToMarkdownAnchor,
   slugifyMarkdownHeading,
@@ -231,6 +233,69 @@ describe('P6.4 markdownLink: mailto: external open and #anchor in-container navi
     expect(anchorKind).toBe('anchor')
     expect(resolveWorkspaceLink).not.toHaveBeenCalled()
     expect(openFile).not.toHaveBeenCalled()
+  })
+
+  it('matches and routes session isolated handoff file links to HandoffDrawer instead of workspace stat', async () => {
+    const fileName = 'switch-engine-codex-to-agy-20261209-031934-afb8.md'
+    const isolatedPath = `C:\\Users\\张三\\AppData\\Roaming\\patchbay\\sessions\\s-new\\handoff\\${fileName}`
+    const candidates = collectSessionHandoffCandidates({
+      handoffs: [{ fileName: 'step-01-plan.md', filePath: 'C:\\Users\\张三\\AppData\\Roaming\\patchbay\\sessions\\s-new\\handoff\\step-01-plan.md' }],
+      sessionHandoffPath: isolatedPath,
+      lineageHandoffFileName: fileName
+    })
+
+    expect(candidates).toHaveLength(2)
+    expect(matchSessionHandoffHref(fileName, candidates)?.fileName).toBe(fileName)
+    expect(matchSessionHandoffHref(`./${fileName}`, candidates)?.fileName).toBe(fileName)
+    expect(matchSessionHandoffHref(`handoff/${fileName}`, candidates)?.fileName).toBe(fileName)
+    expect(matchSessionHandoffHref(`handoff\\${fileName}#L12`, candidates)?.fileName).toBe(fileName)
+    expect(matchSessionHandoffHref(`${fileName}:18`, candidates)?.fileName).toBe(fileName)
+    expect(matchSessionHandoffHref(isolatedPath, candidates)?.fileName).toBe(fileName)
+    expect(
+      matchSessionHandoffHref(
+        `file:///C:/Users/${encodeURIComponent('张三')}/AppData/Roaming/patchbay/sessions/s-new/handoff/${fileName}#L5`,
+        candidates
+      )?.fileName
+    ).toBe(fileName)
+
+    // Reject repo subdirs, traversal, external URLs, and anchors
+    expect(matchSessionHandoffHref(`docs/handoff/${fileName}`, candidates)).toBeNull()
+    expect(matchSessionHandoffHref(`../${fileName}`, candidates)).toBeNull()
+    expect(matchSessionHandoffHref(`https://example.com/${fileName}`, candidates)).toBeNull()
+    expect(matchSessionHandoffHref(`#${fileName}`, candidates)).toBeNull()
+
+    const openExternal = vi.fn()
+    const resolveWorkspaceLink = vi.fn()
+    const openFile = vi.fn()
+    const openSessionHandoff = vi.fn()
+
+    const handoffKind = await routeMarkdownHref(fileName, 'p1', {
+      openExternal,
+      resolveWorkspaceLink,
+      openFile,
+      resolveSessionHandoff: (href) => matchSessionHandoffHref(href, candidates)?.fileName ?? null,
+      openSessionHandoff
+    })
+    expect(handoffKind).toBe('handoff')
+    expect(openSessionHandoff).toHaveBeenCalledWith(fileName)
+    expect(resolveWorkspaceLink).not.toHaveBeenCalled()
+    expect(openFile).not.toHaveBeenCalled()
+
+    // Non-handoff workspace links continue routing through resolveWorkspaceLink -> openFile
+    resolveWorkspaceLink.mockResolvedValueOnce({
+      isWorkspaceFile: true,
+      relPath: 'docs/Roadmap.md',
+      startLine: 10
+    })
+    const workspaceKind = await routeMarkdownHref('docs/Roadmap.md#L10', 'p1', {
+      openExternal,
+      resolveWorkspaceLink,
+      openFile,
+      resolveSessionHandoff: (href) => matchSessionHandoffHref(href, candidates)?.fileName ?? null,
+      openSessionHandoff
+    })
+    expect(workspaceKind).toBe('workspace')
+    expect(openFile).toHaveBeenCalledWith('docs/Roadmap.md', { startLine: 10, endLine: undefined })
   })
 })
 
@@ -454,12 +519,14 @@ describe('P6.4 structural regressions: ApprovalRowCard, safe deny-all, degraded 
     expect(stylesSrc).toContain('.msg-user-actions {')
     expect(stylesSrc).toContain('.composer-mode-degraded-badge {')
 
-    // User message footer anchors timestamp at the trailing right edge while hover actions expand on its left
+    // User message footer anchors always-visible metadata (steered badge + timestamp) at the trailing right edge while hover actions expand on their left
     const footerStart = chatPaneSrc.indexOf('<div className="msg-user-footer">')
     const actionsPos = chatPaneSrc.indexOf('msg-user-actions', footerStart)
+    const steeredBadgePos = chatPaneSrc.indexOf('msg-steered-badge', footerStart)
     const timePos = chatPaneSrc.indexOf('<span className="msg-user-time">', footerStart)
     expect(footerStart).toBeGreaterThan(-1)
     expect(actionsPos).toBeGreaterThan(footerStart)
-    expect(timePos).toBeGreaterThan(actionsPos)
+    expect(steeredBadgePos).toBeGreaterThan(actionsPos)
+    expect(timePos).toBeGreaterThan(steeredBadgePos)
   })
 })
