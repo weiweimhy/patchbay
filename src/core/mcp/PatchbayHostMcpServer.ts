@@ -54,6 +54,7 @@ export interface PatchbayHostMcpCore {
   }
   getCachedEngineModels(engine: EngineId): ModelOption[]
   getTurnSecurityContext(sessionId: string): HostMcpTurnSecurityContext
+  resolveProjectDefaultMode?(projectId: string): UnifiedMode
   createSession(input: {
     projectId: string
     groupId?: string | null
@@ -915,13 +916,17 @@ export class PatchbayHostMcpServer {
     }
 
     let modeClampedReason: string | undefined
+    const resolvedDefaultMode =
+      this.core.resolveProjectDefaultMode?.(targetProject.id) ??
+      targetProject.defaultMode ??
+      'approve-edits'
+    const effectiveCandidate = requestedMode ?? resolvedDefaultMode
     if (security.forceApproval) {
-      const effectiveCandidate = requestedMode ?? targetProject.defaultMode ?? 'approve-edits'
       if (effectiveCandidate === 'auto' || effectiveCandidate === 'turbo') {
         requestedMode = 'approve-edits'
         modeClampedReason = '远端受控策略已将新会话权限钳制为 approve-edits。'
       }
-    } else if (requestedMode === 'turbo' && callingSession.mode !== 'turbo') {
+    } else if (effectiveCandidate === 'turbo' && callingSession.mode !== 'turbo') {
       requestedMode = 'approve-edits'
       modeClampedReason = '为防止权限提升，非完全权限会话不可创建 turbo 会话，已降级为 approve-edits。'
     }

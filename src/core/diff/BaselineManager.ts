@@ -188,15 +188,17 @@ export class BaselineManager {
         `检测到磁盘路径大小写变更（目标「${normalized}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止回撤删除以防 Windows 大小写不敏感文件系统误删同名文件。`
       )
     }
-    if (!caseCheck.exactMatch || !fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+    const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (!caseCheck.exactMatch || !stat || !stat.isFile()) {
       return null
     }
     this.paths.ensureSessionDirs(sessionId)
     const trashDir = this.paths.sessionTrashDir(sessionId)
-    const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 10)
+    const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 5)
+    const nonce = crypto.randomUUID().slice(0, 4)
     const baseName = trashBaseName(normalized)
-    const trashPath = path.join(trashDir, `${Date.now()}-${hash}-${baseName}`)
-    fs.copyFileSync(absPath, trashPath)
+    const trashPath = path.join(trashDir, `${Date.now()}-${nonce}-${hash}-${baseName}`)
+    fs.copyFileSync(absPath, trashPath, fs.constants.COPYFILE_EXCL)
     fs.unlinkSync(absPath)
     return trashPath
   }

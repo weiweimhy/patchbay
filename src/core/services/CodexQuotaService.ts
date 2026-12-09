@@ -220,6 +220,8 @@ export class CodexQuotaService {
   private readonly now: () => number
   private cached: QuotaFetchResult | null = null
   private inFlight: Promise<QuotaFetchResult | null> | null = null
+  private inFlightForced = false
+  private probeSeq = 0
 
   constructor(options: CodexQuotaServiceOptions = {}) {
     this.clientOptions = options.clientOptions
@@ -256,13 +258,14 @@ export class CodexQuotaService {
       if (hit) return hit
     }
 
-    if (this.inFlight) {
+    if (this.inFlight && (!forceRefresh || this.inFlightForced)) {
       const result = await this.inFlight
       return result
         ? { rateLimit: cloneRateLimitInfo(result.rateLimit), fetchedAt: result.fetchedAt }
         : null
     }
 
+    const seq = ++this.probeSeq
     const promise = this.probeOnce()
       .then((parsed) => {
         if (!parsed) return null
@@ -270,17 +273,21 @@ export class CodexQuotaService {
           rateLimit: cloneRateLimitInfo(parsed),
           fetchedAt: this.now()
         }
-        this.cached = entry
+        if (seq === this.probeSeq) {
+          this.cached = entry
+        }
         return entry
       })
       .catch(() => null)
       .finally(() => {
         if (this.inFlight === promise) {
           this.inFlight = null
+          this.inFlightForced = false
         }
       })
 
     this.inFlight = promise
+    this.inFlightForced = forceRefresh
     const result = await promise
     return result
       ? { rateLimit: cloneRateLimitInfo(result.rateLimit), fetchedAt: result.fetchedAt }

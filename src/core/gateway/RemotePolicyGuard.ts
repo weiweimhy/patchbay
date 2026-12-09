@@ -198,10 +198,16 @@ export class RemotePolicyGuard {
         if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||
             (input.decision !== 'allow' && input.decision !== 'deny')) return deny('L1')
         break
-      case 'respondUserInput':
+      case 'respondUserInput': {
         if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||
             !record(input.answers)) return deny('L1')
+        for (const vals of Object.values(input.answers)) {
+          if (!Array.isArray(vals) || !vals.every((v) => typeof v === 'string')) {
+            return deny('L1')
+          }
+        }
         break
+      }
       case 'stageImageAttachment': {
         if (!record(input) || typeof input.base64Data !== 'string') return deny('L1')
         const data = input.base64Data.replace(/^data:[^;]+;base64,/, '')

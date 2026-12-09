@@ -1342,25 +1342,30 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     if (!runtime) return
     const pending = runtime.pendingUserInputs.get(requestId)
     if (!pending) return
-    runtime.pendingUserInputs.delete(requestId)
 
+    const safeAnswers = answers && typeof answers === 'object' ? answers : {}
     const formatted: ToolRequestUserInputResponse = { answers: {} }
     for (const qId of pending.questionIds) {
-      const rawVals = Array.isArray(answers[qId]) ? answers[qId] : []
+      const rawVals = Array.isArray(safeAnswers[qId]) ? safeAnswers[qId] : []
       const mapped = rawVals
+        .filter((v): v is string => typeof v === 'string')
         .map((v) => pending.optionLabelMap.get(`${qId}::${v}`) ?? v)
         .map((v) => v.trim())
         .filter(Boolean)
       formatted.answers[qId] = { answers: mapped }
     }
-    for (const [qId, vals] of Object.entries(answers)) {
+    for (const [qId, vals] of Object.entries(safeAnswers)) {
       if (!(qId in formatted.answers) && Array.isArray(vals)) {
         formatted.answers[qId] = {
-          answers: vals.map((v) => v.trim()).filter(Boolean)
+          answers: vals
+            .filter((v): v is string => typeof v === 'string')
+            .map((v) => v.trim())
+            .filter(Boolean)
         }
       }
     }
 
+    runtime.pendingUserInputs.delete(requestId)
     runtime.client.respond(pending.rpcId, formatted)
     runtime.callbacks.onEvent(sessionId, { type: 'questions.updated', questions: [] })
   }
@@ -1426,10 +1431,6 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const policy = mapModeToCodexPolicy(params.mode, params.cwd)
     const { model: resolvedModel } = resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
     const normalizedServiceTier = normalizeCodexServiceTier(params.serviceTier)
-    const hostMcp = this.options.resolveHostMcp
-      ? await this.options.resolveHostMcp(params.targetSessionId).catch(() => null)
-      : null
-    const hostMcpConfig = hostMcp ? buildCodexHostMcpConfig(hostMcp) : null
 
     const baseForkParams: ThreadForkParams = {
       threadId: sourceThreadId,
@@ -1441,6 +1442,39 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       ...(normalizedServiceTier ? { serviceTier: normalizedServiceTier } : {}),
       ...(lastTurnId ? { lastTurnId } : {})
     }
+
+    const extractForkedThreadId = (rawRes: unknown): string | null => {
+      const res = asRecord(rawRes)
+      const threadObj = asRecord(res.thread)
+      return typeof threadObj.id === 'string' && threadObj.id.trim()
+        ? threadObj.id.trim()
+        : typeof res.threadId === 'string' && res.threadId.trim()
+          ? res.threadId.trim()
+          : null
+    }
+
+    // Reuse an idle live source app-server process when available to avoid extra cold startup.
+    // Intentionally omit targetSessionId host MCP config here because sourceRuntime's env carries
+    // the source session's MCP token; the forked session mounts its own MCP token on first ensureSession.
+    if (
+      sourceRuntime &&
+      sourceRuntime.client.isRunning() &&
+      sourceRuntime.activeTurnId === null &&
+      !sourceRuntime.startingTurnPromise
+    ) {
+      try {
+        const rawRes = await sourceRuntime.client.request('thread/fork', baseForkParams, 30_000)
+        const forkedThreadId = extractForkedThreadId(rawRes)
+        return forkedThreadId ? { externalSessionId: forkedThreadId } : null
+      } catch {
+        return null
+      }
+    }
+
+    const hostMcp = this.options.resolveHostMcp
+      ? await this.options.resolveHostMcp(params.targetSessionId).catch(() => null)
+      : null
+    const hostMcpConfig = hostMcp ? buildCodexHostMcpConfig(hostMcp) : null
     const forkWithMcp: ThreadForkParams =
       hostMcp && hostMcpConfig
         ? {
@@ -1461,30 +1495,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           throw err
         }
       }
-      const res = asRecord(rawRes)
-      const threadObj = asRecord(res.thread)
-      const forkedThreadId =
-        typeof threadObj.id === 'string' && threadObj.id.trim()
-          ? threadObj.id.trim()
-          : typeof res.threadId === 'string' && res.threadId.trim()
-            ? res.threadId.trim()
-            : null
-      return forkedThreadId
-    }
-
-    // Reuse an idle live source app-server process when available to avoid extra cold startup.
-    if (
-      sourceRuntime &&
-      sourceRuntime.client.isRunning() &&
-      sourceRuntime.activeTurnId === null &&
-      !sourceRuntime.startingTurnPromise
-    ) {
-      try {
-        const forkedThreadId = await runForkRequest(sourceRuntime.client)
-        return forkedThreadId ? { externalSessionId: forkedThreadId } : null
-      } catch {
-        return null
-      }
+      return extractForkedThreadId(rawRes)
     }
 
     const clientOptions = hostMcp

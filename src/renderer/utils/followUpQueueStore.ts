@@ -611,6 +611,10 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
         if (compactingBySession[sid]) continue
         observedCompactingSessions.delete(sid)
         if (!hasQueuedItems(sid) || isPaused(sid)) continue
+        if (deps.hasBlockingError(sid)) {
+          pauseWithReason(sid, '上下文压缩失败，待发队列已自动暂停')
+          continue
+        }
         scheduleMicrotask(() => {
           void drainNextOnce(sid)
         })

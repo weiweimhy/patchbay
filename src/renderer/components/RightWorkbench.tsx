@@ -1083,7 +1083,24 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   useEffect(() => {
     if (!isSourceView) return
     const rafId = window.requestAnimationFrame(() => {
-      editorViewRef.current?.requestMeasure()
+      const editorView = editorViewRef.current
+      if (!editorView) return
+      editorView.requestMeasure()
+      if (
+        tab.startLine !== undefined &&
+        tab.startLine > 0 &&
+        tab.jumpNonce !== undefined &&
+        tab.jumpNonce !== jumpConsumedNonceRef.current
+      ) {
+        const nonce = tab.jumpNonce
+        const clampedLine = Math.min(Math.max(1, tab.startLine), Math.max(1, editorView.state.doc.lines))
+        const lineObj = editorView.state.doc.line(clampedLine)
+        editorView.dispatch({
+          effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' })
+        })
+        jumpConsumedNonceRef.current = nonce
+        onConsumeJumpRef.current(nonce)
+      }
     })
     return () => window.cancelAnimationFrame(rafId)
   }, [isSourceView])
@@ -1288,7 +1305,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   // and exclude tab.jumpConsumedNonce from deps so same-frame cleanup never cancels rAF or pulse.
   useEffect(() => {
     const editorView = editorViewRef.current
-    if (!editorView) return
+    if (!editorView || !isSourceView) return
 
     const isFreshJump =
       tab.startLine !== undefined &&

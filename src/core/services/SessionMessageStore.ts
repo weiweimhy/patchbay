@@ -46,7 +46,25 @@ export class SessionMessageStore {
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
     try {
       fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx' })
-      fs.renameSync(tmpPath, filePath)
+      const maxAttempts = process.platform === 'win32' ? 4 : 1
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          fs.renameSync(tmpPath, filePath)
+          return
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code
+          const retryable =
+            process.platform === 'win32' &&
+            attempt < maxAttempts - 1 &&
+            (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
+          if (!retryable) throw err
+          // Short bounded backoff for transient Windows Defender / Search Indexer file locks
+          const waitUntil = Date.now() + 15 * (attempt + 1)
+          while (Date.now() < waitUntil) {
+            // brief spin
+          }
+        }
+      }
     } catch (err) {
       try {
         fs.rmSync(tmpPath, { force: true })

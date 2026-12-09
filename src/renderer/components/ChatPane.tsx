@@ -1361,7 +1361,13 @@ interface ChatMessageCardProps {
   externalErrorCode?: string | null
   onToggleFold?: (
     messageId: string,
-    field: 'thinkingOpen' | 'toolsOpen' | 'stepsOpen' | 'showSucceededTools'
+    field: 'thinkingOpen' | 'toolsOpen' | 'stepsOpen' | 'showSucceededTools',
+    baseline?: {
+      thinkingOpen: boolean
+      toolsOpen: boolean
+      stepsOpen: boolean
+      showSucceededTools: boolean
+    }
   ) => void
   onToggleTurnProcessFold?: (messageId: string, collapse: boolean) => void
   expandedCodeBlocks?: Record<number, boolean>
@@ -1480,22 +1486,6 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
       }, 1600)
     }
 
-    const handleToggleThinking = useCallback(() => {
-      onToggleFold?.(msg.id, 'thinkingOpen')
-    }, [msg.id, onToggleFold])
-
-    const handleToggleTools = useCallback(() => {
-      onToggleFold?.(msg.id, 'toolsOpen')
-    }, [msg.id, onToggleFold])
-
-    const handleToggleSteps = useCallback(() => {
-      onToggleFold?.(msg.id, 'stepsOpen')
-    }, [msg.id, onToggleFold])
-
-    const handleToggleSucceededTools = useCallback(() => {
-      onToggleFold?.(msg.id, 'showSucceededTools')
-    }, [msg.id, onToggleFold])
-
     const failedAnalysis = useMemo(
       () =>
         analyzeFailedOrRateLimitedTurn(msg, {
@@ -1528,6 +1518,37 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
         searchForceExpand
       ]
     )
+
+    const currentFoldBaseline = useMemo(
+      () => ({
+        thinkingOpen: processVisibility.thinkingOpen,
+        toolsOpen: processVisibility.toolsOpen,
+        stepsOpen: processVisibility.stepsOpen,
+        showSucceededTools: !processVisibility.collapseSucceededTools
+      }),
+      [
+        processVisibility.thinkingOpen,
+        processVisibility.toolsOpen,
+        processVisibility.stepsOpen,
+        processVisibility.collapseSucceededTools
+      ]
+    )
+
+    const handleToggleThinking = useCallback(() => {
+      onToggleFold?.(msg.id, 'thinkingOpen', currentFoldBaseline)
+    }, [msg.id, onToggleFold, currentFoldBaseline])
+
+    const handleToggleTools = useCallback(() => {
+      onToggleFold?.(msg.id, 'toolsOpen', currentFoldBaseline)
+    }, [msg.id, onToggleFold, currentFoldBaseline])
+
+    const handleToggleSteps = useCallback(() => {
+      onToggleFold?.(msg.id, 'stepsOpen', currentFoldBaseline)
+    }, [msg.id, onToggleFold, currentFoldBaseline])
+
+    const handleToggleSucceededTools = useCallback(() => {
+      onToggleFold?.(msg.id, 'showSucceededTools', currentFoldBaseline)
+    }, [msg.id, onToggleFold, currentFoldBaseline])
 
     const timeLabel = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
       hour12: false,
@@ -2510,7 +2531,10 @@ export const ChatPane: React.FC = () => {
         const cs = useChatStore.getState()
         const sess = useWorkspaceStore.getState().sessions.find((s) => s.id === sid)
         return Boolean(
-          cs.recoverableErrorBySession[sid] || cs.errorBySession[sid] || sess?.status === 'error'
+          cs.recoverableErrorBySession[sid] ||
+            cs.errorBySession[sid] ||
+            cs.compactErrorBySession[sid] ||
+            sess?.status === 'error'
         )
       },
       isCompacting: (sid) => Boolean(useChatStore.getState().compactingBySession[sid]),
@@ -2743,16 +2767,27 @@ export const ChatPane: React.FC = () => {
   const handleToggleMessageFold = useCallback(
     (
       messageId: string,
-      field: 'thinkingOpen' | 'toolsOpen' | 'stepsOpen' | 'showSucceededTools'
+      field: 'thinkingOpen' | 'toolsOpen' | 'stepsOpen' | 'showSucceededTools',
+      baseline?: {
+        thinkingOpen: boolean
+        toolsOpen: boolean
+        stepsOpen: boolean
+        showSucceededTools: boolean
+      }
     ) => {
       setFoldStateByMsgId((prev) => {
         const existing = prev[messageId]
         const baseThinking =
-          existing?.thinkingOpen ?? (globalProcessCollapsed ? false : defaultExpandThinking)
+          baseline?.thinkingOpen ??
+          existing?.thinkingOpen ??
+          (globalProcessCollapsed ? false : defaultExpandThinking)
         const baseTools =
-          existing?.toolsOpen ?? (globalProcessCollapsed ? false : defaultExpandTools)
-        const baseSteps = existing?.stepsOpen ?? !globalProcessCollapsed
-        const baseShowSucceeded = existing?.showSucceededTools ?? false
+          baseline?.toolsOpen ??
+          existing?.toolsOpen ??
+          (globalProcessCollapsed ? false : defaultExpandTools)
+        const baseSteps = baseline?.stepsOpen ?? existing?.stepsOpen ?? !globalProcessCollapsed
+        const baseShowSucceeded =
+          baseline?.showSucceededTools ?? existing?.showSucceededTools ?? false
         const current =
           field === 'thinkingOpen'
             ? baseThinking
@@ -4669,10 +4704,15 @@ export const ChatPane: React.FC = () => {
       ? applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode)
       : '请查看附带的图片'
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
+    const previewSnapshot: Record<string, string> = {}
     for (const att of currentAttachments) {
       const url = previewUrls[att.id]
-      if (url) primeSessionAttachmentPreview(sessionId, att.absPath, url)
+      if (url) {
+        previewSnapshot[att.id] = url
+        primeSessionAttachmentPreview(sessionId, att.absPath, url)
+      }
     }
+    const prevCollabMode = activeCollaborationMode
 
     const clearComposerDraft = () => {
       setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
@@ -4731,6 +4771,28 @@ export const ChatPane: React.FC = () => {
         return
       }
       if (res.reason === 'no-active-turn') {
+        // Guard against race where turn.completed already drained a queued item or compaction started.
+        const latestChatState = useChatStore.getState()
+        if (
+          latestChatState.sendingBySession[sessionId] ||
+          latestChatState.compactingBySession[sessionId]
+        ) {
+          useFollowUpQueueStore.getState().prependItem(sessionId, {
+            id: crypto.randomUUID(),
+            text,
+            createdAt: Date.now(),
+            attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+          })
+          clearComposerDraft()
+          if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+          pushToast({
+            id: `turn-steer-queued-${sessionId}`,
+            tone: 'info',
+            message: '上一回合已结束且下一任务已开始，指令已插队至待发队列首位',
+            durationMs: 2800
+          })
+          return
+        }
         // Turn settled right as the user pressed Steer: seamlessly start a fresh turn instead of failing.
         clearComposerDraft()
         drainControllerRef.current?.markSessionRunning(sessionId)
@@ -4746,7 +4808,20 @@ export const ChatPane: React.FC = () => {
           if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
         } else {
           setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
-          if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+          if (submittedQuotes.length > 0) {
+            setQuotesBySession((prev) => ({
+              ...prev,
+              [sessionId]: [...submittedQuotes, ...(prev[sessionId] ?? [])]
+            }))
+          }
+          if (prevCollabMode.id !== SINGLE_AGENT_MODE.id) {
+            setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: prevCollabMode.id }))
+          }
+          if (currentAttachments.length > 0) {
+            restoreAttachments(sessionId, currentAttachments, previewSnapshot)
+          } else if (submittedIds.size > 0) {
+            releaseSubmittingAttachments(submittedIds)
+          }
         }
         return
       }
@@ -4835,6 +4910,20 @@ export const ChatPane: React.FC = () => {
           return
         }
         if (res.reason === 'no-active-turn') {
+          const latestChatState = useChatStore.getState()
+          if (
+            latestChatState.sendingBySession[sessionId] ||
+            latestChatState.compactingBySession[sessionId]
+          ) {
+            useFollowUpQueueStore.getState().prependItem(sessionId, removed)
+            pushToast({
+              id: `queue-steer-busy-${sessionId}`,
+              tone: 'info',
+              message: '上一回合已结束且新任务已启动，已保留该指令在队列首位',
+              durationMs: 2600
+            })
+            return
+          }
           drainControllerRef.current?.markSessionRunning(sessionId)
           const ok = await sendPrompt({
             sessionId,
@@ -5658,8 +5747,20 @@ export const ChatPane: React.FC = () => {
   )
 
   const [engineRateLimitByEngine, setEngineRateLimitByEngine] = useState<
-    Partial<Record<EngineId, RateLimitInfo | null>>
+    Partial<Record<EngineId, { rateLimit: RateLimitInfo | null; updatedAt: number }>>
   >({})
+  const sessionRateLimitUpdatedAtRef = useRef<Record<string, { value: RateLimitInfo | undefined; at: number }>>({})
+
+  const activeSessionRateLimit = activeSession ? rateLimitBySession[activeSession.id] : undefined
+  if (activeSession) {
+    const prevEntry = sessionRateLimitUpdatedAtRef.current[activeSession.id]
+    if (!prevEntry || prevEntry.value !== activeSessionRateLimit) {
+      sessionRateLimitUpdatedAtRef.current[activeSession.id] = {
+        value: activeSessionRateLimit,
+        at: activeSessionRateLimit ? Date.now() : 0
+      }
+    }
+  }
 
   useEffect(() => {
     if (!activeSession) return
@@ -5668,9 +5769,12 @@ export const ChatPane: React.FC = () => {
       .getEngineQuotas()
       .then((snapshots) => {
         if (cancelled) return
-        const next: Partial<Record<EngineId, RateLimitInfo | null>> = {}
+        const next: Partial<Record<EngineId, { rateLimit: RateLimitInfo | null; updatedAt: number }>> = {}
         for (const snap of snapshots) {
-          next[snap.engine] = snap.rateLimit ?? null
+          next[snap.engine] = {
+            rateLimit: snap.rateLimit ?? null,
+            updatedAt: snap.updatedAt ?? Date.now()
+          }
         }
         setEngineRateLimitByEngine(next)
       })
@@ -5680,11 +5784,18 @@ export const ChatPane: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [activeSession?.engine, usageSummary?.turnCount])
+  }, [activeSession?.id, activeSession?.engine, usageSummary?.turnCount, isSending, recoverableError?.occurredAt])
 
-  const activeRateLimit = activeSession
-    ? rateLimitBySession[activeSession.id] ?? engineRateLimitByEngine[activeSession.engine] ?? null
-    : null
+  const activeRateLimit = useMemo(() => {
+    if (!activeSession) return null
+    const sessionRl = rateLimitBySession[activeSession.id]
+    const sessionAt = sessionRateLimitUpdatedAtRef.current[activeSession.id]?.at ?? 0
+    const engineEntry = engineRateLimitByEngine[activeSession.engine]
+    if (sessionRl && engineEntry?.rateLimit) {
+      return engineEntry.updatedAt > sessionAt ? engineEntry.rateLimit : sessionRl
+    }
+    return sessionRl ?? engineEntry?.rateLimit ?? null
+  }, [activeSession, rateLimitBySession, engineRateLimitByEngine])
 
   const composerTokenSpeedSource = useMemo(
     () => ({

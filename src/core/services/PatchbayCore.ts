@@ -439,6 +439,11 @@ export class PatchbayCore {
             forceApproval: turn?.forceApproval === true
           }
         },
+        resolveProjectDefaultMode: (projectId) => {
+          const project = this.repo.getProject(projectId)
+          if (!project) return this.settings.get().defaultMode ?? 'approve-edits'
+          return resolveProjectSessionDefaults(project, this.settings.get()).mode
+        },
         createSession: (input) => this.createSession(input),
         updateSession: (id, patch) => this.updateSession(id, patch),
         startPromptAsync: (input, opts) => this.startPromptAsync(input, opts),
@@ -1774,6 +1779,7 @@ export class PatchbayCore {
     if (!session) return
     const adapter = this.adapters[session.engine]
     if (!adapter.respondUserInput) return
+    await adapter.respondUserInput(input.sessionId, input.requestId, input.answers)
     if (this.pendingUserInputsBySession.get(input.sessionId) === input.requestId) {
       this.pendingUserInputsBySession.delete(input.sessionId)
       const pendingApprovals = this.approvalsBySession.get(input.sessionId)
@@ -1781,7 +1787,6 @@ export class PatchbayCore {
         this.turnWatchdog.resumeFromApproval(input.sessionId, '已提交问题回答，等待继续响应')
       }
     }
-    await adapter.respondUserInput(input.sessionId, input.requestId, input.answers)
   }
 
   // ---------------- Session & Project Approval Whitelist Rules (P7.5) ----------------
@@ -2598,6 +2603,7 @@ export class PatchbayCore {
   }
 
   async forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult> {
+    this.assertNotClosing()
     this.assertSessionAvailable(input.sourceSessionId)
     const sourceSession = this.repo.getSession(input.sourceSessionId)
     if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
@@ -2645,6 +2651,7 @@ export class PatchbayCore {
           },
           this.createAdapterCallbacks(project, newSessionId)
         )
+        this.assertNotClosing()
         if (nativeFork?.externalSessionId) {
           return this.handoffPack.createNativeForkedSession({
             input,
@@ -2652,11 +2659,15 @@ export class PatchbayCore {
             externalSessionId: nativeFork.externalSessionId
           })
         }
-      } catch {
+        this.hostMcp.revokeSessionEndpoint(newSessionId)
+      } catch (err) {
+        this.hostMcp.revokeSessionEndpoint(newSessionId)
+        if (this.dbClosed) throw err
         // Fall through to HandoffPackService Markdown handoff fork
       }
     }
 
+    this.assertNotClosing()
     return this.handoffPack.forkSessionFromMessage(input)
   }
 
@@ -3388,7 +3399,9 @@ export class PatchbayCore {
         }
         if (this.repo.getSession(sessionId)) {
           this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
-            status: 'error', lastActiveAt: Date.now()
+            status: 'error',
+            lastActiveAt: Date.now(),
+            ...(event.code === 'session-not-found' ? { externalSessionId: null } : {})
           }))
         }
         break

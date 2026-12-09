@@ -302,11 +302,15 @@ export class TurnBaselineTracker {
         const otherOrigin = this.origins.get(otherId)
         if (!otherOrigin) continue
         otherOrigin.overlappingSiblings.add(id)
-        if (otherOrigin.hasBroadWrite) origin.broadWriteOverlap = true
+        if (otherOrigin.hasBroadWrite || otherOrigin.fallbackBroadAllowed) {
+          origin.broadWriteOverlap = true
+        }
         for (const key of otherOrigin.touchedPathKeys) {
           origin.siblingTouchedPathKeys.add(key)
         }
-        if (origin.hasBroadWrite) otherOrigin.broadWriteOverlap = true
+        if (origin.hasBroadWrite || origin.fallbackBroadAllowed) {
+          otherOrigin.broadWriteOverlap = true
+        }
         for (const key of origin.touchedPathKeys) {
           otherOrigin.siblingTouchedPathKeys.add(key)
         }
@@ -460,10 +464,18 @@ export class TurnBaselineTracker {
     }
   }
 
+  private propagateBroadOverlapToSiblings(origin: TurnOrigin): void {
+    for (const sibId of origin.overlappingSiblings) {
+      const sib = this.origins.get(sibId)
+      if (sib) sib.broadWriteOverlap = true
+    }
+  }
+
   markInterrupted(id: string): void {
     const origin = this.origins.get(id)
     if (!origin) return
     origin.fallbackBroadAllowed = true
+    this.propagateBroadOverlapToSiblings(origin)
   }
 
   private getDiscoveryScope(
@@ -546,6 +558,7 @@ export class TurnBaselineTracker {
     if (!origin) return this.discoverQueues.get(id)
     if (opts?.allowUnverifiedFallback) {
       origin.fallbackBroadAllowed = true
+      this.propagateBroadOverlapToSiblings(origin)
     }
     const scope = this.getDiscoveryScope(origin, Boolean(opts?.allowUnverifiedFallback))
     const prevQueue = this.discoverQueues.get(id)
@@ -557,7 +570,7 @@ export class TurnBaselineTracker {
       while (queue.length > 0 && !truncated) {
         const dir = queue.pop()!
         let entries: fs.Dirent[]
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { continue }
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { truncated = true; break }
         for (const entry of entries) {
           const absolute = path.join(dir, entry.name)
           if (SKIPPED_SCAN_DIRS.has(entry.name) || absolute === this.privateRoot) continue
@@ -642,11 +655,14 @@ export class TurnBaselineTracker {
 
     if (project.vcsType === 'none') {
       const current = await inventoryAsync(project, this.privateRoot, () => this.origins.get(id) !== origin)
+      if (this.origins.get(id) !== origin) return
       for (const [file, stat] of current.files) {
         if (stat !== 'special' && origin.files.get(file) !== stat) changed.add(file)
       }
-      for (const [file, stat] of origin.files) {
-        if (stat !== 'special' && !current.files.has(file)) changed.add(file)
+      if (current.complete) {
+        for (const [file, stat] of origin.files) {
+          if (stat !== 'special' && !current.files.has(file)) changed.add(file)
+        }
       }
       for (const file of changed) {
         const currentScope = this.getDiscoveryScope(origin)

@@ -180,7 +180,7 @@ export function decodeTextBuffer(buf: Buffer | null, truncated = false): Decoded
   if (!buf || buf.length === 0) {
     return { isBinary: false, encoding: 'utf-8', content: '' }
   }
-  if (buf.includes(0)) {
+  if (buf.includes(0) || hasExcessiveBinaryControlBytes(buf)) {
     return { isBinary: true, encoding: 'binary', content: '' }
   }
   try {
@@ -192,11 +192,7 @@ export function decodeTextBuffer(buf: Buffer | null, truncated = false): Decoded
       content: bom ? stripUtf8Bom(decoded) : decoded
     }
   } catch {
-    // Not valid UTF-8; inspect control-byte profile before attempting GB18030 fallback
-  }
-
-  if (hasExcessiveBinaryControlBytes(buf)) {
-    return { isBinary: true, encoding: 'binary', content: '' }
+    // Not valid UTF-8; attempt GB18030 fallback
   }
 
   try {

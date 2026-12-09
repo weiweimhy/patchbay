@@ -301,6 +301,11 @@ const ComposerTokenSpeedCap: React.FC<{
       ]
     )
 
+  const hasSpendControlAlert =
+    rateLimit?.spendControlReached === true ||
+    rateLimit?.ordinaryUsageAllowed === false ||
+    Boolean(rateLimit?.groups?.some((g) => g.spendControlReached === true))
+
   const quotaWindows = useMemo(() => {
     const list: Array<{
       key: string
@@ -314,7 +319,7 @@ const ComposerTokenSpeedCap: React.FC<{
     const pushWin = (key: string, win: RateLimitWindow | undefined) => {
       if (!win) return
       const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
-      const tone = evaluateQuotaWindowTone(win.usedPercent, rateLimit?.spendControlReached)
+      const tone = evaluateQuotaWindowTone(win.usedPercent, hasSpendControlAlert)
       list.push({
         key,
         label: formatCompactQuotaWindowLabel(win.windowDurationMins),
@@ -328,12 +333,7 @@ const ComposerTokenSpeedCap: React.FC<{
     pushWin('primary', rateLimit?.primary)
     pushWin('secondary', rateLimit?.secondary)
     return list
-  }, [rateLimit, effectiveNow])
-
-  const hasSpendControlAlert =
-    rateLimit?.spendControlReached === true ||
-    rateLimit?.ordinaryUsageAllowed === false ||
-    Boolean(rateLimit?.groups?.some((g) => g.spendControlReached === true))
+  }, [rateLimit, effectiveNow, hasSpendControlAlert])
 
   const hasLowQuotaWarning = useMemo(() => isQuotaLowWatermark(rateLimit), [rateLimit])
 
@@ -350,11 +350,13 @@ const ComposerTokenSpeedCap: React.FC<{
     const alerts: string[] = []
     if (rateLimit?.spendControlReached === true) alerts.push('已达消费限额')
     if (rateLimit?.ordinaryUsageAllowed === false) alerts.push('常规额度受限')
+    if (alerts.length === 0 && hasSpendControlAlert) alerts.push('已达分组消费限额')
     const groupLines =
       rateLimit?.groups && rateLimit.groups.length > 1
         ? buildQuotaGroupSummaryLines(rateLimit, effectiveNow)
         : []
-    const head = `${engineLabel} 配额：${[...details, ...alerts].join(' · ')}`
+    const summaryLine = [...details, ...alerts].join(' · ')
+    const head = summaryLine ? `${engineLabel} 配额：${summaryLine}` : `${engineLabel} 配额`
     const body = groupLines.length > 0 ? `\n${groupLines.join('\n')}` : ''
     return `${head}${body}${onOpenGlobalUsage ? '\n（点击查看用量与配额）' : ''}`
   }, [quotaWindows, hasSpendControlAlert, rateLimit, engine, effectiveNow, onOpenGlobalUsage])
@@ -2699,7 +2701,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     (rateLimit.primary ||
                       rateLimit.secondary ||
                       rateLimit.spendControlReached === true ||
-                      rateLimit.ordinaryUsageAllowed === false) && (() => {
+                      rateLimit.ordinaryUsageAllowed === false ||
+                      Boolean(rateLimit.groups?.some((g) => g.spendControlReached === true))) && (() => {
+                      const spendAlert =
+                        rateLimit.spendControlReached === true ||
+                        rateLimit.ordinaryUsageAllowed === false ||
+                        Boolean(rateLimit.groups?.some((g) => g.spendControlReached === true))
                       const emptyWins = [
                         { key: 'primary', win: rateLimit.primary },
                         { key: 'secondary', win: rateLimit.secondary }
@@ -2712,15 +2719,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                             label: formatCompactQuotaWindowLabel(win.windowDurationMins),
                             usedPct,
                             remainingPct,
-                            tone: evaluateQuotaWindowTone(win.usedPercent, rateLimit.spendControlReached),
+                            tone: evaluateQuotaWindowTone(win.usedPercent, spendAlert),
                             resetsAt: win.resetsAt,
                             countdown: formatResetCountdown(win.resetsAt)
                           }
                         })
                       const lowWarn = isQuotaLowWatermark(rateLimit)
-                      const spendAlert =
-                        rateLimit.spendControlReached === true ||
-                        rateLimit.ordinaryUsageAllowed === false
                       const groupLines =
                         rateLimit.groups && rateLimit.groups.length > 1
                           ? buildQuotaGroupSummaryLines(rateLimit)
@@ -2736,7 +2740,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       )
                       if (rateLimit.spendControlReached === true) tipParts.push('已达消费限额')
                       if (rateLimit.ordinaryUsageAllowed === false) tipParts.push('常规额度受限')
-                      const tip = `${engineLabel} 配额：${tipParts.join(' · ')}${
+                      if (
+                        spendAlert &&
+                        rateLimit.spendControlReached !== true &&
+                        rateLimit.ordinaryUsageAllowed !== false
+                      ) {
+                        tipParts.push('已达分组消费限额')
+                      }
+                      const headLine = tipParts.length > 0 ? `${engineLabel} 配额：${tipParts.join(' · ')}` : `${engineLabel} 配额`
+                      const tip = `${headLine}${
                         groupLines.length > 0 ? `\n${groupLines.join('\n')}` : ''
                       }${onOpenGlobalUsage ? '\n（点击查看用量与配额）' : ''}`
                       const inner = (

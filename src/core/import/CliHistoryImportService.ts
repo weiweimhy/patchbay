@@ -1572,50 +1572,63 @@ export class CliHistoryImportService {
           .map((t) => t.trim())
           .filter(Boolean)
 
-        const created = this.repo.createSession({
-          projectId: project.id,
-          title: finalTitle,
-          engine: finalEngine,
-          model: parsed.model,
-          mode: 'read-only'
-        })
+        let createdSessionId: string | null = null
+        try {
+          const created = this.repo.createSession({
+            projectId: project.id,
+            title: finalTitle,
+            engine: finalEngine,
+            model: parsed.model,
+            mode: 'read-only'
+          })
+          createdSessionId = created.id
 
-        const updated = this.repo.updateSession(created.id, {
-          tags: [...new Set(tags)],
-          archivedAt: shouldArchive ? now : null,
-          lastActiveAt: parsed.updatedAt || now,
-          unread: false,
-          status: 'idle'
-        })
+          const updated = this.repo.updateSession(created.id, {
+            tags: [...new Set(tags)],
+            archivedAt: shouldArchive ? now : null,
+            lastActiveAt: parsed.updatedAt || now,
+            unread: false,
+            status: 'idle'
+          })
 
-        const chatMessages: ChatMessage[] = parsed.messages.map((msg) => ({
-          id: crypto.randomUUID(),
-          sessionId: updated.id,
-          role: msg.role,
-          content: msg.content,
-          ...(msg.thinking ? { thinking: msg.thinking } : {}),
-          createdAt: msg.createdAt
-        }))
+          const chatMessages: ChatMessage[] = parsed.messages.map((msg) => ({
+            id: crypto.randomUUID(),
+            sessionId: updated.id,
+            role: msg.role,
+            content: msg.content,
+            ...(msg.thinking ? { thinking: msg.thinking } : {}),
+            createdAt: msg.createdAt
+          }))
 
-        this.messageStore.saveMessages(updated.id, chatMessages)
-        this.messageStore.writeMeta(updated, {
-          importSourceHash: parsed.importSourceHash,
-          importedFromPath: parsed.sourcePath,
-          importedAt: now
-        })
+          this.messageStore.saveMessages(updated.id, chatMessages)
+          this.messageStore.writeMeta(updated, {
+            importSourceHash: parsed.importSourceHash,
+            importedFromPath: parsed.sourcePath,
+            importedAt: now
+          })
 
-        importedByHash.set(parsed.importSourceHash, updated.id)
-        importedCount += 1
-        results.push({
-          sourcePath: parsed.sourcePath,
-          importSourceHash: parsed.importSourceHash,
-          status: 'imported',
-          sessionId: updated.id,
-          projectId: updated.projectId,
-          title: updated.title,
-          messageCount: chatMessages.length,
-          cleanupStats: parsed.cleanupStats
-        })
+          importedByHash.set(parsed.importSourceHash, updated.id)
+          importedCount += 1
+          results.push({
+            sourcePath: parsed.sourcePath,
+            importSourceHash: parsed.importSourceHash,
+            status: 'imported',
+            sessionId: updated.id,
+            projectId: updated.projectId,
+            title: updated.title,
+            messageCount: chatMessages.length,
+            cleanupStats: parsed.cleanupStats
+          })
+        } catch (persistErr) {
+          if (createdSessionId) {
+            try {
+              this.repo.deleteSession(createdSessionId)
+            } catch {
+              // ignore rollback error
+            }
+          }
+          throw persistErr
+        }
       } catch (err) {
         errorCount += 1
         results.push({

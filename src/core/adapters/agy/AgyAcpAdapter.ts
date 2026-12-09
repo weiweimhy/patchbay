@@ -1858,6 +1858,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
             ...(cachedForModel.currentValue ? { currentValue: cachedForModel.currentValue } : {})
           }
           runtime.confirmedThoughtLevel = null
+        } else {
+          runtime.thoughtLevelConfig = null
+          runtime.confirmedThoughtLevel = null
         }
       }
     } catch (err) {

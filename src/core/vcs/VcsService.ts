@@ -226,8 +226,18 @@ export class VcsService {
     }
 
     const { absPath: targetAbs, relPath: rel } = resolveProjectFile(repoPath, relPath)
+    const assertExactCase = () => {
+      const caseCheck = inspectExactDiskPathCase(repoPath, rel)
+      if (caseCheck.caseMismatch) {
+        throw new Error(
+          `检测到磁盘路径大小写变更（目标「${rel}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止 Undo 恢复以防 Windows 大小写不敏感文件系统误删或覆盖同名文件。`
+        )
+      }
+    }
+    assertExactCase()
     const manifest = realTrash + '.meta.json'
     const restoreDisk = (existed: boolean) => {
+      assertExactCase()
       const targetStat = fs.lstatSync(targetAbs, { throwIfNoEntry: false })
       if (targetStat?.isSymbolicLink()) {
         fs.unlinkSync(targetAbs)

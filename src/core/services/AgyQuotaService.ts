@@ -1,14 +1,12 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 import type {
   RateLimitGroupInfo,
   RateLimitInfo,
   RateLimitWindow
 } from '@shared/events'
+import { terminateProcessTree } from '@core/utils/processTree'
 import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
 import type { ProbeCommandRunner } from './ProbeService'
-
-const execFileAsync = promisify(execFile)
 
 const DEFAULT_CACHE_TTL_MS = 3 * 60_000
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -217,28 +215,52 @@ async function defaultAgyQuotaRunner(
   args: string[],
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  let spec: ReturnType<typeof resolveTrustedExecutable>
   try {
-    const spec = resolveTrustedExecutable(command)
-    const { stdout, stderr } = await execFileAsync(spec.command, [...spec.argsPrefix, ...args], {
-      timeout: timeoutMs,
-      windowsHide: true,
-      shell: false,
-      encoding: 'utf8'
-    })
-    return { stdout: stdout ?? '', stderr: stderr ?? '', exitCode: 0 }
+    spec = resolveTrustedExecutable(command)
   } catch (err: unknown) {
-    const e = err as {
-      stdout?: string
-      stderr?: string
-      code?: number | string
-      message?: string
-    }
     return {
-      stdout: e.stdout ?? '',
-      stderr: e.stderr ?? e.message ?? 'Command failed',
-      exitCode: typeof e.code === 'number' ? e.code : 1
+      stdout: '',
+      stderr: err instanceof Error ? err.message : String(err),
+      exitCode: 1
     }
   }
+
+  return new Promise((resolve) => {
+    let settled = false
+    let timedOut = false
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+
+    const child = spawn(spec.command, [...spec.argsPrefix, ...args], {
+      windowsHide: true,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+
+    const finish = (exitCode: number, fallbackStderr?: string) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8')
+      const stderr = Buffer.concat(stderrChunks).toString('utf8') || fallbackStderr || ''
+      resolve({ stdout, stderr, exitCode })
+    }
+
+    child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
+    child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
+    child.on('error', (err) => finish(1, err.message))
+    child.on('close', (code) => {
+      finish(timedOut ? 1 : typeof code === 'number' ? code : 1, timedOut ? 'Timed out' : undefined)
+    })
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      void terminateProcessTree(child.pid, () => child.kill('SIGKILL')).finally(() => {
+        finish(1, 'Timed out')
+      })
+    }, timeoutMs)
+  })
 }
 
 export interface AgyQuotaServiceOptions {
@@ -264,6 +286,8 @@ export class AgyQuotaService {
   private readonly now: () => number
   private cached: QuotaFetchResult | null = null
   private inFlight: Promise<QuotaFetchResult | null> | null = null
+  private inFlightForced = false
+  private probeSeq = 0
 
   constructor(options: AgyQuotaServiceOptions = {}) {
     this.runner = options.runner ?? defaultAgyQuotaRunner
@@ -300,13 +324,14 @@ export class AgyQuotaService {
       if (hit) return hit
     }
 
-    if (this.inFlight) {
+    if (this.inFlight && (!forceRefresh || this.inFlightForced)) {
       const result = await this.inFlight
       return result
         ? { rateLimit: cloneRateLimitInfo(result.rateLimit), fetchedAt: result.fetchedAt }
         : null
     }
 
+    const seq = ++this.probeSeq
     const promise = this.probeOnce()
       .then((parsed) => {
         if (!parsed) return null
@@ -314,17 +339,21 @@ export class AgyQuotaService {
           rateLimit: cloneRateLimitInfo(parsed),
           fetchedAt: this.now()
         }
-        this.cached = entry
+        if (seq === this.probeSeq) {
+          this.cached = entry
+        }
         return entry
       })
       .catch(() => null)
       .finally(() => {
         if (this.inFlight === promise) {
           this.inFlight = null
+          this.inFlightForced = false
         }
       })
 
     this.inFlight = promise
+    this.inFlightForced = forceRefresh
     const result = await promise
     return result
       ? { rateLimit: cloneRateLimitInfo(result.rateLimit), fetchedAt: result.fetchedAt }

@@ -635,7 +635,9 @@ export const SettingsModal: React.FC = () => {
   useEffect(() => {
     if (!settingsOpen) return
     const onFindKeyDown = (e: KeyboardEvent) => {
-      const hasNestedDialog = Boolean(document.querySelector('.modal-backdrop--confirm'))
+      const hasNestedDialog =
+        Boolean(document.querySelector('.modal-backdrop--confirm')) ||
+        document.querySelectorAll('.modal-backdrop').length > 1
       if (
         !shouldFocusSettingsSearchShortcut(
           {
