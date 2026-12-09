@@ -8,6 +8,7 @@ import {
   appendStreamTokenDelta,
   applyReportedUsageToLiveSpeed,
   buildSpeedChartSeries,
+  computeBlockedWaitMs,
   computeComposerTokenSpeed,
   createLiveTokenSpeedSample,
   deriveHistoricalTurnSpeed,
@@ -17,7 +18,9 @@ import {
   formatSpeedDuration,
   formatTokenSpeed,
   formatTokenSpeedNumber,
-  MAX_LIVE_SPEED_BUCKETS
+  MAX_LIVE_SPEED_BUCKETS,
+  recordApprovalSpeedEvent,
+  recordToolCallSpeedEvent
 } from '@renderer/utils/tokenSpeedHelpers'
 
 function makeChatDeps(overrides?: Partial<ChatStoreDeps['transport']>): ChatStoreDeps {
@@ -119,8 +122,9 @@ describe('tokenSpeedHelpers', () => {
     expect(exact).not.toBeNull()
     expect(exact!.estimated).toBe(false)
     expect(exact!.outputTokens).toBe(120)
-    expect(exact!.activeOutputMs).toBe(1000)
-    expect(exact!.tokensPerSec).toBeCloseTo(120, 2)
+    // Two 50-token chunks 1s apart -> extrapolated full active duration is 2s (50 tok/s base -> 60 tok/s after 120 exact report)
+    expect(exact!.activeOutputMs).toBe(2000)
+    expect(exact!.tokensPerSec).toBeCloseTo(60, 2)
     expect(exact!.ttftMs).toBe(1000)
 
     // Hidden reasoning case: only 20 visible est tokens over 500ms, but provider reported 1000 output tokens over 10s
@@ -216,8 +220,8 @@ describe('tokenSpeedHelpers', () => {
     expect(waiting.elapsedMs).toBe(1400)
 
     let live = createLiveTokenSpeedSample(1000)
-    live = appendStreamTokenDelta(live, 'x'.repeat(160), 2000, 1000) // 40 tok
-    live = appendStreamTokenDelta(live, 'y'.repeat(160), 3000, 1000) // +40 tok (80 tok over 1s)
+    live = appendStreamTokenDelta(live, 'x'.repeat(160), 2000, 1000) // 40 tok (segment anchor)
+    live = appendStreamTokenDelta(live, 'y'.repeat(160), 3000, 1000) // +40 tok over 1s -> 40 tok/s
     live = applyReportedUsageToLiveSpeed(live, undefined, 1000)!
 
     const streamingSnap = computeComposerTokenSpeed({
@@ -229,7 +233,8 @@ describe('tokenSpeedHelpers', () => {
       now: 3100
     })
     expect(streamingSnap.mode).toBe('live')
-    expect(streamingSnap.tokensPerSec).toBeCloseTo(80, 1)
+    expect(streamingSnap.tokensPerSec).toBeCloseTo(40, 1)
+    expect(streamingSnap.basis).toBe('streaming')
     expect(streamingSnap.ttftMs).toBe(1000)
 
     const toolPausedSnap = computeComposerTokenSpeed({
@@ -241,7 +246,7 @@ describe('tokenSpeedHelpers', () => {
       now: 5000
     })
     expect(toolPausedSnap.mode).toBe('tool-paused')
-    expect(toolPausedSnap.tokensPerSec).toBeCloseTo(80, 1)
+    expect(toolPausedSnap.tokensPerSec).toBeCloseTo(40, 1)
   })
 
   it('formats speeds, compact quota labels, and durations concisely', () => {
@@ -270,9 +275,9 @@ describe('tokenSpeedHelpers', () => {
     sample = appendStreamTokenDelta(sample, 'd'.repeat(80), 4500, 1000)
 
     expect(sample.speedBuckets).toHaveLength(3)
-    expect(sample.speedBuckets[0]).toEqual({ bucketStart: 1000, tokens: 25 })
-    expect(sample.speedBuckets[1]).toEqual({ bucketStart: 2000, tokens: 40 })
-    expect(sample.speedBuckets[2]).toEqual({ bucketStart: 4000, tokens: 20 })
+    expect(sample.speedBuckets[0]).toMatchObject({ bucketStart: 1000, tokens: 25, measuredTokens: 15, measuredMs: 500 })
+    expect(sample.speedBuckets[1]).toMatchObject({ bucketStart: 2000, tokens: 40, measuredTokens: 40, measuredMs: 700 })
+    expect(sample.speedBuckets[2]).toMatchObject({ bucketStart: 4000, tokens: 20, measuredTokens: 20, measuredMs: 2100 })
 
     const finalized = finalizeTurnSpeedRecord({
       live: sample,
@@ -428,6 +433,134 @@ describe('tokenSpeedHelpers', () => {
     expect(turnsSeries.points[1]!.tokensPerSec).toBeCloseTo(80, 1)
     expect(turnsSeries.peakTokensPerSec).toBeCloseTo(80, 1)
   })
+
+  it('prevents inflated burst throughput when large unmeasured chunks arrive around tool pauses', () => {
+    // Reproduces the buffered-burst + tool-pause scenario:
+    // T=0s turn starts -> T=4s isolated 250-token chunk -> 3s tool wait -> T=9s 200-token chunk + 0.5s later 25-token tail
+    let sample = createLiveTokenSpeedSample(0)
+    sample = appendStreamTokenDelta(sample, 'a'.repeat(1000), 4000, 0) // 250 est tokens (segment 1 anchor)
+    sample = recordToolCallSpeedEvent(sample, 'tc-1', 'running', 4200, 0)!
+    sample = recordToolCallSpeedEvent(sample, 'tc-1', 'done', 7200, 0)! // 3000ms blocked wait
+    sample = appendStreamTokenDelta(sample, 'b'.repeat(800), 9000, 0) // 200 est tokens (segment 2 anchor)
+    sample = appendStreamTokenDelta(sample, 'c'.repeat(100), 9500, 0) // 25 est tokens over 500ms
+    sample = recordToolCallSpeedEvent(sample, 'tc-2', 'running', 9600, 0)!
+
+    // Previously 475 / 0.5s would report ~950 tok/s; now it falls back to net model elapsed time (6.6s -> ~72 tok/s).
+    const pausedSnap = computeComposerTokenSpeed({
+      isSending: true,
+      turnStartedAt: 0,
+      live: sample,
+      hasRunningToolCall: true,
+      messages: [],
+      now: 12_600 // tc-2 has been running for 3s, still excluded from model time
+    })
+    expect(pausedSnap.mode).toBe('tool-paused')
+    expect(pausedSnap.basis).toBe('model-elapsed')
+    expect(pausedSnap.blockedWaitMs).toBe(6000)
+    expect(pausedSnap.modelElapsedMs).toBe(6600)
+    expect(pausedSnap.tokensPerSec).toBeCloseTo(475 / 6.6, 1)
+
+    // Chart bars cap burst-dominated buckets relative to baseline so the 250-tok dump doesn't show a 250+ tok/s spike
+    const pausedSeries = buildSpeedChartSeries({
+      snapshot: pausedSnap,
+      isSending: true,
+      live: sample,
+      messages: [],
+      now: 12_600,
+      slotCount: 12
+    })
+    expect(pausedSeries.peakTokensPerSec).not.toBeNull()
+    expect(pausedSeries.peakTokensPerSec!).toBeLessThan(120)
+
+    // Finalized turn also uses net model elapsed time instead of the tiny 500ms activeOutputMs
+    sample = recordToolCallSpeedEvent(sample, 'tc-2', 'done', 12_600, 0)!
+    const finalized = finalizeTurnSpeedRecord({
+      live: sample,
+      usage: {
+        engine: 'agy',
+        inputTokens: 1000,
+        outputTokens: 500,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 1500
+      },
+      turnStartedAt: 0,
+      completedAt: 13_000 // total 13s - 6s tools = 7s model time
+    })
+    expect(finalized).not.toBeNull()
+    expect(finalized!.basis).toBe('model-elapsed')
+    expect(finalized!.blockedWaitMs).toBe(6000)
+    expect(finalized!.modelElapsedMs).toBe(7000)
+    expect(finalized!.tokensPerSec).toBeCloseTo(500 / 7, 1)
+  })
+
+  it('merges overlapping concurrent tool calls and approval waits without double-counting', () => {
+    let sample = createLiveTokenSpeedSample(1000)
+    sample = recordToolCallSpeedEvent(sample, 't1', 'running', 2000, 1000)!
+    // Repeated running progress update for t1 must be a no-op
+    const afterDup = recordToolCallSpeedEvent(sample, 't1', 'running', 3000, 1000)!
+    expect(afterDup).toBe(sample)
+
+    // Overlapping tool t2 and approval a1
+    sample = recordToolCallSpeedEvent(sample, 't2', 'running', 4000, 1000)!
+    sample = recordToolCallSpeedEvent(sample, 't1', 'done', 6000, 1000)!
+    sample = recordApprovalSpeedEvent(sample, 'a1', 'pending', 7000, 1000)!
+    sample = recordToolCallSpeedEvent(sample, 't2', 'done', 8000, 1000)!
+    // Still blocked by a1 at 10_000 -> total open merged interval is [2000, 10000] = 8000ms
+    expect(computeBlockedWaitMs(sample, 10_000)).toBe(8000)
+
+    sample = recordApprovalSpeedEvent(sample, 'a1', 'resolved', 12_000, 1000)!
+    // Union of [2000,6000], [4000,8000], [7000,12000] is [2000,12000] = 10000ms
+    expect(sample.blockedWindowStartAt).toBeNull()
+    expect(sample.blockedWaitMs).toBe(10_000)
+    expect(computeBlockedWaitMs(sample, 15_000)).toBe(10_000)
+  })
+
+  it('measures true continuous streaming throughput accurately across a tool pause', () => {
+    let sample = createLiveTokenSpeedSample(0)
+    // Segment 1: 10 chunks every 200ms, 10 est tokens each (50 tok/s)
+    for (let i = 0; i < 10; i++) {
+      sample = appendStreamTokenDelta(sample, 'a'.repeat(40), 1000 + i * 200, 0)
+    }
+    // 10s tool execution
+    sample = recordToolCallSpeedEvent(sample, 'tc', 'running', 3000, 0)!
+    sample = recordToolCallSpeedEvent(sample, 'tc', 'done', 13_000, 0)!
+    // Segment 2: 10 chunks every 200ms, 10 est tokens each (50 tok/s)
+    for (let i = 0; i < 10; i++) {
+      sample = appendStreamTokenDelta(sample, 'b'.repeat(40), 13_500 + i * 200, 0)
+    }
+
+    const liveSnap = computeComposerTokenSpeed({
+      isSending: true,
+      turnStartedAt: 0,
+      live: sample,
+      hasRunningToolCall: false,
+      messages: [],
+      now: 15_400
+    })
+    expect(liveSnap.basis).toBe('streaming')
+    expect(liveSnap.tokensPerSec).toBeCloseTo(50, 1)
+
+    const finalized = finalizeTurnSpeedRecord({
+      live: sample,
+      usage: {
+        engine: 'codex',
+        inputTokens: 200,
+        outputTokens: 200,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 400
+      },
+      turnStartedAt: 0,
+      completedAt: 15_500
+    })
+    expect(finalized).not.toBeNull()
+    expect(finalized!.basis).toBe('streaming')
+    expect(finalized!.blockedWaitMs).toBe(10_000)
+    expect(finalized!.tokensPerSec).toBeCloseTo(50, 1)
+  })
 })
 
 describe('chatStoreFactory token speed tracking & UI wiring', () => {
@@ -486,7 +619,8 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
       const firstTurnSpeed = store.getState().lastTurnSpeedBySession.s1
       expect(firstTurnSpeed?.outputTokens).toBe(150)
       expect(firstTurnSpeed?.estimated).toBe(false)
-      expect(firstTurnSpeed?.tokensPerSec).toBeCloseTo(150, 1)
+      // 150 reported tokens over 1.6s total turn (extrapolated active clamped to modelElapsedMs 1.6s) -> 93.75 tok/s
+      expect(firstTurnSpeed?.tokensPerSec).toBeCloseTo(150 / 1.6, 1)
 
       // Turn 2 completes without provider usage -> must NOT reuse turn 1's 150 tokens
       vi.advanceTimersByTime(2000)
@@ -520,7 +654,113 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
       const secondTurnSpeed = store.getState().lastTurnSpeedBySession.s1
       expect(secondTurnSpeed?.estimated).toBe(true)
       expect(secondTurnSpeed?.outputTokens).toBe(20)
-      expect(secondTurnSpeed?.tokensPerSec).toBeCloseTo(20, 1)
+      // 20 est tokens over 1.5s model elapsed (extrapolated active 2s clamped to 1.5s) -> 13.33 tok/s
+      expect(secondTurnSpeed?.tokensPerSec).toBeCloseTo(20 / 1.5, 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses envelope.timestamp instead of renderer wall clock and excludes tool/approval wait intervals', () => {
+    vi.useFakeTimers()
+    try {
+      // Simulate renderer clock frozen while batched IPC envelopes carry true main-process timestamps
+      const baseTs = new Date('2026-12-08T10:00:00.000Z').getTime()
+      vi.setSystemTime(baseTs + 10_000)
+      const store = createChatStore(makeChatDeps())
+
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 1,
+        timestamp: baseTs,
+        event: { type: 'turn.started', turnId: 't1' }
+      })
+      // 5 streaming deltas spaced 250ms apart (20 est tokens each -> 80 tok/s)
+      for (let i = 0; i < 5; i++) {
+        store.getState().handleEnvelope({
+          sessionId: 's1',
+          seq: 2 + i,
+          timestamp: baseTs + 500 + i * 250,
+          event: { type: 'text.delta', text: 'x'.repeat(80) }
+        })
+      }
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 7,
+        timestamp: baseTs + 1600,
+        event: {
+          type: 'tool.call',
+          callId: 'c1',
+          name: 'run_command',
+          argsPreview: 'npm test',
+          status: 'running'
+        }
+      })
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 8,
+        timestamp: baseTs + 2600,
+        event: {
+          type: 'approval.request',
+          requestId: 'r1',
+          kind: 'command',
+          summary: 'Allow test run',
+          rawPayload: {}
+        }
+      })
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 9,
+        timestamp: baseTs + 5600,
+        event: {
+          type: 'approval.resolved',
+          requestId: 'r1',
+          decision: 'allow',
+          resolvedBy: 'local',
+          resolvedAt: baseTs + 5600
+        }
+      })
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 10,
+        timestamp: baseTs + 6600,
+        event: {
+          type: 'tool.call',
+          callId: 'c1',
+          name: 'run_command',
+          argsPreview: 'npm test',
+          status: 'done'
+        }
+      })
+
+      const live = store.getState().liveSpeedBySession.s1
+      expect(live?.activeOutputMs).toBe(1000)
+      expect(live?.measuredTokens).toBeCloseTo(80, 4)
+      expect(live?.blockedWaitMs).toBe(5000)
+
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 11,
+        timestamp: baseTs + 7000,
+        event: {
+          type: 'turn.completed',
+          turnId: 't1',
+          stopReason: 'end_turn',
+          usage: {
+            engine: 'agy',
+            inputTokens: 100,
+            outputTokens: 100,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 200
+          }
+        }
+      })
+      const completed = store.getState().lastTurnSpeedBySession.s1
+      expect(completed?.blockedWaitMs).toBe(5000)
+      expect(completed?.modelElapsedMs).toBe(2000)
+      expect(completed?.tokensPerSec).toBeCloseTo(80, 1)
     } finally {
       vi.useRealTimers()
     }

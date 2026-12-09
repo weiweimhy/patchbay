@@ -21,9 +21,15 @@ import {
   applyReportedUsageToLiveSpeed,
   createLiveTokenSpeedSample,
   finalizeTurnSpeedRecord,
+  recordApprovalSpeedEvent,
+  recordToolCallSpeedEvent,
   type CompletedTurnSpeedRecord,
   type LiveTokenSpeedSample
 } from './tokenSpeedHelpers'
+
+function resolveEnvelopeTimestamp(ts: unknown): number {
+  return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : Date.now()
+}
 
 const MAX_STREAMING_WARNINGS = 100
 const MAX_TOOL_ARGS_CHARS = 4096
@@ -483,7 +489,12 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'turn.started': {
             localSendErrorBySession.delete(sessionId)
             void refreshWorkspace()
-            const startedAt = state.turnStartedAtBySession[sessionId] ?? Date.now()
+            const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
+            const prevStartedAt = state.turnStartedAtBySession[sessionId]
+            const startedAt =
+              prevStartedAt != null && Math.abs(eventTs - prevStartedAt) <= OPTIMISTIC_MATCH_CLOCK_SKEW_MS
+                ? Math.min(prevStartedAt, eventTs)
+                : eventTs
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -538,7 +549,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'text.delta': {
-            const now = Date.now()
+            const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -551,14 +562,14 @@ export function createChatStore(deps: ChatStoreDeps) {
                 [sessionId]: appendStreamTokenDelta(
                   state.liveSpeedBySession[sessionId],
                   event.text,
-                  now,
+                  eventTs,
                   state.turnStartedAtBySession[sessionId]
                 )
               }
             }
           }
           case 'thinking.delta': {
-            const now = Date.now()
+            const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -571,7 +582,7 @@ export function createChatStore(deps: ChatStoreDeps) {
                 [sessionId]: appendStreamTokenDelta(
                   state.liveSpeedBySession[sessionId],
                   event.text,
-                  now,
+                  eventTs,
                   state.turnStartedAtBySession[sessionId]
                 )
               }
@@ -615,6 +626,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               }
             }
           case 'tool.call': {
+            const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             const nextTools = [...currentStream.toolCalls]
             const idx = nextTools.findIndex((t) => t.callId === event.callId)
             const item: ChatToolCallItem = {
@@ -626,13 +638,24 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
             if (idx >= 0) nextTools[idx] = item
             else nextTools.push(item)
+            const updatedLiveSpeed = recordToolCallSpeedEvent(
+              state.liveSpeedBySession[sessionId],
+              event.callId,
+              event.status,
+              eventTs,
+              state.turnStartedAtBySession[sessionId]
+            )
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: { ...currentStream, toolCalls: nextTools }
-              }
+              },
+              liveSpeedBySession:
+                updatedLiveSpeed !== state.liveSpeedBySession[sessionId]
+                  ? { ...state.liveSpeedBySession, [sessionId]: updatedLiveSpeed }
+                  : state.liveSpeedBySession
             }
           }
           case 'warning': {
@@ -664,6 +687,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'approval.request': {
+            const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
             const existing = state.approvalsBySession[sessionId] ?? []
             const nextApproval: PendingApproval = {
@@ -672,8 +696,15 @@ export function createChatStore(deps: ChatStoreDeps) {
               kind: event.kind,
               summary: event.summary,
               rawPayload: event.rawPayload,
-              createdAt: envelope.timestamp
+              createdAt: eventTs
             }
+            const updatedLiveSpeed = recordApprovalSpeedEvent(
+              state.liveSpeedBySession[sessionId],
+              event.requestId,
+              'pending',
+              eventTs,
+              state.turnStartedAtBySession[sessionId]
+            )
             void refreshWorkspace()
             return {
               lastSeqBySession: nextLastSeq,
@@ -683,20 +714,36 @@ export function createChatStore(deps: ChatStoreDeps) {
                 [sessionId]: existing.some((a) => a.requestId === event.requestId)
                   ? existing
                   : [...existing, nextApproval]
-              }
+              },
+              liveSpeedBySession:
+                updatedLiveSpeed !== state.liveSpeedBySession[sessionId]
+                  ? { ...state.liveSpeedBySession, [sessionId]: updatedLiveSpeed }
+                  : state.liveSpeedBySession
             }
           }
           case 'approval.resolved': {
+            const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
             const existing = state.approvalsBySession[sessionId] ?? []
             const filtered = existing.filter((a) => a.requestId !== event.requestId)
+            const updatedLiveSpeed = recordApprovalSpeedEvent(
+              state.liveSpeedBySession[sessionId],
+              event.requestId,
+              'resolved',
+              eventTs,
+              state.turnStartedAtBySession[sessionId]
+            )
             void refreshWorkspace()
             return {
               lastSeqBySession: nextLastSeq,
               approvalsBySession: {
                 ...state.approvalsBySession,
                 [sessionId]: filtered
-              }
+              },
+              liveSpeedBySession:
+                updatedLiveSpeed !== state.liveSpeedBySession[sessionId]
+                  ? { ...state.liveSpeedBySession, [sessionId]: updatedLiveSpeed }
+                  : state.liveSpeedBySession
             }
           }
           case 'usage.updated': {
@@ -733,11 +780,12 @@ export function createChatStore(deps: ChatStoreDeps) {
           case 'turn.completed': {
             void get().loadSession(sessionId)
             void refreshWorkspace()
+            const completedAt = resolveEnvelopeTimestamp(envelope.timestamp)
             const completedSpeed = finalizeTurnSpeedRecord({
               live: state.liveSpeedBySession[sessionId],
               usage: event.usage,
               turnStartedAt: state.turnStartedAtBySession[sessionId],
-              completedAt: Date.now()
+              completedAt
             })
             return {
               lastSeqBySession: nextLastSeq,

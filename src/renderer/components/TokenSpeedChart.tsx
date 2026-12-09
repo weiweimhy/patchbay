@@ -281,6 +281,17 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
         parts.push(`TTFT ${formatSpeedDuration(snapshot.ttftMs)}`)
       }
       if (
+        snapshot.blockedWaitMs != null &&
+        snapshot.blockedWaitMs >= 500 &&
+        snapshot.modelElapsedMs != null &&
+        snapshot.elapsedMs != null
+      ) {
+        parts.push(
+          `模型 ${formatSpeedDuration(snapshot.modelElapsedMs)} · 工具/等待 ${formatSpeedDuration(
+            snapshot.blockedWaitMs
+          )} / 总计 ${formatSpeedDuration(snapshot.elapsedMs)}`
+        )
+      } else if (
         snapshot.activeOutputMs != null &&
         snapshot.elapsedMs != null &&
         snapshot.elapsedMs > snapshot.activeOutputMs + 500

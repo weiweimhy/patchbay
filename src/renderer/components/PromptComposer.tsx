@@ -327,15 +327,25 @@ const ComposerTokenSpeedCap: React.FC<{
   const speedTooltip = useMemo(() => {
     const parts: string[] = []
     if (snapshot.mode === 'live') {
+      const basisLabel =
+        snapshot.basis === 'model-elapsed'
+          ? '按模型净耗时估算（已扣除工具/审批等待）'
+          : snapshot.basis === 'total-duration'
+            ? '按当前累计耗时估算'
+            : '流式估算，回合结束后按模型上报精确修正'
       parts.push(
         snapshot.tokensPerSec != null
-          ? `实时输出速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（流式估算，回合结束后按模型上报精确修正）`
+          ? `实时输出速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（${basisLabel}）`
           : '正在接收流式输出，测算速度中…'
       )
     } else if (snapshot.mode === 'tool-paused') {
+      const basisLabel =
+        snapshot.basis === 'streaming'
+          ? '按流式生成段测算'
+          : '按模型净耗时测算（已扣除工具/审批）'
       parts.push(
         snapshot.tokensPerSec != null
-          ? `工具执行中（暂停计入生成耗时）· 当前速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}`
+          ? `工具执行中（暂停计入生成耗时）· 当前速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（${basisLabel}）`
           : '工具执行中，等待模型继续输出…'
       )
     } else if (snapshot.mode === 'waiting-first-token') {
@@ -348,10 +358,20 @@ const ComposerTokenSpeedCap: React.FC<{
         parts.push(`上轮 ${formatTokenSpeed(snapshot.lastTurnTokensPerSec)}`)
       }
     } else if (snapshot.mode === 'completed') {
+      const completedBasis =
+        snapshot.basis === 'streaming'
+          ? snapshot.estimated
+            ? '流式估算'
+            : '精确上报 · 流式耗时'
+          : snapshot.basis === 'model-elapsed'
+            ? snapshot.estimated
+              ? '估算 · 扣工具/审批'
+              : '精确上报 · 扣工具/审批'
+            : snapshot.estimated
+              ? '估算'
+              : '精确上报'
       parts.push(
-        `最近一轮输出速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}${
-          snapshot.estimated ? '（估算）' : '（精确上报）'
-        }`
+        `最近一轮输出速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（${completedBasis}）`
       )
     } else {
       parts.push('暂无可用耗时记录，发送新消息后将实时测算 Token 输出速度')
@@ -367,6 +387,15 @@ const ComposerTokenSpeedCap: React.FC<{
       parts.push(`首字延迟 (TTFT)：${formatSpeedDuration(snapshot.ttftMs)}`)
     }
     if (
+      snapshot.blockedWaitMs != null &&
+      snapshot.blockedWaitMs >= 500 &&
+      snapshot.modelElapsedMs != null &&
+      snapshot.elapsedMs != null
+    ) {
+      parts.push(
+        `模型耗时 ${formatSpeedDuration(snapshot.modelElapsedMs)} · 工具/等待 ${formatSpeedDuration(snapshot.blockedWaitMs)} / 总耗时 ${formatSpeedDuration(snapshot.elapsedMs)}`
+      )
+    } else if (
       snapshot.activeOutputMs != null &&
       snapshot.elapsedMs != null &&
       snapshot.elapsedMs > snapshot.activeOutputMs + 500
