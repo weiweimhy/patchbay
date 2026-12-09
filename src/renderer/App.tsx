@@ -14,6 +14,7 @@ import { LeftSidebar } from './components/LeftSidebar'
 import { OnboardingWizardModal } from './components/OnboardingWizardModal'
 import { RemoteHostConnectView, RemoteHostStatusBar } from './components/RemoteHostConnectView'
 import { RightWorkbench } from './components/RightWorkbench'
+import { RootErrorBoundary } from './components/RootErrorBoundary'
 import { SettingsModal } from './components/SettingsModal'
 import { StatusBar } from './components/StatusBar'
 import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './components/TerminalPanel'
@@ -769,50 +770,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     })
   }, [shouldSubscribeTerminal])
 
-  const sharedGlobalHosts = (
-    <>
-      <ContextMenuHost />
-      <ConfirmDialogHost />
-      <ToastHost />
-    </>
-  )
-
-  if (useMobileLayout) {
-    const canSwitchToDesktop = isLocalElectron || viewportWidth >= MOBILE_BREAKPOINT_PX
-    return (
-      <>
-        <MobilePwaShell
-          connectionState={effectiveConnectionState}
-          hostUrl={browserCredential?.baseUrl ?? effectiveConnectionState?.baseUrl ?? null}
-          deviceName={browserCredential?.deviceName ?? effectiveConnectionState?.deviceName ?? null}
-          isRemoteMode={!isLocalElectron}
-          canSwitchToDesktop={canSwitchToDesktop}
-          onSwitchToDesktop={() => setManualOverride('desktop')}
-          onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
-          onSignOut={onSignOut}
-          syncNotice={mobileSyncNotice}
-          onDismissSyncNotice={() => setMobileSyncNotice(null)}
-        />
-        {sharedGlobalHosts}
-      </>
-    )
-  }
-
-  if (isDetachedWorkbench) {
-    return (
-      <DetachedWorkbenchShell
-        requestedProjectId={launchParams.projectId}
-        globalHosts={sharedGlobalHosts}
-      />
-    )
-  }
-
-  const shellStyle = {
-    '--left-pane-w': leftCollapsed ? '0px' : `${effectiveLayout.leftWidth}px`,
-    '--right-pane-w': effectiveRightCollapsed ? '0px' : `${effectiveLayout.rightWidth}px`,
-    '--plugin-dock-w': `${effectiveLayout.pluginDockWidth}px`
-  } as React.CSSProperties
-
   const visibleInterruptedSessions = useMemo(
     () =>
       isLocalElectron && effectiveMode === 'local-ipc' && !isSecondaryWindow && !isDetachedWorkbench
@@ -880,6 +837,50 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     selectSession,
     refreshWorkspace
   ])
+
+  const sharedGlobalHosts = (
+    <>
+      <ContextMenuHost />
+      <ConfirmDialogHost />
+      <ToastHost />
+    </>
+  )
+
+  if (useMobileLayout) {
+    const canSwitchToDesktop = isLocalElectron || viewportWidth >= MOBILE_BREAKPOINT_PX
+    return (
+      <>
+        <MobilePwaShell
+          connectionState={effectiveConnectionState}
+          hostUrl={browserCredential?.baseUrl ?? effectiveConnectionState?.baseUrl ?? null}
+          deviceName={browserCredential?.deviceName ?? effectiveConnectionState?.deviceName ?? null}
+          isRemoteMode={!isLocalElectron}
+          canSwitchToDesktop={canSwitchToDesktop}
+          onSwitchToDesktop={() => setManualOverride('desktop')}
+          onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
+          onSignOut={onSignOut}
+          syncNotice={mobileSyncNotice}
+          onDismissSyncNotice={() => setMobileSyncNotice(null)}
+        />
+        {sharedGlobalHosts}
+      </>
+    )
+  }
+
+  if (isDetachedWorkbench) {
+    return (
+      <DetachedWorkbenchShell
+        requestedProjectId={launchParams.projectId}
+        globalHosts={sharedGlobalHosts}
+      />
+    )
+  }
+
+  const shellStyle = {
+    '--left-pane-w': leftCollapsed ? '0px' : `${effectiveLayout.leftWidth}px`,
+    '--right-pane-w': effectiveRightCollapsed ? '0px' : `${effectiveLayout.rightWidth}px`,
+    '--plugin-dock-w': `${effectiveLayout.pluginDockWidth}px`
+  } as React.CSSProperties
 
   const desktopShell = (
     <div className={`app-frame ${isResizing ? 'is-resizing' : ''}`}>
@@ -1009,23 +1010,23 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 export const App: React.FC = () => {
   const isLocalElectron = hasLocalIpcBridge()
 
-  if (!isLocalElectron) {
-    return (
-      <RemotePairingGate>
-        {({ wsTransport, connectionState, credential, onSignOut }) => (
-          <WorkspaceRuntimeView
-            isLocalElectron={false}
-            browserConnectionState={connectionState}
-            browserCredential={credential}
-            onBrowserRetryReconnect={async () => {
-              await wsTransport.connect()
-            }}
-            onSignOut={onSignOut}
-          />
-        )}
-      </RemotePairingGate>
-    )
-  }
+  const content = !isLocalElectron ? (
+    <RemotePairingGate>
+      {({ wsTransport, connectionState, credential, onSignOut }) => (
+        <WorkspaceRuntimeView
+          isLocalElectron={false}
+          browserConnectionState={connectionState}
+          browserCredential={credential}
+          onBrowserRetryReconnect={async () => {
+            await wsTransport.connect()
+          }}
+          onSignOut={onSignOut}
+        />
+      )}
+    </RemotePairingGate>
+  ) : (
+    <WorkspaceRuntimeView isLocalElectron={true} browserConnectionState={null} />
+  )
 
-  return <WorkspaceRuntimeView isLocalElectron={true} browserConnectionState={null} />
+  return <RootErrorBoundary>{content}</RootErrorBoundary>
 }

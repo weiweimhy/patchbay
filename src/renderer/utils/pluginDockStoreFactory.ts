@@ -74,16 +74,21 @@ function toStateMap(states: GlobalPluginState[]): Record<string, GlobalPluginSta
  * projects or sessions never unmounts, reloads, or reorders global plugins.
  */
 export function createPluginDockStore(dockTransport: PluginDockTransport) {
+  let generation = 0
+
   return create<PluginDockStoreState>((set, get) => {
     const persistDockSettings = async (nextDock: PluginDockSettings): Promise<void> => {
+      const gen = generation
       const normalized = normalizePluginDockSettings(nextDock)
       set({ dockSettings: normalized })
       try {
         const updated = await dockTransport.updateSettings({ pluginDock: normalized })
+        if (gen !== generation) return
         if (updated?.pluginDock) {
           set({ dockSettings: normalizePluginDockSettings(updated.pluginDock) })
         }
       } catch (err) {
+        if (gen !== generation) return
         set({ error: err instanceof Error ? err.message : String(err) })
       }
     }
@@ -99,6 +104,7 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       error: null,
 
       reset() {
+        generation += 1
         set({
           plugins: [],
           runtimeStates: {},
@@ -113,6 +119,7 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
 
       async bootstrap() {
         if (get().loading) return
+        const gen = generation
         set({ loading: true, error: null })
         try {
           const [plugins, states, settings] = await Promise.all([
@@ -120,6 +127,7 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
             dockTransport.getPluginRuntimeStates(),
             dockTransport.getSettings()
           ])
+          if (gen !== generation) return
           const normalizedDock = normalizePluginDockSettings(settings?.pluginDock)
           const resolvedActiveId = resolveActivePluginId(plugins, normalizedDock.activePluginId)
           set({
@@ -133,6 +141,7 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
             loading: false
           })
         } catch (err) {
+          if (gen !== generation) return
           set({
             loading: false,
             loaded: true,
@@ -142,11 +151,13 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       },
 
       async refresh() {
+        const gen = generation
         try {
           const [plugins, states] = await Promise.all([
             dockTransport.listGlobalPlugins(),
             dockTransport.getPluginRuntimeStates()
           ])
+          if (gen !== generation) return
           const currentDock = get().dockSettings
           const resolvedActiveId = resolveActivePluginId(plugins, currentDock.activePluginId)
           set({
@@ -158,11 +169,13 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
             }
           })
         } catch (err) {
+          if (gen !== generation) return
           set({ error: err instanceof Error ? err.message : String(err) })
         }
       },
 
       async selectPlugin(id) {
+        const gen = generation
         const { plugins, runtimeStates, dockSettings } = get()
         const plugin = plugins.find((p) => p.id === id)
         if (!plugin) return
@@ -186,15 +199,18 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
         if (!currentState || currentState.status !== 'active') {
           try {
             const nextState = await dockTransport.setPluginRuntimeStatus(id, 'active')
+            if (gen !== generation) return
             set((s) => ({
               runtimeStates: { ...s.runtimeStates, [id]: nextState }
             }))
           } catch (err) {
+            if (gen !== generation) return
             set({ error: err instanceof Error ? err.message : String(err) })
             return
           }
         }
 
+        if (gen !== generation) return
         await persistDockSettings({
           ...get().dockSettings,
           collapsed: false,
@@ -203,9 +219,11 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       },
 
       async activatePlugin(id) {
+        const gen = generation
         set({ error: null })
         try {
           const nextState = await dockTransport.setPluginRuntimeStatus(id, 'active')
+          if (gen !== generation) return null
           set((s) => ({
             runtimeStates: { ...s.runtimeStates, [id]: nextState }
           }))
@@ -216,24 +234,29 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
           })
           return nextState
         } catch (err) {
+          if (gen !== generation) return null
           set({ error: err instanceof Error ? err.message : String(err) })
           return null
         }
       },
 
       async hibernatePlugin(id) {
+        const gen = generation
         set({ error: null })
         try {
           const nextState = await dockTransport.setPluginRuntimeStatus(id, 'hibernated')
+          if (gen !== generation) return
           set((s) => ({
             runtimeStates: { ...s.runtimeStates, [id]: nextState }
           }))
         } catch (err) {
+          if (gen !== generation) return
           set({ error: err instanceof Error ? err.message : String(err) })
         }
       },
 
       async hibernateAllPlugins(collapseDock = true) {
+        const gen = generation
         set({ error: null })
         const activeIds = Object.values(get().runtimeStates)
           .filter((st) => st.status === 'active')
@@ -241,17 +264,21 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
 
         let count = 0
         for (const id of activeIds) {
+          if (gen !== generation) return count
           try {
             const nextState = await dockTransport.setPluginRuntimeStatus(id, 'hibernated')
+            if (gen !== generation) return count
             set((s) => ({
               runtimeStates: { ...s.runtimeStates, [id]: nextState }
             }))
             count += 1
           } catch (err) {
+            if (gen !== generation) return count
             set({ error: err instanceof Error ? err.message : String(err) })
           }
         }
 
+        if (gen !== generation) return count
         if (collapseDock && !get().dockSettings.collapsed) {
           await persistDockSettings({
             ...get().dockSettings,
@@ -293,9 +320,12 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       },
 
       async createPlugin(input, activateAfterCreate = true) {
+        const gen = generation
         set({ error: null })
         const created = await dockTransport.createGlobalPlugin(input)
+        if (gen !== generation) return created
         await get().refresh()
+        if (gen !== generation) return created
         if (activateAfterCreate && created.enabled) {
           await get().activatePlugin(created.id)
         }
@@ -303,9 +333,12 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       },
 
       async updatePlugin(id, patch) {
+        const gen = generation
         set({ error: null })
         const updated = await dockTransport.updateGlobalPlugin(id, patch)
+        if (gen !== generation) return updated
         await get().refresh()
+        if (gen !== generation) return updated
 
         const currentDock = get().dockSettings
         if (!updated.enabled && currentDock.activePluginId === id) {
@@ -315,16 +348,20 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       },
 
       async deletePlugin(id) {
+        const gen = generation
         set({ error: null })
         await dockTransport.deleteGlobalPlugin(id)
+        if (gen !== generation) return
         const currentDock = get().dockSettings
         await get().refresh()
+        if (gen !== generation) return
         if (currentDock.activePluginId === id) {
           await persistDockSettings({ ...get().dockSettings, activePluginId: null })
         }
       },
 
       async reorderPlugins(orderedIds) {
+        const gen = generation
         set({ error: null })
         // Optimistic sortOrder update in memory; runtimeStates & mounted <webview> instances stay untouched
         const current = get().plugins
@@ -339,15 +376,18 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
 
         try {
           await dockTransport.reorderGlobalPlugins(orderedIds)
+          if (gen !== generation) return
           const [plugins, states] = await Promise.all([
             dockTransport.listGlobalPlugins(),
             dockTransport.getPluginRuntimeStates()
           ])
+          if (gen !== generation) return
           set({
             plugins,
             runtimeStates: toStateMap(states)
           })
         } catch (err) {
+          if (gen !== generation) return
           set({ error: err instanceof Error ? err.message : String(err) })
           await get().refresh()
         }
@@ -370,6 +410,7 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
       },
 
       async runIdleHibernationCheck(nowTs = Date.now()) {
+        const gen = generation
         const { runtimeStates, dockSettings } = get()
         const focusedPluginId = dockSettings.collapsed ? null : dockSettings.activePluginId
         const expired = findIdlePluginsToHibernate(
@@ -380,8 +421,10 @@ export function createPluginDockStore(dockTransport: PluginDockTransport) {
         )
         const hibernated: string[] = []
         for (const id of expired) {
+          if (gen !== generation) return hibernated
           try {
             const nextState = await dockTransport.setPluginRuntimeStatus(id, 'hibernated')
+            if (gen !== generation) return hibernated
             set((s) => ({
               runtimeStates: { ...s.runtimeStates, [id]: nextState }
             }))

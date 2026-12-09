@@ -105,6 +105,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
   let unsubWsConn: (() => void) | null = null
   let unsubWsSnap: (() => void) | null = null
   let syncHideTimer: ReturnType<typeof setTimeout> | null = null
+  let switchGen = 0
 
   const clearSyncTimer = () => {
     if (syncHideTimer) {
@@ -270,6 +271,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           return false
         }
 
+        const gen = ++switchGen
         set({
           busy: true,
           connectingProfileId: profileId,
@@ -284,8 +286,15 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           autoConnect: true
         })
 
+        let switchedToRemote = false
         try {
           const initialState = await waitForInitialConnect(ws)
+
+          // Discard stale handshake if user switched to local or another host while connecting
+          if (gen !== switchGen) {
+            ws.dispose()
+            return false
+          }
 
           // Swap out any previous remote WS connection cleanly
           detachActiveWs()
@@ -295,6 +304,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           let sawSnapshotOnRecovery = false
 
           unsubWsSnap = ws.subscribeSnapshotSync((payload) => {
+            if (activeWs !== ws || gen !== switchGen) return
             sawSnapshotOnRecovery = true
             set({
               syncFeedback: {
@@ -308,7 +318,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           })
 
           unsubWsConn = ws.subscribeConnectionState((nextState) => {
-            if (activeWs !== ws) return
+            if (activeWs !== ws || gen !== switchGen) return
             const prevStatus = get().connectionState?.status
 
             if (
@@ -365,6 +375,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
 
           deps.setActiveTransport(ws, 'remote-ws')
           deps.resetWorkspaceStores()
+          switchedToRemote = true
 
           set({
             mode: 'remote-ws',
@@ -378,23 +389,65 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           })
 
           await deps.bootstrapWorkspace()
+          if (gen !== switchGen) {
+            return false
+          }
           return true
         } catch (err) {
-          ws.dispose()
+          if (gen !== switchGen) {
+            if (activeWs !== ws) {
+              ws.dispose()
+            }
+            return false
+          }
+          if (activeWs === ws) {
+            detachActiveWs()
+          } else {
+            ws.dispose()
+          }
+
           const message = err instanceof Error ? err.message : String(err)
-          if (isAuthInvalidError(err)) {
+          const authInvalid = isAuthInvalidError(err)
+          if (authInvalid) {
             const remaining = removeRemoteHostProfile(get().profiles, profile.id)
             persistProfiles(remaining)
+          }
+          const finalError = authInvalid
+            ? `${message}（已自动移除本机失效凭据，请重新输入一次性配对码）`
+            : message
+
+          if (switchedToRemote && deps.hasLocalIpc()) {
+            // Roll back transport and stores cleanly to local IPC so workspace is never stuck on a disposed WS
+            deps.setActiveTransport(deps.localTransport, 'local-ipc')
+            deps.resetWorkspaceStores()
             set({
+              mode: 'local-ipc',
+              activeProfileId: null,
+              connectionState: null,
+              syncFeedback: null,
               busy: false,
               connectingProfileId: null,
-              error: `${message}（已自动移除本机失效凭据，请重新输入一次性配对码）`
+              error: finalError
+            })
+            try {
+              await deps.bootstrapWorkspace()
+            } catch {
+              // Keep the original remote bootstrap failure message visible
+            }
+          } else if (switchedToRemote) {
+            set({
+              activeProfileId: null,
+              connectionState: null,
+              syncFeedback: null,
+              busy: false,
+              connectingProfileId: null,
+              error: finalError
             })
           } else {
             set({
               busy: false,
               connectingProfileId: null,
-              error: message
+              error: finalError
             })
           }
           return false
@@ -414,6 +467,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
 
       async switchToLocal(notice) {
         if (!deps.hasLocalIpc()) return
+        const gen = ++switchGen
         detachActiveWs()
         deps.setActiveTransport(deps.localTransport, 'local-ipc')
         deps.resetWorkspaceStores()
@@ -428,7 +482,13 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           error: null,
           lastNotice: notice ?? null
         })
-        await deps.bootstrapWorkspace()
+        try {
+          await deps.bootstrapWorkspace()
+        } catch (err) {
+          if (gen === switchGen) {
+            set({ error: err instanceof Error ? err.message : String(err) })
+          }
+        }
       },
 
       async removeProfile(profileId) {

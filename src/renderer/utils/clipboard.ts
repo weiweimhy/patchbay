@@ -79,7 +79,12 @@ function dataUrlToBlob(dataUrl: string, fallbackMime = 'image/png'): Blob | null
   const match = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/i)
   if (!match) return null
   const mime = match[1] || fallbackMime
-  const binary = atob(match[2]!)
+  let binary: string
+  try {
+    binary = atob(match[2]!)
+  } catch {
+    return null
+  }
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i)
@@ -182,6 +187,9 @@ export async function copyImageToClipboard(
   }
 
   const { pngDataUrl, pngBlob } = await convertDataUrlToPng(dataUrl)
+  if (!pngBlob) {
+    return false
+  }
 
   const nativeCopy = hostCopier ?? registeredNativeImageCopier ?? undefined
   if (nativeCopy) {

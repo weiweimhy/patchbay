@@ -16,8 +16,11 @@ import {
   createRemoteHostStore,
   type RemoteHostStoreState
 } from '../utils/remoteHostStoreFactory'
+import { clearComposerCatalogCache } from '../hooks/useComposerCatalog'
+import { useGlobalSearchStore } from '../utils/globalSearchStore'
 import { useChatStore } from './chatStore'
 import { useContextMenuStore } from './contextMenuStore'
+import { useDialogStore } from './dialogStore'
 import { usePluginDockStore } from './pluginDockStore'
 import { useWorkbenchStore } from './workbenchStore'
 import { useHandoffStore } from './handoffStore'
@@ -33,6 +36,9 @@ export function resetAllWorkspaceStores(): void {
   usePluginDockStore.getState().reset()
   useContextMenuStore.getState().closeMenu()
   useContextMenuStore.getState().dismissIdeToast()
+  useDialogStore.getState().reset()
+  useGlobalSearchStore.getState().resetTransient()
+  clearComposerCatalogCache()
 }
 
 export const useRemoteHostStore = createRemoteHostStore({

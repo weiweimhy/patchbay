@@ -78,6 +78,7 @@ interface PendingRpc {
 
 interface PendingReplay {
   sessionId: string
+  token: number
   resolve: () => void
   timer: ReturnType<typeof setTimeout>
   retry: () => void
@@ -85,6 +86,7 @@ interface PendingReplay {
 
 const WS_OPEN = 1
 const MAX_TRACKED_SESSIONS_DEFAULT = 200
+const MAX_BUFFERED_LIVE = 2048
 
 function defaultWebSocketFactory(url: string): WebSocketLike {
   if (typeof globalThis.WebSocket !== 'function') {
@@ -159,6 +161,8 @@ export class WebSocketTransport implements IPatchbayTransport {
   private readonly replayingSessions = new Set<string>()
   private readonly bufferedLiveBySession = new Map<string, EventEnvelope[]>()
   private readonly resyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly replayTokenBySession = new Map<string, number>()
+  private replayTokenSeq = 0
 
   private readonly visibilityHandler: (() => void) | null = null
 
@@ -227,7 +231,11 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   subscribeConnectionState(listener: (state: WsConnectionState) => void): () => void {
     this.connectionListeners.add(listener)
-    listener(this.getConnectionState())
+    try {
+      listener(this.getConnectionState())
+    } catch (err) {
+      console.error('[Patchbay][WebSocketTransport] connection listener error:', err)
+    }
     return () => {
       this.connectionListeners.delete(listener)
     }
@@ -254,10 +262,7 @@ export class WebSocketTransport implements IPatchbayTransport {
     while (this.lastSeqBySession.size > this.maxTrackedSessions) {
       const oldestKey = this.lastSeqBySession.keys().next().value
       if (oldestKey === undefined) break
-      this.cursorEpochs.delete(oldestKey)
-      this.lastSeqBySession.delete(oldestKey)
-      this.replayingSessions.delete(oldestKey)
-      this.bufferedLiveBySession.delete(oldestKey)
+      this.untrackSession(oldestKey)
     }
   }
 
@@ -267,6 +272,8 @@ export class WebSocketTransport implements IPatchbayTransport {
       clearTimeout(timer)
       this.resyncTimers.delete(sessionId)
     }
+    this.clearSessionPendingReplays(sessionId)
+    this.replayTokenBySession.delete(sessionId)
     this.cursorEpochs.delete(sessionId)
     this.lastSeqBySession.delete(sessionId)
     this.replayingSessions.delete(sessionId)
@@ -342,27 +349,73 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.lastSeqBySession.clear()
     this.replayingSessions.clear()
     this.bufferedLiveBySession.clear()
+    this.replayTokenBySession.clear()
   }
 
   sendPingNow(): void {
     if (this.state.status !== 'connected' || !this.ws || this.ws.readyState !== WS_OPEN) return
     if (this.pongTimeoutTimer) return
-    this.sendFrame({ type: 'ping', ts: Date.now() })
+    const socket = this.ws
+    if (!this.trySendFrame({ type: 'ping', ts: Date.now() })) {
+      this.forceCloseAndReconnect(socket, 4000, '心跳发送失败，正在尝试重连主机')
+      return
+    }
     this.pongTimeoutTimer = setTimeout(() => {
       this.pongTimeoutTimer = null
       this.missedPongs += 1
       if (this.missedPongs >= this.maxMissedPongs) {
-        const socket = this.ws
-        if (socket) {
+        const currentSocket = this.ws
+        if (currentSocket) {
           this.updateState({ lastError: '心跳超时，正在尝试重连主机' })
-          try {
-            socket.close(4000, 'Heartbeat timeout')
-          } catch {
-            this.handleSocketClose(socket, 4000, 'Heartbeat timeout')
-          }
+          this.forceCloseAndReconnect(currentSocket, 4000, 'Heartbeat timeout')
         }
       }
     }, this.heartbeatTimeoutMs)
+  }
+
+  private forceCloseAndReconnect(socket: WebSocketLike, code: number, reason: string): void {
+    if (this.ws !== socket) return
+    // Detach callbacks before closing so half-open sockets stuck in CLOSING never hang or double-fire
+    this.detachSocketHandlers(socket)
+    try {
+      socket.close(code, reason)
+    } catch {
+      // Ignore close errors on half-open sockets
+    }
+    this.handleSocketClose(socket, code, reason)
+  }
+
+  private clearSessionPendingReplays(sessionId: string): void {
+    for (const [id, entry] of [...this.pendingReplays.entries()]) {
+      if (entry.sessionId !== sessionId) continue
+      this.pendingReplays.delete(id)
+      clearTimeout(entry.timer)
+      entry.resolve()
+    }
+  }
+
+  private mergeBufferedLive(
+    existing?: EventEnvelope[],
+    incoming?: EventEnvelope[],
+    floorSeq = 0
+  ): EventEnvelope[] {
+    const bySeq = new Map<number, EventEnvelope>()
+    if (existing) {
+      for (const env of existing) {
+        if (env.seq > floorSeq && !bySeq.has(env.seq)) {
+          bySeq.set(env.seq, env)
+        }
+      }
+    }
+    if (incoming) {
+      for (const env of incoming) {
+        if (env.seq > floorSeq && !bySeq.has(env.seq)) {
+          bySeq.set(env.seq, env)
+        }
+      }
+    }
+    const sorted = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+    return sorted.length > MAX_BUFFERED_LIVE ? sorted.slice(0, MAX_BUFFERED_LIVE) : sorted
   }
 
   async syncTrackedSessions(): Promise<void> {
@@ -382,15 +435,25 @@ export class WebSocketTransport implements IPatchbayTransport {
       clearTimeout(prevResync)
       this.resyncTimers.delete(sessionId)
     }
+    this.clearSessionPendingReplays(sessionId)
+
     const id = `replay-${++this.requestCounter}`
+    const token = ++this.replayTokenSeq
+    this.replayTokenBySession.set(sessionId, token)
     this.replayingSessions.add(sessionId)
     this.cursorEpochs.set(sessionId, epoch)
-    const buffer: EventEnvelope[] = []
-    this.bufferedLiveBySession.set(sessionId, buffer)
-    return new Promise(resolve => {
+    const floorSeq = this.lastSeqBySession.get(sessionId) ?? 0
+    const mergedBuffer = this.mergeBufferedLive(
+      this.bufferedLiveBySession.get(sessionId),
+      undefined,
+      floorSeq
+    )
+    this.bufferedLiveBySession.set(sessionId, mergedBuffer)
+
+    return new Promise((resolve) => {
       const retry = () => {
         this.pendingReplays.delete(id)
-        if (this.bufferedLiveBySession.get(sessionId) !== buffer) {
+        if (this.replayTokenBySession.get(sessionId) !== token) {
           resolve()
           return
         }
@@ -407,7 +470,8 @@ export class WebSocketTransport implements IPatchbayTransport {
                 !this.disposed &&
                 !this.manualDisconnect &&
                 this.state.status === 'connected' &&
-                this.replayingSessions.has(sessionId)
+                this.replayingSessions.has(sessionId) &&
+                this.replayTokenBySession.get(sessionId) === token
               ) {
                 void this.replaySession(sessionId, epoch, 0, backoffStep + 1)
               }
@@ -420,8 +484,24 @@ export class WebSocketTransport implements IPatchbayTransport {
         resolve(this.replaySession(sessionId, epoch, attempt + 1, backoffStep))
       }
       const timer = setTimeout(retry, this.rpcTimeoutMs)
-      this.pendingReplays.set(id, { sessionId, resolve, timer, retry })
-      this.sendFrame({ type: 'replay.req', id, sessionId, afterSeq: this.lastSeqBySession.get(sessionId) ?? 0, hostEpochId: epoch })
+      this.pendingReplays.set(id, { sessionId, token, resolve, timer, retry })
+      if (
+        !this.trySendFrame({
+          type: 'replay.req',
+          id,
+          sessionId,
+          afterSeq: this.lastSeqBySession.get(sessionId) ?? 0,
+          hostEpochId: epoch
+        })
+      ) {
+        clearTimeout(timer)
+        this.pendingReplays.delete(id)
+        if (this.ws && this.ws.readyState === WS_OPEN) {
+          retry()
+        } else {
+          resolve()
+        }
+      }
     })
   }
 
@@ -462,12 +542,16 @@ export class WebSocketTransport implements IPatchbayTransport {
     socket.onopen = () => {
       if (this.ws !== socket || this.disposed) return
       this.updateState({ status: 'authenticating', lastError: null })
-      this.sendFrame({
-        type: 'auth.hello',
-        token: this.token,
-        clientKind: this.clientKind,
-        ...(this.clientVersion ? { clientVersion: this.clientVersion } : {})
-      })
+      if (
+        !this.trySendFrame({
+          type: 'auth.hello',
+          token: this.token,
+          clientKind: this.clientKind,
+          ...(this.clientVersion ? { clientVersion: this.clientVersion } : {})
+        })
+      ) {
+        this.forceCloseAndReconnect(socket, 1006, '鉴权握手发送失败')
+      }
     }
 
     socket.onmessage = (ev) => {
@@ -604,6 +688,15 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.ws.send(JSON.stringify(frame))
   }
 
+  private trySendFrame(frame: GatewayClientFrame): boolean {
+    try {
+      this.sendFrame(frame)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   private handleServerFrame(frame: GatewayServerFrame): void {
     switch (frame.type) {
       case 'auth.ok': {
@@ -624,10 +717,10 @@ export class WebSocketTransport implements IPatchbayTransport {
         this.startHeartbeat()
 
         if (this.sessionListeners.size > 0) {
-          this.sendFrame({ type: 'sub.sessions', subscribe: true })
+          this.trySendFrame({ type: 'sub.sessions', subscribe: true })
         }
         if (this.terminalListeners.size > 0 && frame.policy.allowRemoteTerminal) {
-          this.sendFrame({ type: 'sub.terminal', subscribe: true })
+          this.trySendFrame({ type: 'sub.terminal', subscribe: true })
         }
 
         if (shouldReplay && this.lastSeqBySession.size > 0) {
@@ -693,8 +786,12 @@ export class WebSocketTransport implements IPatchbayTransport {
         return
       }
       case 'event.terminal': {
-        for (const listener of this.terminalListeners) {
-          listener(frame.event)
+        for (const listener of [...this.terminalListeners]) {
+          try {
+            listener(frame.event)
+          } catch (err) {
+            console.error('[Patchbay][WebSocketTransport] terminal listener error:', err)
+          }
         }
         return
       }
@@ -709,7 +806,11 @@ export class WebSocketTransport implements IPatchbayTransport {
     const { sessionId, seq } = envelope
     if (this.replayingSessions.has(sessionId)) {
       const buf = this.bufferedLiveBySession.get(sessionId)
-      if (buf && buf.length < 2048) buf.push(envelope)
+      if (buf && buf.length < MAX_BUFFERED_LIVE) {
+        if (!buf.some((item) => item.seq === seq)) {
+          buf.push(envelope)
+        }
+      }
       return
     }
     this.trackSession(sessionId, 0)
@@ -718,7 +819,10 @@ export class WebSocketTransport implements IPatchbayTransport {
     if (seq > prevSeq + 1) {
       const epoch = this.cursorEpochs.get(sessionId) ?? this.state.hostEpochId ?? ''
       void this.replaySession(sessionId, epoch, 0)
-      this.bufferedLiveBySession.get(sessionId)?.push(envelope)
+      const buf = this.bufferedLiveBySession.get(sessionId)
+      if (buf && buf.length < MAX_BUFFERED_LIVE && !buf.some((item) => item.seq === seq)) {
+        buf.push(envelope)
+      }
       return
     }
     this.lastSeqBySession.set(sessionId, seq)
@@ -732,31 +836,43 @@ export class WebSocketTransport implements IPatchbayTransport {
     clearTimeout(pending.timer)
 
     const { sessionId } = res
-    const buffered = this.bufferedLiveBySession.get(sessionId) ?? []
+    const token = pending.token
+    if (this.replayTokenBySession.get(sessionId) !== token) {
+      pending.resolve()
+      return
+    }
 
     if (res.snapshotRequired) {
       // Keep buffering live frames until the store receives the snapshot.
-      // Disconnect/untrack replaces or drops this buffer, invalidating stale RPC results.
+      // Disconnect/untrack/new replay advances or clears replayTokenBySession, invalidating stale RPC results.
       void this.readSnapshot(sessionId, res.hostEpochId, res.latestSeq, res.reason ?? 'window-evicted')
-        .then(payload => {
-          if (this.bufferedLiveBySession.get(sessionId) !== buffered) return
+        .then((payload) => {
+          if (this.replayTokenBySession.get(sessionId) !== token) return
           this.cursorEpochs.set(sessionId, res.hostEpochId)
           this.lastSeqBySession.set(sessionId, res.latestSeq)
-          for (const listener of this.snapshotListeners) listener(payload)
-          this.finishBufferedReplay(sessionId)
+          for (const listener of [...this.snapshotListeners]) {
+            try {
+              listener(payload)
+            } catch (err) {
+              console.error('[Patchbay][WebSocketTransport] snapshot listener error:', err)
+            }
+          }
+          this.finishBufferedReplay(sessionId, res.hostEpochId)
         })
         .then(pending.resolve, pending.retry)
       return
     }
 
+    const buffered = this.bufferedLiveBySession.get(sessionId) ?? []
     this.cursorEpochs.set(sessionId, res.hostEpochId)
     this.bufferedLiveBySession.delete(sessionId)
     this.replayingSessions.delete(sessionId)
     const prevSeq = this.lastSeqBySession.get(sessionId) ?? 0
-    this.drainEnvelopesInOrder(sessionId, [...res.events, ...buffered], prevSeq)
+    const remaining = this.drainEnvelopesInOrder(sessionId, [...res.events, ...buffered], prevSeq)
     const currentSeq = this.lastSeqBySession.get(sessionId) ?? 0
-    if (res.latestSeq > currentSeq) {
-      this.bufferedLiveBySession.set(sessionId, buffered)
+    if (res.latestSeq > currentSeq || remaining.length > 0) {
+      const retained = this.mergeBufferedLive(remaining, buffered, currentSeq)
+      this.bufferedLiveBySession.set(sessionId, retained)
       this.replayingSessions.add(sessionId)
       pending.retry()
       return
@@ -764,30 +880,60 @@ export class WebSocketTransport implements IPatchbayTransport {
     pending.resolve()
   }
 
-  private finishBufferedReplay(sessionId: string): void {
+  private finishBufferedReplay(sessionId: string, hostEpochId?: string): void {
     const buffered = this.bufferedLiveBySession.get(sessionId) ?? []
     this.bufferedLiveBySession.delete(sessionId)
     this.replayingSessions.delete(sessionId)
     const prevSeq = this.lastSeqBySession.get(sessionId) ?? 0
-    this.drainEnvelopesInOrder(sessionId, buffered, prevSeq)
+    const remaining = this.drainEnvelopesInOrder(sessionId, buffered, prevSeq)
+    if (
+      remaining.length > 0 &&
+      !this.disposed &&
+      !this.manualDisconnect &&
+      this.ws &&
+      this.lastSeqBySession.has(sessionId)
+    ) {
+      this.bufferedLiveBySession.set(sessionId, remaining)
+      this.replayingSessions.add(sessionId)
+      const epoch = hostEpochId ?? this.cursorEpochs.get(sessionId) ?? this.state.hostEpochId ?? ''
+      void this.replaySession(sessionId, epoch, 0)
+    }
   }
 
-  private drainEnvelopesInOrder(sessionId: string, envelopes: EventEnvelope[], floorSeq: number): void {
-    if (envelopes.length === 0) return
-    const sorted = [...envelopes].sort((a, b) => a.seq - b.seq)
+  private drainEnvelopesInOrder(
+    sessionId: string,
+    envelopes: EventEnvelope[],
+    floorSeq: number
+  ): EventEnvelope[] {
+    if (envelopes.length === 0) return []
+    const bySeq = new Map<number, EventEnvelope>()
+    for (const env of envelopes) {
+      if (!bySeq.has(env.seq)) bySeq.set(env.seq, env)
+    }
+    const sorted = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
     let cursor = Math.max(floorSeq, this.lastSeqBySession.get(sessionId) ?? 0)
-    for (const env of sorted) {
+    let gapIndex = -1
+    for (let i = 0; i < sorted.length; i++) {
+      const env = sorted[i]!
       if (env.seq <= cursor) continue
-      if (env.seq !== cursor + 1) break
+      if (env.seq !== cursor + 1) {
+        gapIndex = i
+        break
+      }
       cursor = env.seq
       this.lastSeqBySession.set(sessionId, cursor)
       this.dispatchSessionEnvelope(env)
     }
+    return gapIndex >= 0 ? sorted.slice(gapIndex) : []
   }
 
   private dispatchSessionEnvelope(envelope: EventEnvelope): void {
-    for (const listener of this.sessionListeners) {
-      listener(envelope)
+    for (const listener of [...this.sessionListeners]) {
+      try {
+        listener(envelope)
+      } catch (err) {
+        console.error('[Patchbay][WebSocketTransport] session listener error:', err)
+      }
     }
   }
 
@@ -873,6 +1019,7 @@ export class WebSocketTransport implements IPatchbayTransport {
     // the last live frame received ahead of an unfinished replay/snapshot.
     this.replayingSessions.clear()
     this.bufferedLiveBySession.clear()
+    this.replayTokenBySession.clear()
   }
 
   private settleReadyResolve(state: WsConnectionState): void {
@@ -894,8 +1041,12 @@ export class WebSocketTransport implements IPatchbayTransport {
   private updateState(patch: Partial<WsConnectionState>): void {
     this.state = { ...this.state, ...patch }
     const snapshot = this.getConnectionState()
-    for (const listener of this.connectionListeners) {
-      listener(snapshot)
+    for (const listener of [...this.connectionListeners]) {
+      try {
+        listener(snapshot)
+      } catch (err) {
+        console.error('[Patchbay][WebSocketTransport] connection listener error:', err)
+      }
     }
   }
 
@@ -1124,7 +1275,7 @@ export class WebSocketTransport implements IPatchbayTransport {
     const wasEmpty = this.sessionListeners.size === 0
     this.sessionListeners.add(listener)
     if (wasEmpty && this.state.status === 'connected' && this.ws?.readyState === WS_OPEN) {
-      this.sendFrame({ type: 'sub.sessions', subscribe: true })
+      this.trySendFrame({ type: 'sub.sessions', subscribe: true })
     }
     return () => {
       this.sessionListeners.delete(listener)
@@ -1348,7 +1499,7 @@ export class WebSocketTransport implements IPatchbayTransport {
       this.state.policy?.allowRemoteTerminal &&
       this.ws?.readyState === WS_OPEN
     ) {
-      this.sendFrame({ type: 'sub.terminal', subscribe: true })
+      this.trySendFrame({ type: 'sub.terminal', subscribe: true })
     }
     return () => {
       this.terminalListeners.delete(listener)

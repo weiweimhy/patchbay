@@ -480,25 +480,70 @@ export function createDesktopGatewaySocket(url: string): WebSocketLike {
   const api = window.patchbayApi
   const id = crypto.randomUUID()
   let readyState = 0
+  let closeSent = false
   const socket: WebSocketLike = {
-    get readyState() { return readyState },
-    onopen: null, onclose: null, onmessage: null, onerror: null,
-    send(data) { void api.invoke('remoteSocketSend', id, data).catch(fail) },
-    close() { readyState = 2; void api.invoke('remoteSocketClose', id).catch(fail) }
+    get readyState() {
+      return readyState
+    },
+    onopen: null,
+    onclose: null,
+    onmessage: null,
+    onerror: null,
+    send(data) {
+      if (readyState !== 1) return
+      void api.invoke('remoteSocketSend', id, data).catch(fail)
+    },
+    close() {
+      if (readyState >= 2) return
+      readyState = 2
+      closeSent = true
+      void api.invoke('remoteSocketClose', id).catch(fail)
+    }
   }
   function fail(error: unknown) {
     if (readyState === 3) return
     unsubscribe()
     readyState = 3
-    socket.onerror?.(error)
-    socket.onclose?.({ code: 1006 })
+    if (!closeSent) {
+      closeSent = true
+      void api.invoke('remoteSocketClose', id).catch(() => {})
+    }
+    try {
+      socket.onerror?.(error)
+    } catch {
+      // Ignore user error handler exceptions
+    }
+    try {
+      socket.onclose?.({ code: 1006 })
+    } catch {
+      // Ignore user close handler exceptions
+    }
   }
-  const unsubscribe = api.onRemoteSocket(event => {
+  const unsubscribe = api.onRemoteSocket((event) => {
     if (event.id !== id) return
-    if (event.type === 'open') { readyState = 1; socket.onopen?.({}) }
-    if (event.type === 'message') socket.onmessage?.({ data: event.data })
-    if (event.type === 'error') socket.onerror?.({})
-    if (event.type === 'close') { readyState = 3; unsubscribe(); socket.onclose?.(event) }
+    if (event.type === 'open') {
+      if (readyState !== 0) return
+      readyState = 1
+      socket.onopen?.({})
+      return
+    }
+    if (event.type === 'message') {
+      if (readyState !== 1) return
+      socket.onmessage?.({ data: event.data })
+      return
+    }
+    if (event.type === 'error') {
+      if (readyState === 3) return
+      socket.onerror?.({})
+      return
+    }
+    if (event.type === 'close') {
+      if (readyState === 3) return
+      readyState = 3
+      closeSent = true
+      unsubscribe()
+      socket.onclose?.(event)
+    }
   })
   void api.invoke('remoteSocketOpen', id, url).catch(fail)
   return socket
@@ -506,5 +551,10 @@ export function createDesktopGatewaySocket(url: string): WebSocketLike {
 
 export async function pairDesktopGateway(baseUrl: string, code: string, deviceName: string): Promise<Response> {
   const result = await invoke<{ status: number; body: unknown }>('remoteHostPair', baseUrl, code, deviceName)
-  return new Response(JSON.stringify(result.body), { status: result.status })
+  const rawStatus = typeof result?.status === 'number' ? Math.trunc(result.status) : NaN
+  const status = Number.isInteger(rawStatus) && rawStatus >= 200 && rawStatus <= 599 ? rawStatus : 502
+  return new Response(JSON.stringify(result?.body ?? {}), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  })
 }

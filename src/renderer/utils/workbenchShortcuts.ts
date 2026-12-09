@@ -57,6 +57,12 @@ export function resolveWorkbenchSubTabAction(
     return null
   }
 
+  // Scope guard: never hijack shortcuts when focus is outside the workbench/body and terminal
+  // (e.g., left sidebar search, main chat composer, or side-chat input).
+  if (!targetInWorkbenchOrBody && !targetInTerminal) {
+    return null
+  }
+
   const cfg = resolveEffectiveShortcuts(input.shortcuts)
   const inNonTerminalEditable = targetInEditable && !targetInTerminal
 
@@ -72,6 +78,7 @@ export function resolveWorkbenchSubTabAction(
 
   const indexTarget = resolveTabIndexJumpFromEvent(cfg.tabIndexModifier, event)
   if (indexTarget !== null) {
+    if (inNonTerminalEditable) return null
     return { type: 'tab-index', target: indexTarget }
   }
 
@@ -79,7 +86,7 @@ export function resolveWorkbenchSubTabAction(
     // tabClose closes Diff / Preview tabs only; Terminal has its own dedicated terminalCloseTab
     // so Ctrl+W remains 100% available to Shell/Readline backward-kill-word inside Terminal.
     if (surface !== 'diff') return null
-    if (targetInTerminal) return null
+    if (targetInTerminal || inNonTerminalEditable) return null
     return { type: 'tab-close' }
   }
 

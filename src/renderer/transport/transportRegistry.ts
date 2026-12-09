@@ -25,6 +25,19 @@ let unsubActiveSession: (() => void) | null = null
 let unsubActiveTerminal: (() => void) | null = null
 let unsubActiveDesktop: (() => void) | null = null
 
+function notifyListeners<T>(
+  listeners: ReadonlySet<(payload: T) => void>,
+  payload: T
+): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(payload)
+    } catch (err) {
+      console.error('[Patchbay][transportRegistry] listener error:', err)
+    }
+  }
+}
+
 function bindEventMultiplexers(target: IPatchbayTransport): void {
   unsubActiveSession?.()
   unsubActiveSession = null
@@ -35,23 +48,17 @@ function bindEventMultiplexers(target: IPatchbayTransport): void {
 
   if (sessionListeners.size > 0) {
     unsubActiveSession = target.subscribeSessionEvents((envelope) => {
-      for (const listener of sessionListeners) {
-        listener(envelope)
-      }
+      notifyListeners(sessionListeners, envelope)
     })
   }
   if (terminalListeners.size > 0) {
     unsubActiveTerminal = target.subscribeTerminalEvents((event) => {
-      for (const listener of terminalListeners) {
-        listener(event)
-      }
+      notifyListeners(terminalListeners, event)
     })
   }
   if (desktopListeners.size > 0 && target.subscribeDesktopEvents) {
     unsubActiveDesktop = target.subscribeDesktopEvents((event) => {
-      for (const listener of desktopListeners) {
-        listener(event)
-      }
+      notifyListeners(desktopListeners, event)
     })
   }
 }
@@ -72,9 +79,7 @@ export function setActiveTransport(next: IPatchbayTransport, mode: TransportMode
   currentMode = mode
   bindEventMultiplexers(next)
   const info: TransportChangeInfo = { transport: next, mode }
-  for (const listener of changeListeners) {
-    listener(info)
-  }
+  notifyListeners(changeListeners, info)
 }
 
 export function subscribeTransportChange(listener: TransportChangeListener): () => void {
@@ -89,9 +94,7 @@ function subscribeSessionEventsProxied(listener: SessionListener): () => void {
   sessionListeners.add(listener)
   if (wasEmpty && currentTransport && !unsubActiveSession) {
     unsubActiveSession = currentTransport.subscribeSessionEvents((envelope) => {
-      for (const fn of sessionListeners) {
-        fn(envelope)
-      }
+      notifyListeners(sessionListeners, envelope)
     })
   }
   return () => {
@@ -108,9 +111,7 @@ function subscribeTerminalEventsProxied(listener: TerminalListener): () => void 
   terminalListeners.add(listener)
   if (wasEmpty && currentTransport && !unsubActiveTerminal) {
     unsubActiveTerminal = currentTransport.subscribeTerminalEvents((event) => {
-      for (const fn of terminalListeners) {
-        fn(event)
-      }
+      notifyListeners(terminalListeners, event)
     })
   }
   return () => {
@@ -127,9 +128,7 @@ function subscribeDesktopEventsProxied(listener: DesktopListener): () => void {
   desktopListeners.add(listener)
   if (wasEmpty && currentTransport?.subscribeDesktopEvents && !unsubActiveDesktop) {
     unsubActiveDesktop = currentTransport.subscribeDesktopEvents((event) => {
-      for (const fn of desktopListeners) {
-        fn(event)
-      }
+      notifyListeners(desktopListeners, event)
     })
   }
   return () => {

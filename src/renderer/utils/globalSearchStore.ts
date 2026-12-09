@@ -200,6 +200,7 @@ export interface GlobalSearchStoreState {
   clearHistory(): void
   requestJump(target: Omit<GlobalSearchJumpTarget, 'nonce'>): number
   consumeJump(nonce: number): void
+  resetTransient(): void
 }
 
 let nextJumpNonce = 1
@@ -258,6 +259,10 @@ export function createGlobalSearchStore(storage?: GlobalSearchStorageLike | null
       if (current && current.nonce === nonce) {
         set({ pendingJump: null })
       }
+    },
+
+    resetTransient() {
+      set({ open: false, initialQuery: '', pendingJump: null })
     }
   }))
 }
