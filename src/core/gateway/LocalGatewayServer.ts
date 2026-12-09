@@ -172,7 +172,9 @@ export class LocalGatewayServer {
     if (route === '/api/pair/exchange' && req.method === 'POST') {
       const remoteAddr = req.socket.remoteAddress ?? null
       const fail = (code: number) => {
-        this.options.policyGuard.writeAudit({ event: code === 429 ? 'pair.rate_limited' : 'pair.failed', remoteAddr, allowed: false })
+        try {
+          this.options.policyGuard.writeAudit({ event: code === 429 ? 'pair.rate_limited' : 'pair.failed', remoteAddr, allowed: false })
+        } catch { /* Never break HTTP response on audit log I/O failure */ }
         json(res, code, { error: http.STATUS_CODES[code] })
       }
       const chunks: Buffer[] = []
@@ -191,7 +193,9 @@ export class LocalGatewayServer {
       })
       if (!result.ok) return fail(result.rateLimited ? 429 : 401)
       const { deviceId, deviceName, deviceKind, token } = result
-      this.options.policyGuard.writeAudit({ event: 'pair.success', deviceId, deviceKind, remoteAddr, allowed: true })
+      try {
+        this.options.policyGuard.writeAudit({ event: 'pair.success', deviceId, deviceKind, remoteAddr, allowed: true })
+      } catch { /* Never break pair response on audit log I/O failure */ }
       this.emitDeviceSecurityEvent({
         kind: 'device.paired',
         deviceId,
@@ -275,19 +279,34 @@ export class LocalGatewayServer {
   }
 
   private authError(conn: Connection, code: GatewayAuthErrorCode, closeCode: number, deviceId?: string): void {
-    clearTimeout(conn.timer)
+    this.release(conn)
     try {
       this.audit(conn, { event: 'auth.err', allowed: false, reason: code, deviceId })
       send(conn.ws, { type: 'auth.err', code, message: code })
     } catch {
       // Even an unwritable audit volume must not leave the connection open.
       conn.ws.terminate()
-    } finally { conn.ws.close(closeCode, code) }
+      return
+    }
+    conn.ws.close(closeCode, code)
+    const fallback = setTimeout(() => {
+      try {
+        conn.ws.terminate()
+      } catch {
+        // Ignore termination race if socket already closed
+      }
+    }, 100)
+    fallback.unref?.()
+    conn.ws.once('close', () => clearTimeout(fallback))
   }
 
   private audit(conn: Connection, entry: Omit<RemoteAuditEntry, 'ts'>): void {
-    this.options.policyGuard.writeAudit({ deviceId: conn.device?.id, deviceKind: conn.device?.deviceKind,
-      remoteAddr: conn.remoteAddr, ...entry })
+    try {
+      this.options.policyGuard.writeAudit({ deviceId: conn.device?.id, deviceKind: conn.device?.deviceKind,
+        remoteAddr: conn.remoteAddr, ...entry })
+    } catch {
+      // Never let audit log I/O faults break active RPC or auth responses
+    }
   }
 
   private async handleFrame(conn: Connection, frame: GatewayClientFrame): Promise<void> {
@@ -340,7 +359,17 @@ export class LocalGatewayServer {
     const start = Date.now()
     const rawInput = object(frame.args[0]) ? frame.args[0] : {}
     let inheritedMode
+    let activeTurnContext
     if (method === 'sendPrompt' && typeof rawInput.sessionId === 'string') inheritedMode = core.repo.getSession(rawInput.sessionId)?.mode
+    if (method === 'steerSession' && typeof rawInput.sessionId === 'string') {
+      const ctx = core.getActiveTurnPolicyContext(rawInput.sessionId)
+      inheritedMode = ctx.sessionMode
+      activeTurnContext = {
+        active: ctx.active,
+        turnMode: ctx.turnMode,
+        forceApproval: ctx.forceApproval
+      }
+    }
     if (rawInput.mode == null) {
       if (method === 'createSession') {
         const project =
@@ -354,7 +383,14 @@ export class LocalGatewayServer {
         inheritedMode = core.repo.getSession(rawInput.sourceSessionId)?.mode
       }
     }
-    const verdict = policyGuard.evaluateRpc(method, frame.args, this.config, conn.device!.deviceKind, inheritedMode)
+    const verdict = policyGuard.evaluateRpc(
+      method,
+      frame.args,
+      this.config,
+      conn.device!.deviceKind,
+      inheritedMode,
+      activeTurnContext
+    )
     const { args, level } = verdict
     const input = object(args[0]) ? args[0] : {}
     const entry: Omit<RemoteAuditEntry, 'ts'> = { event: 'rpc', level, method, allowed: verdict.allowed }

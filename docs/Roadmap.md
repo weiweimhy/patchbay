@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 R1.F1d`（`R1.F1c` Core `PatchbayCore`/看门狗/备份还原/TTL 10 项核心缺陷已修复并补回归单测，看板 `Open P0=4`、`Open P1-Core=35`、`fixed-pending-verify=29`、`Open P1-NonCore=11`、`deferred-p2=15`）
-- **最新交接与增量基线**：[handoff/R1.F1c-core-lifecycle-watchdog-backup-ttl-fixes.md](handoff/R1.F1c-core-lifecycle-watchdog-backup-ttl-fixes.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.F1d`–`R.FINAL`。
+- **当前阶段**：`待启动 R1.F2`（`R1.F1d` Core 远端网关/Diff/VCS/附件路径与安全测试守卫 10 项核心缺陷已修复并补回归单测，Main/Shared/Core/工程层全部 39 项核心缺陷已清零待复审，看板 `Open P0=2`、`Open P1-Core=27`、`fixed-pending-verify=39`、`Open P1-NonCore=11`、`deferred-p2=15`）
+- **最新交接与增量基线**：[handoff/R1.F1d-core-gateway-diff-vcs-and-security-tests.md](handoff/R1.F1d-core-gateway-diff-vcs-and-security-tests.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.F2`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -37,7 +37,7 @@
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
-| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 11 / 20 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 12 / 20 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
 
@@ -77,7 +77,7 @@
 - [x] **R1.F1** Round 1 缺陷修复 1a（Main/Shared/Plugin/IDE/Terminal 10 项：`RV-001`–`RV-007`、`RV-035`、`RV-042`、`RV-045`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1-main-shared-plugin-ide-terminal-fixes.md)
 - [x] **R1.F1b** Round 1 缺陷修复 1b（Core 双引擎适配/Stdio/MCP/探测与导入 9 项：`RV-012`–`RV-015`、`RV-019`、`RV-020`、`RV-025`–`RV-027`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1b-core-adapters-mcp-probe-import-fixes.md)
 - [x] **R1.F1c** Round 1 缺陷修复 1c（Core `PatchbayCore`/看门狗/备份还原/TTL 10 项：`RV-011`、`RV-016`–`RV-018`、`RV-021`–`RV-024`、`RV-028`、`RV-043`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1c-core-lifecycle-watchdog-backup-ttl-fixes.md)
-- [ ] **R1.F1d** Round 1 缺陷修复 1d（Core 远端网关/Diff/VCS/附件路径与安全测试守卫 10 项：`RV-033`、`RV-034`、`RV-036`–`RV-041`、`RV-044`、`RV-090`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **R1.F1d** Round 1 缺陷修复 1d（Core 远端网关/Diff/VCS/附件路径与安全测试守卫 10 项：`RV-033`、`RV-034`、`RV-036`–`RV-041`、`RV-044`、`RV-090`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1d-core-gateway-diff-vcs-and-security-tests.md)
 - [ ] **R1.F2** Round 1 缺陷修复 2a（Renderer 壳层/传输/Store/快捷键 6 项核心 `RV-048`–`RV-053` 与顺手 `RV-054`–`RV-055`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **R1.F2b** Round 1 缺陷修复 2b（Renderer 对话中栏/输入编排/队列/侧聊 10 项核心 `RV-058`–`RV-067` 与顺手 `RV-068`–`RV-071`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **R1.F3** Round 1 缺陷修复 3a（Renderer 右栏工作台/CM6 Diff/VCS/终端 7 项核心 `RV-074`–`RV-080` 与顺手 `RV-081`–`RV-082`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

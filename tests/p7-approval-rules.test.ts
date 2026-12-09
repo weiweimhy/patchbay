@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  ApprovalAuditLogger,
   deriveQuickApprovalRuleDraft,
   evaluateApproval,
   isDangerousApproval,
@@ -761,6 +762,67 @@ describe('P7.5 SettingsStore, PatchbayCore auto-allow/audit & RemotePolicyGuard'
         guard.evaluateRpc('listSessionApprovalRules', ['s1'], permissiveCfg, deviceKind)
       ).toMatchObject({ allowed: false, code: 'REMOTE_POLICY_DENIED' })
     }
+  })
+
+  it('rotates ApprovalAuditLogger across 3 files, skips malformed lines, and tolerates missing logsDir or locked rotation targets (RV-044, RV-090)', () => {
+    const dataRoot = makeTempDir('patchbay-approval-audit-')
+    const paths = createPatchbayPaths(dataRoot)
+    const logger = new ApprovalAuditLogger(paths, { maxAuditFileBytes: 120 })
+
+    // Delete logsDir before write to verify ensureBaseDirs recreates it safely
+    fs.rmSync(paths.logsDir, { recursive: true, force: true })
+    for (let i = 1; i <= 5; i++) {
+      logger.write({
+        ts: 1000 + i,
+        sessionId: 'sess-1',
+        projectId: 'proj-1',
+        requestId: `req-${i}`,
+        kind: 'command',
+        decision: 'allow',
+        resolvedBy: 'rule',
+        ruleId: `rule-${i}`,
+        ruleScope: 'session',
+        rulePattern: `npm run test-${i}`,
+        ruleMatchType: 'prefix',
+        summary: `Run test ${i}`
+      })
+    }
+
+    const logFiles = fs.readdirSync(paths.logsDir).filter((f) => f.startsWith('approval-audit')).sort()
+    expect(logFiles).toEqual([
+      'approval-audit.1.jsonl',
+      'approval-audit.2.jsonl',
+      'approval-audit.jsonl'
+    ])
+
+    // Inject malformed & truncated lines into current audit file; list() must skip them cleanly
+    fs.appendFileSync(paths.approvalAuditLogPath, '{broken json\n{"ts":"bad"}\n', 'utf8')
+    const listed = logger.list(10)
+    expect(listed.length).toBeGreaterThanOrEqual(3)
+    expect(listed[0]?.requestId).toBe('req-5')
+
+    // Simulate Windows EPERM/EBUSY during renameSync rotation: write() must NOT throw and still succeed
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+    })
+    expect(() =>
+      logger.write({
+        ts: 2000,
+        sessionId: 'sess-1',
+        projectId: 'proj-1',
+        requestId: 'req-after-eperm',
+        kind: 'command',
+        decision: 'allow',
+        resolvedBy: 'rule',
+        ruleId: 'rule-6',
+        ruleScope: 'session',
+        rulePattern: 'npm run build',
+        ruleMatchType: 'prefix',
+        summary: 'After rotation EPERM'
+      })
+    ).not.toThrow()
+    renameSpy.mockRestore()
+    expect(logger.list(5).some((e) => e.requestId === 'req-after-eperm')).toBe(true)
   })
 })
 

@@ -255,12 +255,23 @@ export class VcsService {
       fs.mkdirSync(path.dirname(targetAbs), { recursive: true })
       fs.copyFileSync(realTrash, targetAbs)
     }
-    if (!fs.existsSync(manifest)) {
-      if (/^[a-f0-9]{16}-/.test(path.basename(realTrash)) || /\.(meta\.json|index)$/.test(realTrash)) throw new Error('缺少有效回收元数据')
-      return restoreDisk(true) // legacy raw backups
+    if (!fs.existsSync(manifest) || /\.(meta\.json|index)$/.test(realTrash)) {
+      throw new Error('缺少有效回收元数据，已拒绝恢复。')
     }
     resolveSafeProjectPath(path.dirname(realTrash), manifest)
-    const meta: DiscardMetadata = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+    const rawMeta: unknown = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+    if (
+      !rawMeta ||
+      typeof rawMeta !== 'object' ||
+      Array.isArray(rawMeta) ||
+      typeof (rawMeta as DiscardMetadata).repo !== 'string' ||
+      typeof (rawMeta as DiscardMetadata).rel !== 'string' ||
+      typeof (rawMeta as DiscardMetadata).existed !== 'boolean' ||
+      typeof (rawMeta as DiscardMetadata).afterDiskSha256 !== 'string'
+    ) {
+      throw new Error('回收元数据格式无效，已拒绝恢复。')
+    }
+    const meta = rawMeta as DiscardMetadata
     if (meta.repo !== fs.realpathSync(repoPath) || meta.rel !== rel) throw new Error('回收备份不属于此项目文件')
     const check = () => {
       if (fingerprint(targetAbs) !== meta.afterDiskSha256) throw new Error('Discard 后磁盘文件已改变，拒绝覆盖外部编辑。')

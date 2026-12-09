@@ -457,13 +457,24 @@ describe('P3.2.4 Build Entry & Electron Loading Consistency Smoke', () => {
     expect(typeof pty.spawn).toBe('function')
   })
 
-  it('validates built out/main, out/preload, and out/renderer artifacts when build output is present', () => {
+  it('validates electron-builder packaging config and built out/main, out/preload, and out/renderer artifacts (RV-090)', () => {
+    // Always verify electron-builder packaging & native unpack contracts so clean checkouts never silently pass with zero assertions
+    const builderCfg = fs.readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')
+    expect(builderCfg).toContain('asar: true')
+    expect(builderCfg).toContain('out/**')
+    expect(builderCfg).toContain('**/node_modules/better-sqlite3/prebuilds/win32-x64.node')
+    expect(builderCfg).toContain('**/node_modules/@lydell/**')
+    expect(builderCfg).toContain('resources/icon.ico')
+    expect(fs.existsSync(path.join(repoRoot, 'resources/icon.ico'))).toBe(true)
+
     const mainOut = path.join(repoRoot, 'out/main/index.js')
     const preloadOut = path.join(repoRoot, 'out/preload/index.js')
     const rendererHtmlPath = path.join(repoRoot, 'out/renderer/index.html')
 
+    if (process.env.PATCHBAY_REQUIRE_BUILD_ARTIFACTS === '1') {
+      expect(fs.existsSync(mainOut), 'Missing out/main/index.js under PATCHBAY_REQUIRE_BUILD_ARTIFACTS=1').toBe(true)
+    }
     if (!fs.existsSync(mainOut)) {
-      // Fresh checkout before `npm run build`; static contract test above still enforces alignment
       return
     }
 
@@ -480,6 +491,10 @@ describe('P3.2.4 Build Entry & Electron Loading Consistency Smoke', () => {
     // Built main & preload bundles must parse cleanly under Node syntax check
     execFileSync(process.execPath, ['--check', mainOut], { windowsHide: true })
     execFileSync(process.execPath, ['--check', preloadOut], { windowsHide: true })
+
+    // Built main bundle must preserve sandbox hardening and production CSP
+    expect(mainBundle).not.toMatch(/sandbox:\s*(?:false|!1)\b/)
+    expect(mainBundle).toContain('Content-Security-Policy')
 
     // Native modules must stay externalized (not inlined into main bundle)
     expect(mainBundle).toMatch(/require\(["']better-sqlite3["']\)/)

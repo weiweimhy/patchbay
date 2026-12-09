@@ -262,7 +262,7 @@ describe('P4.1 host security boundaries', () => {
     const denied: [string, ...unknown[]][] = [
       ['setSessionMode', 's1', 'auto'], ['updateSession', 's1', { neverExpire: true }],
       ['updateSession', 's1', { mode: 'auto' }], ['updateSession', 's1', { engine: 'agy' }],
-      ['revertAllDiff'], ['vcsRevertFiles'], ['deleteSession'], ['batchSessions', { action: 'delete' }],
+      ['revertAllDiff'], ['undoDiffAction'], ['vcsRevertFiles'], ['deleteSession'], ['batchSessions', { action: 'delete' }],
       ['createTerminal'], ['updateSettings'], ['openInExternalIde'], ['pickDirectory'],
       ['exportSessionMarkdown', 's1', {}, true], ['exportUsageReport', {}, 'json', true],
       ['startGateway'], ['stopGateway'], ['createPairingCode'], ['revokePairedDevice'], ['dispose'], ['constructor']
@@ -302,9 +302,33 @@ describe('P4.1 host security boundaries', () => {
     expect(await client.rpc('deleteSession')).toMatchObject({ code: 'REMOTE_POLICY_DENIED' })
     for (const size of [10 * 1024 * 1024, 10 * 1024 * 1024 + 1]) {
       const data = Buffer.alloc(size).toString('base64')
-      const verdict = core.remotePolicy.evaluateRpc('stageImageAttachment', [{ base64Data: data }], settings, 'mobile-pwa')
+      const verdict = core.remotePolicy.evaluateRpc(
+        'stageImageAttachment',
+        [{ sessionId: 's1', fileName: 'paste.png', mimeType: 'image/png', base64Data: data }],
+        settings,
+        'mobile-pwa'
+      )
       expect(verdict.allowed).toBe(size === 10 * 1024 * 1024)
     }
+    // RV-037: missing/invalid sessionId, fileName, or mimeType must be rejected at RemotePolicyGuard
+    for (const badPayload of [
+      { base64Data: 'YQ==' },
+      { sessionId: '.', fileName: 'a.png', mimeType: 'image/png', base64Data: 'YQ==' },
+      { sessionId: '_vcs_trash', fileName: 'a.png', mimeType: 'image/png', base64Data: 'YQ==' },
+      { sessionId: 's1', fileName: 'bad\r\n.png', mimeType: 'image/png', base64Data: 'YQ==' },
+      { sessionId: 's1', fileName: 'a.png', mimeType: '', base64Data: 'YQ==' }
+    ]) {
+      expect(
+        core.remotePolicy.evaluateRpc('stageImageAttachment', [badPayload], settings, 'mobile-pwa').allowed
+      ).toBe(false)
+    }
+    // RV-036: undoDiffAction is gated by allowRemoteDiscard (L2)
+    expect(
+      core.remotePolicy.evaluateRpc('undoDiffAction', ['s1', 'a.ts'], { ...DEFAULT_REMOTE_GATEWAY, allowRemoteDiscard: false }, 'mobile-pwa')
+    ).toMatchObject({ allowed: false, level: 'L2', code: 'REMOTE_POLICY_DENIED' })
+    expect(
+      core.remotePolicy.evaluateRpc('undoDiffAction', ['s1', 'a.ts'], { ...DEFAULT_REMOTE_GATEWAY, allowRemoteDiscard: true }, 'mobile-pwa')
+    ).toMatchObject({ allowed: true, level: 'L2' })
   })
 
   it('can stop during startup, restart, and release the port and all WS clients on forced shutdown', async () => {

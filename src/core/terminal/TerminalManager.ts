@@ -288,8 +288,8 @@ export class TerminalManager {
   resize(terminalId: string, cols: number, rows: number): void {
     const inst = this.instances.get(terminalId)
     if (!inst || !inst.info.alive) return
-    const safeCols = Math.max(10, Math.min(500, Math.floor(cols)))
-    const safeRows = Math.max(4, Math.min(200, Math.floor(rows)))
+    const safeCols = Number.isFinite(cols) ? Math.max(10, Math.min(500, Math.floor(cols))) : 100
+    const safeRows = Number.isFinite(rows) ? Math.max(4, Math.min(200, Math.floor(rows))) : 26
     try {
       inst.proc.resize(safeCols, safeRows)
     } catch {

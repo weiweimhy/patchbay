@@ -490,4 +490,69 @@ describe('R1.F1 registerIpcBridge hardening (RV-005, RV-006, RV-007)', () => {
 
     dispose()
   })
+
+  it('rejects unauthorized IPC senders, subframes, and non-allowlisted methods at runtime (RV-090)', async () => {
+    const win1 = createFakeWindow(1)
+    const rogueWebContents = new FakeWebContents()
+    const getWorkspace = vi.fn(() => ({ projects: [] }))
+    const disposeCore = vi.fn()
+    const setWindowActiveSession = vi.fn(() => true)
+
+    const coreStub = {
+      ...createMinimalCoreStub(),
+      getWorkspace,
+      dispose: disposeCore
+    } as unknown as PatchbayCore
+
+    const dispose = registerIpcBridge(
+      coreStub,
+      {
+        listAliveWindows: () => [win1] as unknown as Electron.BrowserWindow[],
+        getPrimaryWindow: () => win1 as unknown as Electron.BrowserWindow,
+        findByWebContents: (wc) =>
+          ((wc as unknown) === win1.webContents ? win1 : null) as unknown as Electron.BrowserWindow | null,
+        setWindowActiveSession
+      }
+    )
+
+    const handler = electronMockState.invokeHandlers.get(IPC_INVOKE_CHANNEL)!
+    const validEvt = { sender: win1.webContents, senderFrame: win1.webContents.mainFrame }
+    const subframeEvt = { sender: win1.webContents, senderFrame: { send: vi.fn() } }
+    const rogueEvt = { sender: rogueWebContents, senderFrame: rogueWebContents.mainFrame }
+
+    // 1. Rogue sender & non-mainFrame calls are rejected without touching core
+    const rogueRes = await handler(rogueEvt, { method: 'getWorkspace', args: [] })
+    expect(rogueRes.ok).toBe(false)
+    expect(rogueRes.error).toMatch(/Unauthorized/i)
+
+    const subRes = await handler(subframeEvt, { method: 'getWorkspace', args: [] })
+    expect(subRes.ok).toBe(false)
+    expect(subRes.error).toMatch(/Unauthorized/i)
+    expect(getWorkspace).not.toHaveBeenCalled()
+
+    // 2. Non-allowlisted / prototype methods are rejected even from valid mainFrame
+    for (const badMethod of ['dispose', 'constructor', '__proto__', 'forceCleanupSync']) {
+      const res = await handler(validEvt, { method: badMethod, args: [] })
+      expect(res.ok, badMethod).toBe(false)
+    }
+    expect(disposeCore).not.toHaveBeenCalled()
+
+    // 3. Valid allowlisted method from mainFrame succeeds
+    const okRes = await handler(validEvt, { method: 'getWorkspace', args: [] })
+    expect(okRes).toEqual({ ok: true, data: { projects: [] } })
+    expect(getWorkspace).toHaveBeenCalledTimes(1)
+
+    // 4. IPC_WINDOW_ACTIVE_SESSION_CHANNEL ignores rogue senders and accepts valid mainFrame
+    const activeListeners = electronMockState.onListeners.get(IPC_WINDOW_ACTIVE_SESSION_CHANNEL) ?? []
+    expect(activeListeners.length).toBeGreaterThan(0)
+    for (const fn of activeListeners) {
+      fn(rogueEvt, 'sess-rogue')
+      fn(subframeEvt, 'sess-sub')
+      fn(validEvt, 'sess-valid')
+    }
+    expect(setWindowActiveSession).toHaveBeenCalledTimes(1)
+    expect(setWindowActiveSession).toHaveBeenCalledWith(win1, 'sess-valid')
+
+    dispose()
+  })
 })

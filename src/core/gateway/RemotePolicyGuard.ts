@@ -19,12 +19,12 @@ const controlled = new Set([
   'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn', 'forceStopSession',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
   'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
-  'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
+  'acceptAllDiff', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
   'createSessionGroup', 'updateSessionGroup', 'reorderSessionGroups', 'reorderProjects', 'reorderSessions',
   'batchSessions'
 ])
 const discard = new Set([
-  'revertDiffHunk', 'revertAllDiff', 'revertVcsDiffHunk', 'revertAllVcsDiff', 'undoVcsDiffAction',
+  'revertDiffHunk', 'revertAllDiff', 'undoDiffAction', 'revertVcsDiffHunk', 'revertAllVcsDiff', 'undoVcsDiffAction',
   'vcsRevertFiles', 'vcsRestoreTrash', 'vcsCommit'
 ])
 const terminals = new Set(['listTerminals', 'createTerminal', 'writeTerminal', 'resizeTerminal', 'closeTerminal'])
@@ -79,6 +79,12 @@ const REMOTE_SEARCH_MAX_LIMIT = 50
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_MAX = 20
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000
 
+export interface RemoteActiveTurnPolicyContext {
+  active?: boolean
+  turnMode?: UnifiedMode
+  forceApproval?: boolean
+}
+
 export interface RemotePolicyGuardOptions {
   maxAuditFileBytes?: number
   searchRateLimitMax?: number
@@ -114,7 +120,14 @@ export class RemotePolicyGuard {
       allowRemoteTerminal: this.canSubscribeTerminal(config, deviceKind) }
   }
 
-  evaluateRpc(method: string, args: unknown[], config: RemoteGatewayConfig, kind: RemoteDeviceKind, inheritedMode?: UnifiedMode): Verdict {
+  evaluateRpc(
+    method: string,
+    args: unknown[],
+    config: RemoteGatewayConfig,
+    kind: RemoteDeviceKind,
+    inheritedMode?: UnifiedMode,
+    activeTurnContext?: RemoteActiveTurnPolicyContext
+  ): Verdict {
     const deny = (level: RemotePermissionLevel): Verdict => ({ allowed: false, level, args: [], code: 'REMOTE_POLICY_DENIED' })
     const allow = (level: RemotePermissionLevel, safeArgs = args): Verdict => ({ allowed: true, level, args: safeArgs })
     const input = args[0]
@@ -253,6 +266,23 @@ export class RemotePolicyGuard {
         ) {
           return deny('L1')
         }
+        const turnMode = activeTurnContext?.turnMode
+        // Remote clients must NEVER steer into an unsandboxed turbo turn or session.
+        if (turnMode === 'turbo' || inheritedMode === 'turbo') {
+          return deny('L1')
+        }
+        // When forceApprovalForRemote is active, refuse steering into any non-read-only turn
+        // that was not locked with forceApproval (e.g. host auto/approve-edits with whitelists).
+        if (config.forceApprovalForRemote) {
+          const effectiveMode = turnMode ?? inheritedMode
+          if (activeTurnContext?.active) {
+            if (effectiveMode !== 'read-only' && activeTurnContext.forceApproval !== true) {
+              return deny('L1')
+            }
+          } else if (effectiveMode === 'auto' && activeTurnContext?.forceApproval !== true) {
+            return deny('L1')
+          }
+        }
         break
       }
       case 'setMessageFeedback': {
@@ -345,6 +375,35 @@ export class RemotePolicyGuard {
       }
       case 'stageImageAttachment': {
         if (!record(input) || typeof input.base64Data !== 'string') return deny('L1')
+        if (
+          typeof input.sessionId !== 'string' ||
+          !input.sessionId.trim() ||
+          input.sessionId !== input.sessionId.trim() ||
+          input.sessionId.length > 128 ||
+          /[\x00-\x1f\x7f\\/:*?"<>|]/.test(input.sessionId) ||
+          input.sessionId.includes('..') ||
+          input.sessionId.startsWith('.') ||
+          input.sessionId.endsWith('.') ||
+          input.sessionId.toLowerCase() === '_vcs_trash'
+        ) {
+          return deny('L1')
+        }
+        if (
+          typeof input.fileName !== 'string' ||
+          !input.fileName.trim() ||
+          input.fileName.length > 255 ||
+          /[\x00-\x1f\x7f]/.test(input.fileName)
+        ) {
+          return deny('L1')
+        }
+        if (
+          typeof input.mimeType !== 'string' ||
+          !input.mimeType.trim() ||
+          input.mimeType.length > 128 ||
+          /[\x00-\x1f\x7f]/.test(input.mimeType)
+        ) {
+          return deny('L1')
+        }
         const data = input.base64Data.replace(/^data:[^;]+;base64,/, '')
         if (Buffer.from(data, 'base64').length > 10 * 1024 * 1024) return deny('L1')
         break
@@ -384,12 +443,26 @@ export class RemotePolicyGuard {
     if (entry.sessionId && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(entry.sessionId)) safe.sessionId = entry.sessionId
     if (entry.durationMs !== undefined) safe.durationMs = entry.durationMs
 
-    const current = this.auditFile(0)
-    if ((fs.statSync(current, { throwIfNoEntry: false })?.size ?? 0) >= (this.options.maxAuditFileBytes ?? 5 * 1024 * 1024)) {
-      if (fs.existsSync(this.auditFile(1))) fs.renameSync(this.auditFile(1), this.auditFile(2))
-      fs.renameSync(current, this.auditFile(1))
+    try {
+      this.paths.ensureBaseDirs()
+      const current = this.auditFile(0)
+      if ((fs.statSync(current, { throwIfNoEntry: false })?.size ?? 0) >= (this.options.maxAuditFileBytes ?? 5 * 1024 * 1024)) {
+        try {
+          const prev1 = this.auditFile(1)
+          const prev2 = this.auditFile(2)
+          if (fs.existsSync(prev1)) {
+            fs.rmSync(prev2, { force: true })
+            fs.renameSync(prev1, prev2)
+          }
+          fs.renameSync(current, prev1)
+        } catch {
+          // Windows AV/indexer file lock during rotation must not abort completed RPCs.
+        }
+      }
+      fs.appendFileSync(current, JSON.stringify(safe) + '\n', { encoding: 'utf8', mode: 0o600 })
+    } catch {
+      // Best-effort audit logging: never break RPC/auth response on log I/O failure.
     }
-    fs.appendFileSync(current, JSON.stringify(safe) + '\n', { encoding: 'utf8', mode: 0o600 })
   }
 
   listAuditLogs(limit = 200): RemoteAuditEntry[] {
@@ -397,7 +470,13 @@ export class RemotePolicyGuard {
     for (let index = 0; index <= 2 && entries.length < limit; index++) {
       const file = this.auditFile(index)
       if (!fs.existsSync(file)) continue
-      for (const line of fs.readFileSync(file, 'utf8').trimEnd().split('\n').reverse()) {
+      let content: string
+      try {
+        content = fs.readFileSync(file, 'utf8')
+      } catch {
+        continue
+      }
+      for (const line of content.trimEnd().split('\n').reverse()) {
         try {
           const item = JSON.parse(line)
           if (record(item) && typeof item.ts === 'number' && typeof item.allowed === 'boolean') entries.push(item as unknown as RemoteAuditEntry)

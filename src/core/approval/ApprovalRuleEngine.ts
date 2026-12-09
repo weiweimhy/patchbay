@@ -42,7 +42,6 @@ export class ApprovalAuditLogger {
   }
 
   write(entry: ApprovalAuditEntry): void {
-    this.paths.ensureBaseDirs()
     const safe: ApprovalAuditEntry = {
       ts: Number.isFinite(entry.ts) ? entry.ts : Date.now(),
       sessionId: entry.sessionId,
@@ -58,14 +57,26 @@ export class ApprovalAuditLogger {
       summary: entry.summary.slice(0, 240)
     }
 
-    const current = this.auditFile(0)
-    if ((fs.statSync(current, { throwIfNoEntry: false })?.size ?? 0) >= this.maxBytes) {
-      if (fs.existsSync(this.auditFile(1))) {
-        fs.renameSync(this.auditFile(1), this.auditFile(2))
+    try {
+      this.paths.ensureBaseDirs()
+      const current = this.auditFile(0)
+      if ((fs.statSync(current, { throwIfNoEntry: false })?.size ?? 0) >= this.maxBytes) {
+        try {
+          const prev1 = this.auditFile(1)
+          const prev2 = this.auditFile(2)
+          if (fs.existsSync(prev1)) {
+            fs.rmSync(prev2, { force: true })
+            fs.renameSync(prev1, prev2)
+          }
+          fs.renameSync(current, prev1)
+        } catch {
+          // Windows AV/indexer file lock during rotation must not break approval auto-allow.
+        }
       }
-      fs.renameSync(current, this.auditFile(1))
+      fs.appendFileSync(current, `${JSON.stringify(safe)}\n`, { encoding: 'utf8', mode: 0o600 })
+    } catch {
+      // Best-effort audit logging: never abort approval execution on log I/O fault.
     }
-    fs.appendFileSync(current, `${JSON.stringify(safe)}\n`, { encoding: 'utf8', mode: 0o600 })
   }
 
   list(limit = 100): ApprovalAuditEntry[] {

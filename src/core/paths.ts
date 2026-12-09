@@ -35,9 +35,25 @@ export function resolveDefaultDataRoot(): string {
   return path.join(appData, 'patchbay')
 }
 
+const RESERVED_SESSION_SEGMENTS = new Set(['.', '..', '_vcs_trash'])
+
 function assertSafeSegment(id: string): string {
+  if (typeof id !== 'string') {
+    throw new Error(`Invalid session identifier: ${String(id)}`)
+  }
+  if (/[\x00-\x1f\x7f]/.test(id)) {
+    throw new Error(`Invalid session identifier: ${id}`)
+  }
   const cleaned = id.trim()
-  if (!cleaned || /[\\/:*?"<>|]/.test(cleaned) || cleaned.includes('..')) {
+  if (
+    !cleaned ||
+    cleaned !== id ||
+    RESERVED_SESSION_SEGMENTS.has(cleaned.toLowerCase()) ||
+    /[\\/:*?"<>|]/.test(cleaned) ||
+    cleaned.includes('..') ||
+    cleaned.startsWith('.') ||
+    cleaned.endsWith('.')
+  ) {
     throw new Error(`Invalid session identifier: ${id}`)
   }
   return cleaned

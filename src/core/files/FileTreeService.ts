@@ -42,12 +42,46 @@ const RASTER_IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.tiff': 'image/tiff'
 }
 
+const SAFE_RASTER_IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i
+
+const SAFE_STAGED_IMAGE_EXTS = new Set(Object.keys(RASTER_IMAGE_MIME_BY_EXT))
+
+const EXT_BY_SAFE_IMAGE_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/x-icon': '.ico',
+  'image/vnd.microsoft.icon': '.ico',
+  'image/avif': '.avif',
+  'image/tiff': '.tiff'
+}
+
+function resolveSafeStagedImageExt(fileName: string, mimeType: string): string {
+  const cleanedFileName = (fileName || '').replace(/[\x00-\x1f\x7f]/g, '').trim()
+  const rawExt = path.extname(cleanedFileName).toLowerCase()
+  if (SAFE_STAGED_IMAGE_EXTS.has(rawExt)) {
+    return rawExt
+  }
+  const normalizedMime = (mimeType || '').trim().toLowerCase()
+  if (
+    SAFE_RASTER_IMAGE_MIME_RE.test(normalizedMime) &&
+    !normalizedMime.includes('svg') &&
+    EXT_BY_SAFE_IMAGE_MIME[normalizedMime]
+  ) {
+    return EXT_BY_SAFE_IMAGE_MIME[normalizedMime]
+  }
+  return '.bin'
+}
+
 function resolveSafeRasterImageMime(absPath: string, hint?: string): string | null {
   const ext = path.extname(absPath).toLowerCase()
   const fromExt = RASTER_IMAGE_MIME_BY_EXT[ext]
   if (fromExt) return fromExt
   const normalized = (hint ?? '').trim().toLowerCase()
-  if (normalized.startsWith('image/') && !normalized.includes('svg')) {
+  if (SAFE_RASTER_IMAGE_MIME_RE.test(normalized) && !normalized.includes('svg')) {
     return normalized
   }
   return null
@@ -603,22 +637,29 @@ export class FileTreeService {
     this.paths.ensureSessionDirs(input.sessionId)
     const tmpDir = this.paths.sessionTmpDir(input.sessionId)
     const id = crypto.randomUUID()
-    const ext = path.extname(input.fileName) || (input.mimeType.includes('png') ? '.png' : '.bin')
+    const safeFileNameInput = (typeof input.fileName === 'string' ? input.fileName : '')
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .trim()
+    const rawExt = path.extname(safeFileNameInput)
+    const ext = resolveSafeStagedImageExt(safeFileNameInput, input.mimeType)
     const base = path
-      .basename(input.fileName, ext)
-      .replace(/[\\/:*?"<>|]/g, '_')
+      .basename(safeFileNameInput, rawExt)
+      .replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, '_')
+      .replace(/^\.+|\.+$/g, '')
+      .trim()
       .slice(0, 60)
     const safeName = `${Date.now()}-${id.slice(0, 8)}-${base || 'paste'}${ext}`
     const absPath = path.join(tmpDir, safeName)
     const cleaned = input.base64Data.replace(/^data:[^;]+;base64,/, '')
     const buf = Buffer.from(cleaned, 'base64')
     fs.writeFileSync(absPath, buf, { flag: 'wx' })
+    const safeMime = resolveSafeRasterImageMime(absPath, input.mimeType) ?? 'application/octet-stream'
 
     return {
       id,
-      fileName: input.fileName || safeName,
+      fileName: safeFileNameInput || safeName,
       absPath,
-      mimeType: input.mimeType || 'image/png',
+      mimeType: safeMime,
       size: buf.length
     }
   }

@@ -180,6 +180,28 @@ export class BaselineManager {
     return this.repo.listDiffBaselines(sessionId)
   }
 
+  backupFileToSessionTrash(sessionId: string, projectRoot: string, relPath: string): string | null {
+    const { absPath, relPath: normalized } = resolveProjectFile(projectRoot, relPath)
+    const caseCheck = inspectExactDiskPathCase(projectRoot, normalized)
+    if (caseCheck.caseMismatch) {
+      throw new Error(
+        `检测到磁盘路径大小写变更（目标「${normalized}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止回撤备份以防 Windows 大小写不敏感文件系统误操作同名文件。`
+      )
+    }
+    const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (!caseCheck.exactMatch || !stat || !stat.isFile()) {
+      return null
+    }
+    this.paths.ensureSessionDirs(sessionId)
+    const trashDir = this.paths.sessionTrashDir(sessionId)
+    const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 5)
+    const nonce = crypto.randomUUID().slice(0, 4)
+    const baseName = trashBaseName(normalized)
+    const trashPath = path.join(trashDir, `${Date.now()}-${nonce}-${hash}-${baseName}`)
+    fs.copyFileSync(absPath, trashPath, fs.constants.COPYFILE_EXCL)
+    return trashPath
+  }
+
   softDeleteToTrash(sessionId: string, projectRoot: string, relPath: string): string | null {
     const { absPath, relPath: normalized } = resolveProjectFile(projectRoot, relPath)
     const caseCheck = inspectExactDiskPathCase(projectRoot, normalized)
@@ -260,6 +282,23 @@ export class BaselineManager {
 
   clearObservedDiskContent(sessionId: string, relPath: string): void {
     this.lastSeenDiskHash.delete(this.key(sessionId, relPath))
+  }
+
+  clearSession(sessionId: string): void {
+    const prefix = `${sessionId}::`
+    for (const key of this.lastSeenDiskHash.keys()) {
+      if (key.startsWith(prefix)) {
+        this.lastSeenDiskHash.delete(key)
+      }
+    }
+  }
+
+  clearAll(): void {
+    this.lastSeenDiskHash.clear()
+  }
+
+  getObservedHashCount(): number {
+    return this.lastSeenDiskHash.size
   }
 
   hasExternalConflict(

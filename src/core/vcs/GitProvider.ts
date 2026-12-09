@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
 import {
   decodeTextBuffer,
@@ -10,9 +8,16 @@ import {
   resolveProjectFile
 } from '../files/FileTreeService'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import { runBoundedVcsCommand } from './runVcsCommand'
 import type { IVcsProvider } from './types'
 
-const execFileAsync = promisify(execFile)
+export const GIT_NON_INTERACTIVE_ENV = {
+  GIT_TERMINAL_PROMPT: '0',
+  GCM_INTERACTIVE: 'never'
+} as const
+
+const GIT_DEFAULT_TIMEOUT_MS = 30_000
+const GIT_COMMIT_TIMEOUT_MS = 120_000
 
 // Invariant #7 + P8.6b: Always disable octal path quoting, force UTF-8 log output on Windows,
 // and disable automatic background git gc/maintenance to prevent `.git/index.lock` contention.
@@ -45,35 +50,25 @@ export type GitRunner = (repoPath: string, args: string[]) => Promise<GitCommand
 async function defaultGitRunner(repoPath: string, args: string[]): Promise<GitCommandResult> {
   try {
     const spec = resolveTrustedExecutable('git')
-    const { stdout, stderr } = await execFileAsync(
-      spec.command,
-      buildGitCommandArgs(args, spec.argsPrefix),
-      {
-        cwd: repoPath,
-        windowsHide: true,
-        shell: false,
-        encoding: 'buffer',
-        maxBuffer: 20 * 1024 * 1024
-      }
-    )
+    const timeoutMs = args.includes('commit') ? GIT_COMMIT_TIMEOUT_MS : GIT_DEFAULT_TIMEOUT_MS
+    const res = await runBoundedVcsCommand({
+      command: spec.command,
+      args: buildGitCommandArgs(args, spec.argsPrefix),
+      cwd: repoPath,
+      env: { ...process.env, ...GIT_NON_INTERACTIVE_ENV },
+      timeoutMs
+    })
     return {
-      stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''),
-      stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? ''),
-      exitCode: 0
+      stdout: res.stdout,
+      stderr: res.stderr,
+      exitCode: res.exitCode
     }
   } catch (err: unknown) {
-    const e = err as {
-      stdout?: Buffer | string
-      stderr?: Buffer | string
-      code?: number | string
-      message?: string
-    }
+    const e = err as { message?: string }
     return {
-      stdout: Buffer.isBuffer(e.stdout) ? e.stdout : Buffer.from(e.stdout ?? ''),
-      stderr: Buffer.isBuffer(e.stderr)
-        ? e.stderr.toString('utf8')
-        : String(e.stderr ?? e.message ?? 'git failed'),
-      exitCode: typeof e.code === 'number' ? e.code : 1
+      stdout: Buffer.alloc(0),
+      stderr: String(e?.message ?? 'git failed'),
+      exitCode: 1
     }
   }
 }
@@ -204,12 +199,18 @@ export class GitProvider implements IVcsProvider {
   }
 
   async restoreIndex(root: string, rel: string, backup: string, mode: string | null): Promise<void> {
-    let args = ['--literal-pathspecs', 'update-index', '--force-remove', '--', rel]
+    const normalizedRel = normalizeRelPath(rel)
+    let args = ['--literal-pathspecs', 'update-index', '--force-remove', '--', normalizedRel]
     if (mode !== null) {
       if (!['100644', '100755'].includes(mode)) throw new Error('无效的暂存区备份')
-      const blob = await this.runner(root, ['hash-object', '-w', '--no-filters', '--', backup])
+      const [blob, prefix] = await Promise.all([
+        this.runner(root, ['hash-object', '-w', '--no-filters', '--', backup]),
+        this.getSubdirPrefix(root)
+      ])
       if (blob.exitCode !== 0) throw new Error('恢复暂存区对象失败')
-      args = ['update-index', '--add', '--cacheinfo', mode, blob.stdout.toString().trim(), rel]
+      if (prefix === null) throw new Error('无法解析 Git 仓库子目录前缀')
+      const repoRel = prefix ? `${prefix}/${normalizedRel}` : normalizedRel
+      args = ['update-index', '--add', '--cacheinfo', `${mode},${blob.stdout.toString().trim()},${repoRel}`]
     }
     const result = await this.runner(root, args)
     if (result.exitCode !== 0) throw new Error('恢复暂存区失败：' + result.stderr)

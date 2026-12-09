@@ -188,6 +188,7 @@ interface ActiveTurnBuffer {
   errorEmitted?: boolean
   isRemoteTriggered?: boolean
   forceApproval?: boolean
+  mode: UnifiedMode
   assistantMessageId: string
   externalTurnId?: string
   startedAt: number
@@ -1041,6 +1042,9 @@ export class PatchbayCore {
       const targetProject = this.repo.getProject(id)
       for (const session of this.repo.listSessions(id)) await this.deleteSession(session.id)
       for (const term of this.terminals.listByProject(id)) this.terminals.close(term.terminalId)
+      if (targetProject) {
+        this.diff.clearProject(targetProject.rootPath)
+      }
       this.repo.deleteProject(id)
       const currentSettings = this.settings.get()
       const settingsPatch: Partial<PatchbaySettings> = {}
@@ -1377,6 +1381,8 @@ export class PatchbayCore {
       this.rescheduleSnoozeWakeTimer()
       this.recoverableErrorsBySession.delete(id)
       this.repo.deleteSession(id)
+      this.diff.clearSession(id)
+      this.baselines.clearSession(id)
       this.sessionSearch.invalidateSession(id)
       fs.rmSync(this.paths.sessionMessagesPath(id), { force: true })
       this.modelsBySession.delete(id)
@@ -1636,6 +1642,23 @@ export class PatchbayCore {
     }
   }
 
+  getActiveTurnPolicyContext(sessionId: string): {
+    active: boolean
+    turnMode?: UnifiedMode
+    sessionMode?: UnifiedMode
+    forceApproval: boolean
+  } {
+    const session = this.repo.getSession(sessionId)
+    const turn = this.activeTurns.get(sessionId)
+    const active = Boolean(turn && !turn.aborted)
+    return {
+      active,
+      turnMode: active ? turn?.mode : undefined,
+      sessionMode: session?.mode,
+      forceApproval: active ? turn?.forceApproval === true : false
+    }
+  }
+
   async steerSession(input: SteerTurnInput): Promise<SteerTurnResult> {
     this.assertNotClosing()
     this.assertSessionAvailable(input.sessionId)
@@ -1872,6 +1895,7 @@ export class PatchbayCore {
       aborted: false,
       isRemoteTriggered: opts?.isRemoteTriggered === true,
       forceApproval: opts?.forceApproval === true,
+      mode: input.mode ?? session.mode,
       assistantMessageId: crypto.randomUUID(),
       startedAt: Date.now(),
       text: '',
@@ -2031,6 +2055,7 @@ export class PatchbayCore {
       if (currentModeVersion !== initialModeVersion) {
         effectiveMode = latestSession.mode
       }
+      turnBuffer.mode = effectiveMode
 
       const updatedSession = this.repo.updateSession(session.id, {
         mode: effectiveMode,
@@ -2779,6 +2804,9 @@ export class PatchbayCore {
     mimeType: string
     base64Data: string
   }): StagedAttachment {
+    if (!input || typeof input.sessionId !== 'string' || !this.repo.getSession(input.sessionId)) {
+      throw new Error(`Session not found: ${input?.sessionId}`)
+    }
     return this.files.stageImageAttachment(input)
   }
 
@@ -3542,6 +3570,8 @@ export class PatchbayCore {
       this.events.clearAll()
       this.closingBaselines.clear()
       this.turnBaselines.dispose()
+      this.diff.clearAll()
+      this.baselines.clearAll()
       this.coldStartInterruptedSessions.clear()
       this.modelsBySession.clear()
       this.rateLimitBySession.clear()
@@ -3685,6 +3715,8 @@ export class PatchbayCore {
         }
         this.closingBaselines.clear()
         this.turnBaselines.dispose()
+        this.diff.clearAll()
+        this.baselines.clearAll()
         this.closeDatabase()
       })
     }
@@ -3712,6 +3744,8 @@ export class PatchbayCore {
     }
     this.closingBaselines.clear()
     this.turnBaselines.dispose()
+    this.diff.clearAll()
+    this.baselines.clearAll()
     this.closeDatabase()
   }
 

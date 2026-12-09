@@ -1,13 +1,40 @@
-import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type { VcsBlameLine, VcsCommit, VcsFileDiff, VcsFileStatus } from '@shared/types'
-import { normalizeRelPath, resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
+import {
+  decodeTextBuffer,
+  inspectExactDiskPathCase,
+  normalizeRelPath,
+  resolveProjectFile,
+  resolveSafeProjectPath
+} from '../files/FileTreeService'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import { runBoundedVcsCommand } from './runVcsCommand'
 import type { IVcsProvider } from './types'
 
-const execFileAsync = promisify(execFile)
+const SVN_DEFAULT_TIMEOUT_MS = 30_000
+const SVN_COMMIT_TIMEOUT_MS = 120_000
+
+export function buildSvnCommandArgs(
+  args: readonly string[],
+  argsPrefix: readonly string[] = []
+): string[] {
+  if (args.length === 0) return [...argsPrefix]
+  const sepIndex = args.indexOf('--')
+  const optionSlice = sepIndex === -1 ? args : args.slice(0, sepIndex)
+  if (optionSlice.includes('--non-interactive')) {
+    return [...argsPrefix, ...args]
+  }
+  return [...argsPrefix, args[0], '--non-interactive', ...args.slice(1)]
+}
+
+function encodeSvnUrlPath(relPath: string): string {
+  return normalizeRelPath(relPath)
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
 
 export interface SvnCommandResult {
   stdout: Buffer
@@ -28,22 +55,27 @@ async function defaultSvnRunner(
 ): Promise<SvnCommandResult> {
   try {
     const spec = resolveTrustedExecutable(svnExecutable)
-    const { stdout, stderr } = await execFileAsync(spec.command, [...spec.argsPrefix, ...args], {
+    const timeoutMs = args[0] === 'commit' ? SVN_COMMIT_TIMEOUT_MS : SVN_DEFAULT_TIMEOUT_MS
+    const res = await runBoundedVcsCommand({
+      command: spec.command,
+      args: buildSvnCommandArgs(args, spec.argsPrefix),
       cwd: repoPath,
-      windowsHide: true,
-      shell: false,
-      encoding: 'buffer',
-      maxBuffer: 20 * 1024 * 1024
+      timeoutMs
     })
+    if (res.enoent) {
+      return {
+        stdout: Buffer.alloc(0),
+        exitCode: 1,
+        stderr: '未找到 svn.exe，SVN 功能已降级。请安装 SVN 命令行工具并在设置页配置 svn.exe 路径。'
+      }
+    }
     return {
-      stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''),
-      stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? ''),
-      exitCode: 0
+      stdout: res.stdout,
+      stderr: res.stderr,
+      exitCode: res.exitCode
     }
   } catch (err: unknown) {
     const e = err as {
-      stdout?: Buffer | string
-      stderr?: Buffer | string
       code?: number | string
       message?: string
     }
@@ -52,10 +84,8 @@ async function defaultSvnRunner(
         stderr: '未找到 svn.exe，SVN 功能已降级。请安装 SVN 命令行工具并在设置页配置 svn.exe 路径。' }
     }
     return {
-      stdout: Buffer.isBuffer(e.stdout) ? e.stdout : Buffer.from(e.stdout ?? ''),
-      stderr: Buffer.isBuffer(e.stderr)
-        ? e.stderr.toString('utf8')
-        : String(e.stderr ?? e.message ?? 'svn failed'),
+      stdout: Buffer.alloc(0),
+      stderr: String(e.message ?? 'svn failed'),
       exitCode: typeof e.code === 'number' ? e.code : 1
     }
   }
@@ -89,7 +119,7 @@ export function parseSvnStatusXml(xml: string): VcsFileStatus[] {
     const entryAttrs = m[1]
     const body = m[2]
     const relPath = normalizeRelPath(getAttr(entryAttrs, 'path'))
-    if (!relPath) continue
+    if (!relPath || relPath === '.') continue
     const wcStatusMatch = body.match(/<wc-status\b([^>]*)>/)
     const itemStatus = wcStatusMatch ? getAttr(wcStatusMatch[1], 'item') : ''
     if (!wcStatusMatch || !itemStatus || ['none', 'external', 'ignored'].includes(itemStatus) ||
@@ -259,7 +289,12 @@ export class SvnProvider implements IVcsProvider {
     return all.slice(offset, offset + limit)
   }
 
-  private async getRepoRelativePrefix(repoPath: string): Promise<string | null> {
+  private pegTarget(relPath: string, pegRev: string): string {
+    const normalized = normalizeRelPath(relPath)
+    return `${normalized}@${pegRev}`
+  }
+
+  private async getRepoInfo(repoPath: string): Promise<{ prefix: string; repoRootUrl: string } | null> {
     const infoRes = await this.runner(this.getSvnExecutable(), repoPath, ['info', '--xml'])
     if (infoRes.exitCode !== 0) return null
     const xml = infoRes.stdout.toString('utf8')
@@ -270,8 +305,17 @@ export class SvnProvider implements IVcsProvider {
     } catch {
       // keep raw if malformed
     }
+    const repoRootUrl = getTagText(xml, 'root').trim()
     // e.g. "^/trunk/client" -> "trunk/client"
-    return normalizeRelPath(decoded.replace(/^\^\/?/, ''))
+    return {
+      prefix: normalizeRelPath(decoded.replace(/^\^\/?/, '')),
+      repoRootUrl
+    }
+  }
+
+  private async getRepoRelativePrefix(repoPath: string): Promise<string | null> {
+    const info = await this.getRepoInfo(repoPath)
+    return info ? info.prefix : null
   }
 
   async getBranch(repoPath: string): Promise<string | null> {
@@ -280,20 +324,63 @@ export class SvnProvider implements IVcsProvider {
     return extractSvnBranchLabel(prefix)
   }
 
+  private async catRevisionTarget(
+    repoPath: string,
+    wcRelPath: string,
+    repoPathRaw: string,
+    targetRev: string,
+    repoRootUrl: string,
+    preferPeg: boolean
+  ): Promise<Buffer | null> {
+    const exe = this.getSvnExecutable()
+    if (repoRootUrl) {
+      const encoded = encodeSvnUrlPath(repoPathRaw)
+      const urlTarget = `${repoRootUrl.replace(/\/+$/, '')}/${encoded}@${targetRev}`
+      const urlRes = await this.runner(exe, repoPath, ['cat', '-r', targetRev, '--', urlTarget])
+      if (urlRes.exitCode === 0) return urlRes.stdout
+    }
+    if (preferPeg) {
+      const pegRes = await this.runner(exe, repoPath, [
+        'cat',
+        '-r',
+        targetRev,
+        '--',
+        this.pegTarget(wcRelPath, targetRev)
+      ])
+      if (pegRes.exitCode === 0) return pegRes.stdout
+    }
+    const direct = await this.getFileBaseContent(repoPath, wcRelPath, targetRev)
+    if (direct !== null) return direct
+    if (!preferPeg) {
+      const pegFallback = await this.runner(exe, repoPath, [
+        'cat',
+        '-r',
+        targetRev,
+        '--',
+        this.pegTarget(wcRelPath, targetRev)
+      ])
+      if (pegFallback.exitCode === 0) return pegFallback.stdout
+    }
+    return null
+  }
+
   async getCommitDiff(repoPath: string, rev: string): Promise<VcsFileDiff[]> {
     const cleanRev = rev.replace(/^r/i, '')
     const numRev = Number.parseInt(cleanRev, 10)
-    const [logRes, repoPrefix] = await Promise.all([
+    const [logRes, repoInfo] = await Promise.all([
       this.runner(this.getSvnExecutable(), repoPath, ['log', '--xml', '-v', '-r', cleanRev]),
-      this.getRepoRelativePrefix(repoPath)
+      this.getRepoInfo(repoPath)
     ])
-    if (logRes.exitCode !== 0 || repoPrefix === null) return []
+    if (logRes.exitCode !== 0 || repoInfo === null) return []
+    const { prefix: repoPrefix, repoRootUrl } = repoInfo
 
     const xml = logRes.stdout.toString('utf8')
     const pathRe = /<path\b([^>]*)>([\s\S]*?)<\/path>/g
     const diffs: VcsFileDiff[] = []
     let m: RegExpExecArray | null
     while ((m = pathRe.exec(xml)) !== null) {
+      const kind = getAttr(m[1], 'kind').toLowerCase()
+      if (kind === 'dir') continue
       const action = getAttr(m[1], 'action')
       const repoPathRaw = normalizeRelPath(decodeXmlEntities(m[2].trim()))
       if (!repoPathRaw) continue
@@ -315,16 +402,32 @@ export class SvnProvider implements IVcsProvider {
       const [oldBuf, newBuf] = await Promise.all([
         status === 'added' || !prevRev
           ? Promise.resolve(null)
-          : this.getFileBaseContent(repoPath, wcRelPath, prevRev),
+          : this.catRevisionTarget(
+              repoPath,
+              wcRelPath,
+              repoPathRaw,
+              prevRev,
+              repoRootUrl,
+              status === 'deleted'
+            ),
         status === 'deleted'
           ? Promise.resolve(null)
-          : this.getFileBaseContent(repoPath, wcRelPath, cleanRev)
+          : this.catRevisionTarget(
+              repoPath,
+              wcRelPath,
+              repoPathRaw,
+              cleanRev,
+              repoRootUrl,
+              false
+            )
       ])
+      const oldDecoded = oldBuf ? decodeTextBuffer(oldBuf) : null
+      const newDecoded = newBuf ? decodeTextBuffer(newBuf) : null
       diffs.push({
         relPath: wcRelPath,
         status,
-        oldContent: oldBuf ? oldBuf.toString('utf8') : '',
-        newContent: newBuf ? newBuf.toString('utf8') : ''
+        oldContent: oldDecoded && !oldDecoded.isBinary ? oldDecoded.content : '',
+        newContent: newDecoded && !newDecoded.isBinary ? newDecoded.content : ''
       })
     }
     return diffs
@@ -340,7 +443,12 @@ export class SvnProvider implements IVcsProvider {
     ])
     if (res.exitCode !== 0) return []
     const abs = resolveSafeProjectPath(repoPath, relPath)
-    const content = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : ''
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false })
+    let content = ''
+    if (stat?.isFile()) {
+      const decoded = decodeTextBuffer(fs.readFileSync(abs))
+      content = decoded.isBinary ? '' : decoded.content
+    }
     return parseSvnBlameXml(res.stdout.toString('utf8'), content)
   }
 
@@ -352,12 +460,20 @@ export class SvnProvider implements IVcsProvider {
       throw new Error(`无法确认文件 SVN 状态，已停止 Discard：${normalized}`)
     }
 
-    if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
-      throw new Error(`为防止误删目录，暂不支持对目录执行安全 Discard：${normalized}`)
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false })
+    if (stat && !stat.isFile()) {
+      throw new Error(`为防止误删目录或链接，暂不支持对此目标执行安全 Discard：${normalized}`)
+    }
+
+    const caseCheck = inspectExactDiskPathCase(repoPath, normalized)
+    if (caseCheck.caseMismatch) {
+      throw new Error(
+        `检测到磁盘路径大小写变更（目标「${normalized}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止安全 Discard 以防误删仅改大小写的同名文件。`
+      )
     }
 
     if (entry.status === 'untracked') {
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      if (stat && stat.isFile() && caseCheck.exactMatch) {
         fs.unlinkSync(abs)
       }
       return

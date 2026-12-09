@@ -38,6 +38,7 @@ function createFakePty(pid: number) {
   return {
     proc,
     write,
+    resize,
     kill,
     disposeData,
     disposeExit,
@@ -144,5 +145,50 @@ describe('P1.3 Persistent Project-Scoped TerminalManager', () => {
     // Disposed manager refuses creating new terminals
     manager.disposeAll()
     expect(() => manager.create('proj-c', os.tmpdir(), 'AfterDispose')).toThrow(/已关闭/)
+  })
+
+  it('clamps NaN/invalid resize dimensions, ignores unknown terminal IDs, and awaits disposeAllAsync cleanly (RV-090)', async () => {
+    const fakes: Array<ReturnType<typeof createFakePty>> = []
+    const killedPids: number[] = []
+    const manager = new TerminalManager({
+      spawnPty: () => {
+        const fake = createFakePty(9100 + fakes.length)
+        fakes.push(fake)
+        return fake.proc
+      },
+      killProcessTree: async (pid) => {
+        if (pid) killedPids.push(pid)
+      },
+      killProcessTreeSync: () => {}
+    })
+
+    const tab = manager.create('proj-guard', os.tmpdir(), 'Guard')
+    const fake = fakes[0]
+
+    // Invalid NaN/negative/Infinity dimensions must be clamped safely instead of throwing
+    expect(() => manager.resize(tab.terminalId, Number.NaN, -5)).not.toThrow()
+    expect(() => manager.resize(tab.terminalId, Number.POSITIVE_INFINITY, 0)).not.toThrow()
+    expect(fake.resize).toHaveBeenCalled()
+    for (const [cols, rows] of fake.resize.mock.calls) {
+      expect(Number.isFinite(cols)).toBe(true)
+      expect(Number.isFinite(rows)).toBe(true)
+      expect(cols).toBeGreaterThanOrEqual(10)
+      expect(cols).toBeLessThanOrEqual(500)
+      expect(rows).toBeGreaterThanOrEqual(4)
+      expect(rows).toBeLessThanOrEqual(200)
+    }
+
+    // Unknown terminal IDs degrade safely without throwing
+    expect(() => manager.write('unknown-id', 'ls\r\n')).not.toThrow()
+    expect(() => manager.resize('unknown-id', 80, 24)).not.toThrow()
+    expect(() => manager.close('unknown-id')).not.toThrow()
+    expect(manager.listAll()).toHaveLength(1)
+
+    // disposeAllAsync awaits killProcessTree, clears all instances, and blocks future creates
+    await manager.disposeAllAsync()
+    expect(killedPids).toEqual([9100])
+    expect(manager.listAll()).toHaveLength(0)
+    expect(fake.disposeData).toHaveBeenCalledTimes(1)
+    expect(() => manager.create('proj-guard', os.tmpdir(), 'AfterAsyncDispose')).toThrow(/已关闭/)
   })
 })
