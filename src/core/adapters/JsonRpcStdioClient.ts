@@ -18,6 +18,18 @@ export interface JsonRpcMessage {
   error?: { code?: number; message?: string; data?: unknown }
 }
 
+export class JsonRpcError extends Error {
+  public readonly code: number
+  public readonly data?: unknown
+
+  constructor(message: string, code: number, data?: unknown) {
+    super(message)
+    this.name = 'JsonRpcError'
+    this.code = code
+    this.data = data
+  }
+}
+
 export interface JsonRpcStdioChildProcess {
   readonly pid?: number
   readonly exitCode: number | null
@@ -126,7 +138,14 @@ export class JsonRpcStdioClient {
         this.pending.delete(msg.id)
         if (entry.timer) clearTimeout(entry.timer)
         if (msg.error) {
-          entry.reject(new Error(msg.error.message || `JSON-RPC error (${msg.error.code ?? -1})`))
+          const errCode = typeof msg.error.code === 'number' ? msg.error.code : -1
+          entry.reject(
+            new JsonRpcError(
+              msg.error.message || `JSON-RPC error (${errCode})`,
+              errCode,
+              msg.error.data
+            )
+          )
         } else {
           entry.resolve(msg.result)
         }

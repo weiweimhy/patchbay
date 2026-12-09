@@ -80,6 +80,8 @@ export class RemotePolicyGuard {
     if (readOnly.has(method)) {
       // VCS revisions are positional CLI operands, not options.
       if (method === 'getVcsCommitDiff' && (typeof args[1] !== 'string' || !/^[a-zA-Z0-9][\w./~^-]*$/.test(args[1]))) return deny('L0')
+      // Enforce host TTL cache for remote quota queries to prevent forced CLI probe spam.
+      if (method === 'getEngineQuotas') return allow('L0', [])
       return allow('L0')
     }
     if (discard.has(method)) return config.allowRemoteDiscard ? allow('L2') : deny('L2')

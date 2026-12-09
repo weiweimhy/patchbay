@@ -818,6 +818,10 @@ export interface UsageReportResult {
   totalRecordCount: number
 }
 
+export interface EngineQuotaQueryOptions {
+  forceRefresh?: boolean
+}
+
 export interface EngineQuotaSnapshot {
   engine: EngineId
   rateLimit: RateLimitInfo | null

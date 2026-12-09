@@ -117,3 +117,20 @@
 3. **结构化错误码与模型自动路由通知**：
    - `error` 通知中的 `TurnError.codexErrorInfo`（`usageLimitExceeded` / `rateLimitExceeded` / `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded` / `sessionBudgetExceeded` / `contextWindowExceeded` / `modelNotFound` / `sandboxError` / `misalignmentPolicyViolation` / `unauthorized` / `serverOverloaded` 等）及 `misalignment.detailedExplanation` 映射为 Patchbay `UnifiedErrorCode` 与可行动中文提示；
    - `model/rerouted`（`{ fromModel, toModel, reason }`）映射为非致命 `warning` 提示用户当前模型已被服务端自动路由。
+
+---
+
+## 五、Agy `1.5.22–1.5.27` & Codex 免会话配额与错误分类记录（P8.2 实测）
+
+> 增量实测日期：2026-12-09 | 环境：Windows（本机实测 `agy 1.5.27`、`codex-cli 0.175.0`）
+
+1. **`agy usage --json` 免会话多模型组配额探针**：
+   - 无需开启 ACP 会话即可零副作用读取账号各模型组配额（实测 `agy 1.5.27` 返回 `command.name = "usage"`、`command.data.groups[]` 含 `Gemini Models` 与 `Claude and GPT models`）；
+   - 每个组的 `buckets[]` 包含 `window: "5h" | "weekly"`、`remaining_fraction`（`0..1`）、`reset_time`（ISO-8601 或未开始计时的空值/`1970-01-01T00:00:00Z`，统一视 `1970-01-01T00:00:00Z` 为 `0`）；
+   - Patchbay 通过 `AgyQuotaService`（3 分钟 TTL 缓存、并发去重、10 秒超时、失败静默降级 `null`）将 `usedPercent = Math.round((1 - clamp(0, 1)) * 100)` 映射至 `RateLimitInfo`（主组优先 `Gemini Models` 映射到 `primary` 300m / `secondary` 10080m，全部分组保留在 `RateLimitInfo.groups`）。
+2. **`codex app-server` 免会话 `account/rateLimits/read` 多桶与消费限额**：
+   - `CodexQuotaService` 严守 `capabilities: { experimentalApi: false }` 握手，调用 `account/rateLimits/read`（带 `excludeResetCreditDetails: true`）后立即关闭子进程，3 分钟 TTL 缓存与并发去重；
+   - 统一由 `parseCodexRateLimitsPayload` 解析主动查询响应（`GetAccountRateLimitsResponse`）与会话推送（`AccountRateLimitsUpdatedNotification`）：顶层解析 `ordinaryUsageAllowed` 与 `rateLimitsByLimitId`（映射至 `RateLimitInfo.groups`），内层 `RateLimitSnapshot` 解析 `primary`、`secondary`、`credits`、`individualLimit`、`spendControlReached`。
+3. **`agy acp` 精确错误分类（`rate-limit-5h` / `-32002`）**：
+   - 识别 5 小时滚动限额文案（`5-hour usage limit` / `rolling 5-hour` / `five hour limit` 等），提取 ISO 重置时间或相对倒计时，发出 `code: "rate-limit-5h"`、`fatal: false` 的中文可行动引导；
+   - 识别 JSON-RPC `-32002`（`agy 1.5.23+` 未知 `sessionId`）时自动清理失效运行时并释放子进程，标记 `code: "session-not-found"`、`recoverable: true`。

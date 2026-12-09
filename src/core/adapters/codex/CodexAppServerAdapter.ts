@@ -22,6 +22,7 @@ import {
 import type { StagedAttachment } from '@shared/types'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
+import { parseCodexRateLimitsPayload } from '../../services/CodexQuotaService'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
 import type { ReviewDecision } from './generated/ReviewDecision'
@@ -1273,32 +1274,13 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         break
       }
       case 'account/rateLimits/updated': {
-        const rl = asRecord(params.rateLimits)
-        const primary = asRecord(rl.primary)
-        const secondary = asRecord(rl.secondary)
-        runtime.callbacks.onEvent(runtime.sessionId, {
-          type: 'session.meta',
-          rateLimit: {
-            limitId: typeof rl.limitId === 'string' ? rl.limitId : undefined,
-            planType: typeof rl.planType === 'string' ? rl.planType : undefined,
-            primary:
-              typeof primary.usedPercent === 'number'
-                ? {
-                    usedPercent: primary.usedPercent,
-                    windowDurationMins: toNum(primary.windowDurationMins),
-                    resetsAt: toNum(primary.resetsAt)
-                  }
-                : undefined,
-            secondary:
-              typeof secondary.usedPercent === 'number'
-                ? {
-                    usedPercent: secondary.usedPercent,
-                    windowDurationMins: toNum(secondary.windowDurationMins),
-                    resetsAt: toNum(secondary.resetsAt)
-                  }
-                : undefined
-          }
-        })
+        const rateLimit = parseCodexRateLimitsPayload(params)
+        if (rateLimit) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'session.meta',
+            rateLimit
+          })
+        }
         break
       }
       case 'thread/name/updated': {

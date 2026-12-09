@@ -1,4 +1,4 @@
-import type { EngineId } from '@shared/events'
+import type { EngineId, RateLimitInfo, RateLimitWindow } from '@shared/events'
 import type {
   Project,
   UsageProjectBreakdown,
@@ -334,6 +334,11 @@ export function shouldClearModelOnEngineChange(
   return !belongsToNext
 }
 
+export type QuotaAlertTone = 'ok' | 'warn' | 'danger'
+
+export const QUOTA_LOW_WATERMARK_USED_PCT = 80
+export const QUOTA_WARN_USED_PCT = 65
+
 export function formatQuotaWindowPercentages(usedPercent: number): {
   usedPct: number
   remainingPct: number
@@ -344,6 +349,121 @@ export function formatQuotaWindowPercentages(usedPercent: number): {
     usedPct,
     remainingPct: 100 - usedPct
   }
+}
+
+/**
+ * Evaluates visual severity for a quota window.
+ * Unified P8.2 threshold: `usedPercent >= 80` (remaining `<= 20%`) or `spendControlReached === true` -> `'danger'`.
+ */
+export function evaluateQuotaWindowTone(
+  usedPercent: number,
+  spendControlReached?: boolean | null
+): QuotaAlertTone {
+  if (spendControlReached === true) return 'danger'
+  const { usedPct } = formatQuotaWindowPercentages(usedPercent)
+  if (usedPct >= QUOTA_LOW_WATERMARK_USED_PCT) return 'danger'
+  if (usedPct >= QUOTA_WARN_USED_PCT) return 'warn'
+  return 'ok'
+}
+
+function isWindowLowWatermark(win: RateLimitWindow | undefined): boolean {
+  if (!win) return false
+  return formatQuotaWindowPercentages(win.usedPercent).usedPct >= QUOTA_LOW_WATERMARK_USED_PCT
+}
+
+/**
+ * Returns true when an engine's quota snapshot hits the unified low-watermark warning threshold
+ * (`usedPercent >= 80` / remaining `<= 20%`), `spendControlReached === true`, or `ordinaryUsageAllowed === false`.
+ */
+export function isQuotaLowWatermark(rateLimit: RateLimitInfo | null | undefined): boolean {
+  if (!rateLimit) return false
+  if (rateLimit.spendControlReached === true || rateLimit.ordinaryUsageAllowed === false) {
+    return true
+  }
+  if (isWindowLowWatermark(rateLimit.primary) || isWindowLowWatermark(rateLimit.secondary)) {
+    return true
+  }
+  if (
+    rateLimit.individualLimit &&
+    Number.isFinite(rateLimit.individualLimit.remainingPercent) &&
+    rateLimit.individualLimit.remainingPercent <= 100 - QUOTA_LOW_WATERMARK_USED_PCT
+  ) {
+    return true
+  }
+  if (rateLimit.groups) {
+    for (const group of rateLimit.groups) {
+      if (group.spendControlReached === true) return true
+      if (isWindowLowWatermark(group.primary) || isWindowLowWatermark(group.secondary)) return true
+      if (
+        group.individualLimit &&
+        Number.isFinite(group.individualLimit.remainingPercent) &&
+        group.individualLimit.remainingPercent <= 100 - QUOTA_LOW_WATERMARK_USED_PCT
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Formats a concise Chinese reset countdown from a Unix second/millisecond timestamp.
+ */
+export function formatResetCountdown(
+  resetsAt: number | null | undefined,
+  now = Date.now()
+): string | null {
+  if (!resetsAt || !Number.isFinite(resetsAt) || resetsAt <= 0) return null
+  const targetMs = resetsAt < 10_000_000_000 ? resetsAt * 1000 : resetsAt
+  const diffMs = targetMs - now
+  if (diffMs <= 0) return '即将重置'
+  const totalMins = Math.ceil(diffMs / 60_000)
+  if (totalMins < 60) return `${totalMins} 分钟后`
+  const days = Math.floor(totalMins / 1440)
+  const hours = Math.floor((totalMins % 1440) / 60)
+  const mins = totalMins % 60
+  if (days > 0) {
+    return hours > 0 ? `${days} 天 ${hours} 小时后` : `${days} 天后`
+  }
+  return mins > 0 ? `${hours} 小时 ${mins} 分钟后` : `${hours} 小时后`
+}
+
+function formatCompactWindowShort(mins: number): string {
+  if (!Number.isFinite(mins) || mins <= 0) return '配额'
+  if (mins >= 10_080 && mins % 10_080 === 0) return mins === 10_080 ? '周' : `${mins / 10_080}周`
+  if (mins >= 1_440 && mins % 1_440 === 0) return `${mins / 1_440}d`
+  if (mins >= 60 && mins % 60 === 0) return `${mins / 60}h`
+  return `${Math.round(mins)}m`
+}
+
+/**
+ * Formats concise per-group quota summary lines for tooltips and cards.
+ */
+export function buildQuotaGroupSummaryLines(
+  rateLimit: RateLimitInfo | null | undefined,
+  now = Date.now()
+): string[] {
+  if (!rateLimit?.groups || rateLimit.groups.length === 0) return []
+  const lines: string[] = []
+  for (const group of rateLimit.groups) {
+    const winParts: string[] = []
+    for (const win of [group.primary, group.secondary]) {
+      if (!win) continue
+      const { remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+      const label = formatCompactWindowShort(win.windowDurationMins)
+      const countdown = formatResetCountdown(win.resetsAt, now)
+      winParts.push(`${label} 剩余 ${remainingPct}%${countdown ? `（${countdown}）` : ''}`)
+    }
+    if (group.spendControlReached === true) {
+      winParts.push('已达消费限额')
+    } else if (group.individualLimit) {
+      winParts.push(`个人限额剩余 ${Math.round(group.individualLimit.remainingPercent)}%`)
+    }
+    if (winParts.length > 0) {
+      lines.push(`${group.name}：${winParts.join(' / ')}`)
+    }
+  }
+  return lines
 }
 
 export function getPaginationInfo(

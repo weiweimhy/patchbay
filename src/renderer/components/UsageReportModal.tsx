@@ -18,16 +18,19 @@ import {
   buildTokenBreakdownSegments,
   buildTrendChartModel,
   clampPageToTotal,
+  evaluateQuotaWindowTone,
   formatContextUsageCell,
   formatDurationMs,
   formatPercent,
   formatQuotaWindowPercentages,
+  formatResetCountdown,
   formatResetTime,
   formatTimestampShort,
   formatTokenCompact,
   formatTokenExact,
   formatWindowDurationMins,
   getPaginationInfo,
+  isQuotaLowWatermark,
   resolveBucketDrillDateRange,
   resolveDateRange,
   resolveModelsForEngine,
@@ -57,23 +60,33 @@ const DATE_PRESETS: Array<{ id: UsageDatePreset; label: string }> = [
   { id: 'custom', label: '自定义' }
 ]
 
-const renderQuotaWindowBar = (label: string, win: RateLimitWindow) => {
+const renderQuotaWindowBar = (
+  label: string,
+  win: RateLimitWindow,
+  spendControlReached?: boolean | null,
+  keyOverride?: string
+) => {
   const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
-  const barClass = usedPct >= 85 ? 'danger' : usedPct >= 65 ? 'warn' : ''
+  const tone = evaluateQuotaWindowTone(win.usedPercent, spendControlReached)
+  const barClass = tone === 'danger' ? 'danger' : tone === 'warn' ? 'warn' : ''
+  const countdown = formatResetCountdown(win.resetsAt)
   return (
-    <div className="usage-quota-window" key={label}>
+    <div className="usage-quota-window" key={keyOverride ?? label}>
       <div className="usage-quota-window-head">
         <span>
           {label}（{formatWindowDurationMins(win.windowDurationMins)}）
         </span>
-        <strong className="usage-quota-pct">
+        <strong className={`usage-quota-pct${tone === 'danger' ? ' is-danger' : ''}`}>
           已用 {usedPct}% · 剩余 {remainingPct}%
         </strong>
       </div>
       <div className="usage-quota-track">
         <div className={`usage-quota-fill ${barClass}`} style={{ width: `${usedPct}%` }} />
       </div>
-      <div className="usage-quota-reset">重置时间：{formatResetTime(win.resetsAt)}</div>
+      <div className="usage-quota-reset">
+        重置时间：{formatResetTime(win.resetsAt)}
+        {countdown ? `（${countdown}）` : ''}
+      </div>
     </div>
   )
 }
@@ -152,48 +165,51 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     }
   }, [datePreset, customFromDate, customToDate, projectId, sessionId, engine, model, granularity, page, pageSize])
 
-  const loadData = useCallback(async () => {
-    if (dateRangeError) {
-      setError(dateRangeError)
-      return
-    }
-    const reqSeq = ++requestSeqRef.current
-    setLoading(true)
-    setError(null)
-    try {
-      const [nextReport, nextQuotas] = await Promise.all([
-        transport.getUsageReport(activeQuery),
-        transport.getEngineQuotas()
-      ])
-      if (reqSeq !== requestSeqRef.current) return
-      const clampedPage = clampPageToTotal(page, pageSize, nextReport.totalRecordCount)
-      if (nextReport.totalRecordCount > 0 && page > clampedPage) {
-        setPage(clampedPage)
+  const loadData = useCallback(
+    async (forceQuotaRefresh = false) => {
+      if (dateRangeError) {
+        setError(dateRangeError)
         return
       }
-      setReport(nextReport)
-      setKnownEngineModels((prev) => {
-        const merged = new Map<string, EngineModelPair>()
-        for (const item of prev) {
-          merged.set(`${item.engine}:${item.model}`, item)
+      const reqSeq = ++requestSeqRef.current
+      setLoading(true)
+      setError(null)
+      try {
+        const [nextReport, nextQuotas] = await Promise.all([
+          transport.getUsageReport(activeQuery),
+          transport.getEngineQuotas(forceQuotaRefresh ? { forceRefresh: true } : undefined)
+        ])
+        if (reqSeq !== requestSeqRef.current) return
+        const clampedPage = clampPageToTotal(page, pageSize, nextReport.totalRecordCount)
+        if (nextReport.totalRecordCount > 0 && page > clampedPage) {
+          setPage(clampedPage)
+          return
         }
-        for (const row of nextReport.byEngineModel) {
-          if (row.model) {
-            merged.set(`${row.engine}:${row.model}`, { engine: row.engine, model: row.model })
+        setReport(nextReport)
+        setKnownEngineModels((prev) => {
+          const merged = new Map<string, EngineModelPair>()
+          for (const item of prev) {
+            merged.set(`${item.engine}:${item.model}`, item)
           }
+          for (const row of nextReport.byEngineModel) {
+            if (row.model) {
+              merged.set(`${row.engine}:${row.model}`, { engine: row.engine, model: row.model })
+            }
+          }
+          return [...merged.values()]
+        })
+        setQuotas(nextQuotas)
+      } catch (err) {
+        if (reqSeq !== requestSeqRef.current) return
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (reqSeq === requestSeqRef.current) {
+          setLoading(false)
         }
-        return [...merged.values()]
-      })
-      setQuotas(nextQuotas)
-    } catch (err) {
-      if (reqSeq !== requestSeqRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (reqSeq === requestSeqRef.current) {
-        setLoading(false)
       }
-    }
-  }, [activeQuery, dateRangeError, page, pageSize])
+    },
+    [activeQuery, dateRangeError, page, pageSize]
+  )
 
   useEffect(() => {
     if (!active) {
@@ -483,7 +499,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 
   const headerActions = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-      <button type="button" disabled={loading} onClick={() => void loadData()}>
+      <button type="button" disabled={loading} onClick={() => void loadData(true)}>
         <RefreshCw size={12} className={loading ? 'spin' : undefined} />
         {loading ? '刷新中...' : '刷新'}
       </button>
@@ -740,8 +756,17 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           <div className="usage-quota-grid">
             {quotas.map((snap) => {
               const rl = snap.rateLimit
+              const lowWatermark = isQuotaLowWatermark(rl)
+              const spendReached =
+                rl?.spendControlReached === true ||
+                Boolean(rl?.groups?.some((g) => g.spendControlReached === true))
+              const ordinaryBlocked = rl?.ordinaryUsageAllowed === false
+              const multiGroups = rl?.groups && rl.groups.length > 1 ? rl.groups : null
               return (
-                <div key={snap.engine} className="usage-quota-card">
+                <div
+                  key={snap.engine}
+                  className={`usage-quota-card${lowWatermark ? ' is-low-quota' : ''}`}
+                >
                   <div className="usage-quota-head">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span className={`badge ${snap.engine}`}>
@@ -749,17 +774,87 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                       </span>
                       <strong>{snap.engine === 'agy' ? 'Antigravity 配额 / Tier' : 'Codex RateLimits'}</strong>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {spendReached && <span className="badge danger">已达消费限额</span>}
+                      {ordinaryBlocked && <span className="badge danger">常规额度受限</span>}
+                      {lowWatermark && !spendReached && !ordinaryBlocked && (
+                        <span className="badge danger">低水位预警 ≤20%</span>
+                      )}
                       {rl?.tier && <span className="badge">{rl.tier}</span>}
                       {rl?.planType && <span className="badge">{rl.planType}</span>}
-                      {rl?.limitId && <span className="badge">{rl.limitId}</span>}
+                      {rl?.limitName && rl.limitName !== rl.limitId ? (
+                        <span className="badge">{rl.limitName}</span>
+                      ) : (
+                        rl?.limitId && <span className="badge">{rl.limitId}</span>
+                      )}
                     </div>
                   </div>
                   {rl ? (
                     <div className="usage-quota-body">
-                      {rl.primary && renderQuotaWindowBar('主窗口', rl.primary)}
-                      {rl.secondary && renderQuotaWindowBar('次窗口', rl.secondary)}
-                      {!rl.primary && !rl.secondary && (
+                      {multiGroups ? (
+                        <div className="usage-quota-groups">
+                          {multiGroups.map((group) => (
+                            <div key={group.id} className="usage-quota-group-item">
+                              <div className="usage-quota-group-head" title={group.description}>
+                                <span className="usage-quota-group-name">{group.name}</span>
+                                {group.spendControlReached === true && (
+                                  <span className="badge danger">消费限额</span>
+                                )}
+                              </div>
+                              {group.primary &&
+                                renderQuotaWindowBar(
+                                  '主窗口',
+                                  group.primary,
+                                  group.spendControlReached ?? rl.spendControlReached,
+                                  `${group.id}-primary`
+                                )}
+                              {group.secondary &&
+                                renderQuotaWindowBar(
+                                  '次窗口',
+                                  group.secondary,
+                                  group.spendControlReached ?? rl.spendControlReached,
+                                  `${group.id}-secondary`
+                                )}
+                              {group.individualLimit && (
+                                <div className="usage-quota-extra-row">
+                                  个人限额：已用 {group.individualLimit.used} /{' '}
+                                  {group.individualLimit.limit} · 剩余{' '}
+                                  {Math.round(group.individualLimit.remainingPercent)}%
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <>
+                          {rl.primary &&
+                            renderQuotaWindowBar('主窗口', rl.primary, rl.spendControlReached)}
+                          {rl.secondary &&
+                            renderQuotaWindowBar('次窗口', rl.secondary, rl.spendControlReached)}
+                        </>
+                      )}
+                      {rl.credits && (
+                        <div className="usage-quota-extra-row">
+                          Credits：
+                          {rl.credits.unlimited
+                            ? '无限'
+                            : rl.credits.hasCredits
+                              ? rl.credits.balance
+                                ? `余额 ${rl.credits.balance}`
+                                : '可用'
+                              : '无可用积分'}
+                        </div>
+                      )}
+                      {rl.individualLimit && !multiGroups && (
+                        <div className="usage-quota-extra-row">
+                          个人消费限额：已用 {rl.individualLimit.used} / {rl.individualLimit.limit}{' '}
+                          · 剩余 {Math.round(rl.individualLimit.remainingPercent)}%
+                          {rl.individualLimit.resetsAt > 0
+                            ? `（重置 ${formatResetTime(rl.individualLimit.resetsAt)}）`
+                            : ''}
+                        </div>
+                      )}
+                      {!rl.primary && !rl.secondary && !multiGroups && (
                         <div className="usage-quota-empty">
                           已缓存档位元数据：{rl.tier ?? rl.planType ?? '已识别'}
                         </div>
@@ -771,8 +866,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                   ) : (
                     <div className="usage-quota-empty">
                       {snap.engine === 'agy'
-                        ? '尚未收到 AGY Tier 元数据（发起一次 AGY 对话后自动缓存）'
-                        : '尚未收到 Codex 配额推送（发起一次 Codex 对话后自动缓存）'}
+                        ? '暂未获取到 AGY 配额（点击「刷新」重试，或确认本机已登录 agy CLI）'
+                        : '暂未获取到 Codex 配额（点击「刷新」重试，或确认本机已登录 codex CLI）'}
                     </div>
                   )}
                 </div>

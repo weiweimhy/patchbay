@@ -8,6 +8,8 @@ export type UnifiedErrorCode =
   | 'process-exited'
   | 'heartbeat-timeout'
   | 'rate-limit'
+  | 'rate-limit-5h'
+  | 'session-not-found'
   | 'spend-limit'
   | 'context-window'
   | 'model-not-found'
@@ -52,12 +54,42 @@ export interface RateLimitWindow {
   resetsAt: number
 }
 
+export interface RateLimitCreditsInfo {
+  hasCredits: boolean
+  unlimited: boolean
+  balance?: string | null
+}
+
+export interface RateLimitSpendLimitInfo {
+  limit: string
+  used: string
+  remainingPercent: number
+  resetsAt: number
+}
+
+export interface RateLimitGroupInfo {
+  id: string
+  name: string
+  description?: string
+  primary?: RateLimitWindow
+  secondary?: RateLimitWindow
+  credits?: RateLimitCreditsInfo
+  individualLimit?: RateLimitSpendLimitInfo
+  spendControlReached?: boolean | null
+}
+
 export interface RateLimitInfo {
   limitId?: string
+  limitName?: string
   planType?: string
   tier?: string
   primary?: RateLimitWindow
   secondary?: RateLimitWindow
+  groups?: RateLimitGroupInfo[]
+  credits?: RateLimitCreditsInfo
+  individualLimit?: RateLimitSpendLimitInfo
+  spendControlReached?: boolean | null
+  ordinaryUsageAllowed?: boolean | null
 }
 
 export interface UnifiedUsage {

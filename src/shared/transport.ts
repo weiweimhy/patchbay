@@ -30,6 +30,7 @@ import type {
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
+  EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
   EnvironmentProbeResult,
@@ -372,7 +373,7 @@ export interface IPatchbayTransport {
 
   // Multi-Dimensional Usage Analytics & Quota (P2.4)
   getUsageReport(query?: UsageAnalyticsQuery): Promise<UsageReportResult>
-  getEngineQuotas(): Promise<EngineQuotaSnapshot[]>
+  getEngineQuotas(options?: EngineQuotaQueryOptions): Promise<EngineQuotaSnapshot[]>
   exportUsageReport(
     query: UsageAnalyticsQuery,
     format: UsageExportFormat,

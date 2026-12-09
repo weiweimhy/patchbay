@@ -13,6 +13,7 @@ import type {
   RateLimitInfo,
   RateLimitWindow,
   ToolMutationScope,
+  UnifiedErrorCode,
   UnifiedMode,
   UnifiedUsage
 } from '@shared/events'
@@ -25,7 +26,7 @@ import {
   type HostMcpEndpoint
 } from '../../mcp/PatchbayHostMcpServer'
 import type { StagedAttachment } from '@shared/types'
-import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
+import { JsonRpcError, JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
   AgentPromptParams,
@@ -186,6 +187,201 @@ export function isAgyAutoModeUnavailableError(message: string): boolean {
   return /auto mode is not available|needs the os terminal sandbox|may not be rolled out/i.test(
     message
   )
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function formatDurationPartsZh(days: number, hours: number, mins: number, secs: number): string | null {
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (mins > 0) parts.push(`${mins} 分钟`)
+  if (parts.length === 0 && secs > 0) parts.push(`${secs} 秒`)
+  return parts.length > 0 ? parts.join(' ') : null
+}
+
+function formatRemainingMsZh(diffMs: number): string {
+  if (diffMs <= 0) return '即将'
+  const totalMins = Math.ceil(diffMs / 60_000)
+  if (totalMins < 60) return `约 ${totalMins} 分钟后`
+  const days = Math.floor(totalMins / 1440)
+  const hours = Math.floor((totalMins % 1440) / 60)
+  const mins = totalMins % 60
+  const body = formatDurationPartsZh(days, hours, mins, 0)
+  return body ? `约 ${body}后` : '即将'
+}
+
+function formatIsoClockShort(ms: number): string {
+  const d = new Date(ms)
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function matchRelativeDurationSegment(segment: string): string | null {
+  let days = 0
+  let hours = 0
+  let mins = 0
+  let secs = 0
+  let matched = false
+
+  for (const m of segment.matchAll(
+    /(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi
+  )) {
+    const val = Number(m[1])
+    const unit = (m[2] ?? '').toLowerCase()
+    if (!Number.isFinite(val)) continue
+    matched = true
+    if (unit === 'd' || unit.startsWith('day')) days += val
+    else if (unit === 'h' || unit.startsWith('hr') || unit.startsWith('hour')) hours += val
+    else if (unit === 'm' || unit.startsWith('min')) mins += val
+    else if (unit === 's' || unit.startsWith('sec')) secs += val
+  }
+
+  if (!matched) {
+    for (const m of segment.matchAll(/(\d+)\s*(天|小时|分钟?|秒)/g)) {
+      const val = Number(m[1])
+      const unit = m[2] ?? ''
+      if (!Number.isFinite(val)) continue
+      matched = true
+      if (unit === '天') days += val
+      else if (unit === '小时') hours += val
+      else if (unit.startsWith('分')) mins += val
+      else if (unit === '秒') secs += val
+    }
+  }
+
+  if (!matched) return null
+  const formatted = formatDurationPartsZh(days, hours, mins, secs)
+  return formatted ? `约 ${formatted}后重置` : null
+}
+
+/**
+ * Extracts a human-readable Chinese reset countdown/time hint from `agy` rate-limit error text.
+ * Supports both ISO-8601 timestamps (e.g. `2026-12-09T14:30:00Z`) and relative durations
+ * (e.g. `resets in 1 hour, 25 minutes`, `try again in 45m`, `1 小时 20 分钟后重置`).
+ */
+export function extractAgyResetTimeHint(text: string, now = Date.now()): string | null {
+  if (!text) return null
+
+  const isoMatch = /\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b/.exec(
+    text
+  )
+  if (isoMatch?.[1]) {
+    const ts = Date.parse(isoMatch[1])
+    if (Number.isFinite(ts) && ts > 0) {
+      const clock = formatIsoClockShort(ts)
+      return ts > now
+        ? `${formatRemainingMsZh(ts - now)}重置（${clock}）`
+        : `预计很快重置（${clock}）`
+    }
+  }
+
+  // Prefer segments anchored by reset/refresh/retry/wait keywords so we never misread "5-hour limit".
+  const keywordMatch =
+    /(?:reset(?:s|ting)?|refresh(?:es|ing)?|available|retry|try\s+again|wait|recover|until|重置|恢复|等待|刷新)[^.\n;；。]*?(?:in\s+|after\s+|于\s*)?(\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s|天|小时|分钟?|秒)(?:[\s,，and与和]*\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s|天|小时|分钟?|秒))*)/i.exec(
+      text
+    )
+  if (keywordMatch?.[1]) {
+    const parsed = matchRelativeDurationSegment(keywordMatch[1])
+    if (parsed) return parsed
+  }
+
+  // Fallback after stripping the "5-hour / five-hour" limit label itself.
+  const stripped = text.replace(
+    /\b(?:rolling\s+)?(?:5[\s-]*h(?:our)?|five[\s-]*hour)\b(?:\s+(?:rolling\s+)?(?:usage\s+)?limit)?/gi,
+    ' '
+  )
+  const genericRel =
+    /(?:\bin\s+|\bafter\s+)(\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?:[\s,and]*\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s))*)/i.exec(
+      stripped
+    )
+  if (genericRel?.[1]) {
+    const parsed = matchRelativeDurationSegment(genericRel[1])
+    if (parsed) return parsed
+  }
+
+  return null
+}
+
+function getAgyErrorCode(err: unknown): number | undefined {
+  if (err instanceof JsonRpcError) return err.code
+  const rec = asRecord(err)
+  return typeof rec.code === 'number' && Number.isFinite(rec.code) ? rec.code : undefined
+}
+
+function getAgyErrorSupplementalText(err: unknown): string {
+  const rec = asRecord(err)
+  const data = rec.data
+  if (typeof data === 'string' && data.trim()) return data.trim()
+  if (data && typeof data === 'object') {
+    try {
+      return JSON.stringify(data)
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+export function isAgySessionNotFoundError(err: unknown): boolean {
+  if (getAgyErrorCode(err) === -32002) return true
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '')
+  return (
+    /-32002\b/.test(rawMessage) ||
+    /(?:unknown|invalid|missing|expired)\s+session(?:\s*id)?|session\s+not\s+found/i.test(
+      rawMessage
+    )
+  )
+}
+
+export interface ClassifiedAgyError {
+  code?: UnifiedErrorCode
+  message: string
+  fatal: boolean
+  recoverable?: boolean
+  retireSession?: boolean
+}
+
+export function classifyAgyRpcError(err: unknown, now = Date.now()): ClassifiedAgyError {
+  const rawMessage = (err instanceof Error ? err.message : String(err ?? '')).trim() || 'agy error'
+  const supplemental = getAgyErrorSupplementalText(err)
+  const combined = supplemental ? `${rawMessage} ${supplemental}` : rawMessage
+
+  if (isAgySessionNotFoundError(err)) {
+    return {
+      code: 'session-not-found',
+      fatal: false,
+      recoverable: true,
+      retireSession: true,
+      message: `Antigravity 底层会话已失效或不存在（-32002），已清理失效会话运行时，请重试发送或点击「恢复会话」。${
+        rawMessage && !/^-32002$/.test(rawMessage)
+          ? `（详情：${clampBoundedText(rawMessage, 180)}）`
+          : ''
+      }`
+    }
+  }
+
+  const isFiveHourLimit =
+    /(?:5[\s-]*h(?:our)?|five[\s-]*hour)\s+(?:rolling\s+)?(?:usage\s+)?limit|rolling\s+(?:5[\s-]*h(?:our)?|five[\s-]*hour)|5\s*小时.*(?:滚动|用量|配额)?(?:限额|上限)/i.test(
+      combined
+    )
+  if (isFiveHourLimit) {
+    const resetHint = extractAgyResetTimeHint(combined, now)
+    const guidance = resetHint
+      ? `Antigravity 已触达 5 小时滚动用量限额，${resetHint}；您可等待配额刷新，或切换至其他模型组（如 Claude / GPT 模型组）或 Codex 引擎继续工作。`
+      : 'Antigravity 已触达 5 小时滚动用量限额，请等待配额刷新，或切换至其他模型组（如 Claude / GPT 模型组）或 Codex 引擎继续工作。'
+    return {
+      code: 'rate-limit-5h',
+      fatal: false,
+      message: guidance
+    }
+  }
+
+  return {
+    message: rawMessage,
+    fatal: false
+  }
 }
 
 function buildAgyAutoFallbackModes(availableModes: readonly string[]): string[] {
@@ -822,10 +1018,17 @@ export class AgyAcpAdapter implements IAgentAdapter {
       })
     } catch (err) {
       if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
+        const classified = classifyAgyRpcError(err)
+        if (classified.retireSession) {
+          this.retireRuntime(runtime)
+          void runtime.client.kill().catch(() => {})
+        }
         callbacks.onEvent(params.sessionId, {
           type: 'error',
-          message: err instanceof Error ? err.message : String(err),
-          fatal: false
+          message: classified.message,
+          ...(classified.code ? { code: classified.code } : {}),
+          ...(classified.recoverable !== undefined ? { recoverable: classified.recoverable } : {}),
+          fatal: classified.fatal
         })
       }
       throw err
@@ -1074,6 +1277,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
       })
       runtime.mode = mode
     } catch (err) {
+      if (isAgySessionNotFoundError(err)) {
+        this.retireRuntime(runtime)
+        void runtime.client.kill().catch(() => {})
+      }
       const errMsg = err instanceof Error ? err.message : String(err)
       // Only fall back for `auto` when agy reports Auto mode is unavailable (sandbox/rollout);
       // never silently weaken `read-only` (`plan`) or swallow unrelated transport errors.

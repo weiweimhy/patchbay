@@ -8,6 +8,8 @@ import type { AgentAdapterCallbacks, AgentPromptParams, IAgentAdapter } from '@c
 import { UTF8_BOM, computeCacheHitRate, resolveTrendBucket } from '@core/analytics/UsageAnalyticsService'
 import { PatchbayDatabase } from '@core/db/Database'
 import { createPatchbayPaths } from '@core/paths'
+import { AgyQuotaService } from '@core/services/AgyQuotaService'
+import { CodexQuotaService } from '@core/services/CodexQuotaService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   buildTokenBreakdownSegments,
@@ -397,14 +399,27 @@ describe('P2.4 Multi-Dimensional Usage Analytics, Quota Cache & Export', () => {
       }
     })
 
+    const offlineAgyQuota = new AgyQuotaService({
+      runner: async () => ({ stdout: '', stderr: 'offline', exitCode: 1 })
+    })
+    const offlineCodexQuota = new CodexQuotaService({
+      clientOptions: {
+        spawnFn: () => {
+          throw new Error('offline')
+        }
+      }
+    })
+
     const core = new PatchbayCore({
       dataRoot,
-      adapters: { agy: agyMock, codex: codexMock }
+      adapters: { agy: agyMock, codex: codexMock },
+      agyQuotaService: offlineAgyQuota,
+      codexQuotaService: offlineCodexQuota
     })
     coresToDispose.push(core)
 
     // Initially both engines exist with null rateLimit
-    const initialQuotas = core.getEngineQuotas()
+    const initialQuotas = await core.getEngineQuotas()
     expect(initialQuotas.map((q) => q.engine)).toEqual(['agy', 'codex'])
     expect(initialQuotas[0].rateLimit).toBeNull()
     expect(initialQuotas[1].rateLimit).toBeNull()
@@ -420,7 +435,7 @@ describe('P2.4 Multi-Dimensional Usage Analytics, Quota Cache & Export', () => {
     await core.sendPrompt({ sessionId: agySession.id, text: 'hello agy' })
     await core.sendPrompt({ sessionId: codexSession.id, text: 'hello codex' })
 
-    const quotas = core.getEngineQuotas()
+    const quotas = await core.getEngineQuotas()
     const agySnap = quotas.find((q) => q.engine === 'agy')!
     const codexSnap = quotas.find((q) => q.engine === 'codex')!
 
@@ -436,9 +451,10 @@ describe('P2.4 Multi-Dimensional Usage Analytics, Quota Cache & Export', () => {
 
     // Defensive clone check: mutating returned snapshot must not corrupt internal cache
     codexSnap.rateLimit!.primary!.usedPercent = 99
-    expect(core.getEngineQuotas().find((q) => q.engine === 'codex')!.rateLimit?.primary?.usedPercent).toBe(
-      18
-    )
+    expect(
+      (await core.getEngineQuotas()).find((q) => q.engine === 'codex')!.rateLimit?.primary
+        ?.usedPercent
+    ).toBe(18)
 
     // Verify AGY adapter tier extraction helper across payload shapes
     expect(extractAgyRateLimitInfo({ _meta: { tier: 'Google AI Ultra' } })?.tier).toBe(

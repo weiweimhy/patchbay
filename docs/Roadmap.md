@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 P8.2`（`P8.1` 已闭环；按序推进 **P8 双引擎协议深化与底盘防坑 → P9 审阅批注闭环与工作台效率升级 → R 发布前全量代码审查与质量收敛**）
-- **最新交接与增量基线**：[handoff/P8.1-codex-0175-compat-and-requests.md](handoff/P8.1-codex-0175-compat-and-requests.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `P8.2`–`P8.6b` → `P9.1`–`P9.5` → `R1.1`–`R.FINAL`。
+- **当前阶段**：`待启动 P8.3`（`P8.2` 已闭环；按序推进 **P8 双引擎协议深化与底盘防坑 → P9 审阅批注闭环与工作台效率升级 → R 发布前全量代码审查与质量收敛**）
+- **最新交接与增量基线**：[handoff/P8.2-dual-quota-and-agy-errors.md](handoff/P8.2-dual-quota-and-agy-errors.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `P8.3`–`P8.6b` → `P9.1`–`P9.5` → `R1.1`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -35,7 +35,7 @@
 | **P5** | 全工作台面板精修与视觉一致性 | 10 / 10 | `M-P5.1` 完成，待 `M-P5.2` | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 | **P6** | 深度体验升级与状态稳定性治理 | 9 / 9 | `M-P6.1` 完成，待 `M-P6.2` | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
-| **P8** | 双引擎协议深化、兼容加固与底层防坑 | 1 / 7 | 待 `M-P8.1` | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
+| **P8** | 双引擎协议深化、兼容加固与底层防坑 | 2 / 7 | 待 `M-P8.1` | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 0 / 6 | 待 `M-P9.1` | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 0 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
@@ -48,7 +48,7 @@
 ### P8：双引擎（Agy & Codex）协议深化、兼容加固与底层防坑 *(零新依赖 / 零 Schema 变更 / 严守 `codex/generated/` 只读)*
 
 - [x] **P8.1** Codex `0.175` 兼容加固与服务端交互补全（去 `-c` 迁移 `config` 注入、权限/问答/网络审批、`serverRequest/resolved` 清理与 `CodexErrorInfo`/`model/rerouted` 映射） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.1-codex-0175-compat-and-requests.md)
-- [ ] **P8.2** 双引擎免会话配额直连、`agy` 错误分类与 `≤ 20%` 低水位预警（`AgyQuotaService` + Codex `account/rateLimits/read` 多组限额、`rate-limit-5h`/`-32002` 分类与胶囊/报表接入） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **P8.2** 双引擎免会话配额直连、`agy` 错误分类与 `≤ 20%` 低水位预警（`AgyQuotaService` + Codex `account/rateLimits/read` 多组限额、`rate-limit-5h`/`-32002` 分类与胶囊/报表接入） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.2-dual-quota-and-agy-errors.md)
 - [ ] **P8.3** `agy acp` 协议深挖与双引擎共享审批/异步分叉底座（`autoReview`/多 Hunk 预览、按模型思考档持久化、宿主 MCP 超时告警、原生 `session/fork` 与共享审批 UI） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P8.4** Codex 协议深化与双引擎审阅/分叉/速度档对齐（Guardian `autoApprovalReview` 与 `fileChange/patchUpdated` 防御解析、原生 `thread/fork` 含 `lastTurnId`、`serviceTiers` 与 `reasoningSummary`） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P8.5** 工作台高频微调（终端 OSC 实时标题、设置页 `Ctrl+F` 聚焦高亮、超大非图片文件降级路径引用、运行中切模型提示、只读 CSV 表格 500 行分页与 Markdown 视图偏好记忆） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

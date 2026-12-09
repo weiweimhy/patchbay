@@ -10413,6 +10413,60 @@ input[type='checkbox'] {
   gap: 8px;
 }
 
+.usage-quota-card.is-low-quota {
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+}
+
+.usage-quota-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usage-quota-group-item {
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usage-quota-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-0);
+}
+
+.usage-quota-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-quota-extra-row {
+  font-size: 11.5px;
+  color: var(--text-1);
+  font-family: var(--mono);
+}
+
+.usage-quota-pct.is-danger {
+  color: var(--red);
+}
+
+.badge.danger {
+  color: var(--tone-danger-text);
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+}
+
 .usage-quota-head {
   display: flex;
   align-items: center;
@@ -17755,6 +17809,22 @@ input[type='checkbox'] {
 
 .composer-telemetry-quota.is-static {
   cursor: default;
+}
+
+.composer-telemetry-quota.is-low-quota {
+  background: var(--tone-danger-bg);
+  box-shadow: inset 0 0 0 1px var(--tone-danger-border);
+}
+
+.composer-telemetry-quota.composer-cap-quota {
+  margin-left: auto;
+}
+
+.composer-telemetry-alert {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--tone-danger-text);
+  white-space: nowrap;
 }
 
 .composer-telemetry-dot {

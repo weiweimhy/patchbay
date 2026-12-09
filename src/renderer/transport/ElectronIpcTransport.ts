@@ -405,8 +405,8 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getUsageReport = (query?: Parameters<IPatchbayTransport['getUsageReport']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['getUsageReport']>>('getUsageReport', query)
-  getEngineQuotas = () =>
-    invoke<ReturnType<IPatchbayTransport['getEngineQuotas']>>('getEngineQuotas')
+  getEngineQuotas = (options?: Parameters<IPatchbayTransport['getEngineQuotas']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['getEngineQuotas']>>('getEngineQuotas', options)
   exportUsageReport = (
     query: Parameters<IPatchbayTransport['exportUsageReport']>[0],
     format: Parameters<IPatchbayTransport['exportUsageReport']>[1],

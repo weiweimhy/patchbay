@@ -2828,7 +2828,11 @@ export const ChatPane: React.FC = () => {
         ? 'CLI 响应心跳超时'
         : recoverableError?.code === 'rate-limit'
           ? '触发速率或额度限制'
-          : recoverableError?.code === 'spend-limit'
+          : recoverableError?.code === 'rate-limit-5h'
+            ? '触达 5 小时滚动限额'
+            : recoverableError?.code === 'session-not-found'
+              ? '底层会话已失效'
+              : recoverableError?.code === 'spend-limit'
             ? '已达消费限额'
             : recoverableError?.code === 'context-window'
               ? '上下文窗口已满'
@@ -5185,7 +5189,7 @@ export const ChatPane: React.FC = () => {
   >({})
 
   useEffect(() => {
-    if (!hasConversation || !activeSession) return
+    if (!activeSession) return
     let cancelled = false
     void transport
       .getEngineQuotas()
@@ -5203,7 +5207,7 @@ export const ChatPane: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [hasConversation, activeSession?.engine, usageSummary?.turnCount])
+  }, [activeSession?.engine, usageSummary?.turnCount])
 
   const activeRateLimit = activeSession
     ? rateLimitBySession[activeSession.id] ?? engineRateLimitByEngine[activeSession.engine] ?? null

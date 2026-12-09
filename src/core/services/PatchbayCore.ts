@@ -48,6 +48,7 @@ import type {
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
+  EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
   EnvironmentProbeResult,
@@ -141,6 +142,8 @@ import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { VcsService } from '../vcs/VcsService'
 import { ProbeService } from './ProbeService'
 import { ModelDiscoveryService } from './ModelDiscoveryService'
+import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
+import { CodexQuotaService } from './CodexQuotaService'
 import { ComposerCatalogService } from './ComposerCatalogService'
 import { SessionMessageStore } from './SessionMessageStore'
 import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
@@ -156,6 +159,8 @@ export interface PatchbayCoreOptions {
   terminals?: TerminalManager
   probeService?: ProbeService
   modelDiscoveryService?: ModelDiscoveryService
+  agyQuotaService?: AgyQuotaService
+  codexQuotaService?: CodexQuotaService
   tunnelProbeService?: TunnelProbeService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
@@ -206,6 +211,8 @@ export class PatchbayCore {
   public readonly repo: PatchbayRepository
   public readonly probe: ProbeService
   public readonly modelDiscovery: ModelDiscoveryService
+  public readonly agyQuota: AgyQuotaService
+  public readonly codexQuota: CodexQuotaService
   public readonly tunnelProbe: TunnelProbeService
   public readonly files: FileTreeService
   public readonly composerCatalog: ComposerCatalogService
@@ -271,6 +278,8 @@ export class PatchbayCore {
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
     this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()
+    this.agyQuota = options?.agyQuotaService ?? new AgyQuotaService()
+    this.codexQuota = options?.codexQuotaService ?? new CodexQuotaService()
     this.composerCatalog = new ComposerCatalogService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService()
     this.files = new FileTreeService(this.paths)
@@ -2305,7 +2314,42 @@ export class PatchbayCore {
     return this.analytics.getReport(query)
   }
 
-  getEngineQuotas(): EngineQuotaSnapshot[] {
+  async getEngineQuotas(options?: EngineQuotaQueryOptions): Promise<EngineQuotaSnapshot[]> {
+    const forceRefresh = options?.forceRefresh === true
+    const [agyRes, codexRes] = await Promise.allSettled([
+      this.agyQuota.fetchQuotaWithMeta({ forceRefresh }),
+      this.codexQuota.fetchQuotaWithMeta({ forceRefresh })
+    ])
+
+    const applyFetched = (
+      engine: EngineId,
+      settled: PromiseSettledResult<{ rateLimit: RateLimitInfo; fetchedAt: number } | null>
+    ): void => {
+      if (settled.status !== 'fulfilled' || !settled.value) return
+      const fetched = settled.value
+      const existing = this.engineQuotas.get(engine)
+      const existingRl = existing?.rateLimit ?? null
+      const existingHasWindows = Boolean(existingRl?.primary || existingRl?.secondary)
+      const shouldApply =
+        forceRefresh ||
+        !existingRl ||
+        !existingHasWindows ||
+        existing?.updatedAt === null ||
+        existing?.updatedAt === undefined ||
+        fetched.fetchedAt > existing.updatedAt
+      if (shouldApply) {
+        this.recordEngineQuota(
+          engine,
+          fetched.rateLimit,
+          existing?.sourceSessionId ?? null,
+          fetched.fetchedAt
+        )
+      }
+    }
+
+    applyFetched('agy', agyRes)
+    applyFetched('codex', codexRes)
+
     const engines: EngineId[] = ['agy', 'codex']
     return engines.map((engine) => {
       const snap = this.engineQuotas.get(engine)
@@ -2316,13 +2360,7 @@ export class PatchbayCore {
         engine: snap.engine,
         updatedAt: snap.updatedAt,
         sourceSessionId: snap.sourceSessionId,
-        rateLimit: snap.rateLimit
-          ? {
-              ...snap.rateLimit,
-              primary: snap.rateLimit.primary ? { ...snap.rateLimit.primary } : undefined,
-              secondary: snap.rateLimit.secondary ? { ...snap.rateLimit.secondary } : undefined
-            }
-          : null
+        rateLimit: snap.rateLimit ? cloneRateLimitInfo(snap.rateLimit) : null
       }
     })
   }
@@ -2439,12 +2477,14 @@ export class PatchbayCore {
   private recordEngineQuota(
     engine: EngineId,
     rateLimit: RateLimitInfo,
-    sourceSessionId: string | null
+    sourceSessionId: string | null,
+    updatedAt = Date.now()
   ): void {
     const prev = this.engineQuotas.get(engine)?.rateLimit ?? null
     const hasWindowSnapshot = Boolean(rateLimit.primary || rateLimit.secondary)
-    const merged: RateLimitInfo = {
+    const nextMerged: RateLimitInfo = {
       limitId: rateLimit.limitId ?? prev?.limitId,
+      limitName: rateLimit.limitName ?? prev?.limitName,
       planType: rateLimit.planType ?? prev?.planType,
       tier: rateLimit.tier ?? prev?.tier,
       primary: hasWindowSnapshot
@@ -2460,12 +2500,29 @@ export class PatchbayCore {
           : undefined
         : prev?.secondary
           ? { ...prev.secondary }
-          : undefined
+          : undefined,
+      groups:
+        rateLimit.groups && rateLimit.groups.length > 0
+          ? rateLimit.groups
+          : prev?.groups,
+      credits: rateLimit.credits !== undefined ? rateLimit.credits : prev?.credits,
+      individualLimit:
+        rateLimit.individualLimit !== undefined
+          ? rateLimit.individualLimit
+          : prev?.individualLimit,
+      spendControlReached:
+        rateLimit.spendControlReached !== undefined
+          ? rateLimit.spendControlReached
+          : prev?.spendControlReached,
+      ordinaryUsageAllowed:
+        rateLimit.ordinaryUsageAllowed !== undefined
+          ? rateLimit.ordinaryUsageAllowed
+          : prev?.ordinaryUsageAllowed
     }
     this.engineQuotas.set(engine, {
       engine,
-      rateLimit: merged,
-      updatedAt: Date.now(),
+      rateLimit: cloneRateLimitInfo(nextMerged),
+      updatedAt,
       sourceSessionId
     })
   }
