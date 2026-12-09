@@ -1,15 +1,15 @@
-import { spawn } from 'node:child_process'
 import type {
   RateLimitGroupInfo,
   RateLimitInfo,
   RateLimitWindow
 } from '@shared/events'
-import { terminateProcessTree } from '@core/utils/processTree'
-import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
+import { runBoundedCommand } from '@core/utils/runBoundedCommand'
 import type { ProbeCommandRunner } from './ProbeService'
 
 const DEFAULT_CACHE_TTL_MS = 3 * 60_000
 const DEFAULT_TIMEOUT_MS = 10_000
+const MAX_QUOTA_STDOUT_BYTES = 2 * 1024 * 1024
+const MAX_QUOTA_STDERR_BYTES = 256 * 1024
 const FIVE_HOUR_MINS = 300
 const WEEKLY_MINS = 10_080
 
@@ -215,52 +215,16 @@ async function defaultAgyQuotaRunner(
   args: string[],
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  let spec: ReturnType<typeof resolveTrustedExecutable>
-  try {
-    spec = resolveTrustedExecutable(command)
-  } catch (err: unknown) {
-    return {
-      stdout: '',
-      stderr: err instanceof Error ? err.message : String(err),
-      exitCode: 1
-    }
-  }
-
-  return new Promise((resolve) => {
-    let settled = false
-    let timedOut = false
-    const stdoutChunks: Buffer[] = []
-    const stderrChunks: Buffer[] = []
-
-    const child = spawn(spec.command, [...spec.argsPrefix, ...args], {
-      windowsHide: true,
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
-
-    const finish = (exitCode: number, fallbackStderr?: string) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8')
-      const stderr = Buffer.concat(stderrChunks).toString('utf8') || fallbackStderr || ''
-      resolve({ stdout, stderr, exitCode })
-    }
-
-    child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
-    child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
-    child.on('error', (err) => finish(1, err.message))
-    child.on('close', (code) => {
-      finish(timedOut ? 1 : typeof code === 'number' ? code : 1, timedOut ? 'Timed out' : undefined)
-    })
-
-    const timer = setTimeout(() => {
-      timedOut = true
-      void terminateProcessTree(child.pid, () => child.kill('SIGKILL')).finally(() => {
-        finish(1, 'Timed out')
-      })
-    }, timeoutMs)
+  const res = await runBoundedCommand(command, args, {
+    timeoutMs,
+    maxStdoutBytes: MAX_QUOTA_STDOUT_BYTES,
+    maxStderrBytes: MAX_QUOTA_STDERR_BYTES
   })
+  return {
+    stdout: res.stdout,
+    stderr: res.stderr,
+    exitCode: res.exitCode
+  }
 }
 
 export interface AgyQuotaServiceOptions {

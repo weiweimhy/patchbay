@@ -506,10 +506,14 @@ export class PatchbayCore {
     )
 
     const resolveHostMcp = (sessionId: string) => this.hostMcp.issueSessionEndpoint(sessionId)
+    const isApprovalForced = (sessionId: string): boolean => {
+      const turn = this.activeTurns.get(sessionId)
+      return turn?.isRemoteTriggered === true || turn?.forceApproval === true
+    }
 
     this.adapters = {
-      agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp }),
-      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp })
+      agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp, isApprovalForced }),
+      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced })
     }
 
     this.turnWatchdog = new TurnWatchdog({
@@ -1987,7 +1991,8 @@ export class PatchbayCore {
           serviceTier: effectiveServiceTier,
           reasoningSummary: effectiveReasoningSummary,
           attachments: input.attachments,
-          externalSessionId: updatedSession.externalSessionId
+          externalSessionId: updatedSession.externalSessionId,
+          forceApproval: turnBuffer.isRemoteTriggered || turnBuffer.forceApproval
         },
         callbacks
       )
@@ -3644,7 +3649,12 @@ export class PatchbayCore {
         }
         if (session) {
           const evalRes = evaluateApproval(
-            { kind: event.kind, summary: event.summary, rawPayload: event.rawPayload },
+            {
+              kind: event.kind,
+              summary: event.summary,
+              rawPayload: event.rawPayload,
+              diffPreviews: event.diffPreviews
+            },
             this.sessionApprovalRules.get(sessionId) ?? [],
             this.getProjectApprovalRules(project.id),
             {

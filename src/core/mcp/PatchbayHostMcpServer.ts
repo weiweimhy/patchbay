@@ -907,8 +907,14 @@ export class PatchbayHostMcpServer {
     const tags = sanitizeTags(args.tags)
 
     // Security guardrails on permission mode:
-    // 1. Remote-triggered turns with forceApproval cannot spawn auto/turbo sessions.
-    // 2. Non-turbo sessions cannot explicitly escalate a newly created session to turbo.
+    // 1. Strict privilege ordering: read-only (0) < approve-edits (1) < auto (2) < turbo (3).
+    // 2. read-only sessions are forbidden from calling mutating session tools (create_session).
+    // 3. Remote-triggered turns with forceApproval cannot spawn auto/turbo sessions.
+    // 4. approve-edits sessions cannot escalate to auto/turbo; non-turbo sessions cannot escalate to turbo.
+    if (callingSession.mode === 'read-only') {
+      throw new Error('只读模式会话禁止通过宿主 MCP 创建或启动新会话（仅允许只读查询工具）。')
+    }
+
     const security = this.core.getTurnSecurityContext(callingSessionId)
     let requestedMode = normalizeNullableUnifiedMode(args.mode) ?? undefined
     if (args.mode !== undefined && args.mode !== null && args.mode !== '' && !requestedMode) {
@@ -926,6 +932,13 @@ export class PatchbayHostMcpServer {
         requestedMode = 'approve-edits'
         modeClampedReason = '远端受控策略已将新会话权限钳制为 approve-edits。'
       }
+    } else if (
+      callingSession.mode === 'approve-edits' &&
+      (effectiveCandidate === 'auto' || effectiveCandidate === 'turbo')
+    ) {
+      requestedMode = 'approve-edits'
+      modeClampedReason =
+        '为防止权限提升，审批模式会话不可创建 auto 或 turbo 会话，已降级为 approve-edits。'
     } else if (effectiveCandidate === 'turbo' && callingSession.mode !== 'turbo') {
       requestedMode = 'approve-edits'
       modeClampedReason = '为防止权限提升，非完全权限会话不可创建 turbo 会话，已降级为 approve-edits。'
@@ -1065,6 +1078,14 @@ export class PatchbayHostMcpServer {
     callingSessionId: string,
     args: Record<string, unknown>
   ): unknown {
+    const callingSession = this.core.getSession(callingSessionId)
+    if (!callingSession) {
+      throw new Error(`Calling session not found: ${callingSessionId}`)
+    }
+    if (callingSession.mode === 'read-only') {
+      throw new Error('只读模式会话禁止通过宿主 MCP 修改会话元数据（仅允许只读查询工具）。')
+    }
+
     const targetId =
       typeof args.sessionId === 'string' && args.sessionId.trim()
         ? args.sessionId.trim()

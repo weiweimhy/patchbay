@@ -1,13 +1,12 @@
-import { execFile } from 'node:child_process'
 import os from 'node:os'
-import { promisify } from 'node:util'
 import type { EngineId, ModelOption, ModelServiceTierOption } from '@shared/events'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
 import { JsonRpcStdioClient, type JsonRpcStdioClientOptions } from '@core/adapters/JsonRpcStdioClient'
-import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
+import { runBoundedCommand } from '@core/utils/runBoundedCommand'
 import type { ProbeCommandRunner } from './ProbeService'
 
-const execFileAsync = promisify(execFile)
+const MAX_DISCOVERY_STDOUT_BYTES = 2 * 1024 * 1024
+const MAX_DISCOVERY_STDERR_BYTES = 256 * 1024
 
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
@@ -122,28 +121,12 @@ async function defaultAgyCommandRunner(
   args: string[],
   timeoutMs = 15_000
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  try {
-    const spec = resolveTrustedExecutable(command)
-    const { stdout, stderr } = await execFileAsync(spec.command, [...spec.argsPrefix, ...args], {
-      timeout: timeoutMs,
-      windowsHide: true,
-      shell: false,
-      encoding: 'utf8'
-    })
-    return { stdout: stdout ?? '', stderr: stderr ?? '', exitCode: 0 }
-  } catch (err: unknown) {
-    const e = err as {
-      stdout?: string
-      stderr?: string
-      code?: number | string
-      message?: string
-    }
-    return {
-      stdout: e.stdout ?? '',
-      stderr: e.stderr ?? e.message ?? 'Command failed',
-      exitCode: typeof e.code === 'number' ? e.code : 1
-    }
-  }
+  const res = await runBoundedCommand(command, args, {
+    timeoutMs,
+    maxStdoutBytes: MAX_DISCOVERY_STDOUT_BYTES,
+    maxStderrBytes: MAX_DISCOVERY_STDERR_BYTES
+  })
+  return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
 }
 
 export interface ModelDiscoveryServiceOptions {
@@ -170,7 +153,10 @@ export class ModelDiscoveryService {
   private readonly agyTimeoutMs: number
   private readonly codexTimeoutMs: number
   private readonly cache = new Map<EngineId, CachedEngineModels>()
+  private readonly cacheEpoch = new Map<EngineId, number>()
+  private readonly probeSeq = new Map<EngineId, number>()
   private readonly inFlight = new Map<EngineId, Promise<ModelOption[]>>()
+  private readonly inFlightForced = new Map<EngineId, boolean>()
 
   constructor(options: ModelDiscoveryServiceOptions = {}) {
     this.agyRunner = options.agyRunner ?? defaultAgyCommandRunner
@@ -189,6 +175,7 @@ export class ModelDiscoveryService {
 
   seedCache(engine: EngineId, models: ModelOption[]): void {
     if (models.length === 0) return
+    this.cacheEpoch.set(engine, (this.cacheEpoch.get(engine) ?? 0) + 1)
     this.cache.set(engine, { models, fetchedAt: Date.now() })
   }
 
@@ -200,14 +187,30 @@ export class ModelDiscoveryService {
     }
 
     const existing = this.inFlight.get(engine)
-    if (existing) return existing
+    const existingForced = this.inFlightForced.get(engine) === true
+    if (existing && (!forceRefresh || existingForced)) {
+      return existing
+    }
+
+    const epochAtStart = this.cacheEpoch.get(engine) ?? 0
+    const seq = (this.probeSeq.get(engine) ?? 0) + 1
+    this.probeSeq.set(engine, seq)
 
     const promise = (engine === 'agy' ? this.discoverAgy() : this.discoverCodex())
       .then((models) => {
-        if (models.length > 0) {
-          this.cache.set(engine, { models, fetchedAt: Date.now() })
+        const currentEpoch = this.cacheEpoch.get(engine) ?? 0
+        if (currentEpoch !== epochAtStart) {
+          // seedCache() wrote fresher models (e.g. with thoughtLevels) while discovery was in flight
+          const seeded = this.cache.get(engine)?.models
+          if (seeded && seeded.length > 0) return seeded
         }
-        return models
+        if (models.length > 0) {
+          if (seq === (this.probeSeq.get(engine) ?? 0)) {
+            this.cache.set(engine, { models, fetchedAt: Date.now() })
+          }
+          return models
+        }
+        return this.cache.get(engine)?.models ?? []
       })
       .catch(() => {
         // Best-effort discovery: fall back to stale cache if available, otherwise empty
@@ -216,17 +219,25 @@ export class ModelDiscoveryService {
       .finally(() => {
         if (this.inFlight.get(engine) === promise) {
           this.inFlight.delete(engine)
+          this.inFlightForced.delete(engine)
         }
       })
 
     this.inFlight.set(engine, promise)
+    this.inFlightForced.set(engine, forceRefresh)
     return promise
   }
 
   private async discoverAgy(): Promise<ModelOption[]> {
     const res = await this.agyRunner('agy', ['models'], this.agyTimeoutMs)
-    if (res.exitCode !== 0 && !res.stdout.trim()) return []
-    return parseAgyModelsOutput(res.stdout)
+    if (res.exitCode !== 0 && !res.stdout.trim()) {
+      throw new Error(res.stderr.trim() || `agy models exited with code ${res.exitCode}`)
+    }
+    const parsed = parseAgyModelsOutput(res.stdout)
+    if (res.exitCode !== 0 && parsed.length === 0) {
+      throw new Error(res.stderr.trim() || `agy models failed (exitCode=${res.exitCode})`)
+    }
+    return parsed
   }
 
   private async discoverCodex(): Promise<ModelOption[]> {

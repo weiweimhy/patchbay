@@ -1,8 +1,6 @@
 import crypto from 'node:crypto'
-import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type {
   CliProbeItem,
   DoctorCheckSeverity,
@@ -14,9 +12,10 @@ import type {
   EnvironmentProbeResult
 } from '@shared/types'
 import { stripUtf8Bom } from '../files/FileTreeService'
-import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import { runBoundedCommand } from '../utils/runBoundedCommand'
 
-const execFileAsync = promisify(execFile)
+const MAX_PROBE_STDOUT_BYTES = 2 * 1024 * 1024
+const MAX_PROBE_STDERR_BYTES = 256 * 1024
 
 export interface CommandRunnerResult {
   stdout: string
@@ -52,9 +51,17 @@ const DOCTOR_REDACT_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}/g, '[redacted-key]'],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted-key]'],
   [/\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{12,}/g, '[redacted-token]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-jwt]'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]'],
   [/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@'],
-  [/\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|cookie)\s*[:=]\s*[^\s,;'"`]+/gi, '$1=[redacted]'],
+  [
+    /(["']?(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|pairing[_-]?token|session[_-]?token|client[_-]?secret|secret|password|passwd|cookie|token)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2)[^\\\r\n])*\2/gi,
+    '$1$2[redacted]$2'
+  ],
+  [
+    /\b(api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|pairing[_-]?token|session[_-]?token|client[_-]?secret|secret|password|passwd|cookie)\s*[:=]\s*[^\s,;'"`}\]]+/gi,
+    '$1=[redacted]'
+  ],
   [/([A-Za-z]:\\Users\\)[^\\/\r\n"'<>|:]+(?=\\)/gi, '$1<user>'],
   [/([A-Za-z]:\\Users\\)[^\\/\s]+/gi, '$1<user>'],
   [/(\/(?:Users|home)\/)[^/\r\n"'<>|:]+(?=\/)/g, '$1<user>'],
@@ -67,6 +74,40 @@ export function sanitizeDoctorText(raw: string): string {
     out = out.replace(pattern, replacement)
   }
   return out
+}
+
+function sanitizeProbeStderr(stderr: string, fallback: string): string {
+  const trimmed = stderr.trim()
+  if (!trimmed) return fallback
+  const summary = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' | ')
+    .slice(0, 300)
+  return summary ? sanitizeDoctorText(summary) : fallback
+}
+
+function sanitizeCodexStartupDetails(parsed: Record<string, unknown>): Record<string, unknown> | undefined {
+  const safe: Record<string, unknown> = {}
+  const safeStringKeys = [
+    'appServerVersion',
+    'protocolVersion',
+    'apiVersion',
+    'model',
+    'sandboxMode',
+    'approvalPolicy'
+  ] as const
+  for (const key of safeStringKeys) {
+    const value = parsed[key]
+    if (typeof value === 'string' && value.trim()) {
+      safe[key] = sanitizeDoctorText(value.trim().slice(0, 160))
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      safe[key] = value
+    }
+  }
+  return Object.keys(safe).length > 0 ? safe : undefined
 }
 
 function formatDoctorBytes(bytes: number | null): string {
@@ -322,28 +363,12 @@ async function defaultCommandRunner(
   args: string[],
   timeoutMs = 8000
 ): Promise<CommandRunnerResult> {
-  try {
-    const spec = resolveTrustedExecutable(command)
-    const { stdout, stderr } = await execFileAsync(spec.command, [...spec.argsPrefix, ...args], {
-      timeout: timeoutMs,
-      windowsHide: true,
-      shell: false,
-      encoding: 'utf8'
-    })
-    return { stdout: stdout ?? '', stderr: stderr ?? '', exitCode: 0 }
-  } catch (err: unknown) {
-    const e = err as {
-      stdout?: string
-      stderr?: string
-      code?: number | string
-      message?: string
-    }
-    return {
-      stdout: e.stdout ?? '',
-      stderr: e.stderr ?? e.message ?? 'Command failed',
-      exitCode: typeof e.code === 'number' ? e.code : 1
-    }
-  }
+  const res = await runBoundedCommand(command, args, {
+    timeoutMs,
+    maxStdoutBytes: MAX_PROBE_STDOUT_BYTES,
+    maxStderrBytes: MAX_PROBE_STDERR_BYTES
+  })
+  return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
 }
 
 export class ProbeService {
@@ -369,7 +394,8 @@ export class ProbeService {
   async probeAgy(): Promise<CliProbeItem> {
     const res = await this.runner('agy', ['--version'])
     if (res.exitCode === 0) {
-      const version = res.stdout.trim().split(/\r?\n/)[0] || null
+      const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
+      const version = rawVersion ? sanitizeDoctorText(rawVersion) : null
       return {
         name: 'agy',
         available: true,
@@ -383,7 +409,7 @@ export class ProbeService {
       available: false,
       version: null,
       executablePath: null,
-      message: `未检测到 agy CLI：${res.stderr.trim() || '请确认已安装并加入 PATH'}`
+      message: `未检测到 agy CLI：${sanitizeProbeStderr(res.stderr, '请确认已安装并加入 PATH')}`
     }
   }
 
@@ -395,11 +421,12 @@ export class ProbeService {
       try {
         const parsed = JSON.parse(res.stdout.trim()) as Record<string, unknown>
         if (typeof parsed.appServerVersion === 'string') {
-          version = parsed.appServerVersion
+          version = sanitizeDoctorText(parsed.appServerVersion)
         }
-        details = parsed
+        details = sanitizeCodexStartupDetails(parsed)
       } catch {
-        version = res.stdout.trim().split(/\r?\n/)[0] || null
+        const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
+        version = rawVersion ? sanitizeDoctorText(rawVersion) : null
       }
       return {
         name: 'codex',
@@ -407,7 +434,7 @@ export class ProbeService {
         version,
         executablePath: 'codex',
         message: version ? `Codex app-server 就绪 (${version})` : 'Codex app-server 就绪',
-        details
+        ...(details ? { details } : {})
       }
     }
     return {
@@ -415,14 +442,15 @@ export class ProbeService {
       available: false,
       version: null,
       executablePath: null,
-      message: `未检测到 codex CLI：${res.stderr.trim() || '请确认已安装并加入 PATH'}`
+      message: `未检测到 codex CLI：${sanitizeProbeStderr(res.stderr, '请确认已安装并加入 PATH')}`
     }
   }
 
   async probeGit(): Promise<CliProbeItem> {
     const res = await this.runner('git', ['--version'])
     if (res.exitCode === 0) {
-      const version = res.stdout.trim().split(/\r?\n/)[0] || null
+      const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
+      const version = rawVersion ? sanitizeDoctorText(rawVersion) : null
       return {
         name: 'git',
         available: true,
@@ -436,30 +464,32 @@ export class ProbeService {
       available: false,
       version: null,
       executablePath: null,
-      message: `未检测到 git：${res.stderr.trim() || 'Git VCS 能力将不可用'}`
+      message: `未检测到 git：${sanitizeProbeStderr(res.stderr, 'Git VCS 能力将不可用')}`
     }
   }
 
   async probeSvn(configuredPath: string | null): Promise<CliProbeItem> {
     const target = configuredPath && configuredPath.trim() ? configuredPath.trim() : 'svn'
     if (configuredPath && configuredPath.trim() && !fs.existsSync(configuredPath.trim())) {
+      const safePath = sanitizeDoctorText(configuredPath.trim())
       return {
         name: 'svn',
         available: false,
         version: null,
-        executablePath: configuredPath.trim(),
-        message: `已配置的 svn.exe 路径不存在（降级跳过，不影响启动）：${configuredPath.trim()}`
+        executablePath: safePath,
+        message: `已配置的 svn.exe 路径不存在（降级跳过，不影响启动）：${safePath}`
       }
     }
 
     const res = await this.runner(target, ['--version', '--quiet'])
     if (res.exitCode === 0) {
-      const version = res.stdout.trim().split(/\r?\n/)[0] || null
+      const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
+      const version = rawVersion ? sanitizeDoctorText(rawVersion) : null
       return {
         name: 'svn',
         available: true,
         version,
-        executablePath: target,
+        executablePath: sanitizeDoctorText(target),
         message: version ? `SVN 就绪 (${version})` : 'SVN 就绪'
       }
     }
@@ -467,7 +497,7 @@ export class ProbeService {
       name: 'svn',
       available: false,
       version: null,
-      executablePath: configuredPath ?? null,
+      executablePath: configuredPath ? sanitizeDoctorText(configuredPath) : null,
       message:
         '未检测到 svn.exe（已降级，不影响应用启动；如需 SVN 支持请安装 TortoiseSVN CLI / SlikSVN 并在设置页指定路径）'
     }

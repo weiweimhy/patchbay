@@ -62,22 +62,108 @@ const CREDENTIAL_BASENAME_PATTERNS: RegExp[] = [
   /\.(?:pem|key|p12|pfx|ppk|jks|keystore|kdbx|crt|cer|der)$/i
 ]
 
-const SYSTEM_REMINDER_BLOCK_RE =
-  /<(?:system[-_]reminder|system[-_]instruction)\b[^>]*>[\s\S]*?<\/(?:system[-_]reminder|system[-_]instruction)>/gi
-const SYSTEM_REMINDER_UNCLOSED_RE = /<(?:system[-_]reminder|system[-_]instruction)\b[^>]*>[\s\S]*$/i
+const SYSTEM_REMINDER_OPEN_RE =
+  /<(system[-_]reminder|system[-_]instruction|system[-_]message)(?=\s|>|\/)(?:[^>]*)>/gi
 
-const ENVIRONMENT_CONTEXT_BLOCK_RE =
-  /<(?:environment_context|user_information|user_rules|additional_metadata|cli_overrides|permissions\s+instructions|collaboration_mode|instructions|agents\.md(?:\s+[^>]*)?)>[\s\S]*?<\/(?:environment_context|user_information|user_rules|additional_metadata|cli_overrides|permissions\s+instructions|collaboration_mode|instructions|agents\.md)>/gi
-const ENVIRONMENT_CONTEXT_UNCLOSED_RE =
-  /<(?:environment_context|user_information|user_rules)\b[^>]*>[\s\S]*$/i
+const ENVIRONMENT_CONTEXT_OPEN_RE =
+  /<(environment_context|user_information|user_rules|additional_metadata|cli_overrides|permissions\s+instructions|collaboration_mode|instructions|agents\.md|user_settings_change|identity|artifacts|conversation_transcript|guidelines|communication_style|slash_commands|messaging|subagents|rule\[[^\]]+\])(?=\s|>|\/)(?:[^>]*)>/gi
 
-const COMPACTION_XML_BLOCK_RE =
-  /<(?:compaction|compaction_summary|context_compaction)\b[^>]*>[\s\S]*?<\/(?:compaction|compaction_summary|context_compaction)>/gi
+const ENVIRONMENT_CONTEXT_UNCLOSED_TAIL_TAGS = new Set([
+  'environment_context',
+  'user_information',
+  'user_rules',
+  'additional_metadata',
+  'cli_overrides',
+  'user_settings_change',
+  'identity',
+  'artifacts'
+])
 
-const TOOL_SCHEMA_XML_BLOCK_RE =
-  /<(?:tools|available_skills|skills|function_declarations|tool_definitions|tool_schemas)\b[^>]*>[\s\S]*?<\/(?:tools|available_skills|skills|function_declarations|tool_definitions|tool_schemas)>/gi
+const COMPACTION_XML_OPEN_RE =
+  /<(compaction|compaction_summary|context_compaction)(?=\s|>|\/)(?:[^>]*)>/gi
+
+const TOOL_SCHEMA_XML_OPEN_RE =
+  /<(tools|available_skills|skills|function_declarations|tool_definitions|tool_schemas)(?=\s|>|\/)(?:[^>]*)>/gi
 
 const USER_REQUEST_TAG_RE = /<\/?USER_REQUEST>/gi
+
+const MAX_EMBEDDED_JSON_BLOCK_CHARS = 512_000
+const MAX_EMBEDDED_JSON_TOTAL_SCAN_CHARS = 2_000_000
+
+function escapeRegExpLiteral(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function stripBalancedXmlBlocks(
+  input: string,
+  openReTemplate: RegExp,
+  onStrip: () => void,
+  unclosedTailTest?: (tagLower: string) => boolean
+): string {
+  const outParts: string[] = []
+  let cursor = 0
+  const openRe = new RegExp(openReTemplate.source, 'gi')
+
+  while (cursor < input.length) {
+    openRe.lastIndex = cursor
+    const openMatch = openRe.exec(input)
+    if (!openMatch) {
+      outParts.push(input.slice(cursor))
+      break
+    }
+
+    const openStart = openMatch.index
+    const openEnd = openRe.lastIndex
+    const rawTagName = openMatch[1]!
+    const tagLower = rawTagName.toLowerCase()
+
+    if (openMatch[0].endsWith('/>')) {
+      outParts.push(input.slice(cursor, openStart))
+      onStrip()
+      cursor = openEnd
+      continue
+    }
+
+    const tagPattern = escapeRegExpLiteral(rawTagName).replace(/\s+/g, '\\s+')
+    const pairRe = new RegExp(`<(?:${tagPattern}(?=[\\s>/])[^>]*>|\\/${tagPattern}\\s*>)`, 'gi')
+    pairRe.lastIndex = openEnd
+
+    let depth = 1
+    let closeEnd = -1
+    let m: RegExpExecArray | null
+    while ((m = pairRe.exec(input)) !== null) {
+      const token = m[0]
+      if (token.startsWith('</')) {
+        depth -= 1
+        if (depth === 0) {
+          closeEnd = pairRe.lastIndex
+          break
+        }
+      } else if (!token.endsWith('/>')) {
+        depth += 1
+      }
+    }
+
+    if (closeEnd !== -1) {
+      outParts.push(input.slice(cursor, openStart))
+      onStrip()
+      cursor = closeEnd
+      continue
+    }
+
+    if (unclosedTailTest?.(tagLower)) {
+      outParts.push(input.slice(cursor, openStart))
+      onStrip()
+      cursor = input.length
+      break
+    }
+
+    outParts.push(input.slice(cursor, openEnd))
+    cursor = openEnd
+  }
+
+  return outParts.join('')
+}
 
 const CWD_TAG_RE = /<cwd>\s*([^<\r\n]+?)\s*<\/cwd>/i
 const WORKSPACE_LINE_RE = /Active\s+Workspaces?:\s*\r?\n\s*-\s*([^\r\n]+)/i
@@ -269,15 +355,22 @@ function isToolSchemaJsonPayload(value: unknown): boolean {
   return false
 }
 
-function findMatchingJsonEnd(text: string, startIndex: number): number {
+function findMatchingJsonEnd(
+  text: string,
+  startIndex: number,
+  maxScanChars = MAX_EMBEDDED_JSON_BLOCK_CHARS
+): { end: number; scanned: number; sawCloseChar: boolean } {
   const openChar = text[startIndex]
   const closeChar = openChar === '{' ? '}' : openChar === '[' ? ']' : ''
-  if (!closeChar) return -1
+  if (!closeChar || maxScanChars <= 0) return { end: -1, scanned: 0, sawCloseChar: false }
 
+  const limit = Math.min(text.length, startIndex + maxScanChars)
   let depth = 0
   let inString = false
   let escaped = false
-  for (let i = startIndex; i < text.length; i++) {
+  let sawCloseChar = false
+  let i = startIndex
+  for (; i < limit; i++) {
     const ch = text[i]
     if (inString) {
       if (escaped) {
@@ -294,16 +387,19 @@ function findMatchingJsonEnd(text: string, startIndex: number): number {
     } else if (ch === openChar) {
       depth++
     } else if (ch === closeChar) {
+      sawCloseChar = true
       depth--
-      if (depth === 0) return i
+      if (depth === 0) {
+        return { end: i, scanned: i - startIndex + 1, sawCloseChar }
+      }
     }
   }
-  return -1
+  return { end: -1, scanned: i - startIndex, sawCloseChar }
 }
 
 function stripEmbeddedNoiseJsonBlocks(input: string, stats: CliHistoryCleanupStats): string {
   // 1) Strip fenced JSON/code blocks whose payload is compaction metadata or tool schema dumps
-  let text = input.replace(/```(?:json|jsonc)?\s*\r?\n([\s\S]*?)```/gi, (match, body: string) => {
+  const text = input.replace(/```(?:json|jsonc)?\s*\r?\n([\s\S]*?)```/gi, (match, body: string) => {
     const trimmed = body.trim()
     if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return match
     try {
@@ -322,15 +418,32 @@ function stripEmbeddedNoiseJsonBlocks(input: string, stats: CliHistoryCleanupSta
     return match
   })
 
-  // 2) Strip standalone JSON objects/arrays in plain text that match compaction or tool schema dumps
-  let out = ''
+  // 2) Strip standalone JSON objects/arrays in plain text with hard per-block and total scan budgets
+  const outParts: string[] = []
+  let lastCopyStart = 0
   let i = 0
-  while (i < text.length) {
+  let remainingScanBudget = MAX_EMBEDDED_JSON_TOTAL_SCAN_CHARS
+  let noCloseBrace = false
+  let noCloseBracket = false
+
+  while (i < text.length && remainingScanBudget > 0) {
     const ch = text[i]
-    if (ch === '{' || ch === '[') {
-      const end = findMatchingJsonEnd(text, i)
-      if (end > i && end - i < 512_000) {
-        const slice = text.slice(i, end + 1)
+    if ((ch === '{' && !noCloseBrace) || (ch === '[' && !noCloseBracket)) {
+      const perBlockLimit = Math.min(MAX_EMBEDDED_JSON_BLOCK_CHARS, remainingScanBudget)
+      const res = findMatchingJsonEnd(text, i, perBlockLimit)
+      remainingScanBudget -= res.scanned
+
+      if (res.end === -1) {
+        if (!res.sawCloseChar && i + res.scanned >= text.length) {
+          if (ch === '{') noCloseBrace = true
+          else noCloseBracket = true
+        }
+        i++
+        continue
+      }
+
+      if (res.end > i && res.end - i < MAX_EMBEDDED_JSON_BLOCK_CHARS) {
+        const slice = text.slice(i, res.end + 1)
         const looksCandidate =
           slice.includes('"type"') ||
           slice.includes('"encrypted_content"') ||
@@ -345,13 +458,17 @@ function stripEmbeddedNoiseJsonBlocks(input: string, stats: CliHistoryCleanupSta
           try {
             const parsed = JSON.parse(slice)
             if (isCompactionJsonPayload(parsed)) {
+              outParts.push(text.slice(lastCopyStart, i))
               stats.strippedCompactionBlocks += 1
-              i = end + 1
+              i = res.end + 1
+              lastCopyStart = i
               continue
             }
             if (isToolSchemaJsonPayload(parsed)) {
+              outParts.push(text.slice(lastCopyStart, i))
               stats.strippedToolSchemaBlocks += 1
-              i = end + 1
+              i = res.end + 1
+              lastCopyStart = i
               continue
             }
           } catch {
@@ -360,11 +477,13 @@ function stripEmbeddedNoiseJsonBlocks(input: string, stats: CliHistoryCleanupSta
         }
       }
     }
-    out += ch
     i++
   }
 
-  return out
+  if (lastCopyStart < text.length) {
+    outParts.push(text.slice(lastCopyStart))
+  }
+  return outParts.join('')
 }
 
 function extractCwdFromRawText(raw: string): string | null {
@@ -390,36 +509,31 @@ export function sanitizeImportedContent(raw: string): {
 
   let text = raw.replace(/\r\n/g, '\n')
 
-  text = text.replace(SYSTEM_REMINDER_BLOCK_RE, () => {
-    stats.strippedSystemReminders += 1
-    return ''
-  })
-  if (SYSTEM_REMINDER_UNCLOSED_RE.test(text)) {
-    text = text.replace(SYSTEM_REMINDER_UNCLOSED_RE, () => {
+  text = stripBalancedXmlBlocks(
+    text,
+    SYSTEM_REMINDER_OPEN_RE,
+    () => {
       stats.strippedSystemReminders += 1
-      return ''
-    })
-  }
+    },
+    () => true
+  )
 
-  text = text.replace(ENVIRONMENT_CONTEXT_BLOCK_RE, () => {
-    stats.strippedEnvironmentContexts += 1
-    return ''
-  })
-  if (ENVIRONMENT_CONTEXT_UNCLOSED_RE.test(text)) {
-    text = text.replace(ENVIRONMENT_CONTEXT_UNCLOSED_RE, () => {
+  text = stripBalancedXmlBlocks(
+    text,
+    ENVIRONMENT_CONTEXT_OPEN_RE,
+    () => {
       stats.strippedEnvironmentContexts += 1
-      return ''
-    })
-  }
+    },
+    (tagLower) =>
+      ENVIRONMENT_CONTEXT_UNCLOSED_TAIL_TAGS.has(tagLower) || tagLower.startsWith('rule[')
+  )
 
-  text = text.replace(COMPACTION_XML_BLOCK_RE, () => {
+  text = stripBalancedXmlBlocks(text, COMPACTION_XML_OPEN_RE, () => {
     stats.strippedCompactionBlocks += 1
-    return ''
   })
 
-  text = text.replace(TOOL_SCHEMA_XML_BLOCK_RE, () => {
+  text = stripBalancedXmlBlocks(text, TOOL_SCHEMA_XML_OPEN_RE, () => {
     stats.strippedToolSchemaBlocks += 1
-    return ''
   })
 
   text = text.replace(USER_REQUEST_TAG_RE, '')

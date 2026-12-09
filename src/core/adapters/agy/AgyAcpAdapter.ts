@@ -47,6 +47,7 @@ interface PendingAgyApproval {
 
 export interface AgyAcpAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
+  isApprovalForced?: (sessionId: string) => boolean
 }
 
 export interface AgyThoughtLevelConfig {
@@ -58,6 +59,7 @@ export interface AgyThoughtLevelConfig {
 interface AgySessionRuntime {
   terminalErrorEmitted: boolean
   hasActiveTurn: boolean
+  activeTurnForceApproval?: boolean
   sessionId: string
   cwd: string
   client: JsonRpcStdioClient
@@ -90,6 +92,106 @@ const MAX_APPROVAL_DIFF_PREVIEWS = 8
 const MAX_APPROVAL_DIFF_CHARS_PER_HUNK = 1600
 const MAX_APPROVAL_DIFF_TOTAL_CHARS = 6000
 const MAX_APPROVAL_DIFF_PATH_CHARS = 260
+const MAX_APPROVAL_EVAL_COMMAND_CHARS = 8192
+const MAX_APPROVAL_EVAL_PATHS = 64
+const MAX_APPROVAL_EVAL_PATH_CHARS = 2048
+
+function extractAgyApprovalTargets(
+  toolCall: Record<string, unknown>,
+  diffPreviews?: readonly ApprovalDiffPreview[]
+): { command?: string; paths: string[]; truncated: boolean } {
+  const rawInput = parseMaybeJsonObject(toolCall.rawInput ?? toolCall.args)
+  let command: string | undefined
+  let truncated = false
+
+  for (const key of ['CommandLine', 'command', 'cmd', 'script', 'argv', 'shellCommand'] as const) {
+    const val = rawInput[key]
+    let text = ''
+    if (typeof val === 'string') {
+      text = val.trim()
+    } else if (Array.isArray(val)) {
+      text = val
+        .filter((item): item is string | number => typeof item === 'string' || typeof item === 'number')
+        .map((item) => String(item).trim())
+        .filter(Boolean)
+        .join(' ')
+    }
+    if (text) {
+      if (text.length > MAX_APPROVAL_EVAL_COMMAND_CHARS) {
+        command = text.slice(0, MAX_APPROVAL_EVAL_COMMAND_CHARS)
+        truncated = true
+      } else {
+        command = text
+      }
+      break
+    }
+  }
+
+  const paths: string[] = []
+  const seen = new Set<string>()
+  const pushPath = (val: unknown): void => {
+    if (typeof val !== 'string') return
+    const trimmed = val.trim()
+    if (!trimmed) return
+    if (trimmed.length > MAX_APPROVAL_EVAL_PATH_CHARS) {
+      truncated = true
+      const bounded = trimmed.slice(0, MAX_APPROVAL_EVAL_PATH_CHARS)
+      if (!seen.has(bounded) && paths.length < MAX_APPROVAL_EVAL_PATHS) {
+        seen.add(bounded)
+        paths.push(bounded)
+      }
+      return
+    }
+    if (seen.has(trimmed)) return
+    if (paths.length >= MAX_APPROVAL_EVAL_PATHS) {
+      truncated = true
+      return
+    }
+    seen.add(trimmed)
+    paths.push(trimmed)
+  }
+
+  if (diffPreviews) {
+    for (const preview of diffPreviews) {
+      pushPath(preview.path)
+    }
+  }
+  for (const key of [
+    'TargetFile',
+    'targetFile',
+    'TargetPath',
+    'targetPath',
+    'path',
+    'Path',
+    'filePath',
+    'file_path',
+    'file',
+    'destination',
+    'dest',
+    'uri'
+  ] as const) {
+    pushPath(rawInput[key])
+  }
+  for (const listKey of ['paths', 'files'] as const) {
+    const list = rawInput[listKey]
+    if (Array.isArray(list)) {
+      for (const item of list) pushPath(item)
+    }
+  }
+  pushPath(toolCall.path)
+  if (Array.isArray(toolCall.locations)) {
+    for (const loc of toolCall.locations) {
+      const rec = asRecord(loc)
+      pushPath(rec.path ?? rec.uri)
+    }
+  }
+
+  return {
+    ...(command ? { command } : {}),
+    paths,
+    truncated
+  }
+}
 
 function isCapabilityFlagEnabled(raw: unknown): boolean {
   if (raw === true) return true
@@ -1134,6 +1236,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
+  private readonly ensuringSessions = new Map<string, Promise<string>>()
   private readonly pendingModes = new Map<string, UnifiedMode>()
   private readonly modeUpdateSeq = new Map<string, number>()
   private nextModeSeq = 0
@@ -1142,6 +1245,17 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private lastKnownSupportsNativeFork: boolean | null = null
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
+
+  private isStaleSession(sessionId: string, expectedGen: number): boolean {
+    return this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== expectedGen
+  }
+
+  private isApprovalForced(runtime: AgySessionRuntime): boolean {
+    return (
+      runtime.activeTurnForceApproval === true ||
+      this.options.isApprovalForced?.(runtime.sessionId) === true
+    )
+  }
 
   getLearnedThoughtLevelsForModel(modelId: string): string[] | undefined {
     const cfg = this.learnedThoughtLevelsByModel.get(modelId)
@@ -1152,17 +1266,54 @@ export class AgyAcpAdapter implements IAgentAdapter {
     params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks
   ): Promise<string> {
+    if (this.disposed) {
+      throw new Error('AgyAcpAdapter is disposed')
+    }
     const wantTurbo = params.mode === 'turbo'
     const existing = this.sessions.get(params.sessionId)
+    if (existing && existing.client.isRunning() && existing.turboProcess === wantTurbo) {
+      existing.callbacks = callbacks
+      return existing.externalSessionId
+    }
+
+    const inFlight = this.ensuringSessions.get(params.sessionId)
+    if (inFlight) {
+      return inFlight.then((extId) => {
+        const rt = this.sessions.get(params.sessionId)
+        if (rt) rt.callbacks = callbacks
+        return extId
+      })
+    }
+
+    const initPromise = this.ensureSessionInternal(params, callbacks).finally(() => {
+      if (this.ensuringSessions.get(params.sessionId) === initPromise) {
+        this.ensuringSessions.delete(params.sessionId)
+      }
+    })
+    this.ensuringSessions.set(params.sessionId, initPromise)
+    return initPromise
+  }
+
+  private async ensureSessionInternal(
+    params: AgentStartSessionParams & { requireResume?: boolean },
+    callbacks: AgentAdapterCallbacks
+  ): Promise<string> {
+    if (this.disposed) {
+      throw new Error('AgyAcpAdapter is disposed')
+    }
+    const wantTurbo = params.mode === 'turbo'
+    const existing = this.sessions.get(params.sessionId)
+    let expectedGen = this.closedGenerations.get(params.sessionId) ?? 0
     if (existing && existing.client.isRunning()) {
       if (existing.turboProcess === wantTurbo) {
         existing.callbacks = callbacks
         return existing.externalSessionId
       }
       const preservedExternalId = existing.externalSessionId
+      expectedGen += 1
       await this.closeSession(params.sessionId)
-      if (this.disposed) {
-        throw new Error('AgyAcpAdapter disposed during mode process switch')
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('AgyAcpAdapter closed or disposed during mode process switch')
       }
       params = {
         ...params,
@@ -1236,6 +1387,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
           clientInfo: { name: 'patchbay', version: '0.1.0' }
         })
       )
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed during initialize')
+      }
 
       const supportsHttpMcp = extractAgyHttpMcpCapability(initResult)
       const supportsSystemPromptAppend = extractAgySystemPromptAppendCapability(initResult)
@@ -1256,6 +1410,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
             }`
           })
         }
+      }
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed during host MCP setup')
       }
       const hostMcpServers = hostMcp
         ? [
@@ -1290,6 +1447,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
           })
           sessionResult = { sessionId: params.externalSessionId, ...asRecord(loaded) }
         } catch (err) {
+          if (this.isStaleSession(params.sessionId, expectedGen)) throw err
           if (hostMcpAttached) {
             try {
               const loadedFallback = await client.request('session/load', {
@@ -1300,6 +1458,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
               hostMcpAttached = false
               sessionResult = { sessionId: params.externalSessionId, ...asRecord(loadedFallback) }
             } catch (fallbackErr) {
+              if (this.isStaleSession(params.sessionId, expectedGen)) throw fallbackErr
               // Explicit recovery must not replace a failed resume with an empty conversation.
               if (params.requireResume) throw fallbackErr
               sessionResult = null
@@ -1311,6 +1470,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
           }
         }
       }
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed during session/load')
+      }
 
       if (!sessionResult) {
         try {
@@ -1321,6 +1483,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
           })
           sessionResult = asRecord(created)
         } catch (err) {
+          if (this.isStaleSession(params.sessionId, expectedGen)) throw err
           if (!hostMcpAttached) throw err
           const createdFallback = await client.request('session/new', {
             cwd: params.cwd,
@@ -1335,6 +1498,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
             }`
           })
         }
+      }
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed during session/new')
       }
 
       const externalSessionId =
@@ -1370,11 +1536,14 @@ export class AgyAcpAdapter implements IAgentAdapter {
         callbacks,
         terminalErrorEmitted: false,
         hasActiveTurn: false,
+        activeTurnForceApproval: false,
         approvals: new Map()
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
-      this.startingClients.delete(params.sessionId)
+      if (this.startingClients.get(params.sessionId) === client) {
+        this.startingClients.delete(params.sessionId)
+      }
       callbacks.onExternalSessionId?.(params.sessionId, externalSessionId)
 
       const initRateLimit = extractAgyRateLimitInfo(initResult)
@@ -1399,6 +1568,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
       // Sync mode lock immediately
       await this.applyMode(runtime, params.mode)
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed during applyMode')
+      }
 
       if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
         await this.applyModel(runtime, resolvedModel)
@@ -1406,19 +1578,39 @@ export class AgyAcpAdapter implements IAgentAdapter {
       if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
         await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
       }
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed after startup')
+      }
 
       const pendingMode = this.pendingModes.get(params.sessionId)
       if (pendingMode !== undefined) {
         this.pendingModes.delete(params.sessionId)
-        if (pendingMode !== runtime.mode || (pendingMode === 'turbo') !== runtime.turboProcess) {
-          await this.setMode(params.sessionId, pendingMode)
-          return this.sessions.get(params.sessionId)?.externalSessionId ?? externalSessionId
+        if ((pendingMode === 'turbo') !== runtime.turboProcess) {
+          return this.ensureSessionInternal(
+            {
+              ...params,
+              mode: pendingMode,
+              model: runtime.confirmedModel,
+              thoughtLevel: runtime.confirmedThoughtLevel,
+              externalSessionId
+            },
+            callbacks
+          )
+        }
+        if (pendingMode !== runtime.mode) {
+          await this.applyMode(runtime, pendingMode)
         }
       }
 
       return externalSessionId
     } catch (err) {
-      await client.kill()
+      if (this.startingClients.get(params.sessionId) === client) {
+        this.startingClients.delete(params.sessionId)
+      }
+      if (runtimeHolder.current && this.sessions.get(params.sessionId) === runtimeHolder.current) {
+        this.sessions.delete(params.sessionId)
+      }
+      await client.kill().catch(() => {})
       this.clients.delete(client)
       throw err
     }
@@ -1462,6 +1654,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
     if (this.abortRequested.has(params.sessionId)) return
     runtime.hasActiveTurn = true
+    runtime.activeTurnForceApproval = params.forceApproval === true
     runtime.lastStepsSignature = undefined
     runtime.lastFocusText = undefined
     runtime.lastQuestionsSignature = undefined
@@ -1530,6 +1723,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       throw err
     } finally {
       runtime.hasActiveTurn = false
+      runtime.activeTurnForceApproval = false
       runtime.client.stopHeartbeat()
     }
   }
@@ -1550,10 +1744,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
         // Never kill an active turn to swap CLI process flags; apply ACP mode + runtime lock
         // live now, and let ensureSession respawn with the new process flags on the next turn.
         await this.applyMode(runtime, mode)
+        const forceApprovalActive = this.isApprovalForced(runtime)
         runtime.callbacks.onEvent(sessionId, {
           type: 'warning',
           message: wantTurbo
-            ? '权限已切换为完全权限，当前回合将继续运行并自动放行审批；无沙箱进程将在下一回合自动切换。'
+            ? forceApprovalActive
+              ? '权限已切换为完全权限，当前远端/受控回合仍强制执行人工审批；无沙箱进程将在下一回合自动切换。'
+              : '权限已切换为完全权限，当前回合将继续运行并自动放行审批；无沙箱进程将在下一回合自动切换。'
             : `权限已切换为 ${mode}，当前回合将继续运行；沙箱隔离进程将在下一回合自动切回（如需立即中止请点击停止）。`
         })
         return
@@ -1923,6 +2120,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private retireRuntime(runtime: AgySessionRuntime): void {
     runtime.client.stopHeartbeat()
     runtime.approvals.clear()
+    runtime.activeTurnForceApproval = false
     if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
     runtime.hasActiveTurn = false
   }
@@ -1947,8 +2145,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
     this.disposed = true
     this.pendingModes.clear()
     this.modeUpdateSeq.clear()
+    for (const sid of new Set([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])) {
+      this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
+    }
+    this.startingClients.clear()
     for (const rt of this.sessions.values()) {
-      this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
       this.retireRuntime(rt)
     }
     await Promise.all([...this.clients].map(async (client) => {
@@ -1961,8 +2166,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
     this.disposed = true
     this.pendingModes.clear()
     this.modeUpdateSeq.clear()
+    for (const sid of new Set([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])) {
+      this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
+    }
+    this.startingClients.clear()
     for (const rt of this.sessions.values()) {
-      this.closedGenerations.set(rt.sessionId, (this.closedGenerations.get(rt.sessionId) ?? 0) + 1)
       this.retireRuntime(rt)
     }
     for (const client of this.clients) client.killSync()
@@ -2282,10 +2494,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
           ? 'command'
           : 'other'
 
+    const forceApprovalActive = this.isApprovalForced(runtime)
+
     // Patchbay's own internal host MCP tools:
     // - Read-only queries (list_sessions / get_session / list_projects) auto-approve in all modes.
-    // - Session management tools (create_session / update_session) auto-approve in auto & turbo modes,
-    //   and prompt with a clear Patchbay summary in approve-edits mode.
+    // - Session management tools (create_session / update_session) auto-approve in auto & turbo modes
+    //   only when forceApproval is NOT active, and prompt cleanly otherwise.
     if (hostMcpCall) {
       const hostAllowOpt =
         allowOpt ??
@@ -2296,7 +2510,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
         typeof hostAllowOpt?.optionId === 'string' ? hostAllowOpt.optionId : null
       const shouldAutoAllow =
         PATCHBAY_HOST_MCP_READ_ONLY_TOOLS.has(hostMcpCall.toolName) ||
-        (PATCHBAY_HOST_MCP_MUTATING_TOOLS.has(hostMcpCall.toolName) &&
+        (!forceApprovalActive &&
+          PATCHBAY_HOST_MCP_MUTATING_TOOLS.has(hostMcpCall.toolName) &&
           (runtime.mode === 'auto' || runtime.mode === 'turbo'))
       if (shouldAutoAllow && hostAllowOptionId) {
         runtime.client.respond(rpcId, {
@@ -2323,8 +2538,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
       return
     }
 
-    // Turbo (full-access) mode: auto-approve any permission prompt without surfacing an approval banner
-    if (runtime.mode === 'turbo') {
+    // Turbo (full-access) mode: auto-approve only when current turn is NOT forceApproval/remote locked
+    if (runtime.mode === 'turbo' && !forceApprovalActive) {
       const turboAllowOpt =
         allowOpt ??
         options.find((o) =>
@@ -2343,6 +2558,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const autoReview = extractAgyAutoReview(params) ?? extractAgyAutoReview(toolCall)
     const escalationReason = extractAgyEscalationReason(params, toolCall, autoReview)
     const diffPreviews = extractAgyApprovalDiffPreviews(params)
+    const evalTargets = hostMcpCall
+      ? { paths: [] as string[], truncated: false }
+      : extractAgyApprovalTargets(toolCall, diffPreviews)
 
     const requestId = crypto.randomUUID()
     runtime.approvals.set(requestId, {
@@ -2362,6 +2580,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
       rawPayload: {
         kind,
         summary: toolTitle,
+        ...(evalTargets.command ? { command: evalTargets.command } : {}),
+        ...(evalTargets.paths.length > 0 ? { paths: evalTargets.paths } : {}),
+        ...(evalTargets.truncated ? { truncated: true } : {}),
         ...(escalationReason ? { reason: escalationReason } : {}),
         ...(diffPreviews ? { diffCount: diffPreviews.length } : {})
       }

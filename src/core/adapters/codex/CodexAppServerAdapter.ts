@@ -78,6 +78,7 @@ interface PendingCodexUserInput {
 
 export interface CodexAppServerAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
+  isApprovalForced?: (sessionId: string) => boolean
 }
 
 interface CodexToolSnapshot {
@@ -95,6 +96,7 @@ interface CodexSessionRuntime {
   threadId: string
   mode: UnifiedMode
   activeTurnId: string | null
+  activeTurnForceApproval?: boolean
   startingTurnPromise?: Promise<void>
   turnUsageByTurnId: Map<string, UnifiedUsage>
   toolMutations?: Map<string, ToolMutationScope>
@@ -416,6 +418,145 @@ export function extractCodexPatchPreviews(rawParams: unknown): {
   }
 
   return { itemId, diffPreviews: collected }
+}
+
+const MAX_APPROVAL_EVAL_COMMAND_CHARS = 8192
+const MAX_APPROVAL_EVAL_PATHS = 64
+const MAX_APPROVAL_EVAL_PATH_CHARS = 2048
+
+function sanitizeApprovalCommandValue(raw: unknown): { command?: string; truncated: boolean } {
+  let text = ''
+  if (typeof raw === 'string') {
+    text = raw.trim()
+  } else if (Array.isArray(raw)) {
+    const parts = raw
+      .filter((item): item is string | number => typeof item === 'string' || typeof item === 'number')
+      .map((item) => String(item).trim())
+      .filter(Boolean)
+    text = parts.join(' ')
+  }
+  if (!text) return { truncated: false }
+  if (text.length > MAX_APPROVAL_EVAL_COMMAND_CHARS) {
+    return {
+      command: text.slice(0, MAX_APPROVAL_EVAL_COMMAND_CHARS),
+      truncated: true
+    }
+  }
+  return { command: text, truncated: false }
+}
+
+function extractCodexEvalCommand(params: Record<string, unknown>): {
+  command?: string
+  truncated: boolean
+} {
+  for (const key of ['command', 'parsedCmd', 'argv', 'cmd', 'script'] as const) {
+    const extracted = sanitizeApprovalCommandValue(params[key])
+    if (extracted.command) return extracted
+  }
+  return { truncated: false }
+}
+
+function collectBoundedApprovalPaths(
+  rawItems: Iterable<unknown>,
+  target: string[],
+  seen: Set<string>,
+  state: { truncated: boolean }
+): void {
+  for (const item of rawItems) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    if (trimmed.length > MAX_APPROVAL_EVAL_PATH_CHARS) {
+      state.truncated = true
+      const bounded = trimmed.slice(0, MAX_APPROVAL_EVAL_PATH_CHARS)
+      if (!seen.has(bounded) && target.length < MAX_APPROVAL_EVAL_PATHS) {
+        seen.add(bounded)
+        target.push(bounded)
+      }
+      continue
+    }
+    if (seen.has(trimmed)) continue
+    if (target.length >= MAX_APPROVAL_EVAL_PATHS) {
+      state.truncated = true
+      return
+    }
+    seen.add(trimmed)
+    target.push(trimmed)
+  }
+}
+
+function extractCodexFileApprovalPaths(
+  params: Record<string, unknown>,
+  diffPreviews?: readonly ApprovalDiffPreview[]
+): { paths: string[]; truncated: boolean } {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  const state = { truncated: false }
+
+  if (diffPreviews) {
+    collectBoundedApprovalPaths(
+      diffPreviews.map((p) => p.path),
+      paths,
+      seen,
+      state
+    )
+  }
+  collectBoundedApprovalPaths(
+    [params.filePath, params.file_path, params.path, params.targetFile, params.grantRoot],
+    paths,
+    seen,
+    state
+  )
+  for (const listKey of ['paths', 'files'] as const) {
+    const list = params[listKey]
+    if (Array.isArray(list)) {
+      collectBoundedApprovalPaths(list, paths, seen, state)
+    }
+  }
+  for (const changesKey of ['changes', 'fileChanges'] as const) {
+    const changes = params[changesKey]
+    if (Array.isArray(changes)) {
+      const extracted = changes.map((entry) => {
+        const rec = asRecord(entry)
+        return rec.path ?? rec.filePath ?? rec.file_path
+      })
+      collectBoundedApprovalPaths(extracted, paths, seen, state)
+    } else if (changes && typeof changes === 'object') {
+      collectBoundedApprovalPaths(Object.keys(changes as Record<string, unknown>), paths, seen, state)
+    }
+  }
+
+  return { paths, truncated: state.truncated }
+}
+
+function extractCodexPermissionApprovalPaths(params: Record<string, unknown>): {
+  paths: string[]
+  truncated: boolean
+} {
+  const perm = asRecord(params.permissions)
+  const fsPerm = asRecord(perm.fileSystem)
+  const paths: string[] = []
+  const seen = new Set<string>()
+  const state = { truncated: false }
+
+  if (Array.isArray(fsPerm.write)) {
+    collectBoundedApprovalPaths(fsPerm.write, paths, seen, state)
+  }
+  if (Array.isArray(fsPerm.read)) {
+    collectBoundedApprovalPaths(fsPerm.read, paths, seen, state)
+  }
+  if (Array.isArray(fsPerm.entries)) {
+    const entryPaths = fsPerm.entries.map((entry) => {
+      const rec = asRecord(entry)
+      const pathObj = asRecord(rec.path)
+      if (pathObj.type === 'path' && typeof pathObj.path === 'string') return pathObj.path
+      if (pathObj.type === 'glob_pattern' && typeof pathObj.pattern === 'string') return pathObj.pattern
+      if (typeof rec.path === 'string') return rec.path
+      return undefined
+    })
+    collectBoundedApprovalPaths(entryPaths, paths, seen, state)
+  }
+  return { paths, truncated: state.truncated }
 }
 
 function sanitizeInlineText(raw: unknown, maxChars = 240): string {
@@ -884,12 +1025,15 @@ export function classifyCodexSteerError(
 
 export class CodexAppServerAdapter implements IAgentAdapter {
   private readonly abortRequested = new Set<string>()
+  private readonly closedGenerations = new Map<string, number>()
+  private disposed = false
   public readonly engine = 'codex' as const
   public readonly supportsSteer = true
   private readonly sessions = new Map<string, CodexSessionRuntime>()
 
   // Includes clients that are still handshaking or waiting for their tree to exit.
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
+  private readonly ensuringSessions = new Map<string, Promise<string>>()
   private readonly pendingModes = new Map<string, UnifiedMode>()
   private readonly modeUpdateSeq = new Map<string, number>()
   private nextModeSeq = 0
@@ -897,19 +1041,65 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
 
+  private isStaleSession(sessionId: string, expectedGen: number): boolean {
+    return this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== expectedGen
+  }
+
+  private isApprovalForced(runtime: CodexSessionRuntime): boolean {
+    return (
+      runtime.activeTurnForceApproval === true ||
+      this.options.isApprovalForced?.(runtime.sessionId) === true
+    )
+  }
+
   async ensureSession(
     params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks
   ): Promise<string> {
+    if (this.disposed) {
+      throw new Error('CodexAppServerAdapter is disposed')
+    }
     const existing = this.sessions.get(params.sessionId)
     if (existing && existing.client.isRunning()) {
       existing.callbacks = callbacks
       return existing.threadId
     }
 
+    const inFlight = this.ensuringSessions.get(params.sessionId)
+    if (inFlight) {
+      return inFlight.then((threadId) => {
+        const rt = this.sessions.get(params.sessionId)
+        if (rt) rt.callbacks = callbacks
+        return threadId
+      })
+    }
+
+    const expectedGen = this.closedGenerations.get(params.sessionId) ?? 0
+    const initPromise = this.ensureSessionInternal(params, callbacks, expectedGen).finally(() => {
+      if (this.ensuringSessions.get(params.sessionId) === initPromise) {
+        this.ensuringSessions.delete(params.sessionId)
+      }
+    })
+    this.ensuringSessions.set(params.sessionId, initPromise)
+    return initPromise
+  }
+
+  private async ensureSessionInternal(
+    params: AgentStartSessionParams & { requireResume?: boolean },
+    callbacks: AgentAdapterCallbacks,
+    expectedGen: number
+  ): Promise<string> {
+    if (this.isStaleSession(params.sessionId, expectedGen)) {
+      throw new Error('Codex session closed or adapter disposed before startup')
+    }
+
     const hostMcp = this.options.resolveHostMcp
       ? await this.options.resolveHostMcp(params.sessionId).catch(() => null)
       : null
+    if (this.isStaleSession(params.sessionId, expectedGen)) {
+      throw new Error('Codex session closed or adapter disposed before startup')
+    }
+
     const codexArgs = ['app-server']
     const hostMcpConfig = hostMcp ? buildCodexHostMcpConfig(hostMcp) : null
     const clientOptions = hostMcp
@@ -978,6 +1168,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         }
       }
       await client.request('initialize', initParams)
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Codex session closed or adapter disposed during initialize')
+      }
       client.notify('initialized', {})
 
       const policy = mapModeToCodexPolicy(params.mode, params.cwd)
@@ -1023,6 +1216,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
               throw resumeErr
             }
           }
+          if (this.isStaleSession(params.sessionId, expectedGen)) {
+            throw new Error('Codex session closed or adapter disposed during thread/resume')
+          }
           const resumed = asRecord(resumedRaw)
           const threadObj = asRecord(resumed.thread)
           threadId =
@@ -1032,6 +1228,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
                 ? resumed.threadId
                 : params.externalSessionId
         } catch (err) {
+          if (this.isStaleSession(params.sessionId, expectedGen)) throw err
           // Explicit recovery must not replace a failed resume with an empty conversation.
           if (params.requireResume) throw err
           threadId = null
@@ -1066,6 +1263,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
             throw startErr
           }
         }
+        if (this.isStaleSession(params.sessionId, expectedGen)) {
+          throw new Error('Codex session closed or adapter disposed during thread/start')
+        }
         const started = asRecord(startedRaw)
         const threadObj = asRecord(started.thread)
         threadId =
@@ -1083,6 +1283,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         threadId,
         mode: params.mode,
         activeTurnId: null,
+        activeTurnForceApproval: false,
         turnUsageByTurnId: new Map(),
         toolAutoReviews: new Map(),
         toolSnapshots: new Map(),
@@ -1096,7 +1297,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
-      this.startingClients.delete(params.sessionId)
+      if (this.startingClients.get(params.sessionId) === client) {
+        this.startingClients.delete(params.sessionId)
+      }
       const pendingMode = this.pendingModes.get(params.sessionId)
       if (pendingMode !== undefined) {
         this.pendingModes.delete(params.sessionId)
@@ -1106,7 +1309,13 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       void this.fetchAvailableModels(runtime)
       return threadId
     } catch (err) {
-      await client.kill()
+      if (this.startingClients.get(params.sessionId) === client) {
+        this.startingClients.delete(params.sessionId)
+      }
+      if (runtimeHolder.current && this.sessions.get(params.sessionId) === runtimeHolder.current) {
+        this.sessions.delete(params.sessionId)
+      }
+      await client.kill().catch(() => {})
       this.clients.delete(client)
       throw err
     }
@@ -1136,6 +1345,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         ? params.mode
         : runtime.mode
     runtime.mode = effectiveMode
+    runtime.activeTurnForceApproval = params.forceApproval === true
 
     const policy = mapModeToCodexPolicy(effectiveMode, params.cwd)
     const inputs = buildCodexUserInputs(params.text, params.attachments)
@@ -1206,6 +1416,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     } finally {
       runtime.startingTurnPromise = undefined
       runtime.activeTurnId = null
+      runtime.activeTurnForceApproval = false
       runtime.client.stopHeartbeat()
     }
   }
@@ -1263,12 +1474,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       const rank = (m: UnifiedMode): number =>
         m === 'turbo' ? 3 : m === 'auto' ? 2 : m === 'approve-edits' ? 1 : 0
       const isDowngrade = rank(mode) < rank(prevMode)
+      const forceApprovalActive = this.isApprovalForced(runtime)
       runtime.callbacks.onEvent(sessionId, {
         type: 'warning',
         message: isDowngrade
           ? `权限已降级为 ${mode}，当前回合将继续完成；新的沙箱与审批策略将在下一回合生效（如需立即中止请点击停止）。`
           : mode === 'turbo'
-            ? '权限已切换为完全权限，当前回合将继续运行并自动放行审批；无沙箱策略将在下一回合生效。'
+            ? forceApprovalActive
+              ? '权限已切换为完全权限，当前远端/受控回合仍强制执行人工审批；无沙箱策略将在下一回合生效。'
+              : '权限已切换为完全权限，当前回合将继续运行并自动放行审批；无沙箱策略将在下一回合生效。'
             : `权限已切换为 ${mode}，当前回合将继续运行；新的沙箱与审批策略将在下一回合完全生效。`
       })
     }
@@ -1411,6 +1625,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     params: AgentForkSessionParams,
     _callbacks: AgentAdapterCallbacks
   ): Promise<AgentForkSessionResult | null> {
+    if (this.disposed) return null
     const sourceThreadId = params.sourceExternalSessionId?.trim()
     if (!sourceThreadId) return null
 
@@ -1474,6 +1689,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const hostMcp = this.options.resolveHostMcp
       ? await this.options.resolveHostMcp(params.targetSessionId).catch(() => null)
       : null
+    if (this.disposed) return null
     const hostMcpConfig = hostMcp ? buildCodexHostMcpConfig(hostMcp) : null
     const forkWithMcp: ThreadForkParams =
       hostMcp && hostMcpConfig
@@ -1537,6 +1753,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         }
       }
       await tempClient.request('initialize', initParams, 15_000)
+      if (this.disposed) return null
       tempClient.notify('initialized', {})
       const forkedThreadId = await runForkRequest(tempClient)
       return forkedThreadId ? { externalSessionId: forkedThreadId } : null
@@ -1576,6 +1793,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.client.stopHeartbeat()
     runtime.approvals.clear()
     runtime.pendingUserInputs.clear()
+    runtime.activeTurnForceApproval = false
     this.clearTurnReviewState(runtime)
     if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
     runtime.pendingTurnReject?.(new Error(message))
@@ -1585,6 +1803,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
     this.pendingModes.delete(sessionId)
     const starting = this.startingClients.get(sessionId)
     if (starting) {
@@ -1600,8 +1819,17 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async disposeAll(): Promise<void> {
+    this.disposed = true
     this.pendingModes.clear()
     this.modeUpdateSeq.clear()
+    for (const sid of new Set([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])) {
+      this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
+    }
+    this.startingClients.clear()
     for (const rt of this.sessions.values()) this.retireRuntime(rt, '会话已关闭')
     await Promise.all([...this.clients].map(async (client) => {
       await client.kill()
@@ -1610,8 +1838,17 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   disposeAllSync(): void {
+    this.disposed = true
     this.pendingModes.clear()
     this.modeUpdateSeq.clear()
+    for (const sid of new Set([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])) {
+      this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
+    }
+    this.startingClients.clear()
     for (const rt of this.sessions.values()) this.retireRuntime(rt, '会话已关闭')
     for (const client of this.clients) client.killSync()
     this.clients.clear()
@@ -1962,7 +2199,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         return
       }
 
-      if (runtime.mode === 'turbo') {
+      if (runtime.mode === 'turbo' && !this.isApprovalForced(runtime)) {
         const allowResp: PermissionsRequestApprovalResponse = {
           permissions: requestedPermissions,
           scope: 'turn'
@@ -1975,6 +2212,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       const itemId =
         typeof params.itemId === 'string' && params.itemId.trim() ? params.itemId.trim() : null
       const escalationReason = this.consumeEscalationReason(runtime, itemId)
+      const permPaths = extractCodexPermissionApprovalPaths(params)
       runtime.approvals.set(requestId, { rpcId, method, requestedPermissions })
       // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
       runtime.callbacks.onEvent(runtime.sessionId, {
@@ -1987,6 +2225,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           kind: parsed.kind,
           summary: parsed.summary,
           ...(parsed.scopes.length > 0 ? { scopes: parsed.scopes } : {}),
+          ...(permPaths.paths.length > 0 ? { paths: permPaths.paths } : {}),
+          ...(permPaths.truncated ? { truncated: true } : {}),
+          ...(parsed.kind === 'file' && permPaths.paths.length === 0 ? { targetMissing: true } : {}),
           ...(escalationReason ? { escalationReason } : {})
         }
       })
@@ -2019,8 +2260,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         return
       }
 
-      // Turbo (full-access) mode: auto-accept any server approval request without prompting
-      if (runtime.mode === 'turbo') {
+      // Turbo (full-access) mode: auto-accept only when current turn is NOT forceApproval/remote locked
+      if (runtime.mode === 'turbo' && !this.isApprovalForced(runtime)) {
         const isLegacy = method === 'execCommandApproval' || method === 'applyPatchApproval'
         const decision: ReviewDecision | 'accept' = isLegacy ? 'approved' : 'accept'
         runtime.client.respond(rpcId, { decision })
@@ -2045,6 +2286,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           if (inline.length > 0) diffPreviews = inline
         }
       }
+      const evalCmd = isFile ? { truncated: false } : extractCodexEvalCommand(params)
+      const evalFiles = isFile
+        ? extractCodexFileApprovalPaths(params, diffPreviews)
+        : { paths: [] as string[], truncated: false }
+
       runtime.approvals.set(requestId, { rpcId, method })
       // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
       runtime.callbacks.onEvent(runtime.sessionId, {
@@ -2058,12 +2304,16 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           ? {
               kind: 'file',
               summary,
+              ...(evalFiles.paths.length > 0 ? { paths: evalFiles.paths } : { targetMissing: true }),
+              ...(evalFiles.truncated ? { truncated: true } : {}),
               ...(escalationReason ? { escalationReason } : {}),
               ...(diffPreviews && diffPreviews.length > 0 ? { diffCount: diffPreviews.length } : {})
             }
           : {
               kind: 'command',
               summary,
+              ...(evalCmd.command ? { command: evalCmd.command } : { targetMissing: true }),
+              ...(evalCmd.truncated ? { truncated: true } : {}),
               ...(cmdSummary?.actionKind ? { actionKind: cmdSummary.actionKind } : {}),
               ...(cmdSummary?.networkHost ? { networkHost: cmdSummary.networkHost } : {}),
               ...(escalationReason ? { escalationReason } : {})

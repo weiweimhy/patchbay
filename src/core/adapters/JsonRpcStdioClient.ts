@@ -1,13 +1,149 @@
 import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
 import { terminateProcessTree, terminateProcessTreeSync } from '../utils/processTree'
-import readline from 'node:readline'
 import {
   OutputRingBuffer,
   type OutputRingBufferOptions,
   type OutputRingBufferStats
 } from '../utils/OutputRingBuffer'
 import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+
+export const DEFAULT_MAX_STDOUT_LINE_BYTES = 32 * 1024 * 1024 // 32 MiB
+export const DEFAULT_MAX_STDERR_LINE_BYTES = 64 * 1024 // 64 KiB
+const DEFAULT_EXIT_DRAIN_TIMEOUT_MS = 200
+
+interface BoundedLineReaderHandle {
+  flush(): void
+  close(): void
+}
+
+function attachBoundedLineReader(
+  stream: Readable,
+  maxLineBytes: number,
+  onLine: (line: string) => void,
+  onOverflow: (droppedBytes: number) => void,
+  onStreamEnded: () => void
+): BoundedLineReaderHandle {
+  let chunks: Buffer[] = []
+  let bufferedBytes = 0
+  let dropping = false
+  let droppedBytes = 0
+  let notifiedCurrentOverflow = false
+  let closed = false
+  let ended = false
+
+  const emitLineFromBuffers = (tailSegment?: Buffer): void => {
+    let combined: Buffer
+    if (chunks.length === 0) {
+      combined = tailSegment ?? Buffer.alloc(0)
+    } else if (tailSegment && tailSegment.length > 0) {
+      combined = Buffer.concat([...chunks, tailSegment], bufferedBytes + tailSegment.length)
+    } else if (chunks.length === 1) {
+      combined = chunks[0]!
+    } else {
+      combined = Buffer.concat(chunks, bufferedBytes)
+    }
+    chunks = []
+    bufferedBytes = 0
+    const len = combined.length > 0 && combined[combined.length - 1] === 0x0d
+      ? combined.length - 1
+      : combined.length
+    if (len === 0) return
+    onLine(combined.subarray(0, len).toString('utf8'))
+  }
+
+  const triggerOverflow = (bytes: number): void => {
+    chunks = []
+    bufferedBytes = 0
+    droppedBytes = bytes
+    if (!notifiedCurrentOverflow) {
+      notifiedCurrentOverflow = true
+      onOverflow(bytes)
+    }
+  }
+
+  const handleData = (raw: Buffer | string): void => {
+    if (closed) return
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8')
+    let offset = 0
+    while (offset < buf.length) {
+      const nlIdx = buf.indexOf(0x0a, offset)
+      if (nlIdx === -1) {
+        const rem = buf.subarray(offset)
+        if (dropping) {
+          droppedBytes += rem.length
+        } else if (bufferedBytes + rem.length > maxLineBytes) {
+          dropping = true
+          triggerOverflow(bufferedBytes + rem.length)
+        } else if (rem.length > 0) {
+          // Copy small slices out of large slabs so retained partial lines stay bounded
+          chunks.push(Buffer.from(rem))
+          bufferedBytes += rem.length
+        }
+        break
+      }
+
+      const seg = buf.subarray(offset, nlIdx)
+      offset = nlIdx + 1
+      if (dropping) {
+        droppedBytes += seg.length
+        dropping = false
+        droppedBytes = 0
+        notifiedCurrentOverflow = false
+        continue
+      }
+      if (bufferedBytes + seg.length > maxLineBytes) {
+        triggerOverflow(bufferedBytes + seg.length)
+        droppedBytes = 0
+        notifiedCurrentOverflow = false
+        continue
+      }
+      emitLineFromBuffers(seg)
+    }
+  }
+
+  const flush = (): void => {
+    if (closed) return
+    if (dropping) {
+      dropping = false
+      droppedBytes = 0
+      notifiedCurrentOverflow = false
+      chunks = []
+      bufferedBytes = 0
+      return
+    }
+    if (bufferedBytes > 0) {
+      emitLineFromBuffers()
+    }
+  }
+
+  const handleEnd = (): void => {
+    if (ended) return
+    ended = true
+    flush()
+    onStreamEnded()
+  }
+
+  stream.on('data', handleData)
+  stream.on('end', handleEnd)
+  stream.on('close', handleEnd)
+
+  return {
+    flush,
+    close: () => {
+      if (closed) return
+      closed = true
+      chunks = []
+      bufferedBytes = 0
+      dropping = false
+      droppedBytes = 0
+      notifiedCurrentOverflow = false
+      stream.removeListener('data', handleData)
+      stream.removeListener('end', handleEnd)
+      stream.removeListener('close', handleEnd)
+    }
+  }
+}
 
 export interface JsonRpcMessage {
   jsonrpc?: '2.0'
@@ -46,6 +182,9 @@ export interface JsonRpcStdioClientOptions {
   killProcessTree?: typeof terminateProcessTree
   killProcessTreeSync?: typeof terminateProcessTreeSync
   env?: NodeJS.ProcessEnv
+  maxStdoutLineBytes?: number
+  maxStderrLineBytes?: number
+  exitDrainTimeoutMs?: number
 }
 
 export interface StdioAdapterOptions {
@@ -73,10 +212,13 @@ export class JsonRpcStdioClient {
   private readonly pending = new Map<string | number, PendingRpcCall>()
   private readonly stderrRing: OutputRingBuffer
   private closed = false
+  private processExited = false
   private intentionalClose = false
   private lastActivityAt = Date.now()
   private heartbeat?: NodeJS.Timeout
   private killing: Promise<void> | null = null
+  private closeReaders: (() => void) | null = null
+  private flushPendingExit: (() => void) | null = null
 
   constructor(
     private readonly command: string,
@@ -105,77 +247,44 @@ export class JsonRpcStdioClient {
     const child = (this.options.spawnFn ?? spawn)(spec.command, [...spec.argsPrefix, ...this.args], spawnOptions)
     this.child = child
     this.closed = false
+    this.processExited = false
     this.intentionalClose = false
     this.killing = null
     this.lastActivityAt = Date.now()
     child.stdin.on('error', () => { /* EPIPE on process exit */ })
 
-    const stdoutRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
-    stdoutRl.on('line', (line) => {
-      if (this.closed) return
-      this.lastActivityAt = Date.now()
-      const trimmed = line.trim()
-      if (!trimmed) return
-      let msg: JsonRpcMessage
-      try {
-        msg = JSON.parse(trimmed) as JsonRpcMessage
-      } catch {
-        this.pushStderr(`[non-json stdout] ${trimmed}`)
-        return
-      }
+    const maxStdoutLineBytes = this.options.maxStdoutLineBytes ?? DEFAULT_MAX_STDOUT_LINE_BYTES
+    const maxStderrLineBytes = this.options.maxStderrLineBytes ?? DEFAULT_MAX_STDERR_LINE_BYTES
+    const exitDrainTimeoutMs = this.options.exitDrainTimeoutMs ?? DEFAULT_EXIT_DRAIN_TIMEOUT_MS
 
-      if (msg.method && msg.id !== undefined) {
-        this.handlers.onServerRequest(msg.id, msg.method, msg.params)
-        return
-      }
-      if (msg.method && msg.id === undefined) {
-        this.handlers.onNotification(msg.method, msg.params)
-        return
-      }
-      if (msg.id !== undefined) {
-        const entry = this.pending.get(msg.id)
-        if (!entry) return
-        this.pending.delete(msg.id)
-        if (entry.timer) clearTimeout(entry.timer)
-        if (msg.error) {
-          const errCode = typeof msg.error.code === 'number' ? msg.error.code : -1
-          entry.reject(
-            new JsonRpcError(
-              msg.error.message || `JSON-RPC error (${errCode})`,
-              errCode,
-              msg.error.data
-            )
-          )
-        } else {
-          entry.resolve(msg.result)
-        }
-      }
-    })
+    let stdoutEnded = Boolean(child.stdout.readableEnded || child.stdout.destroyed)
+    let stderrEnded = Boolean(child.stderr.readableEnded || child.stderr.destroyed)
+    let exitInfo: { code: number | null; signal: NodeJS.Signals | null; intentional: boolean } | null = null
+    let exitFinalized = false
+    let drainTimer: NodeJS.Timeout | undefined
 
-    const stderrRl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity })
-    stderrRl.on('line', (line) => {
-      if (this.closed) return
-      this.lastActivityAt = Date.now()
-      if (!line.trim()) return
-      this.pushStderr(line)
-    })
-
-    child.on('error', (err) => {
-      if (!child.pid) {
-        stdoutRl.close()
-        stderrRl.close()
-        this.child = null
-        this.closed = true
+    const finalizeExit = (): void => {
+      if (exitFinalized) return
+      exitFinalized = true
+      if (drainTimer) {
+        clearTimeout(drainTimer)
+        drainTimer = undefined
       }
-      this.rejectAllPending(new Error(`Failed to spawn ${this.command}: ${err.message}`))
-    })
-
-    child.on('exit', (code, signal) => {
+      this.flushPendingExit = null
       this.stopHeartbeat()
-      stdoutRl.close()
-      stderrRl.close()
+      const wasIntentional = exitInfo?.intentional ?? this.intentionalClose
+      if (!wasIntentional) {
+        stdoutReader.flush()
+        stderrReader.flush()
+      }
+      stdoutReader.close()
+      stderrReader.close()
+      this.closeReaders = null
       this.closed = true
+      this.processExited = true
       this.child = null
+      const code = exitInfo?.code ?? null
+      const signal = exitInfo?.signal ?? null
       const tail = this.stderrRing.tail(3)
       this.rejectAllPending(
         new Error(
@@ -184,7 +293,124 @@ export class JsonRpcStdioClient {
           }`
         )
       )
-      this.handlers.onExit?.(code, signal, { intentional: this.intentionalClose })
+      this.handlers.onExit?.(code, signal, { intentional: wasIntentional })
+    }
+
+    const maybeFinalizeAfterStreamEnd = (): void => {
+      if (exitInfo && stdoutEnded && stderrEnded) {
+        finalizeExit()
+      }
+    }
+
+    const stdoutReader = attachBoundedLineReader(
+      child.stdout,
+      maxStdoutLineBytes,
+      (line) => {
+        if (this.closed) return
+        this.lastActivityAt = Date.now()
+        const trimmed = line.trim()
+        if (!trimmed) return
+        let msg: JsonRpcMessage
+        try {
+          msg = JSON.parse(trimmed) as JsonRpcMessage
+        } catch {
+          this.pushStderr(`[non-json stdout] ${trimmed}`)
+          return
+        }
+
+        if (msg.method && msg.id !== undefined) {
+          this.handlers.onServerRequest(msg.id, msg.method, msg.params)
+          return
+        }
+        if (msg.method && msg.id === undefined) {
+          this.handlers.onNotification(msg.method, msg.params)
+          return
+        }
+        if (msg.id !== undefined) {
+          const entry = this.pending.get(msg.id)
+          if (!entry) return
+          this.pending.delete(msg.id)
+          if (entry.timer) clearTimeout(entry.timer)
+          if (msg.error) {
+            const errCode = typeof msg.error.code === 'number' ? msg.error.code : -1
+            entry.reject(
+              new JsonRpcError(
+                msg.error.message || `JSON-RPC error (${errCode})`,
+                errCode,
+                msg.error.data
+              )
+            )
+          } else {
+            entry.resolve(msg.result)
+          }
+        }
+      },
+      () => {
+        if (this.closed) return
+        this.lastActivityAt = Date.now()
+        this.pushStderr(`[stdout line dropped: exceeded ${maxStdoutLineBytes} bytes limit]`)
+      },
+      () => {
+        stdoutEnded = true
+        maybeFinalizeAfterStreamEnd()
+      }
+    )
+
+    const stderrReader = attachBoundedLineReader(
+      child.stderr,
+      maxStderrLineBytes,
+      (line) => {
+        if (this.closed) return
+        this.lastActivityAt = Date.now()
+        if (!line.trim()) return
+        this.pushStderr(line)
+      },
+      () => {
+        if (this.closed) return
+        this.lastActivityAt = Date.now()
+        this.pushStderr(`[stderr line dropped: exceeded ${maxStderrLineBytes} bytes limit]`)
+      },
+      () => {
+        stderrEnded = true
+        maybeFinalizeAfterStreamEnd()
+      }
+    )
+
+    this.closeReaders = () => {
+      stdoutReader.close()
+      stderrReader.close()
+    }
+
+    child.on('error', (err) => {
+      if (!child.pid) {
+        if (drainTimer) {
+          clearTimeout(drainTimer)
+          drainTimer = undefined
+        }
+        stdoutReader.close()
+        stderrReader.close()
+        this.closeReaders = null
+        this.flushPendingExit = null
+        this.child = null
+        this.closed = true
+        this.processExited = true
+      }
+      this.rejectAllPending(new Error(`Failed to spawn ${this.command}: ${err.message}`))
+    })
+
+    child.on('exit', (code, signal) => {
+      this.processExited = true
+      this.stopHeartbeat()
+      exitInfo = { code, signal, intentional: this.intentionalClose }
+      if (this.intentionalClose || (stdoutEnded && stderrEnded) || exitDrainTimeoutMs <= 0) {
+        finalizeExit()
+        return
+      }
+      this.flushPendingExit = finalizeExit
+      drainTimer = setTimeout(() => {
+        finalizeExit()
+      }, exitDrainTimeoutMs)
+      drainTimer.unref?.()
     })
   }
 
@@ -225,11 +451,38 @@ export class JsonRpcStdioClient {
   }
 
   isRunning(): boolean {
-    return this.child !== null && !this.closed && this.child.exitCode === null
+    return this.child !== null && !this.closed && !this.processExited && this.child.exitCode === null
+  }
+
+  private canWriteStdin(): boolean {
+    const stdin = this.child?.stdin
+    return Boolean(
+      stdin &&
+      !this.closed &&
+      !this.processExited &&
+      stdin.writable &&
+      !stdin.destroyed &&
+      !stdin.writableEnded
+    )
+  }
+
+  private writeStdinLine(payload: string): { ok: boolean; error?: Error } {
+    if (!this.canWriteStdin()) {
+      return { ok: false, error: new Error(`${this.command} process stdin is not writable`) }
+    }
+    try {
+      this.child!.stdin.write(`${payload}\n`, 'utf8')
+      return { ok: true }
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err : new Error(String(err))
+      }
+    }
   }
 
   request<T = unknown>(method: string, params?: unknown, timeoutMs = 120_000): Promise<T> {
-    if (!this.child || this.closed) {
+    if (!this.canWriteStdin()) {
       return Promise.reject(new Error(`${this.command} process is not running`))
     }
     this.lastActivityAt = Date.now()
@@ -248,29 +501,34 @@ export class JsonRpcStdioClient {
         reject,
         timer
       })
-      this.child!.stdin.write(`${payload}\n`, 'utf8')
+      const writeRes = this.writeStdinLine(payload)
+      if (!writeRes.ok) {
+        if (timer) clearTimeout(timer)
+        this.pending.delete(id)
+        reject(writeRes.error ?? new Error(`Failed to write JSON-RPC request ${method}`))
+      }
     })
   }
 
   notify(method: string, params?: unknown): void {
-    if (!this.child || this.closed) return
+    if (!this.canWriteStdin()) return
     this.lastActivityAt = Date.now()
     const payload = JSON.stringify({ jsonrpc: '2.0', method, params })
-    this.child.stdin.write(`${payload}\n`, 'utf8')
+    this.writeStdinLine(payload)
   }
 
   respond(id: string | number, result: unknown): void {
-    if (!this.child || this.closed) return
+    if (!this.canWriteStdin()) return
     this.lastActivityAt = Date.now()
     const payload = JSON.stringify({ jsonrpc: '2.0', id, result })
-    this.child.stdin.write(`${payload}\n`, 'utf8')
+    this.writeStdinLine(payload)
   }
 
   respondError(id: string | number, code: number, message: string): void {
-    if (!this.child || this.closed) return
+    if (!this.canWriteStdin()) return
     this.lastActivityAt = Date.now()
     const payload = JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })
-    this.child.stdin.write(`${payload}\n`, 'utf8')
+    this.writeStdinLine(payload)
   }
 
   getRecentStderr(): string[] {
@@ -285,6 +543,12 @@ export class JsonRpcStdioClient {
     this.intentionalClose = true
     this.closed = true
     this.stopHeartbeat()
+    if (this.flushPendingExit) {
+      this.flushPendingExit()
+    } else {
+      this.closeReaders?.()
+      this.closeReaders = null
+    }
     this.rejectAllPending(reason)
     return this.child?.exitCode === null ? this.child : null
   }

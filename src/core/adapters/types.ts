@@ -23,6 +23,8 @@ export interface AgentPromptParams {
   reasoningSummary?: ReasoningSummaryLevel | null
   attachments?: StagedAttachment[]
   externalSessionId?: string | null
+  /** When true, the adapter must never auto-approve permission requests (even in turbo mode). */
+  forceApproval?: boolean
 }
 
 export interface AgentAdapterCallbacks {

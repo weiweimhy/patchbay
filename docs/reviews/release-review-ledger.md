@@ -7,9 +7,9 @@
 
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
-| `Open P0` | 8 | 必须 `= 0` |
-| `Open P1-Core` | 50 | 必须 `= 0` |
-| `fixed-pending-verify`（待独立复审） | 10 | 必须 `= 0` |
+| `Open P0` | 5 | 必须 `= 0` |
+| `Open P1-Core` | 44 | 必须 `= 0` |
+| `fixed-pending-verify`（待独立复审） | 19 | 必须 `= 0` |
 | `Open P1-NonCore` | 11 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
 | `deferred-p2` | 15 | 不阻断发布 |
@@ -68,22 +68,22 @@
 | `RV-009` | `P2` | `D8` | `R1.1` | `.github/workflows/release.yml:9-12,62-72` | 发布工作流忽略手动输入 `create_draft_release` 且 Release Notes 硬编码 `v0.1.0` | `deferred-p2` | `R1` | — | — | — |
 | `RV-010` | `P2` | `D3` | `R1.1` | `src/main/lifecycle/TrayAndCloseGuard.ts:278-291,319-346`; `src/main/index.ts:74-83,688-690` | macOS 关闭主窗经 Dock 重开后 `TrayAndCloseGuard.isQuitting` 保持 `true` 导致关窗保护失效；异步关窗确认返回后未复检 `isQuitting` | `deferred-p2` | `R1` | — | — | — |
 | `RV-011` | `P0` | `D2` | `R1.2` | `src/core/backup/DataBackupService.ts:382-384,593-613`; `src/core/db/Database.ts:67-97` | 暂存还原（`pending-restore.db`）未剥离 `paired_devices`/`remote_devices` 且拷贝前先删现库 WAL，既可注入远端设备凭证又可能在拷贝失败时损毁现库 | `open` | `R1` | — | — | — |
-| `RV-012` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:566,2004-2006,2057-2071`; `src/core/adapters/agy/AgyAcpAdapter.ts:2273-2275,2355-2368`; `src/core/services/PatchbayCore.ts:3645-3655` | 双引擎 Adapter 审批请求截断命令至 220 字符并剥离文件路径，可绕过核心高危硬拦截自动放行危险命令并令文件白名单失效 | `open` | `R1` | — | — | — |
-| `RV-013` | `P0` | `D2` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:909-932,946-985,1064-1116` | `PatchbayHostMcpServer` 未拦截 `read-only`/`approve-edits` 会话调用 `create_session`/`update_session`，只读会话可创建 `auto` 会话并立即执行代码逃逸只读锁 | `open` | `R1` | — | — | — |
-| `RV-014` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:1965-1972,2023-2028`; `src/core/adapters/agy/AgyAcpAdapter.ts:2327-2341`; `src/core/services/PatchbayCore.ts:1504,1507-1519,3607-3611` | 双引擎 Adapter 在 `runtime.mode === 'turbo'` 直接短路放行审批，运行中切 `turbo` 可绕过远端 `forceApproval` 强制审批锁 | `open` | `R1` | — | — | — |
-| `RV-015` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:113-161`; `src/core/services/AgyQuotaService.ts:232-233,245-251` | `JsonRpcStdioClient` 与 `AgyQuotaService` 子进程 stdout/stderr 读取无单行/总字节上限，超大或无换行输出可致主进程 V8 OOM | `open` | `R1` | — | — | — |
+| `RV-012` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:566,2004-2006,2057-2071`; `src/core/adapters/agy/AgyAcpAdapter.ts:2273-2275,2355-2368`; `src/core/services/PatchbayCore.ts:3645-3655` | 双引擎 Adapter 审批请求截断命令至 220 字符并剥离文件路径，可绕过核心高危硬拦截自动放行危险命令并令文件白名单失效 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-013` | `P0` | `D2` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:909-932,946-985,1064-1116` | `PatchbayHostMcpServer` 未拦截 `read-only`/`approve-edits` 会话调用 `create_session`/`update_session`，只读会话可创建 `auto` 会话并立即执行代码逃逸只读锁 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-014` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:1965-1972,2023-2028`; `src/core/adapters/agy/AgyAcpAdapter.ts:2327-2341`; `src/core/services/PatchbayCore.ts:1504,1507-1519,3607-3611` | 双引擎 Adapter 在 `runtime.mode === 'turbo'` 直接短路放行审批，运行中切 `turbo` 可绕过远端 `forceApproval` 强制审批锁 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-015` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:113-161`; `src/core/services/AgyQuotaService.ts:232-233,245-251` | `JsonRpcStdioClient` 与 `AgyQuotaService` 子进程 stdout/stderr 读取无单行/总字节上限，超大或无换行输出可致主进程 V8 OOM | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
 | `RV-016` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:2353-2391,765-770`; `src/core/adapters/agy/AgyAcpAdapter.ts:1470,1531-1534,1621-1626`; `src/core/adapters/codex/CodexAppServerAdapter.ts:1150,1373-1389,1915-1937` | `PatchbayCore.abortTurn` 未清理挂起审批与底层挂起 RPC 且可能重复发射 `turn.completed`，残留幽灵审批永久阻塞关窗/自动备份/还原 | `open` | `R1` | — | — | — |
 | `RV-017` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:1916-1921,2026-2030,2353-2391,2649-2685,3825-3830` | `executePrompt` `finally` 与 `abortTurn` 缺少回合归属校验，前回合延迟清理可销毁下一回合的 `TurnBaselineTracker` 上下文 | `open` | `R1` | — | — | — |
 | `RV-018` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:840-846,3809-3814`; `src/core/adapters/codex/CodexAppServerAdapter.ts:1926-1935` | `emitSessionEvent` 未隔离订阅者异常致多窗事件断流与 Codex 回合永久挂死，且 `turn.completed` 自动压缩调用缺 `.catch()` 防未处理拒绝 | `open` | `R1` | — | — | — |
-| `RV-019` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:900-912,1098-1112,1410-1549,1602-1618`; `src/core/adapters/agy/AgyAcpAdapter.ts:1151-1174,1249,1376,1420-1424` | `CodexAppServerAdapter` 缺 `disposed`/代际守卫、双适配器 `ensureSession` 无并发去重且启动失败残留 `startingClients`，可致子进程孤儿泄漏 | `open` | `R1` | — | — | — |
-| `RV-020` | `P1-Core` | `D1` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:115,157,173-188,239-274` | `JsonRpcStdioClient` 在 `'exit'` 立即关闭流丢弃未排空尾部输出，且 `stdin.write` 同步异常泄漏 `pending` 条目与定时器 | `open` | `R1` | — | — | — |
+| `RV-019` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:900-912,1098-1112,1410-1549,1602-1618`; `src/core/adapters/agy/AgyAcpAdapter.ts:1151-1174,1249,1376,1420-1424` | `CodexAppServerAdapter` 缺 `disposed`/代际守卫、双适配器 `ensureSession` 无并发去重且启动失败残留 `startingClients`，可致子进程孤儿泄漏 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-020` | `P1-Core` | `D1` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:115,157,173-188,239-274` | `JsonRpcStdioClient` 在 `'exit'` 立即关闭流丢弃未排空尾部输出，且 `stdin.write` 同步异常泄漏 `pending` 条目与定时器 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
 | `RV-021` | `P1-Core` | `D3` | `R1.2` | `src/core/services/PatchbayCore.ts:2026-2030,2649-2685,3372-3393` | `PatchbayCore.dispose()` 关闭 SQLite 前未等待/阻断异步 `finalizeTurnBaselines`，退出期活跃回合可触发数据库已关闭异常并丢基线 | `open` | `R1` | — | — | — |
 | `RV-022` | `P1-Core` | `D3` | `R1.2` | `src/core/services/PatchbayCore.ts:3251-3282` | `restoreBackupArchive` 热还原后未关闭旧空闲适配器进程、撤销宿主 MCP 令牌或清空事件缓冲与冷启动恢复表，致旧外部会话串扰 | `open` | `R1` | — | — | — |
 | `RV-023` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:1116-1152,1502-1506,1808,1927-1940` | `setSessionMode` 与 `executePrompt` 模式版本号窗口期竞态导致旧模式回写覆盖；`switchEmptySessionEngine` 跨 `await` 缺互斥锁 | `open` | `R1` | — | — | — |
 | `RV-024` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:2077-2080`; `src/core/services/TurnWatchdog.ts:139-156` | `PatchbayCore.resolveApproval` 解除看门狗暂停前漏检 `pendingUserInputsBySession`，等待用户回答问题期间误触发 `turn.stalled` | `open` | `R1` | — | — | — |
-| `RV-025` | `P1-Core` | `D2` | `R1.2` | `src/core/services/ProbeService.ts:57,386,410,418,439` | `ProbeService` Doctor 脱敏正则漏脱引号/JSON 形态凭据，且 `probeAll()`（远端 L0 可调）透传未脱敏 `stderr` 与原始 `codex` 配置对象 | `open` | `R1` | — | — | — |
-| `RV-026` | `P1-Core` | `D1` | `R1.2` | `src/core/import/CliHistoryImportService.ts:69-72,272-302,328-365,384-430` | `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签提前闭合泄漏系统上下文，且 `findMatchingJsonEnd` 无扫描上限可致 $O(N^2)$ 卡死主进程 | `open` | `R1` | — | — | — |
-| `RV-027` | `P1-Core` | `D5` | `R1.2` | `src/core/services/ModelDiscoveryService.ts:120-133,190-230`; `src/core/services/ProbeService.ts:320-347` | `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树；`ModelDiscoveryService` `agy` 过期缓存回退为死代码且 `seedCache` 存在并发覆写 | `open` | `R1` | — | — | — |
+| `RV-025` | `P1-Core` | `D2` | `R1.2` | `src/core/services/ProbeService.ts:57,386,410,418,439` | `ProbeService` Doctor 脱敏正则漏脱引号/JSON 形态凭据，且 `probeAll()`（远端 L0 可调）透传未脱敏 `stderr` 与原始 `codex` 配置对象 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-026` | `P1-Core` | `D1` | `R1.2` | `src/core/import/CliHistoryImportService.ts:69-72,272-302,328-365,384-430` | `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签提前闭合泄漏系统上下文，且 `findMatchingJsonEnd` 无扫描上限可致 $O(N^2)$ 卡死主进程 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-027` | `P1-Core` | `D5` | `R1.2` | `src/core/services/ModelDiscoveryService.ts:120-133,190-230`; `src/core/services/ProbeService.ts:320-347` | `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树；`ModelDiscoveryService` `agy` 过期缓存回退为死代码且 `seedCache` 存在并发覆写 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
 | `RV-028` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:1728-1993` | `PatchbayCore.executePrompt` 未在 Core 层统一应用 `pinnedSkill`，导致远端发送、切引擎自动发送与宿主 MCP 建会话绕过 Always-on Skill 注入 | `open` | `R1` | — | — | — |
 | `RV-029` | `P2` | `D3` | `R1.2` | `src/core/backup/DataBackupService.ts:91-128`; `src/core/config/SettingsStore.ts:749-753`; `src/core/services/PatchbayCore.ts:1426-1436` | `sanitizeSettingsForBackupArchive` 遗漏分组置顶与防休眠/新设备告警字段；`SettingsStore.writeAtomic` 与 `writeRecoveryMeta` 缺 Windows 原子重命名重试 | `deferred-p2` | `R1` | — | — | — |
 | `RV-030` | `P2` | `D1` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:910-912,1183-1194,1628-1638,1892`; `src/core/adapters/agy/AgyAcpAdapter.ts:1549,1665` | `CodexAppServerAdapter` 吞掉宿主 MCP 启动告警、随机占位 `turnId` 通知竞态与 `configWarning` 原始 JSON 回退；`AgyAcpAdapter.compactSession` 丢 `thoughtLevel` 且未防 `setMode` 误杀 | `deferred-p2` | `R1` | — | — | — |
@@ -321,7 +321,7 @@
   1. 在不违反 Invariant #4（不透传原始协议 JSON）前提下，在 Adapter 层提取最小脱敏评估字段写入 `rawPayload`：`command`（保留完整命令或至少 8192 字符，超长时显式标明 `truncated: true` 并禁止自动放行）与 `paths: string[]`（提取自 `rawInput` / `changes` / `diffPreviews`）；
   2. 在 `PatchbayCore.ts:3647` 将 `event.diffPreviews` 中的 `path` 一并传入 `evaluateApproval`；当命令或路径被截断/缺失目标时，审批白名单规则必须 fail-closed 退回人工审批；
   3. 补充超长 220+ 字符危险命令拦截与文件修改敏感路径硬拦截的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`CodexAppServerAdapter.ts` 与 `AgyAcpAdapter.ts` 在严守 Invariant #4（不透传原始协议字段）下向 `rawPayload` 写入脱敏完整命令（8192 字符上限，超长标 `truncated: true`）与目标文件路径数组（上限 64 条，缺目标标 `targetMissing: true`）；`PatchbayCore.ts` 将 `event.diffPreviews` 一并传入 `evaluateApproval`；`src/shared/approvalRules.ts` 将 `diffPreviews` 纳入高危与白名单评估并对 `truncated`/`targetMissing` 强制 fail-closed；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-013：[P0][D2] `PatchbayHostMcpServer` 未拦截 `read-only`/`approve-edits` 会话经宿主 MCP 提权创建 `auto` 会话并立即执行
@@ -334,7 +334,7 @@
 - **修复方向**：
   1. 在 `PatchbayHostMcpServer.ts` 引入严格权限序（`read-only < approve-edits < auto < turbo`）：禁止 `callingSession.mode === 'read-only'` 调用 `create_session` / `update_session`（或至少对 `create_session` 强制钳制不得超过 `callingSession.mode`，即只读仅允许只读或直接拒绝写工具）；禁止 `approve-edits` 会话创建 `auto` / `turbo` 会话；
   2. 补充 `read-only` 与 `approve-edits` 会话调用宿主 MCP `create_session` / `update_session` 提权拦截的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`src/core/mcp/PatchbayHostMcpServer.ts` 在 `handleCreateSession` 与 `handleUpdateSession` 拒绝 `callingSession.mode === 'read-only'`（保留只读查询工具），并对 `approve-edits` 主叫将显式或继承的 `auto`/`turbo` 统一钳制为 `approve-edits`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-014：[P0][D2] 双引擎 Adapter 在 `runtime.mode === 'turbo'` 直接短路放行审批，运行中切 `turbo` 绕过远端 `forceApproval` 强制审批锁
@@ -347,7 +347,7 @@
 - **修复方向**：
   1. 移除 Adapter 层在 `runtime.mode === 'turbo'` 时的无条件短路自动放行，统一将 `approval.request` 上报至 `PatchbayCore.ts:3607-3644` 由核心层结合 `turn.isRemoteTriggered` / `turn.forceApproval` 决策放行（或向 Adapter 显式透传当前回合的 `forceApproval` 锁定状态）；
   2. 补充远端回合运行中切 `turbo` 仍强制走人工审批的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`AgentPromptParams` 新增非破坏性可选字段 `forceApproval?: boolean` 并在 `PatchbayCore` 透传当前回合的 `isRemoteTriggered || forceApproval` 及 `isApprovalForced` 回调；`AgyAcpAdapter` 与 `CodexAppServerAdapter` 在 `forceApproval` 激活时全面禁止 `turbo` 审批短路与宿主 MCP 写工具自动放行，统一上报核心人工审批；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-015：[P1-Core][D5] `JsonRpcStdioClient` 与 `AgyQuotaService` 子进程 stdout/stderr 读取无字节上限，异常海量输出可致主进程 OOM
@@ -361,7 +361,7 @@
   1. 在 `JsonRpcStdioClient` 中用带硬性单行字节上限的分块扫描器替换 `readline.createInterface`（例如 `stdout` 上限 `32 MiB`、`stderr` 上限 `64 KiB`，超限后丢弃同行剩余字节直至 `\n` 并记录告警）；
   2. 在 `AgyQuotaService.defaultAgyQuotaRunner` 中为 `stdout`/`stderr` 增加累计字节上限（如 `2 MiB` / `256 KiB`），超限即中止并调用 `terminateProcessTree` 终止子进程；
   3. 补充超大单行/无换行输出不触发 OOM 的单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`JsonRpcStdioClient.ts` 用带硬性单行字节上限（默认 `32 MiB` stdout / `64 KiB` stderr）的 `attachBoundedLineReader` 替代 `readline`；新增 `src/core/utils/runBoundedCommand.ts`（`2 MiB` stdout / `256 KiB` stderr 上限 + 超限 `terminateProcessTree`），接入 `AgyQuotaService.ts`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-016：[P1-Core][D1] `PatchbayCore.abortTurn` 未清理挂起审批与底层挂起 RPC 且可能重复发射 `turn.completed`
@@ -422,7 +422,7 @@
   1. 为 `CodexAppServerAdapter` 补齐 `disposed` 与 `closedGenerations` 守卫（两适配器在所有 `await` 之后均复检 `disposed` 与代际，失效时立即 `kill`）；
   2. 为双适配器增加 `ensuringSessions: Map<string, Promise<string>>` 合并同会话并发初始化，并在 `catch` 块中按引用比对清理 `startingClients` 与 `sessions`；
   3. 补充 `disposeAll` 并发、重复 `ensureSession` 及 `spawn ENOENT` 清理的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`CodexAppServerAdapter` 补齐 `disposed` 与 `closedGenerations` 守卫（覆盖 `ensureSession`、`forkExternalSession`、`closeSession`、`disposeAll`/`disposeAllSync`）；双适配器新增 `ensuringSessions` 并发去重（`AgyAcpAdapter` 的 `pendingMode` 切进程收敛免死锁）并在所有 `await` 后复检代际、于 `catch` 按引用清理 `startingClients` 与 `sessions`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-020：[P1-Core][D1] `JsonRpcStdioClient` 在 `'exit'` 立即丢弃未排空尾部输出且 `stdin.write` 同步异常泄漏 `pending`/定时器
@@ -438,7 +438,7 @@
   1. 非主动强杀的自然退出等待 `stdout`/`stderr` 流 `'end'`/`'close'`（附短超时如 200ms 兜底防孙进程继承 fd 挂住）后再关闭扫描器并触发 `onExit`；
   2. 在 `request()`/`notify()`/`respond()`/`respondError()` 中校验 `stdin` 可写状态并 `try/catch` 包裹 `stdin.write`，写失败时清理 `timer` 与 `this.pending` 并干净 reject；
   3. 补充短进程尾输出排空与 `stdin` 销毁写错不泄漏 `pending` 的单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`JsonRpcStdioClient.ts` 对非主动退出等待 `stdout`/`stderr` `'end'`/`'close'`（附 200ms 兜底并锁定退出时刻的 `intentional` 标志防止清理期误吞启动崩溃），并在 `canWriteStdin`/`writeStdinLine` 统一做可写校验与 `try/catch`，写错时立即清理 `timer` 与 `pending`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`、`tests/crash-recovery-and-process-cleanup.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-021：[P1-Core][D3] `PatchbayCore.dispose()` 关闭 SQLite 前未等待/阻断异步 `finalizeTurnBaselines`
@@ -506,7 +506,7 @@
   1. 增强 `DOCTOR_REDACT_PATTERNS` 覆盖 JSON 键值、引号包裹值、JWT 与配对令牌；
   2. 在 `probeAll()` 中对 `stderr` 摘要与 `codex` `details` 字段进行最小白名单提取与脱敏；
   3. 补充引号/JSON 凭据脱敏与 `probeAll()` 零凭据泄漏的单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`src/core/services/ProbeService.ts` 升级 `DOCTOR_REDACT_PATTERNS` 覆盖引号包裹值、JSON 凭据字段、`pairingToken` 与 JWT；`probeAll()`（含 `probeAgy`/`probeCodex`/`probeGit`/`probeSvn`）对 `stderr` 与路径统一脱敏，并对 `codex.details` 实施最小标量字段白名单；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-026：[P1-Core][D1] `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签泄漏系统上下文，且 `findMatchingJsonEnd` 可致 $O(N^2)$ 卡死
@@ -522,7 +522,7 @@
   1. 改用同标签反向引用（或按标签成对平衡剥离）并补齐 `<USER_SETTINGS_CHANGE>`、`<RULE\[[^\]]+\]>`、`<SYSTEM_MESSAGE>`、`<identity>`、`<artifacts>` 及未闭合兜底正则；
   2. 为 `findMatchingJsonEnd` 增加 `maxScanChars`（如 `512_000`）与总扫描预算上限，防止 $O(N^2)$ 退化；
   3. 补充嵌套标签防泄漏、真实 Antigravity 脏块剥离及 10 万个 `{` 病理文本毫秒级完成的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`src/core/import/CliHistoryImportService.ts` 用线性同标签深度平衡剥离器 `stripBalancedXmlBlocks` 替代非反向引用正则并补齐 Antigravity 脏块标签（`<USER_SETTINGS_CHANGE>`/`<RULE[...]>`/`<SYSTEM_MESSAGE>`/`<identity>`/`<artifacts>` 等）；`findMatchingJsonEnd` 与 `stripEmbeddedNoiseJsonBlocks` 增加单块 512k 与全局 2M 扫描预算及无闭合符短路；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-027：[P1-Core][D5] `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树，且 `ModelDiscoveryService` 存在缓存回退死代码与并发覆写
@@ -538,7 +538,7 @@
   1. 抽取统一有界 `spawn` + `terminateProcessTree` 命令执行器供三处服务复用，并修正 `ProbeService.ts:343` 空串回退 `e.message`；
   2. 为 `ModelDiscoveryService` 引入 `cacheEpoch` 与 `inFlightForced` 守卫，并在 `discoverAgy()` 失败时回退过期缓存而非返回空数组；
   3. 补充超时进程树清理、`agy` 失败回退旧缓存及 `seedCache` 防并发覆写的单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：抽离统一 `src/core/utils/runBoundedCommand.ts` 供 `AgyQuotaService`/`ModelDiscoveryService`/`ProbeService` 复用（超时/超限均 `terminateProcessTree` 且空 `stderr` 回退明确错误信息）；`ModelDiscoveryService` 引入 `cacheEpoch`/`probeSeq`/`inFlightForced` 并修复 `discoverAgy()` 失败抛错触发过期缓存兜底；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-028：[P1-Core][D1] `PatchbayCore.executePrompt` 未统一应用 `pinnedSkill`，非桌面中栏入口绕过 Always-on Skill 注入（R1.8 由 `P1-NonCore` 上调，命中 Spec 1.1 `P1-Core.1`）

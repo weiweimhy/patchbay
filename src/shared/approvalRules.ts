@@ -13,6 +13,7 @@ export interface ApprovalEvaluationInput {
   kind: 'file' | 'command' | 'other'
   summary: string
   rawPayload?: unknown
+  diffPreviews?: ReadonlyArray<{ path?: string; diff?: string }>
 }
 
 export interface ApprovalEvaluationOptions {
@@ -326,11 +327,18 @@ function stripLeadingApprovalLabel(kind: 'command' | 'file', summary: string): s
     .trim()
 }
 
+function isApprovalPayloadIncomplete(rawPayload: unknown): boolean {
+  const rec = asRecord(rawPayload)
+  if (!rec) return false
+  return rec.truncated === true || rec.targetMissing === true
+}
+
 export function extractApprovalTargets(
   kind: 'file' | 'command' | 'other',
   summary: string,
   rawPayload?: unknown,
-  projectRootPath?: string | null
+  projectRootPath?: string | null,
+  diffPreviews?: ReadonlyArray<{ path?: string }>
 ): string[] {
   if (kind === 'other') return []
   const records = collectCandidateRecords(rawPayload)
@@ -349,7 +357,18 @@ export function extractApprovalTargets(
     }
   }
 
-  if (found.length === 0 && typeof summary === 'string' && summary.trim()) {
+  if (kind === 'file' && Array.isArray(diffPreviews)) {
+    for (const preview of diffPreviews) {
+      if (typeof preview?.path === 'string' && preview.path.trim()) {
+        const normalized = normalizeRulePattern('file', preview.path, projectRootPath)
+        if (normalized && !found.includes(normalized)) {
+          found.push(normalized)
+        }
+      }
+    }
+  }
+
+  if (found.length === 0 && !isApprovalPayloadIncomplete(rawPayload) && typeof summary === 'string' && summary.trim()) {
     const fallback = normalizeRulePattern(
       kind,
       stripLeadingApprovalLabel(kind, summary),
@@ -369,7 +388,8 @@ export function extractApprovalTargets(
 export function isDangerousApproval(
   kind: 'file' | 'command' | 'other',
   summary: string,
-  rawPayload?: unknown
+  rawPayload?: unknown,
+  diffPreviews?: ReadonlyArray<{ path?: string }>
 ): HardGuardCheckResult {
   const texts: string[] = []
   if (typeof summary === 'string' && summary.trim()) {
@@ -377,6 +397,13 @@ export function isDangerousApproval(
   }
   for (const str of collectAllPayloadStrings(rawPayload)) {
     texts.push(str)
+  }
+  if (Array.isArray(diffPreviews)) {
+    for (const preview of diffPreviews) {
+      if (typeof preview?.path === 'string' && preview.path.trim()) {
+        texts.push(preview.path.trim())
+      }
+    }
   }
 
   for (const text of texts) {
@@ -502,12 +529,20 @@ export function evaluateApproval(
   projectRules: readonly ApprovalRule[],
   opts: ApprovalEvaluationOptions = {}
 ): ApprovalEvaluationResult {
-  const guard = isDangerousApproval(input.kind, input.summary, input.rawPayload)
+  const guard = isDangerousApproval(input.kind, input.summary, input.rawPayload, input.diffPreviews)
   if (guard.blockedByHardGuard) {
     return {
       autoAllow: false,
       blockedByHardGuard: true,
       reason: guard.reason
+    }
+  }
+
+  if (isApprovalPayloadIncomplete(input.rawPayload)) {
+    return {
+      autoAllow: false,
+      blockedByHardGuard: false,
+      reason: '审批目标内容过长被截断或缺少完整目标路径/命令，禁止白名单自动放行'
     }
   }
 
@@ -535,7 +570,8 @@ export function evaluateApproval(
     input.kind,
     input.summary,
     input.rawPayload,
-    opts.projectRootPath
+    opts.projectRootPath,
+    input.diffPreviews
   )
   if (targets.length === 0) {
     return { autoAllow: false, blockedByHardGuard: false }
@@ -578,6 +614,7 @@ export function deriveQuickApprovalRuleDraft(
   projectRootPath?: string | null
 ): QuickApprovalRuleDraft | null {
   if (kind !== 'file' && kind !== 'command') return null
+  if (isApprovalPayloadIncomplete(rawPayload)) return null
   const guard = isDangerousApproval(kind, summary, rawPayload)
   if (guard.blockedByHardGuard) return null
 
