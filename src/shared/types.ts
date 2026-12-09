@@ -77,6 +77,16 @@ export interface Session {
   readonly handoffPath: string | null
 }
 
+export interface InterruptedSessionRecoveryItem {
+  sessionId: string
+  projectId: string
+  projectName: string
+  title: string
+  engine: EngineId
+  previousStatus: 'running' | 'waiting-approval'
+  lastActiveAt: number
+}
+
 export interface UsageRecord {
   id: string
   sessionId: string

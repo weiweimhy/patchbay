@@ -16,6 +16,14 @@ export interface TurnBeginOptions {
   requireToolEvidence?: boolean
 }
 
+export interface TurnDiscoverOptions {
+  /**
+   * When true (manual abort, rate-limit, or crash interruption), allows falling back to
+   * workspace discovery even if no mutating `tool.call` event arrived before interruption.
+   */
+  allowUnverifiedFallback?: boolean
+}
+
 interface DirtyPreimage {
   exists: boolean
   statKey: string | null
@@ -43,6 +51,7 @@ interface TurnOrigin {
   broadWriteOverlap: boolean
   siblingTouchedPathKeys: Set<string>
   requireToolEvidence: boolean
+  fallbackBroadAllowed: boolean
   sawToolActivity: boolean
   hasBroadWrite: boolean
   touchedPathKeys: Set<string>
@@ -276,6 +285,7 @@ export class TurnBaselineTracker {
       broadWriteOverlap: false,
       siblingTouchedPathKeys: new Set(),
       requireToolEvidence: Boolean(opts?.requireToolEvidence),
+      fallbackBroadAllowed: false,
       sawToolActivity: false,
       hasBroadWrite: false,
       touchedPathKeys: new Set(),
@@ -450,9 +460,17 @@ export class TurnBaselineTracker {
     }
   }
 
+  markInterrupted(id: string): void {
+    const origin = this.origins.get(id)
+    if (!origin) return
+    origin.fallbackBroadAllowed = true
+  }
+
   private getDiscoveryScope(
-    origin: TurnOrigin
+    origin: TurnOrigin,
+    allowUnverifiedFallback = false
   ): 'none' | 'paths' | 'broad' | 'broad-overlap' {
+    const fallbackBroad = allowUnverifiedFallback || origin.fallbackBroadAllowed
     if (origin.hasBroadWrite) {
       // When sibling sessions also ran broad shell/subagent commands on the same project,
       // keep explicit disjoint edits writable, never steal sibling-owned files, and surface
@@ -461,6 +479,9 @@ export class TurnBaselineTracker {
         return 'broad-overlap'
       }
       return 'broad'
+    }
+    if (fallbackBroad) {
+      return origin.overlappingSiblings.size > 0 ? 'broad-overlap' : 'broad'
     }
     if (origin.touchedPathKeys.size > 0) {
       return 'paths'
@@ -520,13 +541,15 @@ export class TurnBaselineTracker {
     })
   }
 
-  discover(id: string): void | Promise<void> {
+  discover(id: string, opts?: TurnDiscoverOptions): void | Promise<void> {
     const origin = this.origins.get(id)
-    if (!origin) return
-    const scope = this.getDiscoveryScope(origin)
-    if (scope === 'none') return
-
+    if (!origin) return this.discoverQueues.get(id)
+    if (opts?.allowUnverifiedFallback) {
+      origin.fallbackBroadAllowed = true
+    }
+    const scope = this.getDiscoveryScope(origin, Boolean(opts?.allowUnverifiedFallback))
     const prevQueue = this.discoverQueues.get(id)
+    if (scope === 'none') return prevQueue
     if (!prevQueue && origin.project.vcsType === 'none' && origin.files.size <= 200) {
       const current = new Map<string, string>()
       const queue = [origin.project.rootPath]

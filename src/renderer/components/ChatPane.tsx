@@ -11,6 +11,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Code2,
   Copy,
@@ -86,7 +88,9 @@ import {
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import { resolveModelServiceTiers } from '../utils/composerPickerHelpers'
 import {
+  analyzeFailedOrRateLimitedTurn,
   CHAT_MESSAGES_BASE_PADDING_BOTTOM,
+  COMPACTING_STEER_QUEUE_TOAST,
   computeChatBottomSpacerHeight,
   computeVirtualListPaddingBottom,
   extractFileBaseName,
@@ -97,11 +101,15 @@ import {
   formatApprovalPayloadPreview,
   formatRelativeMessageTime,
   formatSettledToolErrorsSummary,
+  hasMessageProcessDetails,
+  isCompactingSteerError,
   MAX_SCROLL_ANCHOR_SESSIONS,
   pruneRecordByAllowedKeys,
   resolveApprovalRiskMeta,
   resolveCanResumeSession,
   resolveInheritedFoldOnSettle,
+  resolveMessageProcessVisibility,
+  resolveSearchAutoExpandPatch,
   resolveTrailingRetryContext,
   searchChatMessages,
   SessionScrollAnchorCache,
@@ -116,6 +124,7 @@ import {
   updateMessageFoldStateMap,
   type InheritedFoldPreference,
   type PendingFoldInheritance,
+  type SearchAutoExpandPatch,
   type TrailingRetryContext
 } from '../utils/chatPaneHelpers'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
@@ -944,12 +953,24 @@ interface ToolCallsFoldProps {
   defaultOpen?: boolean
   open?: boolean
   onToggle?: () => void
+  collapseSucceededTools?: boolean
+  onToggleSucceededTools?: () => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
 }
 
 const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
-  ({ toolCalls, isStreaming = false, defaultOpen = false, open, onToggle, onOpenWorkspacePath }) => {
+  ({
+    toolCalls,
+    isStreaming = false,
+    defaultOpen = false,
+    open,
+    onToggle,
+    collapseSucceededTools = false,
+    onToggleSucceededTools,
+    onOpenWorkspacePath
+  }) => {
     const [localOpen, setLocalOpen] = useState(defaultOpen)
+    const [localSucceededExpanded, setLocalSucceededExpanded] = useState(false)
     const [focusErrorTarget, setFocusErrorTarget] = useState<{
       callId: string
       nonce: number
@@ -966,6 +987,27 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
       () => (!isStreaming && batch.errorTools.length > 0 ? formatSettledToolErrorsSummary(batch.errorTools) : ''),
       [isStreaming, batch.errorTools]
     )
+    const succeededTools = useMemo(
+      () => toolCalls.filter((tc) => tc.status === 'done'),
+      [toolCalls]
+    )
+    const nonSucceededTools = useMemo(
+      () => toolCalls.filter((tc) => tc.status !== 'done'),
+      [toolCalls]
+    )
+    const shouldFoldSucceeded =
+      !isStreaming &&
+      collapseSucceededTools &&
+      succeededTools.length > 0 &&
+      nonSucceededTools.length > 0 &&
+      (onToggleSucceededTools ? true : !localSucceededExpanded)
+    const handleExpandSucceeded = () => {
+      if (onToggleSucceededTools) {
+        onToggleSucceededTools()
+      } else {
+        setLocalSucceededExpanded((v) => !v)
+      }
+    }
     const isRunning = isStreaming && batch.runningCount > 0
     const title = isRunning ? '工具执行中' : '工具调用'
     const metaLabel = isRunning ? `${batch.doneCount}/${batch.total}` : `${batch.total} 步`
@@ -1041,16 +1083,40 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
 
         {isOpen && (
           <div className="tool-call-list">
-            {toolCalls.map((tc) => (
-              <ToolCallItemView
-                key={tc.callId}
-                tc={tc}
-                focusExpandNonce={
-                  focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
-                }
-                onOpenWorkspacePath={onOpenWorkspacePath}
-              />
-            ))}
+            {shouldFoldSucceeded ? (
+              <>
+                {nonSucceededTools.map((tc) => (
+                  <ToolCallItemView
+                    key={tc.callId}
+                    tc={tc}
+                    focusExpandNonce={
+                      focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
+                    }
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                  />
+                ))}
+                <button
+                  type="button"
+                  className="tool-succeeded-fold-bar"
+                  aria-expanded={false}
+                  onClick={handleExpandSucceeded}
+                >
+                  <ChevronRight size={11} />
+                  <span>已自动折叠 {succeededTools.length} 项先前成功步骤（点击展开）</span>
+                </button>
+              </>
+            ) : (
+              toolCalls.map((tc) => (
+                <ToolCallItemView
+                  key={tc.callId}
+                  tc={tc}
+                  focusExpandNonce={
+                    focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
+                  }
+                  onOpenWorkspacePath={onOpenWorkspacePath}
+                />
+              ))
+            )}
           </div>
         )}
       </div>
@@ -1286,9 +1352,18 @@ interface ChatMessageCardProps {
   msg: ChatMessage
   engine: EngineId
   foldPreference?: InheritedFoldPreference
+  globalProcessCollapsed?: boolean
   defaultExpandThinking?: boolean
   defaultExpandTools?: boolean
-  onToggleFold?: (messageId: string, field: 'thinkingOpen' | 'toolsOpen') => void
+  searchForceExpand?: SearchAutoExpandPatch | null
+  isTrailingErrorTurn?: boolean
+  externalErrorMessage?: string | null
+  externalErrorCode?: string | null
+  onToggleFold?: (
+    messageId: string,
+    field: 'thinkingOpen' | 'toolsOpen' | 'stepsOpen' | 'showSucceededTools'
+  ) => void
+  onToggleTurnProcessFold?: (messageId: string, collapse: boolean) => void
   expandedCodeBlocks?: Record<number, boolean>
   isSearchMatch?: boolean
   isSearchActive?: boolean
@@ -1314,9 +1389,15 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     msg,
     engine,
     foldPreference,
+    globalProcessCollapsed = false,
     defaultExpandThinking = false,
     defaultExpandTools = false,
+    searchForceExpand = null,
+    isTrailingErrorTurn = false,
+    externalErrorMessage = null,
+    externalErrorCode = null,
     onToggleFold,
+    onToggleTurnProcessFold,
     expandedCodeBlocks,
     isSearchMatch = false,
     isSearchActive = false,
@@ -1406,6 +1487,47 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     const handleToggleTools = useCallback(() => {
       onToggleFold?.(msg.id, 'toolsOpen')
     }, [msg.id, onToggleFold])
+
+    const handleToggleSteps = useCallback(() => {
+      onToggleFold?.(msg.id, 'stepsOpen')
+    }, [msg.id, onToggleFold])
+
+    const handleToggleSucceededTools = useCallback(() => {
+      onToggleFold?.(msg.id, 'showSucceededTools')
+    }, [msg.id, onToggleFold])
+
+    const failedAnalysis = useMemo(
+      () =>
+        analyzeFailedOrRateLimitedTurn(msg, {
+          isTrailingErrorTurn,
+          externalErrorMessage,
+          externalErrorCode
+        }),
+      [msg, isTrailingErrorTurn, externalErrorMessage, externalErrorCode]
+    )
+
+    const hasProcessDetails = hasMessageProcessDetails(msg)
+    const processVisibility = useMemo(
+      () =>
+        resolveMessageProcessVisibility({
+          msg,
+          foldPreference,
+          globalProcessCollapsed,
+          defaultExpandThinking,
+          defaultExpandTools,
+          failedAnalysis,
+          searchForceExpand
+        }),
+      [
+        msg,
+        foldPreference,
+        globalProcessCollapsed,
+        defaultExpandThinking,
+        defaultExpandTools,
+        failedAnalysis,
+        searchForceExpand
+      ]
+    )
 
     const timeLabel = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
       hour12: false,
@@ -1547,6 +1669,28 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               )}
             </div>
             <div className="msg-actions">
+              {hasProcessDetails && onToggleTurnProcessFold && (
+                <button
+                  type="button"
+                  className={`ghost msg-process-toggle-btn${processVisibility.isTurnProcessCollapsed ? '' : ' is-expanded'}`}
+                  aria-expanded={!processVisibility.isTurnProcessCollapsed}
+                  title={
+                    processVisibility.isTurnProcessCollapsed
+                      ? '展开本轮思考、工具调用与步骤细节'
+                      : '折叠本轮思考、工具调用与步骤细节'
+                  }
+                  onClick={() =>
+                    onToggleTurnProcessFold(msg.id, !processVisibility.isTurnProcessCollapsed)
+                  }
+                >
+                  {processVisibility.isTurnProcessCollapsed ? (
+                    <ChevronsUpDown size={11} />
+                  ) : (
+                    <ChevronsDownUp size={11} />
+                  )}
+                  <span>{processVisibility.isTurnProcessCollapsed ? '展开过程' : '收起过程'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-btn icon-btn-sm"
@@ -1557,6 +1701,19 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               </button>
             </div>
           </div>
+
+          {failedAnalysis.isFailedOrRateLimited && failedAnalysis.rootCauseSummary && (
+            <div
+              className={`msg-root-cause-banner${failedAnalysis.kind === 'rate-limit' ? ' is-rate-limit' : ''}`}
+              role="alert"
+            >
+              <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+              <span className="msg-root-cause-badge">
+                {failedAnalysis.kind === 'rate-limit' ? '触达限额' : '回合异常'}
+              </span>
+              <span className="msg-root-cause-text">{failedAnalysis.rootCauseSummary}</span>
+            </div>
+          )}
 
           {msg.warnings && msg.warnings.length > 0 && (
             <div className="msg-warnings-box">
@@ -1572,32 +1729,31 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
           {msg.thinking && (
             <ThinkingFold
               thinking={msg.thinking}
-              open={
-                onToggleFold
-                  ? Boolean(foldPreference?.thinkingOpen ?? defaultExpandThinking)
-                  : undefined
-              }
+              open={onToggleFold ? processVisibility.thinkingOpen : undefined}
               onToggle={onToggleFold ? handleToggleThinking : undefined}
-              defaultOpen={Boolean(foldPreference?.thinkingOpen ?? defaultExpandThinking)}
+              defaultOpen={processVisibility.thinkingOpen}
             />
           )}
 
           {msg.toolCalls && msg.toolCalls.length > 0 && (
             <ToolCallsFold
               toolCalls={msg.toolCalls}
-              open={
-                onToggleFold
-                  ? Boolean(foldPreference?.toolsOpen ?? defaultExpandTools)
-                  : undefined
-              }
+              open={onToggleFold ? processVisibility.toolsOpen : undefined}
               onToggle={onToggleFold ? handleToggleTools : undefined}
-              defaultOpen={Boolean(foldPreference?.toolsOpen ?? defaultExpandTools)}
+              defaultOpen={processVisibility.toolsOpen}
+              collapseSucceededTools={processVisibility.collapseSucceededTools}
+              onToggleSucceededTools={onToggleFold ? handleToggleSucceededTools : undefined}
               onOpenWorkspacePath={onOpenWorkspacePath}
             />
           )}
 
           {msg.steps && msg.steps.length > 0 && (
-            <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
+            <AgentStepsCard
+              steps={msg.steps}
+              explanation={msg.stepsExplanation}
+              collapsed={!processVisibility.stepsOpen}
+              onToggle={onToggleFold ? handleToggleSteps : undefined}
+            />
           )}
 
           {(renderedHtml.length > 0 || parsedQuestions.length === 0) && (
@@ -2426,10 +2582,14 @@ export const ChatPane: React.FC = () => {
     })
   }, [])
 
-  // Keep drain controller synced with already-running sessions (e.g. across reconnects or remounts)
+  // Keep drain controller synced with already-running & compacting sessions (auto-drain post-compact queues)
   useEffect(() => {
     drainControllerRef.current?.syncRunningSessions(sendingBySession)
   }, [sendingBySession])
+
+  useEffect(() => {
+    drainControllerRef.current?.syncCompactingSessions(compactingBySession)
+  }, [compactingBySession])
 
   // Synchronously prune persisted follow-up queues when sessions are deleted
   useEffect(() => {
@@ -2562,22 +2722,55 @@ export const ChatPane: React.FC = () => {
     toolsOpen: boolean
   }>({ turnKey: null, thinkingOpen: false, toolsOpen: false })
   const pendingFoldInheritBySessionRef = useRef<Record<string, PendingFoldInheritance>>({})
+  const [globalProcessCollapsed, setGlobalProcessCollapsed] = useState(false)
   const [foldStateByMsgId, setFoldStateByMsgId] = useState<
     Record<string, InheritedFoldPreference>
   >({})
+  const handleToggleGlobalProcessFold = useCallback(() => {
+    setGlobalProcessCollapsed((prev) => !prev)
+    setFoldStateByMsgId({})
+  }, [])
+  const handleToggleTurnProcessFold = useCallback((messageId: string, collapse: boolean) => {
+    setFoldStateByMsgId((prev) =>
+      updateMessageFoldStateMap(prev, messageId, {
+        thinkingOpen: !collapse,
+        toolsOpen: !collapse,
+        stepsOpen: !collapse,
+        showSucceededTools: !collapse
+      })
+    )
+  }, [])
   const handleToggleMessageFold = useCallback(
-    (messageId: string, field: 'thinkingOpen' | 'toolsOpen') => {
+    (
+      messageId: string,
+      field: 'thinkingOpen' | 'toolsOpen' | 'stepsOpen' | 'showSucceededTools'
+    ) => {
       setFoldStateByMsgId((prev) => {
-        const fallback = field === 'thinkingOpen' ? defaultExpandThinking : defaultExpandTools
-        const current = prev[messageId]?.[field] ?? fallback
+        const existing = prev[messageId]
+        const baseThinking =
+          existing?.thinkingOpen ?? (globalProcessCollapsed ? false : defaultExpandThinking)
+        const baseTools =
+          existing?.toolsOpen ?? (globalProcessCollapsed ? false : defaultExpandTools)
+        const baseSteps = existing?.stepsOpen ?? !globalProcessCollapsed
+        const baseShowSucceeded = existing?.showSucceededTools ?? false
+        const current =
+          field === 'thinkingOpen'
+            ? baseThinking
+            : field === 'toolsOpen'
+              ? baseTools
+              : field === 'stepsOpen'
+                ? baseSteps
+                : baseShowSucceeded
         return updateMessageFoldStateMap(prev, messageId, {
-          thinkingOpen: prev[messageId]?.thinkingOpen ?? defaultExpandThinking,
-          toolsOpen: prev[messageId]?.toolsOpen ?? defaultExpandTools,
+          thinkingOpen: baseThinking,
+          toolsOpen: baseTools,
+          stepsOpen: baseSteps,
+          showSucceededTools: baseShowSucceeded,
           [field]: !current
         })
       })
     },
-    [defaultExpandThinking, defaultExpandTools]
+    [defaultExpandThinking, defaultExpandTools, globalProcessCollapsed]
   )
   const [expandedCodeBlocksByMsg, setExpandedCodeBlocksByMsg] = useState<
     Record<string, Record<number, boolean>>
@@ -3486,6 +3679,20 @@ export const ChatPane: React.FC = () => {
     activeSearchIndex >= 0 && activeSearchIndex < searchMatches.length
       ? searchMatches[activeSearchIndex] ?? null
       : null
+  const activeSearchExpand = useMemo(
+    () => resolveSearchAutoExpandPatch(activeSearchMatch),
+    [activeSearchMatch]
+  )
+  const hasAnyProcessDetails = useMemo(
+    () => messages.some((m) => m.role === 'assistant' && hasMessageProcessDetails(m)),
+    [messages]
+  )
+  const lastAssistantMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'assistant') return messages[i]!.id
+    }
+    return null
+  }, [messages])
 
   const triggerSearchPulse = useCallback((messageId: string) => {
     setSearchPulse({ messageId, nonce: Date.now() })
@@ -3641,6 +3848,16 @@ export const ChatPane: React.FC = () => {
       }
       const match = searchMatches[targetIdx]!
       setActiveSearchIndex(targetIdx)
+      const autoExpand = resolveSearchAutoExpandPatch(match)
+      if (autoExpand) {
+        setFoldStateByMsgId((prev) =>
+          updateMessageFoldStateMap(prev, autoExpand.messageId, {
+            ...(autoExpand.thinkingOpen ? { thinkingOpen: true } : {}),
+            ...(autoExpand.toolsOpen ? { toolsOpen: true, showSucceededTools: true } : {}),
+            ...(autoExpand.stepsOpen ? { stepsOpen: true } : {})
+          })
+        )
+      }
       jumpToMessageIndex(match.messageIndex, match.messageId, 'center', false)
     },
     [jumpToMessageIndex, searchMatches]
@@ -4425,7 +4642,7 @@ export const ChatPane: React.FC = () => {
   }
 
   const handleSteerCurrentTurn = useCallback(async () => {
-    if (!activeSession || !isSending || isCompacting || stagingCount > 0 || steeringInFlight) {
+    if (!activeSession || (!isSending && !isCompacting) || stagingCount > 0 || steeringInFlight) {
       return
     }
     const sessionId = activeSession.id
@@ -4473,6 +4690,23 @@ export const ChatPane: React.FC = () => {
       if (currentAttachments.length > 0) {
         setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
       }
+    }
+
+    if (isCompacting) {
+      const { item } = useFollowUpQueueStore.getState().enqueue(sessionId, {
+        text,
+        attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+      })
+      if (item) {
+        clearComposerDraft()
+      }
+      pushToast({
+        id: `turn-steer-compacting-${sessionId}`,
+        tone: 'info',
+        message: COMPACTING_STEER_QUEUE_TOAST,
+        durationMs: 3000
+      })
+      return
     }
 
     setSteeringInFlight(true)
@@ -4525,10 +4759,15 @@ export const ChatPane: React.FC = () => {
           clearComposerDraft()
         }
         if (submittedIds.size > 0) releaseSubmittingAttachments(submittedIds)
+        const compactingFallback = isCompactingSteerError(res.errorMessage)
         pushToast({
-          id: `turn-steer-fallback-${sessionId}`,
+          id: compactingFallback
+            ? `turn-steer-compacting-${sessionId}`
+            : `turn-steer-fallback-${sessionId}`,
           tone: 'info',
-          message: '当前阶段暂不可运行中补充，已自动加入待发队列',
+          message: compactingFallback
+            ? COMPACTING_STEER_QUEUE_TOAST
+            : '当前阶段暂不可运行中补充，已自动加入待发队列',
           durationMs: 2800
         })
         return
@@ -4566,6 +4805,15 @@ export const ChatPane: React.FC = () => {
     async (itemId: string) => {
       if (!activeSession || steeringQueueItemId !== null || interruptingQueueItemId !== null) return
       const sessionId = activeSession.id
+      if (isCompacting) {
+        pushToast({
+          id: `queue-steer-compacting-${sessionId}`,
+          tone: 'info',
+          message: COMPACTING_STEER_QUEUE_TOAST,
+          durationMs: 2800
+        })
+        return
+      }
       const removed = useFollowUpQueueStore.getState().removeItem(sessionId, itemId)
       if (!removed) return
       setSteeringQueueItemId(itemId)
@@ -4616,6 +4864,7 @@ export const ChatPane: React.FC = () => {
     },
     [
       activeSession,
+      isCompacting,
       steeringQueueItemId,
       interruptingQueueItemId,
       steerTurn,
@@ -4625,7 +4874,7 @@ export const ChatPane: React.FC = () => {
   )
 
   const handleEnqueueFollowUp = useCallback(() => {
-    if (!activeSession || !isSending || isCompacting || stagingCount > 0) {
+    if (!activeSession || (!isSending && !isCompacting) || stagingCount > 0) {
       return
     }
     const sessionId = activeSession.id
@@ -4674,13 +4923,15 @@ export const ChatPane: React.FC = () => {
       setAttachments((prev) => prev.filter((a) => !queuedIds.has(a.id)), sessionId)
     }
     pushToast({
-      id: `followup-enqueue-${sessionId}`,
+      id: isCompacting ? `turn-steer-compacting-${sessionId}` : `followup-enqueue-${sessionId}`,
       tone: trimmedCount > 0 ? 'warn' : 'info',
       message:
         trimmedCount > 0
           ? `已加入待发队列（超出 ${MAX_QUEUED_PROMPTS_PER_SESSION} 条上限，已裁剪最早 ${trimmedCount} 条）`
-          : '已加入待发队列，当前轮正常完成后将自动发送',
-      durationMs: 2400
+          : isCompacting
+            ? COMPACTING_STEER_QUEUE_TOAST
+            : '已加入待发队列，当前轮正常完成后将自动发送',
+      durationMs: 2600
     })
   }, [
     activeSession,
@@ -5669,6 +5920,23 @@ export const ChatPane: React.FC = () => {
               )}
             </button>
 
+            {hasAnyProcessDetails && (
+              <button
+                type="button"
+                className={`icon-btn chat-process-fold-btn${globalProcessCollapsed ? ' is-active' : ''}`}
+                title={
+                  globalProcessCollapsed
+                    ? '已收起已完成轮次的过程细节（点击恢复默认展开状态）'
+                    : '一键折叠已完成轮次的工具调用、思考与步骤细节（仍支持 Ctrl+F 搜索）'
+                }
+                aria-label="折叠过程细节"
+                aria-pressed={globalProcessCollapsed}
+                onClick={handleToggleGlobalProcessFold}
+              >
+                {globalProcessCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
+              </button>
+            )}
+
             {(messages.length > 0 || searchOpen) && (
               <button
                 type="button"
@@ -6225,9 +6493,23 @@ export const ChatPane: React.FC = () => {
                         msg={msg}
                         engine={activeSession.engine}
                         foldPreference={foldStateByMsgId[msg.id]}
+                        globalProcessCollapsed={globalProcessCollapsed}
                         defaultExpandThinking={defaultExpandThinking}
                         defaultExpandTools={defaultExpandTools}
+                        searchForceExpand={
+                          activeSearchExpand?.messageId === msg.id ? activeSearchExpand : null
+                        }
+                        isTrailingErrorTurn={
+                          msg.id === lastAssistantMessageId && Boolean(visibleErrorText)
+                        }
+                        externalErrorMessage={
+                          msg.id === lastAssistantMessageId ? visibleErrorText : null
+                        }
+                        externalErrorCode={
+                          msg.id === lastAssistantMessageId ? recoverableError?.code ?? null : null
+                        }
                         onToggleFold={handleToggleMessageFold}
+                        onToggleTurnProcessFold={handleToggleTurnProcessFold}
                         expandedCodeBlocks={expandedCodeBlocksByMsg[msg.id]}
                         isSearchMatch={searchMatchIdSet.has(msg.id)}
                         isSearchActive={activeSearchMatch?.messageId === msg.id}

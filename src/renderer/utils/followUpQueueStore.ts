@@ -511,6 +511,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
   const drainingSessionIds = new Set<string>()
   const priorityInterruptingSessions = new Set<string>()
   const observedRunningSessions = new Set<string>()
+  const observedCompactingSessions = new Set<string>()
   const manualAbortedSessions = new Set<string>()
   const lastSeqBySession = new Map<string, number>()
   const scheduleMicrotask = deps.scheduleMicrotask ?? defaultScheduleMicrotask
@@ -600,6 +601,22 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       }
     },
 
+    syncCompactingSessions(compactingBySession: Record<string, boolean>) {
+      for (const [sid, compacting] of Object.entries(compactingBySession)) {
+        if (compacting) {
+          observedCompactingSessions.add(sid)
+        }
+      }
+      for (const sid of [...observedCompactingSessions]) {
+        if (compactingBySession[sid]) continue
+        observedCompactingSessions.delete(sid)
+        if (!hasQueuedItems(sid) || isPaused(sid)) continue
+        scheduleMicrotask(() => {
+          void drainNextOnce(sid)
+        })
+      }
+    },
+
     markSessionRunning(sessionId: string) {
       if (!sessionId) return
       observedRunningSessions.add(sessionId)
@@ -640,6 +657,14 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
         case 'error': {
           observedRunningSessions.delete(sessionId)
           pauseWithReason(sessionId, '上一轮执行报错，待发队列已自动暂停')
+          break
+        }
+        case 'checkpoint.created': {
+          if (!deps.isCompacting(sessionId) && !deps.isSessionSending(sessionId) && hasQueuedItems(sessionId) && !isPaused(sessionId)) {
+            scheduleMicrotask(() => {
+              void drainNextOnce(sessionId)
+            })
+          }
           break
         }
         case 'turn.completed': {

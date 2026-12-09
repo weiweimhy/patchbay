@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, Loader2, RotateCcw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
 import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
@@ -29,6 +30,7 @@ import {
 import { RemotePairingGate } from './mobile/RemotePairingGate'
 import { useChatStore } from './stores/chatStore'
 import { useDialogStore } from './stores/dialogStore'
+import { pushToast } from './stores/toastStore'
 import {
   LEFT_MAX_WIDTH,
   LEFT_MIN_WIDTH,
@@ -58,6 +60,10 @@ import {
   resolveTerminalToggleTransition
 } from './utils/layoutClamp'
 import { playDesktopNotificationSound } from './utils/desktopSound'
+import {
+  filterVisibleInterruptedSessions,
+  formatInterruptedRecoverySummary
+} from './utils/chatPaneHelpers'
 import { getModalEscapeStackSize } from './utils/modalEscapeStack'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
 
@@ -120,9 +126,14 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 }) => {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap)
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
+  const selectSession = useWorkspaceStore((s) => s.selectSession)
+  const interruptedSessions = useWorkspaceStore((s) => s.interruptedSessions)
+  const dismissedInterruptedIds = useWorkspaceStore((s) => s.dismissedInterruptedIds)
+  const dismissInterruptedSessions = useWorkspaceStore((s) => s.dismissInterruptedSessions)
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId)
   const appSettings = useWorkspaceStore((s) => s.settings)
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
+  const [recoveringInterrupted, setRecoveringInterrupted] = useState(false)
 
   // Apply appearance & workbench preferences from persisted settings globally
   useEffect(() => {
@@ -747,6 +758,74 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     '--plugin-dock-w': `${effectiveLayout.pluginDockWidth}px`
   } as React.CSSProperties
 
+  const visibleInterruptedSessions = useMemo(
+    () =>
+      isLocalElectron && effectiveMode === 'local-ipc' && !isSecondaryWindow && !isDetachedWorkbench
+        ? filterVisibleInterruptedSessions(interruptedSessions, dismissedInterruptedIds)
+        : [],
+    [
+      isLocalElectron,
+      effectiveMode,
+      isSecondaryWindow,
+      isDetachedWorkbench,
+      interruptedSessions,
+      dismissedInterruptedIds
+    ]
+  )
+
+  const handleResumeInterruptedSessions = useCallback(async () => {
+    if (recoveringInterrupted || visibleInterruptedSessions.length === 0) return
+    setRecoveringInterrupted(true)
+    const resumedIds: string[] = []
+    let failedCount = 0
+    try {
+      const chatStore = useChatStore.getState()
+      for (const item of visibleInterruptedSessions) {
+        const ok = await chatStore.resumeSession(item.sessionId)
+        if (ok) {
+          resumedIds.push(item.sessionId)
+        } else {
+          failedCount += 1
+        }
+      }
+      if (resumedIds.length > 0) {
+        dismissInterruptedSessions(resumedIds)
+        await selectSession(resumedIds[0]!)
+      }
+      await refreshWorkspace()
+      if (resumedIds.length > 0 && failedCount === 0) {
+        pushToast({
+          id: 'cold-start-recovery-ok',
+          tone: 'success',
+          message: `已恢复 ${resumedIds.length} 个中断会话连接（未自动发送消息）`,
+          durationMs: 3000
+        })
+      } else if (resumedIds.length > 0 && failedCount > 0) {
+        pushToast({
+          id: 'cold-start-recovery-partial',
+          tone: 'warn',
+          message: `已恢复 ${resumedIds.length} 个会话，${failedCount} 个恢复失败，可切至对应会话手动重试`,
+          durationMs: 3600
+        })
+      } else {
+        pushToast({
+          id: 'cold-start-recovery-fail',
+          tone: 'error',
+          message: '中断会话恢复失败，请切至对应会话查看错误详情后重试',
+          durationMs: 3600
+        })
+      }
+    } finally {
+      setRecoveringInterrupted(false)
+    }
+  }, [
+    recoveringInterrupted,
+    visibleInterruptedSessions,
+    dismissInterruptedSessions,
+    selectSession,
+    refreshWorkspace
+  ])
+
   const desktopShell = (
     <div className={`app-frame ${isResizing ? 'is-resizing' : ''}`}>
       <TitleBar />
@@ -758,6 +837,58 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           onBrowserRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
           onBrowserSignOut={!isLocalElectron ? onSignOut : undefined}
         />
+      )}
+      {visibleInterruptedSessions.length > 0 && (
+        <div
+          className="cold-start-recovery-banner"
+          role="status"
+          aria-live="polite"
+          data-testid="cold-start-recovery-banner"
+        >
+          <span className="cold-start-recovery-lead">
+            <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+            <span className="cold-start-recovery-text">
+              {formatInterruptedRecoverySummary(visibleInterruptedSessions)}
+            </span>
+          </span>
+          <div className="cold-start-recovery-actions">
+            <button
+              type="button"
+              className="primary cold-start-recovery-btn"
+              disabled={recoveringInterrupted}
+              onClick={() => void handleResumeInterruptedSessions()}
+            >
+              {recoveringInterrupted ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <RotateCcw size={12} />
+              )}
+              <span>{recoveringInterrupted ? '恢复中…' : '一键恢复'}</span>
+            </button>
+            <button
+              type="button"
+              className="ghost cold-start-recovery-btn"
+              disabled={recoveringInterrupted}
+              onClick={() =>
+                dismissInterruptedSessions(visibleInterruptedSessions.map((s) => s.sessionId))
+              }
+            >
+              保持暂停
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="关闭提示（保持会话暂停）"
+              aria-label="关闭中断会话恢复横幅"
+              disabled={recoveringInterrupted}
+              onClick={() =>
+                dismissInterruptedSessions(visibleInterruptedSessions.map((s) => s.sessionId))
+              }
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
       )}
       <main
         className={`app-shell ${leftCollapsed ? 'left-collapsed' : ''} ${effectiveRightCollapsed ? 'right-collapsed' : ''}`}

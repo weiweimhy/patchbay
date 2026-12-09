@@ -146,6 +146,7 @@ export type UnifiedEvent =
       text: string
       attachments?: StagedAttachment[]
       turnId?: string
+      frozenAssistantMessageId?: string
       createdAt: number
     }
   | { type: 'text.delta'; text: string }

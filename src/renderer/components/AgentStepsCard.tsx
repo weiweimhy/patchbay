@@ -1,5 +1,5 @@
 import React, { memo } from 'react'
-import { CheckCircle2, Circle, MinusCircle, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronRight, Circle, ListChecks, MinusCircle, XCircle } from 'lucide-react'
 import type { ChatStepItem, ChatStepStatus } from '@shared/types'
 
 export interface AgentStepsCardProps {
@@ -7,6 +7,8 @@ export interface AgentStepsCardProps {
   explanation?: string
   isStreaming?: boolean
   compact?: boolean
+  collapsed?: boolean
+  onToggle?: () => void
 }
 
 const STEP_STATUS_LABELS: Record<ChatStepStatus, string> = {
@@ -47,8 +49,37 @@ const StepStatusIcon: React.FC<{ status: ChatStepStatus; isStreaming: boolean }>
 }
 
 export const AgentStepsCard: React.FC<AgentStepsCardProps> = memo(
-  ({ steps, explanation, isStreaming = false, compact = false }) => {
+  ({ steps, explanation, isStreaming = false, compact = false, collapsed = false, onToggle }) => {
     if (!steps || steps.length === 0) return null
+
+    if (collapsed && !isStreaming) {
+      const doneCount = steps.filter((s) => s.status === 'done').length
+      const failedCount = steps.filter((s) => s.status === 'failed').length
+      const firstFailed = steps.find((s) => s.status === 'failed')
+      return (
+        <div className="fold-box agent-steps-fold" role="region" aria-label="执行步骤（已折叠）">
+          <button
+            type="button"
+            className="fold-trigger agent-steps-fold-trigger"
+            aria-expanded={false}
+            onClick={onToggle}
+          >
+            <ChevronRight size={12} className="fold-chevron" />
+            <ListChecks size={12} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
+            <span className="fold-title">执行步骤</span>
+            {firstFailed ? (
+              <span className="fold-preview ellipsis">{firstFailed.title}</span>
+            ) : explanation && explanation.trim() ? (
+              <span className="fold-preview ellipsis">{explanation.trim()}</span>
+            ) : null}
+            {failedCount > 0 && <span className="fold-error-pill">{failedCount} 失败</span>}
+            <span className="fold-meta">
+              {doneCount}/{steps.length} 完成
+            </span>
+          </button>
+        </div>
+      )
+    }
 
     return (
       <div
@@ -56,6 +87,18 @@ export const AgentStepsCard: React.FC<AgentStepsCardProps> = memo(
         role="region"
         aria-label="执行步骤"
       >
+        {!isStreaming && onToggle && (
+          <button
+            type="button"
+            className="agent-steps-collapse-btn"
+            aria-expanded={true}
+            title="收起执行步骤"
+            onClick={onToggle}
+          >
+            <ChevronRight size={12} className="fold-chevron open" />
+            <span>执行步骤（{steps.length} 项）</span>
+          </button>
+        )}
         {explanation && explanation.trim().length > 0 && (
           <div className="agent-steps-explanation">{explanation.trim()}</div>
         )}

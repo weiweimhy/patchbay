@@ -4,6 +4,7 @@ import type { TransportMode } from '@shared/gateway'
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
   EnvironmentProbeResult,
+  InterruptedSessionRecoveryItem,
   PatchbaySettings,
   Project,
   ProjectGroup,
@@ -35,6 +36,8 @@ export interface WorkspaceState {
   projects: Project[]
   sessionGroups: SessionGroup[]
   sessions: Session[]
+  interruptedSessions: InterruptedSessionRecoveryItem[]
+  dismissedInterruptedIds: string[]
   selectedProjectId: string | null
   activeSessionId: string | null
   searchQuery: string
@@ -56,6 +59,7 @@ export interface WorkspaceState {
   bootstrap(options?: WorkspaceBootstrapOptions): Promise<void>
   reset(): void
   refreshWorkspace(): Promise<void>
+  dismissInterruptedSessions(sessionIds?: string[]): void
   refreshProbe(): Promise<void>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
   setSettingsOpen(open: boolean): void
@@ -188,6 +192,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     projects: [],
     sessionGroups: [],
     sessions: [],
+    interruptedSessions: [],
+    dismissedInterruptedIds: [],
     selectedProjectId: null,
     activeSessionId: null,
     searchQuery: '',
@@ -214,6 +220,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         projects: [],
         sessionGroups: [],
         sessions: [],
+        interruptedSessions: [],
+        dismissedInterruptedIds: [],
         selectedProjectId: null,
         activeSessionId: null,
         searchQuery: '',
@@ -290,6 +298,9 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
             projects: ws.projects,
             sessionGroups: ws.sessionGroups,
             sessions: ws.sessions,
+            interruptedSessions: (ws.interruptedSessions ?? []).filter((item) =>
+              validSessionIds.has(item.sessionId)
+            ),
             selectedProjectId,
             activeSessionId,
             selectedSessionIds: pruneSelectedSessionIds(get().selectedSessionIds, validSessionIds),
@@ -332,10 +343,25 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         projects: ws.projects,
         sessionGroups: ws.sessionGroups,
         sessions: ws.sessions,
+        interruptedSessions: (ws.interruptedSessions ?? []).filter((item) =>
+          validSessionIds.has(item.sessionId)
+        ),
         selectedProjectId: stillHasProject ? currentProjectId : ws.projects[0]?.id ?? null,
         activeSessionId: stillHasSession ? currentSessionId : null,
         selectedSessionIds: pruneSelectedSessionIds(get().selectedSessionIds, validSessionIds),
         error: null
+      })
+    },
+
+    dismissInterruptedSessions(sessionIds) {
+      set((state) => {
+        const targets =
+          sessionIds && sessionIds.length > 0
+            ? sessionIds
+            : state.interruptedSessions.map((item) => item.sessionId)
+        if (targets.length === 0) return state
+        const merged = new Set([...state.dismissedInterruptedIds, ...targets])
+        return { dismissedInterruptedIds: [...merged] }
       })
     },
 

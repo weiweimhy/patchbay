@@ -69,6 +69,7 @@ import type {
   GlobalPluginState,
   HandoffFileContent,
   HandoffFileMeta,
+  InterruptedSessionRecoveryItem,
   MarkdownExportOptions,
   MarkdownExportResult,
   OpenInExternalIdeInput,
@@ -170,6 +171,8 @@ export interface PatchbayCoreOptions {
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
 }
+
+const COLD_START_INTERRUPTED_WINDOW_MS = 24 * 60 * 60 * 1000
 
 interface ActiveTurnBuffer {
   aborted: boolean
@@ -348,11 +351,14 @@ export class PatchbayCore {
   private readonly recoverableErrorsBySession = new Map<string, SessionRecoverableError>()
   private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
   private readonly modeVersionBySession = new Map<string, number>()
+  private readonly coldStartInterruptedSessions = new Map<string, InterruptedSessionRecoveryItem>()
+  private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
   private readonly compactingSessions = new Map<string, Promise<void>>()
 
   constructor(options?: PatchbayCoreOptions) {
+    this.nowFn = options?.now ?? (() => Date.now())
     this.paths = createPatchbayPaths(options?.dataRoot)
     this.paths.ensureBaseDirs()
     this.settings = new SettingsStore(this.paths)
@@ -466,6 +472,47 @@ export class PatchbayCore {
         })
       }
     })
+
+    this.reconcileColdStartInterruptedSessions()
+  }
+
+  private reconcileColdStartInterruptedSessions(): void {
+    const now = this.nowFn()
+    const projectsById = new Map(this.repo.listProjects().map((p) => [p.id, p]))
+    for (const session of this.repo.listSessions()) {
+      if (session.status !== 'running' && session.status !== 'waiting-approval') continue
+      const previousStatus = session.status
+      const reconciled = this.repo.updateSession(session.id, { status: 'idle' })
+      try {
+        if (this.messageStore.readMeta(session.id)) {
+          this.messageStore.writeMeta(reconciled)
+        }
+      } catch {
+        // Ignore meta write failures during cold-start reconciliation
+      }
+      const project = projectsById.get(session.projectId)
+      const ageMs = now - session.lastActiveAt
+      const within24h =
+        Number.isFinite(session.lastActiveAt) &&
+        session.lastActiveAt > 0 &&
+        ageMs <= COLD_START_INTERRUPTED_WINDOW_MS
+      if (
+        project &&
+        within24h &&
+        session.archivedAt === null &&
+        !session.tags.includes(SIDE_CHAT_INTERNAL_TAG)
+      ) {
+        this.coldStartInterruptedSessions.set(session.id, {
+          sessionId: session.id,
+          projectId: project.id,
+          projectName: project.name,
+          title: session.title,
+          engine: session.engine,
+          previousStatus,
+          lastActiveAt: session.lastActiveAt
+        })
+      }
+    }
   }
 
   // ---------------- Event Subscriptions ----------------
@@ -628,11 +675,27 @@ export class PatchbayCore {
   // ---------------- Projects & Single-Layer Groups ----------------
 
   getWorkspace(): WorkspaceSnapshot {
+    const sessions = this.repo.listSessions()
+    const sessionById = new Map(sessions.map((s) => [s.id, s]))
+    const interruptedSessions: InterruptedSessionRecoveryItem[] = []
+    for (const [sid, item] of this.coldStartInterruptedSessions.entries()) {
+      const latest = sessionById.get(sid)
+      if (!latest || latest.archivedAt !== null) {
+        this.coldStartInterruptedSessions.delete(sid)
+        continue
+      }
+      interruptedSessions.push({
+        ...item,
+        title: latest.title
+      })
+    }
+    interruptedSessions.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     return {
       projectGroups: this.repo.listProjectGroups(),
       projects: this.repo.listProjects(),
       sessionGroups: this.repo.listSessionGroups(),
-      sessions: this.repo.listSessions()
+      sessions,
+      interruptedSessions
     }
   }
 
@@ -963,6 +1026,7 @@ export class PatchbayCore {
       this.sessionApprovalRules.delete(id)
       this.activeTurns.delete(id)
       this.modeVersionBySession.delete(id)
+      this.coldStartInterruptedSessions.delete(id)
       this.recoverableErrorsBySession.delete(id)
       this.repo.deleteSession(id)
       fs.rmSync(this.paths.sessionMessagesPath(id), { force: true })
@@ -1092,6 +1156,7 @@ export class PatchbayCore {
         externalSessionId, status: 'idle', lastActiveAt: Date.now()
       }))
       this.recoverableErrorsBySession.delete(sessionId)
+      this.coldStartInterruptedSessions.delete(sessionId)
       return this.getSessionRuntime(sessionId)
     } catch (err) {
       if (this.dbClosed) throw err
@@ -1197,7 +1262,7 @@ export class PatchbayCore {
       return {
         accepted: false,
         reason: 'not-steerable',
-        errorMessage: '当前正在执行上下文压缩，暂不可运行中补充。'
+        errorMessage: '正在压缩上下文，消息将在压缩完成后自动发送'
       }
     }
     const session = this.repo.getSession(input.sessionId)
@@ -1245,6 +1310,45 @@ export class PatchbayCore {
       return result
     }
 
+    const settledToolCalls = turnBuffer.toolCalls.filter((t) => t.status !== 'running')
+    const runningToolCalls = turnBuffer.toolCalls.filter((t) => t.status === 'running')
+    const hasPreSteerPartial =
+      turnBuffer.text.length > 0 ||
+      turnBuffer.thinking.length > 0 ||
+      turnBuffer.steps.length > 0 ||
+      turnBuffer.questions.length > 0 ||
+      settledToolCalls.length > 0 ||
+      turnBuffer.warnings.length > 0
+
+    const now = Date.now()
+    let frozenAssistantMessageId: string | undefined
+    if (hasPreSteerPartial) {
+      const partialAssistant: ChatMessage = {
+        id: turnBuffer.assistantMessageId,
+        sessionId: session.id,
+        role: 'assistant',
+        content: turnBuffer.text,
+        thinking: turnBuffer.thinking || undefined,
+        steps: turnBuffer.steps.length > 0 ? [...turnBuffer.steps] : undefined,
+        stepsExplanation: turnBuffer.steps.length > 0 ? turnBuffer.stepsExplanation : undefined,
+        questions: turnBuffer.questions.length > 0 ? [...turnBuffer.questions] : undefined,
+        toolCalls: settledToolCalls.length > 0 ? settledToolCalls : undefined,
+        warnings: turnBuffer.warnings.length > 0 ? [...turnBuffer.warnings] : undefined,
+        ...(turnBuffer.externalTurnId ? { turnId: turnBuffer.externalTurnId } : {}),
+        createdAt: now
+      }
+      this.messageStore.appendMessage(session.id, partialAssistant)
+      frozenAssistantMessageId = partialAssistant.id
+      turnBuffer.assistantMessageId = crypto.randomUUID()
+      turnBuffer.text = ''
+      turnBuffer.thinking = ''
+      turnBuffer.steps = []
+      turnBuffer.stepsExplanation = undefined
+      turnBuffer.questions = []
+      turnBuffer.toolCalls = runningToolCalls
+      turnBuffer.warnings = []
+    }
+
     const steeredMessage: ChatMessage = {
       id: crypto.randomUUID(),
       sessionId: session.id,
@@ -1252,7 +1356,7 @@ export class PatchbayCore {
       content: trimmedText,
       attachments,
       steered: true,
-      createdAt: Date.now()
+      createdAt: frozenAssistantMessageId ? now + 1 : now
     }
     this.messageStore.appendMessage(session.id, steeredMessage)
     this.turnWatchdog.recordActivity(session.id, '已注入运行中补充指令')
@@ -1262,6 +1366,7 @@ export class PatchbayCore {
       text: steeredMessage.content,
       attachments: steeredMessage.attachments,
       turnId: result.turnId,
+      ...(frozenAssistantMessageId ? { frozenAssistantMessageId } : {}),
       createdAt: steeredMessage.createdAt
     })
     return {
@@ -1368,6 +1473,7 @@ export class PatchbayCore {
       warnings: []
     }
     this.activeTurns.set(session.id, turnBuffer)
+    this.coldStartInterruptedSessions.delete(session.id)
     this.turnWatchdog.startTurn(session.id, '正在启动回合')
     const cancelled = () => turnBuffer.aborted || this.activeTurns.get(session.id) !== turnBuffer
 
@@ -1575,7 +1681,7 @@ export class PatchbayCore {
       if (this.activeTurns.get(session.id) === turnBuffer) {
         this.activeTurns.delete(session.id)
         this.turnWatchdog.endTurn(session.id)
-        this.finalizeTurnBaselines(session.id)
+        this.finalizeTurnBaselines(session.id, { interrupted: true })
         if (!this.dbClosed && this.repo.getSession(session.id)) {
           this.messageStore.writeMeta(this.repo.updateSession(session.id, {
             status: 'error', lastActiveAt: Date.now()
@@ -1590,7 +1696,9 @@ export class PatchbayCore {
         this.turnWatchdog.endTurn(session.id)
       }
       if (this.activeTurns.get(session.id) !== turnBuffer) {
-        this.finalizeTurnBaselines(session.id)
+        this.finalizeTurnBaselines(session.id, {
+          interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted)
+        })
       }
     }
   }
@@ -1923,21 +2031,34 @@ export class PatchbayCore {
     const turn = this.activeTurns.get(sessionId)
     if (turn) {
       turn.aborted = true
-      this.finalizeTurnBaselines(sessionId)
-      this.finalizeTurnOnce(project, sessionId, turn, 'cancelled', turn.assistantMessageId, turn.latestUsage)
-      if (turn.settled) this.activeTurns.delete(sessionId)
-      this.emitSessionEvent(sessionId, {
-        type: 'turn.completed',
-        turnId: turn.assistantMessageId,
-        stopReason: 'cancelled',
-        usage: turn.latestUsage
-      })
-    } else {
-      this.finalizeTurnBaselines(sessionId)
     }
-    await this.adapters[session.engine].abortTurn(sessionId)
-    if (this.repo.getSession(sessionId) && !this.recoverableErrorsBySession.has(sessionId) && (!this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn)) {
-      this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+    this.turnBaselines.markInterrupted(sessionId)
+    const preAbortDiscover = Promise.resolve(
+      this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true })
+    ).catch(() => {})
+    try {
+      await this.adapters[session.engine].abortTurn(sessionId)
+    } finally {
+      await preAbortDiscover
+      await this.finalizeTurnBaselines(sessionId, { interrupted: true }).catch(() => {})
+      if (turn) {
+        this.finalizeTurnOnce(project, sessionId, turn, 'cancelled', turn.assistantMessageId, turn.latestUsage)
+        if (turn.settled) this.activeTurns.delete(sessionId)
+        this.emitSessionEvent(sessionId, {
+          type: 'turn.completed',
+          turnId: turn.assistantMessageId,
+          stopReason: 'cancelled',
+          usage: turn.latestUsage
+        })
+      }
+      if (
+        !this.dbClosed &&
+        this.repo.getSession(sessionId) &&
+        !this.recoverableErrorsBySession.has(sessionId) &&
+        (!this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn)
+      ) {
+        this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+      }
     }
   }
 
@@ -2091,10 +2212,34 @@ export class PatchbayCore {
 
   // ---------------- Full-File Inline Diff & Baseline ----------------
 
-  private finalizeTurnBaselines(sessionId: string): Promise<void> {
+  private finalizeTurnBaselines(
+    sessionId: string,
+    opts?: { interrupted?: boolean }
+  ): Promise<void> {
+    if (opts?.interrupted) {
+      this.turnBaselines.markInterrupted(sessionId)
+    }
     const existing = this.closingBaselines.get(sessionId)
-    if (existing) return existing
-    const closing = Promise.resolve(this.turnBaselines.discover(sessionId)).finally(() => {
+    if (existing) {
+      if (!opts?.interrupted) return existing
+      const chained = existing
+        .catch(() => {})
+        .then(() => this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true }))
+        .finally(() => {
+          if (this.closingBaselines.get(sessionId) === chained) {
+            this.closingBaselines.delete(sessionId)
+            this.turnBaselines.end(sessionId)
+          }
+        })
+      this.closingBaselines.set(sessionId, chained)
+      void chained.catch(() => {})
+      return chained
+    }
+    const closing = Promise.resolve(
+      this.turnBaselines.discover(sessionId, {
+        allowUnverifiedFallback: Boolean(opts?.interrupted)
+      })
+    ).finally(() => {
       if (this.closingBaselines.get(sessionId) === closing) {
         this.closingBaselines.delete(sessionId)
         this.turnBaselines.end(sessionId)
@@ -3179,7 +3324,14 @@ export class PatchbayCore {
       case 'turn.completed': {
         this.pendingUserInputsBySession.delete(sessionId)
         this.turnWatchdog.endTurn(sessionId)
-        this.finalizeTurnBaselines(sessionId)
+        const stopLower = event.stopReason.toLowerCase()
+        const isFailedOrCancelled =
+          stopLower === 'failed' ||
+          stopLower === 'error' ||
+          stopLower === 'cancelled' ||
+          stopLower === 'canceled' ||
+          stopLower === 'interrupted'
+        this.finalizeTurnBaselines(sessionId, { interrupted: isFailedOrCancelled })
         const session = this.repo.getSession(sessionId)
         const usage = event.usage ?? turn?.latestUsage
         this.finalizeTurnOnce(project, sessionId, turn, event.stopReason, event.turnId, event.usage)
@@ -3188,14 +3340,6 @@ export class PatchbayCore {
           if (session.handoffPath) {
             this.handoffPack.markHandoffInjected(session.id)
           }
-
-          const stopLower = event.stopReason.toLowerCase()
-          const isFailedOrCancelled =
-            stopLower === 'failed' ||
-            stopLower === 'error' ||
-            stopLower === 'cancelled' ||
-            stopLower === 'canceled' ||
-            stopLower === 'interrupted'
 
           const updated = this.repo.updateSession(session.id, {
             status: isFailedOrCancelled ? 'error' : 'completed-unread',
@@ -3218,18 +3362,28 @@ export class PatchbayCore {
         break
       }
       case 'error': {
+        const isRateOrQuotaInterrupt =
+          event.code === 'rate-limit' ||
+          event.code === 'rate-limit-5h' ||
+          event.code === 'spend-limit' ||
+          event.code === 'context-window'
         if (event.fatal || event.recoverable || event.code === 'process-exited' || event.code === 'heartbeat-timeout') {
           this.activeTurns.delete(sessionId)
           this.approvalsBySession.delete(sessionId)
           this.pendingUserInputsBySession.delete(sessionId)
           this.turnWatchdog.endTurn(sessionId)
-          this.finalizeTurnBaselines(sessionId)
+          this.finalizeTurnBaselines(sessionId, { interrupted: true })
           this.recoverableErrorsBySession.set(sessionId, {
             message: event.message,
             code: event.code ?? 'unknown',
             recoverable: event.recoverable ?? true,
             occurredAt: Date.now()
           })
+        } else if (isRateOrQuotaInterrupt || turn) {
+          this.turnBaselines.markInterrupted(sessionId)
+          void Promise.resolve(
+            this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true })
+          ).catch(() => {})
         }
         if (this.repo.getSession(sessionId)) {
           this.writeRecoveryMeta(this.repo.updateSession(sessionId, {

@@ -1717,12 +1717,27 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             durationMs: 2400
           })
         } else if (isCompacting) {
-          pushToast({
-            id: 'composer-busy-send',
-            tone: 'info',
-            message: '正在压缩上下文，完成后方可发送',
-            durationMs: 2600
-          })
+          if (hasQueueContent && !editResendState) {
+            if (canUseSteerAction && !steeringInFlight) {
+              void onSteer?.()
+            } else if (canUseEnqueueAction) {
+              void onEnqueue?.()
+            } else {
+              pushToast({
+                id: 'composer-busy-send',
+                tone: 'info',
+                message: '正在压缩上下文，消息将在压缩完成后自动发送',
+                durationMs: 2800
+              })
+            }
+          } else {
+            pushToast({
+              id: 'composer-busy-send',
+              tone: 'info',
+              message: '正在压缩上下文，输入消息可排队并在压缩完成后自动发送',
+              durationMs: 2600
+            })
+          }
         } else if (isSending) {
           if (preferSteerWhileRunning && hasQueueContent) {
             if (!steeringInFlight) void onSteer?.()
@@ -1966,16 +1981,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const hasQueueableContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
   const canSteer =
     Boolean(supportsSteer && onSteer) &&
-    isSending &&
-    !isCompacting &&
+    (isSending || isCompacting) &&
     !editResendState &&
     !steeringInFlight &&
     stagingCount === 0 &&
     hasQueueableContent
   const canEnqueue =
     Boolean(onEnqueue) &&
-    isSending &&
-    !isCompacting &&
+    (isSending || isCompacting) &&
+    !editResendState &&
     stagingCount === 0 &&
     hasQueueableContent
   const canSend =
@@ -3638,21 +3652,23 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       </button>
                     </div>
                   )}
-                  {!isCompacting && !editResendState && effectiveRunningMode === 'steer' && canUseSteerAction && (
+                  {!editResendState && effectiveRunningMode === 'steer' && canUseSteerAction && (
                     <button
                       type="button"
                       className="composer-send-btn composer-steer-btn"
                       disabled={!canSteer}
                       title={
-                        steeringInFlight
-                          ? '正在将补充指令注入当前回合…'
-                          : stagingCount > 0
-                            ? '正在暂存图片附件，请稍候完成后补充'
-                            : !hasQueueableContent
-                              ? '补充当前轮：输入补充约束或纠偏指令，不打断正在执行的工具，下一步推理生效'
-                              : sendOnEnter
-                                ? `补充当前轮 (Enter / Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
-                                : `补充当前轮 (Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
+                        isCompacting
+                          ? '正在压缩上下文，点击后将自动转入压缩后待发队列'
+                          : steeringInFlight
+                            ? '正在将补充指令注入当前回合…'
+                            : stagingCount > 0
+                              ? '正在暂存图片附件，请稍候完成后补充'
+                              : !hasQueueableContent
+                                ? '补充当前轮：输入补充约束或纠偏指令，不打断正在执行的工具，下一步推理生效'
+                                : sendOnEnter
+                                  ? `补充当前轮 (Enter / Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
+                                  : `补充当前轮 (Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
                       }
                       aria-label="补充当前轮"
                       onClick={() => void onSteer?.()}
@@ -3664,7 +3680,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       )}
                     </button>
                   )}
-                  {!isCompacting && !editResendState && effectiveRunningMode === 'enqueue' && canUseEnqueueAction && (
+                  {!editResendState && effectiveRunningMode === 'enqueue' && canUseEnqueueAction && (
                     <button
                       type="button"
                       className="composer-send-btn composer-enqueue-btn"
@@ -3703,6 +3719,23 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     )}
                   </button>
                 </div>
+              ) : isCompacting && !editResendState && (canUseSteerAction || canUseEnqueueAction) ? (
+                <button
+                  type="button"
+                  className={`composer-send-btn ${canUseSteerAction ? 'composer-steer-btn' : 'composer-enqueue-btn'}`}
+                  disabled={canUseSteerAction ? !canSteer : !canEnqueue}
+                  title="正在压缩上下文，点击后消息将在压缩完成后自动发送"
+                  aria-label="压缩完成后自动发送"
+                  onClick={() => {
+                    if (canUseSteerAction) {
+                      void onSteer?.()
+                    } else {
+                      void onEnqueue?.()
+                    }
+                  }}
+                >
+                  {canUseSteerAction ? <CornerDownRight size={14} /> : <ListPlus size={14} />}
+                </button>
               ) : (
                 <button
                   type="button"

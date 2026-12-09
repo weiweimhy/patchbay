@@ -618,13 +618,72 @@ export function createChatStore(deps: ChatStoreDeps) {
               steered: true,
               createdAt: event.createdAt
             }
+            const settledTools = currentStream.toolCalls.filter((t) => t.status !== 'running')
+            const runningTools = currentStream.toolCalls.filter((t) => t.status === 'running')
+            const hasPartialAssistant =
+              currentStream.text.length > 0 ||
+              currentStream.thinking.length > 0 ||
+              currentStream.steps.length > 0 ||
+              currentStream.questions.length > 0 ||
+              settledTools.length > 0 ||
+              currentStream.warnings.length > 0
+
+            const nextMessages = [...existing]
+            if (hasPartialAssistant) {
+              const frozenId =
+                event.frozenAssistantMessageId ?? `steered-partial-${event.messageId}`
+              if (!nextMessages.some((m) => m.id === frozenId)) {
+                nextMessages.push({
+                  id: frozenId,
+                  sessionId,
+                  role: 'assistant',
+                  content: currentStream.text,
+                  ...(currentStream.thinking ? { thinking: currentStream.thinking } : {}),
+                  ...(currentStream.steps.length > 0 ? { steps: currentStream.steps } : {}),
+                  ...(currentStream.steps.length > 0 && currentStream.stepsExplanation
+                    ? { stepsExplanation: currentStream.stepsExplanation }
+                    : {}),
+                  ...(currentStream.questions.length > 0
+                    ? { questions: currentStream.questions }
+                    : {}),
+                  ...(settledTools.length > 0 ? { toolCalls: settledTools } : {}),
+                  ...(currentStream.warnings.length > 0 ? { warnings: currentStream.warnings } : {}),
+                  createdAt: Math.max(1, event.createdAt - 1)
+                })
+              }
+            }
+            nextMessages.push(steeredMsg)
+
+            const nextStreamState: StreamingTurnState | undefined = hasPartialAssistant
+              ? {
+                  turnId: event.turnId ?? currentStream.turnId,
+                  text: '',
+                  thinking: '',
+                  steps: [],
+                  stepsExplanation: undefined,
+                  focus: currentStream.focus,
+                  questions: [],
+                  questionRequestId: undefined,
+                  toolCalls: runningTools,
+                  warnings: []
+                }
+              : state.streamingBySession[sessionId]
+
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
               messagesBySession: {
                 ...state.messagesBySession,
-                [sessionId]: [...existing, steeredMsg]
-              }
+                [sessionId]: nextMessages
+              },
+              ...(hasPartialAssistant
+                ? {
+                    streamingBySession: {
+                      ...state.streamingBySession,
+                      [sessionId]: nextStreamState
+                    }
+                  }
+                : {})
             }
           }
           case 'text.delta': {

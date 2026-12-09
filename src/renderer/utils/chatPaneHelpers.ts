@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ChatToolCallItem,
   FileDiffSummary,
+  InterruptedSessionRecoveryItem,
   PendingApproval,
   Session,
   SessionRecoverableError
@@ -48,6 +49,8 @@ export interface PendingFoldInheritance {
 export interface InheritedFoldPreference {
   thinkingOpen: boolean
   toolsOpen: boolean
+  stepsOpen?: boolean
+  showSucceededTools?: boolean
 }
 
 const DEFAULT_PAYLOAD_MAX_CHARS = 16_000
@@ -513,7 +516,7 @@ export class SessionScrollAnchorCache {
 export interface ChatSearchMatch {
   messageIndex: number
   messageId: string
-  matchedFields: Array<'content' | 'thinking' | 'toolCalls'>
+  matchedFields: Array<'content' | 'thinking' | 'toolCalls' | 'steps'>
 }
 
 export interface ChatSearchOptions {
@@ -522,12 +525,15 @@ export interface ChatSearchOptions {
 }
 
 /**
- * Pure in-memory search across session messages matching content (plus checkpoint summary),
- * and optionally toolCall names and thinking traces.
+ * Pure in-memory search across session messages matching content (plus checkpoint summary & warnings),
+ * and optionally toolCall names/outputs, steps, and thinking traces (including collapsed sections).
  */
 export function searchChatMessages(
   messages: ReadonlyArray<
-    Pick<ChatMessage, 'id' | 'role' | 'content' | 'thinking' | 'toolCalls' | 'checkpoint'>
+    Pick<
+      ChatMessage,
+      'id' | 'role' | 'content' | 'thinking' | 'toolCalls' | 'steps' | 'stepsExplanation' | 'warnings' | 'checkpoint'
+    >
   >,
   rawQuery: string,
   options?: ChatSearchOptions
@@ -541,13 +547,16 @@ export function searchChatMessages(
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!
-    const matchedFields: Array<'content' | 'thinking' | 'toolCalls'> = []
+    const matchedFields: Array<'content' | 'thinking' | 'toolCalls' | 'steps'> = []
 
     const primaryText =
       msg.role === 'checkpoint' && msg.checkpoint
         ? `${msg.checkpoint.checkpointId}\n${msg.checkpoint.summaryMarkdown}\n${msg.content}`
         : msg.content
-    if (primaryText && primaryText.toLowerCase().includes(needle)) {
+    const warningHit = Boolean(
+      msg.warnings && msg.warnings.some((w) => w && w.toLowerCase().includes(needle))
+    )
+    if ((primaryText && primaryText.toLowerCase().includes(needle)) || warningHit) {
       matchedFields.push('content')
     }
 
@@ -558,9 +567,21 @@ export function searchChatMessages(
     if (
       includeToolCalls &&
       msg.toolCalls &&
-      msg.toolCalls.some((tc) => tc.name && tc.name.toLowerCase().includes(needle))
+      msg.toolCalls.some(
+        (tc) =>
+          (tc.name && tc.name.toLowerCase().includes(needle)) ||
+          (tc.outputPreview && tc.outputPreview.toLowerCase().includes(needle))
+      )
     ) {
       matchedFields.push('toolCalls')
+    }
+
+    if (
+      includeToolCalls &&
+      ((msg.steps && msg.steps.some((s) => s.title && s.title.toLowerCase().includes(needle))) ||
+        (msg.stepsExplanation && msg.stepsExplanation.toLowerCase().includes(needle)))
+    ) {
+      matchedFields.push('steps')
     }
 
     if (matchedFields.length > 0) {
@@ -717,12 +738,20 @@ export function updateMessageFoldStateMap(
   const existing = prev[messageId] ?? { thinkingOpen: false, toolsOpen: false }
   const nextPref: InheritedFoldPreference = {
     thinkingOpen: patch.thinkingOpen ?? existing.thinkingOpen,
-    toolsOpen: patch.toolsOpen ?? existing.toolsOpen
+    toolsOpen: patch.toolsOpen ?? existing.toolsOpen,
+    ...(patch.stepsOpen !== undefined || existing.stepsOpen !== undefined
+      ? { stepsOpen: patch.stepsOpen ?? existing.stepsOpen }
+      : {}),
+    ...(patch.showSucceededTools !== undefined || existing.showSucceededTools !== undefined
+      ? { showSucceededTools: patch.showSucceededTools ?? existing.showSucceededTools }
+      : {})
   }
   if (
     prev[messageId] &&
     existing.thinkingOpen === nextPref.thinkingOpen &&
-    existing.toolsOpen === nextPref.toolsOpen
+    existing.toolsOpen === nextPref.toolsOpen &&
+    existing.stepsOpen === nextPref.stepsOpen &&
+    existing.showSucceededTools === nextPref.showSucceededTools
   ) {
     return prev
   }
@@ -1057,4 +1086,287 @@ export function findLatestUserMessage(messages: readonly ChatMessage[]): ChatMes
     if (msg && hasRetryableUserPayload(msg)) return msg
   }
   return null
+}
+
+// ---------------- P8.6a Chat Flow Review Polish Helpers ----------------
+
+export const COMPACTING_STEER_QUEUE_TOAST = '正在压缩上下文，消息将在压缩完成后自动发送'
+export const COLD_START_RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1000
+
+const COMPACTING_STEER_ERROR_RE = /(?:正在(?:执行)?(?:上下文)?压缩|压缩上下文|activeTurnNotSteerable\s*:\s*compact|compacting)/i
+
+export function isCompactingSteerError(errorMessage: string | null | undefined): boolean {
+  if (!errorMessage) return false
+  return COMPACTING_STEER_ERROR_RE.test(errorMessage)
+}
+
+export function filterVisibleInterruptedSessions(
+  items: readonly InterruptedSessionRecoveryItem[] | null | undefined,
+  dismissedIds: readonly string[] | ReadonlySet<string>
+): InterruptedSessionRecoveryItem[] {
+  if (!items || items.length === 0) return []
+  const dismissed = dismissedIds instanceof Set ? dismissedIds : new Set(dismissedIds)
+  return items.filter((item) => !dismissed.has(item.sessionId))
+}
+
+export function formatInterruptedRecoverySummary(
+  items: readonly InterruptedSessionRecoveryItem[]
+): string {
+  if (items.length === 0) return ''
+  const first = items[0]!
+  const prevLabel = first.previousStatus === 'waiting-approval' ? '等待审批' : '运行中'
+  if (items.length === 1) {
+    return `检测到上次退出时有 1 个 24 小时内中断会话（[${first.projectName}] ${first.title} · 原状态：${prevLabel}），已收敛为暂停态`
+  }
+  return `检测到上次退出时有 ${items.length} 个 24 小时内中断会话（[${first.projectName}] ${first.title} 等），均已收敛为暂停态`
+}
+
+export function hasMessageProcessDetails(
+  msg: Pick<ChatMessage, 'thinking' | 'toolCalls' | 'steps'>
+): boolean {
+  return Boolean(
+    (msg.thinking && msg.thinking.trim().length > 0) ||
+      (msg.toolCalls && msg.toolCalls.length > 0) ||
+      (msg.steps && msg.steps.length > 0)
+  )
+}
+
+export interface FailedTurnAnalysis {
+  isFailedOrRateLimited: boolean
+  kind: 'rate-limit' | 'tool-error' | 'inline-error' | 'warning-error' | null
+  rootCauseSummary: string | null
+  succeededToolCount: number
+  failedToolCount: number
+}
+
+const RATE_LIMIT_TEXT_RE =
+  /(?:5\s*小时|5-hour|five[- ]hour|rate[\s-]*limit|quota|too\s+many\s+requests|429|消费限额|滚动限额|额度不足|限额)/i
+const WARNING_FAILURE_RE =
+  /(?:失败|异常|错误|超时|中止|中断|拒绝|failed|error|timeout|aborted|cancelled|canceled|interrupted|denied)/i
+
+export function analyzeFailedOrRateLimitedTurn(
+  msg: Pick<ChatMessage, 'role' | 'content' | 'toolCalls' | 'steps' | 'warnings'>,
+  opts?: {
+    isTrailingErrorTurn?: boolean
+    externalErrorMessage?: string | null
+    externalErrorCode?: string | null
+  }
+): FailedTurnAnalysis {
+  if (msg.role !== 'assistant') {
+    return {
+      isFailedOrRateLimited: false,
+      kind: null,
+      rootCauseSummary: null,
+      succeededToolCount: 0,
+      failedToolCount: 0
+    }
+  }
+
+  const tools = msg.toolCalls ?? []
+  const succeededToolCount = tools.filter((t) => t.status === 'done').length
+  const failedTools = tools.filter((t) => t.status === 'error')
+  const failedToolCount = failedTools.length
+  const failedStep = (msg.steps ?? []).find((s) => s.status === 'failed') ?? null
+  const warnings = msg.warnings ?? []
+  const rateLimitWarning = warnings.find((w) => RATE_LIMIT_TEXT_RE.test(w)) ?? null
+  const failureWarning = warnings.find((w) => WARNING_FAILURE_RE.test(w)) ?? null
+  const inlineError = extractInlineAssistantError(msg.content)
+
+  const extCode = opts?.externalErrorCode ?? null
+  const extMsg = opts?.externalErrorMessage?.trim() || null
+  const isExternalRateLimit =
+    opts?.isTrailingErrorTurn === true &&
+    (extCode === 'rate-limit' ||
+      extCode === 'rate-limit-5h' ||
+      extCode === 'spend-limit' ||
+      Boolean(extMsg && RATE_LIMIT_TEXT_RE.test(extMsg)))
+
+  if (isExternalRateLimit) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: 'rate-limit',
+      rootCauseSummary: extMsg || rateLimitWarning || '已触达速率或额度限制',
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  if (rateLimitWarning) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: 'rate-limit',
+      rootCauseSummary: rateLimitWarning,
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  if (inlineError) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: RATE_LIMIT_TEXT_RE.test(inlineError.summary) ? 'rate-limit' : 'inline-error',
+      rootCauseSummary: inlineError.summary,
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  if (opts?.isTrailingErrorTurn && extMsg) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: 'warning-error',
+      rootCauseSummary: extMsg,
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  if (failedToolCount > 0) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: 'tool-error',
+      rootCauseSummary: `工具执行失败：${formatSettledToolErrorsSummary(failedTools)}`,
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  if (failedStep) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: 'warning-error',
+      rootCauseSummary: `步骤失败：${failedStep.title}`,
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  if (failureWarning) {
+    return {
+      isFailedOrRateLimited: true,
+      kind: 'warning-error',
+      rootCauseSummary: failureWarning,
+      succeededToolCount,
+      failedToolCount
+    }
+  }
+
+  return {
+    isFailedOrRateLimited: false,
+    kind: null,
+    rootCauseSummary: null,
+    succeededToolCount,
+    failedToolCount
+  }
+}
+
+export interface SearchAutoExpandPatch {
+  messageId: string
+  thinkingOpen: boolean
+  toolsOpen: boolean
+  stepsOpen: boolean
+  showSucceededTools: boolean
+}
+
+export function resolveSearchAutoExpandPatch(
+  match: ChatSearchMatch | null | undefined
+): SearchAutoExpandPatch | null {
+  if (!match) return null
+  const thinkingOpen = match.matchedFields.includes('thinking')
+  const toolsOpen = match.matchedFields.includes('toolCalls')
+  const stepsOpen = match.matchedFields.includes('steps')
+  if (!thinkingOpen && !toolsOpen && !stepsOpen) return null
+  return {
+    messageId: match.messageId,
+    thinkingOpen,
+    toolsOpen,
+    stepsOpen,
+    showSucceededTools: toolsOpen
+  }
+}
+
+export interface MessageProcessVisibility {
+  thinkingOpen: boolean
+  toolsOpen: boolean
+  stepsOpen: boolean
+  collapseSucceededTools: boolean
+  isTurnProcessCollapsed: boolean
+}
+
+export function resolveMessageProcessVisibility(input: {
+  msg: Pick<ChatMessage, 'thinking' | 'toolCalls' | 'steps'>
+  foldPreference?: InheritedFoldPreference
+  globalProcessCollapsed: boolean
+  defaultExpandThinking: boolean
+  defaultExpandTools: boolean
+  failedAnalysis: FailedTurnAnalysis
+  searchForceExpand?: SearchAutoExpandPatch | null
+}): MessageProcessVisibility {
+  const {
+    msg,
+    foldPreference,
+    globalProcessCollapsed,
+    defaultExpandThinking,
+    defaultExpandTools,
+    failedAnalysis,
+    searchForceExpand
+  } = input
+
+  const hasThinking = Boolean(msg.thinking && msg.thinking.trim().length > 0)
+  const hasTools = Boolean(msg.toolCalls && msg.toolCalls.length > 0)
+  const hasSteps = Boolean(msg.steps && msg.steps.length > 0)
+
+  let thinkingOpen: boolean
+  let toolsOpen: boolean
+  let stepsOpen: boolean
+
+  if (foldPreference) {
+    thinkingOpen = foldPreference.thinkingOpen
+    toolsOpen = foldPreference.toolsOpen
+    stepsOpen =
+      foldPreference.stepsOpen !== undefined
+        ? foldPreference.stepsOpen
+        : !globalProcessCollapsed && !failedAnalysis.isFailedOrRateLimited
+  } else if (globalProcessCollapsed) {
+    thinkingOpen = false
+    toolsOpen = false
+    stepsOpen = false
+  } else if (failedAnalysis.isFailedOrRateLimited) {
+    thinkingOpen = false
+    toolsOpen = false
+    stepsOpen = false
+  } else {
+    thinkingOpen = defaultExpandThinking
+    toolsOpen = defaultExpandTools
+    stepsOpen = true
+  }
+
+  let collapseSucceededTools = Boolean(
+    failedAnalysis.isFailedOrRateLimited &&
+      failedAnalysis.succeededToolCount > 0 &&
+      foldPreference?.showSucceededTools !== true
+  )
+
+  // Ctrl+F match ALWAYS expands the matching collapsed section(s)
+  if (searchForceExpand) {
+    if (searchForceExpand.thinkingOpen) thinkingOpen = true
+    if (searchForceExpand.toolsOpen) {
+      toolsOpen = true
+      collapseSucceededTools = false
+    }
+    if (searchForceExpand.stepsOpen) stepsOpen = true
+  }
+
+  const isTurnProcessCollapsed =
+    (!hasThinking || !thinkingOpen) &&
+    (!hasTools || !toolsOpen) &&
+    (!hasSteps || !stepsOpen)
+
+  return {
+    thinkingOpen,
+    toolsOpen,
+    stepsOpen,
+    collapseSucceededTools,
+    isTurnProcessCollapsed
+  }
 }

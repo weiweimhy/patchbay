@@ -48,6 +48,7 @@ import type {
   GlobalPluginState,
   HandoffFileContent,
   HandoffFileMeta,
+  InterruptedSessionRecoveryItem,
   MarkdownExportOptions,
   MarkdownExportResult,
   OpenDetachedWindowInput,
@@ -93,6 +94,7 @@ export interface WorkspaceSnapshot {
   projects: Project[]
   sessionGroups: SessionGroup[]
   sessions: Session[]
+  interruptedSessions?: InterruptedSessionRecoveryItem[]
 }
 
 export interface IPatchbayTransport {
