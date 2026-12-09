@@ -835,6 +835,7 @@ const FIXED_BUILTIN_SHORTCUT_LABELS: Record<string, string> = {
   'Ctrl+-': '终端字号缩小',
   'Ctrl+0': '终端字号重置',
   'Alt+Enter': 'Diff 接受当前改动块 / 追问排队',
+  'Ctrl+Shift+Enter': '发送并切至下一待处理会话',
   'Alt+Backspace': 'Diff 撤回当前改动块'
 }
 

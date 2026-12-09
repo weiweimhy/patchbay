@@ -87,6 +87,7 @@ import {
 } from '../utils/attachmentPreviewCache'
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import { resolveModelServiceTiers } from '../utils/composerPickerHelpers'
+import { selectNextActionableSession } from '../utils/leftSidebarHelpers'
 import {
   analyzeFailedOrRateLimitedTurn,
   CHAT_MESSAGES_BASE_PADDING_BOTTOM,
@@ -4763,7 +4764,22 @@ export const ChatPane: React.FC = () => {
     }
   }
 
-  const handleSend = async () => {
+  const nextActionableCandidate = useMemo(
+    () =>
+      selectNextActionableSession(sessions, activeSession?.id ?? null, {
+        sendingBySession
+      }),
+    [sessions, activeSession?.id, sendingBySession]
+  )
+
+  const nextActionableLabel = useMemo(() => {
+    if (!nextActionableCandidate) return null
+    const targetProject = projects.find((p) => p.id === nextActionableCandidate.session.projectId)
+    const prefix = targetProject ? `${targetProject.name} / ` : ''
+    return `下一项（${nextActionableCandidate.label}）：${prefix}${nextActionableCandidate.session.title}`
+  }, [nextActionableCandidate, projects])
+
+  const executeSend = async (moveOnAfterSend: boolean) => {
     const sessionQuotes = activeSession ? quotesBySessionRef.current[activeSession.id] ?? [] : []
     if (
       !activeSession ||
@@ -4850,10 +4866,38 @@ export const ChatPane: React.FC = () => {
       if (currentAttachments.length > 0) {
         restoreAttachments(sessionId, currentAttachments, previewSnapshot)
       }
-    } else if (submittedIds.size > 0) {
+      return
+    }
+    if (submittedIds.size > 0) {
       releaseSubmittingAttachments(submittedIds)
     }
+    if (moveOnAfterSend) {
+      const latestSessions = useWorkspaceStore.getState().sessions
+      const latestSending = useChatStore.getState().sendingBySession
+      const nextTarget = selectNextActionableSession(latestSessions, sessionId, {
+        sendingBySession: latestSending
+      })
+      if (nextTarget) {
+        await selectSession(nextTarget.session.id)
+        pushToast({
+          id: 'send-and-move-on',
+          tone: 'info',
+          message: `已发送并切至${nextTarget.label}会话：${nextTarget.session.title}`,
+          durationMs: 2600
+        })
+      } else {
+        pushToast({
+          id: 'send-and-move-on-empty',
+          tone: 'info',
+          message: '消息已发送，暂无其他待审批或待处理会话',
+          durationMs: 2400
+        })
+      }
+    }
   }
+
+  const handleSend = () => executeSend(false)
+  const handleSendAndMoveOn = () => executeSend(true)
 
   const handleSteerCurrentTurn = useCallback(async () => {
     if (!activeSession || (!isSending && !isCompacting) || stagingCount > 0 || steeringInFlight) {
@@ -7481,6 +7525,8 @@ export const ChatPane: React.FC = () => {
         canUseTurboMode={caps.canUseTurboMode}
         turboModeReason={caps.turboModeReason}
         onSend={handleSend}
+        onSendAndMoveOn={handleSendAndMoveOn}
+        nextActionableLabel={nextActionableLabel}
         onAbort={handleAbortTurn}
         supportsSteer={activeSessionSupportsSteer}
         steeringInFlight={steeringInFlight}

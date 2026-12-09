@@ -172,12 +172,57 @@ export function summarizeBoardStatusCounts(
   }
 }
 
-export function sortProjectGroupsByOrder<T extends Pick<ProjectGroup, 'sortOrder' | 'createdAt'>>(
-  projectGroups: ReadonlyArray<T>
+function toPinnedGroupIdSet(
+  pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
+): ReadonlySet<string> | null {
+  if (!pinnedGroupIds) return null
+  if (Array.isArray(pinnedGroupIds)) {
+    return pinnedGroupIds.length > 0 ? new Set(pinnedGroupIds) : null
+  }
+  const set = pinnedGroupIds as ReadonlySet<string>
+  return set.size > 0 ? set : null
+}
+
+export function togglePinnedGroupId(
+  currentIds: ReadonlyArray<string> | undefined,
+  groupId: string
+): string[] {
+  const cleanId = groupId.trim()
+  if (!cleanId) return [...(currentIds ?? [])]
+  const seen = new Set<string>()
+  const next: string[] = []
+  let existed = false
+  for (const raw of currentIds ?? []) {
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    if (id === cleanId) {
+      existed = true
+      continue
+    }
+    next.push(id)
+  }
+  if (!existed) {
+    next.push(cleanId)
+  }
+  return next
+}
+
+export function sortProjectGroupsByOrder<
+  T extends Pick<ProjectGroup, 'sortOrder' | 'createdAt'> & { id?: string }
+>(
+  projectGroups: ReadonlyArray<T>,
+  pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
 ): T[] {
-  return [...projectGroups].sort(
-    (a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt
-  )
+  const pinnedSet = toPinnedGroupIdSet(pinnedGroupIds)
+  return [...projectGroups].sort((a, b) => {
+    if (pinnedSet && a.id && b.id) {
+      const aPinned = pinnedSet.has(a.id) ? 0 : 1
+      const bPinned = pinnedSet.has(b.id) ? 0 : 1
+      if (aPinned !== bPinned) return aPinned - bPinned
+    }
+    return a.sortOrder - b.sortOrder || a.createdAt - b.createdAt
+  })
 }
 
 export function sortProjectsByOrder<T extends Pick<Project, 'sortOrder' | 'createdAt'>>(
@@ -186,12 +231,21 @@ export function sortProjectsByOrder<T extends Pick<Project, 'sortOrder' | 'creat
   return [...projects].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
 }
 
-export function sortSessionGroupsByOrder<T extends Pick<SessionGroup, 'sortOrder' | 'createdAt'>>(
-  sessionGroups: ReadonlyArray<T>
+export function sortSessionGroupsByOrder<
+  T extends Pick<SessionGroup, 'sortOrder' | 'createdAt'> & { id?: string }
+>(
+  sessionGroups: ReadonlyArray<T>,
+  pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
 ): T[] {
-  return [...sessionGroups].sort(
-    (a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt
-  )
+  const pinnedSet = toPinnedGroupIdSet(pinnedGroupIds)
+  return [...sessionGroups].sort((a, b) => {
+    if (pinnedSet && a.id && b.id) {
+      const aPinned = pinnedSet.has(a.id) ? 0 : 1
+      const bPinned = pinnedSet.has(b.id) ? 0 : 1
+      if (aPinned !== bPinned) return aPinned - bPinned
+    }
+    return a.sortOrder - b.sortOrder || a.createdAt - b.createdAt
+  })
 }
 
 export function sortSessionsByOrder<T extends Pick<Session, 'sortOrder' | 'createdAt'>>(
@@ -463,10 +517,11 @@ export function computeProjectGroupReorderIds(
   projectGroups: ReadonlyArray<Pick<ProjectGroup, 'id' | 'sortOrder' | 'createdAt'>>,
   draggedId: string,
   anchorGroupId: string,
-  position: 'before' | 'after' = 'before'
+  position: 'before' | 'after' = 'before',
+  pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
 ): string[] | null {
   if (draggedId === anchorGroupId) return null
-  const ordered = sortProjectGroupsByOrder(projectGroups)
+  const ordered = sortProjectGroupsByOrder(projectGroups, pinnedGroupIds)
   const dragged = ordered.find((g) => g.id === draggedId)
   if (!dragged) return null
   const remaining = ordered.filter((g) => g.id !== draggedId)
@@ -482,11 +537,13 @@ export function computeSessionGroupReorderIds(
   projectId: string,
   draggedId: string,
   anchorGroupId: string,
-  position: 'before' | 'after' = 'before'
+  position: 'before' | 'after' = 'before',
+  pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
 ): string[] | null {
   if (draggedId === anchorGroupId) return null
   const scoped = sortSessionGroupsByOrder(
-    sessionGroups.filter((g) => g.projectId === projectId)
+    sessionGroups.filter((g) => g.projectId === projectId),
+    pinnedGroupIds
   )
   const dragged = scoped.find((g) => g.id === draggedId)
   if (!dragged) return null
@@ -500,15 +557,38 @@ export function computeSessionGroupReorderIds(
 
 export function computeMoveGroupByOffset<
   T extends { id: string; sortOrder: number; createdAt: number }
->(groups: ReadonlyArray<T>, groupId: string, delta: -1 | 1): string[] | null {
-  const ordered = [...groups].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
-  const idx = ordered.findIndex((g) => g.id === groupId)
+>(
+  groups: ReadonlyArray<T>,
+  groupId: string,
+  delta: -1 | 1,
+  pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
+): string[] | null {
+  const pinnedSet = toPinnedGroupIdSet(pinnedGroupIds)
+  if (!pinnedSet) {
+    const ordered = [...groups].sort(
+      (a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt
+    )
+    const idx = ordered.findIndex((g) => g.id === groupId)
+    if (idx < 0) return null
+    const nextIdx = idx + delta
+    if (nextIdx < 0 || nextIdx >= ordered.length) return null
+    const [moved] = ordered.splice(idx, 1)
+    ordered.splice(nextIdx, 0, moved)
+    return ordered.map((g) => g.id)
+  }
+
+  const ordered = sortProjectGroupsByOrder(groups, pinnedSet)
+  const targetPinned = pinnedSet.has(groupId)
+  const section = ordered.filter((g) => pinnedSet.has(g.id) === targetPinned)
+  const idx = section.findIndex((g) => g.id === groupId)
   if (idx < 0) return null
   const nextIdx = idx + delta
-  if (nextIdx < 0 || nextIdx >= ordered.length) return null
-  const [moved] = ordered.splice(idx, 1)
-  ordered.splice(nextIdx, 0, moved)
-  return ordered.map((g) => g.id)
+  if (nextIdx < 0 || nextIdx >= section.length) return null
+  const [moved] = section.splice(idx, 1)
+  section.splice(nextIdx, 0, moved)
+  const other = ordered.filter((g) => pinnedSet.has(g.id) !== targetPinned)
+  const combined = targetPinned ? [...section, ...other] : [...other, ...section]
+  return combined.map((g) => g.id)
 }
 
 export function computeProjectReorderItems(
@@ -714,12 +794,156 @@ export function toggleSelectAllVisibleSessions(
   return next
 }
 
-export function selectCrossProjectBoardSessions(sessions: ReadonlyArray<Session>): Session[] {
+export type SessionSnoozePreset = '1h' | '4h' | 'tomorrow-9am'
+
+export const SESSION_SNOOZE_PRESETS: ReadonlyArray<{
+  id: SessionSnoozePreset
+  label: string
+}> = [
+  { id: '1h', label: '1 小时后' },
+  { id: '4h', label: '4 小时后' },
+  { id: 'tomorrow-9am', label: '明天 09:00' }
+] as const
+
+export function computeSnoozeUntil(preset: SessionSnoozePreset, now = Date.now()): number {
+  const base = Number.isFinite(now) ? Math.floor(now) : Date.now()
+  if (preset === '1h') return base + 60 * 60 * 1000
+  if (preset === '4h') return base + 4 * 60 * 60 * 1000
+  const d = new Date(base)
+  d.setDate(d.getDate() + 1)
+  d.setHours(9, 0, 0, 0)
+  return d.getTime()
+}
+
+export function isSessionSnoozed(
+  session: Pick<Session, 'snoozedUntil' | 'archivedAt'>,
+  now = Date.now()
+): boolean {
+  return (
+    session.archivedAt === null &&
+    typeof session.snoozedUntil === 'number' &&
+    Number.isFinite(session.snoozedUntil) &&
+    session.snoozedUntil > now
+  )
+}
+
+export function selectSnoozedSessions(
+  sessions: ReadonlyArray<Session>,
+  now = Date.now()
+): Session[] {
+  return sessions
+    .filter((s) => !isSideChatSession(s) && isSessionSnoozed(s, now))
+    .sort((a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0) || a.id.localeCompare(b.id))
+}
+
+export function formatSnoozeRemaining(snoozedUntil: number, now = Date.now()): string {
+  const diffMs = snoozedUntil - now
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return '即将唤醒'
+  const totalMinutes = Math.ceil(diffMs / 60_000)
+  if (totalMinutes < 60) {
+    return `${Math.max(1, totalMinutes)}分钟后`
+  }
+  const target = new Date(snoozedUntil)
+  const current = new Date(now)
+  const tomorrow = new Date(current)
+  tomorrow.setDate(current.getDate() + 1)
+  const hh = String(target.getHours()).padStart(2, '0')
+  const mm = String(target.getMinutes()).padStart(2, '0')
+  if (
+    target.getFullYear() === tomorrow.getFullYear() &&
+    target.getMonth() === tomorrow.getMonth() &&
+    target.getDate() === tomorrow.getDate() &&
+    diffMs >= 6 * 60 * 60 * 1000
+  ) {
+    return `明天 ${hh}:${mm}`
+  }
+  if (totalMinutes < 24 * 60) {
+    const hours = Math.floor(totalMinutes / 60)
+    const mins = totalMinutes % 60
+    return mins > 0 ? `${hours}h${mins}m后` : `${hours}小时后`
+  }
+  const month = String(target.getMonth() + 1).padStart(2, '0')
+  const day = String(target.getDate()).padStart(2, '0')
+  return `${month}-${day} ${hh}:${mm}`
+}
+
+export type ActionableSessionReason = 'waiting-approval' | 'completed-unread' | 'error'
+
+export interface NextActionableSessionCandidate {
+  session: Session
+  reason: ActionableSessionReason
+  label: string
+}
+
+/**
+ * Deterministic Send & Move On candidate selection across projects:
+ * 1) waiting-approval  2) completed-unread  3) error
+ * Excludes current session, archived sessions, internal side-chats, and snoozed sessions.
+ */
+export function selectNextActionableSession(
+  sessions: ReadonlyArray<Session>,
+  currentSessionId: string | null,
+  opts?: {
+    now?: number
+    sendingBySession?: Readonly<Record<string, boolean>>
+  }
+): NextActionableSessionCandidate | null {
+  const now = opts?.now ?? Date.now()
+  const candidates: Array<{
+    session: Session
+    reason: ActionableSessionReason
+    label: string
+    priority: number
+  }> = []
+
+  for (const s of sessions) {
+    if (s.id === currentSessionId) continue
+    if (s.archivedAt !== null) continue
+    if (isSideChatSession(s)) continue
+    if (isSessionSnoozed(s, now)) continue
+    const eff = resolveEffectiveSessionStatus(s, opts?.sendingBySession)
+    if (eff.status === 'waiting-approval') {
+      candidates.push({ session: s, reason: 'waiting-approval', label: '待审批', priority: 0 })
+    } else if (
+      eff.status === 'completed-unread' ||
+      (eff.unread && eff.status !== 'running' && eff.status !== 'error')
+    ) {
+      candidates.push({
+        session: s,
+        reason: 'completed-unread',
+        label: '已完成未读',
+        priority: 1
+      })
+    } else if (eff.status === 'error') {
+      candidates.push({ session: s, reason: 'error', label: '报错待处理', priority: 2 })
+    }
+  }
+
+  if (candidates.length === 0) return null
+  candidates.sort(
+    (a, b) =>
+      a.priority - b.priority ||
+      b.session.lastActiveAt - a.session.lastActiveAt ||
+      a.session.id.localeCompare(b.session.id)
+  )
+  const best = candidates[0]!
+  return {
+    session: best.session,
+    reason: best.reason,
+    label: best.label
+  }
+}
+
+export function selectCrossProjectBoardSessions(
+  sessions: ReadonlyArray<Session>,
+  now = Date.now()
+): Session[] {
   return sessions
     .filter(
       (s) =>
         !s.archivedAt &&
         !isSideChatSession(s) &&
+        !isSessionSnoozed(s, now) &&
         (s.pinned ||
           s.status === 'running' ||
           s.status === 'waiting-approval' ||
@@ -783,6 +1007,7 @@ export interface SidebarStorageLike {
 
 export const SIDEBAR_BOARD_COLLAPSED_KEY = 'patchbay.sidebar.boardCollapsed.v1'
 export const SIDEBAR_COLLAPSED_PROJECTS_KEY = 'patchbay.sidebar.collapsedProjects.v1'
+export const SIDEBAR_SNOOZED_COLLAPSED_KEY = 'patchbay.sidebar.snoozedCollapsed.v1'
 
 function getDefaultSidebarStorage(): SidebarStorageLike | null {
   const candidate = (globalThis as { localStorage?: unknown }).localStorage
@@ -815,6 +1040,31 @@ export function writeSidebarBoardCollapsed(
   if (!store) return
   try {
     store.setItem(SIDEBAR_BOARD_COLLAPSED_KEY, collapsed ? '1' : '0')
+  } catch {
+    // Ignore storage quota / private-mode write failures
+  }
+}
+
+export function readSidebarSnoozedCollapsed(storage?: SidebarStorageLike | null): boolean {
+  const store = storage === undefined ? getDefaultSidebarStorage() : storage
+  if (!store) return true
+  try {
+    const raw = store.getItem(SIDEBAR_SNOOZED_COLLAPSED_KEY)
+    if (raw === null) return true
+    return raw !== '0'
+  } catch {
+    return true
+  }
+}
+
+export function writeSidebarSnoozedCollapsed(
+  collapsed: boolean,
+  storage?: SidebarStorageLike | null
+): void {
+  const store = storage === undefined ? getDefaultSidebarStorage() : storage
+  if (!store) return
+  try {
+    store.setItem(SIDEBAR_SNOOZED_COLLAPSED_KEY, collapsed ? '1' : '0')
   } catch {
     // Ignore storage quota / private-mode write failures
   }
@@ -1008,9 +1258,14 @@ export function computeOrderedVisibleTreeSessionIds(input: {
   collapsedProjectIds: ReadonlySet<string>
   filterVisibility: SidebarFilterVisibility
   filterCollapsedOverrideIds: ReadonlySet<string>
+  pinnedProjectGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
+  pinnedSessionGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
 }): string[] {
   const result: string[] = []
-  const sortedProjectGroups = sortProjectGroupsByOrder(input.projectGroups)
+  const sortedProjectGroups = sortProjectGroupsByOrder(
+    input.projectGroups,
+    input.pinnedProjectGroupIds
+  )
 
   const appendProjectSessions = (project: Project) => {
     if (
@@ -1025,7 +1280,8 @@ export function computeOrderedVisibleTreeSessionIds(input: {
     if (!projectExpanded) return
 
     const projSessionGroups = sortSessionGroupsByOrder(
-      input.sessionGroups.filter((g) => g.projectId === project.id)
+      input.sessionGroups.filter((g) => g.projectId === project.id),
+      input.pinnedSessionGroupIds
     )
     const visibleProjSessionGroups = input.filterVisibility.filterActive
       ? projSessionGroups.filter((sg) => input.filterVisibility.visibleSessionGroupIds.has(sg.id))

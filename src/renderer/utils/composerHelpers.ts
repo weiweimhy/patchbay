@@ -1039,3 +1039,42 @@ export function formatMidTurnModelSwitchToast(targetModelLabel?: string | null):
     ? `已切换模型，将在下一回合生效（${clean}）`
     : '已切换模型，将在下一回合生效'
 }
+
+export type ComposerEnterAction =
+  | 'none'
+  | 'alt-running-mode'
+  | 'send-and-move-on'
+  | 'modifier-submit'
+  | 'plain-submit'
+
+/**
+ * Pure keyboard decision resolver for Enter chords in PromptComposer.
+ * Guarantees `Ctrl+Shift+Enter` (Send & Move On) never collides with `Alt+Enter` (follow-up queue / steer / diff accept)
+ * or plain `Shift+Enter` (newline).
+ */
+export function resolveComposerEnterAction(input: {
+  key: string
+  ctrlKey: boolean
+  metaKey: boolean
+  shiftKey: boolean
+  altKey: boolean
+  isComposing?: boolean
+  sendOnEnter: boolean
+}): ComposerEnterAction {
+  if (input.key !== 'Enter' || input.isComposing) return 'none'
+  const hasModifier = input.ctrlKey || input.metaKey
+
+  if (input.altKey && !hasModifier && !input.shiftKey) {
+    return 'alt-running-mode'
+  }
+  if (hasModifier && input.shiftKey && !input.altKey) {
+    return 'send-and-move-on'
+  }
+  if (hasModifier && !input.shiftKey && !input.altKey) {
+    return 'modifier-submit'
+  }
+  if (input.sendOnEnter && !hasModifier && !input.shiftKey && !input.altKey) {
+    return 'plain-submit'
+  }
+  return 'none'
+}

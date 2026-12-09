@@ -138,6 +138,7 @@ export interface WorkspaceState {
       thoughtLevel?: string | null
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
+      snoozedUntil?: number | null
     }
   ): Promise<void>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>

@@ -138,6 +138,7 @@ export type UnifiedEvent =
       rateLimit?: RateLimitInfo
       commands?: EngineCommandOption[]
       messagesRewound?: boolean
+      snoozedUntil?: number | null
     }
   | { type: 'turn.started'; turnId: string }
   | {

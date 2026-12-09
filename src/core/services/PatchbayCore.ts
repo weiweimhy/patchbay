@@ -356,6 +356,8 @@ export class PatchbayCore {
   private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
   private readonly modeVersionBySession = new Map<string, number>()
   private readonly coldStartInterruptedSessions = new Map<string, InterruptedSessionRecoveryItem>()
+  private readonly snoozedUntilBySession = new Map<string, number | null>()
+  private snoozeWakeTimer: NodeJS.Timeout | null = null
   private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
@@ -484,6 +486,135 @@ export class PatchbayCore {
     })
 
     this.reconcileColdStartInterruptedSessions()
+    this.bootstrapSnoozeTimers()
+  }
+
+  private normalizeSnoozedUntilValue(raw: unknown): number | null {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null
+    return Math.floor(raw)
+  }
+
+  private getSessionSnoozedUntil(sessionId: string): number | null {
+    if (this.snoozedUntilBySession.has(sessionId)) {
+      return this.snoozedUntilBySession.get(sessionId) ?? null
+    }
+    const persisted = this.messageStore.readSnoozedUntil(sessionId)
+    this.snoozedUntilBySession.set(sessionId, persisted)
+    return persisted
+  }
+
+  private clearSnoozeWakeTimer(): void {
+    if (this.snoozeWakeTimer) {
+      clearTimeout(this.snoozeWakeTimer)
+      this.snoozeWakeTimer = null
+    }
+  }
+
+  private rescheduleSnoozeWakeTimer(): void {
+    this.clearSnoozeWakeTimer()
+    if (this.dbClosed || this.disposePromise) return
+    let earliest: number | null = null
+    for (const until of this.snoozedUntilBySession.values()) {
+      if (until !== null && (earliest === null || until < earliest)) {
+        earliest = until
+      }
+    }
+    if (earliest === null) return
+    const delayMs = Math.max(10, Math.min(2_147_483_647, earliest - this.nowFn()))
+    this.snoozeWakeTimer = setTimeout(() => {
+      this.snoozeWakeTimer = null
+      this.reconcileExpiredSnoozes()
+    }, delayMs)
+    this.snoozeWakeTimer.unref?.()
+  }
+
+  private bootstrapSnoozeTimers(): void {
+    if (this.dbClosed || this.disposePromise) return
+    this.snoozedUntilBySession.clear()
+    const now = this.nowFn()
+    for (const session of this.repo.listSessions()) {
+      if (session.archivedAt !== null) {
+        this.snoozedUntilBySession.set(session.id, null)
+        continue
+      }
+      const until = this.messageStore.readSnoozedUntil(session.id)
+      if (until !== null && until <= now) {
+        this.snoozedUntilBySession.set(session.id, null)
+        try {
+          this.messageStore.writeMeta(session, { snoozedUntil: null })
+        } catch {
+          // Ignore non-fatal meta cleanup failures at startup
+        }
+      } else {
+        this.snoozedUntilBySession.set(session.id, until)
+      }
+    }
+    this.rescheduleSnoozeWakeTimer()
+  }
+
+  private hydrateSessionSnooze(session: Session, now = this.nowFn()): Session {
+    if (session.archivedAt !== null) {
+      this.snoozedUntilBySession.set(session.id, null)
+      return session
+    }
+    const until = this.getSessionSnoozedUntil(session.id)
+    if (until !== null && until <= now) {
+      this.snoozedUntilBySession.set(session.id, null)
+      try {
+        this.messageStore.writeMeta(session, { snoozedUntil: null })
+      } catch {
+        // Ignore meta cleanup failure during read hydration
+      }
+      this.rescheduleSnoozeWakeTimer()
+      return session
+    }
+    if (until === null) {
+      return session
+    }
+    return { ...session, snoozedUntil: until }
+  }
+
+  private clearSessionSnoozeIfActive(sessionId: string, emitEvent = true): boolean {
+    const current = this.getSessionSnoozedUntil(sessionId)
+    if (current === null) return false
+    this.snoozedUntilBySession.set(sessionId, null)
+    const session = !this.dbClosed ? this.repo.getSession(sessionId) : null
+    if (session) {
+      try {
+        this.messageStore.writeMeta(session, { snoozedUntil: null })
+      } catch {
+        // Ignore non-fatal meta write failure on auto-wake
+      }
+    }
+    this.rescheduleSnoozeWakeTimer()
+    if (emitEvent && !this.dbClosed) {
+      this.emitSessionEvent(sessionId, { type: 'session.meta', snoozedUntil: null })
+    }
+    return true
+  }
+
+  reconcileExpiredSnoozes(now = this.nowFn()): string[] {
+    if (this.dbClosed || this.disposePromise) return []
+    const wokenIds: string[] = []
+    for (const session of this.repo.listSessions()) {
+      if (session.archivedAt !== null) {
+        this.snoozedUntilBySession.set(session.id, null)
+        continue
+      }
+      const until = this.getSessionSnoozedUntil(session.id)
+      if (until !== null && until <= now) {
+        this.snoozedUntilBySession.set(session.id, null)
+        try {
+          this.messageStore.writeMeta(session, { snoozedUntil: null })
+        } catch {
+          // Ignore non-fatal meta cleanup failure on expiry
+        }
+        wokenIds.push(session.id)
+        this.emitSessionEvent(session.id, { type: 'session.meta', snoozedUntil: null })
+      }
+    }
+    this.rescheduleSnoozeWakeTimer()
+    return wokenIds
   }
 
   private reconcileColdStartInterruptedSessions(): void {
@@ -685,7 +816,8 @@ export class PatchbayCore {
   // ---------------- Projects & Single-Layer Groups ----------------
 
   getWorkspace(): WorkspaceSnapshot {
-    const sessions = this.repo.listSessions()
+    const now = this.nowFn()
+    const sessions = this.repo.listSessions().map((s) => this.hydrateSessionSnooze(s, now))
     const sessionById = new Map(sessions.map((s) => [s.id, s]))
     const interruptedSessions: InterruptedSessionRecoveryItem[] = []
     for (const [sid, item] of this.coldStartInterruptedSessions.entries()) {
@@ -722,6 +854,10 @@ export class PatchbayCore {
 
   deleteProjectGroup(id: string): void {
     this.repo.deleteProjectGroup(id)
+    const pinned = this.settings.get().pinnedProjectGroupIds ?? []
+    if (pinned.includes(id)) {
+      this.updateSettings({ pinnedProjectGroupIds: pinned.filter((gid) => gid !== id) })
+    }
   }
 
   reorderProjectGroups(orderedIds: string[]): void {
@@ -842,6 +978,10 @@ export class PatchbayCore {
 
   deleteSessionGroup(id: string): void {
     this.repo.deleteSessionGroup(id)
+    const pinned = this.settings.get().pinnedSessionGroupIds ?? []
+    if (pinned.includes(id)) {
+      this.updateSettings({ pinnedSessionGroupIds: pinned.filter((gid) => gid !== id) })
+    }
   }
 
   reorderSessionGroups(projectId: string, orderedIds: string[]): void {
@@ -929,6 +1069,7 @@ export class PatchbayCore {
       thoughtLevel?: string | null
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
+      snoozedUntil?: number | null
       engine?: never
       parentSessionId?: never
       handoffPath?: never
@@ -948,6 +1089,7 @@ export class PatchbayCore {
       thoughtLevel: explicitThoughtLevel,
       serviceTier: explicitServiceTier,
       reasoningSummary: explicitReasoningSummary,
+      snoozedUntil: explicitSnoozedUntil,
       ...repoPatch
     } = patch
     const statusReset =
@@ -966,10 +1108,12 @@ export class PatchbayCore {
         nextThoughtLevel = null
       }
     }
+    const prevSnoozedUntil = this.getSessionSnoozedUntil(id)
     const metaPatch: {
       thoughtLevel?: string | null
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
+      snoozedUntil?: number | null
     } = {}
     if (nextThoughtLevel !== undefined) {
       metaPatch.thoughtLevel = nextThoughtLevel
@@ -980,11 +1124,31 @@ export class PatchbayCore {
     if (explicitReasoningSummary !== undefined) {
       metaPatch.reasoningSummary = normalizeSessionReasoningSummary(explicitReasoningSummary)
     }
+    let snoozeChanged = false
+    let nextSnoozedUntil = prevSnoozedUntil
+    if (updated.archivedAt !== null) {
+      if (prevSnoozedUntil !== null || explicitSnoozedUntil !== undefined) {
+        metaPatch.snoozedUntil = null
+        nextSnoozedUntil = null
+        snoozeChanged = prevSnoozedUntil !== null
+      }
+    } else if (explicitSnoozedUntil !== undefined) {
+      nextSnoozedUntil = this.normalizeSnoozedUntilValue(explicitSnoozedUntil)
+      metaPatch.snoozedUntil = nextSnoozedUntil
+      snoozeChanged = prevSnoozedUntil !== nextSnoozedUntil
+    }
     this.messageStore.writeMeta(
       updated,
       Object.keys(metaPatch).length > 0 ? metaPatch : undefined
     )
-    return updated
+    if (metaPatch.snoozedUntil !== undefined) {
+      this.snoozedUntilBySession.set(id, nextSnoozedUntil)
+      this.rescheduleSnoozeWakeTimer()
+    }
+    if (snoozeChanged && !this.dbClosed) {
+      this.emitSessionEvent(id, { type: 'session.meta', snoozedUntil: nextSnoozedUntil })
+    }
+    return this.hydrateSessionSnooze(updated)
   }
 
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
@@ -999,6 +1163,11 @@ export class PatchbayCore {
       return
     }
     this.repo.batchSessions(action)
+    if (action.action === 'archive') {
+      for (const sessionId of action.sessionIds) {
+        this.clearSessionSnoozeIfActive(sessionId, false)
+      }
+    }
   }
 
   async deleteSession(id: string): Promise<void> {
@@ -1037,6 +1206,8 @@ export class PatchbayCore {
       this.activeTurns.delete(id)
       this.modeVersionBySession.delete(id)
       this.coldStartInterruptedSessions.delete(id)
+      this.snoozedUntilBySession.delete(id)
+      this.rescheduleSnoozeWakeTimer()
       this.recoverableErrorsBySession.delete(id)
       this.repo.deleteSession(id)
       this.sessionSearch.invalidateSession(id)
@@ -1595,7 +1766,10 @@ export class PatchbayCore {
 
       if (onAccepted) {
         this.repo.updateSession(session.id, { status: 'running', unread: false, lastActiveAt: Date.now() })
+        this.clearSessionSnoozeIfActive(session.id, true)
         onAccepted()
+      } else {
+        this.clearSessionSnoozeIfActive(session.id, true)
       }
       if (effectiveMode !== session.mode) {
         await this.adapters[session.engine].setMode(session.id, effectiveMode)
@@ -2845,6 +3019,7 @@ export class PatchbayCore {
       this.resolvedApprovals.clear()
       this.modeVersionBySession.clear()
       this.sessionSearch.clearCache()
+      this.bootstrapSnoozeTimers()
       const refreshedSettings = this.settings.get()
       for (const listener of this.settingsListeners) {
         try {
@@ -2952,6 +3127,7 @@ export class PatchbayCore {
           clearInterval(this.backupPatrolTimer)
           this.backupPatrolTimer = null
         }
+        this.clearSnoozeWakeTimer()
         this.turnWatchdog.dispose()
         await this.gateway.stop()
         await this.hostMcp.stop()
@@ -2972,6 +3148,7 @@ export class PatchbayCore {
       clearInterval(this.backupPatrolTimer)
       this.backupPatrolTimer = null
     }
+    this.clearSnoozeWakeTimer()
     this.turnWatchdog.dispose()
     this.gateway.forceStopSync()
     this.hostMcp.forceStopSync()
@@ -3305,6 +3482,7 @@ export class PatchbayCore {
         })
         if (this.repo.getSession(sessionId)) {
           this.repo.updateSession(sessionId, { status: 'waiting-approval' })
+          this.clearSessionSnoozeIfActive(sessionId, true)
         }
         this.turnWatchdog.pauseForApproval(sessionId)
         break
@@ -3370,10 +3548,14 @@ export class PatchbayCore {
             unread: !isFailedOrCancelled,
             lastActiveAt: Date.now()
           })
-          this.messageStore.writeMeta(updated)
+          const wokeFromSnooze = this.clearSessionSnoozeIfActive(session.id, false)
+          this.messageStore.writeMeta(updated, wokeFromSnooze ? { snoozedUntil: null } : undefined)
 
           // Emit turn.completed first, then evaluate dual-threshold Auto-Compact only on normal completion
           this.emitSessionEvent(sessionId, event)
+          if (wokeFromSnooze) {
+            this.emitSessionEvent(sessionId, { type: 'session.meta', snoozedUntil: null })
+          }
 
           if (!isFailedOrCancelled && usage) {
             const evalRes = evaluateAutoCompact(this.settings.get().autoCompact, updated, usage)
@@ -3410,6 +3592,7 @@ export class PatchbayCore {
           ).catch(() => {})
         }
         if (this.repo.getSession(sessionId)) {
+          this.clearSessionSnoozeIfActive(sessionId, true)
           this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
             status: 'error',
             lastActiveAt: Date.now(),

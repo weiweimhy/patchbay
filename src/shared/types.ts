@@ -75,6 +75,8 @@ export interface Session {
   createdAt: number
   readonly parentSessionId: string | null
   readonly handoffPath: string | null
+  /** Optional persisted snooze deadline (Unix ms) hydrated from private sessions/<id>/meta.json. */
+  snoozedUntil?: number | null
 }
 
 export interface InterruptedSessionRecoveryItem {
@@ -472,6 +474,10 @@ export interface PatchbaySettings {
   chatBehavior?: ChatBehaviorSettings
   workbench?: WorkbenchPreferencesSettings
   shortcuts?: ShortcutSettings
+  /** Pinned single-layer project group IDs persisted in settings.json (zero DB schema change). */
+  pinnedProjectGroupIds?: string[]
+  /** Pinned single-layer session group IDs persisted in settings.json (zero DB schema change). */
+  pinnedSessionGroupIds?: string[]
 }
 
 export interface FileTreeEntry {

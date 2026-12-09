@@ -35,6 +35,12 @@ export interface SessionMetaFile {
   importSourceHash?: string | null
   importedFromPath?: string | null
   importedAt?: number | null
+  snoozedUntil?: number | null
+}
+
+function normalizeSnoozedUntil(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null
+  return Math.floor(raw)
 }
 
 export class SessionMessageStore {
@@ -88,6 +94,11 @@ export class SessionMessageStore {
     }
   }
 
+  readSnoozedUntil(sessionId: string): number | null {
+    const meta = this.readMeta(sessionId)
+    return normalizeSnoozedUntil(meta?.snoozedUntil)
+  }
+
   writeMeta(
     session: Session,
     opts?: {
@@ -98,6 +109,7 @@ export class SessionMessageStore {
       importSourceHash?: string | null
       importedFromPath?: string | null
       importedAt?: number | null
+      snoozedUntil?: number | null
     }
   ): void {
     this.paths.ensureSessionDirs(session.id)
@@ -146,6 +158,13 @@ export class SessionMessageStore {
       opts?.importedAt !== undefined ? opts.importedAt : prev?.importedAt
     if (nextImportedAt !== undefined) {
       meta.importedAt = nextImportedAt
+    }
+    const nextSnoozedUntil =
+      opts?.snoozedUntil !== undefined
+        ? normalizeSnoozedUntil(opts.snoozedUntil)
+        : normalizeSnoozedUntil(prev?.snoozedUntil)
+    if (nextSnoozedUntil !== null) {
+      meta.snoozedUntil = nextSnoozedUntil
     }
     this.atomicWriteFileSync(
       this.paths.sessionMetaPath(session.id),

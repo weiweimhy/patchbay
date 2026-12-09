@@ -180,6 +180,7 @@ export interface IPatchbayTransport {
       thoughtLevel?: string | null
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
+      snoozedUntil?: number | null
     }
   ): Promise<Session>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>

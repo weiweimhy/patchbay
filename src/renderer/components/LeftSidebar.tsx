@@ -5,10 +5,12 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowUp,
+  Bell,
   Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   CornerDownRight,
   ExternalLink,
@@ -66,9 +68,12 @@ import {
   computeSessionGroupReorderIds,
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
+  computeSnoozeUntil,
   DEFAULT_COLLAPSED_TAG_LIMIT,
   formatCollapsedStatusSummaryTooltip,
   formatSidebarSessionTooltip,
+  formatSnoozeRemaining,
+  isSessionSnoozed,
   makeFilterCollapseKey,
   matchesSidebarSessionFilter,
   parseSessionTagsInput,
@@ -76,6 +81,7 @@ import {
   PROJECT_GROUP_COLOR_PRESETS,
   readCollapsedProjectIds,
   readSidebarBoardCollapsed,
+  readSidebarSnoozedCollapsed,
   resolveBatchMoveTargetGroups,
   resolveEffectiveSessionStatus,
   resolveSessionMultiSelectClick,
@@ -84,6 +90,8 @@ import {
   resolveSidebarTagStripMode,
   resolveVisibleTagStrip,
   selectCrossProjectBoardSessions,
+  selectSnoozedSessions,
+  SESSION_SNOOZE_PRESETS,
   sortProjectGroupsByOrder,
   sortProjectsByOrder,
   sortSessionGroupsByOrder,
@@ -91,14 +99,17 @@ import {
   summarizeBatchSelectionState,
   summarizeBoardStatusCounts,
   toggleFilterCollapseOverride,
+  togglePinnedGroupId,
   toggleSelectAllVisibleSessions,
   writeCollapsedProjectIds,
   writeSidebarBoardCollapsed,
+  writeSidebarSnoozedCollapsed,
   type BatchEntrySource,
   type BoardStatusCounts,
   type DragPayload,
   type DropIndicator,
-  type DropPosition
+  type DropPosition,
+  type SessionSnoozePreset
 } from '../utils/leftSidebarHelpers'
 
 type InlineEditTarget =
@@ -203,6 +214,10 @@ export const LeftSidebar: React.FC = () => {
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null)
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null)
   const [boardCollapsed, setBoardCollapsed] = useState<boolean>(() => readSidebarBoardCollapsed())
+  const [snoozedCollapsed, setSnoozedCollapsed] = useState<boolean>(() =>
+    readSidebarSnoozedCollapsed()
+  )
+  const [snoozeNow, setSnoozeNow] = useState<number>(() => Date.now())
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(() =>
     readCollapsedProjectIds()
   )
@@ -358,9 +373,26 @@ export const LeftSidebar: React.FC = () => {
     [projects]
   )
 
+  const pinnedProjectGroupIds = useMemo(
+    () => settings?.pinnedProjectGroupIds ?? [],
+    [settings?.pinnedProjectGroupIds]
+  )
+  const pinnedSessionGroupIds = useMemo(
+    () => settings?.pinnedSessionGroupIds ?? [],
+    [settings?.pinnedSessionGroupIds]
+  )
+  const pinnedProjectGroupIdSet = useMemo(
+    () => new Set(pinnedProjectGroupIds),
+    [pinnedProjectGroupIds]
+  )
+  const pinnedSessionGroupIdSet = useMemo(
+    () => new Set(pinnedSessionGroupIds),
+    [pinnedSessionGroupIds]
+  )
+
   const sortedProjectGroups = useMemo(
-    () => sortProjectGroupsByOrder(projectGroups),
-    [projectGroups]
+    () => sortProjectGroupsByOrder(projectGroups, pinnedProjectGroupIdSet),
+    [projectGroups, pinnedProjectGroupIdSet]
   )
 
   const allTags = useMemo(
@@ -391,10 +423,47 @@ export const LeftSidebar: React.FC = () => {
     [sessions, sendingBySession]
   )
 
-  // Flat cross-project active / pinned board (Pain point #3: ALWAYS shows [Project Badge] + Engine + Status)
+  useEffect(() => {
+    const now = Date.now()
+    let earliest: number | null = null
+    for (const s of effectiveSessions) {
+      if (
+        s.archivedAt === null &&
+        typeof s.snoozedUntil === 'number' &&
+        Number.isFinite(s.snoozedUntil) &&
+        s.snoozedUntil > now
+      ) {
+        if (earliest === null || s.snoozedUntil < earliest) {
+          earliest = s.snoozedUntil
+        }
+      }
+    }
+    if (earliest === null) return
+    const delayMs = Math.max(50, Math.min(30_000, earliest - now + 40))
+    const timer = window.setTimeout(() => {
+      const currentNow = Date.now()
+      setSnoozeNow(currentNow)
+      if (earliest !== null && currentNow >= earliest) {
+        void refreshWorkspace().catch(() => {})
+      }
+    }, delayMs)
+    return () => window.clearTimeout(timer)
+  }, [effectiveSessions, snoozeNow, refreshWorkspace])
+
+  const snoozedSessions = useMemo(
+    () => selectSnoozedSessions(effectiveSessions, snoozeNow),
+    [effectiveSessions, snoozeNow]
+  )
+
+  const snoozedSessionIdSet = useMemo(
+    () => new Set(snoozedSessions.map((s) => s.id)),
+    [snoozedSessions]
+  )
+
+  // Flat cross-project active / pinned board (Pain point #3: ALWAYS shows [Project Badge] + Engine + Status; snoozed sessions stay hidden)
   const crossProjectBoard = useMemo(
-    () => selectCrossProjectBoardSessions(effectiveSessions),
-    [effectiveSessions]
+    () => selectCrossProjectBoardSessions(effectiveSessions, snoozeNow),
+    [effectiveSessions, snoozeNow]
   )
 
   const boardCounts = useMemo(
@@ -403,20 +472,36 @@ export const LeftSidebar: React.FC = () => {
   )
 
   const totalScopedSessionsCount = useMemo(
-    () => (showArchived ? effectiveSessions.length : effectiveSessions.filter((s) => !s.archivedAt).length),
-    [effectiveSessions, showArchived]
+    () =>
+      (showArchived ? effectiveSessions : effectiveSessions.filter((s) => !s.archivedAt)).filter(
+        (s) => !snoozedSessionIdSet.has(s.id)
+      ).length,
+    [effectiveSessions, showArchived, snoozedSessionIdSet]
   )
 
   const filteredSessions = useMemo(() => {
-    return effectiveSessions.filter((s) =>
+    return effectiveSessions.filter(
+      (s) =>
+        !snoozedSessionIdSet.has(s.id) &&
+        matchesSidebarSessionFilter(s, {
+          showArchived,
+          activeTagFilter,
+          searchQuery,
+          projectName: projectById.get(s.projectId)?.name ?? ''
+        })
+    )
+  }, [effectiveSessions, snoozedSessionIdSet, showArchived, activeTagFilter, searchQuery, projectById])
+
+  const visibleSnoozedSessions = useMemo(() => {
+    return snoozedSessions.filter((s) =>
       matchesSidebarSessionFilter(s, {
-        showArchived,
+        showArchived: false,
         activeTagFilter,
         searchQuery,
         projectName: projectById.get(s.projectId)?.name ?? ''
       })
     )
-  }, [effectiveSessions, showArchived, activeTagFilter, searchQuery, projectById])
+  }, [snoozedSessions, activeTagFilter, searchQuery, projectById])
 
   const filterVisibility = useMemo(
     () =>
@@ -465,7 +550,9 @@ export const LeftSidebar: React.FC = () => {
         filteredSessions,
         collapsedProjectIds,
         filterVisibility,
-        filterCollapsedOverrideIds
+        filterCollapsedOverrideIds,
+        pinnedProjectGroupIds: pinnedProjectGroupIdSet,
+        pinnedSessionGroupIds: pinnedSessionGroupIdSet
       }),
     [
       sortedProjectGroups,
@@ -474,7 +561,9 @@ export const LeftSidebar: React.FC = () => {
       filteredSessions,
       collapsedProjectIds,
       filterVisibility,
-      filterCollapsedOverrideIds
+      filterCollapsedOverrideIds,
+      pinnedProjectGroupIdSet,
+      pinnedSessionGroupIdSet
     ]
   )
 
@@ -697,6 +786,81 @@ export const LeftSidebar: React.FC = () => {
     })
   }
 
+  const toggleSnoozedCollapsed = () => {
+    setSnoozedCollapsed((prev) => {
+      const next = !prev
+      writeSidebarSnoozedCollapsed(next)
+      return next
+    })
+  }
+
+  const handleTogglePinProjectGroup = async (pg: ProjectGroup) => {
+    const wasPinned = pinnedProjectGroupIdSet.has(pg.id)
+    const nextIds = togglePinnedGroupId(pinnedProjectGroupIds, pg.id)
+    try {
+      setLocalError(null)
+      await updateSettings({ pinnedProjectGroupIds: nextIds })
+      pushToast({
+        tone: 'info',
+        message: wasPinned ? `已取消置顶项目分组「${pg.name}」` : `已置顶项目分组「${pg.name}」`,
+        durationMs: 2200
+      })
+    } catch (err) {
+      reportActionError('切换项目分组置顶失败', err)
+    }
+  }
+
+  const handleTogglePinSessionGroup = async (sg: SessionGroup) => {
+    const wasPinned = pinnedSessionGroupIdSet.has(sg.id)
+    const nextIds = togglePinnedGroupId(pinnedSessionGroupIds, sg.id)
+    try {
+      setLocalError(null)
+      await updateSettings({ pinnedSessionGroupIds: nextIds })
+      pushToast({
+        tone: 'info',
+        message: wasPinned ? `已取消置顶对话分组「${sg.name}」` : `已置顶对话分组「${sg.name}」`,
+        durationMs: 2200
+      })
+    } catch (err) {
+      reportActionError('切换对话分组置顶失败', err)
+    }
+  }
+
+  const handleSnoozeSession = async (session: Session, preset: SessionSnoozePreset) => {
+    const now = Date.now()
+    const until = computeSnoozeUntil(preset, now)
+    const presetLabel =
+      SESSION_SNOOZE_PRESETS.find((item) => item.id === preset)?.label ??
+      formatSnoozeRemaining(until, now)
+    try {
+      setLocalError(null)
+      setSnoozeNow(now)
+      await updateSession(session.id, { snoozedUntil: until })
+      pushToast({
+        tone: 'info',
+        message: `已暂缓「${session.title}」（${presetLabel}自动唤醒）`,
+        durationMs: 2600
+      })
+    } catch (err) {
+      reportActionError('暂缓会话失败', err)
+    }
+  }
+
+  const handleWakeSession = async (session: Session) => {
+    try {
+      setLocalError(null)
+      setSnoozeNow(Date.now())
+      await updateSession(session.id, { snoozedUntil: null })
+      pushToast({
+        tone: 'info',
+        message: `已唤醒会话「${session.title}」`,
+        durationMs: 2200
+      })
+    } catch (err) {
+      reportActionError('唤醒会话失败', err)
+    }
+  }
+
   const isProjectExpanded = (projectId: string): boolean => {
     if (filterVisibility.filterActive) {
       return !filterCollapsedOverrideIds.has(makeFilterCollapseKey('proj', projectId))
@@ -806,7 +970,8 @@ export const LeftSidebar: React.FC = () => {
       projectGroups,
       draggedId,
       anchorGroupId,
-      position
+      position,
+      pinnedProjectGroupIdSet
     )
     if (!orderedIds) return
     try {
@@ -818,7 +983,12 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const handleMoveProjectGroupByOffset = async (groupId: string, delta: -1 | 1) => {
-    const orderedIds = computeMoveGroupByOffset(sortedProjectGroups, groupId, delta)
+    const orderedIds = computeMoveGroupByOffset(
+      sortedProjectGroups,
+      groupId,
+      delta,
+      pinnedProjectGroupIdSet
+    )
     if (!orderedIds) return
     try {
       setLocalError(null)
@@ -847,7 +1017,8 @@ export const LeftSidebar: React.FC = () => {
       projectId,
       draggedId,
       anchorGroupId,
-      position
+      position,
+      pinnedSessionGroupIdSet
     )
     if (!orderedIds) return
     try {
@@ -864,9 +1035,10 @@ export const LeftSidebar: React.FC = () => {
     delta: -1 | 1
   ) => {
     const scoped = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === projectId)
+      sessionGroups.filter((g) => g.projectId === projectId),
+      pinnedSessionGroupIdSet
     )
-    const orderedIds = computeMoveGroupByOffset(scoped, groupId, delta)
+    const orderedIds = computeMoveGroupByOffset(scoped, groupId, delta, pinnedSessionGroupIdSet)
     if (!orderedIds) return
     try {
       setLocalError(null)
@@ -1346,7 +1518,11 @@ export const LeftSidebar: React.FC = () => {
   }
 
   const openProjectGroupContextMenu = (pg: ProjectGroup, x: number, y: number) => {
-    const pgIndex = sortedProjectGroups.findIndex((g) => g.id === pg.id)
+    const isPinned = pinnedProjectGroupIdSet.has(pg.id)
+    const sectionGroups = sortedProjectGroups.filter(
+      (g) => pinnedProjectGroupIdSet.has(g.id) === isPinned
+    )
+    const pgIndex = sectionGroups.findIndex((g) => g.id === pg.id)
     const isExpanded = filterVisibility.effectiveProjectGroupExpanded.get(pg.id) ?? !pg.collapsed
     const items: ContextMenuItem[] = [
       {
@@ -1355,6 +1531,14 @@ export const LeftSidebar: React.FC = () => {
         icon: <Pencil size={13} />,
         hint: 'F2',
         onSelect: () => startInlineEdit({ kind: 'project-group', id: pg.id }, pg.name)
+      },
+      {
+        id: 'pg-pin',
+        label: isPinned ? '取消置顶' : '置顶分组',
+        icon: isPinned ? <PinOff size={13} /> : <Pin size={13} />,
+        disabled: !caps.canModifyHostSettings,
+        disabledReason: caps.hostSettingsReason ?? undefined,
+        onSelect: () => void handleTogglePinProjectGroup(pg)
       },
       {
         id: 'pg-color',
@@ -1399,7 +1583,7 @@ export const LeftSidebar: React.FC = () => {
         id: 'pg-move-down',
         label: '下移分组',
         icon: <ArrowDown size={13} />,
-        disabled: pgIndex < 0 || pgIndex >= sortedProjectGroups.length - 1,
+        disabled: pgIndex < 0 || pgIndex >= sectionGroups.length - 1,
         onSelect: () => void handleMoveProjectGroupByOffset(pg.id, 1)
       },
       {
@@ -1643,10 +1827,15 @@ export const LeftSidebar: React.FC = () => {
 
   const openSessionGroupContextMenu = (sg: SessionGroup, x: number, y: number) => {
     const parentProject = projectById.get(sg.projectId)
+    const isPinned = pinnedSessionGroupIdSet.has(sg.id)
     const sameProjectGroups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === sg.projectId)
+      sessionGroups.filter((g) => g.projectId === sg.projectId),
+      pinnedSessionGroupIdSet
     )
-    const sgIndex = sameProjectGroups.findIndex((g) => g.id === sg.id)
+    const sectionGroups = sameProjectGroups.filter(
+      (g) => pinnedSessionGroupIdSet.has(g.id) === isPinned
+    )
+    const sgIndex = sectionGroups.findIndex((g) => g.id === sg.id)
     const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
     const items: ContextMenuItem[] = [
       ...(parentProject
@@ -1667,6 +1856,14 @@ export const LeftSidebar: React.FC = () => {
         onSelect: () => startInlineEdit({ kind: 'session-group', id: sg.id }, sg.name)
       },
       {
+        id: 'sg-pin',
+        label: isPinned ? '取消置顶' : '置顶分组',
+        icon: isPinned ? <PinOff size={13} /> : <Pin size={13} />,
+        disabled: !caps.canModifyHostSettings,
+        disabledReason: caps.hostSettingsReason ?? undefined,
+        onSelect: () => void handleTogglePinSessionGroup(sg)
+      },
+      {
         id: 'sg-toggle-collapse',
         label: isExpanded ? '折叠分组' : '展开分组',
         icon: isExpanded ? <ChevronRight size={13} /> : <ChevronDown size={13} />,
@@ -1684,7 +1881,7 @@ export const LeftSidebar: React.FC = () => {
         id: 'sg-move-down',
         label: '下移分组',
         icon: <ArrowDown size={13} />,
-        disabled: sgIndex < 0 || sgIndex >= sameProjectGroups.length - 1,
+        disabled: sgIndex < 0 || sgIndex >= sectionGroups.length - 1,
         onSelect: () => void handleMoveSessionGroupByOffset(sg.projectId, sg.id, 1)
       },
       {
@@ -1928,8 +2125,16 @@ export const LeftSidebar: React.FC = () => {
       return
     }
     const sameProjectGroups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === session.projectId)
+      sessionGroups.filter((g) => g.projectId === session.projectId),
+      pinnedSessionGroupIdSet
     )
+    const sessionIsSnoozed = isSessionSnoozed(session, snoozeNow)
+    const snoozePresetChildren: ContextMenuItem[] = SESSION_SNOOZE_PRESETS.map((preset) => ({
+      id: `sess-snooze-${preset.id}`,
+      label: preset.label,
+      icon: <Clock size={13} />,
+      onSelect: () => void handleSnoozeSession(session, preset.id)
+    }))
 
     const moveChildren: ContextMenuItem[] = [
       {
@@ -1982,6 +2187,32 @@ export const LeftSidebar: React.FC = () => {
           }
         }
       },
+      ...(sessionIsSnoozed
+        ? [
+            {
+              id: 'sess-snooze-wake',
+              label: '立即唤醒（取消暂缓）',
+              icon: <Bell size={13} />,
+              hint: session.snoozedUntil ? formatSnoozeRemaining(session.snoozedUntil, snoozeNow) : undefined,
+              onSelect: () => void handleWakeSession(session)
+            } satisfies ContextMenuItem,
+            {
+              id: 'sess-snooze-reschedule',
+              label: '调整暂缓时间',
+              icon: <Clock size={13} />,
+              children: snoozePresetChildren
+            } satisfies ContextMenuItem
+          ]
+        : [
+            {
+              id: 'sess-snooze',
+              label: '稍后提醒（Snooze）',
+              icon: <Clock size={13} />,
+              disabled: session.archivedAt !== null,
+              disabledReason: session.archivedAt !== null ? '已归档会话无需暂缓' : undefined,
+              children: snoozePresetChildren
+            } satisfies ContextMenuItem
+          ]),
       {
         id: 'sess-tags',
         label: '编辑标签',
@@ -2611,7 +2842,8 @@ export const LeftSidebar: React.FC = () => {
     const canDragProject = !isRenamingProject && !batchMode && !isProjectFormOpen
     const projectExpanded = isProjectExpanded(project.id)
     const projSessionGroups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === project.id)
+      sessionGroups.filter((g) => g.projectId === project.id),
+      pinnedSessionGroupIdSet
     )
     const visibleProjSessionGroups = filterVisibility.filterActive
       ? projSessionGroups.filter((sg) => filterVisibility.visibleSessionGroupIds.has(sg.id))
@@ -2981,6 +3213,14 @@ export const LeftSidebar: React.FC = () => {
                       renderInlineRenameInput('重命名对话分组')
                     ) : (
                       <span className="ellipsis sidebar-group-name">{sg.name}</span>
+                    )}
+                    {!isRenamingSg && pinnedSessionGroupIdSet.has(sg.id) && (
+                      <span
+                        className="row-pin-indicator sidebar-group-pin-indicator"
+                        title="已置顶对话分组"
+                      >
+                        <Pin size={10} fill="currentColor" />
+                      </span>
                     )}
                     {!isRenamingSg && !isExpanded && renderCollapsedStatusBadges(groupStatusCounts)}
                     {!isRenamingSg && <span className="badge sidebar-count-badge">{groupSessions.length}</span>}
@@ -3597,7 +3837,9 @@ export const LeftSidebar: React.FC = () => {
           </div>
         ) : projects.length === 0 ? (
           <div className="sidebar-empty-whisper">暂无工作区项目</div>
-        ) : filterVisibility.filterActive && !filterVisibility.hasAnyMatch ? (
+        ) : filterVisibility.filterActive &&
+          !filterVisibility.hasAnyMatch &&
+          visibleSnoozedSessions.length === 0 ? (
           <div className="sidebar-empty-card">
             <Search size={18} className="sidebar-empty-icon" />
             <div className="sidebar-empty-title">没有匹配的会话或项目</div>
@@ -3771,6 +4013,14 @@ export const LeftSidebar: React.FC = () => {
                     ) : (
                       <span className="ellipsis sidebar-project-group-name">{pg.name}</span>
                     )}
+                    {!isRenamingPg && pinnedProjectGroupIdSet.has(pg.id) && (
+                      <span
+                        className="row-pin-indicator sidebar-group-pin-indicator"
+                        title="已置顶项目分组"
+                      >
+                        <Pin size={10} fill="currentColor" />
+                      </span>
+                    )}
                     {!isRenamingPg && !isExpanded && renderCollapsedStatusBadges(pgStatusCounts)}
                     {!isRenamingPg && (
                       <span className="badge sidebar-count-badge">{visibleMemberCount}</span>
@@ -3853,6 +4103,108 @@ export const LeftSidebar: React.FC = () => {
                 <div className="sidebar-drop-hint-strip">拖放到此处移回「未分组」</div>
               )}
             </div>
+
+            {/* Bottom Collapsible Snoozed Sessions Section */}
+            {visibleSnoozedSessions.length > 0 && (
+              <div
+                className={`sidebar-snoozed-section ${
+                  snoozedCollapsed && !filterVisibility.filterActive ? 'is-collapsed' : ''
+                }`}
+                data-testid="sidebar-snoozed-section"
+              >
+                <button
+                  type="button"
+                  className="sidebar-snoozed-header"
+                  aria-expanded={!snoozedCollapsed || filterVisibility.filterActive}
+                  onClick={toggleSnoozedCollapsed}
+                >
+                  <span className="sidebar-snoozed-title">
+                    {snoozedCollapsed && !filterVisibility.filterActive ? (
+                      <ChevronRight size={12} />
+                    ) : (
+                      <ChevronDown size={12} />
+                    )}
+                    <Clock size={11} />
+                    <span className="ellipsis">已暂缓</span>
+                  </span>
+                  <span className="badge sidebar-count-badge">{visibleSnoozedSessions.length}</span>
+                </button>
+                {(!snoozedCollapsed || filterVisibility.filterActive) && (
+                  <div className="sidebar-snoozed-list">
+                    {visibleSnoozedSessions.map((s) => {
+                      const proj = projectById.get(s.projectId)
+                      const statusVisual = resolveSessionStatusVisual(s)
+                      const remainingLabel = s.snoozedUntil
+                        ? formatSnoozeRemaining(s.snoozedUntil, snoozeNow)
+                        : '暂缓中'
+                      return (
+                        <div
+                          key={s.id}
+                          className={`board-item sidebar-snoozed-item ${
+                            s.id === activeSessionId ? 'active' : ''
+                          }`}
+                          tabIndex={0}
+                          data-sidebar-nav-row="1"
+                          data-nav-key={`sess:snoozed:${s.id}`}
+                          onClick={() => {
+                            void selectSession(s.id).catch((err) =>
+                              reportActionError('切换会话失败', err)
+                            )
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            openSessionContextMenu(s, 'tree', e.clientX, e.clientY)
+                          }}
+                          onKeyDown={(e) =>
+                            handleNavRowKeyDown(e, {
+                              onActivate: () => {
+                                void selectSession(s.id).catch((err) =>
+                                  reportActionError('切换会话失败', err)
+                                )
+                              },
+                              onContextMenuAt: (x, y) => openSessionContextMenu(s, 'tree', x, y)
+                            })
+                          }
+                        >
+                          {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
+                          <span className="board-proj-pill" title={proj?.rootPath}>
+                            {proj?.name ?? '项目'}
+                          </span>
+                          <span
+                            className="ellipsis board-session-title"
+                            title={`${s.title} · 暂缓至 ${remainingLabel}`}
+                          >
+                            {s.title}
+                          </span>
+                          <span
+                            className="sidebar-snoozed-remaining"
+                            title={`将于 ${remainingLabel}自动唤醒（新事件亦会立即唤醒）`}
+                          >
+                            {remainingLabel}
+                          </span>
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              className="icon-btn icon-btn-sm"
+                              title="立即唤醒（取消暂缓）"
+                              aria-label="立即唤醒会话"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void handleWakeSession(s)
+                              }}
+                            >
+                              <Bell size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

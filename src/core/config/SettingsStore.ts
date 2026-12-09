@@ -165,6 +165,22 @@ export const DEFAULT_WORKBENCH_PREFERENCES: WorkbenchPreferencesSettings = {
 }
 
 export const MAX_RECENT_PROJECTS = 8
+export const MAX_PINNED_GROUPS = 500
+
+export function sanitizePinnedGroupIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.includes('\0') || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    result.push(trimmed)
+    if (result.length >= MAX_PINNED_GROUPS) break
+  }
+  return result
+}
 
 function normalizeRecentPathKey(rawPath: string): string {
   const trimmed = rawPath.trim().replace(/[\\/]+$/, '')
@@ -237,7 +253,9 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   appearance: DEFAULT_APPEARANCE_SETTINGS,
   chatBehavior: DEFAULT_CHAT_BEHAVIOR_SETTINGS,
   workbench: DEFAULT_WORKBENCH_PREFERENCES,
-  shortcuts: DEFAULT_SHORTCUT_SETTINGS
+  shortcuts: DEFAULT_SHORTCUT_SETTINGS,
+  pinnedProjectGroupIds: [],
+  pinnedSessionGroupIds: []
 }
 
 function isAccentThemeId(value: unknown): value is AccentThemeId {
@@ -571,7 +589,9 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     appearance: sanitizeAppearanceSettings(input.appearance),
     chatBehavior: sanitizeChatBehaviorSettings(input.chatBehavior),
     workbench: sanitizeWorkbenchPreferences(input.workbench),
-    shortcuts: sanitizeShortcutSettings(input.shortcuts)
+    shortcuts: sanitizeShortcutSettings(input.shortcuts),
+    pinnedProjectGroupIds: sanitizePinnedGroupIds(input.pinnedProjectGroupIds),
+    pinnedSessionGroupIds: sanitizePinnedGroupIds(input.pinnedSessionGroupIds)
   }
 }
 
@@ -694,7 +714,15 @@ export class SettingsStore {
             ...(current.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS),
             ...patch.shortcuts
           }
-        : current.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS
+        : current.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS,
+      pinnedProjectGroupIds:
+        patch.pinnedProjectGroupIds !== undefined
+          ? patch.pinnedProjectGroupIds
+          : current.pinnedProjectGroupIds ?? [],
+      pinnedSessionGroupIds:
+        patch.pinnedSessionGroupIds !== undefined
+          ? patch.pinnedSessionGroupIds
+          : current.pinnedSessionGroupIds ?? []
     })
     this.writeAtomic(next)
     this.cached = next

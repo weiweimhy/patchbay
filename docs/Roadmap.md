@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 P9.2b`（`P9.2a` 已闭环，继续按序推进 **P9 审阅批注闭环与工作台效率升级 → R 发布前全量代码审查与质量收敛**）
-- **最新交接与增量基线**：[handoff/P9.2a-global-session-search.md](handoff/P9.2a-global-session-search.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `P9.2b`–`P9.5` → `R1.1`–`R.FINAL`。
+- **当前阶段**：`待启动 P9.3`（`P9.2b` 已闭环，继续按序推进 **P9 审阅批注闭环与工作台效率升级 → R 发布前全量代码审查与质量收敛**）
+- **最新交接与增量基线**：[handoff/P9.2b-sidebar-pin-snooze-and-move-on.md](handoff/P9.2b-sidebar-pin-snooze-and-move-on.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `P9.3`–`P9.5` → `R1.1`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -36,7 +36,7 @@
 | **P6** | 深度体验升级与状态稳定性治理 | 9 / 9 | `M-P6.1` 完成，待 `M-P6.2` | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
-| **P9** | 审阅批注闭环、跨会话检索与效率守护 | 2 / 6 | 待 `M-P9.1` | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
+| **P9** | 审阅批注闭环、跨会话检索与效率守护 | 3 / 6 | 待 `M-P9.1` | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 0 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
@@ -59,7 +59,7 @@
 
 - [x] **P9.1** CM6 Diff 行内审阅批注闭环（含独立审阅窗跨窗同步回发）、5MB 有界图片与 SVG 双态 Diff 对比及变更列表测试文件筛选 | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.1-diff-review-comments-and-image-diff.md)
 - [x] **P9.2a** 跨会话全局全文搜索与最近搜索历史弹窗（零 Schema 内存 LRU 有界 `SessionSearchService`、排除侧聊碎片、`Ctrl+Shift+F` 直跳轮次） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.2a-global-session-search.md)
-- [ ] **P9.2b** 左栏总控流增强：单层分组置顶、会话 Snooze 自动唤醒与 `Ctrl+Shift+Enter` Send & Move On | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **P9.2b** 左栏总控流增强：单层分组置顶、会话 Snooze 自动唤醒与 `Ctrl+Shift+Enter` Send & Move On | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.2b-sidebar-pin-snooze-and-move-on.md)
 - [ ] **P9.3** 输入编排深化与剪贴板加固（Prompt 暂存箱 Stash、追问队列单条切模型/保附件/斜杠分流、一键「压缩并发送」、图文混贴与 Markdown 表格复制加固） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P9.4** 侧聊整段回引（复用 `ChatQuoteItem`）、Always-on Skill 常驻模式（兼容 `/` 与 `$`）与既有 Context 浮层单轮/累计拆解联动 | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **P9.5** [CHECKPOINT] 远程防休眠守护（`PowerAwakeGuard`）、远端新设备安全告警与强杀 Force Stop、零凭证 Patchbay Doctor 自检面板及 P9 回归收口 | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

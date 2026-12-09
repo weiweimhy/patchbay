@@ -22188,3 +22188,183 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   background: var(--bg-1);
   color: var(--text-1);
 }
+
+/* ---------------- P9.2b Sidebar Group Pin, Snooze Section & Send-and-Move-On ---------------- */
+.sidebar-group-pin-indicator {
+  color: var(--accent);
+  opacity: 0.9;
+}
+
+.sidebar-snoozed-section {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-snoozed-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sidebar-snoozed-header:hover {
+  background: var(--bg-2);
+  color: var(--text-1);
+}
+
+.sidebar-snoozed-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sidebar-snoozed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px;
+}
+
+.sidebar-snoozed-item {
+  opacity: 0.88;
+}
+
+.sidebar-snoozed-item:hover {
+  opacity: 1;
+}
+
+.sidebar-snoozed-remaining {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-2);
+}
+
+.composer-send-split {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+}
+
+.composer-send-btn.is-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  padding-right: 7px;
+}
+
+.composer-send-split-caret {
+  height: 30px;
+  width: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-left: 1px solid rgba(11, 12, 15, 0.18);
+  border-radius: 0 999px 999px 0;
+  background: var(--text-0);
+  color: #0b0c0f;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.composer-send-split-caret:hover:not(:disabled),
+.composer-send-split-caret.is-open:not(:disabled) {
+  background: #ffffff;
+}
+
+.composer-send-split-caret:disabled {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-2);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.composer-send-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 256px;
+  max-width: 310px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-1);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 60;
+}
+
+.composer-send-menu-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-0);
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-send-menu-item:hover:not(:disabled) {
+  background: var(--bg-2);
+}
+
+.composer-send-menu-item:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.composer-send-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.composer-send-menu-label {
+  white-space: nowrap;
+}
+
+.composer-send-menu-kbd {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-0);
+  color: var(--text-2);
+}
+
+.composer-send-menu-sub {
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.35;
+}

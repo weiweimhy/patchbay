@@ -546,7 +546,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             const nextRate = event.rateLimit
               ? { ...state.rateLimitBySession, [sessionId]: event.rateLimit }
               : state.rateLimitBySession
-            if (event.title || event.tags) {
+            if (event.title || event.tags || event.snoozedUntil !== undefined) {
               void refreshWorkspace()
             }
             if (event.messagesRewound) {

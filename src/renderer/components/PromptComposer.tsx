@@ -101,6 +101,7 @@ import {
   partitionComposerIncomingFiles,
   removeReferencedFileFromText,
   removeSlashTokenFromText,
+  resolveComposerEnterAction,
   resolveHistoryNavigation,
   shouldHideAttachmentChipName
 } from '../utils/composerHelpers'
@@ -717,6 +718,8 @@ export interface PromptComposerProps {
   canUseTurboMode?: boolean
   turboModeReason?: string | null
   onSend: () => void | Promise<void>
+  onSendAndMoveOn?: () => void | Promise<void>
+  nextActionableLabel?: string | null
   onAbort: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
   onModelChange: (model: string | null) => void | Promise<void>
@@ -800,6 +803,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   canUseTurboMode = canUseAutoMode,
   turboModeReason = null,
   onSend,
+  onSendAndMoveOn,
+  nextActionableLabel = null,
   onAbort,
   onModeChange,
   onModelChange,
@@ -871,7 +876,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
   const [lightboxCopied, setLightboxCopied] = useState(false)
   const [openPopover, setOpenPopover] = useState<
-    'plus' | 'engine' | 'model' | 'collab' | 'mode' | 'context' | 'speed' | null
+    'plus' | 'engine' | 'model' | 'collab' | 'mode' | 'context' | 'speed' | 'send' | null
   >(null)
   const [modeHighlightIdx, setModeHighlightIdx] = useState(0)
   const [queueCollapsed, setQueueCollapsed] = useState(false)
@@ -888,6 +893,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const modelPopoverOpen = openPopover === 'model'
   const collabPopoverOpen = openPopover === 'collab'
   const modePopoverOpen = openPopover === 'mode'
+  const sendPopoverOpen = openPopover === 'send'
 
   const toggleSpeedPopover = useCallback(() => {
     setActiveToken(null)
@@ -1676,14 +1682,23 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       }
     }
 
-    // 3. Send, Steer, or Enqueue shortcut (Shift+Enter always inserts newline; Alt+Enter triggers the alternate running mode)
-    if (e.key === 'Enter') {
-      const hasModifier = e.ctrlKey || e.metaKey
+    // 3. Send, Send & Move On (Ctrl+Shift+Enter), Steer, or Enqueue shortcut
+    // (Shift+Enter inserts newline; Alt+Enter triggers alternate running mode without colliding with Ctrl+Shift+Enter)
+    const enterAction = resolveComposerEnterAction({
+      key: e.key,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      shiftKey: e.shiftKey,
+      altKey: e.altKey,
+      isComposing: composingRef.current || e.nativeEvent.isComposing,
+      sendOnEnter
+    })
+    if (enterAction !== 'none') {
       const hasQueueContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
       const preferSteerWhileRunning = effectiveRunningMode === 'steer' && canUseSteerAction
 
       // Alt+Enter explicitly triggers the opposite running mode when both are available (or the sole available one)
-      if (e.altKey && !hasModifier && !e.shiftKey && isSending && !isCompacting && !editResendState) {
+      if (enterAction === 'alt-running-mode' && isSending && !isCompacting && !editResendState) {
         const altTarget: RunningSendMode | null = canSwitchRunningMode
           ? preferSteerWhileRunning
             ? 'enqueue'
@@ -1715,7 +1730,40 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         return
       }
 
-      if (hasModifier) {
+      if (enterAction === 'send-and-move-on') {
+        e.preventDefault()
+        setOpenPopover(null)
+        if (stagingCount > 0) {
+          pushToast({
+            id: 'composer-staging-send',
+            tone: 'info',
+            message: '正在暂存图片附件，请稍候完成后再发送',
+            durationMs: 2400
+          })
+          return
+        }
+        if (isSending || isCompacting) {
+          pushToast({
+            id: 'composer-busy-send',
+            tone: 'info',
+            message: isCompacting
+              ? '正在压缩上下文，完成后可使用「发送并切下一会话」'
+              : '模型正在生成中，请先停止或等待本轮结束后再使用「发送并切下一会话」',
+            durationMs: 2600
+          })
+          return
+        }
+        if (hasQueueContent) {
+          if (onSendAndMoveOn && !editResendState) {
+            void onSendAndMoveOn()
+          } else {
+            void onSend()
+          }
+        }
+        return
+      }
+
+      if (enterAction === 'modifier-submit') {
         e.preventDefault()
         if (stagingCount > 0) {
           pushToast({
@@ -1772,7 +1820,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         }
         return
       }
-      if (sendOnEnter && !e.shiftKey && !e.altKey) {
+      if (enterAction === 'plain-submit') {
         if (isCompacting) {
           // Let plain Enter insert a newline so the user can draft the next prompt smoothly
           return
@@ -3790,6 +3838,89 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 >
                   {canUseSteerAction ? <CornerDownRight size={14} /> : <ListPlus size={14} />}
                 </button>
+              ) : onSendAndMoveOn && !editResendState ? (
+                <div className="composer-send-split" data-testid="composer-send-split">
+                  <button
+                    type="button"
+                    className="composer-send-btn is-split-main"
+                    disabled={!canSend}
+                    title={
+                      stagingCount > 0
+                        ? '正在暂存图片附件，请稍候完成后发送'
+                        : isCompacting
+                          ? '正在压缩上下文，完成后方可发送'
+                          : sendOnEnter
+                            ? '发送 (Enter) · Ctrl+Shift+Enter 发送并切下一待处理会话'
+                            : '发送 (Ctrl+Enter) · Ctrl+Shift+Enter 发送并切下一待处理会话'
+                    }
+                    aria-label="发送消息"
+                    onClick={() => {
+                      setOpenPopover(null)
+                      void onSend()
+                    }}
+                  >
+                    <ArrowUp size={16} strokeWidth={2.4} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`composer-send-split-caret${sendPopoverOpen ? ' is-open' : ''}`}
+                    disabled={!canSend}
+                    aria-haspopup="menu"
+                    aria-expanded={sendPopoverOpen}
+                    aria-label="更多发送选项"
+                    title="更多发送方式（含 Ctrl+Shift+Enter 发送并切到下一待处理会话）"
+                    onClick={() => {
+                      setActiveToken(null)
+                      setOpenPopover((cur) => (cur === 'send' ? null : 'send'))
+                    }}
+                  >
+                    <ChevronDown size={11} />
+                  </button>
+                  {sendPopoverOpen && (
+                    <div
+                      className="composer-send-menu"
+                      role="menu"
+                      aria-label="发送选项"
+                      data-testid="composer-send-menu"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-send-menu-item"
+                        disabled={!canSend}
+                        onClick={() => {
+                          setOpenPopover(null)
+                          void onSend()
+                        }}
+                      >
+                        <span className="composer-send-menu-row">
+                          <span className="composer-send-menu-label">发送消息</span>
+                          <kbd className="composer-send-menu-kbd">
+                            {sendOnEnter ? 'Enter' : 'Ctrl+↵'}
+                          </kbd>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-send-menu-item"
+                        disabled={!canSend}
+                        onClick={() => {
+                          setOpenPopover(null)
+                          void onSendAndMoveOn()
+                        }}
+                      >
+                        <span className="composer-send-menu-row">
+                          <span className="composer-send-menu-label">发送并切到下一待处理会话</span>
+                          <kbd className="composer-send-menu-kbd">Ctrl+Shift+↵</kbd>
+                        </span>
+                        <span className="composer-send-menu-sub ellipsis">
+                          {nextActionableLabel ?? '当前无其他待审批/待处理会话'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <button
                   type="button"

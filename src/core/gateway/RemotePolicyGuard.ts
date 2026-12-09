@@ -55,7 +55,8 @@ const sessionPatch = new Set([
   'unread',
   'tags',
   'sortOrder',
-  'archivedAt'
+  'archivedAt',
+  'snoozedUntil'
 ])
 const reasoningSummaryLevels = new Set<unknown>(['auto', 'concise', 'detailed', 'none'])
 const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
@@ -272,6 +273,15 @@ export class RemotePolicyGuard {
           return deny('L1')
         }
         if (patch.serviceTier != null && typeof patch.serviceTier !== 'string') {
+          return deny('L1')
+        }
+        if (
+          patch.snoozedUntil !== undefined &&
+          patch.snoozedUntil !== null &&
+          (typeof patch.snoozedUntil !== 'number' ||
+            !Number.isFinite(patch.snoozedUntil) ||
+            patch.snoozedUntil <= 0)
+        ) {
           return deny('L1')
         }
         break
