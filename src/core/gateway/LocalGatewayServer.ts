@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises'
 import WebSocket, { WebSocketServer } from 'ws'
 import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
-  RemoteAuditEntry, RemoteGatewayStatus
+  RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
@@ -22,6 +22,8 @@ interface GatewayOptions {
   version?: string
   staticDir?: string | null
   authTimeoutMs?: number
+  onStatusChanged?: (status: RemoteGatewayStatus) => void
+  onDeviceSecurityEvent?: (event: RemoteDeviceSecurityEvent) => void
 }
 interface Connection {
   ws: WebSocket
@@ -121,7 +123,11 @@ export class LocalGatewayServer {
         this.lastError = null
         resolve()
       })
-    }).then(() => this.getStatus())
+    }).then(() => {
+      const nextStatus = this.getStatus()
+      this.notifyStatusChanged(nextStatus)
+      return nextStatus
+    })
     try {
       return await this.starting
     } catch (err) {
@@ -184,8 +190,16 @@ export class LocalGatewayServer {
         deviceKind: input.deviceKind as PairedDeviceInfo['deviceKind'] | undefined, remoteAddr
       })
       if (!result.ok) return fail(result.rateLimited ? 429 : 401)
-      const { deviceId, deviceKind, token } = result
+      const { deviceId, deviceName, deviceKind, token } = result
       this.options.policyGuard.writeAudit({ event: 'pair.success', deviceId, deviceKind, remoteAddr, allowed: true })
+      this.emitDeviceSecurityEvent({
+        kind: 'device.paired',
+        deviceId,
+        deviceName,
+        deviceKind,
+        remoteAddr,
+        ts: Date.now()
+      })
       return json(res, 200, { deviceId, token, hostEpochId: this.options.hostEpochId,
         policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
     }
@@ -240,6 +254,16 @@ export class LocalGatewayServer {
           if (!group) this.devices.set(id, group = new Set())
           group.add(conn)
           this.audit(conn, { event: 'auth.ok', allowed: true })
+          if (auth.isFirstConnection) {
+            this.emitDeviceSecurityEvent({
+              kind: 'device.first_connected',
+              deviceId: id,
+              deviceName: name,
+              deviceKind,
+              remoteAddr,
+              ts: Date.now()
+            })
+          }
           send(ws, { type: 'auth.ok', deviceId: id, deviceName: name, hostEpochId: this.options.hostEpochId,
             protocolVersion: 1, policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
           return
@@ -445,6 +469,7 @@ export class LocalGatewayServer {
   }
 
   forceStopSync(): void {
+    const wasRunning = this.port !== null || this.startedAt !== null
     this.removeRevocationListener?.()
     this.removeRevocationListener = undefined
     for (const conn of this.connections.values()) { this.release(conn); conn.ws.terminate() }
@@ -456,5 +481,24 @@ export class LocalGatewayServer {
     this.startedAt = null
     if (server?.listening) server.close()
     server?.closeAllConnections()
+    if (wasRunning) {
+      this.notifyStatusChanged(this.getStatus())
+    }
+  }
+
+  private notifyStatusChanged(status: RemoteGatewayStatus): void {
+    try {
+      this.options.onStatusChanged?.(status)
+    } catch {
+      // Never let lifecycle listeners break gateway transitions
+    }
+  }
+
+  private emitDeviceSecurityEvent(event: RemoteDeviceSecurityEvent): void {
+    try {
+      this.options.onDeviceSecurityEvent?.(event)
+    } catch {
+      // Never let security notification callbacks break pairing or auth
+    }
   }
 }

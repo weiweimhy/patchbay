@@ -44,7 +44,9 @@ const DEFAULT_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
   forceApprovalForRemote: true,
   allowRemoteTerminal: false,
   allowRemoteExternalIde: false,
-  maxActiveConnections: 8
+  maxActiveConnections: 8,
+  keepAwakeWhileRunning: false,
+  notifyOnNewDevice: true
 }
 
 function formatCode(code: string): string {
@@ -157,6 +159,8 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const [allowDiscard, setAllowDiscard] = useState(currentCfg.allowRemoteDiscard)
   const [allowTerminal, setAllowTerminal] = useState(currentCfg.allowRemoteTerminal)
   const [allowIde, setAllowIde] = useState(currentCfg.allowRemoteExternalIde)
+  const [keepAwake, setKeepAwake] = useState(currentCfg.keepAwakeWhileRunning === true)
+  const [notifyOnNewDevice, setNotifyOnNewDevice] = useState(currentCfg.notifyOnNewDevice !== false)
 
   const [busy, setBusy] = useState(false)
   const [probingTunnels, setProbingTunnels] = useState(false)
@@ -180,13 +184,17 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     setAllowDiscard(currentCfg.allowRemoteDiscard)
     setAllowTerminal(currentCfg.allowRemoteTerminal)
     setAllowIde(currentCfg.allowRemoteExternalIde)
+    setKeepAwake(currentCfg.keepAwakeWhileRunning === true)
+    setNotifyOnNewDevice(currentCfg.notifyOnNewDevice !== false)
   }, [
     currentCfg.port,
     currentCfg.publicBaseUrl,
     currentCfg.forceApprovalForRemote,
     currentCfg.allowRemoteDiscard,
     currentCfg.allowRemoteTerminal,
-    currentCfg.allowRemoteExternalIde
+    currentCfg.allowRemoteExternalIde,
+    currentCfg.keepAwakeWhileRunning,
+    currentCfg.notifyOnNewDevice
   ])
 
   const portValidation = useMemo(() => validateGatewayPortInput(portInput), [portInput])
@@ -203,7 +211,9 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       forceApproval,
       allowDiscard,
       allowTerminal,
-      allowIde
+      allowIde,
+      keepAwakeWhileRunning: keepAwake,
+      notifyOnNewDevice
     })
   }, [
     isRemoteMode,
@@ -213,7 +223,9 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     forceApproval,
     allowDiscard,
     allowTerminal,
-    allowIde
+    allowIde,
+    keepAwake,
+    notifyOnNewDevice
   ])
 
   useEffect(() => {
@@ -265,6 +277,11 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     void refreshAll()
     void refreshTunnels()
   }, [isRemoteMode, refreshAll, refreshTunnels])
+
+  useEffect(() => {
+    if (isRemoteMode) return
+    void refreshAll()
+  }, [isRemoteMode, currentCfg.keepAwakeWhileRunning, refreshAll])
 
   useEffect(() => {
     if (showAudit && !isRemoteMode) {
@@ -332,6 +349,8 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       allowRemoteDiscard: allowDiscard,
       allowRemoteTerminal: allowTerminal,
       allowRemoteExternalIde: allowIde,
+      keepAwakeWhileRunning: keepAwake,
+      notifyOnNewDevice,
       ...overrides
     }
     await updateSettings({ remoteGateway: nextConfig })
@@ -561,6 +580,38 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
           {status?.maxActiveConnections ?? currentCfg.maxActiveConnections}
         </span>
         <span className="badge">已绑设备：{activeDevices.length}</span>
+        {(() => {
+          const awakeEnabled = currentCfg.keepAwakeWhileRunning === true
+          const awakeActive =
+            status?.keepAwakeActive ?? Boolean(status?.running && awakeEnabled)
+          if (awakeActive) {
+            return (
+              <span
+                className="badge"
+                style={{ color: 'var(--tone-success-text)' }}
+                title="已激活系统防休眠（prevent-app-suspension），允许息屏但阻止主机自动睡眠断联"
+              >
+                防休眠：生效中
+              </span>
+            )
+          }
+          if (awakeEnabled) {
+            return (
+              <span
+                className="badge"
+                style={{ color: 'var(--tone-warning-text)' }}
+                title="已开启防休眠开关，本地网关启动后自动生效"
+              >
+                防休眠：待网关启动
+              </span>
+            )
+          }
+          return (
+            <span className="badge" title="未开启远程防休眠守护">
+              防休眠：未开启
+            </span>
+          )
+        })()}
         {status?.hostEpochId && (
           <span className="badge" title={`Host Epoch ID: ${status.hostEpochId}`}>
             Epoch: {status.hostEpochId.slice(0, 8)}
@@ -644,6 +695,22 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
             onChange={(e) => setAllowIde(e.target.checked)}
           />
           允许远端唤起主机外部 IDE（默认关闭）
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={keepAwake}
+            onChange={(e) => setKeepAwake(e.target.checked)}
+          />
+          远程网关运行时阻止主机自动休眠（Keep Awake · 允许息屏，停止网关或退出自动释放）
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={notifyOnNewDevice}
+            onChange={(e) => setNotifyOnNewDevice(e.target.checked)}
+          />
+          远端新设备配对或首次连入时推送桌面安全告警（独立于常规免打扰 DND）
         </label>
       </div>
 

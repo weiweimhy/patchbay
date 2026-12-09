@@ -732,6 +732,21 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         })().catch(() => {
           // Ignore stale session dispatch errors
         })
+        return
+      }
+      if (evt.type === 'security.notification.clicked') {
+        const ws = useWorkspaceStore.getState()
+        ws.setSettingsTab('remote')
+        ws.setSettingsOpen(true)
+        pushToast({
+          id: `remote-sec-${evt.deviceId}`,
+          tone: 'warn',
+          message:
+            evt.kind === 'device.paired'
+              ? '检测到新远端设备完成配对，请核对已配对设备列表（非本人操作请立即吊销）'
+              : '检测到新远端设备首次连入，请核对活跃连接与设备列表',
+          durationMs: 5000
+        })
       }
     })
     return () => {

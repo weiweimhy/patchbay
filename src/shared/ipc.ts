@@ -4,7 +4,7 @@ export const IPC_TERMINAL_EVENT_CHANNEL = 'patchbay:terminal-event' as const
 export const IPC_DESKTOP_EVENT_CHANNEL = 'patchbay:desktop-event' as const
 export const IPC_WINDOW_ACTIVE_SESSION_CHANNEL = 'patchbay:window-active-session' as const
 
-export type DesktopNotificationKind = 'approval' | 'completed' | 'error'
+export type DesktopNotificationKind = 'approval' | 'completed' | 'error' | 'security'
 
 export type DesktopHostEvent =
   | {
@@ -29,6 +29,11 @@ export type DesktopHostEvent =
       mode: import('./types').DiffReviewDispatchMode
       markdown: string
       commentIds: string[]
+    }
+  | {
+      type: 'security.notification.clicked'
+      deviceId: string
+      kind: import('./gateway').RemoteDeviceSecurityEventKind
     }
 
 export interface IpcInvokePayload {

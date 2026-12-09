@@ -727,6 +727,7 @@ export interface PromptComposerProps {
   isCompactAndSending?: boolean
   nextActionableLabel?: string | null
   onAbort: () => void | Promise<void>
+  onForceStop?: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
   onModelChange: (model: string | null) => void | Promise<void>
   modelPendingNextTurn?: boolean
@@ -825,6 +826,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   isCompactAndSending = false,
   nextActionableLabel = null,
   onAbort,
+  onForceStop,
   onModeChange,
   onModelChange,
   modelPendingNextTurn = false,
@@ -3574,16 +3576,30 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     : '正在压缩上下文并生成 Checkpoint…'}
                 </span>
               </div>
-              {isSending && !aborting && (
-                <button
-                  type="button"
-                  className="composer-status-stop-btn"
-                  disabled={aborting}
-                  onClick={() => void handleAbortClick()}
-                >
-                  <Square size={10} fill="currentColor" />
-                  <span>停止</span>
-                </button>
+              {isSending && (
+                <div className="composer-status-stop-group">
+                  {!aborting && (
+                    <button
+                      type="button"
+                      className="composer-status-stop-btn"
+                      disabled={aborting}
+                      onClick={() => void handleAbortClick()}
+                    >
+                      <Square size={10} fill="currentColor" />
+                      <span>停止</span>
+                    </button>
+                  )}
+                  {onForceStop && (
+                    <button
+                      type="button"
+                      className="composer-status-force-stop-btn"
+                      title="软取消无响应时强杀底层 CLI 进程树并清理运行锁（二次确认）"
+                      onClick={() => void onForceStop()}
+                    >
+                      <span>强杀进程</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}

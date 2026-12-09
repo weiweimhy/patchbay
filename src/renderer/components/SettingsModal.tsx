@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Clock,
   Code2,
+  Copy,
   Database,
   Download,
   Gauge,
@@ -57,6 +58,8 @@ import type {
   BackupStatus,
   CacheStats,
   DesktopCloseBehavior,
+  DoctorCheckSeverity,
+  DoctorDiagnosticsReport,
   ExternalIdePresetId,
   ExternalIdePresetInfo,
   OpenInExternalIdeResult,
@@ -70,6 +73,7 @@ import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore, type SettingsTabId } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { copyToClipboard } from '../utils/clipboard'
 import { collectKnownModelsForEngine } from '../utils/homeStageHelpers'
 import {
   PRESET_DEFAULT_ARGS,
@@ -279,6 +283,11 @@ export const SettingsModal: React.FC = () => {
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const [probingCli, setProbingCli] = useState(false)
   const [probingIde, setProbingIde] = useState(false)
+  const [doctorReport, setDoctorReport] = useState<DoctorDiagnosticsReport | null>(null)
+  const [doctorLoading, setDoctorLoading] = useState(false)
+  const [doctorError, setDoctorError] = useState<string | null>(null)
+  const [doctorCopied, setDoctorCopied] = useState(false)
+  const doctorCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [idePresets, setIdePresets] = useState<ExternalIdePresetInfo[]>([])
   const [idePreset, setIdePreset] = useState<ExternalIdePresetId>('vscode')
@@ -332,6 +341,10 @@ export const SettingsModal: React.FC = () => {
       if (highlightTimerRef.current) {
         clearTimeout(highlightTimerRef.current)
         highlightTimerRef.current = null
+      }
+      if (doctorCopyTimerRef.current) {
+        clearTimeout(doctorCopyTimerRef.current)
+        doctorCopyTimerRef.current = null
       }
     }
   }, [])
@@ -583,6 +596,47 @@ export const SettingsModal: React.FC = () => {
       setProbingCli(false)
     }
   }, [refreshProbe])
+
+  const runDoctorCheck = useCallback(async () => {
+    if (isReadOnlyRemote) {
+      setDoctorReport(null)
+      setDoctorError(null)
+      setDoctorLoading(false)
+      return
+    }
+    setDoctorLoading(true)
+    setDoctorError(null)
+    try {
+      const report = await transport.runDoctorDiagnostics()
+      setDoctorReport(report)
+    } catch (err) {
+      setDoctorError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDoctorLoading(false)
+    }
+  }, [isReadOnlyRemote])
+
+  const handleCopyDoctorSummary = useCallback(async () => {
+    if (!doctorReport) return
+    const ok = await copyToClipboard(doctorReport.redactedSummaryText)
+    if (!ok) {
+      setDoctorError('剪贴板写入受限，请稍后重试复制诊断摘要')
+      return
+    }
+    setDoctorCopied(true)
+    if (doctorCopyTimerRef.current) clearTimeout(doctorCopyTimerRef.current)
+    doctorCopyTimerRef.current = setTimeout(() => {
+      doctorCopyTimerRef.current = null
+      setDoctorCopied(false)
+    }, 1800)
+  }, [doctorReport])
+
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== 'workbench' || isReadOnlyRemote) return
+    if (!doctorReport && !doctorLoading) {
+      void runDoctorCheck()
+    }
+  }, [settingsOpen, settingsTab, isReadOnlyRemote, doctorReport, doctorLoading, runDoctorCheck])
 
   useEffect(() => {
     if (!settingsOpen || !settings) {
@@ -3247,6 +3301,166 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     )}
                   </fieldset>
+                </div>
+
+                <div className="settings-divider" />
+
+                <div
+                  className={sectionClass('section-doctor')}
+                  data-settings-section="section-doctor"
+                >
+                  <div className="settings-section-head">
+                    <div>
+                      <h3 className="settings-section-title">
+                        环境诊断（Patchbay Doctor · 零凭证只读自检）
+                      </h3>
+                      <p className="settings-section-desc">
+                        一站式核查 <code>settings.json</code> 异常、CLI 版本与升级命令、SQLite{' '}
+                        <code>PRAGMA quick_check</code> 及私有数据目录可写性与磁盘余量；报告严格脱敏，绝不输出环境变量或凭据。
+                      </p>
+                    </div>
+                    {!isReadOnlyRemote && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          disabled={doctorLoading}
+                          onClick={() => void runDoctorCheck()}
+                        >
+                          <RefreshCw size={13} className={doctorLoading ? 'spin' : undefined} />
+                          {doctorLoading ? '自检中…' : '重新自检'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!doctorReport || doctorLoading}
+                          onClick={() => void handleCopyDoctorSummary()}
+                        >
+                          {doctorCopied ? <Check size={13} /> : <Copy size={13} />}
+                          {doctorCopied ? '已复制脱敏摘要' : '复制脱敏摘要'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {isReadOnlyRemote ? (
+                    <div className="doctor-remote-readonly-hint">
+                      <ShieldCheck size={14} style={{ flexShrink: 0 }} />
+                      <span>
+                        当前处于远端只读模式，Patchbay Doctor 本机环境与存储诊断仅在主机桌面端开放执行。
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="doctor-card">
+                      {doctorError && (
+                        <div className="settings-inline-notice error" role="alert">
+                          <AlertTriangle size={13} />
+                          <span>环境自检失败：{doctorError}</span>
+                        </div>
+                      )}
+
+                      {doctorReport ? (
+                        <>
+                          <div className="doctor-summary-bar">
+                            <span
+                              className={`doctor-severity-pill is-${doctorReport.overallStatus}`}
+                            >
+                              {doctorReport.overallStatus === 'ok'
+                                ? '整体健康'
+                                : doctorReport.overallStatus === 'warn'
+                                  ? '存在告警'
+                                  : '存在异常'}
+                            </span>
+                            <span className="badge">Patchbay {doctorReport.appVersion}</span>
+                            <span className="badge">{doctorReport.platform}</span>
+                            <span className="badge">Node {doctorReport.nodeVersion}</span>
+                            <span className="doctor-checked-at">
+                              检查时间：{new Date(doctorReport.checkedAt).toLocaleTimeString()}
+                            </span>
+                          </div>
+
+                          <div className="doctor-checks-grid">
+                            {(
+                              [
+                                {
+                                  key: 'settings',
+                                  title: 'settings.json 校验',
+                                  severity: doctorReport.settings.severity,
+                                  summary: doctorReport.settings.summary,
+                                  details: doctorReport.settings.issues
+                                },
+                                {
+                                  key: 'database',
+                                  title: 'SQLite PRAGMA quick_check',
+                                  severity: doctorReport.database.severity,
+                                  summary: doctorReport.database.summary,
+                                  details: doctorReport.database.ok
+                                    ? []
+                                    : doctorReport.database.details
+                                },
+                                {
+                                  key: 'storage',
+                                  title: '私有数据目录与磁盘余量',
+                                  severity: doctorReport.storage.severity,
+                                  summary: doctorReport.storage.summary,
+                                  details: []
+                                }
+                              ] as Array<{
+                                key: string
+                                title: string
+                                severity: DoctorCheckSeverity
+                                summary: string
+                                details: string[]
+                              }>
+                            ).map((check) => (
+                              <div key={check.key} className="doctor-check-item">
+                                <div className="doctor-check-head">
+                                  <span
+                                    className={`doctor-dot is-${check.severity}`}
+                                    aria-hidden="true"
+                                  />
+                                  <strong>{check.title}</strong>
+                                </div>
+                                <div className="doctor-check-summary">{check.summary}</div>
+                                {check.details.length > 0 && (
+                                  <ul className="doctor-issue-list">
+                                    {check.details.map((line, idx) => (
+                                      <li key={idx}>{line}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="doctor-cli-list">
+                            {(['agy', 'codex', 'git', 'svn'] as const).map((toolKey) => {
+                              const item = doctorReport.cli[toolKey]
+                              return (
+                                <div key={toolKey} className="doctor-cli-row">
+                                  <span
+                                    className={`doctor-dot is-${item.severity}`}
+                                    aria-hidden="true"
+                                  />
+                                  <strong className="doctor-cli-name">
+                                    {item.name.toUpperCase()}
+                                  </strong>
+                                  <span className="badge">
+                                    {item.version ?? (item.available ? '就绪' : '未就绪')}
+                                  </span>
+                                  <span className="doctor-cli-hint ellipsis" title={item.upgradeHint}>
+                                    升级参考：{item.upgradeHint}
+                                  </span>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="doctor-empty-hint">
+                          {doctorLoading ? '正在执行零凭证环境自检…' : '点击「重新自检」生成本地环境诊断报告。'}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </>
             )}

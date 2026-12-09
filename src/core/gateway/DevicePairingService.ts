@@ -100,11 +100,12 @@ export class DevicePairingService {
         const expected = Buffer.from(row.token_hash, 'hex')
         if (expected.length !== hash.length || !crypto.timingSafeEqual(hash, expected)) continue
         if (row.revoked_at !== null) return { ok: false, code: 'REVOKED', deviceId: row.id } as const
+        const isFirstConnection = row.last_seen_at === null
         row.last_seen_at = this.now()
         row.last_remote_addr = remoteAddr
         this.db.prepare('UPDATE paired_devices SET last_seen_at=?, last_remote_addr=? WHERE id=?')
           .run(row.last_seen_at, remoteAddr, row.id)
-        return { ok: true, device: deviceInfo(row) } as const
+        return { ok: true, device: deviceInfo(row), isFirstConnection } as const
       }
     }
     return { ok: false, code: 'INVALID_TOKEN' } as const

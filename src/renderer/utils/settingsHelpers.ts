@@ -92,6 +92,8 @@ export interface GatewayDraftSnapshot {
   allowDiscard: boolean
   allowTerminal: boolean
   allowIde: boolean
+  keepAwakeWhileRunning?: boolean
+  notifyOnNewDevice?: boolean
 }
 
 export interface ContextOverrideRow {
@@ -712,6 +714,18 @@ export function isGatewayDraftDirty(
   if (draft.allowDiscard !== baseline.allowRemoteDiscard) return true
   if (draft.allowTerminal !== baseline.allowRemoteTerminal) return true
   if (draft.allowIde !== baseline.allowRemoteExternalIde) return true
+  if (
+    draft.keepAwakeWhileRunning !== undefined &&
+    draft.keepAwakeWhileRunning !== (baseline.keepAwakeWhileRunning === true)
+  ) {
+    return true
+  }
+  if (
+    draft.notifyOnNewDevice !== undefined &&
+    draft.notifyOnNewDevice !== (baseline.notifyOnNewDevice !== false)
+  ) {
+    return true
+  }
   return false
 }
 
@@ -976,6 +990,15 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     keywords: ['cli', 'probe', 'git', 'svn', 'history', 'import', 'onboarding', '探针', '环境', '历史', '导入', '向导']
   },
   {
+    id: 'doctor',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-doctor',
+    title: 'Patchbay Doctor 一键环境与配置自检',
+    description: '零凭证检查 settings.json 异常、CLI 版本与升级命令、SQLite 完整性及私有数据目录磁盘余量',
+    keywords: ['doctor', 'diagnostic', 'health', 'sqlite', 'quick_check', 'disk', 'settings', '诊断', '自检', '健康', '体检', '磁盘']
+  },
+  {
     id: 'context-compact',
     tab: 'context',
     tabLabel: '上下文与压缩',
@@ -1017,8 +1040,8 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     tabLabel: '远程访问',
     sectionId: 'section-remote',
     title: '本地安全网关与零信任隧道',
-    description: '回环网关端口、设备配对码与吊销、远端安全护栏与审计日志',
-    keywords: ['remote', 'gateway', 'tunnel', 'mobile', 'pwa', 'pair', 'audit', '远程', '网关', '隧道', '手机', '配对', '审计']
+    description: '回环网关端口、防休眠守护、新设备安全告警、设备配对码与吊销、远端安全护栏与审计日志',
+    keywords: ['remote', 'gateway', 'tunnel', 'mobile', 'pwa', 'pair', 'audit', 'awake', 'sleep', 'security', 'alert', '远程', '网关', '隧道', '手机', '配对', '审计', '防休眠', '休眠', '安全告警']
   }
 ]
 

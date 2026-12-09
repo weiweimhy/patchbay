@@ -37,7 +37,9 @@ export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   forceApprovalForRemote: true,
   allowRemoteTerminal: false,
   allowRemoteExternalIde: false,
-  maxActiveConnections: 8
+  maxActiveConnections: 8,
+  keepAwakeWhileRunning: false,
+  notifyOnNewDevice: true
 }
 
 function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayConfig {
@@ -59,7 +61,9 @@ function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayCon
     port: typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535
       ? port : DEFAULT_REMOTE_GATEWAY.port,
     maxActiveConnections: typeof maxActiveConnections === 'number' && Number.isFinite(maxActiveConnections)
-      ? Math.max(1, Math.min(32, Math.floor(maxActiveConnections))) : DEFAULT_REMOTE_GATEWAY.maxActiveConnections
+      ? Math.max(1, Math.min(32, Math.floor(maxActiveConnections))) : DEFAULT_REMOTE_GATEWAY.maxActiveConnections,
+    keepAwakeWhileRunning: raw.keepAwakeWhileRunning === true,
+    notifyOnNewDevice: raw.notifyOnNewDevice !== false
   }
 }
 

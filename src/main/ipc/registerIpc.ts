@@ -27,6 +27,7 @@ import type {
 
 const ALLOWED_CORE_METHODS = new Set<string>([
   'probeEnvironment',
+  'runDoctorDiagnostics',
   'listEngineModels',
   'getComposerCatalog',
   'getSettings',
@@ -65,6 +66,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'addApprovalRule',
   'removeApprovalRule',
   'abortTurn',
+  'forceStopSession',
   'resetTurnWatchdog',
   'resumeSession',
   'triggerCompact',

@@ -181,6 +181,7 @@ export interface ChatState {
     answers: Record<string, string[]>
   ): Promise<boolean>
   abortTurn(sessionId: string): Promise<void>
+  forceStopSession(sessionId: string): Promise<void>
   dismissStall(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<boolean>
   triggerCompact(sessionId: string): Promise<boolean>
@@ -207,7 +208,12 @@ export interface ChatStoreDeps {
     Partial<
       Pick<
         IPatchbayTransport,
-        'resetTurnWatchdog' | 'listEngineModels' | 'setMessageFeedback' | 'steerSession' | 'respondUserInput'
+        | 'resetTurnWatchdog'
+        | 'listEngineModels'
+        | 'setMessageFeedback'
+        | 'steerSession'
+        | 'respondUserInput'
+        | 'forceStopSession'
       >
     >
   refreshWorkspace: () => Promise<void>
@@ -1174,6 +1180,25 @@ export function createChatStore(deps: ChatStoreDeps) {
         streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
         liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
         stalledBySession: { ...state.stalledBySession, [sessionId]: null }
+      }))
+      await refreshWorkspace()
+    },
+
+    async forceStopSession(sessionId) {
+      if (typeof transport.forceStopSession === 'function') {
+        await transport.forceStopSession(sessionId)
+      } else {
+        await transport.abortTurn(sessionId)
+      }
+      set((state) => ({
+        sendingBySession: { ...state.sendingBySession, [sessionId]: false },
+        compactingBySession: { ...state.compactingBySession, [sessionId]: false },
+        turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
+        streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+        liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
+        stalledBySession: { ...state.stalledBySession, [sessionId]: null },
+        approvalsBySession: { ...state.approvalsBySession, [sessionId]: [] },
+        recoverableErrorBySession: { ...state.recoverableErrorBySession, [sessionId]: null }
       }))
       await refreshWorkspace()
     },

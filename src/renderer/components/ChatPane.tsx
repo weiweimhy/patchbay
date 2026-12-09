@@ -1933,6 +1933,7 @@ export const ChatPane: React.FC = () => {
     respondApproval,
     respondUserInput,
     abortTurn,
+    forceStopSession,
     dismissStall,
     resumeSession,
     triggerCompact,
@@ -5528,6 +5529,37 @@ export const ChatPane: React.FC = () => {
     await abortTurn(sessionId)
   }, [activeSession, abortTurn])
 
+  const handleForceStopSession = useCallback(async () => {
+    if (!activeSession) return
+    const sessionId = activeSession.id
+    const confirmed = await confirmAction({
+      title: '强制终止底层进程（Force Stop）',
+      message: '确定立即强杀当前会话的底层 CLI 进程树并释放运行锁吗？',
+      details: [
+        '此操作将直接终止底层子进程（用于软取消「停止」无响应或进程卡死时的兜底恢复）。',
+        '残留的待审批项将被拒绝，追问队列将自动暂停；已落盘的聊天记录与 Diff 基线不会丢失。'
+      ],
+      confirmLabel: '确认强杀进程',
+      tone: 'danger'
+    })
+    if (!confirmed) return
+    try {
+      drainControllerRef.current?.markManualAbort(sessionId)
+      await forceStopSession(sessionId)
+      pushToast({
+        id: `force-stop-${sessionId}`,
+        tone: 'warn',
+        message: '已强杀底层 CLI 进程树并清理运行锁，可继续发送或 Resume 重建会话',
+        durationMs: 3600
+      })
+    } catch (err) {
+      showChatNotice(
+        'error',
+        `强杀会话进程失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }, [activeSession, forceStopSession, showChatNotice])
+
   const handleDismissWatchdogStall = useCallback(async () => {
     if (!activeSession) return
     await dismissStall(activeSession.id)
@@ -7384,11 +7416,20 @@ export const ChatPane: React.FC = () => {
                           type="button"
                           className="danger chat-watchdog-btn"
                           disabled={restartingStalled}
-                          title="强制中止当前卡死回合（追问队列将自动暂停）"
+                          title="发送协议取消中断当前卡死回合（追问队列将自动暂停）"
                           onClick={() => void handleAbortTurn()}
                         >
                           <Square size={11} fill="currentColor" />
                           <span>强制中止</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="danger chat-watchdog-btn"
+                          disabled={restartingStalled}
+                          title="软取消失效时直接强杀底层 CLI 进程树并清理运行锁（二次确认）"
+                          onClick={() => void handleForceStopSession()}
+                        >
+                          <span>强杀进程</span>
                         </button>
                         <button
                           type="button"
@@ -7913,6 +7954,7 @@ export const ChatPane: React.FC = () => {
         isCompactAndSending={compactAndSendingSessionId === activeSession.id}
         nextActionableLabel={nextActionableLabel}
         onAbort={handleAbortTurn}
+        onForceStop={handleForceStopSession}
         supportsSteer={activeSessionSupportsSteer}
         steeringInFlight={steeringInFlight}
         steeringQueueItemId={steeringQueueItemId}

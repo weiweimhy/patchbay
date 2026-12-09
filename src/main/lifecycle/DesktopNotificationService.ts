@@ -4,6 +4,7 @@ import {
   sanitizeDesktopGuardSettings
 } from '@core/config/SettingsStore'
 import type { EventEnvelope } from '@shared/events'
+import type { RemoteDeviceSecurityEvent } from '@shared/gateway'
 import type { DesktopNotificationKind } from '@shared/ipc'
 import type { DesktopNotificationSettings, PatchbaySettings } from '@shared/types'
 
@@ -42,6 +43,7 @@ export interface DesktopNotificationServiceDeps {
     projectId: string | null
     kind: DesktopNotificationKind
   }) => void
+  onSecurityNotificationClicked?: (event: RemoteDeviceSecurityEvent) => void
   onPlaySound?: (payload: { sessionId: string; kind: DesktopNotificationKind }) => void
   debounceMs?: number
   now?: () => number
@@ -50,7 +52,8 @@ export interface DesktopNotificationServiceDeps {
 const DEFAULT_DEBOUNCE_MS = 3000
 const MAX_BODY_CHARS = 140
 const MAX_SEEN_APPROVAL_IDS = 512
-const ABORTED_STOP_REASONS = new Set(['aborted', 'cancelled', 'canceled', 'interrupted'])
+const MAX_SEEN_SECURITY_IDS = 512
+const ABORTED_STOP_REASONS = new Set(['aborted', 'cancelled', 'canceled', 'interrupted', 'force-stopped'])
 
 function truncateBody(raw: string): string {
   const compact = raw.replace(/\s+/g, ' ').trim()
@@ -81,6 +84,21 @@ function buildApprovalNotificationTag(sessionId: string, requestId: string): str
   return `pb-apr-${hash}`
 }
 
+function buildSecurityNotificationTag(deviceId: string, kind: RemoteDeviceSecurityEvent['kind']): string {
+  const hash = crypto
+    .createHash('sha1')
+    .update(`${deviceId}:${kind}`)
+    .digest('hex')
+    .slice(0, 24)
+  return `pb-sec-${hash}`
+}
+
+function sanitizeSecurityLabel(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return fallback
+  return cleaned.length > 48 ? `${cleaned.slice(0, 47)}…` : cleaned
+}
+
 /**
  * Filters PatchbayCore session events into native OS desktop notifications:
  * - Every distinct `approval.request` (by requestId) notifies independently (never throttled by 3s debounce).
@@ -93,6 +111,7 @@ export class DesktopNotificationService {
   private readonly now: () => number
   private readonly lastSentByKey = new Map<string, number>()
   private readonly seenApprovalKeys = new Map<string, number>()
+  private readonly seenSecurityKeys = new Map<string, number>()
   private readonly activeNotifications = new Set<NotificationLike>()
   private readonly activeApprovalNotifications = new Map<string, NotificationLike>()
 
@@ -211,9 +230,75 @@ export class DesktopNotificationService {
     return true
   }
 
+  /**
+   * Dedicated security alert channel for newly paired or first-time connected remote devices.
+   * Deliberately bypasses regular `cfg.dnd`, `cfg.enabled`, and window focus suppression so
+   * unauthorized remote pairing/access is always surfaced on the host desktop unless the
+   * user explicitly disables `remoteGateway.notifyOnNewDevice`.
+   */
+  handleRemoteSecurityEvent(event: RemoteDeviceSecurityEvent): boolean {
+    const settings = this.deps.getSettings()
+    if (settings.remoteGateway?.notifyOnNewDevice === false) {
+      return false
+    }
+
+    const dedupeKey = `${event.deviceId}:${event.kind}`
+    if (this.seenSecurityKeys.has(dedupeKey)) {
+      return false
+    }
+    this.seenSecurityKeys.set(dedupeKey, this.now())
+    while (this.seenSecurityKeys.size > MAX_SEEN_SECURITY_IDS) {
+      const oldestKey = this.seenSecurityKeys.keys().next().value
+      if (!oldestKey) break
+      this.seenSecurityKeys.delete(oldestKey)
+    }
+
+    const safeName = sanitizeSecurityLabel(event.deviceName, '未命名设备')
+    const kindLabel = event.deviceKind === 'mobile-pwa' ? '手机 PWA' : '副机桌面端'
+    const sourceLabel = sanitizeSecurityLabel(event.remoteAddr ?? '', '未知来源')
+    const title =
+      event.kind === 'device.paired'
+        ? `安全告警 · 新远端设备已配对`
+        : `安全告警 · 新远端设备首次连入`
+    const body = truncateBody(
+      `设备「${safeName}」(${kindLabel}) 来自 ${sourceLabel}。若非本人操作，请立即在远程访问设置中吊销。`
+    )
+
+    const cfg = this.getNotificationSettings()
+    if (cfg.soundEnabled) {
+      this.deps.onPlaySound?.({
+        sessionId: event.deviceId,
+        kind: 'security'
+      })
+    }
+
+    if (this.deps.isNotificationSupported()) {
+      const notification = this.deps.createNotification({
+        id: buildSecurityNotificationTag(event.deviceId, event.kind),
+        title,
+        body,
+        silent: false
+      })
+      this.activeNotifications.add(notification)
+      const release = (): void => {
+        this.activeNotifications.delete(notification)
+      }
+      notification.on('click', () => {
+        release()
+        this.deps.onSecurityNotificationClicked?.(event)
+      })
+      notification.on('close', release)
+      notification.on('failed', release)
+      notification.show()
+    }
+
+    return true
+  }
+
   clearDebounceHistory(): void {
     this.lastSentByKey.clear()
     this.seenApprovalKeys.clear()
+    this.seenSecurityKeys.clear()
   }
 
   dispose(): void {
@@ -228,6 +313,7 @@ export class DesktopNotificationService {
     this.activeApprovalNotifications.clear()
     this.lastSentByKey.clear()
     this.seenApprovalKeys.clear()
+    this.seenSecurityKeys.clear()
   }
 
   private dismissApprovalNotification(sessionId: string, requestId: string): void {

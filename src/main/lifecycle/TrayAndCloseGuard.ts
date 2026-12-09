@@ -1,6 +1,7 @@
 import {
   DEFAULT_DESKTOP_GUARD,
   DEFAULT_DESKTOP_NOTIFICATIONS,
+  DEFAULT_REMOTE_GATEWAY,
   sanitizeDesktopGuardSettings
 } from '@core/config/SettingsStore'
 import type { DesktopGuardSettings, PatchbaySettings } from '@shared/types'
@@ -53,6 +54,8 @@ export interface TrayAndCloseGuardDeps {
   createTray?: () => TrayLike | null
   buildContextMenu?: (template: TrayMenuItemSpec[]) => unknown
   onSettingsUpdated?: (settings: PatchbaySettings) => void
+  isGatewayRunning?: () => boolean
+  isKeepAwakeActive?: () => boolean
 }
 
 export function formatTrayStatusSummary(summary: ActiveTaskSummary): string {
@@ -148,12 +151,26 @@ export class TrayAndCloseGuard {
   refreshTrayMenu(): void {
     if (!this.tray || this.tray.isDestroyed?.()) return
     const summary = this.getActiveSummary()
+    const settings = this.deps.getSettings()
     const desktop = this.getDesktopSettings()
     const statusText = formatTrayStatusSummary(summary)
     const dnd = desktop.notifications.dnd
+    const keepAwakeConfigured = settings.remoteGateway?.keepAwakeWhileRunning === true
+    const keepAwakeActive =
+      this.deps.isKeepAwakeActive?.() ??
+      Boolean(keepAwakeConfigured && this.deps.isGatewayRunning?.())
+    const keepAwakeLabel = keepAwakeActive
+      ? '远程防休眠守护（已生效）'
+      : keepAwakeConfigured
+        ? '远程防休眠守护（待网关启动）'
+        : '远程防休眠守护（网关运行时）'
 
     this.tray.setToolTip(
-      summary.totalActiveCount > 0 ? `Patchbay — ${statusText}` : 'Patchbay — 空闲'
+      summary.totalActiveCount > 0
+        ? `Patchbay — ${statusText}${keepAwakeActive ? ' · 防休眠中' : ''}`
+        : keepAwakeActive
+          ? 'Patchbay — 空闲 · 远程防休眠中'
+          : 'Patchbay — 空闲'
     )
 
     const template: TrayMenuItemSpec[] = [
@@ -175,6 +192,15 @@ export class TrayAndCloseGuard {
         checked: dnd,
         click: () => {
           void this.toggleDnd()
+        }
+      },
+      {
+        id: 'keep-awake',
+        label: keepAwakeLabel,
+        type: 'checkbox',
+        checked: keepAwakeConfigured,
+        click: () => {
+          void this.toggleKeepAwake()
         }
       },
       { type: 'separator' },
@@ -202,6 +228,19 @@ export class TrayAndCloseGuard {
       }
     }
     const updated = await this.deps.updateSettings({ desktop: nextDesktop })
+    this.deps.onSettingsUpdated?.(updated)
+    this.refreshTrayMenu()
+    return updated
+  }
+
+  async toggleKeepAwake(): Promise<PatchbaySettings> {
+    const current = this.deps.getSettings().remoteGateway ?? DEFAULT_REMOTE_GATEWAY
+    const nextGateway = {
+      ...DEFAULT_REMOTE_GATEWAY,
+      ...current,
+      keepAwakeWhileRunning: !(current.keepAwakeWhileRunning === true)
+    }
+    const updated = await this.deps.updateSettings({ remoteGateway: nextGateway })
     this.deps.onSettingsUpdated?.(updated)
     this.refreshTrayMenu()
     return updated

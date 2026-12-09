@@ -435,6 +435,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setMode,
     respondApproval,
     abortTurn,
+    forceStopSession,
     resumeSession,
     setMessageFeedback
   } = useChatStore()
@@ -446,6 +447,8 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   const [armedApprovalId, setArmedApprovalId] = useState<string | null>(null)
   const [approvalDockCollapsed, setApprovalDockCollapsed] = useState(false)
   const [aborting, setAborting] = useState(false)
+  const [forceStopping, setForceStopping] = useState(false)
+  const [armedForceStop, setArmedForceStop] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
   const {
     draft,
@@ -549,6 +552,8 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setArmedApprovalId(null)
     setApprovalDockCollapsed(false)
     setAborting(false)
+    setForceStopping(false)
+    setArmedForceStop(false)
     prevApprovalCountRef.current = 0
     pendingPrependAnchorRef.current = null
     setVisibleMessageCount(MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES)
@@ -567,6 +572,14 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     }, 6000)
     return () => window.clearTimeout(timer)
   }, [armedApprovalId])
+
+  useEffect(() => {
+    if (!armedForceStop) return
+    const timer = window.setTimeout(() => {
+      setArmedForceStop(false)
+    }, 6000)
+    return () => window.clearTimeout(timer)
+  }, [armedForceStop])
 
   // Ensure parent tabbar restores and pending blur timer cancels if component unmounts
   useEffect(() => {
@@ -699,6 +712,8 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   useEffect(() => {
     if (!isSending) {
       setAborting(false)
+      setForceStopping(false)
+      setArmedForceStop(false)
     }
   }, [isSending])
 
@@ -839,6 +854,24 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       setLocalError(err instanceof Error ? err.message : String(err))
     } finally {
       setAborting(false)
+    }
+  }
+
+  const handleForceStop = async () => {
+    if (forceStopping || readOnlyDegraded) return
+    if (!armedForceStop) {
+      setArmedForceStop(true)
+      return
+    }
+    setArmedForceStop(false)
+    setForceStopping(true)
+    setLocalError(null)
+    try {
+      await forceStopSession(activeSession.id)
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setForceStopping(false)
     }
   }
 
@@ -1403,16 +1436,29 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             }
           />
           {isSending ? (
-            <button
-              type="button"
-              className="danger mobile-send-btn"
-              disabled={readOnlyDegraded || aborting}
-              onPointerDown={preventComposerBlur}
-              onMouseDown={preventComposerBlur}
-              onClick={() => void handleAbortTurn()}
-            >
-              {aborting ? '停止中…' : '停止'}
-            </button>
+            <div className="mobile-stop-actions">
+              <button
+                type="button"
+                className="danger mobile-send-btn"
+                disabled={readOnlyDegraded || aborting || forceStopping}
+                onPointerDown={preventComposerBlur}
+                onMouseDown={preventComposerBlur}
+                onClick={() => void handleAbortTurn()}
+              >
+                {aborting ? '停止中…' : '停止'}
+              </button>
+              <button
+                type="button"
+                className={`mobile-force-stop-btn${armedForceStop ? ' is-armed' : ''}`}
+                disabled={readOnlyDegraded || forceStopping}
+                title="软取消失效时强杀主机底层 CLI 进程树并清理运行锁（二次点击确认）"
+                onPointerDown={preventComposerBlur}
+                onMouseDown={preventComposerBlur}
+                onClick={() => void handleForceStop()}
+              >
+                {forceStopping ? '强杀中…' : armedForceStop ? '确认强杀？' : '强停'}
+              </button>
+            </div>
           ) : (
             <button
               type="submit"

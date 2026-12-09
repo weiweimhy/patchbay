@@ -47,6 +47,11 @@ const SOUND_PATTERNS: Record<DesktopNotificationKind, readonly ToneNote[]> = {
   error: [
     { freqHz: 440.0, startOffsetSec: 0, durationSec: 0.12, peakGain: 0.055 },
     { freqHz: 329.63, startOffsetSec: 0.13, durationSec: 0.16, peakGain: 0.05 }
+  ],
+  security: [
+    { freqHz: 783.99, startOffsetSec: 0, durationSec: 0.09, peakGain: 0.065 },
+    { freqHz: 659.25, startOffsetSec: 0.1, durationSec: 0.09, peakGain: 0.065 },
+    { freqHz: 987.77, startOffsetSec: 0.2, durationSec: 0.14, peakGain: 0.07 }
   ]
 }
 

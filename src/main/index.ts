@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerSaveBlocker, shell, Tray } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
 import type { OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
 import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
+import { PowerAwakeGuard } from './lifecycle/PowerAwakeGuard'
 import { ShutdownCoordinator } from './lifecycle/ShutdownCoordinator'
 import {
   formatTrayStatusSummary,
@@ -42,9 +43,12 @@ let core: PatchbayCore | null = null
 let unregisterIpc: (() => void) | null = null
 let idleTtlTimer: NodeJS.Timeout | null = null
 let trayAndCloseGuard: TrayAndCloseGuard | null = null
+let powerAwakeGuard: PowerAwakeGuard | null = null
 let desktopNotificationService: DesktopNotificationService | null = null
 let unsubMainSessionEvents: (() => void) | null = null
 let unsubMainSettingsChanged: (() => void) | null = null
+let unsubMainGatewayStatus: (() => void) | null = null
+let unsubMainRemoteSecurity: (() => void) | null = null
 
 // Minimal 16x16 indigo PNG fallback when resources/icon.png is unavailable
 const FALLBACK_TRAY_ICON_DATA_URL =
@@ -389,6 +393,31 @@ function teardownDesktopLifecycle(): void {
     }
     unsubMainSettingsChanged = null
   }
+  if (unsubMainGatewayStatus) {
+    try {
+      unsubMainGatewayStatus()
+    } catch {
+      // ignore
+    }
+    unsubMainGatewayStatus = null
+  }
+  if (unsubMainRemoteSecurity) {
+    try {
+      unsubMainRemoteSecurity()
+    } catch {
+      // ignore
+    }
+    unsubMainRemoteSecurity = null
+  }
+  if (powerAwakeGuard) {
+    try {
+      powerAwakeGuard.dispose()
+    } catch {
+      // ignore
+    }
+    powerAwakeGuard = null
+  }
+  core?.setPowerAwakeStateProvider(null)
   if (desktopNotificationService) {
     try {
       desktopNotificationService.dispose()
@@ -480,6 +509,16 @@ if (!hasSingleInstanceLock) {
       focusPrimaryWindow: showMainWindow
     })
 
+    powerAwakeGuard = new PowerAwakeGuard({
+      blocker: powerSaveBlocker,
+      getSettings: () => core!.getSettings(),
+      isGatewayRunning: () => Boolean(core?.getGatewayStatus().running),
+      onStateChanged: () => {
+        trayAndCloseGuard?.refreshTrayMenu()
+      }
+    })
+    core.setPowerAwakeStateProvider(() => powerAwakeGuard?.isActive() ?? false)
+
     trayAndCloseGuard = new TrayAndCloseGuard({
       hasActiveTasks: () => (core ? core.getActiveTaskSummary().totalActiveCount > 0 : false),
       getActiveTaskSummary: () =>
@@ -488,6 +527,8 @@ if (!hasSingleInstanceLock) {
           : { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 },
       getSettings: () => core!.getSettings(),
       updateSettings: (patch) => core!.updateSettings(patch),
+      isGatewayRunning: () => Boolean(core?.getGatewayStatus().running),
+      isKeepAwakeActive: () => powerAwakeGuard?.isActive() ?? false,
       showClosePrompt: async (summary) => {
         const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
         const statusLine = formatTrayStatusSummary(summary)
@@ -567,6 +608,14 @@ if (!hasSingleInstanceLock) {
           kind: payload.kind
         })
       },
+      onSecurityNotificationClicked: (event) => {
+        showMainWindow()
+        sendDesktopEvent({
+          type: 'security.notification.clicked',
+          deviceId: event.deviceId,
+          kind: event.kind
+        })
+      },
       onPlaySound: (payload) => {
         sendDesktopEvent({
           type: 'notification.sound',
@@ -577,6 +626,7 @@ if (!hasSingleInstanceLock) {
     })
 
     trayAndCloseGuard.syncWithSettings()
+    powerAwakeGuard.sync()
 
     unsubMainSessionEvents = core.subscribeSessionEvents((envelope) => {
       desktopNotificationService?.handleEnvelope(envelope)
@@ -593,7 +643,17 @@ if (!hasSingleInstanceLock) {
     })
 
     unsubMainSettingsChanged = core.subscribeSettingsChanged(() => {
+      powerAwakeGuard?.sync()
       trayAndCloseGuard?.syncWithSettings()
+    })
+
+    unsubMainGatewayStatus = core.subscribeGatewayStatusChanged(() => {
+      powerAwakeGuard?.sync()
+      trayAndCloseGuard?.refreshTrayMenu()
+    })
+
+    unsubMainRemoteSecurity = core.subscribeRemoteSecurityEvents((event) => {
+      desktopNotificationService?.handleRemoteSecurityEvent(event)
     })
 
     if (process.platform !== 'darwin') {

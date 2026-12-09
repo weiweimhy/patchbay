@@ -13,6 +13,8 @@ export interface RemoteGatewayConfig {
   allowRemoteTerminal: boolean
   allowRemoteExternalIde: boolean
   maxActiveConnections: number
+  keepAwakeWhileRunning?: boolean
+  notifyOnNewDevice?: boolean
 }
 
 export interface RemoteEffectivePolicy {
@@ -36,6 +38,7 @@ export interface RemoteGatewayStatus {
   pairedDeviceCount: number
   startedAt: number | null
   lastError: string | null
+  keepAwakeActive?: boolean
 }
 
 export interface PairingTicketView {
@@ -67,8 +70,20 @@ export type RemoteAuditEventType =
   | 'auth.ok'
   | 'auth.err'
   | 'device.revoked'
+  | 'security.alert'
   | 'rpc'
   | 'sub'
+
+export type RemoteDeviceSecurityEventKind = 'device.paired' | 'device.first_connected'
+
+export interface RemoteDeviceSecurityEvent {
+  kind: RemoteDeviceSecurityEventKind
+  deviceId: string
+  deviceName: string
+  deviceKind: RemoteDeviceKind
+  remoteAddr: string | null
+  ts: number
+}
 
 export interface RemoteAuditEntry {
   ts: number

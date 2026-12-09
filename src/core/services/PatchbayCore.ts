@@ -28,7 +28,7 @@ import type {
 import { parseModelEffortSpec } from '@shared/modelSpec'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
-import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
+import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
 import { TunnelProbeService } from '../gateway/TunnelProbeService'
 import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
@@ -52,6 +52,7 @@ import type {
   CreateGlobalPluginInput,
   DiffBaselineSource,
   DiffMutationResult,
+  DoctorDiagnosticsReport,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
@@ -130,7 +131,7 @@ import {
   SettingsStore,
   upsertRecentProjectEntry
 } from '../config/SettingsStore'
-import { PatchbayDatabase } from '../db/Database'
+import { PatchbayDatabase, runQuickCheckOnDatabase } from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
@@ -338,6 +339,10 @@ export class PatchbayCore {
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly settingsListeners = new Set<(settings: PatchbaySettings) => void>()
+  private readonly gatewayStatusListeners = new Set<(status: RemoteGatewayStatus) => void>()
+  private readonly remoteSecurityListeners = new Set<(event: RemoteDeviceSecurityEvent) => void>()
+  private powerAwakeStateProvider: (() => boolean) | null = null
+  private readonly appVersion: string
   private readonly modelsBySession = new Map<string, ModelOption[]>()
   private readonly modelsByEngine = new Map<EngineId, ModelOption[]>()
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
@@ -367,6 +372,7 @@ export class PatchbayCore {
 
   constructor(options?: PatchbayCoreOptions) {
     this.nowFn = options?.now ?? (() => Date.now())
+    this.appVersion = options?.appVersion ?? '0.1.0'
     this.paths = createPatchbayPaths(options?.dataRoot)
     this.paths.ensureBaseDirs()
     this.settings = new SettingsStore(this.paths)
@@ -379,7 +385,38 @@ export class PatchbayCore {
     this.gateway = new LocalGatewayServer({
       core: this, pairing: this.pairing, policyGuard: this.remotePolicy, settings: this.settings,
       hostEpochId: this.hostEpochId, version: options?.appVersion, staticDir: options?.gatewayStaticDir,
-      authTimeoutMs: options?.gatewayAuthTimeoutMs
+      authTimeoutMs: options?.gatewayAuthTimeoutMs,
+      onStatusChanged: (status) => {
+        const enriched = this.enrichGatewayStatus(status)
+        for (const listener of this.gatewayStatusListeners) {
+          try {
+            listener(enriched)
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      },
+      onDeviceSecurityEvent: (event) => {
+        try {
+          this.remotePolicy.writeAudit({
+            event: 'security.alert',
+            deviceId: event.deviceId,
+            deviceKind: event.deviceKind,
+            remoteAddr: event.remoteAddr,
+            allowed: true,
+            reason: event.kind
+          })
+        } catch {
+          // Never fail pairing/auth on audit write failure
+        }
+        for (const listener of this.remoteSecurityListeners) {
+          try {
+            listener(event)
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      }
     })
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
@@ -690,6 +727,35 @@ export class PatchbayCore {
     }
   }
 
+  subscribeGatewayStatusChanged(listener: (status: RemoteGatewayStatus) => void): () => void {
+    this.gatewayStatusListeners.add(listener)
+    return () => {
+      this.gatewayStatusListeners.delete(listener)
+    }
+  }
+
+  subscribeRemoteSecurityEvents(listener: (event: RemoteDeviceSecurityEvent) => void): () => void {
+    this.remoteSecurityListeners.add(listener)
+    return () => {
+      this.remoteSecurityListeners.delete(listener)
+    }
+  }
+
+  setPowerAwakeStateProvider(provider: (() => boolean) | null): void {
+    this.powerAwakeStateProvider = provider
+  }
+
+  private enrichGatewayStatus(status: RemoteGatewayStatus): RemoteGatewayStatus {
+    if (!this.powerAwakeStateProvider) return status
+    let keepAwakeActive = false
+    try {
+      keepAwakeActive = this.powerAwakeStateProvider() === true
+    } catch {
+      keepAwakeActive = false
+    }
+    return { ...status, keepAwakeActive }
+  }
+
   getActiveTaskSummary(): {
     runningCount: number
     waitingApprovalCount: number
@@ -729,20 +795,22 @@ export class PatchbayCore {
     return this.events.replayWithMeta(sessionId, afterSeq)
   }
 
-  getGatewayStatus(): RemoteGatewayStatus { return this.gateway.getStatus() }
+  getGatewayStatus(): RemoteGatewayStatus {
+    return this.enrichGatewayStatus(this.gateway.getStatus())
+  }
 
   probeTunnels(): Promise<TunnelProbeResult> {
     return this.tunnelProbe.probeAll(this.gateway.getStatus().port ?? this.settings.get().remoteGateway?.port ?? 39281)
   }
 
-  startGateway(): Promise<RemoteGatewayStatus> {
+  async startGateway(): Promise<RemoteGatewayStatus> {
     this.assertNotClosing()
-    return this.gateway.start()
+    return this.enrichGatewayStatus(await this.gateway.start())
   }
 
   async stopGateway(): Promise<RemoteGatewayStatus> {
     await this.gateway.stop()
-    return this.gateway.getStatus()
+    return this.enrichGatewayStatus(this.gateway.getStatus())
   }
 
   createPairingCode(): PairingTicketView {
@@ -781,6 +849,20 @@ export class PatchbayCore {
   async probeEnvironment(): Promise<EnvironmentProbeResult> {
     const cfg = this.settings.get()
     return this.probe.probeAll({ svnPath: cfg.svnPath })
+  }
+
+  async runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport> {
+    const cfg = this.settings.get()
+    return this.probe.runDoctorDiagnostics({
+      settingsPath: this.paths.settingsPath,
+      dataRoot: this.paths.dataRoot,
+      svnPath: cfg.svnPath,
+      appVersion: this.appVersion,
+      checkDatabase: () =>
+        this.dbClosed
+          ? { ok: false, details: ['数据库连接已关闭'] }
+          : runQuickCheckOnDatabase(this.database.db)
+    })
   }
 
   async listEngineModels(
@@ -2289,6 +2371,87 @@ export class PatchbayCore {
         (!this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn)
       ) {
         this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+      }
+    }
+  }
+
+  /**
+   * Hard-kill fallback distinct from soft `abortTurn`:
+   * terminates the underlying CLI process tree (`closeSession`), clears in-memory run locks,
+   * pending approvals & compacting locks, and emits `force-stopped` completion so desktop & remote
+   * clients release UI locks and pause follow-up queues immediately.
+   */
+  async forceStopSession(sessionId: string): Promise<void> {
+    if (this.dbClosed) return
+    const session = this.repo.getSession(sessionId)
+    if (!session) return
+    const project = this.repo.getProject(session.projectId) ?? null
+
+    this.pendingUserInputsBySession.delete(sessionId)
+    this.turnWatchdog.endTurn(sessionId)
+    this.recoverableErrorsBySession.delete(sessionId)
+
+    // Resolve and clear any lingering approval prompts immediately
+    const pendingApprovals = this.approvalsBySession.get(sessionId)
+    if (pendingApprovals && pendingApprovals.size > 0) {
+      const requestIds = [...pendingApprovals.keys()]
+      this.approvalsBySession.delete(sessionId)
+      for (const requestId of requestIds) {
+        this.emitSessionEvent(sessionId, {
+          type: 'approval.resolved',
+          requestId,
+          decision: 'deny',
+          resolvedBy: 'server',
+          resolvedAt: this.nowFn()
+        })
+      }
+    }
+
+    const turn = this.activeTurns.get(sessionId)
+    if (turn) {
+      turn.aborted = true
+      turn.settled = true
+      this.activeTurns.delete(sessionId)
+    }
+    this.compactingSessions.delete(sessionId)
+    this.turnBaselines.markInterrupted(sessionId)
+
+    const preStopDiscover = Promise.resolve(
+      this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true })
+    ).catch(() => {})
+
+    try {
+      await this.adapters[session.engine].closeSession(sessionId)
+    } catch {
+      // Force Stop continues cleaning up host locks even if the child process already exited
+    } finally {
+      await preStopDiscover
+      await this.finalizeTurnBaselines(sessionId, { interrupted: true }).catch(() => {})
+      if (turn) {
+        this.finalizeTurnOnce(
+          project,
+          sessionId,
+          turn,
+          'force-stopped',
+          turn.assistantMessageId,
+          turn.latestUsage
+        )
+      }
+      if (!this.dbClosed) {
+        this.emitSessionEvent(sessionId, {
+          type: 'warning',
+          message:
+            '已强杀会话底层进程树（Force Stop），运行锁已释放且追问队列已暂停；可继续发送新消息或 Resume 重建进程。'
+        })
+        this.emitSessionEvent(sessionId, {
+          type: 'turn.completed',
+          turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
+          stopReason: 'force-stopped',
+          usage: turn?.latestUsage
+        })
+        if (this.repo.getSession(sessionId)) {
+          this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: this.nowFn() })
+        }
       }
     }
   }

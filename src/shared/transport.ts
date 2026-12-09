@@ -33,6 +33,7 @@ import type {
   DiffMutationResult,
   DiffReviewDispatchInput,
   DiffReviewDispatchResult,
+  DoctorDiagnosticsReport,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
@@ -105,6 +106,7 @@ export interface WorkspaceSnapshot {
 export interface IPatchbayTransport {
   // Environment & Settings
   probeEnvironment(): Promise<EnvironmentProbeResult>
+  runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport>
   listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   getComposerCatalog?(input: {
     engine: EngineId
@@ -228,6 +230,7 @@ export interface IPatchbayTransport {
   addApprovalRule(input: AddApprovalRuleInput): Promise<ApprovalRule>
   removeApprovalRule(input: RemoveApprovalRuleInput): Promise<void>
   abortTurn(sessionId: string): Promise<void>
+  forceStopSession(sessionId: string): Promise<void>
   resetTurnWatchdog(sessionId: string): Promise<void>
   resumeSession(sessionId: string): Promise<SessionRuntimeInfo>
   triggerCompact(sessionId: string, reason?: string): Promise<void>

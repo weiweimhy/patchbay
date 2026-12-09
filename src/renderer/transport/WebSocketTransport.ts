@@ -903,6 +903,10 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   probeEnvironment = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['probeEnvironment']>>>('probeEnvironment')
+  runDoctorDiagnostics = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['runDoctorDiagnostics']>>>(
+      'runDoctorDiagnostics'
+    )
   listEngineModels = (
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
@@ -1074,6 +1078,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   removeApprovalRule = (input: Parameters<IPatchbayTransport['removeApprovalRule']>[0]) =>
     this.invokeRpc<void>('removeApprovalRule', input)
   abortTurn = (sessionId: string) => this.invokeRpc<void>('abortTurn', sessionId)
+  forceStopSession = (sessionId: string) => this.invokeRpc<void>('forceStopSession', sessionId)
   resetTurnWatchdog = (sessionId: string) => this.invokeRpc<void>('resetTurnWatchdog', sessionId)
   resumeSession = (sessionId: string) => {
     this.trackSession(sessionId)

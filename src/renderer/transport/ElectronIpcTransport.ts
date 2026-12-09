@@ -38,6 +38,8 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<UnwrapPromise<T>
  */
 export class ElectronIpcTransport implements IPatchbayTransport {
   probeEnvironment = () => invoke<ReturnType<IPatchbayTransport['probeEnvironment']>>('probeEnvironment')
+  runDoctorDiagnostics = () =>
+    invoke<ReturnType<IPatchbayTransport['runDoctorDiagnostics']>>('runDoctorDiagnostics')
   listEngineModels = (
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
@@ -147,6 +149,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   removeApprovalRule = (input: Parameters<IPatchbayTransport['removeApprovalRule']>[0]) =>
     invoke<void>('removeApprovalRule', input)
   abortTurn = (sessionId: string) => invoke<void>('abortTurn', sessionId)
+  forceStopSession = (sessionId: string) => invoke<void>('forceStopSession', sessionId)
   resetTurnWatchdog = (sessionId: string) => invoke<void>('resetTurnWatchdog', sessionId)
   resumeSession = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['resumeSession']>>('resumeSession', sessionId)

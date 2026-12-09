@@ -332,6 +332,59 @@ export interface EnvironmentProbeResult {
   svn: CliProbeItem
 }
 
+export type DoctorCheckSeverity = 'ok' | 'warn' | 'error'
+
+export interface DoctorCliCheckItem {
+  name: 'agy' | 'codex' | 'git' | 'svn'
+  available: boolean
+  severity: DoctorCheckSeverity
+  version: string | null
+  executablePath: string | null
+  message: string
+  upgradeHint: string
+}
+
+export interface DoctorSettingsCheckResult {
+  severity: DoctorCheckSeverity
+  exists: boolean
+  validJson: boolean
+  issues: string[]
+  summary: string
+}
+
+export interface DoctorDatabaseCheckResult {
+  severity: DoctorCheckSeverity
+  ok: boolean
+  details: string[]
+  summary: string
+}
+
+export interface DoctorStorageCheckResult {
+  severity: DoctorCheckSeverity
+  writable: boolean
+  availableBytes: number | null
+  totalBytes: number | null
+  summary: string
+}
+
+export interface DoctorDiagnosticsReport {
+  checkedAt: number
+  overallStatus: DoctorCheckSeverity
+  platform: string
+  nodeVersion: string
+  appVersion: string
+  cli: {
+    agy: DoctorCliCheckItem
+    codex: DoctorCliCheckItem
+    git: DoctorCliCheckItem
+    svn: DoctorCliCheckItem
+  }
+  settings: DoctorSettingsCheckResult
+  database: DoctorDatabaseCheckResult
+  storage: DoctorStorageCheckResult
+  redactedSummaryText: string
+}
+
 export interface AutoCompactOverride {
   enabled?: boolean
   maxTokens?: number | null

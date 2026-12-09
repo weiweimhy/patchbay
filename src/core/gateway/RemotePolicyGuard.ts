@@ -16,7 +16,7 @@ const readOnly = new Set([
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])
 const controlled = new Set([
-  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn',
+  'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn', 'forceStopSession',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
   'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'undoDiffAction', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -37,6 +37,7 @@ const hostWrites = new Set([
 ])
 const hostOnly = new Set([
   'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'pickCliHistoryFile', 'openExternalUrl',
+  'runDoctorDiagnostics',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
@@ -348,6 +349,9 @@ export class RemotePolicyGuard {
         if (Buffer.from(data, 'base64').length > 10 * 1024 * 1024) return deny('L1')
         break
       }
+      case 'forceStopSession':
+        if (typeof args[0] !== 'string' || !args[0].trim()) return deny('L1')
+        break
       case 'batchSessions':
         if (!record(input) || input.action === 'delete') return deny('L2')
         break
