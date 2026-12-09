@@ -68,7 +68,7 @@ Do not hand-edit files in this directory; re-run ``npm run sync:codex-types`` af
   if (-not $SkipTypecheck) {
     Push-Location $repoRoot
     try {
-      if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+      if ((Test-Path (Join-Path $repoRoot 'pnpm-lock.yaml')) -and (Get-Command pnpm -ErrorAction SilentlyContinue)) {
         Write-Host '[sync-codex-types] Running pnpm typecheck ...'
         & pnpm typecheck
       } else {
