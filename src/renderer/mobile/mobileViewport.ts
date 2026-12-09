@@ -69,3 +69,41 @@ export function shouldUseMobileView(input: MobileViewDecisionInput): boolean {
   if (input.stickyMobileLock) return true
   return Number.isFinite(input.viewportWidth) && input.viewportWidth < MOBILE_BREAKPOINT_PX
 }
+
+export interface VisualViewportLike {
+  height: number
+  addEventListener(type: 'resize' | 'scroll', listener: () => void): void
+  removeEventListener(type: 'resize' | 'scroll', listener: () => void): void
+}
+
+/**
+ * Tracks `window.visualViewport.height` into `--mobile-vvh` so iOS Safari / Android PWA
+ * soft keyboards smoothly shrink the shell height without obscuring the bottom composer.
+ */
+export function bindMobileVisualViewportHeight(
+  win?: { visualViewport?: VisualViewportLike | null } | null,
+  root?: { style: { setProperty(name: string, val: string): void; removeProperty(name: string): void } } | null
+): () => void {
+  const g = globalThis as {
+    window?: { visualViewport?: VisualViewportLike | null }
+    document?: { documentElement?: { style: { setProperty(name: string, val: string): void; removeProperty(name: string): void } } }
+  }
+  const targetWin = win === undefined ? g.window : win
+  const targetRoot = root === undefined ? g.document?.documentElement : root
+  const vv = targetWin?.visualViewport
+  if (!vv || !targetRoot) return () => {}
+  const sync = () => {
+    const h = Math.round(vv.height)
+    if (Number.isFinite(h) && h > 0) {
+      targetRoot.style.setProperty('--mobile-vvh', `${h}px`)
+    }
+  }
+  sync()
+  vv.addEventListener('resize', sync)
+  vv.addEventListener('scroll', sync)
+  return () => {
+    vv.removeEventListener('resize', sync)
+    vv.removeEventListener('scroll', sync)
+    targetRoot.style.removeProperty('--mobile-vvh')
+  }
+}

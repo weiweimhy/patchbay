@@ -406,24 +406,57 @@ export function shouldFlushPersistedDrafts(
   return dirty && instanceEpoch === currentEpoch
 }
 
+export const PERSISTED_BUSINESS_STORAGE_KEYS = [
+  DRAFT_STORAGE_KEY,
+  'patchbay.followUpQueues.v1',
+  'patchbay.promptStashes.v1',
+  'patchbay.sideChatThreads.v1',
+  'patchbay.diffReviewComments.v1'
+] as const
+
 /**
- * Clears all persisted composer drafts from storage and advances the draft epoch so
- * any pending debounced writes or unmounting `useSessionComposer` instances cannot
- * re-persist stale business drafts (enforcing zero business-data residue on sign-out).
+ * Clears all persisted composer drafts and business UI caches (follow-up queues,
+ * prompt stashes, side-chat bindings, diff review comments) from storage and advances
+ * the draft epoch so any pending debounced writes or unmounting instances cannot
+ * re-persist stale business data (enforcing zero business-data residue on sign-out).
  */
 export function clearPersistedDrafts(customStorage?: StorageLike | null): number {
   draftStorageEpoch += 1
   const storage = resolveStorage(customStorage)
   if (storage) {
-    try {
-      const scopedKey = resolveHostScopedStorageKey(DRAFT_STORAGE_KEY)
-      if (typeof storage.removeItem === 'function') {
-        storage.removeItem(scopedKey)
-      } else {
-        storage.setItem(scopedKey, '{}')
+    const keysToRemove = new Set<string>()
+    for (const baseKey of PERSISTED_BUSINESS_STORAGE_KEYS) {
+      keysToRemove.add(baseKey)
+      keysToRemove.add(resolveHostScopedStorageKey(baseKey))
+    }
+    const enumerable = storage as StorageLike & { length?: number; key?: (index: number) => string | null }
+    if (typeof enumerable.length === 'number' && typeof enumerable.key === 'function') {
+      try {
+        for (let i = 0; i < enumerable.length; i += 1) {
+          const k = enumerable.key(i)
+          if (!k) continue
+          if (
+            PERSISTED_BUSINESS_STORAGE_KEYS.some(
+              (baseKey) => k === baseKey || k.startsWith(`${baseKey}::`)
+            )
+          ) {
+            keysToRemove.add(k)
+          }
+        }
+      } catch {
+        // Ignore storage enumeration errors
       }
-    } catch {
-      // Ignore quota or private-mode storage errors
+    }
+    for (const key of keysToRemove) {
+      try {
+        if (typeof storage.removeItem === 'function') {
+          storage.removeItem(key)
+        } else {
+          storage.setItem(key, '{}')
+        }
+      } catch {
+        // Ignore quota or private-mode storage errors
+      }
     }
   }
   for (const listener of [...draftClearListeners]) {

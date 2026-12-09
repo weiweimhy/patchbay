@@ -9,7 +9,7 @@ import type {
   UsageTimeGranularity,
   UsageTrendBucket
 } from '@shared/types'
-import { useRemoteCapabilities } from '../stores/remoteHostStore'
+import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
@@ -106,6 +106,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 }) => {
   const { projects, sessions } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
+  const hostSessionKey = useRemoteHostStore((s) => `${s.mode}:${s.activeProfileId ?? 'local'}`)
 
   const [datePreset, setDatePreset] = useState<UsageDatePreset>('all')
   const [customFromDate, setCustomFromDate] = useState('')
@@ -135,6 +136,42 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [error, setError] = useState<string | null>(null)
 
   const requestSeqRef = useRef(0)
+  const quotaSeqRef = useRef(0)
+  const quotasLoadedRef = useRef(false)
+  const mountedRef = useRef(true)
+  const exportInFlightRef = useRef(false)
+  const hostSessionKeyRef = useRef(hostSessionKey)
+  hostSessionKeyRef.current = hostSessionKey
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+      quotaSeqRef.current += 1
+    }
+  }, [])
+
+  // Reset filters, known engine/model list, and cached report/quotas when switching remote host
+  useEffect(() => {
+    requestSeqRef.current += 1
+    quotaSeqRef.current += 1
+    quotasLoadedRef.current = false
+    setDatePreset('all')
+    setCustomFromDate('')
+    setCustomToDate('')
+    setProjectId('')
+    setEngine('')
+    setModel('')
+    setSessionId('')
+    setPage(1)
+    setReport(null)
+    setKnownEngineModels([])
+    setQuotas([])
+    setLoading(false)
+    setNotice(null)
+    setError(null)
+  }, [hostSessionKey])
 
   const projectNameById = useMemo(
     () => new Map(projects.map((p) => [p.id, p.name])),
@@ -165,21 +202,56 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     }
   }, [datePreset, customFromDate, customToDate, projectId, sessionId, engine, model, granularity, page, pageSize])
 
+  const loadQuotas = useCallback(async (forceRefresh = false) => {
+    const qSeq = ++quotaSeqRef.current
+    const hostKey = hostSessionKeyRef.current
+    try {
+      const nextQuotas = await transport.getEngineQuotas(
+        forceRefresh ? { forceRefresh: true } : undefined
+      )
+      if (!mountedRef.current || qSeq !== quotaSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
+      quotasLoadedRef.current = true
+      setQuotas(nextQuotas)
+    } catch {
+      // Quota probe failure is non-blocking; never break SQLite usage ledger rendering
+    }
+  }, [])
+
   const loadData = useCallback(
     async (forceQuotaRefresh = false) => {
       if (dateRangeError) {
+        requestSeqRef.current += 1
+        setLoading(false)
         setError(dateRangeError)
         return
       }
       const reqSeq = ++requestSeqRef.current
+      const hostKey = hostSessionKeyRef.current
       setLoading(true)
       setError(null)
+      const shouldFetchQuotas = forceQuotaRefresh || !quotasLoadedRef.current
       try {
-        const [nextReport, nextQuotas] = await Promise.all([
+        const [reportSettled, quotaSettled] = await Promise.allSettled([
           transport.getUsageReport(activeQuery),
-          transport.getEngineQuotas(forceQuotaRefresh ? { forceRefresh: true } : undefined)
+          shouldFetchQuotas
+            ? transport.getEngineQuotas(forceQuotaRefresh ? { forceRefresh: true } : undefined)
+            : Promise.resolve(null)
         ])
-        if (reqSeq !== requestSeqRef.current) return
+        if (!mountedRef.current || reqSeq !== requestSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+          return
+        }
+        if (quotaSettled.status === 'fulfilled' && quotaSettled.value !== null) {
+          quotasLoadedRef.current = true
+          setQuotas(quotaSettled.value)
+        }
+        if (reportSettled.status === 'rejected') {
+          const reason = reportSettled.reason
+          setError(reason instanceof Error ? reason.message : String(reason))
+          return
+        }
+        const nextReport = reportSettled.value
         const clampedPage = clampPageToTotal(page, pageSize, nextReport.totalRecordCount)
         if (nextReport.totalRecordCount > 0 && page > clampedPage) {
           setPage(clampedPage)
@@ -198,12 +270,13 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           }
           return [...merged.values()]
         })
-        setQuotas(nextQuotas)
       } catch (err) {
-        if (reqSeq !== requestSeqRef.current) return
+        if (!mountedRef.current || reqSeq !== requestSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+          return
+        }
         setError(err instanceof Error ? err.message : String(err))
       } finally {
-        if (reqSeq === requestSeqRef.current) {
+        if (mountedRef.current && reqSeq === requestSeqRef.current && hostKey === hostSessionKeyRef.current) {
           setLoading(false)
         }
       }
@@ -214,10 +287,16 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   useEffect(() => {
     if (!active) {
       requestSeqRef.current += 1
+      quotaSeqRef.current += 1
+      quotasLoadedRef.current = false
+      setLoading(false)
       return
     }
     void loadData()
   }, [active, loadData])
+
+  // Keep standalone quota helper available if needed without lint warning
+  void loadQuotas
 
   const mergedEngineModels = useMemo<EngineModelPair[]>(() => {
     const merged = new Map<string, EngineModelPair>()
@@ -422,16 +501,19 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   if (!active) return null
 
   const handleExport = async (format: UsageExportFormat) => {
+    if (exporting !== null || exportInFlightRef.current) return
     if (dateRangeError) {
       setError(dateRangeError)
       return
     }
+    exportInFlightRef.current = true
     setExporting(format)
     setError(null)
     setNotice(null)
     try {
       const saveToDisk = caps.canSaveExportToHostDisk
       const res = await transport.exportUsageReport(activeQuery, format, saveToDisk)
+      if (!mountedRef.current) return
       if (!saveToDisk) {
         const mimeType =
           format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
@@ -442,6 +524,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           )
         } else {
           const copied = await copyToClipboard(res.content)
+          if (!mountedRef.current) return
           if (copied) {
             setNotice(
               `已复制 ${res.rowCount} 条 ${format.toUpperCase()} 账单记录到剪贴板（浏览器下载不可用时的降级方案）`
@@ -456,9 +539,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
         setNotice(`已取消保存（当前筛选共 ${res.rowCount} 条可导出记录）`)
       }
     } catch (err) {
-      setError(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+      if (mountedRef.current) {
+        setError(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+      }
     } finally {
-      setExporting(null)
+      exportInFlightRef.current = false
+      if (mountedRef.current) {
+        setExporting(null)
+      }
     }
   }
 

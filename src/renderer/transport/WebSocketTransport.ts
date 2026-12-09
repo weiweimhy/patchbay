@@ -1052,7 +1052,7 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   // ---------------- IPatchbayTransport Implementation ----------------
 
-  probeEnvironment = () =>
+  probeEnvironment = (_options?: Parameters<IPatchbayTransport['probeEnvironment']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['probeEnvironment']>>>('probeEnvironment')
   runDoctorDiagnostics = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['runDoctorDiagnostics']>>>(

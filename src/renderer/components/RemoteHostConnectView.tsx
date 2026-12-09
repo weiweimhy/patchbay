@@ -3,8 +3,10 @@ import { Check, Laptop, RefreshCw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteHostStore } from '../stores/remoteHostStore'
+import { pushToast } from '../stores/toastStore'
 import { getActiveTransport } from '../transport/ElectronIpcTransport'
 import { WebSocketTransport } from '../transport/WebSocketTransport'
+import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   completeRemoteHostBaseUrl,
   deriveHostConnectionBanner,
@@ -60,6 +62,18 @@ export const RemoteHostConnectView: React.FC = () => {
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null)
   const [editingAliasDraft, setEditingAliasDraft] = useState('')
   const baseUrlInputRef = useRef<HTMLInputElement | null>(null)
+  const mountedRef = useRef(true)
+  const submitInFlightRef = useRef(false)
+  const removeInFlightRef = useRef(false)
+  const switchInFlightRef = useRef(false)
+  const renameComposingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const codeValidation = useMemo(() => getPairingCodeValidationState(codeInput), [codeInput])
   const pairingCodeReady = isValidPairingCode(codeInput)
@@ -73,6 +87,15 @@ export const RemoteHostConnectView: React.FC = () => {
     setShowQrPaste(false)
     setQrPasteInput('')
   }, [connectViewOpen])
+
+  // Register inline rename cancel on LIFO modalEscapeStack so Esc exits rename before closing modal
+  useEffect(() => {
+    if (!connectViewOpen || editingAliasId === null) return
+    return pushModalEscape(() => {
+      setEditingAliasId(null)
+      setEditingAliasDraft('')
+    })
+  }, [connectViewOpen, editingAliasId])
 
   if (!connectViewOpen) return null
 
@@ -95,6 +118,7 @@ export const RemoteHostConnectView: React.FC = () => {
 
   const handleSubmitPair = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (busy || submitInFlightRef.current) return
     setLocalErr(null)
     setLocalMsg(null)
     clearError()
@@ -114,19 +138,45 @@ export const RemoteHostConnectView: React.FC = () => {
       setLocalErr('请输入本副机设备名称（用于主机设备列表与审计溯源）。')
       return
     }
-    const created = await pairAndConnect({
-      alias: aliasInput,
-      baseUrl: completedUrl,
-      code: codeInput,
-      deviceName: deviceNameInput.trim(),
-      onPaired: () => {
+    submitInFlightRef.current = true
+    try {
+      const created = await pairAndConnect({
+        alias: aliasInput,
+        baseUrl: completedUrl,
+        code: codeInput,
+        deviceName: deviceNameInput.trim(),
+        onPaired: () => {
+          if (mountedRef.current) {
+            setCodeInput('')
+          }
+        }
+      })
+      if (created && mountedRef.current) {
+        setAliasInput('')
+        setBaseUrlInput('')
         setCodeInput('')
       }
-    })
-    if (created) {
-      setAliasInput('')
-      setBaseUrlInput('')
-      setCodeInput('')
+    } catch (err) {
+      if (mountedRef.current) {
+        setLocalErr(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      submitInFlightRef.current = false
+    }
+  }
+
+  const handleSwitchToLocal = async (notice: string) => {
+    if (busy || switchInFlightRef.current) return
+    switchInFlightRef.current = true
+    setLocalErr(null)
+    try {
+      await switchToLocal(notice)
+    } catch (err) {
+      if (mountedRef.current) {
+        setLocalErr(`切回本地工作台失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      switchInFlightRef.current = false
     }
   }
 
@@ -147,27 +197,37 @@ export const RemoteHostConnectView: React.FC = () => {
   }
 
   const handleRemoveProfile = async (p: SavedRemoteHostProfile, isCurrent: boolean) => {
-    const ok = await confirmAction({
-      title: '移除已保存的远程主机',
-      message: `确定从本机移除远程主机「${p.alias}」吗？`,
-      details: isCurrent
-        ? [
-            `地址：${p.baseUrl}`,
-            '该主机当前处于连接状态，移除后将立即断开远程会话并切回本地工作台。',
-            '此操作仅删除本副机保存的别名与设备 Token，不影响主力机数据。'
-          ]
-        : [
-            `地址：${p.baseUrl}`,
-            '此操作仅删除本副机保存的别名与设备 Token，后续如需连接需在主力机重新生成配对码。'
-          ],
-      confirmLabel: '确认移除',
-      tone: 'danger'
-    })
-    if (!ok) return
-    if (editingAliasId === p.id) {
-      cancelRename()
+    if (busy || removeInFlightRef.current) return
+    removeInFlightRef.current = true
+    try {
+      const ok = await confirmAction({
+        title: '移除已保存的远程主机',
+        message: `确定从本机移除远程主机「${p.alias}」吗？`,
+        details: isCurrent
+          ? [
+              `地址：${p.baseUrl}`,
+              '该主机当前处于连接状态，移除后将立即断开远程会话并切回本地工作台。',
+              '此操作仅删除本副机保存的别名与设备 Token，不影响主力机数据。'
+            ]
+          : [
+              `地址：${p.baseUrl}`,
+              '此操作仅删除本副机保存的别名与设备 Token，后续如需连接需在主力机重新生成配对码。'
+            ],
+        confirmLabel: '确认移除',
+        tone: 'danger'
+      })
+      if (!ok || !mountedRef.current) return
+      if (editingAliasId === p.id) {
+        cancelRename()
+      }
+      await removeProfile(p.id)
+    } catch (err) {
+      if (mountedRef.current) {
+        setLocalErr(`移除远程主机失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      removeInFlightRef.current = false
     }
-    await removeProfile(p.id)
   }
 
   return (
@@ -194,7 +254,7 @@ export const RemoteHostConnectView: React.FC = () => {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void switchToLocal('已切回本机工作台。')}
+              onClick={() => void handleSwitchToLocal('已切回本机工作台。')}
             >
               切回本地工作台
             </button>
@@ -294,7 +354,20 @@ export const RemoteHostConnectView: React.FC = () => {
                               value={editingAliasDraft}
                               aria-label="编辑远程主机别名"
                               onChange={(e) => setEditingAliasDraft(e.target.value)}
+                              onCompositionStart={() => {
+                                renameComposingRef.current = true
+                              }}
+                              onCompositionEnd={() => {
+                                renameComposingRef.current = false
+                              }}
                               onKeyDown={(e) => {
+                                if (
+                                  e.nativeEvent.isComposing ||
+                                  e.keyCode === 229 ||
+                                  renameComposingRef.current
+                                ) {
+                                  return
+                                }
                                 if (e.key === 'Enter') {
                                   e.preventDefault()
                                   e.stopPropagation()
@@ -350,7 +423,7 @@ export const RemoteHostConnectView: React.FC = () => {
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void switchToLocal('已断开远程主机并切回本地工作台。')}
+                          onClick={() => void handleSwitchToLocal('已断开远程主机并切回本地工作台。')}
                         >
                           断开切本地
                         </button>
@@ -582,6 +655,17 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
     }
   }
 
+  const handleSafeSwitchToLocal = async (notice: string) => {
+    try {
+      await switchToLocal(notice)
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        message: `切回本地工作台失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    }
+  }
+
   const hostLabel = activeProfile?.alias ?? connectionState?.deviceName ?? '远程主机'
   const hostTooltip = connectionState?.baseUrl
     ? `${hostLabel} (${connectionState.baseUrl})`
@@ -630,11 +714,11 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
               <button type="button" disabled={actionsDisabled} onClick={openConnectView}>
                 切换远程主机
               </button>
-              <button
+                <button
                 type="button"
                 className="primary"
                 disabled={actionsDisabled}
-                onClick={() => void switchToLocal('已切回本地工作台。')}
+                onClick={() => void handleSafeSwitchToLocal('已切回本地工作台。')}
               >
                 切回本地工作台
               </button>
@@ -698,7 +782,7 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
               <button
                 type="button"
                 disabled={actionsDisabled}
-                onClick={() => void switchToLocal('主机暂不可达，已切回本地工作台。')}
+                onClick={() => void handleSafeSwitchToLocal('主机暂不可达，已切回本地工作台。')}
               >
                 切回本地工作台
               </button>

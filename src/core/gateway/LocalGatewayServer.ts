@@ -409,6 +409,8 @@ export class LocalGatewayServer {
         data = await core.respondApprovalFromRemote(input as Parameters<PatchbayCore['respondApproval']>[0], conn.device!.id)
       } else if (method === 'getSettings') {
         data = policyGuard.redactSettings(core.getSettings())
+      } else if (method === 'probeEnvironment') {
+        data = await core.probeEnvironment()
       } else {
         this.validateVcsOperands(method, args)
         if ((method === 'sendPrompt' || method === 'steerSession') && input.attachments != null) {

@@ -184,7 +184,28 @@ export function validatePluginEntryInput(rawEntry: string): PluginEntryValidatio
     if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
       return { valid: false, error: `禁止加载远程主机的 file:// 路径：${parsed.hostname}` }
     }
-    const cleanPath = decodeURIComponent(parsed.pathname || '')
+    const rawPathname = parsed.pathname || ''
+    if (/^\/{2,}/.test(rawPathname)) {
+      return {
+        valid: false,
+        error: '禁止使用远程 UNC 网络路径，仅允许本机绝对路径的 .html/.htm 文件。'
+      }
+    }
+    let cleanPath: string
+    try {
+      cleanPath = decodeURIComponent(rawPathname)
+    } catch {
+      return {
+        valid: false,
+        error: 'file:// 入口 URL 包含无效的百分号编码（请检查 % 转义格式）。'
+      }
+    }
+    if (/^\/{2,}|^\/?\\\\/.test(cleanPath)) {
+      return {
+        valid: false,
+        error: '禁止使用远程 UNC 网络路径，仅允许本机绝对路径的 .html/.htm 文件。'
+      }
+    }
     if (!LOCAL_HTML_EXT_REGEX.test(cleanPath)) {
       return { valid: false, error: 'file:// 入口仅允许 .html 或 .htm 文件。' }
     }

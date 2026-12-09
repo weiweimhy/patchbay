@@ -37,7 +37,8 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<UnwrapPromise<T>
  * All UI stores and components depend only on IPatchbayTransport so P4 can swap in WebSocketTransport.
  */
 export class ElectronIpcTransport implements IPatchbayTransport {
-  probeEnvironment = () => invoke<ReturnType<IPatchbayTransport['probeEnvironment']>>('probeEnvironment')
+  probeEnvironment = (options?: Parameters<IPatchbayTransport['probeEnvironment']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['probeEnvironment']>>('probeEnvironment', options)
   runDoctorDiagnostics = () =>
     invoke<ReturnType<IPatchbayTransport['runDoctorDiagnostics']>>('runDoctorDiagnostics')
   listEngineModels = (

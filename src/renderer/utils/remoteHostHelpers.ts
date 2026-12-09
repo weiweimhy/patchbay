@@ -11,6 +11,7 @@ import type {
 
 export const REMOTE_HOST_PROFILES_STORAGE_KEY = 'patchbay.remote.hostProfiles.v1'
 export const MAX_SAVED_REMOTE_HOSTS = 12
+export const PAIR_EXCHANGE_TIMEOUT_MS = 12_000
 
 const PAIRING_CODE_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}$/
 const PAIRING_CODE_ALLOWED_CHARS_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]*$/
@@ -68,6 +69,7 @@ export interface ExchangePairingInput {
   deviceName: string
   deviceKind?: RemoteDeviceKind
   fetchImpl?: typeof fetch
+  timeoutMs?: number
 }
 
 export interface SavedRemoteHostProfile {
@@ -293,12 +295,21 @@ export async function exchangePairingCode(input: ExchangePairingInput, desktopPa
     throw new Error('当前环境缺少 fetch 实现，无法发起配对请求')
   }
 
+  const timeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? Math.floor(input.timeoutMs)
+      : PAIR_EXCHANGE_TIMEOUT_MS
+
   const endpoint = `${baseUrl}/api/pair/exchange`
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let timedOut = false
   let response: Response
   try {
-    response = await doFetch(endpoint, {
+    const fetchPromise = doFetch(endpoint, {
       method: 'POST',
       redirect: 'error',
+      signal: controller?.signal,
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store'
@@ -309,10 +320,36 @@ export async function exchangePairingCode(input: ExchangePairingInput, desktopPa
         deviceKind
       })
     })
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        try {
+          controller?.abort()
+        } catch {
+          // Ignore abort errors
+        }
+        reject(
+          new Error(
+            `连接主机网关超时（${Math.max(1, Math.round(timeoutMs / 1000))}s），请检查隧道地址或网络连通性。`
+          )
+        )
+      }, timeoutMs)
+    })
+    response = await Promise.race([fetchPromise, timeoutPromise])
   } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `连接主机网关超时（${Math.max(1, Math.round(timeoutMs / 1000))}s），请检查隧道地址或网络连通性。`
+      )
+    }
     throw new Error(
       `无法连接主机网关（${baseUrl}）：${err instanceof Error ? err.message : String(err)}`
     )
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
   }
 
   if (response.status === 429) {

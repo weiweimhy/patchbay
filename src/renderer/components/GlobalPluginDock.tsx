@@ -375,6 +375,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   const [pinned, setPinned] = useState(true)
   const [activateOnSave, setActivateOnSave] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [idleSaving, setIdleSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [idleInput, setIdleInput] = useState(autoHibernateMinutes ? String(autoHibernateMinutes) : '')
   const [idleError, setIdleError] = useState<string | null>(null)
@@ -383,6 +384,8 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   const formBoxRef = useRef<HTMLFormElement | null>(null)
   const nameInputRef = useRef<HTMLInputElement | null>(null)
   const settingsMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+  const actionInFlightRef = useRef(false)
 
   const scrollToForm = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -424,7 +427,9 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   pluginsRef.current = plugins
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (settingsMsgTimerRef.current) {
         clearTimeout(settingsMsgTimerRef.current)
         settingsMsgTimerRef.current = null
@@ -504,18 +509,23 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   )
 
   const handleRequestClose = useCallback(async () => {
-    if (submitting) return
-    if (isFormDirty) {
-      const discard = await confirmAction({
-        title: '放弃未保存的插件更改？',
-        message: '当前插件管理弹窗中有尚未保存的编辑内容或休眠策略更改，关闭后将丢失。',
-        confirmLabel: '放弃并关闭',
-        cancelLabel: '继续编辑',
-        tone: 'danger'
-      })
-      if (!discard) return
+    if (submitting || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    try {
+      if (isFormDirty) {
+        const discard = await confirmAction({
+          title: '放弃未保存的插件更改？',
+          message: '当前插件管理弹窗中有尚未保存的编辑内容或休眠策略更改，关闭后将丢失。',
+          confirmLabel: '放弃并关闭',
+          cancelLabel: '继续编辑',
+          tone: 'danger'
+        })
+        if (!discard || !mountedRef.current) return
+      }
+      onClose()
+    } finally {
+      actionInFlightRef.current = false
     }
-    onClose()
   }, [submitting, isFormDirty, onClose])
 
   if (!open) return null
@@ -526,33 +536,100 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
   const activeCount = Object.values(runtimeStates).filter((s) => s.status === 'active').length
 
   const handleBrowseHtml = async () => {
-    const picked = await pickHtmlFile()
-    if (picked) {
-      setEntryUrlOrPath(picked)
-      if (!name.trim()) {
-        const base = picked.split(/[\\/]/).pop()?.replace(/\.html?$/i, '') ?? ''
-        if (base) setName(base)
+    if (submitting || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    try {
+      const picked = await pickHtmlFile()
+      if (!mountedRef.current) return
+      if (picked) {
+        setEntryUrlOrPath(picked)
+        if (!name.trim()) {
+          const base = picked.split(/[\\/]/).pop()?.replace(/\.html?$/i, '') ?? ''
+          if (base) setName(base)
+        }
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        setFormError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
     }
   }
 
   const handleDeletePlugin = async (plugin: GlobalPlugin) => {
-    const confirmed = await confirmAction({
-      title: '删除全局插件',
-      message: `确定删除全局插件「${plugin.name}」吗？`,
-      details: [plugin.entryUrlOrPath, '删除后将立即释放其独立沙箱进程并移除配置。'],
-      confirmLabel: '确认删除',
-      tone: 'danger'
-    })
-    if (!confirmed) return
-    if (formMode === 'edit' && formTargetId === plugin.id) {
-      startCreate()
+    if (submitting || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    try {
+      const confirmed = await confirmAction({
+        title: '删除全局插件',
+        message: `确定删除全局插件「${plugin.name}」吗？`,
+        details: [plugin.entryUrlOrPath, '删除后将立即释放其独立沙箱进程并移除配置。'],
+        confirmLabel: '确认删除',
+        tone: 'danger'
+      })
+      if (!confirmed || !mountedRef.current) return
+      setFormError(null)
+      await deletePlugin(plugin.id)
+      if (!mountedRef.current) return
+      if (formMode === 'edit' && formTargetId === plugin.id) {
+        startCreate()
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setFormError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
     }
-    await deletePlugin(plugin.id)
+  }
+
+  const handleWakePlugin = async (pluginId: string) => {
+    if (submitting || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    try {
+      if (isFormDirty) {
+        const discard = await confirmAction({
+          title: '放弃未保存的插件更改并唤醒？',
+          message: '当前插件管理弹窗中有尚未保存的编辑内容或休眠策略更改，唤醒插件将关闭弹窗并丢失这些修改。',
+          confirmLabel: '放弃并唤醒',
+          cancelLabel: '继续编辑',
+          tone: 'danger'
+        })
+        if (!discard || !mountedRef.current) return
+      }
+      setFormError(null)
+      await activatePlugin(pluginId)
+      if (mountedRef.current) {
+        onClose()
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setFormError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+    }
+  }
+
+  const handleRowAction = async (fn: () => Promise<unknown>) => {
+    if (submitting || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    setFormError(null)
+    try {
+      await fn()
+    } catch (err) {
+      if (mountedRef.current) {
+        setFormError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+    }
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitting || actionInFlightRef.current) return
     setFormError(null)
     if (!name.trim()) {
       setFormError('请输入插件名称。')
@@ -564,6 +641,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
       return
     }
 
+    actionInFlightRef.current = true
     setSubmitting(true)
     try {
       if (formMode === 'edit' && formTargetId) {
@@ -574,7 +652,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
           enabled,
           pinned
         })
-        startCreate()
+        if (mountedRef.current) startCreate()
       } else {
         await createPlugin(
           {
@@ -586,22 +664,38 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
           },
           activateOnSave
         )
-        startCreate()
+        if (mountedRef.current) startCreate()
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setFormError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setSubmitting(false)
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 
   const handleMove = async (index: number, delta: -1 | 1) => {
+    if (submitting || actionInFlightRef.current) return
     const targetIndex = index + delta
     if (targetIndex < 0 || targetIndex >= sortedPlugins.length) return
-    const ids = sortedPlugins.map((p) => p.id)
-    const [moved] = ids.splice(index, 1)
-    ids.splice(targetIndex, 0, moved)
-    await reorderPlugins(ids)
+    actionInFlightRef.current = true
+    setFormError(null)
+    try {
+      const ids = sortedPlugins.map((p) => p.id)
+      const [moved] = ids.splice(index, 1)
+      ids.splice(targetIndex, 0, moved)
+      await reorderPlugins(ids)
+    } catch (err) {
+      if (mountedRef.current) {
+        setFormError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+    }
   }
 
   const showTimedSettingsMsg = (msg: string) => {
@@ -611,29 +705,49 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
     setSettingsMsg(msg)
     settingsMsgTimerRef.current = setTimeout(() => {
       settingsMsgTimerRef.current = null
-      setSettingsMsg(null)
+      if (mountedRef.current) {
+        setSettingsMsg(null)
+      }
     }, 2800)
   }
 
   const handleSaveIdleSetting = async () => {
+    if (submitting || idleSaving || actionInFlightRef.current) return
     setIdleError(null)
     const trimmed = idleInput.trim()
-    if (!trimmed) {
-      await setAutoHibernateMinutes(null)
-      showTimedSettingsMsg('已关闭后台闲置自动休眠')
-      return
+    let nextMinutes: number | null = null
+    if (trimmed) {
+      if (!/^\d+$/.test(trimmed)) {
+        setIdleError('闲置自动休眠分钟数须为正整数（或留空禁用）。')
+        return
+      }
+      const num = Number.parseInt(trimmed, 10)
+      if (!Number.isFinite(num) || num < 1 || num > 1440) {
+        setIdleError('闲置自动休眠分钟数须在 1–1440 分钟之间（或留空禁用）。')
+        return
+      }
+      nextMinutes = num
     }
-    if (!/^\d+$/.test(trimmed)) {
-      setIdleError('闲置自动休眠分钟数须为正整数（或留空禁用）。')
-      return
+    actionInFlightRef.current = true
+    setIdleSaving(true)
+    try {
+      await setAutoHibernateMinutes(nextMinutes)
+      if (!mountedRef.current) return
+      showTimedSettingsMsg(
+        nextMinutes === null
+          ? '已关闭后台闲置自动休眠'
+          : `已保存：后台非聚焦插件闲置 ${nextMinutes} 分钟后自动休眠`
+      )
+    } catch (err) {
+      if (mountedRef.current) {
+        setIdleError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setIdleSaving(false)
+      }
     }
-    const num = Number.parseInt(trimmed, 10)
-    if (!Number.isFinite(num) || num < 1 || num > 1440) {
-      setIdleError('闲置自动休眠分钟数须在 1–1440 分钟之间（或留空禁用）。')
-      return
-    }
-    await setAutoHibernateMinutes(num)
-    showTimedSettingsMsg(`已保存：后台非聚焦插件闲置 ${num} 分钟后自动休眠`)
   }
 
   return (
@@ -739,7 +853,8 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                           <button
                             type="button"
                             title="休眠并卸载 <webview> 释放进程"
-                            onClick={() => void hibernatePlugin(plugin.id)}
+                            disabled={submitting}
+                            onClick={() => void handleRowAction(() => hibernatePlugin(plugin.id))}
                           >
                             休眠
                           </button>
@@ -747,10 +862,8 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                           <button
                             type="button"
                             title="唤醒并打开插件"
-                            onClick={() => {
-                              void activatePlugin(plugin.id)
-                              onClose()
-                            }}
+                            disabled={submitting}
+                            onClick={() => void handleWakePlugin(plugin.id)}
                           >
                             唤醒
                           </button>
@@ -758,20 +871,29 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                       <button
                         type="button"
                         title={plugin.pinned ? '取消固定到右侧栏' : '固定到右侧栏'}
-                        onClick={() => void updatePlugin(plugin.id, { pinned: !plugin.pinned })}
+                        disabled={submitting}
+                        onClick={() =>
+                          void handleRowAction(() => updatePlugin(plugin.id, { pinned: !plugin.pinned }))
+                        }
                       >
                         {plugin.pinned ? <Pin size={13} /> : <PinOff size={13} />}
                       </button>
                       <button
                         type="button"
                         title={plugin.enabled ? '禁用插件' : '启用插件'}
-                        onClick={() => void updatePlugin(plugin.id, { enabled: !plugin.enabled })}
+                        disabled={submitting}
+                        onClick={() =>
+                          void handleRowAction(() =>
+                            updatePlugin(plugin.id, { enabled: !plugin.enabled })
+                          )
+                        }
                       >
                         {plugin.enabled ? '禁用' : '启用'}
                       </button>
                       <button
                         type="button"
                         title="编辑插件"
+                        disabled={submitting}
                         onClick={() => startEdit(plugin, true)}
                       >
                         <Pencil size={13} />
@@ -780,6 +902,7 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                         type="button"
                         className="danger"
                         title="删除插件"
+                        disabled={submitting}
                         onClick={() => void handleDeletePlugin(plugin)}
                       >
                         <Trash2 size={13} />
@@ -964,20 +1087,24 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
                 placeholder="留空禁用"
               />
             </label>
-            <button type="button" onClick={() => void handleSaveIdleSetting()}>
-              保存休眠策略
+            <button
+              type="button"
+              disabled={submitting || idleSaving}
+              onClick={() => void handleSaveIdleSetting()}
+            >
+              {idleSaving ? '保存中...' : '保存休眠策略'}
             </button>
             <button
               type="button"
-              disabled={activeCount === 0}
-              onClick={() => void hibernateAllPlugins(false)}
+              disabled={submitting || activeCount === 0}
+              onClick={() => void handleRowAction(() => hibernateAllPlugins(false))}
             >
               一键休眠全部（{activeCount}）
             </button>
             <button
               type="button"
-              disabled={dockWidth === PLUGIN_DOCK_DEFAULT_WIDTH}
-              onClick={() => void setWidth(PLUGIN_DOCK_DEFAULT_WIDTH, true)}
+              disabled={submitting || dockWidth === PLUGIN_DOCK_DEFAULT_WIDTH}
+              onClick={() => void handleRowAction(() => setWidth(PLUGIN_DOCK_DEFAULT_WIDTH, true))}
             >
               重置宽度（当前 {dockWidth}px）
             </button>

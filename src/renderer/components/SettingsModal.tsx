@@ -70,7 +70,7 @@ import type {
 import { confirmAction } from '../stores/dialogStore'
 import { useLayoutStore } from '../stores/layoutStore'
 import { useChatStore } from '../stores/chatStore'
-import { useRemoteCapabilities } from '../stores/remoteHostStore'
+import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { useWorkspaceStore, type SettingsTabId } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
@@ -213,6 +213,7 @@ export const SettingsModal: React.FC = () => {
   const loadEngineModels = useChatStore((s) => s.loadEngineModels)
   const caps = useRemoteCapabilities()
   const isReadOnlyRemote = !caps.canModifyHostSettings
+  const hostSessionKey = useRemoteHostStore((s) => `${s.mode}:${s.activeProfileId ?? 'local'}`)
 
   // Search & section jump state
   const [searchQuery, setSearchQuery] = useState('')
@@ -331,9 +332,32 @@ export const SettingsModal: React.FC = () => {
   const wasOpenRef = useRef(false)
   const activeNavRef = useRef<HTMLButtonElement | null>(null)
   const saveMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+  const cacheStatsSeqRef = useRef(0)
+  const backupSeqRef = useRef(0)
+  const ideSeqRef = useRef(0)
+  const doctorSeqRef = useRef(0)
+  const doctorAttemptedRef = useRef(false)
+  const saveInFlightRef = useRef(false)
+  const backupActionInFlightRef = useRef(false)
+  const cleanupInFlightRef = useRef(false)
+  const ruleActionInFlightRef = useRef(false)
+  const navConfirmInFlightRef = useRef(false)
+  const browseInFlightRef = useRef(false)
+  const svnVerifyInFlightRef = useRef(false)
+  const projectDefaultsInFlightRef = useRef(false)
+  const ruleComposingRef = useRef(false)
+  const hostSessionKeyRef = useRef(hostSessionKey)
+  hostSessionKeyRef.current = hostSessionKey
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      cacheStatsSeqRef.current += 1
+      backupSeqRef.current += 1
+      ideSeqRef.current += 1
+      doctorSeqRef.current += 1
       if (saveMsgTimerRef.current) {
         clearTimeout(saveMsgTimerRef.current)
         saveMsgTimerRef.current = null
@@ -348,6 +372,28 @@ export const SettingsModal: React.FC = () => {
       }
     }
   }, [])
+
+  // Invalidate in-flight probes/stats and reset host-scoped cached results when switching host
+  useEffect(() => {
+    cacheStatsSeqRef.current += 1
+    backupSeqRef.current += 1
+    ideSeqRef.current += 1
+    doctorSeqRef.current += 1
+    doctorAttemptedRef.current = false
+    setDoctorReport(null)
+    setDoctorError(null)
+    setDoctorLoading(false)
+    setCacheStats(null)
+    setCacheError(null)
+    setCacheLoading(false)
+    setBackupStatus(null)
+    setBackupList([])
+    setBackupLoading(false)
+    setIdePresets([])
+    setProbingIde(false)
+    setSvnVerifyNotice(null)
+    setIdeTestResult(null)
+  }, [hostSessionKey])
 
   const restorePersistedAppearancePreview = useCallback(() => {
     if (!settings?.appearance) return
@@ -507,7 +553,15 @@ export const SettingsModal: React.FC = () => {
   }, [selectedProjectForDefaults, projectDefaultEngine, projectDefaultModel, projectDefaultMode])
 
   const handleSaveProjectDefaults = useCallback(async () => {
-    if (!selectedProjectForDefaults || isReadOnlyRemote || savingProjectDefaults) return
+    if (
+      !selectedProjectForDefaults ||
+      isReadOnlyRemote ||
+      savingProjectDefaults ||
+      projectDefaultsInFlightRef.current
+    ) {
+      return
+    }
+    projectDefaultsInFlightRef.current = true
     setSavingProjectDefaults(true)
     setProjectDefaultsFeedback(null)
     try {
@@ -516,17 +570,22 @@ export const SettingsModal: React.FC = () => {
         defaultModel: projectDefaultModel.trim() || null,
         defaultMode: projectDefaultMode === 'inherit' ? null : projectDefaultMode
       })
+      if (!mountedRef.current) return
       setProjectDefaultsFeedback({
         ok: true,
         text: `已保存「${selectedProjectForDefaults.name}」默认会话配置`
       })
     } catch (err) {
+      if (!mountedRef.current) return
       setProjectDefaultsFeedback({
         ok: false,
         text: `保存项目默认配置失败：${err instanceof Error ? err.message : String(err)}`
       })
     } finally {
-      setSavingProjectDefaults(false)
+      projectDefaultsInFlightRef.current = false
+      if (mountedRef.current) {
+        setSavingProjectDefaults(false)
+      }
     }
   }, [
     selectedProjectForDefaults,
@@ -539,19 +598,31 @@ export const SettingsModal: React.FC = () => {
   ])
 
   const loadCacheStats = useCallback(async () => {
+    const reqSeq = ++cacheStatsSeqRef.current
+    const hostKey = hostSessionKeyRef.current
     setCacheLoading(true)
     setCacheError(null)
     try {
       const stats = await transport.getCacheStats()
+      if (!mountedRef.current || reqSeq !== cacheStatsSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setCacheStats(stats)
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== cacheStatsSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setCacheError(err instanceof Error ? err.message : String(err))
     } finally {
-      setCacheLoading(false)
+      if (mountedRef.current && reqSeq === cacheStatsSeqRef.current && hostKey === hostSessionKeyRef.current) {
+        setCacheLoading(false)
+      }
     }
   }, [])
 
   const loadBackupData = useCallback(async () => {
+    const reqSeq = ++backupSeqRef.current
+    const hostKey = hostSessionKeyRef.current
     if (isReadOnlyRemote) {
       setBackupStatus(null)
       setBackupList([])
@@ -564,27 +635,42 @@ export const SettingsModal: React.FC = () => {
         transport.getBackupStatus(),
         transport.listBackups()
       ])
+      if (!mountedRef.current || reqSeq !== backupSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setBackupStatus(status)
       setBackupList(list)
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== backupSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setBackupNotice({
         ok: false,
         text: `加载备份状态失败：${err instanceof Error ? err.message : String(err)}`
       })
     } finally {
-      setBackupLoading(false)
+      if (mountedRef.current && reqSeq === backupSeqRef.current && hostKey === hostSessionKeyRef.current) {
+        setBackupLoading(false)
+      }
     }
   }, [isReadOnlyRemote])
 
   const refreshIdePresets = useCallback(async () => {
+    const reqSeq = ++ideSeqRef.current
+    const hostKey = hostSessionKeyRef.current
     setProbingIde(true)
     try {
       const list = await transport.listExternalIdePresets()
+      if (!mountedRef.current || reqSeq !== ideSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setIdePresets(list)
     } catch {
       // Ignore probe error in restricted test environments
     } finally {
-      setProbingIde(false)
+      if (mountedRef.current && reqSeq === ideSeqRef.current && hostKey === hostSessionKeyRef.current) {
+        setProbingIde(false)
+      }
     }
   }, [])
 
@@ -592,12 +678,21 @@ export const SettingsModal: React.FC = () => {
     setProbingCli(true)
     try {
       await refreshProbe()
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setProbingCli(false)
+      if (mountedRef.current) {
+        setProbingCli(false)
+      }
     }
   }, [refreshProbe])
 
   const runDoctorCheck = useCallback(async () => {
+    const reqSeq = ++doctorSeqRef.current
+    const hostKey = hostSessionKeyRef.current
+    doctorAttemptedRef.current = true
     if (isReadOnlyRemote) {
       setDoctorReport(null)
       setDoctorError(null)
@@ -608,11 +703,19 @@ export const SettingsModal: React.FC = () => {
     setDoctorError(null)
     try {
       const report = await transport.runDoctorDiagnostics()
+      if (!mountedRef.current || reqSeq !== doctorSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setDoctorReport(report)
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== doctorSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
       setDoctorError(err instanceof Error ? err.message : String(err))
     } finally {
-      setDoctorLoading(false)
+      if (mountedRef.current && reqSeq === doctorSeqRef.current && hostKey === hostSessionKeyRef.current) {
+        setDoctorLoading(false)
+      }
     }
   }, [isReadOnlyRemote])
 
@@ -627,20 +730,27 @@ export const SettingsModal: React.FC = () => {
     if (doctorCopyTimerRef.current) clearTimeout(doctorCopyTimerRef.current)
     doctorCopyTimerRef.current = setTimeout(() => {
       doctorCopyTimerRef.current = null
-      setDoctorCopied(false)
+      if (mountedRef.current) {
+        setDoctorCopied(false)
+      }
     }, 1800)
   }, [doctorReport])
 
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'workbench' || isReadOnlyRemote) return
-    if (!doctorReport && !doctorLoading) {
+    if (!doctorReport && !doctorLoading && !doctorError && !doctorAttemptedRef.current) {
       void runDoctorCheck()
     }
-  }, [settingsOpen, settingsTab, isReadOnlyRemote, doctorReport, doctorLoading, runDoctorCheck])
+  }, [settingsOpen, settingsTab, isReadOnlyRemote, doctorReport, doctorLoading, doctorError, runDoctorCheck])
 
   useEffect(() => {
     if (!settingsOpen || !settings) {
       wasOpenRef.current = false
+      doctorAttemptedRef.current = false
+      cacheStatsSeqRef.current += 1
+      backupSeqRef.current += 1
+      ideSeqRef.current += 1
+      doctorSeqRef.current += 1
       setRemoteGatewayDirty(false)
       setSearchQuery('')
       setHighlightedSectionId(null)
@@ -878,7 +988,8 @@ export const SettingsModal: React.FC = () => {
     return isSettingsDraftDirty(baselineDraft, currentDraft)
   }, [baselineDraft, currentDraft, isReadOnlyRemote])
 
-  const hasAnyDirty = isDirty || (!isReadOnlyRemote && remoteGatewayDirty)
+  const hasAnyDirty =
+    isDirty || (!isReadOnlyRemote && (remoteGatewayDirty || isProjectDefaultsDirty))
 
   const maxTokensCheck = useMemo(() => validateAutoCompactMaxTokens(maxTokens), [maxTokens])
   const contextRatioCheck = useMemo(() => validateAutoCompactRatioPct(contextRatio), [contextRatio])
@@ -958,7 +1069,7 @@ export const SettingsModal: React.FC = () => {
   }, [])
 
   const handleAddProjectApprovalRule = useCallback(async () => {
-    if (isReadOnlyRemote || ruleMutating) return
+    if (isReadOnlyRemote || ruleMutating || ruleActionInFlightRef.current) return
     const targetProjectId = effectiveRuleProjectId
     const pattern = ruleDraftPattern.trim()
     if (!targetProjectId) {
@@ -969,6 +1080,7 @@ export const SettingsModal: React.FC = () => {
       setRuleFeedback({ ok: false, text: '请输入要加白的命令或路径匹配模式。' })
       return
     }
+    ruleActionInFlightRef.current = true
     setRuleMutating(true)
     setRuleFeedback(null)
     try {
@@ -980,18 +1092,23 @@ export const SettingsModal: React.FC = () => {
         pattern
       })
       await syncSettingsFromCore()
+      if (!mountedRef.current) return
       setRuleDraftPattern('')
       setRuleFeedback({
         ok: true,
         text: `已添加项目白名单规则：${created.pattern}`
       })
     } catch (err) {
+      if (!mountedRef.current) return
       setRuleFeedback({
         ok: false,
         text: err instanceof Error ? err.message : String(err)
       })
     } finally {
-      setRuleMutating(false)
+      ruleActionInFlightRef.current = false
+      if (mountedRef.current) {
+        setRuleMutating(false)
+      }
     }
   }, [
     isReadOnlyRemote,
@@ -1005,20 +1122,26 @@ export const SettingsModal: React.FC = () => {
 
   const handleRemoveProjectApprovalRule = useCallback(
     async (projectId: string, ruleId: string) => {
-      if (isReadOnlyRemote || ruleMutating) return
+      if (isReadOnlyRemote || ruleMutating || ruleActionInFlightRef.current) return
+      ruleActionInFlightRef.current = true
       setRuleMutating(true)
       setRuleFeedback(null)
       try {
         await transport.removeApprovalRule({ scope: 'project', projectId, ruleId })
         await syncSettingsFromCore()
+        if (!mountedRef.current) return
         setRuleFeedback({ ok: true, text: '已移除审批白名单规则' })
       } catch (err) {
+        if (!mountedRef.current) return
         setRuleFeedback({
           ok: false,
           text: err instanceof Error ? err.message : String(err)
         })
       } finally {
-        setRuleMutating(false)
+        ruleActionInFlightRef.current = false
+        if (mountedRef.current) {
+          setRuleMutating(false)
+        }
       }
     },
     [isReadOnlyRemote, ruleMutating, syncSettingsFromCore]
@@ -1026,27 +1149,33 @@ export const SettingsModal: React.FC = () => {
 
   const handleClearProjectApprovalRules = useCallback(
     async (projectId: string, projectName: string, count: number) => {
-      if (isReadOnlyRemote || ruleMutating) return
-      const confirmed = await confirmAction({
-        title: `清空「${projectName}」的审批白名单？`,
-        message: `确定清空该项目下全部 ${count} 条持久化审批白名单规则吗？清空后后续写入或命令将重新弹出人工审批。`,
-        confirmLabel: '确认清空',
-        tone: 'danger'
-      })
-      if (!confirmed) return
-      setRuleMutating(true)
-      setRuleFeedback(null)
+      if (isReadOnlyRemote || ruleMutating || ruleActionInFlightRef.current) return
+      ruleActionInFlightRef.current = true
       try {
+        const confirmed = await confirmAction({
+          title: `清空「${projectName}」的审批白名单？`,
+          message: `确定清空该项目下全部 ${count} 条持久化审批白名单规则吗？清空后后续写入或命令将重新弹出人工审批。`,
+          confirmLabel: '确认清空',
+          tone: 'danger'
+        })
+        if (!confirmed || !mountedRef.current) return
+        setRuleMutating(true)
+        setRuleFeedback(null)
         await transport.removeApprovalRule({ scope: 'project', projectId, ruleId: '*' })
         await syncSettingsFromCore()
+        if (!mountedRef.current) return
         setRuleFeedback({ ok: true, text: `已清空「${projectName}」的全部审批白名单规则` })
       } catch (err) {
+        if (!mountedRef.current) return
         setRuleFeedback({
           ok: false,
           text: err instanceof Error ? err.message : String(err)
         })
       } finally {
-        setRuleMutating(false)
+        ruleActionInFlightRef.current = false
+        if (mountedRef.current) {
+          setRuleMutating(false)
+        }
       }
     },
     [isReadOnlyRemote, ruleMutating, syncSettingsFromCore]
@@ -1054,7 +1183,8 @@ export const SettingsModal: React.FC = () => {
 
   const handleUpdateBackupPolicy = useCallback(
     async (patch: Partial<{ autoEnabled: boolean; keepCount: number; intervalHours: number }>) => {
-      if (isReadOnlyRemote || backupBusy) return
+      if (isReadOnlyRemote || backupBusy || backupActionInFlightRef.current) return
+      backupActionInFlightRef.current = true
       setBackupBusy(true)
       setBackupNotice(null)
       try {
@@ -1067,45 +1197,56 @@ export const SettingsModal: React.FC = () => {
         })
         await loadBackupData()
       } catch (err) {
+        if (!mountedRef.current) return
         setBackupNotice({
           ok: false,
           text: err instanceof Error ? err.message : String(err)
         })
       } finally {
-        setBackupBusy(false)
+        backupActionInFlightRef.current = false
+        if (mountedRef.current) {
+          setBackupBusy(false)
+        }
       }
     },
     [isReadOnlyRemote, backupBusy, settings?.backup, updateSettings, loadBackupData]
   )
 
   const handleCreateBackupNow = useCallback(async () => {
-    if (isReadOnlyRemote || backupBusy) return
+    if (isReadOnlyRemote || backupBusy || backupActionInFlightRef.current) return
+    backupActionInFlightRef.current = true
     setBackupBusy(true)
     setBackupNotice(null)
     try {
       const created = await transport.createBackupNow()
       await loadBackupData()
+      if (!mountedRef.current) return
       setBackupNotice({
         ok: true,
         text: `已创建本地热备份：${created.fileName}（${formatBytes(created.sizeBytes)}）`
       })
     } catch (err) {
+      if (!mountedRef.current) return
       setBackupNotice({
         ok: false,
         text: `立即备份失败：${err instanceof Error ? err.message : String(err)}`
       })
     } finally {
-      setBackupBusy(false)
+      backupActionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBackupBusy(false)
+      }
     }
   }, [isReadOnlyRemote, backupBusy, loadBackupData])
 
   const handleExportBackupArchive = useCallback(async () => {
-    if (isReadOnlyRemote || backupBusy) return
+    if (isReadOnlyRemote || backupBusy || backupActionInFlightRef.current) return
+    backupActionInFlightRef.current = true
     setBackupBusy(true)
     setBackupNotice(null)
     try {
       const res = await transport.exportBackupArchive()
-      if (res.canceled || !res.savedPath) {
+      if (!mountedRef.current || res.canceled || !res.savedPath) {
         return
       }
       setBackupNotice({
@@ -1113,57 +1254,67 @@ export const SettingsModal: React.FC = () => {
         text: `已导出脱敏归档（${formatBytes(res.sizeBytes)}）：${res.savedPath}`
       })
     } catch (err) {
+      if (!mountedRef.current) return
       setBackupNotice({
         ok: false,
         text: `导出备份包失败：${err instanceof Error ? err.message : String(err)}`
       })
     } finally {
-      setBackupBusy(false)
+      backupActionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBackupBusy(false)
+      }
     }
   }, [isReadOnlyRemote, backupBusy])
 
   const handleRestoreBackup = useCallback(
     async (fileName?: string) => {
-      if (isReadOnlyRemote || backupBusy) return
-      const confirmed = await confirmAction({
-        title: fileName ? '确认从此历史备份还原数据？' : '确认从外部备份包还原数据？',
-        message: fileName
-          ? `即将使用「${fileName}」覆盖当前本地数据库与配置文件。`
-          : '即将选择本地 .patchbay-backup.json.gz 归档文件并覆盖当前本地数据库与配置文件。',
-        details: [
-          '还原前将严格校验 gzip 结构、dbSha256、settingsSha256 与 SQLite PRAGMA quick_check。',
-          '所有校验通过后，系统会先为当前运行库自动拍一份 pre-restore 应急备份再执行替换。',
-          '为确保远端安全，备份包不包含也不导入已配对远端设备凭据，远端网关将保持关闭态。'
-        ],
-        confirmLabel: '确认安全还原',
-        tone: 'danger'
-      })
-      if (!confirmed) return
-
-      setBackupBusy(true)
-      setBackupNotice(null)
+      if (isReadOnlyRemote || backupBusy || backupActionInFlightRef.current) return
+      backupActionInFlightRef.current = true
       try {
+        const confirmed = await confirmAction({
+          title: fileName ? '确认从此历史备份还原数据？' : '确认从外部备份包还原数据？',
+          message: fileName
+            ? `即将使用「${fileName}」覆盖当前本地数据库与配置文件。`
+            : '即将选择本地 .patchbay-backup.json.gz 归档文件并覆盖当前本地数据库与配置文件。',
+          details: [
+            '还原前将严格校验 gzip 结构、dbSha256、settingsSha256 与 SQLite PRAGMA quick_check。',
+            '所有校验通过后，系统会先为当前运行库自动拍一份 pre-restore 应急备份再执行替换。',
+            '为确保远端安全，备份包不包含也不导入已配对远端设备凭据，远端网关将保持关闭态。'
+          ],
+          confirmLabel: '确认安全还原',
+          tone: 'danger'
+        })
+        if (!confirmed || !mountedRef.current) return
+
+        setBackupBusy(true)
+        setBackupNotice(null)
         const res = await transport.restoreBackupArchive(fileName ? { fileName } : undefined)
-        if (res.canceled) return
+        if (!mountedRef.current || res.canceled) return
         if (res.hotReloaded) {
           await Promise.all([refreshWorkspace(), syncSettingsFromCore(), loadCacheStats()])
           const latestSettings = useWorkspaceStore.getState().settings
-          if (latestSettings) {
+          if (latestSettings && mountedRef.current) {
             hydrateFromSettings(latestSettings)
           }
         }
         await loadBackupData()
+        if (!mountedRef.current) return
         setBackupNotice({
           ok: res.restored,
           text: res.message
         })
       } catch (err) {
+        if (!mountedRef.current) return
         setBackupNotice({
           ok: false,
           text: `还原失败（当前数据未被修改）：${err instanceof Error ? err.message : String(err)}`
         })
       } finally {
-        setBackupBusy(false)
+        backupActionInFlightRef.current = false
+        if (mountedRef.current) {
+          setBackupBusy(false)
+        }
       }
     },
     [
@@ -1178,28 +1329,37 @@ export const SettingsModal: React.FC = () => {
   )
 
   const handleRequestClose = useCallback(async () => {
-    if (saving) return
-    if (hasAnyDirty && !isReadOnlyRemote) {
-      const discard = await confirmAction({
-        title: '放弃未保存的设置更改？',
-        message:
-          remoteGatewayDirty && !isDirty
+    if (saving || navConfirmInFlightRef.current) return
+    navConfirmInFlightRef.current = true
+    try {
+      if (hasAnyDirty && !isReadOnlyRemote) {
+        const message =
+          remoteGatewayDirty && !isDirty && !isProjectDefaultsDirty
             ? '远程访问网关配置有尚未保存的修改，关闭后将丢失这些更改。'
-            : '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。',
-        confirmLabel: '放弃并关闭',
-        cancelLabel: '继续编辑',
-        tone: 'danger'
-      })
-      if (!discard) return
+            : isProjectDefaultsDirty && !isDirty && !remoteGatewayDirty
+              ? '当前「项目默认会话配置」有尚未保存的修改，关闭后将丢失这些更改。'
+              : '当前设置中心有尚未保存的修改，关闭后将丢失这些更改。'
+        const discard = await confirmAction({
+          title: '放弃未保存的设置更改？',
+          message,
+          confirmLabel: '放弃并关闭',
+          cancelLabel: '继续编辑',
+          tone: 'danger'
+        })
+        if (!discard || !mountedRef.current) return
+      }
+      restorePersistedAppearancePreview()
+      setRemoteGatewayDirty(false)
+      setSettingsOpen(false)
+    } finally {
+      navConfirmInFlightRef.current = false
     }
-    restorePersistedAppearancePreview()
-    setRemoteGatewayDirty(false)
-    setSettingsOpen(false)
   }, [
     saving,
     hasAnyDirty,
     isDirty,
     remoteGatewayDirty,
+    isProjectDefaultsDirty,
     isReadOnlyRemote,
     restorePersistedAppearancePreview,
     setSettingsOpen
@@ -1230,17 +1390,22 @@ export const SettingsModal: React.FC = () => {
   })
 
   const handleSelectTab = async (tab: SettingsTabId) => {
-    if (tab === settingsTab) return
+    if (tab === settingsTab || navConfirmInFlightRef.current) return
     if (settingsTab === 'remote' && remoteGatewayDirty && !isReadOnlyRemote) {
-      const discard = await confirmAction({
-        title: '放弃未保存的远程网关更改？',
-        message: '远程访问网关配置有尚未保存的修改，切换分类后将丢失这些更改。',
-        confirmLabel: '放弃并切换',
-        cancelLabel: '留在远程访问',
-        tone: 'danger'
-      })
-      if (!discard) return
-      setRemoteGatewayDirty(false)
+      navConfirmInFlightRef.current = true
+      try {
+        const discard = await confirmAction({
+          title: '放弃未保存的远程网关更改？',
+          message: '远程访问网关配置有尚未保存的修改，切换分类后将丢失这些更改。',
+          confirmLabel: '放弃并切换',
+          cancelLabel: '留在远程访问',
+          tone: 'danger'
+        })
+        if (!discard || !mountedRef.current) return
+        setRemoteGatewayDirty(false)
+      } finally {
+        navConfirmInFlightRef.current = false
+      }
     }
     setSaveMessage(null)
     setError(null)
@@ -1290,10 +1455,20 @@ export const SettingsModal: React.FC = () => {
   }
 
   const handleBrowseIdeExecutable = async () => {
-    const picked = await transport.pickExecutable('选择外部 IDE 可执行文件 (.exe)')
-    if (picked) {
-      setIdeExecutablePath(picked)
-      setIdeTestResult(null)
+    if (isReadOnlyRemote || browseInFlightRef.current) return
+    browseInFlightRef.current = true
+    try {
+      const picked = await transport.pickExecutable('选择外部 IDE 可执行文件 (.exe)')
+      if (picked && mountedRef.current) {
+        setIdeExecutablePath(picked)
+        setIdeTestResult(null)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(`选择外部 IDE 路径失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      browseInFlightRef.current = false
     }
   }
 
@@ -1330,24 +1505,25 @@ export const SettingsModal: React.FC = () => {
   }
 
   const handleQuickVerifySvn = async () => {
-    if (isReadOnlyRemote || svnVerifying) return
+    if (isReadOnlyRemote || svnVerifying || svnVerifyInFlightRef.current) return
+    svnVerifyInFlightRef.current = true
+    const hostKey = hostSessionKeyRef.current
     setSvnVerifying(true)
     setSvnVerifyNotice(null)
     const prevSvnPath = settings.svnPath ?? null
     const candidateSvnPath = svnPath.trim() || null
     const temporarilySwapped = candidateSvnPath !== prevSvnPath
     try {
+      let latestSvn = useWorkspaceStore.getState().probe?.svn
       if (temporarilySwapped) {
-        await transport.updateSettings({ svnPath: candidateSvnPath })
-      }
-      try {
+        const probed = await transport.probeEnvironment({ svnPathOverride: candidateSvnPath })
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        latestSvn = probed.svn
+      } else {
         await refreshProbe()
-      } finally {
-        if (temporarilySwapped) {
-          await transport.updateSettings({ svnPath: prevSvnPath })
-        }
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        latestSvn = useWorkspaceStore.getState().probe?.svn
       }
-      const latestSvn = useWorkspaceStore.getState().probe?.svn
       if (latestSvn?.available) {
         setSvnVerifyNotice({
           ok: true,
@@ -1362,12 +1538,16 @@ export const SettingsModal: React.FC = () => {
         })
       }
     } catch (err) {
+      if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
       setSvnVerifyNotice({
         ok: false,
         text: err instanceof Error ? err.message : String(err)
       })
     } finally {
-      setSvnVerifying(false)
+      svnVerifyInFlightRef.current = false
+      if (mountedRef.current) {
+        setSvnVerifying(false)
+      }
     }
   }
 
@@ -1403,7 +1583,7 @@ export const SettingsModal: React.FC = () => {
   }
 
   const handleSave = async () => {
-    if (isReadOnlyRemote || saving) return
+    if (isReadOnlyRemote || saving || saveInFlightRef.current) return
     setError(null)
 
     if (!maxTokensCheck.valid) {
@@ -1455,6 +1635,7 @@ export const SettingsModal: React.FC = () => {
       ? getDirtySettingsAreas(baselineDraft, currentDraft)
       : { defaultsChanged: true, svnChanged: true, ideChanged: true, contextChanged: true }
 
+    saveInFlightRef.current = true
     setSaving(true)
     try {
       await updateSettings({
@@ -1527,74 +1708,158 @@ export const SettingsModal: React.FC = () => {
         await Promise.all(probesToRun)
       }
       if (saveMsgTimerRef.current) clearTimeout(saveMsgTimerRef.current)
-      setSaveMessage('设置已保存并生效')
-      saveMsgTimerRef.current = setTimeout(() => {
-        saveMsgTimerRef.current = null
-        setSaveMessage(null)
-      }, 3000)
+      if (mountedRef.current) {
+        setSaveMessage('设置已保存并生效')
+        saveMsgTimerRef.current = setTimeout(() => {
+          saveMsgTimerRef.current = null
+          if (mountedRef.current) {
+            setSaveMessage(null)
+          }
+        }, 3000)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setSaving(false)
+      saveInFlightRef.current = false
+      if (mountedRef.current) {
+        setSaving(false)
+      }
     }
   }
 
   const handleBrowseSvn = async () => {
-    const picked = await transport.pickExecutable('选择 svn.exe')
-    if (picked) {
-      setSvnPath(picked)
-      setSvnVerifyNotice(null)
+    if (isReadOnlyRemote || browseInFlightRef.current) return
+    browseInFlightRef.current = true
+    try {
+      const picked = await transport.pickExecutable('选择 svn.exe')
+      if (picked && mountedRef.current) {
+        setSvnPath(picked)
+        setSvnVerifyNotice(null)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setSvnVerifyNotice({
+          ok: false,
+          text: `选择 svn.exe 失败：${err instanceof Error ? err.message : String(err)}`
+        })
+      }
+    } finally {
+      browseInFlightRef.current = false
     }
   }
 
   const handleCleanup = async (forceTmpAndTrash: boolean) => {
-    if (isReadOnlyRemote || cleaning) return
-    if (forceTmpAndTrash) {
-      const confirmed = await confirmAction({
-        title: '立即清理所有非豁免 tmp / trash',
-        message:
-          '确定立即清空全部非 Pinned / 非免清理会话的临时文件（tmp）与软删回收区（trash）吗？',
-        details: [
-          '已清理的 trash 软删备份将不可再通过 Undo 恢复。',
-          `当前有 ${cacheStats?.pinnedOrExemptCount ?? 0} 个 Pinned / 豁免会话会被安全跳过。`,
-          'SQLite 中的 usage_records 永久 Token 账本不受任何影响（零改动）。'
-        ],
-        confirmLabel: '确认立即清理',
-        tone: 'danger'
-      })
-      if (!confirmed) return
-    }
-
-    setCleaning(true)
-    setError(null)
+    if (isReadOnlyRemote || cleaning || cleanupInFlightRef.current) return
+    cleanupInFlightRef.current = true
     try {
+      if (forceTmpAndTrash) {
+        const confirmed = await confirmAction({
+          title: '立即清理所有非豁免 tmp / trash',
+          message:
+            '确定立即清空全部非 Pinned / 非免清理会话的临时文件（tmp）与软删回收区（trash）吗？',
+          details: [
+            '已清理的 trash 软删备份将不可再通过 Undo 恢复。',
+            `当前有 ${cacheStats?.pinnedOrExemptCount ?? 0} 个 Pinned / 豁免会话会被安全跳过。`,
+            'SQLite 中的 usage_records 永久 Token 账本不受任何影响（零改动）。'
+          ],
+          confirmLabel: '确认立即清理',
+          tone: 'danger'
+        })
+        if (!confirmed || !mountedRef.current) return
+      }
+
+      setCleaning(true)
+      setError(null)
       const res = await transport.runTtlCleanup({ forceTmpAndTrash })
+      if (!mountedRef.current) return
       setCleanupResult(res)
       setPendingWarningsOpen(true)
-      setCacheStats(await transport.getCacheStats())
+      const nextStats = await transport.getCacheStats()
+      if (mountedRef.current) {
+        setCacheStats(nextStats)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setCleaning(false)
+      cleanupInFlightRef.current = false
+      if (mountedRef.current) {
+        setCleaning(false)
+      }
     }
   }
 
   const handleJumpPendingSession = async (sessionId: string) => {
-    if (hasAnyDirty && !isReadOnlyRemote) {
-      const discard = await confirmAction({
-        title: '放弃未保存的设置并前往审阅？',
-        message: '设置中心存在尚未保存的更改，跳转会话将关闭设置弹窗并放弃这些修改。',
-        confirmLabel: '放弃并前往审阅',
-        cancelLabel: '留在设置',
-        tone: 'danger'
-      })
-      if (!discard) return
+    if (navConfirmInFlightRef.current) return
+    navConfirmInFlightRef.current = true
+    try {
+      if (hasAnyDirty && !isReadOnlyRemote) {
+        const discard = await confirmAction({
+          title: '放弃未保存的设置并前往审阅？',
+          message: '设置中心存在尚未保存的更改，跳转会话将关闭设置弹窗并放弃这些修改。',
+          confirmLabel: '放弃并前往审阅',
+          cancelLabel: '留在设置',
+          tone: 'danger'
+        })
+        if (!discard || !mountedRef.current) return
+      }
+      restorePersistedAppearancePreview()
+      setRemoteGatewayDirty(false)
+      setSettingsOpen(false)
+      await selectSession(sessionId)
+      useLayoutStore.getState().ensureRightVisible()
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(`跳转会话失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      navConfirmInFlightRef.current = false
     }
-    restorePersistedAppearancePreview()
-    setRemoteGatewayDirty(false)
-    setSettingsOpen(false)
-    await selectSession(sessionId)
-    useLayoutStore.getState().ensureRightVisible()
+  }
+
+  const handleOpenOnboardingWizard = async () => {
+    if (isReadOnlyRemote || saving || navConfirmInFlightRef.current) return
+    navConfirmInFlightRef.current = true
+    try {
+      if (hasAnyDirty) {
+        const discard = await confirmAction({
+          title: '放弃未保存的设置并打开首启向导？',
+          message: '设置中心存在尚未保存的更改，打开首启向导将关闭设置弹窗并放弃这些修改。',
+          confirmLabel: '放弃并打开向导',
+          cancelLabel: '留在设置',
+          tone: 'danger'
+        })
+        if (!discard || !mountedRef.current) return
+      }
+      restorePersistedAppearancePreview()
+      setRemoteGatewayDirty(false)
+      setSettingsOpen(false)
+      setOnboardingOpen(true)
+    } finally {
+      navConfirmInFlightRef.current = false
+    }
+  }
+
+  const handleOpenCliHistoryImport = async () => {
+    if (isReadOnlyRemote || saving || navConfirmInFlightRef.current) return
+    navConfirmInFlightRef.current = true
+    try {
+      if (hasAnyDirty) {
+        const proceed = await confirmAction({
+          title: '存在未保存的设置更改',
+          message: '当前设置中心存在尚未保存的更改，是否继续打开「导入 CLI 历史」向导？（导入完成后请记得保存设置）',
+          confirmLabel: '继续打开导入',
+          cancelLabel: '留在设置'
+        })
+        if (!proceed || !mountedRef.current) return
+      }
+      setCliHistoryImportOpen(true)
+    } finally {
+      navConfirmInFlightRef.current = false
+    }
   }
 
   const sectionClass = (sectionId: string) =>
@@ -2788,7 +3053,16 @@ export const SettingsModal: React.FC = () => {
                           value={ruleDraftPattern}
                           disabled={isReadOnlyRemote || ruleMutating}
                           onChange={(e) => setRuleDraftPattern(e.target.value)}
+                          onCompositionStart={() => {
+                            ruleComposingRef.current = true
+                          }}
+                          onCompositionEnd={() => {
+                            ruleComposingRef.current = false
+                          }}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229 || ruleComposingRef.current) {
+                              return
+                            }
                             if (e.key === 'Enter') {
                               e.preventDefault()
                               void handleAddProjectApprovalRule()
@@ -3193,7 +3467,7 @@ export const SettingsModal: React.FC = () => {
                             ? caps.hostSettingsReason ?? '远端只读模式不支持导入本机 CLI 历史'
                             : '只读扫描本机 agy / codex 历史并干净导入'
                         }
-                        onClick={() => setCliHistoryImportOpen(true)}
+                        onClick={() => void handleOpenCliHistoryImport()}
                       >
                         <History size={13} />
                         导入 CLI 历史
@@ -3202,11 +3476,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={isReadOnlyRemote}
                         title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
-                        onClick={() => {
-                          restorePersistedAppearancePreview()
-                          setSettingsOpen(false)
-                          setOnboardingOpen(true)
-                        }}
+                        onClick={() => void handleOpenOnboardingWizard()}
                       >
                         <Sparkles size={13} />
                         首启向导

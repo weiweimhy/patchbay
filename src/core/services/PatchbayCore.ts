@@ -861,9 +861,13 @@ export class PatchbayCore {
 
   // ---------------- Environment & Settings ----------------
 
-  async probeEnvironment(): Promise<EnvironmentProbeResult> {
+  async probeEnvironment(options?: { svnPathOverride?: string | null }): Promise<EnvironmentProbeResult> {
     const cfg = this.settings.get()
-    return this.probe.probeAll({ svnPath: cfg.svnPath })
+    const svnPath =
+      options && Object.prototype.hasOwnProperty.call(options, 'svnPathOverride')
+        ? options.svnPathOverride ?? null
+        : cfg.svnPath
+    return this.probe.probeAll({ svnPath })
   }
 
   async runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport> {

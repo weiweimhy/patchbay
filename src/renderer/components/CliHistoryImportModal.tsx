@@ -118,6 +118,17 @@ export const CliHistoryImportModal: React.FC = () => {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const scanSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  const pickInFlightRef = useRef(false)
+  const importInFlightRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      scanSeqRef.current += 1
+    }
+  }, [])
 
   const [scanning, setScanning] = useState(false)
   const [importing, setImporting] = useState(false)
@@ -164,7 +175,7 @@ export const CliHistoryImportModal: React.FC = () => {
       setCustomSourceLabel(sourceLabel ?? null)
       try {
         const res = await transport.scanCliHistory(input)
-        if (seq !== scanSeqRef.current) return
+        if (!mountedRef.current || seq !== scanSeqRef.current) return
         setScanResult(res)
         // Auto-select unimported candidates that matched a project (or all unimported when custom scan)
         const initialSelected = new Set<string>()
@@ -176,10 +187,10 @@ export const CliHistoryImportModal: React.FC = () => {
         }
         setSelectedHashes(initialSelected)
       } catch (err) {
-        if (seq !== scanSeqRef.current) return
+        if (!mountedRef.current || seq !== scanSeqRef.current) return
         setScanError(err instanceof Error ? err.message : String(err))
       } finally {
-        if (seq === scanSeqRef.current) {
+        if (mountedRef.current && seq === scanSeqRef.current) {
           setScanning(false)
         }
       }
@@ -188,7 +199,21 @@ export const CliHistoryImportModal: React.FC = () => {
   )
 
   useEffect(() => {
-    if (!cliHistoryImportOpen) return
+    if (!cliHistoryImportOpen) {
+      scanSeqRef.current += 1
+      setScanning(false)
+      setScanResult(null)
+      setScanError(null)
+      setImportResult(null)
+      setQuery('')
+      setEngineFilter('all')
+      setSelectedHashes(new Set())
+      setProjectOverrides({})
+      setCustomSourceLabel(null)
+      setLastScanInput(undefined)
+      setSkippedExpanded(false)
+      return
+    }
     setScanError(null)
     setImportResult(null)
     setSkippedExpanded(false)
@@ -220,10 +245,8 @@ export const CliHistoryImportModal: React.FC = () => {
 
   const selectedCandidates = useMemo(
     () =>
-      (scanResult?.candidates ?? []).filter(
-        (c) => !c.alreadyImported && selectedHashes.has(c.importSourceHash)
-      ),
-    [scanResult, selectedHashes]
+      visibleImportable.filter((c) => selectedHashes.has(c.importSourceHash)),
+    [visibleImportable, selectedHashes]
   )
 
   const allVisibleImportableSelected =
@@ -253,24 +276,34 @@ export const CliHistoryImportModal: React.FC = () => {
   }, [importResult])
 
   const handlePickCustomDir = async () => {
-    if (isRemoteRestricted || scanning || importing) return
+    if (isRemoteRestricted || scanning || importing || pickInFlightRef.current) return
+    pickInFlightRef.current = true
     try {
       const picked = await transport.pickDirectory()
-      if (!picked) return
+      if (!picked || !mountedRef.current) return
       await runScan({ customDir: picked }, picked)
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setScanError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      pickInFlightRef.current = false
     }
   }
 
   const handlePickCustomFile = async () => {
-    if (isRemoteRestricted || scanning || importing) return
+    if (isRemoteRestricted || scanning || importing || pickInFlightRef.current) return
+    pickInFlightRef.current = true
     try {
       const picked = await transport.pickCliHistoryFile()
-      if (!picked) return
+      if (!picked || !mountedRef.current) return
       await runScan({ customFile: picked }, picked)
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setScanError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      pickInFlightRef.current = false
     }
   }
 
@@ -296,13 +329,14 @@ export const CliHistoryImportModal: React.FC = () => {
   }
 
   const handleImportSelected = async () => {
-    if (isRemoteRestricted || importing || selectedCandidates.length === 0) return
+    if (isRemoteRestricted || importing || importInFlightRef.current || selectedCandidates.length === 0) return
     const missingProject = selectedCandidates.find((c) => !resolveProjectIdForCandidate(c))
     if (missingProject) {
       setScanError('请先为全部待导入会话选择目标 Patchbay 项目（如尚未添加项目请先在左侧新建）。')
       return
     }
 
+    importInFlightRef.current = true
     setImporting(true)
     setScanError(null)
     try {
@@ -317,6 +351,7 @@ export const CliHistoryImportModal: React.FC = () => {
           archiveOnImport
         }))
       })
+      if (!mountedRef.current) return
       setImportResult(res)
 
       if (res.importedCount > 0) {
@@ -335,23 +370,38 @@ export const CliHistoryImportModal: React.FC = () => {
       }
 
       // Refresh scan status so imported badges & session jump links update immediately
+      const refreshSeq = ++scanSeqRef.current
       const refreshed = await transport.scanCliHistory(lastScanInput)
+      if (!mountedRef.current || refreshSeq !== scanSeqRef.current) return
       setScanResult(refreshed)
       setSelectedHashes(new Set())
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setScanError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setImporting(false)
+      importInFlightRef.current = false
+      if (mountedRef.current) {
+        setImporting(false)
+      }
     }
   }
 
   const handleOpenImportedSession = async (sessionId: string) => {
-    if (archiveOnImport) {
-      setShowArchived(true)
+    try {
+      setCliHistoryImportOpen(false)
+      await refreshWorkspace()
+      const target = useWorkspaceStore.getState().sessions.find((s) => s.id === sessionId)
+      if (target?.archivedAt != null) {
+        setShowArchived(true)
+      }
+      await selectSession(sessionId)
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        message: `打开已导入会话失败：${err instanceof Error ? err.message : String(err)}`
+      })
     }
-    setCliHistoryImportOpen(false)
-    await refreshWorkspace()
-    await selectSession(sessionId)
   }
 
   const canSubmitImport =

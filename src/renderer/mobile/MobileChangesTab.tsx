@@ -286,6 +286,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   useEffect(() => {
     diffReqCounter.current++
     lastDiffRequestFullRef.current = false
+    setDiffLoading(false)
     setSelectedRelPath(null)
     setSelectedDiffView(null)
     setDiffError(null)
@@ -346,6 +347,7 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
     if (!full && selectedRelPath === relPath) {
       diffReqCounter.current++
       lastDiffRequestFullRef.current = false
+      setDiffLoading(false)
       setSelectedRelPath(null)
       setSelectedDiffView(null)
       setDiffError(null)
@@ -393,6 +395,8 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   const handleToggleCommit = async (rev: string, forceRetry = false) => {
     if (!projectId) return
     if (!forceRetry && expandedCommitRev === rev) {
+      commitDiffReqCounter.current++
+      setCommitDiffLoadingRev(null)
       setExpandedCommitRev(null)
       return
     }

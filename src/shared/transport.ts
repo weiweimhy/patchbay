@@ -105,7 +105,7 @@ export interface WorkspaceSnapshot {
 
 export interface IPatchbayTransport {
   // Environment & Settings
-  probeEnvironment(): Promise<EnvironmentProbeResult>
+  probeEnvironment(options?: { svnPathOverride?: string | null }): Promise<EnvironmentProbeResult>
   runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport>
   listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   getComposerCatalog?(input: {

@@ -490,21 +490,30 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
   const handleForkFromMessage = useCallback(
     (messageId: string) => {
-      if (!activeSessionId || forkingMessageId || readOnlyDegraded) return
+      if (!activeSessionId || forkingMessageId || forkInFlightRef.current || readOnlyDegraded) return
+      const sourceSessionId = activeSessionId
+      forkInFlightRef.current = true
       setForkingMessageId(messageId)
       setLocalError(null)
       void (async () => {
         try {
           const result = await transport.forkSessionFromMessage({
-            sourceSessionId: activeSessionId,
+            sourceSessionId,
             upToMessageId: messageId
           })
           await refreshWorkspace()
-          await selectSession(result.newSession.id)
+          if (mountedRef.current && activeSessionIdRef.current === sourceSessionId) {
+            await selectSession(result.newSession.id)
+          }
         } catch (err) {
-          setLocalError(`分叉会话失败：${err instanceof Error ? err.message : String(err)}`)
+          if (mountedRef.current && activeSessionIdRef.current === sourceSessionId) {
+            setLocalError(`分叉会话失败：${err instanceof Error ? err.message : String(err)}`)
+          }
         } finally {
-          setForkingMessageId(null)
+          forkInFlightRef.current = false
+          if (mountedRef.current) {
+            setForkingMessageId(null)
+          }
         }
       })()
     },
@@ -531,6 +540,12 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   const blurTimerRef = useRef<number | null>(null)
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   activeSessionIdRef.current = activeSessionId
+  const mountedRef = useRef(true)
+  const sendInFlightRef = useRef(false)
+  const approvalInFlightRef = useRef<string | null>(null)
+  const abortInFlightRef = useRef(false)
+  const forceStopInFlightRef = useRef(false)
+  const forkInFlightRef = useRef(false)
   const prevApprovalCountRef = useRef(0)
   const pendingPrependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const isNearBottomRef = useRef(true)
@@ -550,17 +565,24 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setLocalError(null)
     setLinkLocation(null)
     setArmedApprovalId(null)
+    setApprovalBusyId(null)
+    approvalInFlightRef.current = null
     setApprovalDockCollapsed(false)
     setAborting(false)
     setForceStopping(false)
     setArmedForceStop(false)
+    abortInFlightRef.current = false
+    forceStopInFlightRef.current = false
     prevApprovalCountRef.current = 0
     pendingPrependAnchorRef.current = null
     setVisibleMessageCount(MOBILE_CHAT_INITIAL_VISIBLE_MESSAGES)
     isNearBottomRef.current = true
     setShowScrollToBottom(false)
-    void loadSession(activeSessionId).catch((err) => {
-      setLocalError(err instanceof Error ? err.message : String(err))
+    const targetId = activeSessionId
+    void loadSession(targetId).catch((err) => {
+      if (mountedRef.current && activeSessionIdRef.current === targetId) {
+        setLocalError(err instanceof Error ? err.message : String(err))
+      }
     })
   }, [activeSessionId, loadSession])
 
@@ -583,7 +605,9 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
   // Ensure parent tabbar restores and pending blur timer cancels if component unmounts
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (blurTimerRef.current !== null) {
         window.clearTimeout(blurTimerRef.current)
         blurTimerRef.current = null
@@ -599,6 +623,13 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     : []
   const isSending = activeSessionId
     ? Boolean(sendingBySession[activeSessionId] || activeSession?.status === 'running')
+    : false
+  const canStopTurn = activeSessionId
+    ? Boolean(
+        isSending ||
+          activeSession?.status === 'waiting-approval' ||
+          approvals.length > 0
+      )
     : false
   const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
   const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
@@ -710,12 +741,14 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   }, [approvals.length])
 
   useEffect(() => {
-    if (!isSending) {
+    if (!canStopTurn) {
       setAborting(false)
       setForceStopping(false)
       setArmedForceStop(false)
+      abortInFlightRef.current = false
+      forceStopInFlightRef.current = false
     }
-  }, [isSending])
+  }, [canStopTurn])
 
   // Auto-grow mobile composer textarea smoothly up to 128px
   useEffect(() => {
@@ -794,6 +827,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   }
 
   const handleApproval = async (approval: PendingApproval, decision: 'allow' | 'deny') => {
+    if (readOnlyDegraded || approvalInFlightRef.current === approval.requestId) return
     if (decision === 'deny') {
       if (armedApprovalId === approval.requestId) {
         setArmedApprovalId(null)
@@ -806,72 +840,105 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       setArmedApprovalId(null)
     }
 
+    const targetSessionId = activeSession.id
+    approvalInFlightRef.current = approval.requestId
     setApprovalBusyId(approval.requestId)
     setLocalError(null)
     try {
-      await respondApproval(activeSession.id, approval.requestId, decision)
+      await respondApproval(targetSessionId, approval.requestId, decision)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setLocalError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setApprovalBusyId(null)
+      if (approvalInFlightRef.current === approval.requestId) {
+        approvalInFlightRef.current = null
+      }
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setApprovalBusyId((cur) => (cur === approval.requestId ? null : cur))
+      }
     }
   }
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault()
+    if (sendInFlightRef.current) return
     const targetSessionId = activeSession.id
     const submittedRaw = draft
     const currentAttachments = [...attachments]
     const text = submittedRaw.trim() || (currentAttachments.length > 0 ? '请查看附带的图片' : '')
-    if (!text || isSending || readOnlyDegraded) return
+    if (!text || canStopTurn || readOnlyDegraded) return
+    sendInFlightRef.current = true
     setLocalError(null)
     const effectiveMode = allowedModes.includes(activeSession.mode)
       ? activeSession.mode
       : 'approve-edits'
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
-    const ok = await sendPrompt({
-      sessionId: targetSessionId,
-      text,
-      attachments: currentAttachments.length ? currentAttachments : undefined,
-      mode: effectiveMode
-    })
-    if (ok) {
-      setDraft((prev) => (prev === submittedRaw ? '' : prev), targetSessionId)
-      setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), targetSessionId)
-      if (activeSessionIdRef.current === targetSessionId) {
-        scrollToBottom('smooth')
+    try {
+      const ok = await sendPrompt({
+        sessionId: targetSessionId,
+        text,
+        attachments: currentAttachments.length ? currentAttachments : undefined,
+        mode: effectiveMode
+      })
+      if (ok) {
+        setDraft((prev) => (prev === submittedRaw ? '' : prev), targetSessionId)
+        setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), targetSessionId)
+        if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+          scrollToBottom('smooth')
+        }
       }
+    } catch (err) {
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setLocalError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      sendInFlightRef.current = false
     }
   }
 
   const handleAbortTurn = async () => {
-    if (aborting || readOnlyDegraded) return
+    if (aborting || abortInFlightRef.current || readOnlyDegraded) return
+    const targetSessionId = activeSession.id
+    abortInFlightRef.current = true
     setAborting(true)
     setLocalError(null)
     try {
-      await abortTurn(activeSession.id)
+      await abortTurn(targetSessionId)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setLocalError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setAborting(false)
+      abortInFlightRef.current = false
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setAborting(false)
+      }
     }
   }
 
   const handleForceStop = async () => {
-    if (forceStopping || readOnlyDegraded) return
+    if (forceStopping || forceStopInFlightRef.current || readOnlyDegraded) return
     if (!armedForceStop) {
       setArmedForceStop(true)
       return
     }
+    const targetSessionId = activeSession.id
+    forceStopInFlightRef.current = true
     setArmedForceStop(false)
     setForceStopping(true)
     setLocalError(null)
     try {
-      await forceStopSession(activeSession.id)
+      await forceStopSession(targetSessionId)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setLocalError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setForceStopping(false)
+      forceStopInFlightRef.current = false
+      if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+        setForceStopping(false)
+      }
     }
   }
 
@@ -1082,7 +1149,14 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
                 className="primary mobile-touch-btn"
                 style={{ marginTop: 8 }}
                 disabled={isResuming || readOnlyDegraded}
-                onClick={() => void resumeSession(activeSession.id)}
+                onClick={() => {
+                  const targetSessionId = activeSession.id
+                  void resumeSession(targetSessionId).catch((err) => {
+                    if (mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+                      setLocalError(err instanceof Error ? err.message : String(err))
+                    }
+                  })
+                }}
               >
                 {isResuming ? '恢复中…' : '一键 Resume 恢复会话'}
               </button>
@@ -1400,7 +1474,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             className="ghost mobile-gallery-btn"
             aria-label="从相册选择图片"
             title="从相册选择图片"
-            disabled={readOnlyDegraded || isSending}
+            disabled={readOnlyDegraded || canStopTurn}
             onPointerDown={preventComposerBlur}
             onMouseDown={preventComposerBlur}
             onClick={() => fileInputRef.current?.click()}
@@ -1423,7 +1497,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             }}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || composingRef.current) return
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current) return
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault()
                 void handleSend()
@@ -1435,7 +1509,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
                 : '输入快捷追问或审阅意见…'
             }
           />
-          {isSending ? (
+          {canStopTurn ? (
             <div className="mobile-stop-actions">
               <button
                 type="button"
@@ -1463,7 +1537,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             <button
               type="submit"
               className="primary mobile-send-btn"
-              disabled={!draft.trim() || readOnlyDegraded}
+              disabled={(!draft.trim() && attachments.length === 0) || readOnlyDegraded}
               onPointerDown={preventComposerBlur}
               onMouseDown={preventComposerBlur}
             >

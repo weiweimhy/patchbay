@@ -16,6 +16,7 @@ import { pushModalEscape } from '../utils/modalEscapeStack'
 import { MobileBoardTab } from './MobileBoardTab'
 import { MobileChangesTab } from './MobileChangesTab'
 import { MobileChatTab } from './MobileChatTab'
+import { bindMobileVisualViewportHeight } from './mobileViewport'
 import { computeRetryCountdownSeconds, detectWeakNetworkState } from './weakNetworkHelpers'
 
 export type MobileTabId = 'board' | 'chat' | 'changes'
@@ -118,6 +119,8 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
     }
   }, [activeTab])
 
+  useEffect(() => bindMobileVisualViewportHeight(), [])
+
   const weakNet = useMemo(
     () =>
       detectWeakNetworkState({
@@ -166,7 +169,9 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   }, [bannerApprovalSessions, approvalsBySession])
 
   const handleOpenSession = (sessionId: string) => {
-    void selectSession(sessionId)
+    void selectSession(sessionId).catch(() => {
+      // Session selection failure is surfaced by workspaceStore / MobileChatTab
+    })
     setActiveTab('chat')
   }
 
@@ -218,7 +223,10 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   const hideBottomTabbar = activeTab === 'chat' && composerFocused
 
   return (
-    <div className="mobile-shell" data-mobile-pwa="true">
+    <div
+      className={`mobile-shell${hideBottomTabbar ? ' is-tabbar-hidden' : ''}`}
+      data-mobile-pwa="true"
+    >
       {/* Compact Top Bar with explicit status text & touch-safe controls */}
       <header className="mobile-topbar">
         <div className="mobile-topbar-left">

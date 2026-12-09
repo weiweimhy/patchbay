@@ -1,0 +1,367 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PatchbayCore } from '../src/core/services/PatchbayCore'
+import { validatePluginEntryInput } from '../src/renderer/utils/pluginDockHelpers'
+import { exchangePairingCode, PAIR_EXCHANGE_TIMEOUT_MS } from '../src/renderer/utils/remoteHostHelpers'
+import {
+  clearPersistedDrafts,
+  PERSISTED_BUSINESS_STORAGE_KEYS,
+  setActiveHostStorageNamespace
+} from '../src/renderer/utils/composerHelpers'
+
+const mobileViewport = await vi.importActual<{
+  bindMobileVisualViewportHeight(
+    win?: { visualViewport?: { height: number; addEventListener(type: 'resize' | 'scroll', fn: () => void): void; removeEventListener(type: 'resize' | 'scroll', fn: () => void): void } | null } | null,
+    root?: { style: { setProperty(name: string, val: string): void; removeProperty(name: string): void } } | null
+  ): () => void
+}>('@renderer/mobile/mobileViewport')
+
+const repoRoot = path.resolve(__dirname, '..')
+const readFile = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+
+describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fixes', () => {
+  const tempRoots: string[] = []
+  const cores: PatchbayCore[] = []
+
+  afterEach(async () => {
+    setActiveHostStorageNamespace('')
+    for (const core of cores.splice(0)) {
+      await core.dispose()
+    }
+    for (const dir of tempRoots.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  describe('RV-085 (P0): pluginDockHelpers URIError / file://// UNC & GlobalPluginDock locks', () => {
+    it('never throws URIError on malformed percent encodings in file:// URLs and rejects UNC file://// variants', () => {
+      for (const badPercent of [
+        'file:///C:/100%.html',
+        'file:///C:/plugins/%E0%A4%A/panel.html',
+        'file:///tmp/bad%2.htm'
+      ]) {
+        const res = validatePluginEntryInput(badPercent)
+        expect(res.valid, badPercent).toBe(false)
+        expect(res.error).toContain('百分号')
+      }
+
+      for (const uncVariant of [
+        'file:////192.168.1.10/share/panel.html',
+        'file://///fileserver/public/index.html',
+        'file:///\\\\192.168.1.10\\share\\panel.html',
+        'file:///%5C%5Cserver%5Cshare%5Cpanel.html'
+      ]) {
+        const res = validatePluginEntryInput(uncVariant)
+        expect(res.valid, uncVariant).toBe(false)
+        expect(res.error).toMatch(/UNC|远程/)
+      }
+
+      expect(validatePluginEntryInput('file:///C:/Users/demo/panel.html')).toMatchObject({
+        valid: true,
+        kind: 'local-html'
+      })
+      expect(validatePluginEntryInput('file:///C:/Users/demo/my%20panel.html')).toMatchObject({
+        valid: true,
+        kind: 'local-html'
+      })
+    })
+
+    it('guards GlobalPluginDock manage modal actions with sync lock, error handling, and dirty check on wake', () => {
+      const dockSrc = readFile('src/renderer/components/GlobalPluginDock.tsx')
+      expect(dockSrc).toContain('actionInFlightRef')
+      expect(dockSrc).toContain('handleWakePlugin')
+      expect(dockSrc).toContain('handleRowAction')
+      expect(dockSrc).toContain('setIdleSaving')
+      // Wake button must go through handleWakePlugin (which checks isFormDirty) instead of raw onClose()
+      expect(dockSrc).toContain('onClick={() => void handleWakePlugin(plugin.id)}')
+    })
+  })
+
+  describe('RV-084: SettingsModal Doctor loop, read-only SVN quick-verify & dirty/IME/seq guards', () => {
+    it('supports read-only svnPathOverride in PatchbayCore.probeEnvironment without mutating persisted settings', async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-r1f3b-svn-'))
+      tempRoots.push(root)
+      const core = new PatchbayCore({ dataRoot: root })
+      cores.push(core)
+
+      core.updateSettings({ svnPath: 'C:\\persisted\\svn.exe' })
+      const probeSpy = vi.spyOn(core.probe, 'probeAll').mockResolvedValue({
+        agy: { name: 'agy', available: false, version: null, executablePath: null, message: 'n/a' },
+        codex: { name: 'codex', available: false, version: null, executablePath: null, message: 'n/a' },
+        git: { name: 'git', available: true, version: '2.45', executablePath: 'git', message: 'ok' },
+        svn: {
+          name: 'svn',
+          available: true,
+          version: '1.14.3',
+          executablePath: 'D:\\candidate\\svn.exe',
+          message: 'ok'
+        },
+        checkedAt: Date.now()
+      })
+
+      const res = await core.probeEnvironment({ svnPathOverride: 'D:\\candidate\\svn.exe' })
+      expect(probeSpy).toHaveBeenCalledWith({ svnPath: 'D:\\candidate\\svn.exe' })
+      expect(res.svn.executablePath).toBe('D:\\candidate\\svn.exe')
+      // Persisted settings.json MUST NOT have been mutated!
+      expect(core.getSettings().svnPath).toBe('C:\\persisted\\svn.exe')
+
+      // Gateway strips remote args on probeEnvironment so remote clients cannot pass svnPathOverride
+      const gatewaySrc = readFile('src/core/gateway/LocalGatewayServer.ts')
+      expect(gatewaySrc).toMatch(/else if \(method === 'probeEnvironment'\)\s*\{\s*data = await core\.probeEnvironment\(\)/)
+    })
+
+    it('breaks Doctor auto-retry loop, removes settings write in handleQuickVerifySvn, and guards dirty/IME/locks', () => {
+      const settingsSrc = readFile('src/renderer/components/SettingsModal.tsx')
+      expect(settingsSrc).toContain('doctorAttemptedRef')
+      expect(settingsSrc).toContain('!doctorReport && !doctorLoading && !doctorError && !doctorAttemptedRef.current')
+      expect(settingsSrc).toContain('transport.probeEnvironment({ svnPathOverride: candidateSvnPath })')
+      expect(settingsSrc).not.toContain('transport.updateSettings({ svnPath: candidateSvnPath })')
+      expect(settingsSrc).toContain('remoteGatewayDirty || isProjectDefaultsDirty')
+      expect(settingsSrc).toContain('handleOpenOnboardingWizard')
+      expect(settingsSrc).toContain('handleOpenCliHistoryImport')
+      expect(settingsSrc).toContain('ruleComposingRef')
+      expect(settingsSrc).toContain('cacheStatsSeqRef')
+      expect(settingsSrc).toContain('backupSeqRef')
+      expect(settingsSrc).toContain('ideSeqRef')
+      expect(settingsSrc).toContain('doctorSeqRef')
+      expect(settingsSrc).toContain('saveInFlightRef')
+      expect(settingsSrc).toContain('cleanupInFlightRef')
+    })
+  })
+
+  describe('RV-086 & RV-087: RemoteGatewaySettings & RemoteHostConnectView concurrency, timeout & IME guards', () => {
+    it('aborts and rejects exchangePairingCode on timeout for both fetch and desktopPair paths', async () => {
+      expect(PAIR_EXCHANGE_TIMEOUT_MS).toBe(12_000)
+
+      let aborted = false
+      const hangingFetch = ((_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true
+            reject(new Error('Aborted'))
+          })
+        })) as unknown as typeof fetch
+
+      await expect(
+        exchangePairingCode({
+          baseUrl: 'https://host.tailnet.ts.net',
+          code: 'ABCD2345',
+          deviceName: 'Test Laptop',
+          fetchImpl: hangingFetch,
+          timeoutMs: 25
+        })
+      ).rejects.toThrow(/超时/)
+      expect(aborted).toBe(true)
+
+      const hangingDesktopPair = () => new Promise<Response>(() => {})
+      await expect(
+        exchangePairingCode(
+          {
+            baseUrl: 'https://host.tailnet.ts.net',
+            code: 'ABCD2345',
+            deviceName: 'Test Laptop',
+            timeoutMs: 25
+          },
+          hangingDesktopPair
+        )
+      ).rejects.toThrow(/超时/)
+    })
+
+    it('wires reactive remote mode, field-level sync, stop-before-persist, and sync locks in RemoteGatewaySettings & RemoteHostConnectView', () => {
+      const gwSrc = readFile('src/renderer/components/RemoteGatewaySettings.tsx')
+      expect(gwSrc).toContain('useRemoteCapabilities().isRemote')
+      expect(gwSrc).not.toContain('getTransportMode()')
+      expect(gwSrc).toContain('prevCfgRef')
+      expect(gwSrc).toContain('refreshSeqRef')
+      expect(gwSrc).toContain('tunnelSeqRef')
+      expect(gwSrc).toContain('auditSeqRef')
+      expect(gwSrc).toContain('actionInFlightRef')
+      // Stopping gateway must call stopGateway() BEFORE writing enabled: false
+      const stopIdx = gwSrc.indexOf('const stopped = await transport.stopGateway()')
+      const disableIdx = gwSrc.indexOf('enabled: false', stopIdx)
+      expect(stopIdx).toBeGreaterThan(-1)
+      expect(disableIdx).toBeGreaterThan(stopIdx)
+      expect(gwSrc).not.toContain('--tone-warning-')
+
+      const connectSrc = readFile('src/renderer/components/RemoteHostConnectView.tsx')
+      expect(connectSrc).toContain('submitInFlightRef')
+      expect(connectSrc).toContain('removeInFlightRef')
+      expect(connectSrc).toContain('switchInFlightRef')
+      expect(connectSrc).toContain('renameComposingRef')
+      expect(connectSrc).toContain('pushModalEscape')
+      expect(connectSrc).toContain('e.keyCode === 229')
+    })
+  })
+
+  describe('RV-088: MobileChatTab pure-image send / waiting-approval Force Stop, MobileChangesTab diffLoading & zero-residue sign-out', () => {
+    it('clears all 5 persisted business storage keys including host-scoped entries on clearPersistedDrafts()', () => {
+      const store = new Map<string, string>()
+      for (const baseKey of PERSISTED_BUSINESS_STORAGE_KEYS) {
+        store.set(baseKey, '{"stale":true}')
+        store.set(`${baseKey}::https://host-a.example`, '{"remoteA":true}')
+        store.set(`${baseKey}::https://host-b.example`, '{"remoteB":true}')
+      }
+      store.set('unrelated.preference', 'keep-me')
+
+      const mockStorage = {
+        get length() {
+          return store.size
+        },
+        key(index: number) {
+          return [...store.keys()][index] ?? null
+        },
+        getItem(key: string) {
+          return store.get(key) ?? null
+        },
+        setItem(key: string, value: string) {
+          store.set(key, value)
+        },
+        removeItem(key: string) {
+          store.delete(key)
+        }
+      }
+
+      setActiveHostStorageNamespace('https://host-a.example')
+      clearPersistedDrafts(mockStorage)
+
+      for (const baseKey of PERSISTED_BUSINESS_STORAGE_KEYS) {
+        expect(store.has(baseKey), `base ${baseKey}`).toBe(false)
+        expect(store.has(`${baseKey}::https://host-a.example`), `scopedA ${baseKey}`).toBe(false)
+        expect(store.has(`${baseKey}::https://host-b.example`), `scopedB ${baseKey}`).toBe(false)
+      }
+      expect(store.get('unrelated.preference')).toBe('keep-me')
+    })
+
+    it('wires pure-image send, waiting-approval Force Stop, sync locks, diffLoading reset, and pairing submit lock', () => {
+      const chatSrc = readFile('src/renderer/mobile/MobileChatTab.tsx')
+      expect(chatSrc).toContain('disabled={(!draft.trim() && attachments.length === 0) || readOnlyDegraded}')
+      expect(chatSrc).toContain("activeSession?.status === 'waiting-approval'")
+      expect(chatSrc).toContain('canStopTurn')
+      expect(chatSrc).toContain('sendInFlightRef')
+      expect(chatSrc).toContain('approvalInFlightRef')
+      expect(chatSrc).toContain('abortInFlightRef')
+      expect(chatSrc).toContain('forceStopInFlightRef')
+      expect(chatSrc).toContain('forkInFlightRef')
+      expect(chatSrc).toContain('e.keyCode === 229')
+
+      const changesSrc = readFile('src/renderer/mobile/MobileChangesTab.tsx')
+      // Both scope-switch reset effect and collapse branch must reset diffLoading(false)
+      const resetMatches = changesSrc.match(/diffReqCounter\.current\+\+[\s\S]{0,120}setDiffLoading\(false\)/g) ?? []
+      expect(resetMatches.length).toBeGreaterThanOrEqual(2)
+
+      const shellSrc = readFile('src/renderer/mobile/MobilePwaShell.tsx')
+      expect(shellSrc).toContain('selectSession(sessionId).catch(')
+      expect(shellSrc).toContain('bindMobileVisualViewportHeight()')
+
+      const gateSrc = readFile('src/renderer/mobile/RemotePairingGate.tsx')
+      expect(gateSrc).toContain('submittingRef')
+      expect(gateSrc).toContain('clearPersistedDrafts()')
+    })
+  })
+
+  describe('RV-089 & RV-093: CSS variable completeness, z-index/specificity guards, visualViewport & PWA manifest', () => {
+    it('has zero undefined CSS custom properties (without fallback) across styles.css and mobile.css', () => {
+      const stylesCss = readFile('src/renderer/styles.css')
+      const mobileCss = readFile('src/renderer/mobile/mobile.css')
+      const combined = `${stylesCss}\n${mobileCss}`
+      const defined = new Set([...combined.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]))
+      const undefinedVars = new Set<string>()
+      for (const match of combined.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(,|\))/g)) {
+        const name = match[1]
+        const hasFallback = match[2] === ','
+        if (!defined.has(name) && !hasFallback) {
+          undefinedVars.add(name)
+        }
+      }
+      expect([...undefinedVars]).toEqual([])
+    })
+
+    it('fixes composer stacking context, model-picker-submenu z-index, force-stop armed specificity, and mobile PWA styles', () => {
+      const stylesCss = readFile('src/renderer/styles.css')
+      const mobileCss = readFile('src/renderer/mobile/mobile.css')
+
+      expect(stylesCss).toMatch(/\.composer-dock\s*\{[\s\S]*z-index:\s*calc\(var\(--z-popover\)\s*\+\s*2\);/)
+      expect(stylesCss).toMatch(/\.model-picker-submenu\s*\{[\s\S]*z-index:\s*calc\(var\(--z-popover\)\s*\+\s*15\);/)
+      expect(stylesCss).not.toMatch(/\.model-picker-submenu\s*\{[\s\S]*z-index:\s*9999;/)
+      expect(stylesCss).toContain('button.mobile-force-stop-btn.is-armed,')
+      expect(stylesCss).toContain('button.mobile-force-stop-btn.is-armed:hover:not(:disabled)')
+      expect(stylesCss).toMatch(/\.modal-backdrop\s*\{[\s\S]*env\(safe-area-inset-top\)/)
+
+      expect(mobileCss).toContain('height: var(--mobile-vvh, 100dvh);')
+      expect(mobileCss).toMatch(/\.mobile-chat-header-sub\s*\{[\s\S]*flex-wrap:\s*wrap;/)
+      expect(mobileCss).toContain('.mobile-shell.is-tabbar-hidden .mobile-composer')
+      expect(mobileCss).toContain('button.mobile-net-retry-btn:hover:not(:disabled)')
+      expect(mobileCss).toContain('button.mobile-scroll-bottom-btn:hover:not(:disabled)')
+
+      const manifest = JSON.parse(readFile('src/renderer/public/manifest.webmanifest'))
+      expect(manifest.orientation).toBe('any')
+      expect(manifest.icons.some((i: { purpose?: string }) => String(i.purpose).includes('maskable'))).toBe(true)
+    })
+
+    it('binds visualViewport height into --mobile-vvh and cleans up on unmount', () => {
+      const listeners: Record<string, Array<() => void>> = { resize: [], scroll: [] }
+      let height = 740
+      const fakeVv = {
+        get height() {
+          return height
+        },
+        addEventListener(type: 'resize' | 'scroll', fn: () => void) {
+          listeners[type].push(fn)
+        },
+        removeEventListener(type: 'resize' | 'scroll', fn: () => void) {
+          listeners[type] = listeners[type].filter((f) => f !== fn)
+        }
+      }
+      const props = new Map<string, string>()
+      const fakeRoot = {
+        style: {
+          setProperty(name: string, val: string) {
+            props.set(name, val)
+          },
+          removeProperty(name: string) {
+            props.delete(name)
+          }
+        }
+      }
+
+      const cleanup = mobileViewport.bindMobileVisualViewportHeight({ visualViewport: fakeVv }, fakeRoot)
+      expect(props.get('--mobile-vvh')).toBe('740px')
+      height = 420
+      listeners.resize.forEach((fn) => fn())
+      expect(props.get('--mobile-vvh')).toBe('420px')
+      cleanup()
+      expect(props.has('--mobile-vvh')).toBe(false)
+      expect(listeners.resize).toHaveLength(0)
+      expect(listeners.scroll).toHaveLength(0)
+    })
+  })
+
+  describe('RV-091 & RV-092: UsageReportModal, CliHistoryImportModal & OnboardingWizardModal hardening', () => {
+    it('decouples UsageReportModal quotas from ledger via Promise.allSettled, resets on host switch, and locks export', () => {
+      const usageSrc = readFile('src/renderer/components/UsageReportModal.tsx')
+      expect(usageSrc).toContain('Promise.allSettled([')
+      expect(usageSrc).toContain('quotasLoadedRef')
+      expect(usageSrc).toContain('hostSessionKey')
+      expect(usageSrc).toContain('exportInFlightRef')
+      expect(usageSrc).toMatch(/if \(dateRangeError\)\s*\{\s*requestSeqRef\.current \+= 1/)
+    })
+
+    it('aligns CliHistoryImportModal visible submission scope and hardens OnboardingWizardModal IDE race & skip flow', () => {
+      const importSrc = readFile('src/renderer/components/CliHistoryImportModal.tsx')
+      expect(importSrc).toContain('visibleImportable.filter((c) => selectedHashes.has(c.importSourceHash))')
+      expect(importSrc).toContain('pickInFlightRef')
+      expect(importSrc).toContain('importInFlightRef')
+      expect(importSrc).toContain('const refreshSeq = ++scanSeqRef.current')
+
+      const onboardingSrc = readFile('src/renderer/components/OnboardingWizardModal.tsx')
+      expect(onboardingSrc).toContain('ideSeqRef')
+      expect(onboardingSrc).toContain('ideTouchedRef')
+      expect(onboardingSrc).toContain("id: 'cursor'")
+      expect(onboardingSrc).toContain('busy={saving || probing}')
+      expect(onboardingSrc).toContain('const skipped = await handleSkip()')
+      expect(onboardingSrc).toContain('设置 → 审阅与终端')
+    })
+  })
+})

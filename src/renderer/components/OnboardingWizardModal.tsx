@@ -63,11 +63,19 @@ export const OnboardingWizardModal: React.FC = () => {
   const copyTimerRef = useRef<number | null>(null)
   const wasOpenRef = useRef(false)
   const step1TabRef = useRef<HTMLButtonElement | null>(null)
+  const mountedRef = useRef(true)
+  const ideSeqRef = useRef(0)
+  const ideTouchedRef = useRef(false)
+  const browseInFlightRef = useRef(false)
+  const actionInFlightRef = useRef(false)
 
   const readiness = useMemo(() => summarizeProbeReadiness(probe), [probe])
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      ideSeqRef.current += 1
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current)
       }
@@ -75,27 +83,34 @@ export const OnboardingWizardModal: React.FC = () => {
   }, [])
 
   const loadIdePresets = async (fallbackPreset: ExternalIdePresetId, hasExplicitExe: boolean) => {
+    const reqSeq = ++ideSeqRef.current
     setProbingIde(true)
     try {
       const list = await transport.listExternalIdePresets()
+      if (!mountedRef.current || reqSeq !== ideSeqRef.current) return
       setIdePresets(list)
-      if (!hasExplicitExe) {
+      if (!hasExplicitExe && !ideTouchedRef.current) {
         setIdePreset(pickRecommendedIdePreset(list, fallbackPreset))
       }
     } catch {
       // Ignore IDE probe failure in restricted environments
     } finally {
-      setProbingIde(false)
+      if (mountedRef.current && reqSeq === ideSeqRef.current) {
+        setProbingIde(false)
+      }
     }
   }
 
   useEffect(() => {
     if (!onboardingOpen || !settings) {
       wasOpenRef.current = false
+      ideSeqRef.current += 1
+      ideTouchedRef.current = false
       return
     }
     if (!wasOpenRef.current) {
       wasOpenRef.current = true
+      ideTouchedRef.current = false
       setStep(1)
       setError(null)
       setSvnFeedback(null)
@@ -121,6 +136,7 @@ export const OnboardingWizardModal: React.FC = () => {
     const byId = new Map(idePresets.map((p) => [p.id, p]))
     const defaults: Array<{ id: ExternalIdePresetId; label: string; subtitle: string; isCustom?: boolean }> = [
       { id: 'vscode', label: 'VS Code', subtitle: '未在本机自动探测到' },
+      { id: 'cursor', label: 'Cursor', subtitle: '未在本机自动探测到' },
       { id: 'antigravity', label: 'Antigravity IDE', subtitle: '未在本机自动探测到' },
       { id: 'rider', label: 'JetBrains Rider', subtitle: '未在本机自动探测到' },
       { id: 'custom', label: '自定义 IDE', subtitle: '手动指定任意编辑器 .exe', isCustom: true }
@@ -173,10 +189,20 @@ export const OnboardingWizardModal: React.FC = () => {
   }
 
   const handleBrowseSvn = async () => {
-    const picked = await transport.pickExecutable('选择 svn.exe')
-    if (picked) {
-      setSvnPath(picked)
-      setSvnFeedback(null)
+    if (browseInFlightRef.current) return
+    browseInFlightRef.current = true
+    try {
+      const picked = await transport.pickExecutable('选择 svn.exe')
+      if (picked && mountedRef.current) {
+        setSvnPath(picked)
+        setSvnFeedback(null)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(`选择 svn.exe 失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      browseInFlightRef.current = false
     }
   }
 
@@ -211,10 +237,21 @@ export const OnboardingWizardModal: React.FC = () => {
   }
 
   const handleBrowseIde = async () => {
-    const picked = await transport.pickExecutable('选择外部 IDE 可执行文件 (.exe)')
-    if (picked) {
-      setIdeExecutablePath(picked)
-      setIdeTestResult(null)
+    if (browseInFlightRef.current) return
+    browseInFlightRef.current = true
+    try {
+      const picked = await transport.pickExecutable('选择外部 IDE 可执行文件 (.exe)')
+      if (picked && mountedRef.current) {
+        ideTouchedRef.current = true
+        setIdeExecutablePath(picked)
+        setIdeTestResult(null)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(`选择外部 IDE 路径失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      browseInFlightRef.current = false
     }
   }
 
@@ -263,20 +300,33 @@ export const OnboardingWizardModal: React.FC = () => {
     }
   }
 
-  const handleSkip = async () => {
+  const handleSkip = async (): Promise<boolean> => {
+    if (saving || probing || actionInFlightRef.current) return false
+    actionInFlightRef.current = true
     setSaving(true)
     setError(null)
     try {
       await updateSettings({ onboardingCompleted: true })
-      setOnboardingOpen(false)
+      if (mountedRef.current) {
+        setOnboardingOpen(false)
+      }
+      return true
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+      return false
     } finally {
-      setSaving(false)
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setSaving(false)
+      }
     }
   }
 
   const handleFinish = async () => {
+    if (saving || probing || actionInFlightRef.current) return
+    actionInFlightRef.current = true
     setSaving(true)
     setError(null)
     try {
@@ -292,17 +342,26 @@ export const OnboardingWizardModal: React.FC = () => {
         onboardingCompleted: true
       })
       await refreshProbe()
-      setOnboardingOpen(false)
+      if (mountedRef.current) {
+        setOnboardingOpen(false)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setSaving(false)
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setSaving(false)
+      }
     }
   }
 
   const handleOpenFullSettings = async () => {
-    await handleSkip()
-    setSettingsOpen(true)
+    const skipped = await handleSkip()
+    if (skipped && mountedRef.current) {
+      setSettingsOpen(true)
+    }
   }
 
   const handleSwitchToRemoteHost = () => {
@@ -314,7 +373,7 @@ export const OnboardingWizardModal: React.FC = () => {
     <ModalShell
       open={onboardingOpen}
       onClose={() => void handleSkip()}
-      busy={saving}
+      busy={saving || probing}
       ariaLabel="欢迎使用 Patchbay · 环境首启向导"
       cardClassName="onboarding-modal"
       initialFocusRef={step1TabRef}
@@ -587,6 +646,7 @@ export const OnboardingWizardModal: React.FC = () => {
                     className={`ide-preset-chip ${idePreset === card.id ? 'selected' : ''}`}
                     title={card.detectedPath ?? card.subtitle}
                     onClick={() => {
+                      ideTouchedRef.current = true
                       setIdePreset(card.id)
                       setIdeTestResult(null)
                     }}
@@ -659,7 +719,7 @@ export const OnboardingWizardModal: React.FC = () => {
               <div className="section-title" style={{ marginBottom: 0 }}>
                 <span>快速添加首个项目（可选）</span>
                 <span style={{ fontSize: 11, color: 'var(--text-2)', fontWeight: 400 }}>
-                  随时可在「设置 → 常规」重新打开向导
+                  随时可在「设置 → 审阅与终端」重新打开向导
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

@@ -19,8 +19,9 @@ import type {
   TunnelProviderInfo
 } from '@shared/gateway'
 import { confirmAction } from '../stores/dialogStore'
+import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { getTransportMode, transport } from '../transport/ElectronIpcTransport'
+import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
 import { encodeQrMatrix } from '../utils/qrSvg'
 import {
@@ -135,7 +136,7 @@ export interface RemoteGatewaySettingsProps {
 
 export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ onDirtyChange }) => {
   const { settings, updateSettings } = useWorkspaceStore()
-  const isRemoteMode = getTransportMode() === 'remote-ws'
+  const isRemoteMode = useRemoteCapabilities().isRemote
 
   const currentCfg: RemoteGatewayConfig = settings?.remoteGateway ?? DEFAULT_GATEWAY_UI_CONFIG
 
@@ -167,8 +168,21 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const mountedRef = useRef(true)
+  const actionInFlightRef = useRef(false)
+  const refreshSeqRef = useRef(0)
+  const tunnelSeqRef = useRef(0)
+  const auditSeqRef = useRef(0)
+  const prevCfgRef = useRef<RemoteGatewayConfig>(currentCfg)
+  const prevKeepAwakeRef = useRef<boolean | undefined>(currentCfg.keepAwakeWhileRunning)
+
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      refreshSeqRef.current += 1
+      tunnelSeqRef.current += 1
+      auditSeqRef.current += 1
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current)
         copyTimerRef.current = null
@@ -177,16 +191,50 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     }
   }, [onDirtyChange])
 
+  // Field-level sync: only sync fields whose persisted baseline changed and user hasn't modified locally
   useEffect(() => {
-    setPortInput(String(currentCfg.port))
-    setPublicBaseUrlInput(currentCfg.publicBaseUrl ?? '')
-    setForceApproval(currentCfg.forceApprovalForRemote)
-    setAllowDiscard(currentCfg.allowRemoteDiscard)
-    setAllowTerminal(currentCfg.allowRemoteTerminal)
-    setAllowIde(currentCfg.allowRemoteExternalIde)
-    setKeepAwake(currentCfg.keepAwakeWhileRunning === true)
-    setNotifyOnNewDevice(currentCfg.notifyOnNewDevice !== false)
+    const prev = prevCfgRef.current
+    prevCfgRef.current = currentCfg
+    if (prev.port !== currentCfg.port) {
+      setPortInput((cur) => (cur === String(prev.port) ? String(currentCfg.port) : cur))
+    }
+    const prevPublicUrl = prev.publicBaseUrl ?? ''
+    const nextPublicUrl = currentCfg.publicBaseUrl ?? ''
+    if (prevPublicUrl !== nextPublicUrl) {
+      setPublicBaseUrlInput((cur) => (cur === prevPublicUrl ? nextPublicUrl : cur))
+    }
+    if (prev.forceApprovalForRemote !== currentCfg.forceApprovalForRemote) {
+      setForceApproval((cur) =>
+        cur === prev.forceApprovalForRemote ? currentCfg.forceApprovalForRemote : cur
+      )
+    }
+    if (prev.allowRemoteDiscard !== currentCfg.allowRemoteDiscard) {
+      setAllowDiscard((cur) =>
+        cur === prev.allowRemoteDiscard ? currentCfg.allowRemoteDiscard : cur
+      )
+    }
+    if (prev.allowRemoteTerminal !== currentCfg.allowRemoteTerminal) {
+      setAllowTerminal((cur) =>
+        cur === prev.allowRemoteTerminal ? currentCfg.allowRemoteTerminal : cur
+      )
+    }
+    if (prev.allowRemoteExternalIde !== currentCfg.allowRemoteExternalIde) {
+      setAllowIde((cur) =>
+        cur === prev.allowRemoteExternalIde ? currentCfg.allowRemoteExternalIde : cur
+      )
+    }
+    const prevKeep = prev.keepAwakeWhileRunning === true
+    const nextKeep = currentCfg.keepAwakeWhileRunning === true
+    if (prevKeep !== nextKeep) {
+      setKeepAwake((cur) => (cur === prevKeep ? nextKeep : cur))
+    }
+    const prevNotify = prev.notifyOnNewDevice !== false
+    const nextNotify = currentCfg.notifyOnNewDevice !== false
+    if (prevNotify !== nextNotify) {
+      setNotifyOnNewDevice((cur) => (cur === prevNotify ? nextNotify : cur))
+    }
   }, [
+    currentCfg,
     currentCfg.port,
     currentCfg.publicBaseUrl,
     currentCfg.forceApprovalForRemote,
@@ -234,52 +282,68 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
 
   const refreshAll = useCallback(async () => {
     if (isRemoteMode) return
+    const reqSeq = ++refreshSeqRef.current
     try {
       const [nextStatus, nextDevices] = await Promise.all([
         transport.getGatewayStatus(),
         transport.listPairedDevices()
       ])
+      if (!mountedRef.current || reqSeq !== refreshSeqRef.current) return
       setStatus(nextStatus)
       setDevices(nextDevices)
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== refreshSeqRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     }
   }, [isRemoteMode])
 
   const refreshTunnels = useCallback(async () => {
     if (isRemoteMode) return
+    const reqSeq = ++tunnelSeqRef.current
     setProbingTunnels(true)
     try {
       const res = await transport.probeTunnels()
+      if (!mountedRef.current || reqSeq !== tunnelSeqRef.current) return
       setTunnels(res)
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== tunnelSeqRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setProbingTunnels(false)
+      if (mountedRef.current && reqSeq === tunnelSeqRef.current) {
+        setProbingTunnels(false)
+      }
     }
   }, [isRemoteMode])
 
   const refreshAudit = useCallback(async () => {
     if (isRemoteMode) return
+    const reqSeq = ++auditSeqRef.current
     setRefreshingAudit(true)
     try {
       const logs = await transport.listRemoteAuditLogs(50)
+      if (!mountedRef.current || reqSeq !== auditSeqRef.current) return
       setAuditLogs(logs)
     } catch {
       // Ignore transient audit read error
     } finally {
-      setRefreshingAudit(false)
+      if (mountedRef.current && reqSeq === auditSeqRef.current) {
+        setRefreshingAudit(false)
+      }
     }
   }, [isRemoteMode])
 
   useEffect(() => {
     if (isRemoteMode) return
+    prevKeepAwakeRef.current = currentCfg.keepAwakeWhileRunning
     void refreshAll()
     void refreshTunnels()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keepAwake change is handled separately without double-firing on mount
   }, [isRemoteMode, refreshAll, refreshTunnels])
 
   useEffect(() => {
     if (isRemoteMode) return
+    if (prevKeepAwakeRef.current === currentCfg.keepAwakeWhileRunning) return
+    prevKeepAwakeRef.current = currentCfg.keepAwakeWhileRunning
     void refreshAll()
   }, [isRemoteMode, currentCfg.keepAwakeWhileRunning, refreshAll])
 
@@ -358,43 +422,53 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   }
 
   const handleToggleGateway = async () => {
+    if (busy || actionInFlightRef.current) return
+    actionInFlightRef.current = true
     setError(null)
     setFeedback(null)
 
-    if (status?.running) {
-      const activeWs = status.activeConnections ?? 0
-      const confirmed = await confirmAction({
-        title: '停止本地远程安全网关',
-        message: '停止本地网关后，所有远程连接的手机 PWA 与副机桌面端都将立即断开。',
-        details: [
-          activeWs > 0
-            ? `当前有 ${activeWs} 个活跃 WebSocket 远程连接将被强制中断。`
-            : '当前无活跃远程连接。',
-          `监听地址：${status.baseUrl ?? `http://127.0.0.1:${currentCfg.port}`}`
-        ],
-        confirmLabel: '确认停止网关',
-        tone: 'danger'
-      })
-      if (!confirmed) return
-    }
-
-    setBusy(true)
     try {
-      if (status?.running) {
-        await updateSettings({
-          remoteGateway: {
-            ...currentCfg,
-            enabled: false
-          }
+      const isCurrentlyRunning = Boolean(status?.running)
+      if (isCurrentlyRunning) {
+        const activeWs = status?.activeConnections ?? 0
+        const confirmed = await confirmAction({
+          title: '停止本地远程安全网关',
+          message: '停止本地网关后，所有远程连接的手机 PWA 与副机桌面端都将立即断开。',
+          details: [
+            activeWs > 0
+              ? `当前有 ${activeWs} 个活跃 WebSocket 远程连接将被强制中断。`
+              : '当前无活跃远程连接。',
+            `监听地址：${status?.baseUrl ?? `http://127.0.0.1:${currentCfg.port}`}`
+          ],
+          confirmLabel: '确认停止网关',
+          tone: 'danger'
         })
+        if (!confirmed || !mountedRef.current) return
+      }
+
+      setBusy(true)
+      if (isCurrentlyRunning) {
         const stopped = await transport.stopGateway()
+        if (!mountedRef.current) return
         setStatus(stopped)
-        setTicket(null)
-        setFeedback('本地安全网关已停止')
+        if (!stopped.running) {
+          await updateSettings({
+            remoteGateway: {
+              ...currentCfg,
+              enabled: false
+            }
+          })
+          if (!mountedRef.current) return
+          setTicket(null)
+          setFeedback('本地安全网关已停止')
+        } else {
+          setError(stopped.lastError ?? '停止本地安全网关失败，网关仍在运行。')
+        }
       } else {
         const saved = await persistGatewayConfig({ enabled: false })
-        if (!saved) return
+        if (!saved || !mountedRef.current) return
         const started = await transport.startGateway()
+        if (!mountedRef.current) return
         setStatus(started)
         if (started.running) {
           await updateSettings({
@@ -403,6 +477,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
               enabled: true
             }
           })
+          if (!mountedRef.current) return
           setFeedback(`本地安全网关已监听 ${started.baseUrl ?? 'http://127.0.0.1'}`)
         } else {
           setError(started.lastError ?? '本地安全网关未能启动，请检查端口占用后重试。')
@@ -410,40 +485,55 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       }
       await refreshAll()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setBusy(false)
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
   const handleSaveGatewayPolicy = async () => {
-    if (busy) return
+    if (busy || actionInFlightRef.current) return
+    actionInFlightRef.current = true
     setBusy(true)
     setError(null)
     setFeedback(null)
     try {
       const saved = await persistGatewayConfig()
-      if (!saved) return
+      if (!saved || !mountedRef.current) return
       await refreshAll()
       await refreshTunnels()
-      setFeedback('远端网关策略与入口地址已保存（若修改了端口请重启网关生效）')
+      if (mountedRef.current) {
+        setFeedback('远端网关策略与入口地址已保存（若修改了端口请重启网关生效）')
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setBusy(false)
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
   const handleCreatePairingCode = async () => {
-    if (busy) return
+    if (busy || actionInFlightRef.current) return
+    actionInFlightRef.current = true
     setBusy(true)
     setError(null)
     setFeedback(null)
     try {
       if (!status?.running) {
         const saved = await persistGatewayConfig({ enabled: false })
-        if (!saved) return
+        if (!saved || !mountedRef.current) return
         const started = await transport.startGateway()
+        if (!mountedRef.current) return
         setStatus(started)
         if (!started.running) {
           setError(started.lastError ?? '本地安全网关启动失败，无法生成配对码。')
@@ -455,45 +545,63 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
             enabled: true
           }
         })
+        if (!mountedRef.current) return
       } else if (isGatewayDirty) {
         const saved = await persistGatewayConfig()
-        if (!saved) return
+        if (!saved || !mountedRef.current) return
       }
       const nextTicket = await transport.createPairingCode()
+      if (!mountedRef.current) return
       setTicket(nextTicket)
       await refreshAll()
-      if (showAudit) void refreshAudit()
+      if (showAudit && mountedRef.current) void refreshAudit()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setBusy(false)
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
   const handleRevokeDevice = async (device: PairedDeviceInfo) => {
-    const confirmed = await confirmAction({
-      title: '吊销已配对设备',
-      message: `确定吊销设备「${device.name}」的远端访问凭据吗？`,
-      details: [
-        `设备类型：${device.deviceKind} · Token 前缀：${device.tokenPrefix}…`,
-        device.activeConnections > 0
-          ? `将立即踢断该设备的 ${device.activeConnections} 个活跃连接。`
-          : '吊销后该设备需重新生成一次性配对码方可连接。'
-      ],
-      confirmLabel: '确认吊销',
-      tone: 'danger'
-    })
-    if (!confirmed) return
-
-    setError(null)
-    setFeedback(null)
+    if (busy || actionInFlightRef.current) return
+    actionInFlightRef.current = true
     try {
+      const confirmed = await confirmAction({
+        title: '吊销已配对设备',
+        message: `确定吊销设备「${device.name}」的远端访问凭据吗？`,
+        details: [
+          `设备类型：${device.deviceKind} · Token 前缀：${device.tokenPrefix}…`,
+          device.activeConnections > 0
+            ? `将立即踢断该设备的 ${device.activeConnections} 个活跃连接。`
+            : '吊销后该设备需重新生成一次性配对码方可连接。'
+        ],
+        confirmLabel: '确认吊销',
+        tone: 'danger'
+      })
+      if (!confirmed || !mountedRef.current) return
+
+      setBusy(true)
+      setError(null)
+      setFeedback(null)
       await transport.revokePairedDevice(device.id)
       await refreshAll()
+      if (!mountedRef.current) return
       if (showAudit) void refreshAudit()
       setFeedback(`已吊销设备「${device.name}」并即时断开其活跃连接`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
@@ -599,7 +707,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
             return (
               <span
                 className="badge"
-                style={{ color: 'var(--tone-warning-text)' }}
+                style={{ color: 'var(--tone-warn-text)' }}
                 title="已开启防休眠开关，本地网关启动后自动生效"
               >
                 防休眠：待网关启动
@@ -914,6 +1022,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                 <button
                   type="button"
                   className="danger"
+                  disabled={busy}
                   onClick={() => void handleRevokeDevice(dev)}
                 >
                   一键吊销

@@ -26,6 +26,7 @@ import {
   type RecentMobileHost,
   type StoredMobileCredential
 } from './mobileCredentials'
+import { bindMobileVisualViewportHeight } from './mobileViewport'
 import { computeRetryCountdownSeconds } from './weakNetworkHelpers'
 import { BrandMark } from '../components/BrandMark'
 
@@ -106,6 +107,22 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   const credentialRef = useRef<StoredMobileCredential | null>(credential)
   credentialRef.current = credential
   const healthProbeSeqRef = useRef(0)
+  const submittingRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (credential && wsTransport && connectionState && (hasConnectedOnce || connectionState.status === 'connected')) {
+      return
+    }
+    return bindMobileVisualViewportHeight()
+  }, [credential, wsTransport, connectionState, hasConnectedOnce])
 
   const teardownTransport = useCallback((clearCreds: boolean, notice?: string) => {
     healthProbeSeqRef.current += 1
@@ -326,6 +343,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
 
   const handleSubmitPairing = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitting || submittingRef.current) return
     setGateError(null)
     setGateNotice(null)
     if (!codeState.isValid) {
@@ -336,6 +354,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
       )
       return
     }
+    submittingRef.current = true
     setSubmitting(true)
     try {
       const completed = completeGatewayBaseUrl(baseUrlInput || getDefaultOriginUrl())
@@ -347,6 +366,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
         deviceName: deviceNameInput,
         deviceKind: 'mobile-pwa'
       })
+      if (!mountedRef.current) return
       const trimmedName = deviceNameInput.trim()
       const nextCred: StoredMobileCredential = {
         baseUrl: normalizedUrl,
@@ -361,9 +381,14 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
       setHealthResult(null)
       setCredential(nextCred)
     } catch (err) {
-      setGateError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setGateError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setSubmitting(false)
+      submittingRef.current = false
+      if (mountedRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 

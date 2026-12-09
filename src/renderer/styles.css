@@ -13,6 +13,7 @@
   --text-0: #f3f4f6;
   --text-1: #a8b0be;
   --text-2: #6e7685;
+  --text-3: #525968;
   --accent: #4f8cff;
   --accent-hover: #3b7bff;
   --accent-soft: rgba(79, 140, 255, 0.14);
@@ -20,6 +21,7 @@
   --green: #34d399;
   --cyan: #38bdf8;
   --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.14);
   --red: #f87171;
   --purple: #a78bfa;
   --tone-info-bg: rgba(79, 140, 255, 0.14);
@@ -37,6 +39,7 @@
   --tone-purple-bg: rgba(167, 139, 250, 0.1);
   --tone-purple-border: rgba(167, 139, 250, 0.42);
   --tone-purple-text: #d8b4fe;
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
@@ -4728,6 +4731,8 @@ input[type='checkbox'] {
    ============================================================================ */
 
 .composer-dock {
+  position: relative;
+  z-index: calc(var(--z-popover) + 2);
   padding: 6px 18px 16px;
   background: linear-gradient(180deg, rgba(17, 18, 22, 0) 0%, var(--bg-chat) 26%);
   flex-shrink: 0;
@@ -4738,11 +4743,13 @@ input[type='checkbox'] {
   width: 100%;
   margin: 0 auto;
   position: relative;
+  z-index: 2;
   container-type: inline-size;
 }
 
 .composer-card {
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   container-type: inline-size;
@@ -4962,6 +4969,7 @@ input[type='checkbox'] {
 .composer-lightbox-card {
   width: min(960px, 92vw);
   max-height: 90vh;
+  max-height: min(90dvh, calc(var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px));
 }
 
 .composer-lightbox-header {
@@ -5007,11 +5015,13 @@ input[type='checkbox'] {
   justify-content: center;
   overflow: auto;
   max-height: calc(90vh - 54px);
+  max-height: calc(min(90dvh, var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px) - 54px);
 }
 
 .composer-lightbox-img {
   max-width: 100%;
   max-height: calc(84vh - 80px);
+  max-height: calc(min(84dvh, var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px) - 80px);
   object-fit: contain;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -5377,7 +5387,7 @@ input[type='checkbox'] {
   border-radius: 4px;
   background: rgba(139, 92, 246, 0.22);
   color: #ede9fe;
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   font-size: 10.5px;
   flex-shrink: 0;
 }
@@ -5883,7 +5893,7 @@ input[type='checkbox'] {
 
 .model-picker-submenu {
   position: fixed;
-  z-index: 9999;
+  z-index: calc(var(--z-popover) + 15);
   width: 186px;
   border-radius: 12px;
   background: rgba(18, 20, 25, 0.99);
@@ -8179,6 +8189,11 @@ input[type='checkbox'] {
 .modal-backdrop {
   position: fixed;
   inset: 0;
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
   background: var(--surface-overlay);
   backdrop-filter: blur(4px);
   display: flex;
@@ -8198,6 +8213,7 @@ input[type='checkbox'] {
 .modal-card {
   width: min(740px, 92vw);
   max-height: 86vh;
+  max-height: min(86dvh, calc(var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px));
   background: var(--bg-1);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -8534,7 +8550,7 @@ input[type='checkbox'] {
 
 .approval-row.risk-medium {
   border-color: var(--tone-warn-border);
-  border-left: 3px solid var(--yellow);
+  border-left: 3px solid var(--amber);
 }
 
 .approval-row-top {
@@ -19604,7 +19620,7 @@ button.statusbar-unread-btn:hover:not(:disabled) {
     right: 0;
     bottom: 0;
     max-width: min(440px, 94%);
-    z-index: var(--z-popover);
+    z-index: calc(var(--z-popover) + 10);
     box-shadow: -14px 0 36px rgba(0, 0, 0, 0.54);
   }
 }
@@ -23139,9 +23155,9 @@ button.statusbar-unread-btn:hover:not(:disabled) {
 }
 
 .doctor-severity-pill.is-warn {
-  color: var(--tone-warning-text);
-  background: var(--tone-warning-bg);
-  border-color: var(--tone-warning-border);
+  color: var(--tone-warn-text);
+  background: var(--tone-warn-bg);
+  border-color: var(--tone-warn-border);
 }
 
 .doctor-severity-pill.is-error {
@@ -23209,7 +23225,7 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   margin: 4px 0 0;
   padding-left: 16px;
   font-size: 11px;
-  color: var(--tone-warning-text);
+  color: var(--tone-warn-text);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -23297,7 +23313,14 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   cursor: pointer;
 }
 
-.mobile-force-stop-btn.is-armed {
+button.mobile-force-stop-btn:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.24);
+  border-color: var(--red);
+  color: var(--text-0);
+}
+
+button.mobile-force-stop-btn.is-armed,
+button.mobile-force-stop-btn.is-armed:hover:not(:disabled) {
   background: var(--red);
   border-color: var(--red);
   color: #ffffff;
