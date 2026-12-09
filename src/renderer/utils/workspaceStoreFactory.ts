@@ -16,6 +16,7 @@ import { shouldShowOnboarding } from './onboardingHelpers'
 
 export type SettingsTabId =
   | 'general'
+  | 'shortcuts'
   | 'agent'
   | 'workbench'
   | 'context'

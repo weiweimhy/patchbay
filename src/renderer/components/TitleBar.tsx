@@ -1,5 +1,10 @@
 import React, { useCallback, useMemo } from 'react'
 import { ArrowUpLeft, PanelLeft, PanelRight, Plug, ShieldAlert } from 'lucide-react'
+import {
+  DEFAULT_SHORTCUT_SETTINGS,
+  formatShortcutDisplay,
+  sanitizeShortcutSettings
+} from '@shared/shortcuts'
 import { parseWindowLaunchParams } from '@shared/windowParams'
 import { BrandMark } from './BrandMark'
 import { useChatStore } from '../stores/chatStore'
@@ -19,8 +24,13 @@ import {
 } from '../utils/layoutClamp'
 
 export const TitleBar: React.FC = () => {
-  const { projects, sessions, selectedProjectId, activeSessionId, selectSession } =
+  const { projects, sessions, selectedProjectId, activeSessionId, selectSession, settings } =
     useWorkspaceStore()
+  const shortcuts = useMemo(
+    () =>
+      settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
+    [settings?.shortcuts]
+  )
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
   const {
     leftCollapsed,
@@ -123,9 +133,15 @@ export const TitleBar: React.FC = () => {
     })
   }, [activeProject])
 
-  const leftShortcut = formatPrimaryShortcut('B', platformHint)
-  const rightShortcut = formatPrimaryShortcut('J', platformHint)
-  const pluginShortcut = formatAltShortcut('P', platformHint)
+  const leftShortcut = shortcuts.toggleLeftPane
+    ? formatShortcutDisplay(shortcuts.toggleLeftPane, platformHint)
+    : formatPrimaryShortcut('B', platformHint)
+  const rightShortcut = shortcuts.toggleRightPane
+    ? formatShortcutDisplay(shortcuts.toggleRightPane, platformHint)
+    : formatPrimaryShortcut('J', platformHint)
+  const pluginShortcut = shortcuts.togglePluginDock
+    ? formatShortcutDisplay(shortcuts.togglePluginDock, platformHint)
+    : formatAltShortcut('P', platformHint)
 
   const leftToggleLabel = leftCollapsed
     ? `展开左侧项目栏 (${leftShortcut})`

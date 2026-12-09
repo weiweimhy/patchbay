@@ -28,7 +28,9 @@ import {
   resolveHunkAnchorLine,
   savePersistedWorkbenchMeta,
   serializeProjectWorkbenchMeta,
+  shouldTriggerDiffUndoShortcut,
   WORKBENCH_PERSIST_STORAGE_KEY,
+  type DiffUndoShortcutInput,
   type StorageLike
 } from '@renderer/utils/workbenchHelpers'
 
@@ -554,6 +556,73 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
       // Dead .code-line* / .code-lineno* rules removed from styles.css
       expect(stylesCss).not.toContain('.code-line {')
       expect(stylesCss).not.toContain('.code-lineno {')
+      // Session Diff Ctrl/Cmd+Z Undo shortcut must be wired before the hunks.length === 0 guard
+      const undoCallIdx = diffViewSrc.indexOf('shouldTriggerDiffUndoShortcut(')
+      const emptyHunkReturnIdx = diffViewSrc.indexOf('if (view.hunks.length === 0) return')
+      expect(undoCallIdx).toBeGreaterThan(-1)
+      expect(emptyHunkReturnIdx).toBeGreaterThan(undoCallIdx)
+      expect(diffViewSrc).toContain('restoreDiffFocusIfLost')
+    })
+  })
+
+  describe('Ctrl/Cmd+Z Diff Undo shortcut gating', () => {
+    const baseInput = (overrides?: Partial<DiffUndoShortcutInput>): DiffUndoShortcutInput => ({
+      key: 'z',
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 90,
+      defaultPrevented: false,
+      canMutateSession: true,
+      canUndo: true,
+      hasUndoHandler: true,
+      busy: false,
+      hasBlockingModal: false,
+      diffRootVisible: true,
+      targetEditable: false,
+      targetInTerminal: false,
+      targetInDiffOrWorkbench: true,
+      targetIsFallbackBody: false,
+      ...overrides
+    })
+
+    it('triggers on Ctrl+Z and Cmd+Z inside Diff/RightWorkbench or when focus falls back to document.body', () => {
+      expect(shouldTriggerDiffUndoShortcut(baseInput())).toBe(true)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ key: 'Z' }))).toBe(true)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ ctrlKey: false, metaKey: true }))).toBe(true)
+      expect(
+        shouldTriggerDiffUndoShortcut(
+          baseInput({ targetInDiffOrWorkbench: false, targetIsFallbackBody: true })
+        )
+      ).toBe(true)
+    })
+
+    it('blocks when modifiers, repeat, IME, editable inputs, terminal, modals, collapsed pane, or read-only/empty stack apply', () => {
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ shiftKey: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ altKey: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ ctrlKey: false, metaKey: false }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ key: 'y' }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ repeat: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ isComposing: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ keyCode: 229 }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ defaultPrevented: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ targetEditable: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ targetInTerminal: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ hasBlockingModal: true }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ diffRootVisible: false }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ canMutateSession: false }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ canUndo: false }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ hasUndoHandler: false }))).toBe(false)
+      expect(shouldTriggerDiffUndoShortcut(baseInput({ busy: true }))).toBe(false)
+      // Focus explicitly on another pane's non-body control (e.g. sidebar button) must not be hijacked
+      expect(
+        shouldTriggerDiffUndoShortcut(
+          baseInput({ targetInDiffOrWorkbench: false, targetIsFallbackBody: false })
+        )
+      ).toBe(false)
     })
   })
 })

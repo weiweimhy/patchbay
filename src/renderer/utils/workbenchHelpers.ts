@@ -977,3 +977,50 @@ export function canShowAdoptDiskBaselineAction(input: {
     input.externalConflict && input.canMutateSession && input.allowRevert && input.hasAcceptAll
   )
 }
+
+export interface DiffUndoShortcutInput {
+  key: string
+  ctrlKey: boolean
+  metaKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  repeat?: boolean
+  isComposing?: boolean
+  keyCode?: number
+  defaultPrevented?: boolean
+  canMutateSession: boolean
+  canUndo: boolean
+  hasUndoHandler: boolean
+  busy: boolean
+  hasBlockingModal: boolean
+  diffRootVisible: boolean
+  targetEditable: boolean
+  targetInTerminal: boolean
+  targetInDiffOrWorkbench: boolean
+  targetIsFallbackBody: boolean
+}
+
+/**
+ * Decides whether a Ctrl/Cmd+Z keydown event should invoke Session Diff Undo.
+ * Allows Undo when focus is inside the visible Diff/RightWorkbench area or fell back
+ * to document.body after a review button unmounted/disabled or a confirm dialog closed,
+ * while never intercepting inputs, textareas, contentEditable editors, terminals, or modals.
+ */
+export function shouldTriggerDiffUndoShortcut(input: DiffUndoShortcutInput): boolean {
+  if (input.isComposing || input.keyCode === 229) return false
+  if (input.repeat || input.defaultPrevented) return false
+  if (!(input.ctrlKey || input.metaKey) || input.altKey || input.shiftKey) return false
+  if (input.key.toLowerCase() !== 'z') return false
+  if (
+    !input.canMutateSession ||
+    !input.canUndo ||
+    !input.hasUndoHandler ||
+    input.busy ||
+    input.hasBlockingModal ||
+    !input.diffRootVisible
+  ) {
+    return false
+  }
+  if (input.targetEditable || input.targetInTerminal) return false
+  return input.targetInDiffOrWorkbench || input.targetIsFallbackBody
+}

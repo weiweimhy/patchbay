@@ -54,6 +54,7 @@ export interface WorkbenchTab {
   endLine?: number
   jumpNonce?: number
   jumpConsumedNonce?: number
+  entryHunk?: 'first' | 'last'
   baselineSource?: DiffBaselineSource
   baselineSessionId?: string | null
   commitRev?: string
@@ -286,7 +287,8 @@ export interface WorkbenchStoreState {
   openDiffTab(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource }
+    opts: { sessionId?: string | null; source: DiffBaselineSource },
+    entryHunk?: 'first' | 'last'
   ): Promise<void>
   openCommitFileDiffTab(projectId: string, rev: string, diff: VcsFileDiff): void
   refreshDiffTab(
@@ -1075,8 +1077,10 @@ export function createWorkbenchStore(
         })
       },
 
-      async openDiffTab(projectId, relPath, opts) {
+      async openDiffTab(projectId, relPath, opts, entryHunk) {
+        const originTabId = get().byProject[projectId]?.activeTabId
         const view = await deps.getFileDiff(projectId, relPath, opts)
+        if (entryHunk && get().byProject[projectId]?.activeTabId !== originTabId) return
         const tabId = `diff:${relPath}`
         const fileName = relPath.split('/').pop() || relPath
         const key = makeDiffViewKey(relPath, opts.source, opts.sessionId)
@@ -1087,6 +1091,7 @@ export function createWorkbenchStore(
             kind: 'diff',
             title: `Diff: ${fileName}`,
             relPath,
+            ...(entryHunk && { entryHunk, jumpNonce: allocateNonce() }),
             baselineSource: opts.source,
             baselineSessionId: opts.sessionId ?? null
           }

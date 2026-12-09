@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -13,6 +13,15 @@ import {
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { TerminalEvent } from '@shared/events'
+import {
+  DEFAULT_SHORTCUT_SETTINGS,
+  formatShortcutDisplay,
+  formatTabIndexModifierLabel,
+  resolveTabIndexTarget,
+  sanitizeShortcutSettings,
+  stepCyclicIndex,
+  type ShortcutSettings
+} from '@shared/shortcuts'
 import type { TerminalTabInfo } from '@shared/types'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
@@ -31,7 +40,6 @@ import {
 import {
   clampTerminalFontSize,
   loadPersistedTerminalFontSize,
-  resolveTerminalKeyAction,
   savePersistedTerminalFontSize,
   searchTerminalBufferLines,
   stepTerminalMatchIndex,
@@ -40,6 +48,10 @@ import {
   TERMINAL_FONT_SIZE_MIN,
   type TerminalSearchMatch
 } from '../utils/vcsUiHelpers'
+import {
+  resolveNativeTerminalKeyAction,
+  resolveWorkbenchSubTabAction
+} from '../utils/workbenchShortcuts'
 
 interface TerminalPanelProps {
   projectId: string
@@ -49,7 +61,11 @@ interface TerminalPanelProps {
 
 interface TerminalHandle {
   clear(): void
+  selectAll(): void
   scrollToBottom(): void
+  scrollToTop(): void
+  scrollLines(delta: number): void
+  scrollPages(delta: number): void
   focus(): void
   searchMatches(query: string, caseSensitive: boolean): TerminalSearchMatch[]
   selectMatch(match: TerminalSearchMatch | null): void
@@ -133,6 +149,7 @@ interface TerminalSessionHostProps {
   isActive: boolean
   visible: boolean
   fontSize: number
+  shortcuts: ShortcutSettings
   registerHandle: (terminalId: string, handle: TerminalHandle | null) => void
   onRequestFind: () => void
   onAdjustFontSize: (op: 'in' | 'out' | 'reset') => void
@@ -144,6 +161,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   isActive,
   visible,
   fontSize,
+  shortcuts,
   registerHandle,
   onRequestFind,
   onAdjustFontSize
@@ -157,6 +175,8 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   initialFontSizeRef.current = fontSize
   const aliveRef = useRef(terminal.alive)
   aliveRef.current = terminal.alive
+  const shortcutsRef = useRef(shortcuts)
+  shortcutsRef.current = shortcuts
   const onRequestFindRef = useRef(onRequestFind)
   onRequestFindRef.current = onRequestFind
   const onAdjustFontSizeRef = useRef(onAdjustFontSize)
@@ -215,7 +235,11 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
 
     registerHandle(terminal.terminalId, {
       clear: clearTerminalAndBuffer,
+      selectAll: () => term.selectAll(),
       scrollToBottom: () => term.scrollToBottom(),
+      scrollToTop: () => term.scrollToTop(),
+      scrollLines: (delta: number) => term.scrollLines(delta),
+      scrollPages: (delta: number) => term.scrollPages(delta),
       focus: () => term.focus(),
       searchMatches: (query: string, caseSensitive: boolean) =>
         searchTerminalBufferLines(term.buffer.active, query, { caseSensitive }),
@@ -230,55 +254,124 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
       }
     })
 
-    // Clipboard, search, and zoom shortcut handling:
+    // Native terminal clipboard, viewport scrolling, search, zoom & configurable shortcut handling:
     // - Ctrl+C copies when selection exists, otherwise sends SIGINT (\x03)
-    // - Ctrl+Shift+C copies when selection exists and NEVER falls through to SIGINT
-    // - Ctrl+F opens lightweight terminal output search (blocked if a modal is open)
+    // - Ctrl+Shift+C / Ctrl+Insert copies when selection exists and NEVER falls through to SIGINT
+    // - Ctrl+V / Ctrl+Shift+V / Shift+Insert pastes clipboard
+    // - Ctrl+Shift+ArrowUp/Down/PageUp/PageDown/Home/End scrolls terminal viewport natively
+    // - Ctrl+F / Ctrl+Shift+F opens lightweight terminal output search (blocked if a modal is open)
     // - Ctrl+0 / Ctrl+= / Ctrl+- resets or adjusts terminal font size
     term.attachCustomKeyEventHandler((ev) => {
-      const action = resolveTerminalKeyAction({
-        type: ev.type,
-        key: ev.key,
-        ctrlKey: ev.ctrlKey,
-        metaKey: ev.metaKey,
-        shiftKey: ev.shiftKey,
-        altKey: ev.altKey,
-        hasSelection: term.hasSelection()
+      if (ev.type === 'keydown' && ev.defaultPrevented) {
+        return false
+      }
+      const action = resolveNativeTerminalKeyAction({
+        shortcuts: shortcutsRef.current,
+        event: {
+          type: ev.type,
+          key: ev.key,
+          code: ev.code,
+          ctrlKey: ev.ctrlKey,
+          metaKey: ev.metaKey,
+          shiftKey: ev.shiftKey,
+          altKey: ev.altKey,
+          isComposing: ev.isComposing,
+          keyCode: ev.keyCode,
+          repeat: ev.repeat
+        },
+        hasSelection: term.hasSelection(),
+        hasBlockingModal: hasBlockingModalOpen(),
+        inXterm: true
       })
-      if (action === 'copy-selection') {
+      if (
+        action.type === 'tab-next' ||
+        action.type === 'tab-prev' ||
+        action.type === 'tab-index' ||
+        action.type === 'new-tab' ||
+        action.type === 'close-tab' ||
+        action.type === 'consume-noop'
+      ) {
+        ev.preventDefault()
+        return false
+      }
+      if (action.type === 'copy-selection') {
         ev.preventDefault()
         copySelection(term)
         return false
       }
-      if (action === 'consume-noop') {
-        ev.preventDefault()
-        return false
-      }
-      if (action === 'paste') {
+      if (action.type === 'paste') {
         ev.preventDefault()
         if (aliveRef.current) {
           pasteClipboard(term)
         }
         return false
       }
-      if (action === 'find') {
+      if (action.type === 'find') {
         if (hasBlockingModalOpen()) return true
         ev.preventDefault()
         ev.stopPropagation()
         onRequestFindRef.current()
         return false
       }
-      if (action === 'font-zoom-in') {
+      if (action.type === 'clear') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        clearTerminalAndBuffer()
+        return false
+      }
+      if (action.type === 'select-all') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.selectAll()
+        return false
+      }
+      if (action.type === 'scroll-bottom') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.scrollToBottom()
+        return false
+      }
+      if (action.type === 'scroll-top') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.scrollToTop()
+        return false
+      }
+      if (action.type === 'scroll-line-up') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.scrollLines(-1)
+        return false
+      }
+      if (action.type === 'scroll-line-down') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.scrollLines(1)
+        return false
+      }
+      if (action.type === 'scroll-page-up') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.scrollPages(-1)
+        return false
+      }
+      if (action.type === 'scroll-page-down') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        term.scrollPages(1)
+        return false
+      }
+      if (action.type === 'font-zoom-in') {
         ev.preventDefault()
         onAdjustFontSizeRef.current('in')
         return false
       }
-      if (action === 'font-zoom-out') {
+      if (action.type === 'font-zoom-out') {
         ev.preventDefault()
         onAdjustFontSizeRef.current('out')
         return false
       }
-      if (action === 'font-reset') {
+      if (action.type === 'font-reset') {
         ev.preventDefault()
         onAdjustFontSizeRef.current('reset')
         return false
@@ -409,6 +502,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     const term = xtermRef.current
     if (!term) return
     const hasSelection = term.hasSelection()
+    const cfg = shortcutsRef.current
     openMenu({
       x: e.clientX,
       y: e.clientY,
@@ -417,14 +511,14 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
         {
           id: 'term-copy',
           label: '复制选区',
-          hint: 'Ctrl+C',
+          hint: 'Ctrl+Shift+C',
           disabled: !hasSelection,
           onSelect: () => copySelection(term)
         },
         {
           id: 'term-paste',
           label: '粘贴',
-          hint: 'Ctrl+V',
+          hint: 'Ctrl+Shift+V',
           disabled: !terminal.alive,
           disabledReason: terminal.alive ? undefined : '终端已退出，无法输入',
           onSelect: () => pasteClipboard(term)
@@ -432,17 +526,19 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
         {
           id: 'term-find',
           label: '在输出中查找',
-          hint: 'Ctrl+F',
+          hint: cfg.terminalFind ? formatShortcutDisplay(cfg.terminalFind) : 'Ctrl+F',
           onSelect: () => onRequestFindRef.current()
         },
         {
           id: 'term-select-all',
           label: '全选',
+          hint: cfg.terminalSelectAll ? formatShortcutDisplay(cfg.terminalSelectAll) : undefined,
           onSelect: () => term.selectAll()
         },
         {
           id: 'term-clear',
           label: '清屏',
+          hint: cfg.terminalClear ? formatShortcutDisplay(cfg.terminalClear) : undefined,
           dividerBefore: true,
           onSelect: () => {
             terminalBuffers.clearContent(terminal.terminalId)
@@ -490,7 +586,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
 
   const settingsTerminalFontSize = useWorkspaceStore((s) => s.settings?.workbench?.terminalFontSize)
   const settingsWorkbench = useWorkspaceStore((s) => s.settings?.workbench)
+  const settingsShortcuts = useWorkspaceStore((s) => s.settings?.shortcuts)
   const updateSettings = useWorkspaceStore((s) => s.updateSettings)
+  const shortcuts = useMemo(
+    () => (settingsShortcuts ? sanitizeShortcutSettings(settingsShortcuts) : DEFAULT_SHORTCUT_SETTINGS),
+    [settingsShortcuts]
+  )
   const [fontSize, setFontSize] = useState<number>(() =>
     loadPersistedTerminalFontSize(getBrowserStorage())
   )
@@ -768,7 +869,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     focusTerminalSoon()
   }
 
-  const handleCreateTerminal = async () => {
+  const handleCreateTerminal = useCallback(async () => {
     if (creating) return
     setCreating(true)
     try {
@@ -783,24 +884,199 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     } finally {
       setCreating(false)
     }
-  }
+  }, [creating, createTerminal, projectId, focusTerminalSoon])
 
-  const handleCloseTerminal = async (terminalId: string) => {
-    try {
-      await closeTerminal(projectId, terminalId)
-      terminalBuffers.delete(terminalId)
-      liveTerminalListeners.delete(terminalId)
-      if (renamingTerminalId === terminalId) {
-        setRenamingTerminalId(null)
+  const handleCloseTerminal = useCallback(
+    async (terminalId: string) => {
+      try {
+        await closeTerminal(projectId, terminalId)
+        terminalBuffers.delete(terminalId)
+        liveTerminalListeners.delete(terminalId)
+        setRenamingTerminalId((prev) => (prev === terminalId ? null : prev))
+      } catch (err) {
+        pushToast({
+          message: `关闭终端失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3200
+        })
       }
-    } catch (err) {
-      pushToast({
-        message: `关闭终端失败：${err instanceof Error ? err.message : String(err)}`,
-        tone: 'error',
-        durationMs: 3200
+    },
+    [closeTerminal, projectId]
+  )
+
+  // Capture-phase configurable universal sub-tab & native terminal shortcuts while this project's terminal is visible
+  useEffect(() => {
+    if (!visible || !caps.canUseTerminal) return
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+      if (hasBlockingModalOpen()) return
+
+      const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
+        | HTMLElement
+        | null
+      const targetInTerminal = Boolean(targetEl?.closest('.xterm, .terminal-panel'))
+      const targetInXterm = Boolean(targetEl?.closest('.xterm'))
+      const targetInEditable =
+        !targetInXterm &&
+        Boolean(
+          targetEl &&
+            (targetEl.isContentEditable ||
+              targetEl.closest('input, textarea, select, [contenteditable="true"]'))
+        )
+      const targetInWorkbenchOrBody =
+        !targetEl ||
+        targetEl === document.body ||
+        targetEl === document.documentElement ||
+        Boolean(targetEl.closest('.right-workbench, .pane-slot-right, .detached-workbench-shell'))
+
+      const subTabAction = resolveWorkbenchSubTabAction({
+        shortcuts,
+        event: {
+          key: e.key,
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          isComposing: e.isComposing,
+          keyCode: e.keyCode,
+          repeat: e.repeat,
+          defaultPrevented: e.defaultPrevented
+        },
+        surface: 'terminal',
+        hasBlockingModal: false,
+        targetInEditable,
+        targetInTerminal,
+        targetInWorkbenchOrBody
       })
+
+      if (subTabAction) {
+        if (subTabAction.type === 'tab-next' || subTabAction.type === 'tab-prev') {
+          if (terminals.length === 0) return
+          e.preventDefault()
+          e.stopPropagation()
+          if (terminals.length === 1) return
+          const curIdx = terminals.findIndex((t) => t.terminalId === activeTerminalId)
+          const nextIdx = stepCyclicIndex(
+            curIdx,
+            terminals.length,
+            subTabAction.type === 'tab-next' ? 'next' : 'prev'
+          )
+          const nextTerm = terminals[nextIdx]
+          if (nextTerm) {
+            setActiveTerminal(projectId, nextTerm.terminalId)
+            focusTerminalSoon(nextTerm.terminalId)
+          }
+          return
+        }
+        if (subTabAction.type === 'tab-index') {
+          const targetTerm = resolveTabIndexTarget(terminals, subTabAction.target)
+          if (!targetTerm) return
+          e.preventDefault()
+          e.stopPropagation()
+          setActiveTerminal(projectId, targetTerm.terminalId)
+          focusTerminalSoon(targetTerm.terminalId)
+          return
+        }
+        if (subTabAction.type === 'tab-close') {
+          if (!activeTerminalId) return
+          e.preventDefault()
+          e.stopPropagation()
+          void handleCloseTerminal(activeTerminalId)
+          return
+        }
+      }
+
+      if (!targetInTerminal && !targetInWorkbenchOrBody) return
+
+      const termAction = resolveNativeTerminalKeyAction({
+        shortcuts,
+        event: {
+          type: e.type,
+          key: e.key,
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          isComposing: e.isComposing,
+          keyCode: e.keyCode,
+          repeat: e.repeat
+        },
+        hasSelection: false,
+        hasBlockingModal: false,
+        inXterm: false
+      })
+
+      if (termAction.type === 'passthrough') return
+      if (targetInEditable && termAction.type !== 'find') return
+
+      if (termAction.type === 'consume-noop') {
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
+      if (termAction.type === 'new-tab') {
+        e.preventDefault()
+        e.stopPropagation()
+        void handleCreateTerminal()
+        return
+      }
+      if (termAction.type === 'close-tab') {
+        if (!activeTerminalId) return
+        e.preventDefault()
+        e.stopPropagation()
+        void handleCloseTerminal(activeTerminalId)
+        return
+      }
+      if (termAction.type === 'find') {
+        if (!activeTerminalId) return
+        e.preventDefault()
+        e.stopPropagation()
+        openSearchBar()
+        return
+      }
+      if (termAction.type === 'clear') {
+        if (!activeTerminalId) return
+        e.preventDefault()
+        e.stopPropagation()
+        getActiveHandle()?.clear()
+        focusTerminalSoon()
+        return
+      }
+      if (termAction.type === 'select-all') {
+        if (!activeTerminalId) return
+        e.preventDefault()
+        e.stopPropagation()
+        getActiveHandle()?.selectAll()
+        return
+      }
+      if (termAction.type === 'scroll-bottom') {
+        if (!activeTerminalId) return
+        e.preventDefault()
+        e.stopPropagation()
+        getActiveHandle()?.scrollToBottom()
+        focusTerminalSoon()
+      }
     }
-  }
+
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [
+    visible,
+    caps.canUseTerminal,
+    shortcuts,
+    terminals,
+    activeTerminalId,
+    projectId,
+    setActiveTerminal,
+    focusTerminalSoon,
+    handleCreateTerminal,
+    handleCloseTerminal,
+    openSearchBar,
+    getActiveHandle
+  ])
 
   const handleCloseOtherTerminals = async (keepTerminalId: string) => {
     const others = terminals.filter((t) => t.terminalId !== keepTerminalId)
@@ -1000,7 +1276,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm terminal-tab-close"
-                  title={`关闭 ${displayTitle}`}
+                  title={`关闭 ${displayTitle}${shortcuts.terminalCloseTab ? ` (${formatShortcutDisplay(shortcuts.terminalCloseTab)})` : ''}`}
                   aria-label={`关闭 ${displayTitle}`}
                   onClick={() => void handleCloseTerminal(t.terminalId)}
                 >
@@ -1013,7 +1289,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             type="button"
             className="primary terminal-new-btn"
             disabled={creating}
-            title="新建项目持久化终端"
+            title={`新建项目持久化终端${shortcuts.terminalNewTab ? ` (${formatShortcutDisplay(shortcuts.terminalNewTab)})` : ''}${shortcuts.tabIndexModifier !== 'off' ? ` · ${formatTabIndexModifierLabel(shortcuts.tabIndexModifier)} 直达标签` : ''}`}
             onClick={() => void handleCreateTerminal()}
           >
             <Plus size={12} />
@@ -1027,7 +1303,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
               type="button"
               className={`icon-btn icon-btn-sm ${searchOpen ? 'is-active' : ''}`}
               aria-pressed={searchOpen}
-              title="在终端输出中查找 (Ctrl+F)"
+              title={`在终端输出中查找 (${shortcuts.terminalFind ? `${formatShortcutDisplay(shortcuts.terminalFind)} / ` : ''}Ctrl + F)`}
               aria-label="在终端输出中查找"
               onClick={() => (searchOpen ? closeSearchBar() : openSearchBar())}
             >
@@ -1036,7 +1312,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             <button
               type="button"
               className="icon-btn icon-btn-sm"
-              title="清屏（同步清空回放缓存）"
+              title={`清屏（同步清空回放缓存${shortcuts.terminalClear ? ` · ${formatShortcutDisplay(shortcuts.terminalClear)}` : ''}）`}
               aria-label="清屏"
               onClick={() => {
                 getActiveHandle()?.clear()
@@ -1048,7 +1324,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             <button
               type="button"
               className="icon-btn icon-btn-sm"
-              title="回到底部"
+              title={`回到底部${shortcuts.terminalScrollBottom ? ` (${formatShortcutDisplay(shortcuts.terminalScrollBottom)})` : ''}`}
               aria-label="回到底部"
               onClick={() => {
                 getActiveHandle()?.scrollToBottom()
@@ -1115,7 +1391,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                 if (searchComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
                   return
                 }
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' || e.key === 'F3') {
                   e.preventDefault()
                   e.stopPropagation()
                   handleStepSearchMatch(e.shiftKey ? 'prev' : 'next')
@@ -1222,6 +1498,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
               isActive={t.terminalId === activeTerminalId}
               visible={visible}
               fontSize={fontSize}
+              shortcuts={shortcuts}
               registerHandle={registerHandle}
               onRequestFind={openSearchBar}
               onAdjustFontSize={handleAdjustFontSize}

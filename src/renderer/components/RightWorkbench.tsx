@@ -25,6 +25,13 @@ import {
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { oneDark } from '@codemirror/theme-one-dark'
+import {
+  DEFAULT_SHORTCUT_SETTINGS,
+  formatShortcutDisplay,
+  resolveTabIndexTarget,
+  sanitizeShortcutSettings,
+  stepCyclicIndex
+} from '@shared/shortcuts'
 import type {
   DetachedWindowTab,
   FileContentResult,
@@ -36,12 +43,14 @@ import type {
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
+import { useLayoutStore } from '../stores/layoutStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import {
   makeCommitDiffViewKey,
   makeDiffViewKey,
   useWorkbenchStore,
+  type VcsSubTabKind,
   type WorkbenchTab
 } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -62,6 +71,7 @@ import {
   classifySessionDiffRefreshTrigger,
   LIVE_DIFF_REFRESH_DEBOUNCE_MS
 } from '../utils/chatPaneHelpers'
+import { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import {
   buildFileTreeDisplayRows,
@@ -71,6 +81,7 @@ import {
   getFileExtensionTone,
   resolveEffectiveDiffBinding
 } from '../utils/workbenchHelpers'
+import { resolveWorkbenchSubTabAction } from '../utils/workbenchShortcuts'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 import { TerminalPanel } from './TerminalPanel'
@@ -1443,6 +1454,16 @@ export interface RightWorkbenchProps {
 export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow = false }) => {
   const { projects, sessions, selectedProjectId, activeSessionId, settings, updateSettings } =
     useWorkspaceStore()
+  const rightCollapsed = useLayoutStore((s) => s.rightCollapsed)
+  const zeroProjectRightExpanded = useLayoutStore((s) => s.zeroProjectRightExpanded)
+  const isWorkbenchVisible =
+    isDetachedWindow ||
+    !resolveEffectiveRightCollapsed(projects.length > 0, rightCollapsed, zeroProjectRightExpanded)
+  const shortcuts = useMemo(
+    () =>
+      settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
+    [settings?.shortcuts]
+  )
   const { openMenu, launchExternalIde } = useContextMenuStore()
   const caps = useRemoteCapabilities()
   const isLocalElectron = hasLocalIpcBridge()
@@ -1478,6 +1499,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     updateDiffView,
     refreshVcs,
     refreshVcsStatusSilently,
+    setVcsSubTab,
     loadFileHistoryAndBlame
   } = useWorkbenchStore()
 
@@ -1648,30 +1670,128 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     setAllTabsMenuOpen(false)
   }, [selectedProjectId, isDiffSectionActive])
 
-  // Alt+W: close current active closable tab (guarded against modals, IME & terminal)
+  // Universal configurable sub-tab shortcuts for Diff/Preview & VCS (Terminal handles its own when visible)
   useEffect(() => {
-    if (!selectedProject || !activeTab || activeTab.id.startsWith('builtin:')) return
+    if (!selectedProject || !isWorkbenchVisible) return
+    if (activeTab?.kind === 'terminal') return
+    const surface = isDiffSectionActive ? 'diff' : activeTab?.kind === 'vcs' ? 'vcs' : null
+    if (!surface) return
+
+    const vcsOrder: readonly VcsSubTabKind[] = ['status', 'log', 'history']
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229 || e.repeat) return
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
-      if (e.key.toLowerCase() !== 'w') return
+      const hasBlockingModal =
+        Boolean(document.querySelector('[aria-modal="true"], .modal-backdrop')) ||
+        getModalEscapeStackSize() > 0
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
         | HTMLElement
         | null
-      if (targetEl?.closest('.xterm, .terminal-panel')) return
-      if (
-        document.querySelector('[aria-modal="true"], .modal-backdrop') ||
-        getModalEscapeStackSize() > 0
-      ) {
+      const targetInTerminal = Boolean(targetEl?.closest('.xterm, .terminal-panel'))
+      const targetInEditable =
+        !targetInTerminal &&
+        Boolean(
+          targetEl &&
+            (targetEl.isContentEditable ||
+              targetEl.closest('input, textarea, select, [contenteditable="true"]'))
+        )
+      const targetInWorkbenchOrBody =
+        !targetEl ||
+        targetEl === document.body ||
+        targetEl === document.documentElement ||
+        Boolean(targetEl.closest('.right-workbench, .pane-slot-right, .detached-workbench-shell'))
+
+      const action = resolveWorkbenchSubTabAction({
+        shortcuts,
+        event: {
+          key: e.key,
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          isComposing: e.isComposing,
+          keyCode: e.keyCode,
+          repeat: e.repeat,
+          defaultPrevented: e.defaultPrevented
+        },
+        surface,
+        hasBlockingModal,
+        targetInEditable,
+        targetInTerminal,
+        targetInWorkbenchOrBody
+      })
+      if (!action) return
+
+      if (surface === 'diff') {
+        if (action.type === 'tab-close') {
+          if (!activeTab || activeTab.id.startsWith('builtin:')) return
+          e.preventDefault()
+          e.stopPropagation()
+          closeTab(selectedProject.id, activeTab.id)
+          return
+        }
+        if (closableTabs.length === 0) return
+        if (action.type === 'tab-next' || action.type === 'tab-prev') {
+          e.preventDefault()
+          e.stopPropagation()
+          const curIdx = closableTabs.findIndex((t) => t.id === activeTabId)
+          const nextIdx = stepCyclicIndex(
+            curIdx,
+            closableTabs.length,
+            action.type === 'tab-next' ? 'next' : 'prev'
+          )
+          const nextTab = closableTabs[nextIdx]
+          if (nextTab) setActiveTab(selectedProject.id, nextTab.id)
+          return
+        }
+        if (action.type === 'tab-index') {
+          const targetTab = resolveTabIndexTarget(closableTabs, action.target)
+          if (!targetTab) return
+          e.preventDefault()
+          e.stopPropagation()
+          setActiveTab(selectedProject.id, targetTab.id)
+        }
         return
       }
-      e.preventDefault()
-      e.stopPropagation()
-      closeTab(selectedProject.id, activeTab.id)
+
+      // VCS sub-tabs (status / log / history)
+      if (action.type === 'tab-next' || action.type === 'tab-prev') {
+        e.preventDefault()
+        e.stopPropagation()
+        const curSub = projectState?.vcsSubTab ?? 'status'
+        const curIdx = vcsOrder.indexOf(curSub)
+        const nextIdx = stepCyclicIndex(
+          curIdx,
+          vcsOrder.length,
+          action.type === 'tab-next' ? 'next' : 'prev'
+        )
+        const nextSub = vcsOrder[nextIdx]
+        if (nextSub) setVcsSubTab(selectedProject.id, nextSub)
+        return
+      }
+      if (action.type === 'tab-index') {
+        const targetSub = resolveTabIndexTarget(vcsOrder, action.target)
+        if (!targetSub) return
+        e.preventDefault()
+        e.stopPropagation()
+        setVcsSubTab(selectedProject.id, targetSub)
+      }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedProject, activeTab, closeTab])
+
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [
+    selectedProject,
+    isWorkbenchVisible,
+    activeTab,
+    activeTabId,
+    isDiffSectionActive,
+    closableTabs,
+    projectState?.vcsSubTab,
+    shortcuts,
+    setActiveTab,
+    closeTab,
+    setVcsSubTab
+  ])
 
   // Keep visited project TerminalPanels mounted across tab/project switches; dispose only on project removal
   useEffect(() => {
@@ -1972,7 +2092,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       {
         id: 'close-tab',
         label: '关闭标签页',
-        hint: 'Alt+W',
+        hint: shortcuts.tabClose ? formatShortcutDisplay(shortcuts.tabClose) : undefined,
         dividerBefore: Boolean(tab.relPath),
         onSelect: () => closeTab(selectedProject.id, tab.id)
       },
@@ -2105,7 +2225,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       <div className="diff-toolbar diff-toolbar--skeleton">
         <div className="diff-toolbar-row diff-toolbar-row--primary">
           <div className="diff-toolbar-left">
-            <span className="ellipsis diff-toolbar-path" title={relPath}>
+            <span className="diff-toolbar-path" title={relPath}>
               {relPath}
             </span>
             <span className="diff-skeleton-pill" />
@@ -2467,14 +2587,18 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           view={view}
           sessionId={switchableSessionId}
           sessionTitle={tabSessionTitle}
+          entryHunk={activeTab.jumpNonce !== activeTab.jumpConsumedNonce ? activeTab.entryHunk : undefined}
+          onEntryHunkConsumed={() => {
+            if (activeTab.jumpNonce !== undefined) handleConsumeJump(activeTab.jumpNonce)
+          }}
           sessionChangedFiles={projectScopedSessionId ? sessionDiffs : undefined}
           onSelectChangedFile={
             projectScopedSessionId
-              ? (nextRelPath) =>
-                  void openDiffTab(selectedProject.id, nextRelPath, {
+              ? (nextRelPath, entryHunk) =>
+                  openDiffTab(selectedProject.id, nextRelPath, {
                     sessionId: projectScopedSessionId,
                     source: 'session'
-                  })
+                  }, entryHunk)
               : undefined
           }
           lineWrap={editorLineWrap}
@@ -2492,24 +2616,46 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               source: nextSource
             })
           }
-          onAcceptHunk={async (hunkIndex) => {
-            if (!effectiveSessionId) return
-            const res = await transport.acceptDiffHunk(effectiveSessionId, relPath, hunkIndex, {
-              ...guardOpts,
-              expectedHunkId: view.hunks[hunkIndex]?.id
-            })
-            updateDiffView(
-              selectedProject.id,
-              makeDiffViewKey(relPath, 'session', effectiveSessionId),
-              res.view,
-              activeTab.id
-            )
-            refreshSessionDiffs(projectScopedSessionId, { force: true })
-            if (selectedProject.vcsType !== 'none') {
-              void refreshVcsStatusSilently(selectedProject.id)
-            }
-          }}
+          onAcceptHunk={
+            source === 'session'
+              ? async (hunkIndex) => {
+                  if (!effectiveSessionId) return
+                  const res = await transport.acceptDiffHunk(effectiveSessionId, relPath, hunkIndex, {
+                    ...guardOpts,
+                    expectedHunkId: view.hunks[hunkIndex]?.id
+                  })
+                  updateDiffView(
+                    selectedProject.id,
+                    makeDiffViewKey(relPath, 'session', effectiveSessionId),
+                    res.view,
+                    activeTab.id
+                  )
+                  refreshSessionDiffs(projectScopedSessionId, { force: true })
+                  if (selectedProject.vcsType !== 'none') {
+                    void refreshVcsStatusSilently(selectedProject.id)
+                  }
+                }
+              : undefined
+          }
           onRevertHunk={async (hunkIndex) => {
+            if (source === 'vcs') {
+              const res = await transport.revertVcsDiffHunk(selectedProject.id, relPath, hunkIndex, {
+                expectedBaselineSha256: view.baselineSha256,
+                expectedDiskSha256: view.diskSha256,
+                expectedHunkId: view.hunks[hunkIndex]?.id
+              })
+              updateDiffView(
+                selectedProject.id,
+                makeDiffViewKey(relPath, 'vcs', effectiveSessionId),
+                res.view,
+                activeTab.id
+              )
+              refreshSessionDiffs(projectScopedSessionId, { force: true })
+              if (selectedProject.vcsType !== 'none') {
+                void refreshVcsStatusSilently(selectedProject.id)
+              }
+              return
+            }
             if (!effectiveSessionId) return
             const res = await transport.revertDiffHunk(effectiveSessionId, relPath, hunkIndex, {
               ...guardOpts,
@@ -2526,21 +2672,42 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               void refreshVcsStatusSilently(selectedProject.id)
             }
           }}
-          onAcceptAll={async () => {
-            if (!effectiveSessionId) return
-            const res = await transport.acceptAllDiff(effectiveSessionId, relPath, guardOpts)
-            updateDiffView(
-              selectedProject.id,
-              makeDiffViewKey(relPath, 'session', effectiveSessionId),
-              res.view,
-              activeTab.id
-            )
-            refreshSessionDiffs(projectScopedSessionId, { force: true })
-            if (selectedProject.vcsType !== 'none') {
-              void refreshVcsStatusSilently(selectedProject.id)
-            }
-          }}
+          onAcceptAll={
+            source === 'session'
+              ? async () => {
+                  if (!effectiveSessionId) return
+                  const res = await transport.acceptAllDiff(effectiveSessionId, relPath, guardOpts)
+                  updateDiffView(
+                    selectedProject.id,
+                    makeDiffViewKey(relPath, 'session', effectiveSessionId),
+                    res.view,
+                    activeTab.id
+                  )
+                  refreshSessionDiffs(projectScopedSessionId, { force: true })
+                  if (selectedProject.vcsType !== 'none') {
+                    void refreshVcsStatusSilently(selectedProject.id)
+                  }
+                }
+              : undefined
+          }
           onRevertAll={async () => {
+            if (source === 'vcs') {
+              const res = await transport.revertAllVcsDiff(selectedProject.id, relPath, {
+                expectedBaselineSha256: view.baselineSha256,
+                expectedDiskSha256: view.diskSha256
+              })
+              updateDiffView(
+                selectedProject.id,
+                makeDiffViewKey(relPath, 'vcs', effectiveSessionId),
+                res.view,
+                activeTab.id
+              )
+              refreshSessionDiffs(projectScopedSessionId, { force: true })
+              if (selectedProject.vcsType !== 'none') {
+                void refreshVcsStatusSilently(selectedProject.id)
+              }
+              return
+            }
             if (!effectiveSessionId) return
             const res = await transport.revertAllDiff(effectiveSessionId, relPath, guardOpts)
             updateDiffView(
@@ -2555,6 +2722,24 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             }
           }}
           onUndo={async () => {
+            if (source === 'vcs') {
+              const res = await transport.undoVcsDiffAction(selectedProject.id, relPath, {
+                expectedBaselineSha256: view.baselineSha256,
+                expectedDiskSha256: view.diskSha256,
+                expectedUndoId: view.latestUndoId ?? undefined
+              })
+              updateDiffView(
+                selectedProject.id,
+                makeDiffViewKey(relPath, 'vcs', effectiveSessionId),
+                res.view,
+                activeTab.id
+              )
+              refreshSessionDiffs(projectScopedSessionId, { force: true })
+              if (selectedProject.vcsType !== 'none') {
+                void refreshVcsStatusSilently(selectedProject.id)
+              }
+              return
+            }
             if (!effectiveSessionId) return
             const res = await transport.undoDiffAction(effectiveSessionId, relPath, {
               ...guardOpts,
@@ -2642,6 +2827,18 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
     }
 
+    const primaryShortcutBinding =
+      tab.kind === 'files'
+        ? shortcuts.focusFiles
+        : tab.kind === 'vcs'
+          ? shortcuts.focusVcs
+          : tab.kind === 'diff-hub'
+            ? shortcuts.focusDiff
+            : shortcuts.focusTerminal
+    const primaryShortcutHint = primaryShortcutBinding
+      ? ` (${formatShortcutDisplay(primaryShortcutBinding)})`
+      : ''
+
     return (
       <div
         key={tab.id}
@@ -2660,9 +2857,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           title={
             tab.kind === 'diff-hub'
               ? closableTabs.length > 0
-                ? `Diff 与文件预览（已打开 ${closableTabs.length} 个标签 · 右键批量关闭）`
-                : 'Diff 与文件预览'
-              : `${tab.title}（右键批量关闭已打开标签）`
+                ? `Diff 与文件预览${primaryShortcutHint}（已打开 ${closableTabs.length} 个标签 · 右键批量关闭）`
+                : `Diff 与文件预览${primaryShortcutHint}`
+              : `${tab.title}${primaryShortcutHint}（右键批量关闭已打开标签）`
           }
           onClick={() => handleSelectPrimaryTab(selectedProject.id, tab)}
         >
@@ -2738,7 +2935,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           tabIndex={isActive ? 0 : -1}
           title={
             tab.relPath
-              ? `${tab.relPath}（中键关闭 · Alt+W 关闭当前 · 右键更多操作）`
+              ? `${tab.relPath}（中键关闭${shortcuts.tabClose ? ` · ${formatShortcutDisplay(shortcuts.tabClose)} 关闭当前` : ''}${shortcuts.tabNext ? ` · ${formatShortcutDisplay(shortcuts.tabNext)} 切换标签` : ''} · 右键更多操作）`
               : tab.title
           }
           onClick={() => setActiveTab(selectedProject.id, tab.id)}
@@ -2755,7 +2952,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         <button
           type="button"
           className="icon-btn icon-btn-sm doc-tab-close"
-          title="关闭标签页 (Alt+W)"
+          title={`关闭标签页${shortcuts.tabClose ? ` (${formatShortcutDisplay(shortcuts.tabClose)})` : ''}`}
           aria-label={`关闭 ${tab.title}`}
           onClick={() => closeTab(selectedProject.id, tab.id)}
         >
@@ -2955,7 +3152,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             >
               <TerminalPanel
                 projectId={pid}
-                visible={isTerminalVisible}
+                visible={isWorkbenchVisible && isTerminalVisible}
                 activateNonce={terminalActivateNonceByProject[pid] ?? 0}
               />
             </div>

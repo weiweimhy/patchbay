@@ -122,7 +122,8 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
     backup: copy.backup ?? DEFAULT_BACKUP_SETTINGS,
     appearance: copy.appearance,
     chatBehavior: copy.chatBehavior,
-    workbench: copy.workbench
+    workbench: copy.workbench,
+    shortcuts: copy.shortcuts
   }
 }
 

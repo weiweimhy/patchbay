@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { WsConnectionState } from '@shared/gateway'
+import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
 import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
 import { ChatPane } from './components/ChatPane'
 import { CliHistoryImportModal } from './components/CliHistoryImportModal'
@@ -238,8 +239,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         (e.target as HTMLElement | null) ??
         (typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null)
       const inTerminal = Boolean(target?.closest?.('.xterm'))
+      const configuredShortcuts =
+        useWorkspaceStore.getState().settings?.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS
       const action = resolveGlobalShortcut({
         key: e.key,
+        code: e.code,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
         altKey: e.altKey,
@@ -247,7 +251,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         isComposing: e.isComposing,
         repeat: e.repeat,
         inTerminal,
-        modalBlocked: hasBlockingModalOpen()
+        modalBlocked: hasBlockingModalOpen(),
+        shortcuts: configuredShortcuts
       })
       if (!action) return
 
@@ -286,35 +291,34 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
       if (action === 'toggle-left') {
         toggleLeftCollapsed()
-      } else if (action === 'toggle-right') {
+      } else if (action === 'toggle-terminal') {
         const wsHasProjects = useWorkspaceStore.getState().projects.length > 0
-        if (e.key === '`') {
-          const projectId = resolveTargetProjectId()
-          const activeTabId = projectId
-            ? useWorkbenchStore.getState().byProject[projectId]?.activeTabId ?? 'builtin:files'
-            : null
-          const layoutState = useLayoutStore.getState()
-          const currentRightCollapsed = resolveEffectiveRightCollapsed(
-            wsHasProjects,
-            layoutState.rightCollapsed,
-            layoutState.zeroProjectRightExpanded
-          )
-          const transition = resolveTerminalToggleTransition({
-            rightCollapsed: currentRightCollapsed,
-            activeTabId,
-            hasProject: Boolean(projectId)
-          })
-          if (transition === 'open-terminal' && projectId) {
-            ensureRightVisible()
-            useWorkbenchStore.getState().setActiveTab(projectId, 'builtin:terminal')
-          } else if (transition === 'expand-right') {
-            ensureRightVisible()
-          } else {
-            toggleRightCollapsed(wsHasProjects)
-          }
+        const projectId = resolveTargetProjectId()
+        const activeTabId = projectId
+          ? useWorkbenchStore.getState().byProject[projectId]?.activeTabId ?? 'builtin:files'
+          : null
+        const layoutState = useLayoutStore.getState()
+        const currentRightCollapsed = resolveEffectiveRightCollapsed(
+          wsHasProjects,
+          layoutState.rightCollapsed,
+          layoutState.zeroProjectRightExpanded
+        )
+        const transition = resolveTerminalToggleTransition({
+          rightCollapsed: currentRightCollapsed,
+          activeTabId,
+          hasProject: Boolean(projectId)
+        })
+        if (transition === 'open-terminal' && projectId) {
+          ensureRightVisible()
+          useWorkbenchStore.getState().setActiveTab(projectId, 'builtin:terminal')
+        } else if (transition === 'expand-right') {
+          ensureRightVisible()
         } else {
           toggleRightCollapsed(wsHasProjects)
         }
+      } else if (action === 'toggle-right') {
+        const wsHasProjects = useWorkspaceStore.getState().projects.length > 0
+        toggleRightCollapsed(wsHasProjects)
       } else if (action === 'open-settings') {
         useWorkspaceStore.getState().setSettingsOpen(true)
       } else if (action === 'focus-sidebar-search') {

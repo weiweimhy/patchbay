@@ -31,9 +31,11 @@ import {
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { getOriginalDoc, originalDocChangeEffect, unifiedMergeView } from '@codemirror/merge'
 import { oneDark } from '@codemirror/theme-one-dark'
+import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
 import type { DiffBaselineSource, DiffHunk, FileDiffSummary, FileDiffView } from '@shared/types'
 import { confirmAction } from '../stores/dialogStore'
 import { pushToast } from '../stores/toastStore'
+import { useWorkspaceStore } from '../stores/workspaceStore'
 import {
   findTextMatchesInDoc,
   languageExtensionFor,
@@ -60,8 +62,10 @@ import {
   formatByteSize,
   resolveAdjacentDiffFile,
   resolveHunkAnchorLine,
+  shouldTriggerDiffUndoShortcut,
   stepHunkIndex
 } from '../utils/workbenchHelpers'
+import { resolveDiffNavigationShortcut } from '../utils/workbenchShortcuts'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 
 const setFocusLineEffect = StateEffect.define<number | null>()
@@ -109,6 +113,7 @@ function renderInlineHunkBarDOM(
 ): HTMLElement {
   const {
     hunk,
+    baselineSource,
     displayIdx,
     isActive,
     busy,
@@ -179,7 +184,9 @@ function renderInlineHunkBarDOM(
     revertBtn.className = 'cm-inline-hunk-btn cm-inline-hunk-btn--revert'
     revertBtn.disabled = busy || !allowRevert
     revertBtn.title = allowRevert
-      ? '撤回此改动块（恢复至 Baseline，可 Undo · Alt+Backspace）'
+      ? baselineSource === 'vcs'
+        ? '撤回此改动块（还原至 VCS HEAD/BASE，自动备份至 trash/ 可 Undo · Alt+Backspace）'
+        : '撤回此改动块（恢复至 Baseline，可 Undo · Alt+Backspace）'
       : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
     revertBtn.setAttribute('aria-label', `撤回改动块 #${hunk.index + 1}`)
     revertBtn.appendChild(createInlineActionIcon('revert'))
@@ -273,7 +280,9 @@ interface CodeMirrorDiffViewProps {
   sessionId?: string | null
   sessionTitle?: string | null
   sessionChangedFiles?: readonly FileDiffSummary[]
-  onSelectChangedFile?: (relPath: string) => void
+  onSelectChangedFile?: (relPath: string, entryHunk?: 'first' | 'last') => void | Promise<void>
+  entryHunk?: 'first' | 'last'
+  onEntryHunkConsumed?: () => void
   lineWrap?: boolean
   onToggleLineWrap?: () => void
   collapseUnchanged?: boolean
@@ -304,6 +313,16 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
+function isDiffRootVisible(root: HTMLElement | null): boolean {
+  if (!root || !root.isConnected) return false
+  if (root.closest('.app-shell.right-collapsed, [aria-hidden="true"], [hidden]')) return false
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(root)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+  }
+  return true
+}
+
 export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   relPath,
   view,
@@ -312,6 +331,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   sessionTitle = null,
   sessionChangedFiles,
   onSelectChangedFile,
+  entryHunk,
+  onEntryHunkConsumed,
   lineWrap = false,
   onToggleLineWrap,
   collapseUnchanged = false,
@@ -343,6 +364,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const mountedRelPathRef = useRef<string>(relPath)
   const mountedCollapseRef = useRef<boolean>(collapseUnchanged)
   const hunkStripRef = useRef<HTMLDivElement | null>(null)
+  const nextHunkButtonRef = useRef<HTMLButtonElement | null>(null)
   const fileSwitcherRef = useRef<HTMLDivElement | null>(null)
   const pendingAdvanceHunkRef = useRef<number | null>(null)
 
@@ -367,6 +389,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   onHeaderContextMenuRef.current = onHeaderContextMenu
   const latestScrollRef = useRef({ scrollTop: initialScrollTop, scrollLeft: initialScrollLeft })
   const focusTimerRef = useRef<number | null>(null)
+  const actionInFlightRef = useRef(false)
 
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -388,20 +411,32 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const displayHunkCount = view.totalHunkCount ?? hunkCount
   const canMutateSession =
     !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionId) && view.canMutate
+  const canAcceptDiff = canMutateSession
+  const canRevertDiff =
+    !readOnlyCommitDiff &&
+    (canMutateSession ||
+      (view.baselineSource === 'vcs' &&
+        Boolean(view.canRevert) &&
+        Boolean(onRevertHunk || onRevertAll)))
+  const canActionDiff = canAcceptDiff || canRevertDiff
 
   const inlineHunkControlsConfig = useMemo<InlineHunkControlsConfig>(
     () => ({
-      enabled: canMutateSession && !shouldSkipEditor && view.hunks.length > 0,
+      enabled: canActionDiff && !shouldSkipEditor && view.hunks.length > 0,
+      baselineSource: view.baselineSource,
       hunks: view.hunks,
       activeHunkIndex,
       busy,
       allowRevert,
       revertDisabledReason,
-      canAccept: Boolean(onAcceptHunk),
-      canRevert: Boolean(onRevertHunk)
+      canAccept: canAcceptDiff && Boolean(onAcceptHunk),
+      canRevert: canRevertDiff && Boolean(onRevertHunk)
     }),
     [
-      canMutateSession,
+      canActionDiff,
+      canAcceptDiff,
+      canRevertDiff,
+      view.baselineSource,
       shouldSkipEditor,
       view.hunks,
       activeHunkIndex,
@@ -518,6 +553,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         ),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
+        EditorView.contentAttributes.of({ tabindex: '0', 'aria-label': 'Diff 正文' }),
         mergeCompartment.of(
           buildUnifiedMergeExtension(
             normalizeDocNewlines(initial.baselineContent),
@@ -843,9 +879,52 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     [activeHunkIndex, view.hunks.length, scrollToHunk]
   )
 
+  useEffect(() => {
+    if (!entryHunk) return
+    // Run after the mount-time scroll restoration, including for previously opened tabs.
+    const frame = window.requestAnimationFrame(() => {
+      const root = rootRef.current
+      if (root && isDiffRootVisible(root) && !hasBlockingModalOverlay(0) &&
+          (document.activeElement === document.body || root.contains(document.activeElement))) {
+        const editor = editorViewRef.current
+        if (editor) {
+          editor.focus()
+          scrollToHunk(entryHunk === 'first' ? 0 : view.hunks.length - 1)
+        } else {
+          root.focus({ preventScroll: true })
+        }
+      }
+      onEntryHunkConsumed?.()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [entryHunk, onEntryHunkConsumed, scrollToHunk, view.hunks.length])
+
+  const restoreDiffFocusIfLost = useCallback(() => {
+    const root = rootRef.current
+    if (!root || !isDiffRootVisible(root)) return
+    const ownLayers = (findOpen ? 1 : 0) + (fileMenuOpen ? 1 : 0)
+    if (hasBlockingModalOverlay(ownLayers)) return
+    const activeEl = document.activeElement as HTMLElement | null
+    const focusLostToBody =
+      !activeEl ||
+      !activeEl.isConnected ||
+      activeEl === document.body ||
+      activeEl === document.documentElement
+    const focusOnDisabledOwnButton = Boolean(
+      activeEl &&
+        root.contains(activeEl) &&
+        activeEl instanceof HTMLButtonElement &&
+        activeEl.disabled
+    )
+    if (focusLostToBody || focusOnDisabledOwnButton) {
+      root.focus({ preventScroll: true })
+    }
+  }, [findOpen, fileMenuOpen])
+
   const runAction = useCallback(
     async (fn?: () => Promise<void> | void) => {
-      if (!fn || busy) return
+      if (!fn || busy || actionInFlightRef.current) return
+      actionInFlightRef.current = true
       setBusy(true)
       setActionError(null)
       try {
@@ -853,10 +932,12 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       } catch (err) {
         setActionError(err instanceof Error ? err.message : String(err))
       } finally {
+        actionInFlightRef.current = false
         setBusy(false)
+        window.requestAnimationFrame(() => restoreDiffFocusIfLost())
       }
     },
-    [busy]
+    [busy, restoreDiffFocusIfLost]
   )
 
   inlineHunkCallbacksRef.current = {
@@ -875,9 +956,24 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     }
   }
 
-  // Keyboard navigation: F7/Shift+F7 (hunk nav), Ctrl+F/Ctrl+G (read-only find/goto), Alt+Enter/Alt+Backspace (review)
+  const rawShortcuts = useWorkspaceStore((s) => s.settings?.shortcuts)
+  const shortcuts = useMemo(
+    () => (rawShortcuts ? sanitizeShortcutSettings(rawShortcuts) : DEFAULT_SHORTCUT_SETTINGS),
+    [rawShortcuts]
+  )
+
+  const changedFiles = !readOnlyCommitDiff && sessionChangedFiles ? sessionChangedFiles : []
+  const previousFile = resolveAdjacentDiffFile(changedFiles, relPath, 'prev')
+  const nextFile = resolveAdjacentDiffFile(changedFiles, relPath, 'next')
+  const stepChangedFile = useCallback((direction: 'prev' | 'next') => {
+    const target = direction === 'next' ? nextFile : previousFile
+    if (!target || !onSelectChangedFile) return
+    setFileMenuOpen(false)
+    void runAction(() => onSelectChangedFile(target.relPath, direction === 'next' ? 'first' : 'last'))
+  }, [nextFile, previousFile, onSelectChangedFile, runAction])
+
+  // Tab is local to hunk review; F7 remains available outside the editor.
   useEffect(() => {
-    if (shouldSkipEditor) return
     const ownLayers = (findOpen ? 1 : 0) + (fileMenuOpen ? 1 : 0)
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -888,6 +984,55 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         | HTMLElement
         | null
       const inDiffRoot = Boolean(targetEl && rootRef.current?.contains(targetEl))
+      const inReviewSurface = inDiffRoot && !isEditableKeyboardTarget(targetEl) &&
+        (targetEl === rootRef.current || hostRef.current?.contains(targetEl) ||
+          hunkStripRef.current?.contains(targetEl))
+
+      const diffNavAction =
+        !findOpen && !fileMenuOpen
+          ? resolveDiffNavigationShortcut({
+              shortcuts,
+              event: {
+                key: e.key,
+                code: e.code,
+                ctrlKey: e.ctrlKey,
+                altKey: e.altKey,
+                shiftKey: e.shiftKey,
+                metaKey: e.metaKey,
+                isComposing: e.isComposing,
+                keyCode: e.keyCode,
+                defaultPrevented: e.defaultPrevented
+              },
+              inReviewSurface: Boolean(inReviewSurface),
+              targetEditable: isEditableKeyboardTarget(e.target),
+              canStepNextFile: Boolean(onSelectChangedFile && nextFile),
+              canStepPrevFile: Boolean(onSelectChangedFile && previousFile),
+              hasHunks: false
+            })
+          : null
+
+      if (diffNavAction === 'next-file' || diffNavAction === 'prev-file') {
+        e.preventDefault()
+        if (!e.repeat) stepChangedFile(diffNavAction === 'next-file' ? 'next' : 'prev')
+        return
+      }
+      if (shouldSkipEditor) return
+
+      if (
+        (e.key === 'Tab' || e.key === 'Escape') &&
+        !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !findOpen && !fileMenuOpen && view.hunks.length > 0 &&
+        inReviewSurface
+      ) {
+        e.preventDefault()
+        if (e.key === 'Escape') {
+          nextHunkButtonRef.current?.focus({ preventScroll: true })
+        } else {
+          editorViewRef.current?.focus()
+          navigateHunk(e.shiftKey ? 'prev' : 'next')
+        }
+        return
+      }
 
       // Read-only in-file search (Ctrl+F) & goto-line (Ctrl+G) when focused inside diff view
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && inDiffRoot) {
@@ -906,7 +1051,45 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         }
       }
 
-      // Focused Diff hunk review shortcuts: Alt+Enter (accept), Alt+Backspace (revert, allowRevert-guarded)
+      // Session / VCS Diff Undo shortcut: Ctrl+Z / Cmd+Z (works even after the last hunk is accepted/reverted)
+      const targetIsFallbackBody =
+        !targetEl ||
+        !targetEl.isConnected ||
+        targetEl === document.body ||
+        targetEl === document.documentElement
+      const undoBlockedByRemotePolicy = view.baselineSource === 'vcs' && !allowRevert
+      if (
+        !undoBlockedByRemotePolicy &&
+        shouldTriggerDiffUndoShortcut({
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          repeat: e.repeat,
+          isComposing: e.isComposing,
+          keyCode: e.keyCode,
+          defaultPrevented: e.defaultPrevented,
+          canMutateSession: canActionDiff,
+          canUndo: Boolean(view.canUndo),
+          hasUndoHandler: Boolean(onUndo),
+          busy: busy || actionInFlightRef.current,
+          hasBlockingModal: hasBlockingModalOverlay(ownLayers),
+          diffRootVisible: isDiffRootVisible(rootRef.current),
+          targetEditable: isEditableKeyboardTarget(e.target) || isEditableKeyboardTarget(targetEl),
+          targetInTerminal: Boolean(targetEl?.closest('.xterm, .terminal-panel')),
+          targetInDiffOrWorkbench:
+            inDiffRoot || Boolean(targetEl?.closest('.pane-slot-right, .right-workbench')),
+          targetIsFallbackBody
+        })
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        void runAction(onUndo)
+        return
+      }
+
+      // Focused Diff hunk review shortcuts: Alt+Enter (accept, session only), Alt+Backspace (revert, allowRevert-guarded)
       if (
         e.altKey &&
         !e.ctrlKey &&
@@ -914,21 +1097,21 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         !e.shiftKey &&
         inDiffRoot &&
         !isEditableKeyboardTarget(e.target) &&
-        canMutateSession &&
+        canActionDiff &&
         view.hunks.length > 0 &&
         !busy
       ) {
         const targetIdx = activeHunkIndex >= 0 ? activeHunkIndex : 0
         const targetHunk = view.hunks[targetIdx]
         if (!targetHunk) return
-        if (e.key === 'Enter' && onAcceptHunk) {
+        if (e.key === 'Enter' && canAcceptDiff && onAcceptHunk) {
           e.preventDefault()
           e.stopPropagation()
           pendingAdvanceHunkRef.current = targetIdx
           void runAction(() => onAcceptHunk(targetHunk.index))
           return
         }
-        if (e.key === 'Backspace' && onRevertHunk) {
+        if (e.key === 'Backspace' && canRevertDiff && onRevertHunk) {
           e.preventDefault()
           e.stopPropagation()
           if (!allowRevert) return
@@ -939,8 +1122,33 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       }
 
       if (view.hunks.length === 0) return
-      if (e.key !== 'F7' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
       if (isEditableKeyboardTarget(e.target)) return
+      const hunkNav = resolveDiffNavigationShortcut({
+        shortcuts,
+        event: {
+          key: e.key,
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          isComposing: e.isComposing,
+          keyCode: e.keyCode,
+          defaultPrevented: e.defaultPrevented
+        },
+        inReviewSurface: false,
+        targetEditable: false,
+        canStepNextFile: false,
+        canStepPrevFile: false,
+        hasHunks: true
+      })
+      if (hunkNav === 'next-hunk' || hunkNav === 'prev-hunk') {
+        e.preventDefault()
+        navigateHunk(hunkNav === 'prev-hunk' ? 'prev' : 'next')
+        return
+      }
+      if (rawShortcuts !== undefined) return
+      if (e.key !== 'F7' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
       e.preventDefault()
       navigateHunk(e.shiftKey ? 'prev' : 'next')
     }
@@ -951,14 +1159,25 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     findOpen,
     fileMenuOpen,
     openFindBar,
-    canMutateSession,
+    canActionDiff,
+    canAcceptDiff,
+    canRevertDiff,
+    view.baselineSource,
     view.hunks,
+    view.canUndo,
     busy,
     activeHunkIndex,
     onAcceptHunk,
     onRevertHunk,
+    onUndo,
     allowRevert,
     runAction,
+    onSelectChangedFile,
+    nextFile,
+    previousFile,
+    stepChangedFile,
+    shortcuts,
+    rawShortcuts,
     navigateHunk
   ])
 
@@ -985,7 +1204,6 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     view.hunks[0]?.newStart ??
     1
 
-  const changedFiles = !readOnlyCommitDiff && sessionChangedFiles ? sessionChangedFiles : []
   const currentChangedIdx = useMemo(() => {
     if (changedFiles.length === 0) return -1
     const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
@@ -993,15 +1211,6 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       (item) => item.relPath.replace(/\\/g, '/').replace(/^\/+/, '') === norm
     )
   }, [changedFiles, relPath])
-
-  const handleStepChangedFile = (direction: 'prev' | 'next') => {
-    if (!onSelectChangedFile) return
-    const target = resolveAdjacentDiffFile(changedFiles, relPath, direction)
-    if (target) {
-      setFileMenuOpen(false)
-      onSelectChangedFile(target.relPath)
-    }
-  }
 
   return (
     <div ref={rootRef} className="diff-view-root" data-diff-view="1" tabIndex={-1}>
@@ -1016,7 +1225,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         {/* Row 1: Path, badges, session changed-file switcher & utility icons */}
         <div className="diff-toolbar-row diff-toolbar-row--primary">
           <div className="diff-toolbar-left">
-            <span className="ellipsis diff-toolbar-path" title={relPath}>
+            <span className="diff-toolbar-path" title={relPath}>
               {relPath}
             </span>
             <span className="badge">{view.lineEnding}</span>
@@ -1043,10 +1252,10 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm"
-                  disabled={changedFiles.length <= 1}
-                  title="上一个会话变更文件"
+                  disabled={busy || !previousFile}
+                  title="上一个会话变更文件（Ctrl+PageUp）"
                   aria-label="上一个会话变更文件"
-                  onClick={() => handleStepChangedFile('prev')}
+                  onClick={() => stepChangedFile('prev')}
                 >
                   <ChevronLeft size={13} />
                 </button>
@@ -1069,10 +1278,10 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm"
-                  disabled={changedFiles.length <= 1}
-                  title="下一个会话变更文件"
+                  disabled={busy || !nextFile}
+                  title="下一个会话变更文件（Ctrl+PageDown）"
                   aria-label="下一个会话变更文件"
-                  onClick={() => handleStepChangedFile('next')}
+                  onClick={() => stepChangedFile('next')}
                 >
                   <ChevronRight size={13} />
                 </button>
@@ -1094,7 +1303,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                             title={item.relPath}
                             onClick={() => {
                               setFileMenuOpen(false)
-                              onSelectChangedFile(item.relPath)
+                              void runAction(() => onSelectChangedFile(item.relPath))
                             }}
                           >
                             <span className="ellipsis diff-file-switcher-path">{item.relPath}</span>
@@ -1339,6 +1548,14 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           当前文件缺少可靠的 Session Baseline 快照（未捕获或已过期），已自动禁用写回/回撤以防误删。
         </div>
       )}
+      {!readOnlyCommitDiff &&
+        !shouldSkipEditor &&
+        view.baselineSource === 'vcs' &&
+        view.baselineState === 'unavailable' && (
+          <div className="diff-notice-banner diff-notice-muted">
+            当前文件暂无 VCS HEAD/BASE 基线（如未跟踪新文件或非版本控制仓库），仅只读对比；如需清理未跟踪文件可在 VCS 面板执行安全 Discard。
+          </div>
+        )}
       {actionError && (
         <div className="diff-notice-banner diff-notice-danger">
           <span className="ellipsis">{actionError}</span>
@@ -1529,7 +1746,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       )}
 
       {/* Docked Bottom Review Bar: Hunk stepper & file-level Accept/Revert/Undo */}
-      {((!shouldSkipEditor && hunkCount > 0) || canMutateSession) && (
+      {((!shouldSkipEditor && hunkCount > 0) || canActionDiff) && (
         <div className="diff-footer-bar" role="toolbar" aria-label="Diff 底部审阅操作栏">
           <div className="diff-footer-left">
             {!shouldSkipEditor && hunkCount > 0 && (
@@ -1537,7 +1754,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm diff-hunk-nav-btn"
-                  title="上一块改动 (Shift+F7)"
+                  title="上一块改动（Shift+F7；正文中也可按 Shift+Tab）"
                   aria-label="上一块改动"
                   onClick={() => navigateHunk('prev')}
                 >
@@ -1549,7 +1766,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm diff-hunk-nav-btn"
-                  title="下一块改动 (F7)"
+                  ref={nextHunkButtonRef}
+                  title="下一块改动（F7；正文中也可按 Tab，Esc 返回操作栏）"
                   aria-label="下一块改动"
                   onClick={() => navigateHunk('next')}
                 >
@@ -1558,22 +1776,44 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               </div>
             )}
 
-            {canMutateSession && hunkCount > 0 ? (
+            {canAcceptDiff && hunkCount > 0 ? (
               <span className="diff-footer-hint">
                 <kbd>Alt+Enter</kbd> 接受 · <kbd>Alt+⌫</kbd> 撤回
+                {view.canUndo ? (
+                  <>
+                    {' '}· <kbd>Ctrl+Z</kbd> 撤销
+                  </>
+                ) : null}
               </span>
-            ) : !canMutateSession && hunkCount > 0 ? (
-              <span className="diff-footer-hint">只读对比 · F7 切换改动块</span>
+            ) : !canAcceptDiff && canRevertDiff && hunkCount > 0 ? (
+              <span className="diff-footer-hint">
+                VCS HEAD/BASE · <kbd>Alt+⌫</kbd> 撤回改动块
+                {view.canUndo ? (
+                  <>
+                    {' '}· <kbd>Ctrl+Z</kbd> 撤销
+                  </>
+                ) : null}
+              </span>
+            ) : canActionDiff && view.canUndo ? (
+              <span className="diff-footer-hint">
+                <kbd>Ctrl+Z</kbd> 撤销上一步
+              </span>
+            ) : !canActionDiff && hunkCount > 0 ? (
+              <span className="diff-footer-hint">只读对比 · Tab / F7 切换改动块</span>
             ) : null}
           </div>
 
-          {canMutateSession && (
+          {canActionDiff && (
             <div className="diff-footer-right">
               <button
                 type="button"
                 className="diff-footer-btn diff-footer-btn--undo"
-                disabled={busy || !view.canUndo}
-                title="撤销上一次审阅写回操作"
+                disabled={busy || !view.canUndo || (view.baselineSource === 'vcs' && !allowRevert)}
+                title={
+                  view.baselineSource === 'vcs' && !allowRevert
+                    ? revertDisabledReason ?? '主机远端安全策略已禁用回撤与还原操作'
+                    : '撤销上一次审阅写回操作 (Ctrl+Z)'
+                }
                 onClick={() => void runAction(onUndo)}
               >
                 <Undo2 size={13} />
@@ -1582,42 +1822,52 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
               <span className="diff-footer-sep" aria-hidden="true" />
 
-              <button
-                type="button"
-                className="diff-footer-btn diff-footer-btn--revert"
-                disabled={busy || !hasFileDiff || !allowRevert}
-                title={
-                  allowRevert
-                    ? view.externalConflict
-                      ? '高危警告：检测到外部手改冲突，全部回撤将覆盖外部修改（自动备份至 trash/）'
-                      : '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
-                    : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
-                }
-                onClick={() => {
-                  if (!allowRevert) return
-                  void (async () => {
-                    const confirmed = await confirmAction(
-                      buildDiffRevertAllConfirmOptions(relPath, Boolean(view.externalConflict))
-                    )
-                    if (!confirmed) return
-                    await runAction(onRevertAll)
-                  })()
-                }}
-              >
-                <RotateCcw size={13} />
-                <span>全部回撤</span>
-              </button>
+              {canRevertDiff && (
+                <button
+                  type="button"
+                  className="diff-footer-btn diff-footer-btn--revert"
+                  disabled={busy || !hasFileDiff || !allowRevert}
+                  title={
+                    allowRevert
+                      ? view.baselineSource === 'vcs'
+                        ? '将整个文件回撤至 VCS HEAD/BASE（自动备份至私有 trash/，可 Undo）'
+                        : view.externalConflict
+                          ? '高危警告：检测到外部手改冲突，全部回撤将覆盖外部修改（自动备份至 trash/）'
+                          : '将整个文件回撤至 Session Baseline（自动备份至 trash/）'
+                      : revertDisabledReason ?? '主机远端安全策略已禁用回撤操作'
+                  }
+                  onClick={() => {
+                    if (!allowRevert) return
+                    void (async () => {
+                      const confirmed = await confirmAction(
+                        buildDiffRevertAllConfirmOptions(
+                          relPath,
+                          Boolean(view.externalConflict),
+                          view.baselineSource
+                        )
+                      )
+                      if (!confirmed) return
+                      await runAction(onRevertAll)
+                    })()
+                  }}
+                >
+                  <RotateCcw size={13} />
+                  <span>全部回撤</span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                className="diff-footer-btn diff-footer-btn--accept"
-                disabled={busy || !hasFileDiff}
-                title="接受当前文件的全部改动并更新 Session Baseline"
-                onClick={() => void runAction(onAcceptAll)}
-              >
-                <Check size={13} />
-                <span>全部接受</span>
-              </button>
+              {canAcceptDiff && (
+                <button
+                  type="button"
+                  className="diff-footer-btn diff-footer-btn--accept"
+                  disabled={busy || !hasFileDiff}
+                  title="接受当前文件的全部改动并更新 Session Baseline"
+                  onClick={() => void runAction(onAcceptAll)}
+                >
+                  <Check size={13} />
+                  <span>全部接受</span>
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -1235,9 +1235,11 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       <div className="vcs-header">
         <div className="vcs-header-tabs">
           <span className={`badge ${vcsKind}`}>{vcsKind.toUpperCase()}</span>
-          <div className="mode-lock vcs-mode-tabs">
+          <div className="mode-lock vcs-mode-tabs" role="tablist" aria-label="VCS 子视图切换">
             <button
               type="button"
+              role="tab"
+              aria-selected={subTab === 'status'}
               className={subTab === 'status' ? 'active' : ''}
               onClick={() => setSubTab('status')}
             >
@@ -1245,6 +1247,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={subTab === 'log'}
               className={subTab === 'log' ? 'active' : ''}
               onClick={() => setSubTab('log')}
             >
@@ -1252,6 +1256,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={subTab === 'history'}
               className={subTab === 'history' ? 'active' : ''}
               onClick={() => setSubTab('history')}
             >

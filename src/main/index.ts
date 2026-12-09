@@ -198,6 +198,24 @@ function attachWindowSecurity(win: BrowserWindow): () => void {
     event.preventDefault()
   })
 
+  // Keep DevTools accessible in dev mode after removing Electron's default Windows/Linux menu accelerators
+  if (process.platform !== 'darwin' && !app.isPackaged) {
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return
+      const isF12 = input.key === 'F12' && !input.control && !input.alt && !input.meta
+      const isDevToolsChord =
+        input.control && input.shift && !input.alt && !input.meta && input.key.toLowerCase() === 'i'
+      if (isF12 || isDevToolsChord) {
+        event.preventDefault()
+        if (win.webContents.isDevToolsOpened()) {
+          win.webContents.closeDevTools()
+        } else {
+          win.webContents.openDevTools({ mode: 'detach' })
+        }
+      }
+    })
+  }
+
   return disposeGuard
 }
 
@@ -577,6 +595,12 @@ if (!hasSingleInstanceLock) {
     unsubMainSettingsChanged = core.subscribeSettingsChanged(() => {
       trayAndCloseGuard?.syncWithSettings()
     })
+
+    if (process.platform !== 'darwin') {
+      // Remove Electron's default Windows/Linux application menu so its hidden accelerators
+      // (Ctrl+W, Ctrl+R, Ctrl+Shift+R, Ctrl+=/-/0) never hijack terminal shell chords or custom tab shortcuts.
+      Menu.setApplicationMenu(null)
+    }
 
     createMainWindow()
 

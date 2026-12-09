@@ -24,6 +24,9 @@ import type {
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 import type { RemoteGatewayConfig } from '@shared/gateway'
+import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
+
+export { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings }
 
 export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   enabled: false,
@@ -233,7 +236,8 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   recentProjects: [],
   appearance: DEFAULT_APPEARANCE_SETTINGS,
   chatBehavior: DEFAULT_CHAT_BEHAVIOR_SETTINGS,
-  workbench: DEFAULT_WORKBENCH_PREFERENCES
+  workbench: DEFAULT_WORKBENCH_PREFERENCES,
+  shortcuts: DEFAULT_SHORTCUT_SETTINGS
 }
 
 function isAccentThemeId(value: unknown): value is AccentThemeId {
@@ -566,7 +570,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     recentProjects: sanitizeRecentProjects(input.recentProjects),
     appearance: sanitizeAppearanceSettings(input.appearance),
     chatBehavior: sanitizeChatBehaviorSettings(input.chatBehavior),
-    workbench: sanitizeWorkbenchPreferences(input.workbench)
+    workbench: sanitizeWorkbenchPreferences(input.workbench),
+    shortcuts: sanitizeShortcutSettings(input.shortcuts)
   }
 }
 
@@ -683,7 +688,13 @@ export class SettingsStore {
             ...(current.workbench ?? DEFAULT_WORKBENCH_PREFERENCES),
             ...patch.workbench
           }
-        : current.workbench ?? DEFAULT_WORKBENCH_PREFERENCES
+        : current.workbench ?? DEFAULT_WORKBENCH_PREFERENCES,
+      shortcuts: patch.shortcuts
+        ? {
+            ...(current.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS),
+            ...patch.shortcuts
+          }
+        : current.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS
     })
     this.writeAtomic(next)
     this.cached = next

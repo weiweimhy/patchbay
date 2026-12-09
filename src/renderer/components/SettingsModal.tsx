@@ -35,6 +35,19 @@ import {
   X
 } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
+import {
+  areShortcutSettingsEqual,
+  captureShortcutFromEvent,
+  countCustomizedShortcuts,
+  DEFAULT_SHORTCUT_SETTINGS,
+  detectShortcutConflicts,
+  formatShortcutDisplay,
+  SHORTCUT_ACTION_META,
+  SHORTCUT_LAYER_GROUPS,
+  type ShortcutActionId,
+  type ShortcutSettings,
+  type TabIndexModifier
+} from '@shared/shortcuts'
 import type {
   AccentThemeId,
   ApprovalRuleKind,
@@ -64,6 +77,7 @@ import {
   parseArgsTemplateLines
 } from '../utils/externalIdeHelpers'
 import { playDesktopNotificationSound } from '../utils/desktopSound'
+import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   ACCENT_THEME_OPTIONS,
   CACHE_CATEGORY_META,
@@ -142,7 +156,8 @@ const SETTINGS_NAV: Array<{
   hint: string
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>
 }> = [
-  { id: 'general', label: '常规与外观', hint: '主题 · 字号 · 通知 · 快捷键', icon: Palette },
+  { id: 'general', label: '常规与外观', hint: '主题 · 字号 · 通知 · 对话', icon: Palette },
+  { id: 'shortcuts', label: '快捷键', hint: '全局 · 面板 · 标签 · Diff · 终端', icon: Keyboard },
   { id: 'agent', label: 'Agent 与安全', hint: '默认引擎 · 看门狗 · 审批白名单', icon: Bot },
   { id: 'workbench', label: '审阅与终端', hint: 'Diff · Shell · 外部 IDE · CLI', icon: Terminal },
   { id: 'context', label: '上下文与压缩', hint: '双阈值自动压缩策略', icon: Gauge },
@@ -249,6 +264,12 @@ export const SettingsModal: React.FC = () => {
   const [diffCollapseUnchanged, setDiffCollapseUnchanged] = useState<boolean>(false)
   const [terminalShell, setTerminalShell] = useState<TerminalShellPreset>('auto')
   const [terminalFontSize, setTerminalFontSize] = useState<number>(12.5)
+  const [shortcuts, setShortcuts] = useState<ShortcutSettings>(() => ({
+    ...DEFAULT_SHORTCUT_SETTINGS
+  }))
+  const [recordingShortcutId, setRecordingShortcutId] = useState<ShortcutActionId | null>(null)
+  const [recordingHint, setRecordingHint] = useState<string | null>(null)
+  const [shortcutFilter, setShortcutFilter] = useState('')
   const [svnPath, setSvnPath] = useState('')
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -344,6 +365,9 @@ export const SettingsModal: React.FC = () => {
     setDiffCollapseUnchanged(draft.diffCollapseUnchanged)
     setTerminalShell(draft.terminalShell)
     setTerminalFontSize(draft.terminalFontSize)
+    setShortcuts({ ...draft.shortcuts })
+    setRecordingShortcutId(null)
+    setRecordingHint(null)
     setSvnPath(draft.svnPath)
     setIdePreset(draft.idePreset)
     setIdeExecutablePath(draft.ideExecutablePath)
@@ -590,6 +614,62 @@ export const SettingsModal: React.FC = () => {
     return `__visual_draft__:${JSON.stringify(overrideRows)}`
   }, [overrideMode, overridesText, visualRowsValidation, overrideRows])
 
+  // Capture-phase key recorder when editing a customizable shortcut (Esc cancels without closing SettingsModal)
+  useEffect(() => {
+    if (!recordingShortcutId || !settingsOpen || isReadOnlyRemote) return
+    const popEscape = pushModalEscape(() => {
+      setRecordingShortcutId(null)
+      setRecordingHint(null)
+    })
+    const onRecordKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setRecordingShortcutId(null)
+        setRecordingHint(null)
+        return
+      }
+      const res = captureShortcutFromEvent({
+        key: e.key,
+        code: e.code,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey
+      })
+      if (!res.ok) {
+        if (res.reason === 'needs-modifier') {
+          e.preventDefault()
+          e.stopPropagation()
+          setRecordingHint('请搭配 Ctrl / Alt / Meta 修饰键，或使用 F1–F12 功能键（按 Esc 取消）')
+        }
+        return
+      }
+      e.preventDefault()
+      e.stopPropagation()
+      setShortcuts((prev) => ({ ...prev, [recordingShortcutId]: res.binding }))
+      setRecordingShortcutId(null)
+      setRecordingHint(null)
+    }
+    window.addEventListener('keydown', onRecordKeyDown, true)
+    return () => {
+      popEscape()
+      window.removeEventListener('keydown', onRecordKeyDown, true)
+    }
+  }, [recordingShortcutId, settingsOpen, isReadOnlyRemote])
+
+  const shortcutConflicts = useMemo(() => detectShortcutConflicts(shortcuts), [shortcuts])
+  const shortcutConflictCount = useMemo(
+    () => Object.values(shortcutConflicts).filter(Boolean).length,
+    [shortcutConflicts]
+  )
+  const customizedShortcutCount = useMemo(() => countCustomizedShortcuts(shortcuts), [shortcuts])
+  const shortcutsModifiedFromDefault = useMemo(
+    () => !areShortcutSettingsEqual(shortcuts, DEFAULT_SHORTCUT_SETTINGS),
+    [shortcuts]
+  )
+
   const baselineDraft = useMemo<SettingsDraftSnapshot | null>(
     () => (settings ? buildSettingsDraftFromSettings(settings) : null),
     [settings]
@@ -631,6 +711,7 @@ export const SettingsModal: React.FC = () => {
       diffCollapseUnchanged,
       terminalShell,
       terminalFontSize,
+      shortcuts,
       ttlTmpAndTrashDays,
       ttlAcceptedBaselinesDays,
       ttlPendingBaselinesDays,
@@ -672,6 +753,7 @@ export const SettingsModal: React.FC = () => {
       diffCollapseUnchanged,
       terminalShell,
       terminalFontSize,
+      shortcuts,
       ttlTmpAndTrashDays,
       ttlAcceptedBaselinesDays,
       ttlPendingBaselinesDays,
@@ -1013,6 +1095,7 @@ export const SettingsModal: React.FC = () => {
   const currentPresetInfo = idePresets.find((p) => p.id === idePreset) ?? null
   const showSaveFooter =
     settingsTab === 'general' ||
+    settingsTab === 'shortcuts' ||
     settingsTab === 'agent' ||
     settingsTab === 'workbench' ||
     settingsTab === 'context' ||
@@ -1046,6 +1129,8 @@ export const SettingsModal: React.FC = () => {
     }
     setSaveMessage(null)
     setError(null)
+    setRecordingShortcutId(null)
+    setRecordingHint(null)
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
     setSettingsTab(tab)
@@ -1281,6 +1366,7 @@ export const SettingsModal: React.FC = () => {
           terminalShell,
           terminalFontSize
         },
+        shortcuts,
         desktop: {
           closeBehavior,
           trayEnabled,
@@ -1846,44 +1932,265 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                 </fieldset>
+              </>
+            )}
+
+            {/* Tab 2: Layered Keyboard Shortcuts Configuration & Reference */}
+            {settingsTab === 'shortcuts' && (
+              <div
+                className={sectionClass('section-shortcuts')}
+                data-settings-section="section-shortcuts"
+              >
+                <div className="settings-section-head">
+                  <div>
+                    <h3 className="settings-section-title">
+                      <Keyboard
+                        size={14}
+                        style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--accent)' }}
+                      />
+                      全局五层快捷键配置
+                    </h3>
+                    <p className="settings-section-desc">
+                      按「全局布局 → 右栏一级面板 → 通用子标签 → Diff 审阅 → 集成终端」逐层隔离，默认对齐 VS Code / 浏览器 / Windows Terminal 认知。点击键位即可录制（Esc 取消）。
+                    </p>
+                  </div>
+                  {!isReadOnlyRemote && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={!shortcutsModifiedFromDefault}
+                      title="将全部可配置快捷键恢复为默认值"
+                      onClick={() => {
+                        setShortcuts({ ...DEFAULT_SHORTCUT_SETTINGS })
+                        setRecordingShortcutId(null)
+                        setRecordingHint(null)
+                      }}
+                    >
+                      <RotateCcw size={12} />
+                      恢复全部默认
+                      {customizedShortcutCount > 0 ? ` (${customizedShortcutCount})` : ''}
+                    </button>
+                  )}
+                </div>
+
+                <div className="settings-shortcut-toolbar">
+                  <div className="settings-shortcut-filter-wrap">
+                    <Search size={13} aria-hidden="true" />
+                    <input
+                      type="text"
+                      className="settings-shortcut-filter-input"
+                      placeholder="筛选快捷键（按功能或按键，如 Ctrl+Tab / 右侧栏 / 终端 / F7）..."
+                      aria-label="筛选快捷键"
+                      value={shortcutFilter}
+                      onChange={(e) => setShortcutFilter(e.target.value)}
+                    />
+                    {shortcutFilter && (
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-sm"
+                        aria-label="清空快捷键筛选"
+                        onClick={() => setShortcutFilter('')}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+                  {shortcutConflictCount > 0 && (
+                    <span className="settings-shortcut-conflict-pill" role="alert">
+                      <AlertTriangle size={12} />
+                      检测到 {shortcutConflictCount} 处键位冲突
+                    </span>
+                  )}
+                </div>
+
+                {recordingHint && (
+                  <div className="settings-shortcut-hint" role="status">
+                    <AlertTriangle size={13} />
+                    <span>{recordingHint}</span>
+                  </div>
+                )}
+
+                <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+                  <div className="settings-shortcut-layers">
+                    {SHORTCUT_LAYER_GROUPS.map((layer) => {
+                      const q = shortcutFilter.trim().toLowerCase()
+                      const groupItems = SHORTCUT_ACTION_META.filter((m) => {
+                        if (m.group !== layer.id) return false
+                        if (!q) return true
+                        const displayKey = formatShortcutDisplay(shortcuts[m.id]).toLowerCase()
+                        const rawKey = shortcuts[m.id].toLowerCase()
+                        return (
+                          m.label.toLowerCase().includes(q) ||
+                          m.description.toLowerCase().includes(q) ||
+                          displayKey.includes(q) ||
+                          rawKey.includes(q) ||
+                          layer.title.toLowerCase().includes(q)
+                        )
+                      })
+                      const showTabIndexRow =
+                        layer.id === 'tabs' &&
+                        (!q ||
+                          '数字键 1~9 直达子标签 ctrl+alt+1~9 ctrl+1~9'.includes(q) ||
+                          layer.title.toLowerCase().includes(q))
+                      if (groupItems.length === 0 && !showTabIndexRow) return null
+
+                      return (
+                        <div key={layer.id} className="settings-shortcut-card settings-shortcut-layer-card">
+                          <div className="settings-shortcut-layer-head">
+                            <span className="settings-shortcut-layer-badge">{layer.layerLabel}</span>
+                            <div className="settings-shortcut-layer-titles">
+                              <div className="settings-shortcut-group-title">{layer.title}</div>
+                              <div className="settings-shortcut-layer-subtitle">{layer.subtitle}</div>
+                            </div>
+                          </div>
+                          <div className="settings-shortcut-list">
+                            {groupItems.map((meta) => {
+                              const value = shortcuts[meta.id]
+                              const isRecording = recordingShortcutId === meta.id
+                              const conflict = shortcutConflicts[meta.id]
+                              const isDefault = value === meta.defaultBinding
+                              return (
+                                <div key={meta.id} className="settings-shortcut-edit-row">
+                                  <div className="settings-shortcut-edit-info">
+                                    <span className="settings-shortcut-edit-label">
+                                      {meta.label}
+                                    </span>
+                                    <span className="settings-shortcut-edit-desc">
+                                      {meta.description}
+                                    </span>
+                                    {conflict && (
+                                      <span className="settings-shortcut-conflict" role="alert">
+                                        <AlertTriangle size={11} />
+                                        {conflict.message}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="settings-shortcut-edit-controls">
+                                    <button
+                                      type="button"
+                                      className={`settings-shortcut-recorder ${isRecording ? 'is-recording' : ''} ${!value ? 'is-unbound' : ''} ${conflict ? 'has-conflict' : ''}`}
+                                      aria-pressed={isRecording}
+                                      aria-label={`配置「${meta.label}」快捷键，当前 ${formatShortcutDisplay(value)}`}
+                                      title={
+                                        isRecording
+                                          ? '请直接按下目标组合键（Esc 取消）'
+                                          : '点击录制新快捷键'
+                                      }
+                                      onClick={() => {
+                                        setRecordingHint(null)
+                                        setRecordingShortcutId(isRecording ? null : meta.id)
+                                      }}
+                                    >
+                                      {isRecording ? '按下组合键...' : formatShortcutDisplay(value)}
+                                    </button>
+                                    {!isDefault && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn icon-btn-sm"
+                                        title={`恢复默认 (${formatShortcutDisplay(meta.defaultBinding)})`}
+                                        aria-label={`恢复「${meta.label}」默认快捷键`}
+                                        onClick={() => {
+                                          setShortcuts((prev) => ({
+                                            ...prev,
+                                            [meta.id]: meta.defaultBinding
+                                          }))
+                                          if (isRecording) {
+                                            setRecordingShortcutId(null)
+                                            setRecordingHint(null)
+                                          }
+                                        }}
+                                      >
+                                        <RotateCcw size={11} />
+                                      </button>
+                                    )}
+                                    {value && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn icon-btn-sm"
+                                        title="清除并禁用此快捷键"
+                                        aria-label={`清除「${meta.label}」快捷键`}
+                                        onClick={() => {
+                                          setShortcuts((prev) => ({ ...prev, [meta.id]: '' }))
+                                          if (isRecording) {
+                                            setRecordingShortcutId(null)
+                                            setRecordingHint(null)
+                                          }
+                                        }}
+                                      >
+                                        <X size={11} />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })}
+
+                            {showTabIndexRow && (
+                              <div className="settings-shortcut-edit-row settings-shortcut-modifier-row">
+                                <div className="settings-shortcut-edit-info">
+                                  <span className="settings-shortcut-edit-label">
+                                    数字键 1~9 直达子标签
+                                  </span>
+                                  <span className="settings-shortcut-edit-desc">
+                                    1~8 跳至对应子标签，9 跳至末项（默认 Ctrl+Alt+1~9，与一级面板 Alt+1~4 零冲突）
+                                  </span>
+                                </div>
+                                <div
+                                  className="settings-segmented settings-segmented-compact"
+                                  role="radiogroup"
+                                  aria-label="数字键直达子标签修饰键"
+                                >
+                                  {(
+                                    [
+                                      { id: 'ctrl+alt', label: 'Ctrl+Alt+1~9' },
+                                      { id: 'ctrl', label: 'Ctrl+1~9' },
+                                      { id: 'off', label: '关闭' }
+                                    ] as Array<{ id: TabIndexModifier; label: string }>
+                                  ).map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={shortcuts.tabIndexModifier === opt.id}
+                                      className={`settings-segmented-btn ${shortcuts.tabIndexModifier === opt.id ? 'active' : ''}`}
+                                      onClick={() =>
+                                        setShortcuts((prev) => ({
+                                          ...prev,
+                                          tabIndexModifier: opt.id
+                                        }))
+                                      }
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </fieldset>
 
                 <div className="settings-divider" />
 
-                <div
-                  className={sectionClass('section-shortcuts')}
-                  data-settings-section="section-shortcuts"
-                >
-                  <div className="settings-section-head">
-                    <div>
-                      <h3 className="settings-section-title">
-                        <Keyboard
-                          size={14}
-                          style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--accent)' }}
-                        />
-                        键盘快捷键速查
-                      </h3>
-                      <p className="settings-section-desc">
-                        内置 IME 输入法与终端按键冲突防护，无需记忆复杂组合键。
-                      </p>
-                    </div>
-                  </div>
-                  <div className="settings-shortcuts-grid">
-                    {PATCHBAY_SHORTCUTS.map((group) => (
-                      <div key={group.group} className="settings-shortcut-card">
-                        <div className="settings-shortcut-group-title">{group.group}</div>
-                        <div className="settings-shortcut-list">
-                          {group.items.map((item) => (
-                            <div key={item.keys} className="settings-shortcut-row">
-                              <span className="settings-shortcut-desc">{item.desc}</span>
-                              <kbd className="settings-kbd">{item.keys}</kbd>
-                            </div>
-                          ))}
-                        </div>
+                <div className="settings-shortcuts-grid">
+                  {PATCHBAY_SHORTCUTS.map((group) => (
+                    <div key={group.group} className="settings-shortcut-card">
+                      <div className="settings-shortcut-group-title">{group.group}</div>
+                      <div className="settings-shortcut-list">
+                        {group.items.map((item) => (
+                          <div key={item.keys} className="settings-shortcut-row">
+                            <span className="settings-shortcut-desc">{item.desc}</span>
+                            <kbd className="settings-kbd">{item.keys}</kbd>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  ))}
                 </div>
-              </>
+              </div>
             )}
 
             {/* Tab 2: Agent Defaults, Project Defaults, Watchdog & Approval Whitelist */}
@@ -2480,6 +2787,26 @@ export const SettingsModal: React.FC = () => {
                             onChange={(e) => setTerminalFontSize(Number(e.target.value))}
                           />
                         </label>
+                      </div>
+                      <div className="settings-terminal-shortcut-banner">
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                          终端支持类原生快捷键（新建{' '}
+                          <code>{formatShortcutDisplay(shortcuts.terminalNewTab)}</code> · 关闭{' '}
+                          <code>{formatShortcutDisplay(shortcuts.terminalCloseTab)}</code> · 切标签{' '}
+                          <code>{formatShortcutDisplay(shortcuts.tabNext)}</code>）与 Shell 键位直通。
+                        </span>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ flexShrink: 0 }}
+                          onClick={() => {
+                            pendingScrollSectionRef.current = 'section-shortcuts'
+                            void handleSelectTab('shortcuts')
+                          }}
+                        >
+                          <Keyboard size={12} />
+                          配置快捷键
+                        </button>
                       </div>
                     </div>
                   </div>

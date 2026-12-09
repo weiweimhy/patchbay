@@ -1,3 +1,9 @@
+import {
+  isShellProtectedInTerminal,
+  matchesPortableShortcutEvent,
+  sanitizeShortcutSettings,
+  type ShortcutSettings
+} from '@shared/shortcuts'
 import { PLUGIN_DOCK_MIN_WIDTH, PLUGIN_DOCK_RAIL_WIDTH } from './pluginDockHelpers'
 
 export const CENTER_MIN_WIDTH = 320
@@ -239,6 +245,7 @@ export function detectTitleBarPlatformMode(
 export type GlobalShortcutAction =
   | 'toggle-left'
   | 'toggle-right'
+  | 'toggle-terminal'
   | 'focus-sidebar-search'
   | 'open-settings'
   | 'toggle-plugin-dock'
@@ -250,6 +257,7 @@ export type GlobalShortcutAction =
 
 export interface GlobalShortcutKeyInput {
   key: string
+  code?: string
   ctrlKey: boolean
   metaKey: boolean
   altKey: boolean
@@ -259,6 +267,8 @@ export interface GlobalShortcutKeyInput {
   inTerminal?: boolean
   /** True when an aria-modal dialog, confirmation sheet, or escape-stacked layer is active. */
   modalBlocked?: boolean
+  /** When supplied, resolves Layer 1 & Layer 2 actions against user-configured shortcuts. */
+  shortcuts?: Partial<ShortcutSettings> | null
 }
 
 /**
@@ -270,9 +280,41 @@ export function resolveGlobalShortcut(input: GlobalShortcutKeyInput): GlobalShor
     return null
   }
 
+  if (input.shortcuts) {
+    const cfg = sanitizeShortcutSettings(input.shortcuts)
+    const ev = {
+      key: input.key,
+      code: input.code,
+      ctrlKey: input.ctrlKey,
+      altKey: input.altKey,
+      shiftKey: input.shiftKey,
+      metaKey: input.metaKey
+    }
+    const entries: Array<[binding: string, action: Exclude<GlobalShortcutAction, null>]> = [
+      [cfg.openSettings, 'open-settings'],
+      [cfg.toggleTerminal, 'toggle-terminal'],
+      [cfg.toggleRightPane, 'toggle-right'],
+      [cfg.toggleLeftPane, 'toggle-left'],
+      [cfg.focusSidebarSearch, 'focus-sidebar-search'],
+      [cfg.togglePluginDock, 'toggle-plugin-dock'],
+      [cfg.focusFiles, 'focus-workbench-files'],
+      [cfg.focusVcs, 'focus-workbench-vcs'],
+      [cfg.focusDiff, 'focus-workbench-diff'],
+      [cfg.focusTerminal, 'focus-workbench-terminal']
+    ]
+    for (const [binding, action] of entries) {
+      if (!binding || !matchesPortableShortcutEvent(binding, ev)) continue
+      if (input.inTerminal && isShellProtectedInTerminal(binding)) {
+        continue
+      }
+      return action
+    }
+    return null
+  }
+
   const key = input.key.toLowerCase()
 
-  // Alt-only panel navigation shortcuts (disabled while typing inside xterm)
+  // Legacy default path (kept backward-compatible when shortcuts are not supplied)
   if (input.altKey && !input.ctrlKey && !input.metaKey && !input.shiftKey) {
     if (input.inTerminal) return null
     if (key === 'p') return 'toggle-plugin-dock'

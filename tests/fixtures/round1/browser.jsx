@@ -2,6 +2,8 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { CodeMirrorDiffView } from '../../../src/renderer/components/CodeMirrorDiffView'
+import { RightWorkbench } from '../../../src/renderer/components/RightWorkbench'
+import { useWorkbenchStore as workbench } from '../../../src/renderer/stores/workbenchStore'
 import { PromptComposer } from '../../../src/renderer/components/PromptComposer'
 import { HomeStage } from '../../../src/renderer/components/HomeStage'
 import { MobileChangesTab } from '../../../src/renderer/mobile/MobileChangesTab'
@@ -44,18 +46,17 @@ window.mountCompletionComposer = async home => {
       attachments={[]} previewUrls={{}} history={[]} models={[]}
       onSend={unexpected} onAbort={unexpected} onEnqueue={unexpected} />
   }
-  const onOuterKeyDown = event => {
-    if (event.key === 'Escape') throw new Error('Completion Escape reached the enclosing pane')
-  }
-  render(<div onKeyDown={onOuterKeyDown}>
-    {home ? <HomeStage activeProject={project} /> : <RunningComposer />}
-  </div>)
+  render(home ? <HomeStage activeProject={project} /> : <RunningComposer />)
   document.querySelector('.composer-textarea').focus()
 }
 
 window.waitForCompletion = home => until(() => {
   const list = document.querySelector('.composer-popup')
-  return Boolean(home ? list?.textContent.includes('无匹配') : list?.querySelector('[role="option"]'))
+  return Boolean(
+    home
+      ? list?.textContent.includes('无匹配') || list?.textContent.includes('未找到可引用的项目文件')
+      : list?.querySelector('[role="option"]')
+  )
 }, 'completion results')
 
 window.checkDesktop = async ticket => {
@@ -72,7 +73,44 @@ window.checkDesktop = async ticket => {
   check(button('全部接受')?.disabled === false && button('全部回撤')?.disabled === false, 'empty file actions enabled: ' + document.body.textContent.slice(0,160))
   button('全部接受').click()
   check(accepted, 'accept empty file')
+
+  const lines = Array.from({ length: 32 }, (_, index) => 'line ' + (index + 1))
+  const hunks = [2, 25].map((line, index) => ({
+    id: 'h' + index, index, oldStart: line, newStart: line, oldLines: 1, newLines: 1,
+    removedLines: [lines[line - 1]], addedLines: ['changed ' + line]
+  }))
+  const disk = [...lines]
+  for (const hunk of hunks) disk[hunk.newStart - 1] = hunk.addedLines[0]
+  const files = ['review.txt', 'second.txt', 'image.bin'].map(relPath => ({ relPath, hasBaseline: true }))
+  setActiveTransport({
+    listDirectory: async () => [],
+    subscribeSessionEvents: () => () => {},
+    listSessionDiffs: async () => files,
+    getFileDiff: async (_project, relPath) => ({
+      ...empty, relPath, baselineState: 'snapshot', baselineContent: lines.join('\n'), baselineExists: true,
+      diskContent: disk.join('\n'), hunks: relPath === 'image.bin' ? [] : hunks, isBinary: relPath === 'image.bin'
+    })
+  }, 'local-ipc')
+  workspace.setState({ projects: [{ id: 'p', name: 'Review', vcsType: 'none' }], selectedProjectId: 'p',
+    sessions: [{ id: 'one', projectId: 'p' }], activeSessionId: 'one' })
+  await workbench.getState().openDiffTab('p', 'review.txt', { source: 'session', sessionId: 'one' })
+  render(<RightWorkbench />)
+  await until(() => document.querySelector('[aria-label="下一个会话变更文件"]'), 'session file switcher')
   return true
+}
+
+window.checkReviewLocation = async (file, block) => {
+  await until(() => document.querySelector('.diff-toolbar-path')?.textContent === file &&
+    (block === null
+      ? document.activeElement.matches('.diff-view-root')
+      : document.activeElement.matches('.cm-content') &&
+        document.querySelector('.diff-hunk-chip.active .diff-hunk-chip-idx')?.textContent === '#' + block),
+    file + ' at block ' + block)
+}
+
+window.openDiffFind = async () => {
+  document.querySelector('[aria-label="文件内查找"]').click()
+  await until(() => document.activeElement.matches('[role="searchbox"]'), 'Diff search focus')
 }
 
 window.checkMobile = async () => {

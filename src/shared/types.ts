@@ -10,6 +10,7 @@ import type {
   UnifiedUsage
 } from './events'
 import type { RemoteGatewayConfig } from './gateway'
+import type { ShortcutSettings } from './shortcuts'
 
 export type VcsKind = 'git' | 'svn' | 'none'
 
@@ -452,6 +453,7 @@ export interface PatchbaySettings {
   appearance?: AppearanceSettings
   chatBehavior?: ChatBehaviorSettings
   workbench?: WorkbenchPreferencesSettings
+  shortcuts?: ShortcutSettings
 }
 
 export interface FileTreeEntry {

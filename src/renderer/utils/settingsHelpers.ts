@@ -1,5 +1,11 @@
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { RemoteAuditEntry, RemoteGatewayConfig } from '@shared/gateway'
+import {
+  areShortcutSettingsEqual,
+  DEFAULT_SHORTCUT_SETTINGS,
+  sanitizeShortcutSettings,
+  type ShortcutSettings
+} from '@shared/shortcuts'
 import type {
   AccentThemeId,
   AutoCompactOverride,
@@ -64,6 +70,7 @@ export interface SettingsDraftSnapshot {
   diffCollapseUnchanged: boolean
   terminalShell: TerminalShellPreset
   terminalFontSize: number
+  shortcuts: ShortcutSettings
   ttlTmpAndTrashDays: string
   ttlAcceptedBaselinesDays: string
   ttlPendingBaselinesDays: string
@@ -210,6 +217,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     diffCollapseUnchanged: workbench?.diffCollapseUnchanged === true,
     terminalShell: workbench?.terminalShell ?? 'auto',
     terminalFontSize: workbench?.terminalFontSize ?? 12.5,
+    shortcuts: sanitizeShortcutSettings(settings.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS),
     ttlTmpAndTrashDays: String(ttl.tmpAndTrashDays),
     ttlAcceptedBaselinesDays: String(ttl.acceptedBaselinesDays),
     ttlPendingBaselinesDays: String(ttl.pendingBaselinesDays),
@@ -274,6 +282,7 @@ export function getDirtySettingsAreas(
     baseline.diffCollapseUnchanged !== current.diffCollapseUnchanged ||
     baseline.terminalShell !== current.terminalShell ||
     baseline.terminalFontSize !== current.terminalFontSize ||
+    !areShortcutSettingsEqual(baseline.shortcuts, current.shortcuts) ||
     baseline.ttlTmpAndTrashDays.trim() !== current.ttlTmpAndTrashDays.trim() ||
     baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
     baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
@@ -864,12 +873,35 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
   },
   {
     id: 'shortcuts',
-    tab: 'general',
-    tabLabel: '常规与外观',
+    tab: 'shortcuts',
+    tabLabel: '快捷键',
     sectionId: 'section-shortcuts',
-    title: '键盘快捷键速查',
-    description: '工作台导航、会话搜索、终端直达与 Diff 块跳转快捷键一览',
-    keywords: ['shortcut', 'hotkey', 'keymap', 'keyboard', 'ctrl', 'alt', 'f7', '快捷键', '键位', '热键']
+    title: '全局五层快捷键配置与速查',
+    description: '自定义全局布局、右栏面板、Diff / 终端 / VCS 通用子标签、Diff 审阅与终端类原生快捷键',
+    keywords: [
+      'shortcut',
+      'hotkey',
+      'keymap',
+      'keyboard',
+      'ctrl',
+      'alt',
+      'tab',
+      'diff',
+      'terminal',
+      'f7',
+      'sidebar',
+      'panel',
+      '快捷键',
+      '键位',
+      '热键',
+      '标签',
+      '切标签',
+      '终端',
+      '右侧栏',
+      '左侧栏',
+      '面板',
+      '自定义'
+    ]
   },
   {
     id: 'agent-defaults',
@@ -1010,24 +1042,26 @@ export interface ShortcutCheatsheetGroup {
 
 export const PATCHBAY_SHORTCUTS: ReadonlyArray<ShortcutCheatsheetGroup> = [
   {
-    group: '工作台与导航',
+    group: '内置通用与 Diff 审阅按键',
     items: [
-      { keys: 'Ctrl + ,', desc: '打开设置中心' },
-      { keys: 'Ctrl + B', desc: '折叠 / 展开左侧项目总控栏' },
-      { keys: 'Ctrl + K', desc: '聚焦左侧会话与项目搜索' },
-      { keys: 'Ctrl + J / Ctrl + `', desc: '展开右栏并直达集成终端（已打开则折叠）' },
-      { keys: 'Alt + 1 / 2 / 3', desc: '切至右栏 文件树 / VCS / 终端' },
-      { keys: 'Alt + P', desc: '折叠 / 展开最右侧全局插件栏' }
+      { keys: 'Enter / Ctrl + Enter', desc: '发送消息或加入追问队列（可在「常规与外观」切换）' },
+      { keys: 'Ctrl + F', desc: '焦点域内查找（会话内 / Diff 文件内 / 预览内 / 终端内互不冲突）' },
+      { keys: 'Ctrl + G', desc: 'Diff 与只读预览内快速跳转到指定行号' },
+      { keys: 'Ctrl + Z', desc: '撤销上一次会话 Diff 接受 / 回撤操作' },
+      { keys: 'Tab / Shift + Tab', desc: 'Diff 正文中跳至下一处 / 上一处变更块；Esc 返回操作栏' },
+      { keys: 'Alt + Enter / Alt + Backspace', desc: 'Diff 正文中接受 / 回撤当前聚焦变更块' },
+      { keys: 'Esc', desc: '分层退出录制、下拉补全、搜索框、右键菜单或弹窗' }
     ]
   },
   {
-    group: '对话、审阅与终端',
+    group: '集成终端内置原生按键与 Shell 直通',
     items: [
-      { keys: 'Enter / Ctrl+Enter', desc: '发送消息或加入追问队列（可上方切换）' },
-      { keys: 'Ctrl + F', desc: '会话内 / Diff 文件内 / 终端内搜索' },
-      { keys: 'F7 / Shift + F7', desc: 'Diff 视图跳转下一处 / 上一处变更块' },
-      { keys: 'Ctrl + + / - / 0', desc: '终端字号放大 / 缩小 / 恢复默认' },
-      { keys: 'Esc', desc: '关闭当前弹窗、搜索框或右键菜单' }
+      { keys: 'Ctrl + C', desc: '有选区时复制文本，无选区时发送 SIGINT (^C) 中断进程' },
+      { keys: 'Ctrl + Shift + C / Ctrl + Insert', desc: '安全复制终端选区（无选区时绝不误发 SIGINT）' },
+      { keys: 'Ctrl + V / Ctrl + Shift + V / Shift + Insert', desc: '粘贴剪贴板内容到当前终端' },
+      { keys: 'Ctrl + Shift + ↑ / ↓ / PgUp / PgDn / Home', desc: '终端视口逐行 / 翻页 / 滚至顶部（类 Windows Terminal）' },
+      { keys: 'Ctrl + = / - / 0', desc: '终端字号放大 / 缩小 / 恢复默认' },
+      { keys: 'Ctrl + R / Ctrl + W / Ctrl + L / Ctrl + A / E / K', desc: '完整直通 Shell（历史搜索 / 删词 / 清屏 / 行首尾）不被拦截' }
     ]
   }
 ]
