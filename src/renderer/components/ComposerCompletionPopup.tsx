@@ -13,6 +13,7 @@ import {
   Hand,
   Loader2,
   Minimize2,
+  Pin,
   Plus,
   RefreshCw,
   Settings,
@@ -96,6 +97,8 @@ export interface ComposerCompletionPopupProps {
   onSelectIndex: (idx: number) => void
   onPickAtItem: (item: AtMentionItem) => void
   onPickSlashItem: (item: SlashPaletteItem) => void
+  pinnedSkillName?: string | null
+  onTogglePinSkill?: (item: SlashPaletteItem) => void
   itemRefs: React.MutableRefObject<Array<HTMLDivElement | null>>
 }
 
@@ -112,6 +115,8 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
   onSelectIndex,
   onPickAtItem,
   onPickSlashItem,
+  pinnedSkillName = null,
+  onTogglePinSkill,
   itemRefs
 }) => {
   if (activeToken.kind === '@') {
@@ -226,7 +231,7 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
               <RefreshCw size={11} className={catalogLoading ? 'spin' : ''} />
             </button>
           )}
-          <span>↑↓ 选择 · ↵/Tab 应用</span>
+          <span>{onTogglePinSkill ? '↑↓ 选择 · ↵/Tab 应用 · 📌常驻' : '↑↓ 选择 · ↵/Tab 应用'}</span>
         </div>
       </div>
 
@@ -280,6 +285,36 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
                   </span>
                 </div>
                 <div className="composer-popup-item-right">
+                  {item.sectionId === 'skill' && onTogglePinSkill && (() => {
+                    const bareName = item.command.replace(/^[/|$]+/, '')
+                    const isPinned = Boolean(
+                      pinnedSkillName && bareName.toLowerCase() === pinnedSkillName.toLowerCase()
+                    )
+                    return (
+                      <button
+                        type="button"
+                        className={`composer-popup-pin-btn${isPinned ? ' is-pinned' : ''}`}
+                        title={
+                          isPinned
+                            ? `解除常驻技能 ${item.command}`
+                            : `将 ${item.command} 设为当前会话常驻模式（Always-on Skill）`
+                        }
+                        aria-label={
+                          isPinned
+                            ? `解除常驻技能 ${item.command}`
+                            : `固定 ${item.command} 为当前会话常驻技能`
+                        }
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          onTogglePinSkill(item)
+                        }}
+                      >
+                        <Pin size={10} />
+                        <span>{isPinned ? '已常驻' : '常驻'}</span>
+                      </button>
+                    )
+                  })()}
                   {item.badge && (
                     <span className={`composer-popup-badge tone-${item.badgeTone ?? 'neutral'}`}>
                       {item.badge}

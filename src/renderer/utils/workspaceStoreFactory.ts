@@ -6,6 +6,7 @@ import type {
   EnvironmentProbeResult,
   InterruptedSessionRecoveryItem,
   PatchbaySettings,
+  PinnedSkillBinding,
   Project,
   ProjectGroup,
   Session,
@@ -139,6 +140,7 @@ export interface WorkspaceState {
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
       snoozedUntil?: number | null
+      pinnedSkill?: PinnedSkillBinding | null
     }
   ): Promise<void>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>

@@ -76,6 +76,7 @@ import type {
   OpenInExternalIdeResult,
   PatchbaySettings,
   PendingApproval,
+  PinnedSkillBinding,
   Project,
   ProjectGroup,
   RemoveApprovalRuleInput,
@@ -152,7 +153,7 @@ import { ModelDiscoveryService } from './ModelDiscoveryService'
 import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
 import { CodexQuotaService } from './CodexQuotaService'
 import { ComposerCatalogService } from './ComposerCatalogService'
-import { SessionMessageStore } from './SessionMessageStore'
+import { normalizePinnedSkillBinding, SessionMessageStore } from './SessionMessageStore'
 import { SessionSearchService } from './SessionSearchService'
 import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
 
@@ -357,6 +358,7 @@ export class PatchbayCore {
   private readonly modeVersionBySession = new Map<string, number>()
   private readonly coldStartInterruptedSessions = new Map<string, InterruptedSessionRecoveryItem>()
   private readonly snoozedUntilBySession = new Map<string, number | null>()
+  private readonly pinnedSkillBySession = new Map<string, PinnedSkillBinding | null>()
   private snoozeWakeTimer: NodeJS.Timeout | null = null
   private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
@@ -550,6 +552,22 @@ export class PatchbayCore {
       }
     }
     this.rescheduleSnoozeWakeTimer()
+  }
+
+  private getSessionPinnedSkill(sessionId: string): PinnedSkillBinding | null {
+    if (this.pinnedSkillBySession.has(sessionId)) {
+      return this.pinnedSkillBySession.get(sessionId) ?? null
+    }
+    const persisted = this.messageStore.readPinnedSkill(sessionId)
+    this.pinnedSkillBySession.set(sessionId, persisted)
+    return persisted
+  }
+
+  private hydrateSessionMeta(session: Session, now = this.nowFn()): Session {
+    const withSnooze = this.hydrateSessionSnooze(session, now)
+    const pinnedSkill = this.getSessionPinnedSkill(session.id)
+    if (!pinnedSkill) return withSnooze
+    return { ...withSnooze, pinnedSkill }
   }
 
   private hydrateSessionSnooze(session: Session, now = this.nowFn()): Session {
@@ -817,7 +835,7 @@ export class PatchbayCore {
 
   getWorkspace(): WorkspaceSnapshot {
     const now = this.nowFn()
-    const sessions = this.repo.listSessions().map((s) => this.hydrateSessionSnooze(s, now))
+    const sessions = this.repo.listSessions().map((s) => this.hydrateSessionMeta(s, now))
     const sessionById = new Map(sessions.map((s) => [s.id, s]))
     const interruptedSessions: InterruptedSessionRecoveryItem[] = []
     for (const [sid, item] of this.coldStartInterruptedSessions.entries()) {
@@ -1046,7 +1064,7 @@ export class PatchbayCore {
     })
     const updated = this.repo.updateEmptySessionEngine(sessionId, targetEngine, resolved.model)
     this.messageStore.writeMeta(updated)
-    return updated
+    return this.hydrateSessionMeta(updated)
   }
 
   updateSession(
@@ -1070,6 +1088,7 @@ export class PatchbayCore {
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
       snoozedUntil?: number | null
+      pinnedSkill?: PinnedSkillBinding | null
       engine?: never
       parentSessionId?: never
       handoffPath?: never
@@ -1090,6 +1109,7 @@ export class PatchbayCore {
       serviceTier: explicitServiceTier,
       reasoningSummary: explicitReasoningSummary,
       snoozedUntil: explicitSnoozedUntil,
+      pinnedSkill: explicitPinnedSkill,
       ...repoPatch
     } = patch
     const statusReset =
@@ -1109,11 +1129,13 @@ export class PatchbayCore {
       }
     }
     const prevSnoozedUntil = this.getSessionSnoozedUntil(id)
+    const prevPinnedSkill = this.getSessionPinnedSkill(id)
     const metaPatch: {
       thoughtLevel?: string | null
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
       snoozedUntil?: number | null
+      pinnedSkill?: PinnedSkillBinding | null
     } = {}
     if (nextThoughtLevel !== undefined) {
       metaPatch.thoughtLevel = nextThoughtLevel
@@ -1137,6 +1159,16 @@ export class PatchbayCore {
       metaPatch.snoozedUntil = nextSnoozedUntil
       snoozeChanged = prevSnoozedUntil !== nextSnoozedUntil
     }
+    let pinnedSkillChanged = false
+    let nextPinnedSkill = prevPinnedSkill
+    if (explicitPinnedSkill !== undefined) {
+      nextPinnedSkill = normalizePinnedSkillBinding(explicitPinnedSkill)
+      metaPatch.pinnedSkill = nextPinnedSkill
+      pinnedSkillChanged =
+        (prevPinnedSkill?.name ?? null) !== (nextPinnedSkill?.name ?? null) ||
+        (prevPinnedSkill?.label ?? null) !== (nextPinnedSkill?.label ?? null) ||
+        (prevPinnedSkill?.description ?? null) !== (nextPinnedSkill?.description ?? null)
+    }
     this.messageStore.writeMeta(
       updated,
       Object.keys(metaPatch).length > 0 ? metaPatch : undefined
@@ -1145,10 +1177,17 @@ export class PatchbayCore {
       this.snoozedUntilBySession.set(id, nextSnoozedUntil)
       this.rescheduleSnoozeWakeTimer()
     }
-    if (snoozeChanged && !this.dbClosed) {
-      this.emitSessionEvent(id, { type: 'session.meta', snoozedUntil: nextSnoozedUntil })
+    if (metaPatch.pinnedSkill !== undefined) {
+      this.pinnedSkillBySession.set(id, nextPinnedSkill)
     }
-    return this.hydrateSessionSnooze(updated)
+    if ((snoozeChanged || pinnedSkillChanged) && !this.dbClosed) {
+      this.emitSessionEvent(id, {
+        type: 'session.meta',
+        ...(snoozeChanged ? { snoozedUntil: nextSnoozedUntil } : {}),
+        ...(pinnedSkillChanged ? { pinnedSkill: nextPinnedSkill } : {})
+      })
+    }
+    return this.hydrateSessionMeta(updated)
   }
 
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
@@ -1207,6 +1246,7 @@ export class PatchbayCore {
       this.modeVersionBySession.delete(id)
       this.coldStartInterruptedSessions.delete(id)
       this.snoozedUntilBySession.delete(id)
+      this.pinnedSkillBySession.delete(id)
       this.rescheduleSnoozeWakeTimer()
       this.recoverableErrorsBySession.delete(id)
       this.repo.deleteSession(id)

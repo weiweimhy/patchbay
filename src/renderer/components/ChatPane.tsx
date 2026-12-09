@@ -58,6 +58,7 @@ import type {
   ChatMessageFeedback,
   ChatToolCallItem,
   PendingApproval,
+  PinnedSkillBinding,
   SessionLineage,
   StagedAttachment,
   SwitchSessionEngineResult
@@ -179,9 +180,16 @@ import {
 } from '../utils/promptStashStore'
 import {
   applyCollaborationModeToPrompt,
+  applyPinnedSkillToPrompt,
+  formatPinnedSkillCommand,
   resolveCollaborationMode,
   SINGLE_AGENT_MODE
 } from '../utils/collaborationModes'
+import {
+  buildContextSlimmingAnalysisPrompt,
+  computeSessionContextBreakdown,
+  resolveEffectiveAutoCompactPolicy
+} from '../utils/contextBreakdownHelpers'
 import {
   formatSessionTagTooltip,
   RECOMMENDED_SESSION_TAGS
@@ -3439,6 +3447,41 @@ export const ChatPane: React.FC = () => {
     [activeSession]
   )
 
+  const handlePinnedSkillChange = useCallback(
+    async (skill: PinnedSkillBinding | null) => {
+      if (!activeSession) return
+      try {
+        await updateSession(activeSession.id, { pinnedSkill: skill })
+        if (skill) {
+          const cmd = formatPinnedSkillCommand(activeSession.engine, skill.name)
+          pushToast({
+            id: `pinned-skill-${activeSession.id}`,
+            tone: 'success',
+            message:
+              activeSession.mode === 'read-only'
+                ? `已固定常驻技能 ${cmd}（当前受只读模式约束）`
+                : `已固定常驻技能 ${cmd}（跨轮生效，不受发送复位）`,
+            durationMs: 2600
+          })
+        } else {
+          pushToast({
+            id: `pinned-skill-${activeSession.id}`,
+            tone: 'info',
+            message: '已解除当前会话常驻技能',
+            durationMs: 2000
+          })
+        }
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          message: `更新常驻技能失败：${err instanceof Error ? err.message : String(err)}`,
+          durationMs: 3200
+        })
+      }
+    },
+    [activeSession, updateSession]
+  )
+
   const getMessageKey = useCallback((index: number) => messages[index]?.id ?? String(index), [messages])
   const estimateMessageHeight = useCallback(
     (index: number) => {
@@ -4238,6 +4281,41 @@ export const ChatPane: React.FC = () => {
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
 
+  const handleAnalyzeContextInSideChat = useCallback(() => {
+    if (!activeSession) return
+    const effectiveAutoCompact = resolveEffectiveAutoCompactPolicy(
+      settings?.autoCompact,
+      activeSession.engine,
+      activeSession.model
+    )
+    const breakdown = computeSessionContextBreakdown({
+      contextUsed,
+      contextWindow,
+      isContextStale: isContextCompactedStale,
+      usageSummary,
+      effectiveAutoCompact
+    })
+    const { prompt, quote } = buildContextSlimmingAnalysisPrompt({
+      sessionTitle: activeSession.title,
+      engine: activeSession.engine,
+      model: activeSession.model,
+      messageCount: messages.length,
+      breakdown
+    })
+    useSideChatStore.getState().openWithReadOnlyAnalysis(activeSession.id, {
+      prompt,
+      quote
+    })
+  }, [
+    activeSession,
+    settings?.autoCompact,
+    contextUsed,
+    contextWindow,
+    isContextCompactedStale,
+    usageSummary,
+    messages.length
+  ])
+
   const activeSessionDiffs = activeSessionId ? sessionDiffsBySession[activeSessionId] : undefined
   const pendingDiffsSummary = useMemo(
     () => summarizePendingSessionDiffs(activeSessionDiffs),
@@ -4900,7 +4978,12 @@ export const ChatPane: React.FC = () => {
       submittedQuotes.length > 0
         ? composePromptWithQuotes(submittedQuotes, submittedRaw)
         : submittedRaw.trim() || '请查看附带的图片'
-    const text = applyCollaborationModeToPrompt(baseText, prevCollabMode)
+    const collabApplied = applyCollaborationModeToPrompt(baseText, prevCollabMode)
+    const text = applyPinnedSkillToPrompt(collabApplied, {
+      engine: targetSession.engine,
+      pinnedSkill: targetSession.pinnedSkill,
+      permissionMode: targetSession.mode
+    })
     const currentAttachments = [...targetAttachments]
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const previewSnapshot: Record<string, string> = {}
@@ -5090,7 +5173,14 @@ export const ChatPane: React.FC = () => {
         ? composePromptWithQuotes(submittedQuotes, submittedRaw)
         : rawTrimmed
     const text = composedRaw
-      ? applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode)
+      ? applyPinnedSkillToPrompt(
+          applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode),
+          {
+            engine: activeSession.engine,
+            pinnedSkill: activeSession.pinnedSkill,
+            permissionMode: activeSession.mode
+          }
+        )
       : '请查看附带的图片'
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const previewSnapshot: Record<string, string> = {}
@@ -5376,7 +5466,14 @@ export const ChatPane: React.FC = () => {
         ? composePromptWithQuotes(submittedQuotes, submittedRaw)
         : rawTrimmed
     const text = composedRaw
-      ? applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode)
+      ? applyPinnedSkillToPrompt(
+          applyCollaborationModeToPrompt(composedRaw, activeCollaborationMode),
+          {
+            engine: activeSession.engine,
+            pinnedSkill: activeSession.pinnedSkill,
+            permissionMode: activeSession.mode
+          }
+        )
       : ''
 
     const { item, trimmedCount } = useFollowUpQueueStore.getState().enqueue(sessionId, {
@@ -7804,6 +7901,8 @@ export const ChatPane: React.FC = () => {
         canExport={messages.length > 0}
         collaborationModeId={activeCollaborationMode.id}
         onCollaborationModeChange={handleCollaborationModeChange}
+        pinnedSkill={activeSession.pinnedSkill ?? null}
+        onPinnedSkillChange={handlePinnedSkillChange}
         canUseAutoMode={caps.canUseAutoMode}
         autoModeReason={caps.autoModeReason}
         canUseTurboMode={caps.canUseTurboMode}
@@ -7849,6 +7948,7 @@ export const ChatPane: React.FC = () => {
         onOpenSwitchEngine={() => setSwitchModalOpen(true)}
         onOpenContextSettings={() => openSettingsTab('context')}
         onOpenGlobalUsage={() => openSettingsTab('usage')}
+        onAnalyzeContextInSideChat={handleAnalyzeContextInSideChat}
         onOpenFilePreview={
           activeProject
             ? (relPath) =>

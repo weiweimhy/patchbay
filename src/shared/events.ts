@@ -1,4 +1,4 @@
-import type { StagedAttachment } from './types'
+import type { PinnedSkillBinding, StagedAttachment } from './types'
 
 export type EngineId = 'agy' | 'codex'
 
@@ -139,6 +139,7 @@ export type UnifiedEvent =
       commands?: EngineCommandOption[]
       messagesRewound?: boolean
       snoozedUntil?: number | null
+      pinnedSkill?: PinnedSkillBinding | null
     }
   | { type: 'turn.started'; turnId: string }
   | {

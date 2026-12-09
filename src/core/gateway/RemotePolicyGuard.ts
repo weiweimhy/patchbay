@@ -56,7 +56,8 @@ const sessionPatch = new Set([
   'tags',
   'sortOrder',
   'archivedAt',
-  'snoozedUntil'
+  'snoozedUntil',
+  'pinnedSkill'
 ])
 const reasoningSummaryLevels = new Set<unknown>(['auto', 'concise', 'detailed', 'none'])
 const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
@@ -283,6 +284,44 @@ export class RemotePolicyGuard {
             patch.snoozedUntil <= 0)
         ) {
           return deny('L1')
+        }
+        if (patch.pinnedSkill !== undefined && patch.pinnedSkill !== null) {
+          if (!record(patch.pinnedSkill)) return deny('L1')
+          const rawName = patch.pinnedSkill.name
+          if (typeof rawName !== 'string') return deny('L1')
+          const bareName = rawName.trim().replace(/^[/|$]+/, '')
+          if (!bareName || bareName.length > 128 || /[\s\r\n]/.test(bareName)) {
+            return deny('L1')
+          }
+          if (
+            patch.pinnedSkill.label !== undefined &&
+            (typeof patch.pinnedSkill.label !== 'string' || patch.pinnedSkill.label.length > 128)
+          ) {
+            return deny('L1')
+          }
+          if (
+            patch.pinnedSkill.description !== undefined &&
+            (typeof patch.pinnedSkill.description !== 'string' ||
+              patch.pinnedSkill.description.length > 500)
+          ) {
+            return deny('L1')
+          }
+          if (
+            patch.pinnedSkill.source !== undefined &&
+            patch.pinnedSkill.source !== 'project' &&
+            patch.pinnedSkill.source !== 'user' &&
+            patch.pinnedSkill.source !== 'builtin'
+          ) {
+            return deny('L1')
+          }
+          if (
+            patch.pinnedSkill.pinnedAt !== undefined &&
+            (typeof patch.pinnedSkill.pinnedAt !== 'number' ||
+              !Number.isFinite(patch.pinnedSkill.pinnedAt) ||
+              patch.pinnedSkill.pinnedAt <= 0)
+          ) {
+            return deny('L1')
+          }
         }
         break
       }

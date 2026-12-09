@@ -1,7 +1,10 @@
 import { create } from 'zustand'
 import type { UnifiedMode } from '@shared/events'
+import type { ChatMessage } from '@shared/types'
 import {
+  createChatQuoteItem,
   MAX_QUOTES_PER_COMPOSER,
+  MAX_SELECTION_QUOTE_CHARS,
   upsertQuoteList,
   type ChatQuoteItem
 } from './chatSelectionHelpers'
@@ -21,6 +24,11 @@ interface PersistedSideChatMeta {
   updatedAt: number
 }
 
+export interface SideChatPendingAutoPrompt {
+  text: string
+  mode: UnifiedMode
+}
+
 export interface SideChatThreadState {
   open: boolean
   sideSessionId: string | null
@@ -30,6 +38,7 @@ export interface SideChatThreadState {
   sourceMessageId: string | null
   mode: UnifiedMode
   focusSignal: number
+  pendingAutoPrompt: SideChatPendingAutoPrompt | null
 }
 
 export interface SideChatStoreState {
@@ -37,6 +46,11 @@ export interface SideChatStoreState {
   byMainSession: Record<string, SideChatThreadState>
 
   openWithQuote(mainSessionId: string, quote: ChatQuoteItem): void
+  openWithReadOnlyAnalysis(
+    mainSessionId: string,
+    input: { prompt: string; quote?: ChatQuoteItem | null }
+  ): void
+  consumePendingAutoPrompt(mainSessionId: string): SideChatPendingAutoPrompt | null
   openEmpty(mainSessionId: string): void
   setOpen(mainSessionId: string, open: boolean): void
   toggleOpen(mainSessionId: string): void
@@ -66,8 +80,122 @@ function createEmptyThreadState(persisted?: PersistedSideChatMeta): SideChatThre
     draft: '',
     sourceMessageId: null,
     mode: persisted?.mode ?? 'read-only',
-    focusSignal: 0
+    focusSignal: 0,
+    pendingAutoPrompt: null
   }
+}
+
+function stripLeadingMarkdownBlockquotes(raw: string): string {
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n')
+  let idx = 0
+  while (idx < lines.length) {
+    const t = lines[idx]!.trim()
+    if (t === '' || t.startsWith('>')) {
+      idx++
+    } else {
+      break
+    }
+  }
+  const rest = lines.slice(idx).join('\n').trim()
+  return rest || raw.trim()
+}
+
+function compactSummarySegment(raw: string, maxChars: number): string {
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (normalized.length <= maxChars) return normalized
+  return `${normalized.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+}
+
+/**
+ * Distills a side-chat thread into a single unified `ChatQuoteItem` (`role: 'checkpoint'`)
+ * that can be attached to the main composer without overwriting the user's draft.
+ */
+export function buildSideChatSummaryQuote(
+  messages: ReadonlyArray<Pick<ChatMessage, 'id' | 'role' | 'content'>>,
+  opts?: { maxChars?: number; maxTurns?: number }
+): ChatQuoteItem | null {
+  const maxChars = Math.min(
+    MAX_SELECTION_QUOTE_CHARS,
+    Math.max(240, Math.floor(opts?.maxChars ?? 2200))
+  )
+  const maxTurns = Math.max(1, Math.floor(opts?.maxTurns ?? 4))
+
+  const dialogue = messages.filter(
+    (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim().length > 0
+  )
+  if (dialogue.length === 0) return null
+
+  interface QaTurn {
+    question?: string
+    answer?: string
+  }
+
+  const turns: QaTurn[] = []
+  for (const msg of dialogue) {
+    if (msg.role === 'user') {
+      const cleaned = stripLeadingMarkdownBlockquotes(msg.content)
+      turns.push({ question: cleaned })
+    } else {
+      const cleaned = msg.content.trim()
+      const last = turns[turns.length - 1]
+      if (last && last.answer === undefined) {
+        last.answer = cleaned
+      } else {
+        turns.push({ answer: cleaned })
+      }
+    }
+  }
+
+  const totalTurns = turns.length
+  const keptTurns = turns.slice(-maxTurns)
+  const omittedCount = totalTurns - keptTurns.length
+  const header =
+    omittedCount > 0
+      ? `【侧聊问答摘要（共 ${totalTurns} 轮，保留最近 ${keptTurns.length} 轮）】`
+      : `【侧聊问答摘要（共 ${totalTurns} 轮）】`
+
+  const budgetForBody = Math.max(180, maxChars - header.length - 16)
+  const perTurnBudget = Math.max(120, Math.floor(budgetForBody / keptTurns.length))
+
+  const blocks: string[] = []
+  for (let i = 0; i < keptTurns.length; i++) {
+    const turn = keptTurns[i]!
+    const isLatest = i === keptTurns.length - 1
+    // Give the final turn (usually the landed conclusion) extra room when multiple turns exist
+    const turnCap = isLatest ? Math.max(perTurnBudget, Math.floor(budgetForBody * 0.55)) : perTurnBudget
+    const qCap = turn.answer ? Math.min(220, Math.max(80, Math.floor(turnCap * 0.3))) : turnCap
+    const aCap = Math.max(100, turnCap - qCap)
+    const lines: string[] = []
+    const prefix = keptTurns.length > 1 ? `${i + 1 + omittedCount}. ` : ''
+    if (turn.question) {
+      const singleLineQ = turn.question.replace(/\s+/g, ' ').trim()
+      lines.push(`${prefix}提问：${compactSummarySegment(singleLineQ, qCap)}`)
+    }
+    if (turn.answer) {
+      const label = turn.question ? '   结论：' : `${prefix}结论：`
+      lines.push(`${label}${compactSummarySegment(turn.answer, aCap)}`)
+    }
+    if (lines.length > 0) {
+      blocks.push(lines.join('\n'))
+    }
+  }
+
+  if (blocks.length === 0) return null
+  const combined = `${header}\n${blocks.join('\n')}`
+  const clamped =
+    combined.length <= maxChars
+      ? combined
+      : `${combined.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+
+  const lastMsg = dialogue[dialogue.length - 1]!
+  return createChatQuoteItem({
+    text: clamped,
+    messageId: lastMsg.id,
+    role: 'checkpoint'
+  })
 }
 
 function clampSideChatWidth(width: number): number {
@@ -179,7 +307,7 @@ function writePersistedThreads(byMainSession: Record<string, SideChatThreadState
 
 export function createSideChatStore(options?: { persist?: boolean }) {
   const persistEnabled = options?.persist !== false
-  return create<SideChatStoreState>((set) => ({
+  return create<SideChatStoreState>((set, get) => ({
     drawerWidth: persistEnabled ? readStoredWidth() : SIDE_CHAT_DEFAULT_WIDTH,
     byMainSession: persistEnabled ? readPersistedThreads() : {},
 
@@ -201,6 +329,53 @@ export function createSideChatStore(options?: { persist?: boolean }) {
           }
         }
       })
+    },
+
+    openWithReadOnlyAnalysis(mainSessionId, input) {
+      if (!mainSessionId || !input.prompt.trim()) return
+      set((state) => {
+        const cur = state.byMainSession[mainSessionId] ?? createEmptyThreadState()
+        const nextQuotes = input.quote
+          ? upsertQuoteList(cur.quotes, input.quote, MAX_QUOTES_PER_COMPOSER)
+          : cur.quotes
+        const nextByMain: Record<string, SideChatThreadState> = {
+          ...state.byMainSession,
+          [mainSessionId]: {
+            ...cur,
+            open: true,
+            mode: 'read-only',
+            quotes: nextQuotes,
+            pendingAutoPrompt: {
+              text: input.prompt.trim(),
+              mode: 'read-only'
+            },
+            focusSignal: cur.focusSignal + 1
+          }
+        }
+        if (persistEnabled) writePersistedThreads(nextByMain)
+        return { byMainSession: nextByMain }
+      })
+    },
+
+    consumePendingAutoPrompt(mainSessionId) {
+      if (!mainSessionId) return null
+      const cur = get().byMainSession[mainSessionId]
+      if (!cur?.pendingAutoPrompt) return null
+      const pending = cur.pendingAutoPrompt
+      set((state) => {
+        const latest = state.byMainSession[mainSessionId]
+        if (!latest?.pendingAutoPrompt) return state
+        return {
+          byMainSession: {
+            ...state.byMainSession,
+            [mainSessionId]: {
+              ...latest,
+              pendingAutoPrompt: null
+            }
+          }
+        }
+      })
+      return pending
     },
 
     openEmpty(mainSessionId) {

@@ -58,6 +58,7 @@ import type {
   OpenInExternalIdeInput,
   OpenInExternalIdeResult,
   PatchbaySettings,
+  PinnedSkillBinding,
   Project,
   ProjectGroup,
   RemoveApprovalRuleInput,
@@ -181,6 +182,7 @@ export interface IPatchbayTransport {
       serviceTier?: string | null
       reasoningSummary?: ReasoningSummaryLevel | null
       snoozedUntil?: number | null
+      pinnedSkill?: PinnedSkillBinding | null
     }
   ): Promise<Session>
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>

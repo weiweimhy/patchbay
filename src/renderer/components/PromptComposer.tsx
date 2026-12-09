@@ -26,14 +26,17 @@ import {
   ListPlus,
   Loader2,
   Lock,
+  MessagesSquare,
   Minimize2,
   Monitor,
   Network,
   Paperclip,
   Pencil,
+  Pin,
   Play,
   Plus,
   Radio,
+  RefreshCw,
   SearchCheck,
   Shield,
   SlidersHorizontal,
@@ -57,7 +60,9 @@ import type {
 import type {
   AutoCompactConfig,
   ChatMessage,
+  ComposerCommandEntry,
   FileSearchMatch,
+  PinnedSkillBinding,
   Project,
   Session,
   SessionUsageSummary,
@@ -76,11 +81,17 @@ import {
   type ChatQuoteItem
 } from '../utils/chatSelectionHelpers'
 import {
+  buildPinnedSkillBinding,
+  formatPinnedSkillCommand,
   getCollaborationModesForEngine,
   resolveCollaborationMode,
   SINGLE_AGENT_MODE,
   type CollaborationModeIcon
 } from '../utils/collaborationModes'
+import {
+  computeSessionContextBreakdown,
+  resolveEffectiveAutoCompactPolicy
+} from '../utils/contextBreakdownHelpers'
 import {
   buildAtMentionItems,
   buildSkillPaletteItems,
@@ -193,23 +204,6 @@ function readRunningSendModePref(): RunningSendMode {
     return raw === 'enqueue' ? 'enqueue' : 'steer'
   } catch {
     return 'steer'
-  }
-}
-
-function resolveEffectiveAutoCompact(
-  policy: AutoCompactConfig | null | undefined,
-  engine: Session['engine'],
-  model: string | null
-): { enabled: boolean; maxTokens: number | null; contextRatio: number | null } {
-  if (!policy) {
-    return { enabled: false, maxTokens: null, contextRatio: null }
-  }
-  const byEngine = policy.overrides?.[engine]
-  const byModel = model ? policy.overrides?.[model] : undefined
-  return {
-    enabled: policy.enabled,
-    maxTokens: byModel?.maxTokens ?? byEngine?.maxTokens ?? policy.maxTokens ?? null,
-    contextRatio: byModel?.contextRatio ?? byEngine?.contextRatio ?? policy.contextRatio ?? null
   }
 }
 
@@ -721,6 +715,8 @@ export interface PromptComposerProps {
   canExport?: boolean
   collaborationModeId?: string
   onCollaborationModeChange?: (modeId: string) => void
+  pinnedSkill?: PinnedSkillBinding | null
+  onPinnedSkillChange?: (skill: PinnedSkillBinding | null) => void | Promise<void>
   canUseAutoMode: boolean
   autoModeReason: string | null
   canUseTurboMode?: boolean
@@ -744,6 +740,7 @@ export interface PromptComposerProps {
   onOpenSwitchEngine?: () => void
   onOpenContextSettings?: () => void
   onOpenGlobalUsage?: () => void
+  onAnalyzeContextInSideChat?: () => void
   onOpenFilePreview?: (relPath: string) => void
   onSlashCommand: (commandId: string) => void
   focusSignal?: number
@@ -816,6 +813,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   canExport = true,
   collaborationModeId = SINGLE_AGENT_MODE.id,
   onCollaborationModeChange,
+  pinnedSkill = null,
+  onPinnedSkillChange,
   canUseAutoMode,
   autoModeReason,
   canUseTurboMode = canUseAutoMode,
@@ -839,6 +838,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onOpenSwitchEngine,
   onOpenContextSettings,
   onOpenGlobalUsage,
+  onAnalyzeContextInSideChat,
   onOpenFilePreview,
   onSlashCommand,
   focusSignal,
@@ -1191,6 +1191,75 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     onCollaborationModeChange?.(modeId)
     window.requestAnimationFrame(() => textareaRef.current?.focus())
   }
+
+  const pinnedSkillCommand = useMemo(
+    () => (pinnedSkill ? formatPinnedSkillCommand(session.engine, pinnedSkill.name) : ''),
+    [pinnedSkill, session.engine]
+  )
+
+  const handleTogglePinSkillFromCatalog = useCallback(
+    (skill: ComposerCommandEntry) => {
+      if (!onPinnedSkillChange) return
+      const isAlreadyPinned = Boolean(
+        pinnedSkill && pinnedSkill.name.toLowerCase() === skill.name.toLowerCase()
+      )
+      if (isAlreadyPinned) {
+        void onPinnedSkillChange(null)
+      } else {
+        const binding = buildPinnedSkillBinding({
+          name: skill.name,
+          label: skill.label,
+          description: skill.description,
+          source:
+            skill.source === 'project' || skill.source === 'user' || skill.source === 'builtin'
+              ? skill.source
+              : undefined
+        })
+        if (binding) {
+          void onPinnedSkillChange(binding)
+        }
+      }
+      setOpenPopover(null)
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+    [onPinnedSkillChange, pinnedSkill]
+  )
+
+  const handleTogglePinSkillFromPopup = useCallback(
+    (item: SlashPaletteItem) => {
+      if (!onPinnedSkillChange || !activeToken) return
+      const bareName = item.command.replace(/^[/|$]+/, '')
+      const isAlreadyPinned = Boolean(
+        pinnedSkill && pinnedSkill.name.toLowerCase() === bareName.toLowerCase()
+      )
+      const nextText = removeSlashTokenFromText(value, activeToken.start, activeToken.end)
+      onChange(nextText)
+      setActiveToken(null)
+      if (isAlreadyPinned) {
+        void onPinnedSkillChange(null)
+      } else {
+        const matchedCatalog = (composerCatalog?.skills ?? []).find(
+          (s) => s.name.toLowerCase() === bareName.toLowerCase()
+        )
+        const binding = buildPinnedSkillBinding({
+          name: matchedCatalog?.name ?? bareName,
+          label: matchedCatalog?.label ?? item.label,
+          description: matchedCatalog?.description ?? item.description,
+          source:
+            matchedCatalog?.source === 'project' ||
+            matchedCatalog?.source === 'user' ||
+            matchedCatalog?.source === 'builtin'
+              ? matchedCatalog.source
+              : undefined
+        })
+        if (binding) {
+          void onPinnedSkillChange(binding)
+        }
+      }
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+    [onPinnedSkillChange, activeToken, pinnedSkill, value, onChange, composerCatalog?.skills]
+  )
 
   const renderCollabIcon = (icon: CollaborationModeIcon, size = 13) => {
     switch (icon) {
@@ -2098,20 +2167,30 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       ? turboModeReason ?? '远端策略禁止完全权限模式，当前执行已降级锁定，建议切换为其他模式'
       : autoModeReason ?? '远端策略禁止自动模式，当前执行已降级锁定，建议切换为「审批」或「只读」'
 
-  // Session-level Context Window & Token Usage derived metrics
+  // Session-level Context Window & Token Usage derived metrics (dual-dimension breakdown)
   const isContextStale = Boolean(sessionContext?.contextCompactedStale)
   const rawCtxUsed = sessionContext?.contextUsed ?? null
-  const ctxUsed = isContextStale ? null : rawCtxUsed
   const ctxWindow = sessionContext?.contextWindow ?? null
   const usage = sessionContext?.usageSummary
   const effectiveCompact = useMemo(
-    () => resolveEffectiveAutoCompact(sessionContext?.autoCompact, session.engine, session.model),
+    () => resolveEffectiveAutoCompactPolicy(sessionContext?.autoCompact, session.engine, session.model),
     [sessionContext?.autoCompact, session.engine, session.model]
   )
-  const hasKnownWindow = Boolean(!isContextStale && ctxWindow && ctxWindow > 0)
-  const contextRatio =
-    hasKnownWindow && ctxUsed !== null && ctxWindow ? Math.min(1, Math.max(0, ctxUsed / ctxWindow)) : 0
-  const contextPct = Math.round(contextRatio * 100)
+  const contextBreakdown = useMemo(
+    () =>
+      computeSessionContextBreakdown({
+        contextUsed: rawCtxUsed,
+        contextWindow: ctxWindow,
+        isContextStale,
+        usageSummary: usage,
+        effectiveAutoCompact: effectiveCompact
+      }),
+    [rawCtxUsed, ctxWindow, isContextStale, usage, effectiveCompact]
+  )
+  const ctxUsed = contextBreakdown.window.usedTokens
+  const hasKnownWindow = contextBreakdown.window.hasKnownWindow
+  const contextRatio = contextBreakdown.window.usedRatio
+  const contextPct = contextBreakdown.window.usedPercent
   const compactAndSendHint = useMemo(
     () =>
       shouldHighlightCompactAndSend({
@@ -2122,41 +2201,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       }),
     [contextRatio, isContextStale, hasConversation, session.lastActiveAt]
   )
-  const contextRemaining =
-    hasKnownWindow && ctxWindow !== null && ctxUsed !== null ? Math.max(0, ctxWindow - ctxUsed) : null
-
-  // Effective threshold marker on the context bar (minimum of ratio threshold and maxTokens/window)
-  const compactThresholdRatio = useMemo(() => {
-    if (!effectiveCompact.enabled) return null
-    const candidates: number[] = []
-    if (effectiveCompact.contextRatio && effectiveCompact.contextRatio > 0) {
-      candidates.push(Math.min(1, effectiveCompact.contextRatio))
-    }
-    if (effectiveCompact.maxTokens && ctxWindow && ctxWindow > 0) {
-      candidates.push(Math.min(1, effectiveCompact.maxTokens / ctxWindow))
-    }
-    return candidates.length > 0 ? Math.min(...candidates) : null
-  }, [effectiveCompact, ctxWindow])
-
-  const hitCompactWarn =
-    !isContextStale &&
-    ((compactThresholdRatio !== null && contextRatio >= Math.max(0.55, compactThresholdRatio - 0.1)) ||
-      (effectiveCompact.enabled &&
-        effectiveCompact.maxTokens !== null &&
-        ctxUsed !== null &&
-        ctxUsed >= effectiveCompact.maxTokens * 0.85))
-
-  const contextSeverity: 'normal' | 'warn' | 'danger' = isContextStale
-    ? 'normal'
-    : contextRatio >= 0.85 ||
-        (effectiveCompact.enabled &&
-          effectiveCompact.maxTokens !== null &&
-          ctxUsed !== null &&
-          ctxUsed >= effectiveCompact.maxTokens)
-      ? 'danger'
-      : contextRatio >= 0.65 || hitCompactWarn
-        ? 'warn'
-        : 'normal'
+  const contextRemaining = contextBreakdown.window.remainingTokens
+  const compactThresholdRatio = contextBreakdown.window.compactThresholdRatio
+  const warnThresholdRatio = contextBreakdown.window.warnThresholdRatio
+  const contextSeverity = contextBreakdown.window.severity
 
   const ringRadius = 6
   const ringCircumference = 2 * Math.PI * ringRadius
@@ -2228,16 +2276,18 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           ? formatTokenCompact(ctxUsed)
           : '上下文'
 
-  const totalTokens = usage?.totalTokens ?? 0
-  const inputTokens = usage?.inputTokens ?? 0
-  const outputTokens = usage?.outputTokens ?? 0
-  const cachedReadTokens = usage?.cachedReadTokens ?? 0
-  const cachedWriteTokens = usage?.cachedWriteTokens ?? 0
-  const reasoningTokens = usage?.reasoningTokens ?? 0
-  const uncachedInputTokens = Math.max(0, inputTokens - cachedReadTokens - cachedWriteTokens)
-  const visibleOutputTokens = Math.max(0, outputTokens - reasoningTokens)
+  const totalTokens = contextBreakdown.cumulative.totalTokens
+  const inputTokens = contextBreakdown.cumulative.inputTokens
+  const outputTokens = contextBreakdown.cumulative.outputTokens
+  const cachedReadTokens = contextBreakdown.cumulative.cachedReadTokens
+  const cachedWriteTokens = contextBreakdown.cumulative.cachedWriteTokens
+  const reasoningTokens = contextBreakdown.cumulative.reasoningTokens
+  const uncachedInputTokens = contextBreakdown.cumulative.uncachedInputTokens
+  const visibleOutputTokens = contextBreakdown.cumulative.visibleOutputTokens
   const cacheHitPctLabel =
-    usage && usage.cacheHitRate > 0 ? formatPercent(usage.cacheHitRate, 1) : '0%'
+    contextBreakdown.cumulative.cacheHitRate > 0
+      ? formatPercent(contextBreakdown.cumulative.cacheHitRate, 1)
+      : '0%'
 
   const contextTooltip = isCompacting
     ? '正在创建 Checkpoint 并压缩当前会话上下文…'
@@ -2269,9 +2319,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           <div className="composer-context-popover" role="dialog" aria-label="当前会话上下文与用量">
             <div className="ctx-pop-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <strong>当前会话上下文与用量</strong>
+                <strong>上下文与用量拆解</strong>
                 <span className="badge" style={{ fontSize: 10 }}>
-                  {usage?.turnCount ?? 0} 轮
+                  {contextBreakdown.cumulative.turnCount} 轮
                 </span>
               </div>
               <button
@@ -2284,7 +2334,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               </button>
             </div>
 
+            {/* Dimension 1: Current Single-Turn Context Window */}
             <div className="ctx-pop-section">
+              <div className="ctx-pop-dim-head">
+                <span className="ctx-pop-dim-tag is-window">单轮实时窗口</span>
+                <span className="ctx-pop-dim-note">当前一次请求所占模型窗口</span>
+              </div>
               <div className="ctx-pop-limit-row">
                 <span className="ctx-pop-label">模型上下文窗口</span>
                 <span
@@ -2312,9 +2367,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   className={`ctx-pop-fill ${contextSeverity}`}
                   style={{ width: `${Math.min(100, Math.max(0, contextRatio * 100))}%` }}
                 />
+                {warnThresholdRatio !== null && (
+                  <span
+                    className="ctx-pop-threshold is-warn"
+                    style={{ left: `${Math.round(warnThresholdRatio * 100)}%` }}
+                    title={
+                      contextBreakdown.window.warnThresholdTokens !== null
+                        ? `提醒阈值：${formatTokenCompact(contextBreakdown.window.warnThresholdTokens)} (${Math.round(warnThresholdRatio * 100)}%)`
+                        : undefined
+                    }
+                  />
+                )}
                 {compactThresholdRatio !== null && (
                   <span
-                    className="ctx-pop-threshold"
+                    className="ctx-pop-threshold is-compact"
                     style={{ left: `${Math.round(compactThresholdRatio * 100)}%` }}
                     title={compactTriggerSummary.tooltip}
                   />
@@ -2332,25 +2398,73 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   {isContextStale
                     ? '已创建 Checkpoint，下轮对话后更新最新窗口占用'
                     : contextRemaining !== null
-                      ? `剩余可用 ${formatTokenCompact(contextRemaining)}`
+                      ? `窗口余量 ${formatTokenCompact(contextRemaining)}`
                       : '尚未获取到模型窗口上限'}
                 </span>
                 <span title={compactTriggerSummary.tooltip}>{compactTriggerSummary.label}</span>
               </div>
+
+              {!isContextStale &&
+                (contextBreakdown.window.warnThresholdTokens !== null ||
+                  contextBreakdown.window.compactThresholdTokens !== null) && (
+                  <div className="ctx-pop-headroom-grid">
+                    {contextBreakdown.window.warnThresholdTokens !== null && (
+                      <div
+                        className={`ctx-pop-headroom-item${contextBreakdown.window.warnReached ? ' is-reached' : ''}`}
+                        title={`提醒阈值：${formatTokenExact(contextBreakdown.window.warnThresholdTokens)} tokens`}
+                      >
+                        <span className="ctx-pop-headroom-label">距提醒阈值</span>
+                        <strong>
+                          {contextBreakdown.window.warnReached
+                            ? '已触达提醒'
+                            : contextBreakdown.window.tokensUntilWarn !== null
+                              ? `余 ${formatTokenCompact(contextBreakdown.window.tokensUntilWarn)}`
+                              : formatTokenCompact(contextBreakdown.window.warnThresholdTokens)}
+                        </strong>
+                      </div>
+                    )}
+                    <div
+                      className={`ctx-pop-headroom-item${contextBreakdown.window.compactReached ? ' is-reached is-danger' : ''}`}
+                      title={
+                        contextBreakdown.window.compactThresholdTokens !== null
+                          ? `自动压缩触发点：${formatTokenExact(contextBreakdown.window.compactThresholdTokens)} tokens`
+                          : compactTriggerSummary.tooltip
+                      }
+                    >
+                      <span className="ctx-pop-headroom-label">距自动压缩</span>
+                      <strong>
+                        {!effectiveCompact.enabled
+                          ? '已关闭'
+                          : contextBreakdown.window.compactThresholdTokens === null
+                            ? '待上报上限'
+                            : contextBreakdown.window.compactReached
+                              ? '已达触发点'
+                              : contextBreakdown.window.tokensUntilCompact !== null
+                                ? `余 ${formatTokenCompact(contextBreakdown.window.tokensUntilCompact)}`
+                                : formatTokenCompact(contextBreakdown.window.compactThresholdTokens)}
+                      </strong>
+                    </div>
+                  </div>
+                )}
             </div>
 
+            {/* Dimension 2: Cumulative Session Billing (Stacked Bars) */}
             <div className="ctx-pop-usage">
+              <div className="ctx-pop-dim-head">
+                <span className="ctx-pop-dim-tag is-cumulative">全会话累计计费</span>
+                <span className="ctx-pop-dim-note">跨轮累加账本 · 不等同当前窗口</span>
+              </div>
               <div className="ctx-pop-usage-summary">
                 <div
                   className="ctx-pop-usage-total"
                   title={`精确总计：${formatTokenExact(totalTokens)} tokens（输入 ${formatTokenExact(inputTokens)} + 输出 ${formatTokenExact(outputTokens)}）`}
                 >
-                  <span className="ctx-pop-usage-label">累计用量</span>
+                  <span className="ctx-pop-usage-label">累计总量</span>
                   <strong>{formatTokenCompact(totalTokens)}</strong>
                 </div>
                 <div
                   className="ctx-pop-usage-cache"
-                  title={`缓存命中率：${formatPercent(usage?.cacheHitRate ?? 0, 1)}（缓存读取 ${formatTokenExact(cachedReadTokens)} / 总输入 ${formatTokenExact(inputTokens)}）`}
+                  title={`缓存命中率：${formatPercent(contextBreakdown.cumulative.cacheHitRate, 1)}（缓存读取 ${formatTokenExact(cachedReadTokens)} / 总输入 ${formatTokenExact(inputTokens)}）`}
                 >
                   <span className="ctx-pop-usage-label">缓存命中</span>
                   <strong className={cachedReadTokens > 0 ? 'is-hit' : undefined}>
@@ -2359,42 +2473,98 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 </div>
               </div>
 
+              {/* Cumulative Input Stacked Bar */}
               <div
-                className="ctx-pop-usage-row"
-                title={`精确输入：${formatTokenExact(inputTokens)} tokens（缓存读取 ${formatTokenExact(cachedReadTokens)} · 新增未命中 ${formatTokenExact(uncachedInputTokens)}${cachedWriteTokens > 0 ? ` · 缓存写入 ${formatTokenExact(cachedWriteTokens)}` : ''}）`}
+                className="ctx-stacked-group"
+                title={`累计输入：${formatTokenExact(inputTokens)} tokens（缓存读取 ${formatTokenExact(cachedReadTokens)} · 缓存写入 ${formatTokenExact(cachedWriteTokens)} · 新增未命中 ${formatTokenExact(uncachedInputTokens)}）`}
               >
-                <div className="ctx-pop-usage-main">
-                  <span className="ctx-pop-usage-label">输入</span>
-                  <strong>{formatTokenCompact(inputTokens)}</strong>
-                </div>
-                {(cachedReadTokens > 0 || cachedWriteTokens > 0) && (
+                <div className="ctx-pop-usage-row">
+                  <div className="ctx-pop-usage-main">
+                    <span className="ctx-pop-usage-label">累计输入</span>
+                    <strong>{formatTokenCompact(inputTokens)}</strong>
+                  </div>
                   <span className="ctx-pop-usage-detail">
-                    {[
-                      cachedReadTokens > 0 ? `缓存 ${formatTokenCompact(cachedReadTokens)}` : null,
-                      cachedWriteTokens > 0 ? `写入 ${formatTokenCompact(cachedWriteTokens)}` : null,
-                      `新增 ${formatTokenCompact(uncachedInputTokens)}`
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    缓存读 {formatTokenCompact(cachedReadTokens)} · 写 {formatTokenCompact(cachedWriteTokens)} · 新增 {formatTokenCompact(uncachedInputTokens)}
                   </span>
-                )}
+                </div>
+                <div className="ctx-stacked-bar" aria-label="累计输入 Token 构成">
+                  {contextBreakdown.cumulative.inputSegments.map((seg) =>
+                    seg.percent > 0 ? (
+                      <span
+                        key={seg.key}
+                        className={`ctx-stacked-seg seg-${seg.key}`}
+                        style={{ width: `${seg.percent}%` }}
+                        title={`${seg.label}：${formatTokenExact(seg.tokens)} (${seg.percent}%)`}
+                      />
+                    ) : null
+                  )}
+                </div>
+                <div className="ctx-stacked-legend">
+                  {contextBreakdown.cumulative.inputSegments.map((seg) => (
+                    <span key={seg.key} className="ctx-stacked-legend-item">
+                      <span className={`ctx-stacked-dot seg-${seg.key}`} aria-hidden="true" />
+                      <span>
+                        {seg.label} {seg.percent > 0 ? `${seg.percent}%` : '0%'}
+                      </span>
+                    </span>
+                  ))}
+                </div>
               </div>
 
+              {/* Cumulative Output Stacked Bar */}
               <div
-                className="ctx-pop-usage-row"
-                title={`精确输出：${formatTokenExact(outputTokens)} tokens${reasoningTokens > 0 ? `（含思考推理 ${formatTokenExact(reasoningTokens)} · 可见输出 ${formatTokenExact(visibleOutputTokens)}）` : ''}`}
+                className="ctx-stacked-group"
+                title={`累计输出：${formatTokenExact(outputTokens)} tokens（正文 ${formatTokenExact(visibleOutputTokens)} · 推理 ${formatTokenExact(reasoningTokens)}）`}
               >
-                <div className="ctx-pop-usage-main">
-                  <span className="ctx-pop-usage-label">输出</span>
-                  <strong>{formatTokenCompact(outputTokens)}</strong>
-                </div>
-                {reasoningTokens > 0 && (
+                <div className="ctx-pop-usage-row">
+                  <div className="ctx-pop-usage-main">
+                    <span className="ctx-pop-usage-label">累计输出</span>
+                    <strong>{formatTokenCompact(outputTokens)}</strong>
+                  </div>
                   <span className="ctx-pop-usage-detail">
                     正文 {formatTokenCompact(visibleOutputTokens)} · 推理 {formatTokenCompact(reasoningTokens)}
                   </span>
-                )}
+                </div>
+                <div className="ctx-stacked-bar" aria-label="累计输出 Token 构成">
+                  {contextBreakdown.cumulative.outputSegments.map((seg) =>
+                    seg.percent > 0 ? (
+                      <span
+                        key={seg.key}
+                        className={`ctx-stacked-seg seg-${seg.key}`}
+                        style={{ width: `${seg.percent}%` }}
+                        title={`${seg.label}：${formatTokenExact(seg.tokens)} (${seg.percent}%)`}
+                      />
+                    ) : null
+                  )}
+                </div>
+                <div className="ctx-stacked-legend">
+                  {contextBreakdown.cumulative.outputSegments.map((seg) => (
+                    <span key={seg.key} className="ctx-stacked-legend-item">
+                      <span className={`ctx-stacked-dot seg-${seg.key}`} aria-hidden="true" />
+                      <span>
+                        {seg.label} {seg.percent > 0 ? `${seg.percent}%` : '0%'}
+                      </span>
+                    </span>
+                  ))}
+                </div>
               </div>
             </div>
+
+            {onAnalyzeContextInSideChat && (
+              <button
+                type="button"
+                className="ctx-pop-slim-btn"
+                title="携带当前双维度真实数据摘要自动开启只读侧聊，分析上下文增长原因并给出瘦身或压缩建议"
+                onClick={() => {
+                  setOpenPopover(null)
+                  onAnalyzeContextInSideChat()
+                }}
+              >
+                <MessagesSquare size={12} />
+                <span>在侧聊中分析上下文瘦身建议</span>
+                <span className="ctx-pop-slim-badge">只读</span>
+              </button>
+            )}
 
             <div className="ctx-pop-actions">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2580,6 +2750,82 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             <div className="composer-picker-footer-hint">
               复用当前对话上下文与主输入框 · 本轮发送后自动回落至单 Agent
             </div>
+
+            {onPinnedSkillChange && (
+              <div className="composer-collab-skills-section">
+                <div className="composer-collab-skills-head">
+                  <span className="composer-picker-section-title" style={{ padding: 0 }}>
+                    常驻技能模式（Always-on Skill）
+                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {pinnedSkill && (
+                      <button
+                        type="button"
+                        className="composer-collab-skill-clear-btn"
+                        onClick={() => {
+                          void onPinnedSkillChange(null)
+                          setOpenPopover(null)
+                          window.requestAnimationFrame(() => textareaRef.current?.focus())
+                        }}
+                      >
+                        解除常驻
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="composer-popup-refresh-btn"
+                      title="重新扫描本地 Skills"
+                      disabled={catalogLoading}
+                      onClick={() => refreshComposerCatalog()}
+                    >
+                      <RefreshCw size={11} className={catalogLoading ? 'spin' : ''} />
+                    </button>
+                  </div>
+                </div>
+                {(composerCatalog?.skills ?? []).length === 0 ? (
+                  <div className="composer-collab-skills-empty">
+                    未扫描到可用技能（也可在输入框键入 {session.engine === 'codex' ? '$' : '/'} 选择技能后点图钉固定）
+                  </div>
+                ) : (
+                  <div className="composer-picker-list composer-collab-skills-list">
+                    {(composerCatalog?.skills ?? []).map((skill) => {
+                      const isPinned = Boolean(
+                        pinnedSkill &&
+                          pinnedSkill.name.toLowerCase() === skill.name.toLowerCase()
+                      )
+                      const cmdText = formatPinnedSkillCommand(session.engine, skill.name)
+                      return (
+                        <button
+                          key={skill.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isPinned}
+                          className={`composer-picker-option composer-collab-option${
+                            isPinned ? ' is-selected' : ''
+                          }`}
+                          onClick={() => handleTogglePinSkillFromCatalog(skill)}
+                        >
+                          <span className="composer-collab-option-icon icon-pinned-skill">
+                            <Pin size={12} />
+                          </span>
+                          <div className="composer-picker-option-main">
+                            <div className="composer-picker-option-title">
+                              <span>{skill.label || skill.name}</span>
+                              <span className="composer-picker-secondary-badge">{cmdText}</span>
+                            </div>
+                            <div className="composer-picker-option-desc">{skill.description}</div>
+                          </div>
+                          {isPinned && <Check size={13} className="composer-picker-check" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+                <div className="composer-picker-footer-hint">
+                  持久绑定当前会话且不受发送复位 · 严格服从只读/审批权限锁
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -2679,6 +2925,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             onSelectIndex={setSelectedIndex}
             onPickAtItem={applyAtItemSelection}
             onPickSlashItem={applySlashPaletteSelection}
+            pinnedSkillName={pinnedSkill?.name ?? null}
+            onTogglePinSkill={onPinnedSkillChange ? handleTogglePinSkillFromPopup : undefined}
             itemRefs={popupItemRefs}
           />
         )}
@@ -3371,6 +3619,48 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
+          {/* Persistent Always-on Skill Strip (survives across turns; obeys permission lock) */}
+          {pinnedSkill && (
+            <div className="composer-pinned-skill-strip" role="status">
+              <div className="composer-collab-strip-main">
+                <span className="composer-pinned-skill-icon" aria-hidden="true">
+                  <Pin size={12} />
+                </span>
+                <strong>常驻技能</strong>
+                <code className="composer-pinned-skill-cmd">{pinnedSkillCommand}</code>
+                {session.mode === 'read-only' && (
+                  <span className="composer-pinned-skill-lock-tag is-readonly">
+                    <Lock size={10} aria-hidden="true" />
+                    <span>受只读锁约束</span>
+                  </span>
+                )}
+                {session.mode === 'approve-edits' && (
+                  <span className="composer-pinned-skill-lock-tag">
+                    <Hand size={10} aria-hidden="true" />
+                    <span>服从审批锁</span>
+                  </span>
+                )}
+                {pinnedSkill.description && (
+                  <span className="composer-collab-strip-desc ellipsis">
+                    {pinnedSkill.description}
+                  </span>
+                )}
+              </div>
+              {onPinnedSkillChange && (
+                <button
+                  type="button"
+                  className="composer-collab-strip-clear"
+                  title={`解除常驻技能 ${pinnedSkillCommand}`}
+                  aria-label="解除常驻技能"
+                  onClick={() => void onPinnedSkillChange(null)}
+                >
+                  <X size={11} />
+                  <span>解除</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Active Native Collaboration Mode Strip (1-line lightweight banner) */}
           {isCollaborationModeActive && (
             <div className="composer-collab-strip" role="status">
@@ -3861,23 +4151,40 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   )
                 })()}
 
-              {/* Engine-Native Collaboration Mode Selector (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
+              {/* Engine-Native Collaboration Mode & Always-on Skill Selector */}
               <button
                 type="button"
                 className={`composer-picker-trigger composer-collab-trigger${
                   isCollaborationModeActive ? ' is-active' : ''
-                }${collabPopoverOpen ? ' open' : ''}`}
+                }${pinnedSkill ? ' has-pinned-skill' : ''}${collabPopoverOpen ? ' open' : ''}`}
                 aria-haspopup="listbox"
                 aria-expanded={collabPopoverOpen}
-                title={
+                title={[
                   isCollaborationModeActive
-                    ? `协作模式：${activeCollaborationMode.title}（${activeCollaborationMode.command}）· 点击切换或退出`
-                    : `协作模式：${activeCollaborationMode.title} · 点击切换蜂群、规划等原生模式`
-                }
+                    ? `协作模式：${activeCollaborationMode.title}（${activeCollaborationMode.command}）`
+                    : `协作模式：${activeCollaborationMode.title}`,
+                  pinnedSkill ? `常驻技能：${pinnedSkillCommand}` : null,
+                  '点击切换原生模式或设置常驻技能'
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
                 onClick={toggleCollabPopover}
               >
-                {renderCollabIcon(activeCollaborationMode.icon, 13)}
-                <span className="composer-collab-label">{activeCollaborationMode.label}</span>
+                {pinnedSkill && !isCollaborationModeActive ? (
+                  <Pin size={12} />
+                ) : (
+                  renderCollabIcon(activeCollaborationMode.icon, 13)
+                )}
+                <span className="composer-collab-label">
+                  {isCollaborationModeActive
+                    ? activeCollaborationMode.label
+                    : pinnedSkill
+                      ? pinnedSkillCommand
+                      : activeCollaborationMode.label}
+                </span>
+                {pinnedSkill && isCollaborationModeActive && (
+                  <span className="composer-collab-pin-dot" aria-hidden="true" />
+                )}
                 <ChevronDown
                   size={11}
                   className={`composer-picker-chevron${collabPopoverOpen ? ' open' : ''}`}

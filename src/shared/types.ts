@@ -55,6 +55,19 @@ export interface SessionGroup {
   createdAt: number
 }
 
+export interface PinnedSkillBinding {
+  /** Skill bare name without leading `/` or `$` (e.g. `code-review`). */
+  name: string
+  /** Optional human-readable label for compact badge display. */
+  label?: string
+  /** Optional short description shown in composer banner / tooltip. */
+  description?: string
+  /** Discovery source when known (`project` | `user` | `builtin`). */
+  source?: 'project' | 'user' | 'builtin'
+  /** Unix ms timestamp when pinned. */
+  pinnedAt?: number
+}
+
 export interface Session {
   id: string
   projectId: string
@@ -77,6 +90,8 @@ export interface Session {
   readonly handoffPath: string | null
   /** Optional persisted snooze deadline (Unix ms) hydrated from private sessions/<id>/meta.json. */
   snoozedUntil?: number | null
+  /** Optional always-on pinned skill binding hydrated from private sessions/<id>/meta.json. */
+  pinnedSkill?: PinnedSkillBinding | null
 }
 
 export interface InterruptedSessionRecoveryItem {

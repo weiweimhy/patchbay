@@ -51,6 +51,7 @@ import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import {
+  buildSideChatSummaryQuote,
   SIDE_CHAT_DEFAULT_WIDTH,
   SIDE_CHAT_MAX_WIDTH,
   SIDE_CHAT_MIN_WIDTH,
@@ -84,6 +85,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const setMode = useSideChatStore((s) => s.setMode)
   const bindSideSession = useSideChatStore((s) => s.bindSideSession)
   const resetThread = useSideChatStore((s) => s.resetThread)
+  const consumePendingAutoPrompt = useSideChatStore((s) => s.consumePendingAutoPrompt)
   const setDrawerWidth = useSideChatStore((s) => s.setDrawerWidth)
 
   const sessions = useWorkspaceStore((s) => s.sessions)
@@ -124,6 +126,11 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
     () => (baseMessageCount > 0 ? rawSideMessages.slice(baseMessageCount) : rawSideMessages),
     [rawSideMessages, baseMessageCount]
   )
+  const threadSummaryQuote = useMemo(
+    () => buildSideChatSummaryQuote(sideMessages),
+    [sideMessages]
+  )
+  const pendingAutoPrompt = thread?.pendingAutoPrompt ?? null
   const streaming = sideSessionId ? streamingBySession[sideSessionId] : undefined
   const isSending = sideSessionId ? Boolean(sendingBySession[sideSessionId]) : false
   const approvals = sideSessionId ? approvalsBySession[sideSessionId] ?? [] : []
@@ -324,8 +331,12 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   }, [mode, mainSession.id, setMode, sideSessionId, setSessionMode])
 
   const sendSideMessage = useCallback(
-    async (overrideText?: string) => {
+    async (overrideText?: string, opts?: { forceMode?: UnifiedMode }) => {
       if (isSending || creatingSession) return
+      const effectiveMode: UnifiedMode = opts?.forceMode ?? mode
+      if (opts?.forceMode && opts.forceMode !== mode) {
+        setMode(mainSession.id, opts.forceMode)
+      }
       const rawUserText = overrideText !== undefined ? overrideText : draft
       const currentQuotes = [...quotes]
       const composedPrompt = composePromptWithQuotes(currentQuotes, rawUserText)
@@ -359,7 +370,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
               sourceSessionId: mainSession.id,
               upToMessageId: forkAnchorId,
               title: suggestedTitle,
-              mode
+              mode: effectiveMode
             })
             createdSession = forked.newSession
             copiedPrefixCount = forked.copiedMessageCount
@@ -369,7 +380,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
               title: suggestedTitle,
               engine: mainSession.engine,
               model: mainSession.model,
-              mode
+              mode: effectiveMode
             })
             copiedPrefixCount = 0
           }
@@ -377,17 +388,19 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           await transport.updateSession(createdSession.id, {
             tags: [SIDE_CHAT_SESSION_TAG]
           })
-          bindSideSession(mainSession.id, createdSession.id, copiedPrefixCount, mode)
+          bindSideSession(mainSession.id, createdSession.id, copiedPrefixCount, effectiveMode)
           targetSideSessionId = createdSession.id
           await refreshWorkspace()
           await loadSession(createdSession.id)
           setCreatingSession(false)
+        } else if (opts?.forceMode && sideSession && sideSession.mode !== opts.forceMode) {
+          await setSessionMode(targetSideSessionId, opts.forceMode)
         }
 
         const ok = await sendPrompt({
           sessionId: targetSideSessionId,
           text: composedPrompt,
-          mode,
+          mode: effectiveMode,
           model: sideSession?.model ?? mainSession.model
         })
 
@@ -418,8 +431,10 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       quotes,
       mainSession,
       sideSessionId,
-      sideSession?.model,
+      sideSession,
       mode,
+      setMode,
+      setSessionMode,
       setDraft,
       clearQuotes,
       resolveForkAnchorMessageId,
@@ -429,6 +444,33 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       sendPrompt
     ]
   )
+
+  // Auto-dispatch read-only context slimming analysis prompt once the drawer opens
+  useEffect(() => {
+    if (!isOpen || !pendingAutoPrompt) return
+    const pending = consumePendingAutoPrompt(mainSession.id)
+    if (!pending) return
+    if (isSending || creatingSession) {
+      setDraft(mainSession.id, pending.text)
+      pushToast({
+        id: 'side-chat-analysis-queued-draft',
+        tone: 'info',
+        message: '侧聊正在生成中，已将分析提示词放入侧聊草稿框，完成后可直接发送',
+        durationMs: 2800
+      })
+      return
+    }
+    void sendSideMessage(pending.text, { forceMode: pending.mode })
+  }, [
+    isOpen,
+    pendingAutoPrompt,
+    isSending,
+    creatingSession,
+    mainSession.id,
+    consumePendingAutoPrompt,
+    setDraft,
+    sendSideMessage
+  ])
 
   const handleResetSideChat = useCallback(async () => {
     const oldSessionId = sideSessionId
@@ -518,6 +560,17 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
     [onAddQuoteToMainChat]
   )
 
+  const handleQuoteThreadSummaryToMain = useCallback(() => {
+    if (!threadSummaryQuote) return
+    onAddQuoteToMainChat(threadSummaryQuote)
+    pushToast({
+      id: 'side-chat-summary-quote-to-main',
+      tone: 'success',
+      message: '已汇总本段侧聊并回引至主对话输入框',
+      durationMs: 2200
+    })
+  }, [threadSummaryQuote, onAddQuoteToMainChat])
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
       return
@@ -588,6 +641,19 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
         </div>
 
         <div className="side-chat-header-actions">
+          {threadSummaryQuote && (
+            <button
+              type="button"
+              className="side-chat-header-quote-btn"
+              title="汇总本段侧聊回引主会话（以引用卡片附加至主输入框，不覆盖已有草稿）"
+              aria-label="汇总本段侧聊回引主会话"
+              disabled={isSending || creatingSession}
+              onClick={handleQuoteThreadSummaryToMain}
+            >
+              <CornerDownRight size={12} />
+              <span>回引摘要</span>
+            </button>
+          )}
           {sideSessionId && (
             <button
               type="button"

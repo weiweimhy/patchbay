@@ -6,6 +6,7 @@ import type { ReasoningSummaryLevel } from '@shared/events'
 import type {
   ChatMessage,
   ChatMessageFeedback,
+  PinnedSkillBinding,
   Session,
   SessionHistoryCorruption,
   StagedAttachment
@@ -36,11 +37,36 @@ export interface SessionMetaFile {
   importedFromPath?: string | null
   importedAt?: number | null
   snoozedUntil?: number | null
+  pinnedSkill?: PinnedSkillBinding | null
 }
 
 function normalizeSnoozedUntil(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null
   return Math.floor(raw)
+}
+
+export function normalizePinnedSkillBinding(raw: unknown): PinnedSkillBinding | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.name !== 'string') return null
+  const name = obj.name.trim().replace(/^[/|$]+/, '')
+  if (!name || name.length > 128 || /[\s\r\n]/.test(name)) return null
+  const normalized: PinnedSkillBinding = { name }
+  if (typeof obj.label === 'string') {
+    const label = obj.label.trim().slice(0, 128)
+    if (label && label !== name) normalized.label = label
+  }
+  if (typeof obj.description === 'string') {
+    const description = obj.description.trim().slice(0, 500)
+    if (description) normalized.description = description
+  }
+  if (obj.source === 'project' || obj.source === 'user' || obj.source === 'builtin') {
+    normalized.source = obj.source
+  }
+  if (typeof obj.pinnedAt === 'number' && Number.isFinite(obj.pinnedAt) && obj.pinnedAt > 0) {
+    normalized.pinnedAt = Math.floor(obj.pinnedAt)
+  }
+  return normalized
 }
 
 export class SessionMessageStore {
@@ -99,6 +125,11 @@ export class SessionMessageStore {
     return normalizeSnoozedUntil(meta?.snoozedUntil)
   }
 
+  readPinnedSkill(sessionId: string): PinnedSkillBinding | null {
+    const meta = this.readMeta(sessionId)
+    return normalizePinnedSkillBinding(meta?.pinnedSkill)
+  }
+
   writeMeta(
     session: Session,
     opts?: {
@@ -110,6 +141,7 @@ export class SessionMessageStore {
       importedFromPath?: string | null
       importedAt?: number | null
       snoozedUntil?: number | null
+      pinnedSkill?: PinnedSkillBinding | null
     }
   ): void {
     this.paths.ensureSessionDirs(session.id)
@@ -165,6 +197,13 @@ export class SessionMessageStore {
         : normalizeSnoozedUntil(prev?.snoozedUntil)
     if (nextSnoozedUntil !== null) {
       meta.snoozedUntil = nextSnoozedUntil
+    }
+    const nextPinnedSkill =
+      opts?.pinnedSkill !== undefined
+        ? normalizePinnedSkillBinding(opts.pinnedSkill)
+        : normalizePinnedSkillBinding(prev?.pinnedSkill)
+    if (nextPinnedSkill !== null) {
+      meta.pinnedSkill = nextPinnedSkill
     }
     this.atomicWriteFileSync(
       this.paths.sessionMetaPath(session.id),
