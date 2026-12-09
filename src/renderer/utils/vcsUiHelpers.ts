@@ -554,3 +554,70 @@ export function stepTerminalMatchIndex(
   }
   return direction === 'next' ? (currentIndex + 1) % total : (currentIndex - 1 + total) % total
 }
+
+export const TERMINAL_OSC_TITLE_MAX_LEN = 48
+export const TERMINAL_OSC_FULL_TITLE_MAX_LEN = 240
+
+/**
+ * Strips control/escape characters, collapses whitespace, and bounds length for xterm OSC titles.
+ */
+export function sanitizeTerminalOscTitle(
+  rawTitle: string | null | undefined,
+  maxLength = TERMINAL_OSC_TITLE_MAX_LEN
+): string {
+  if (typeof rawTitle !== 'string') return ''
+  const cleaned = rawTitle
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return ''
+  const limit = Math.max(1, Math.floor(maxLength))
+  if (cleaned.length <= limit) return cleaned
+  if (limit === 1) return cleaned.slice(0, 1)
+  return `${cleaned.slice(0, limit - 1).trimEnd()}…`
+}
+
+export interface ResolvedTerminalTitle {
+  displayTitle: string
+  fullTitle: string
+  source: 'manual' | 'osc' | 'default'
+}
+
+/**
+ * Resolves terminal tab title with strict priority:
+ * manual rename override > live xterm OSC title > default terminal title.
+ */
+export function resolveTerminalDisplayTitle(input: {
+  manualTitle?: string | null
+  oscTitle?: string | null
+  oscFullTitle?: string | null
+  defaultTitle: string
+}): ResolvedTerminalTitle {
+  const manual = typeof input.manualTitle === 'string' ? input.manualTitle.trim() : ''
+  if (manual) {
+    return {
+      displayTitle: manual,
+      fullTitle: manual,
+      source: 'manual'
+    }
+  }
+  const osc = sanitizeTerminalOscTitle(input.oscTitle, TERMINAL_OSC_TITLE_MAX_LEN)
+  if (osc) {
+    const fullOsc = sanitizeTerminalOscTitle(
+      input.oscFullTitle ?? input.oscTitle,
+      TERMINAL_OSC_FULL_TITLE_MAX_LEN
+    )
+    return {
+      displayTitle: osc,
+      fullTitle: fullOsc || osc,
+      source: 'osc'
+    }
+  }
+  return {
+    displayTitle: input.defaultTitle,
+    fullTitle: input.defaultTitle,
+    source: 'default'
+  }
+}

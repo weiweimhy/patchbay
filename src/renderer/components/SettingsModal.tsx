@@ -99,11 +99,14 @@ import {
   createEmptyOverrideRow,
   formatAutoCompactRulePreview,
   getDirtySettingsAreas,
+  getSettingsSectionClassName,
   isSettingsDraftDirty,
   overridesRecordToRows,
   parseOverridesJsonText,
+  resolveSettingsSearchSectionState,
   rowsToOverridesRecord,
   searchSettingsCatalog,
+  shouldFocusSettingsSearchShortcut,
   validateAutoCompactMaxTokens,
   validateAutoCompactRatioPct,
   validateCacheMaxDiskGbInput,
@@ -210,6 +213,7 @@ export const SettingsModal: React.FC = () => {
   // Search & section jump state
   const [searchQuery, setSearchQuery] = useState('')
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const pendingScrollSectionRef = useRef<string | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -614,6 +618,57 @@ export const SettingsModal: React.FC = () => {
     return `__visual_draft__:${JSON.stringify(overrideRows)}`
   }, [overrideMode, overridesText, visualRowsValidation, overrideRows])
 
+  // Register non-empty settings search on LIFO modalEscapeStack so Esc clears search before closing modal
+  const hasSearchQuery = searchQuery.length > 0
+  useEffect(() => {
+    if (!settingsOpen || !hasSearchQuery) return
+    return pushModalEscape(() => {
+      setSearchQuery('')
+      setHighlightedSectionId(null)
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus()
+      })
+    })
+  }, [settingsOpen, hasSearchQuery])
+
+  // Capture-phase Ctrl+F / Cmd+F inside open SettingsModal focuses and selects the settings search input
+  useEffect(() => {
+    if (!settingsOpen) return
+    const onFindKeyDown = (e: KeyboardEvent) => {
+      const hasNestedDialog = Boolean(document.querySelector('.modal-backdrop--confirm'))
+      if (
+        !shouldFocusSettingsSearchShortcut(
+          {
+            key: e.key,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+            isComposing: e.isComposing,
+            keyCode: e.keyCode,
+            defaultPrevented: e.defaultPrevented
+          },
+          {
+            settingsOpen,
+            isRecordingShortcut: Boolean(recordingShortcutId),
+            hasNestedDialog
+          }
+        )
+      ) {
+        return
+      }
+      e.preventDefault()
+      e.stopPropagation()
+      const input = searchInputRef.current
+      if (input) {
+        input.focus()
+        input.select()
+      }
+    }
+    window.addEventListener('keydown', onFindKeyDown, true)
+    return () => window.removeEventListener('keydown', onFindKeyDown, true)
+  }, [settingsOpen, recordingShortcutId])
+
   // Capture-phase key recorder when editing a customizable shortcut (Esc cancels without closing SettingsModal)
   useEffect(() => {
     if (!recordingShortcutId || !settingsOpen || isReadOnlyRemote) return
@@ -812,6 +867,10 @@ export const SettingsModal: React.FC = () => {
   )
 
   const searchResults = useMemo(() => searchSettingsCatalog(searchQuery), [searchQuery])
+  const searchSectionState = useMemo(
+    () => resolveSettingsSearchSectionState(searchResults, settingsTab, searchQuery),
+    [searchResults, settingsTab, searchQuery]
+  )
 
   const effectiveRuleProjectId = useMemo(() => {
     if (ruleDraftProjectId && projects.some((p) => p.id === ruleDraftProjectId)) {
@@ -1483,7 +1542,7 @@ export const SettingsModal: React.FC = () => {
   }
 
   const sectionClass = (sectionId: string) =>
-    highlightedSectionId === sectionId ? 'settings-section-block is-highlighted' : 'settings-section-block'
+    getSettingsSectionClassName(sectionId, highlightedSectionId, searchSectionState)
 
   return (
     <ModalShell
@@ -1517,30 +1576,38 @@ export const SettingsModal: React.FC = () => {
           <div className="settings-search-box">
             <Search size={13} className="settings-search-icon" />
             <input
+              ref={searchInputRef}
               type="text"
               aria-label="搜索设置项"
               placeholder="搜索设置… 如 字体 / Cursor / 审批"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter' && searchResults.length > 0) {
                   e.preventDefault()
                   void handleJumpSearchResult(searchResults[0])
-                } else if (e.key === 'Escape' && searchQuery) {
-                  e.stopPropagation()
-                  setSearchQuery('')
                 }
               }}
             />
-            {searchQuery && (
+            {searchQuery ? (
               <button
                 type="button"
                 className="icon-btn settings-search-clear"
+                title="清空搜索 (Esc)"
                 aria-label="清空搜索"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('')
+                  setHighlightedSectionId(null)
+                  searchInputRef.current?.focus()
+                }}
               >
                 <X size={11} />
               </button>
+            ) : (
+              <kbd className="settings-search-kbd" aria-hidden="true">
+                Ctrl+F
+              </kbd>
             )}
           </div>
 
@@ -1549,21 +1616,27 @@ export const SettingsModal: React.FC = () => {
               {searchResults.length === 0 ? (
                 <div className="settings-search-empty">未找到匹配的设置项</div>
               ) : (
-                searchResults.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    role="listitem"
-                    className="settings-search-hit"
-                    onClick={() => void handleJumpSearchResult(entry)}
-                  >
-                    <div className="settings-search-hit-head">
-                      <span className="settings-search-hit-title">{entry.title}</span>
-                      <span className="badge">{entry.tabLabel}</span>
-                    </div>
-                    <span className="settings-search-hit-desc">{entry.description}</span>
-                  </button>
-                ))
+                searchResults.map((entry) => {
+                  const isCurrentSection =
+                    entry.tab === settingsTab &&
+                    (highlightedSectionId === entry.sectionId ||
+                      searchSectionState.matchedSectionIdsInActiveTab.has(entry.sectionId))
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="listitem"
+                      className={`settings-search-hit${isCurrentSection ? ' is-active' : ''}`}
+                      onClick={() => void handleJumpSearchResult(entry)}
+                    >
+                      <div className="settings-search-hit-head">
+                        <span className="settings-search-hit-title">{entry.title}</span>
+                        <span className="badge">{entry.tabLabel}</span>
+                      </div>
+                      <span className="settings-search-hit-desc">{entry.description}</span>
+                    </button>
+                  )
+                })
               )}
             </div>
           ) : (
@@ -1591,13 +1664,70 @@ export const SettingsModal: React.FC = () => {
 
         {/* Right Scrollable Content */}
         <div className="settings-content">
-          <div className="settings-content-scroll" ref={scrollContainerRef}>
+          <div
+            className={`settings-content-scroll${
+              searchSectionState.isFiltering && searchSectionState.hasMatchInActiveTab
+                ? ' is-search-filtering'
+                : ''
+            }`}
+            ref={scrollContainerRef}
+          >
             {isReadOnlyRemote && (
               <div className="remote-host-banner info">
                 <span>
                   {caps.hostSettingsReason ??
                     '当前处于远程连接模式：仅可只读查看主机设置，所有修改、路径浏览与缓存清理须在主机端执行。'}
                 </span>
+              </div>
+            )}
+
+            {searchSectionState.isFiltering && (
+              <div className="settings-search-banner" role="status" aria-live="polite">
+                <div className="settings-search-banner-head">
+                  <span className="settings-search-banner-text">
+                    <Search size={12} aria-hidden="true" />
+                    {searchResults.length === 0 ? (
+                      <>未找到匹配「{searchQuery.trim()}」的设置区块</>
+                    ) : searchSectionState.hasMatchInActiveTab ? (
+                      <>
+                        已过滤高亮当前分类 {searchSectionState.matchedSectionIdsInActiveTab.size} 个匹配区块（全部共{' '}
+                        {searchResults.length} 处）
+                      </>
+                    ) : (
+                      <>
+                        当前分类无匹配项，其他分类共命中 {searchResults.length} 处（按 Enter 或点击下方直达）
+                      </>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost settings-search-banner-clear"
+                    onClick={() => {
+                      setSearchQuery('')
+                      setHighlightedSectionId(null)
+                      searchInputRef.current?.focus()
+                    }}
+                  >
+                    <X size={11} />
+                    <span>清空筛选 (Esc)</span>
+                  </button>
+                </div>
+                {searchSectionState.otherTabMatches.length > 0 && (
+                  <div className="settings-search-banner-jumps">
+                    {searchSectionState.otherTabMatches.map((entry) => (
+                      <button
+                        key={`jump:${entry.id}`}
+                        type="button"
+                        className="settings-search-jump-pill"
+                        onClick={() => void handleJumpSearchResult(entry)}
+                      >
+                        <span>{entry.tabLabel}</span>
+                        <span className="settings-search-jump-sep">·</span>
+                        <span>{entry.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

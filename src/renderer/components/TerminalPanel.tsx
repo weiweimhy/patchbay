@@ -40,12 +40,16 @@ import {
 import {
   clampTerminalFontSize,
   loadPersistedTerminalFontSize,
+  resolveTerminalDisplayTitle,
+  sanitizeTerminalOscTitle,
   savePersistedTerminalFontSize,
   searchTerminalBufferLines,
   stepTerminalMatchIndex,
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN,
+  TERMINAL_OSC_FULL_TITLE_MAX_LEN,
+  TERMINAL_OSC_TITLE_MAX_LEN,
   type TerminalSearchMatch
 } from '../utils/vcsUiHelpers'
 import {
@@ -153,6 +157,7 @@ interface TerminalSessionHostProps {
   registerHandle: (terminalId: string, handle: TerminalHandle | null) => void
   onRequestFind: () => void
   onAdjustFontSize: (op: 'in' | 'out' | 'reset') => void
+  onOscTitleChange: (terminalId: string, oscTitle: string, fullOscTitle: string) => void
 }
 
 const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
@@ -164,7 +169,8 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   shortcuts,
   registerHandle,
   onRequestFind,
-  onAdjustFontSize
+  onAdjustFontSize,
+  onOscTitleChange
 }) => {
   const { openMenu } = useContextMenuStore()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -181,6 +187,8 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   onRequestFindRef.current = onRequestFind
   const onAdjustFontSizeRef = useRef(onAdjustFontSize)
   onAdjustFontSizeRef.current = onAdjustFontSize
+  const onOscTitleChangeRef = useRef(onOscTitleChange)
+  onOscTitleChangeRef.current = onOscTitleChange
 
   const copySelection = useCallback((term: Terminal) => {
     const selected = term.getSelection()
@@ -434,6 +442,12 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
       void transport.writeTerminal(terminal.terminalId, data)
     })
 
+    const titleDisp = term.onTitleChange((oscTitle) => {
+      const cleanedDisplay = sanitizeTerminalOscTitle(oscTitle, TERMINAL_OSC_TITLE_MAX_LEN)
+      const cleanedFull = sanitizeTerminalOscTitle(oscTitle, TERMINAL_OSC_FULL_TITLE_MAX_LEN)
+      onOscTitleChangeRef.current(terminal.terminalId, cleanedDisplay, cleanedFull)
+    })
+
     const listener = (evt: TerminalEvent): void => {
       if (evt.type === 'data' && evt.data) {
         term.write(evt.data)
@@ -461,6 +475,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       if (debounceTimer !== null) window.clearTimeout(debounceTimer)
       ro.disconnect()
+      titleDisp.dispose()
       inputDisp.dispose()
       const currentSet = liveTerminalListeners.get(terminal.terminalId)
       currentSet?.delete(listener)
@@ -611,6 +626,9 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   const [restartingId, setRestartingId] = useState<string | null>(null)
   const [renamingTerminalId, setRenamingTerminalId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [oscTitlesById, setOscTitlesById] = useState<
+    Record<string, { display: string; full: string }>
+  >({})
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false)
@@ -836,7 +854,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     return () => window.cancelAnimationFrame(rafId)
   }, [renamingTerminalId])
 
-  // Prune buffers of exited terminals that are no longer tracked across any project
+  // Prune buffers and cached OSC titles for terminals no longer tracked across any project
   useEffect(() => {
     const known = new Set<string>()
     for (const projState of Object.values(byProject)) {
@@ -848,10 +866,54 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     for (const id of removed) {
       liveTerminalListeners.delete(id)
     }
-  }, [byProject])
+    const projectIds = new Set(terminals.map((t) => t.terminalId))
+    setOscTitlesById((prev) => {
+      let changed = false
+      const next: Record<string, { display: string; full: string }> = {}
+      for (const [id, entry] of Object.entries(prev)) {
+        if (projectIds.has(id)) {
+          next[id] = entry
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [byProject, terminals])
 
-  const getDisplayTitle = (t: TerminalTabInfo): string =>
-    terminalTitleOverrides[t.terminalId] ?? t.title
+  const handleOscTitleChange = useCallback(
+    (terminalId: string, display: string, full: string) => {
+      setOscTitlesById((prev) => {
+        const cur = prev[terminalId]
+        if (!display) {
+          if (!cur) return prev
+          const next = { ...prev }
+          delete next[terminalId]
+          return next
+        }
+        if (cur && cur.display === display && cur.full === full) {
+          return prev
+        }
+        return {
+          ...prev,
+          [terminalId]: { display, full: full || display }
+        }
+      })
+    },
+    []
+  )
+
+  const getTitleInfo = (t: TerminalTabInfo) => {
+    const osc = oscTitlesById[t.terminalId]
+    return resolveTerminalDisplayTitle({
+      manualTitle: terminalTitleOverrides[t.terminalId],
+      oscTitle: osc?.display,
+      oscFullTitle: osc?.full,
+      defaultTitle: t.title
+    })
+  }
+
+  const getDisplayTitle = (t: TerminalTabInfo): string => getTitleInfo(t).displayTitle
 
   const beginRename = (t: TerminalTabInfo) => {
     setRenamingTerminalId(t.terminalId)
@@ -892,6 +954,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         await closeTerminal(projectId, terminalId)
         terminalBuffers.delete(terminalId)
         liveTerminalListeners.delete(terminalId)
+        setOscTitlesById((prev) => {
+          if (!(terminalId in prev)) return prev
+          const next = { ...prev }
+          delete next[terminalId]
+          return next
+        })
         setRenamingTerminalId((prev) => (prev === terminalId ? null : prev))
       } catch (err) {
         pushToast({
@@ -1092,6 +1160,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       const created = await restartTerminal(projectId, target.terminalId)
       terminalBuffers.delete(target.terminalId)
       liveTerminalListeners.delete(target.terminalId)
+      setOscTitlesById((prev) => {
+        if (!(target.terminalId in prev)) return prev
+        const next = { ...prev }
+        delete next[target.terminalId]
+        return next
+      })
       focusTerminalSoon(created.terminalId)
     } catch (err) {
       pushToast({
@@ -1151,7 +1225,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             const isActive = t.terminalId === activeTerminalId
             const isRenaming = renamingTerminalId === t.terminalId
             const statusText = t.alive ? '运行中' : '已退出'
-            const displayTitle = getDisplayTitle(t)
+            const titleInfo = getTitleInfo(t)
+            const displayTitle = titleInfo.displayTitle
+            const oscFull = oscTitlesById[t.terminalId]?.full
+            const oscHintLine =
+              titleInfo.source === 'manual' && oscFull && oscFull !== titleInfo.fullTitle
+                ? `\n实时标题: ${oscFull}`
+                : ''
             return (
               <div
                 key={t.terminalId}
@@ -1256,7 +1336,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                   <button
                     type="button"
                     className="terminal-tab-main"
-                    title={`${displayTitle}\nShell: ${t.shell}\n目录: ${t.cwd}\n状态: ${statusText}（双击重命名 · 中键关闭 · 右键更多）`}
+                    title={`${titleInfo.fullTitle}${oscHintLine}\nShell: ${t.shell}\n目录: ${t.cwd}\n状态: ${statusText}（双击重命名 · 中键关闭 · 右键更多）`}
                     onClick={() => {
                       setActiveTerminal(projectId, t.terminalId)
                       focusTerminalSoon(t.terminalId)
@@ -1502,6 +1582,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
               registerHandle={registerHandle}
               onRequestFind={openSearchBar}
               onAdjustFontSize={handleAdjustFontSize}
+              onOscTitleChange={handleOscTitleChange}
             />
           ))}
         </div>

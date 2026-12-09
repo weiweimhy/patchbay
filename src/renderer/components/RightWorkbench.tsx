@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
+  Code2,
   Copy,
   ExternalLink,
+  Eye,
   FileCode2,
   FileDiff,
   Folder,
@@ -18,6 +21,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Table2,
   Terminal,
   WrapText,
   X
@@ -72,14 +76,25 @@ import {
   LIVE_DIFF_REFRESH_DEBOUNCE_MS
 } from '../utils/chatPaneHelpers'
 import { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
+import { handleMarkdownLink } from '../hooks/markdownLink'
+import { copyToClipboard } from '../utils/clipboard'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
+import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import {
   buildFileTreeDisplayRows,
   buildVcsStatusMaps,
   computeMinimalTextChange,
+  CSV_PREVIEW_MAX_ROWS,
   disambiguateTabLabels,
   getFileExtensionTone,
-  resolveEffectiveDiffBinding
+  isCsvPreviewFile,
+  isMarkdownPreviewFile,
+  loadMarkdownPreviewViewMode,
+  parseCsvPreview,
+  resolveEffectiveDiffBinding,
+  saveMarkdownPreviewViewMode,
+  type CsvPreviewViewMode,
+  type MarkdownPreviewViewMode
 } from '../utils/workbenchHelpers'
 import { resolveWorkbenchSubTabAction } from '../utils/workbenchShortcuts'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
@@ -875,6 +890,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
 }
 
 interface ReadOnlyCodePreviewProps {
+  projectId: string
   file: FileContentResult
   tab: WorkbenchTab
   lineWrap: boolean
@@ -886,6 +902,7 @@ interface ReadOnlyCodePreviewProps {
   onConsumeJump: (nonce: number) => void
   onOpenFileMenu: OpenFileMenuFn
   onOpenInIde: (line: number) => void
+  onOpenLinkedFile: (relPath: string, range?: { startLine?: number; endLine?: number }) => void
   onRevealInTree: () => void
   canOpenExternalIde: boolean
   externalIdeReason: string | null
@@ -893,7 +910,12 @@ interface ReadOnlyCodePreviewProps {
   onOpenBlame: () => void
 }
 
+function getPreviewBrowserStorage(): Storage | null {
+  return typeof window !== 'undefined' ? window.localStorage : null
+}
+
 const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
+  projectId,
   file,
   tab,
   lineWrap,
@@ -905,6 +927,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   onConsumeJump,
   onOpenFileMenu,
   onOpenInIde,
+  onOpenLinkedFile,
   onRevealInTree,
   canOpenExternalIde,
   externalIdeReason,
@@ -913,6 +936,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const mdBodyRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
   const languageCompartmentRef = useRef<Compartment>(new Compartment())
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
@@ -958,6 +982,113 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   const [findQuery, setFindQuery] = useState('')
   const [findCaseSensitive, setFindCaseSensitive] = useState(false)
   const [findActiveIndex, setFindActiveIndex] = useState(-1)
+
+  const isCsvFile = useMemo(() => isCsvPreviewFile(file.relPath), [file.relPath])
+  const isMarkdownFile = useMemo(() => isMarkdownPreviewFile(file.relPath), [file.relPath])
+  const [csvViewMode, setCsvViewMode] = useState<CsvPreviewViewMode>('table')
+  const [csvPage, setCsvPage] = useState(1)
+  const [markdownViewMode, setMarkdownViewMode] = useState<MarkdownPreviewViewMode>(() =>
+    loadMarkdownPreviewViewMode(getPreviewBrowserStorage())
+  )
+  const [expandedMdCodeBlocks, setExpandedMdCodeBlocks] = useState<Record<number, boolean>>({})
+
+  useEffect(() => {
+    setCsvPage(1)
+    setExpandedMdCodeBlocks({})
+    if (isMarkdownFile) {
+      setMarkdownViewMode(loadMarkdownPreviewViewMode(getPreviewBrowserStorage()))
+    }
+  }, [file.relPath, file.content, isMarkdownFile])
+
+  const isShowingCsvTable = isCsvFile && csvViewMode === 'table'
+  const isShowingMarkdownPreview = isMarkdownFile && markdownViewMode === 'rendered'
+  const isSourceView = !isShowingCsvTable && !isShowingMarkdownPreview
+
+  const handleSelectMarkdownViewMode = useCallback((nextMode: MarkdownPreviewViewMode) => {
+    setMarkdownViewMode(nextMode)
+    saveMarkdownPreviewViewMode(getPreviewBrowserStorage(), nextMode)
+  }, [])
+
+  const csvData = useMemo(
+    () =>
+      isShowingCsvTable
+        ? parseCsvPreview(file.content, { maxRows: CSV_PREVIEW_MAX_ROWS, page: csvPage })
+        : null,
+    [isShowingCsvTable, file.content, csvPage]
+  )
+
+  const renderedMarkdownHtml = useMemo(
+    () =>
+      isShowingMarkdownPreview
+        ? renderSafeMarkdownHtml(file.content, { expandedCodeBlocks: expandedMdCodeBlocks })
+        : '',
+    [isShowingMarkdownPreview, file.content, expandedMdCodeBlocks]
+  )
+
+  useEffect(() => {
+    if (!isSourceView) return
+    const rafId = window.requestAnimationFrame(() => {
+      editorViewRef.current?.requestMeasure()
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [isSourceView])
+
+  // Switch back to source view automatically when an explicit fresh line jump arrives (without overwriting saved Markdown pref)
+  useEffect(() => {
+    const isFreshJump =
+      tab.startLine !== undefined &&
+      tab.startLine > 0 &&
+      tab.jumpNonce !== undefined &&
+      tab.jumpNonce !== jumpConsumedNonceRef.current
+    if (!isFreshJump) return
+    if (isMarkdownFile && markdownViewMode === 'rendered') {
+      setMarkdownViewMode('source')
+    } else if (isCsvFile && csvViewMode === 'table') {
+      setCsvViewMode('source')
+    }
+  }, [tab.startLine, tab.jumpNonce, isMarkdownFile, isCsvFile, markdownViewMode, csvViewMode])
+
+  const handlePreviewMarkdownClick = useCallback(
+    async (e: React.MouseEvent<HTMLDivElement>) => {
+      const targetEl = e.target as HTMLElement
+      const collapseBtn = targetEl.closest(
+        'button[data-toggle-code-collapse="1"]'
+      ) as HTMLButtonElement | null
+      if (collapseBtn) {
+        e.preventDefault()
+        e.stopPropagation()
+        const idx = Number.parseInt(collapseBtn.dataset.codeIndex ?? '', 10)
+        if (Number.isInteger(idx) && idx >= 0) {
+          setExpandedMdCodeBlocks((prev) => ({ ...prev, [idx]: !prev[idx] }))
+        }
+        return
+      }
+      const copyBtn = targetEl.closest('button[data-copy-code="1"]') as HTMLButtonElement | null
+      if (copyBtn) {
+        e.preventDefault()
+        e.stopPropagation()
+        const codeEl = copyBtn.closest('.md-code-block')?.querySelector('pre code')
+        const text = codeEl?.textContent ?? ''
+        if (text) {
+          const ok = await copyToClipboard(text)
+          pushToast({
+            message: ok ? '已复制代码块' : '复制代码块失败',
+            tone: ok ? 'success' : 'error',
+            durationMs: 1800
+          })
+        }
+        return
+      }
+      try {
+        await handleMarkdownLink(e, projectId, (relPath, range) => {
+          onOpenLinkedFile(relPath, range)
+        })
+      } catch {
+        // Ignore unresolvable relative links inside previewed docs
+      }
+    },
+    [projectId, onOpenLinkedFile]
+  )
 
   const normalizedText = useMemo(() => normalizeDocNewlines(file.content), [file.content])
   const totalDocLines = useMemo(() => {
@@ -1267,13 +1398,14 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         | HTMLElement
         | null
       if (!targetEl || !rootRef.current?.contains(targetEl)) return
+      if (!isSourceView) return
       e.preventDefault()
       e.stopPropagation()
       openFindBar(lower === 'g' ? 'goto' : 'find')
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [findOpen, openFindBar])
+  }, [findOpen, openFindBar, isSourceView])
 
   const handleCopyRelPath = () => {
     void navigator.clipboard
@@ -1316,26 +1448,86 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           </span>
         </span>
         <div className="workbench-subbar-actions">
-          <button
-            type="button"
-            className={`icon-btn icon-btn-sm ${findOpen ? 'is-active' : ''}`}
-            title="文件内只读查找 (Ctrl+F) / 跳行 (Ctrl+G)"
-            aria-label="文件内查找"
-            aria-pressed={findOpen}
-            onClick={() => (findOpen ? closeFindBar() : openFindBar('find'))}
-          >
-            <Search size={13} />
-          </button>
-          <button
-            type="button"
-            className={`icon-btn icon-btn-sm ${lineWrap ? 'is-active' : ''}`}
-            title={lineWrap ? '关闭自动换行' : '开启自动换行'}
-            aria-label="切换自动换行"
-            aria-pressed={lineWrap}
-            onClick={onToggleLineWrap}
-          >
-            <WrapText size={13} />
-          </button>
+          {isCsvFile && (
+            <div className="preview-view-switch" role="tablist" aria-label="CSV 视图模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={csvViewMode === 'table'}
+                className={`preview-view-switch-btn${csvViewMode === 'table' ? ' is-active' : ''}`}
+                title="只读 CSV 表格视图（按 500 行分页截断保护）"
+                onClick={() => setCsvViewMode('table')}
+              >
+                <Table2 size={12} />
+                <span>表格</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={csvViewMode === 'source'}
+                className={`preview-view-switch-btn${csvViewMode === 'source' ? ' is-active' : ''}`}
+                title="查看原始 CSV 文本"
+                onClick={() => setCsvViewMode('source')}
+              >
+                <Code2 size={12} />
+                <span>源码</span>
+              </button>
+            </div>
+          )}
+          {isMarkdownFile && (
+            <div className="preview-view-switch" role="tablist" aria-label="Markdown 视图模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={markdownViewMode === 'rendered'}
+                className={`preview-view-switch-btn${
+                  markdownViewMode === 'rendered' ? ' is-active' : ''
+                }`}
+                title="渲染预览（自动记住偏好）"
+                onClick={() => handleSelectMarkdownViewMode('rendered')}
+              >
+                <Eye size={12} />
+                <span>预览</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={markdownViewMode === 'source'}
+                className={`preview-view-switch-btn${
+                  markdownViewMode === 'source' ? ' is-active' : ''
+                }`}
+                title="源码视图（自动记住偏好）"
+                onClick={() => handleSelectMarkdownViewMode('source')}
+              >
+                <Code2 size={12} />
+                <span>源码</span>
+              </button>
+            </div>
+          )}
+          {isSourceView && (
+            <>
+              <button
+                type="button"
+                className={`icon-btn icon-btn-sm ${findOpen ? 'is-active' : ''}`}
+                title="文件内只读查找 (Ctrl+F) / 跳行 (Ctrl+G)"
+                aria-label="文件内查找"
+                aria-pressed={findOpen}
+                onClick={() => (findOpen ? closeFindBar() : openFindBar('find'))}
+              >
+                <Search size={13} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn icon-btn-sm ${lineWrap ? 'is-active' : ''}`}
+                title={lineWrap ? '关闭自动换行' : '开启自动换行'}
+                aria-label="切换自动换行"
+                aria-pressed={lineWrap}
+                onClick={onToggleLineWrap}
+              >
+                <WrapText size={13} />
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="icon-btn icon-btn-sm"
@@ -1389,21 +1581,23 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         </div>
       </div>
 
-      <CodeMirrorFindBar
-        open={findOpen}
-        focusNonce={findFocusNonce}
-        mode={findMode}
-        query={findQuery}
-        caseSensitive={findCaseSensitive}
-        matches={findMatches}
-        activeIndex={findActiveIndex}
-        totalLines={totalDocLines}
-        onQueryChange={setFindQuery}
-        onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
-        onStepMatch={handleStepFindMatch}
-        onJumpToLine={handleJumpToLine}
-        onClose={closeFindBar}
-      />
+      {isSourceView && (
+        <CodeMirrorFindBar
+          open={findOpen}
+          focusNonce={findFocusNonce}
+          mode={findMode}
+          query={findQuery}
+          caseSensitive={findCaseSensitive}
+          matches={findMatches}
+          activeIndex={findActiveIndex}
+          totalLines={totalDocLines}
+          onQueryChange={setFindQuery}
+          onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
+          onStepMatch={handleStepFindMatch}
+          onJumpToLine={handleJumpToLine}
+          onClose={closeFindBar}
+        />
+      )}
 
       {file.truncated && (
         <div className="preview-truncated-banner">
@@ -1428,9 +1622,113 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         </div>
       )}
 
+      {isShowingCsvTable && csvData && (
+        <div className="preview-csv-root">
+          {csvData.truncated && (
+            <div className="preview-csv-pagination-bar" role="status">
+              <span className="preview-csv-pagination-info">
+                <AlertTriangle size={12} aria-hidden="true" />
+                <span>
+                  共 {csvData.totalDataRows.toLocaleString()} 行数据，按每页 {csvData.pageSize} 行截断渲染（当前第{' '}
+                  {((csvData.page - 1) * csvData.pageSize + 1).toLocaleString()}–
+                  {((csvData.page - 1) * csvData.pageSize + csvData.rows.length).toLocaleString()} 行）
+                </span>
+              </span>
+              {csvData.totalPages > 1 && (
+                <div className="preview-csv-pager" role="navigation" aria-label="CSV 分页">
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={csvData.page <= 1}
+                    aria-label="上一页"
+                    onClick={() => setCsvPage((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronLeft size={12} />
+                    <span>上一页</span>
+                  </button>
+                  <span className="preview-csv-page-readout">
+                    {csvData.page} / {csvData.totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={csvData.page >= csvData.totalPages}
+                    aria-label="下一页"
+                    onClick={() => setCsvPage((p) => Math.min(csvData.totalPages, p + 1))}
+                  >
+                    <span>下一页</span>
+                    <ChevronRight size={12} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="preview-csv-scroll scroll-area">
+            {csvData.columnCount === 0 ? (
+              <div className="preview-csv-empty">当前 CSV 文件为空</div>
+            ) : (
+              <table className="preview-csv-table">
+                <thead>
+                  <tr>
+                    <th className="preview-csv-rownum" scope="col">
+                      #
+                    </th>
+                    {Array.from({ length: csvData.columnCount }, (_, colIdx) => (
+                      <th key={`h-${colIdx}`} scope="col" title={csvData.headers[colIdx] ?? ''}>
+                        {csvData.headers[colIdx] || `Col ${colIdx + 1}`}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {csvData.rows.length === 0 ? (
+                    <tr>
+                      <td className="preview-csv-empty-row" colSpan={csvData.columnCount + 1}>
+                        仅包含表头，无数据行
+                      </td>
+                    </tr>
+                  ) : (
+                    csvData.rows.map((row, rIdx) => {
+                      const rowNumber = (csvData.page - 1) * csvData.pageSize + rIdx + 1
+                      return (
+                        <tr key={`r-${rowNumber}`}>
+                          <td className="preview-csv-rownum">{rowNumber}</td>
+                          {Array.from({ length: csvData.columnCount }, (_, colIdx) => {
+                            const cell = row[colIdx] ?? ''
+                            return (
+                              <td key={`c-${rowNumber}-${colIdx}`} title={cell || undefined}>
+                                {cell}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isShowingMarkdownPreview && (
+        <div
+          className="preview-markdown-scroll scroll-area"
+          onClick={(e) => void handlePreviewMarkdownClick(e)}
+        >
+          <div
+            ref={mdBodyRef}
+            className="md-body preview-markdown-body"
+            dangerouslySetInnerHTML={{ __html: renderedMarkdownHtml }}
+          />
+        </div>
+      )}
+
       <div
         ref={hostRef}
         className="preview-cm-host"
+        style={{ display: isSourceView ? undefined : 'none' }}
         onContextMenu={(e) => {
           const editorView = editorViewRef.current
           let lineNo = resolveIdeTargetLine()
@@ -2470,6 +2768,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       return (
         <ReadOnlyCodePreview
           key={activeTab.id}
+          projectId={selectedProject.id}
           file={file}
           tab={activeTab}
           lineWrap={editorLineWrap}
@@ -2489,6 +2788,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               column: 1
             })
           }}
+          onOpenLinkedFile={(relPath, range) =>
+            void openFilePreview(selectedProject.id, relPath, range)
+          }
           onRevealInTree={() => handleRevealFile(file.relPath)}
           canOpenExternalIde={caps.canOpenExternalIde}
           externalIdeReason={caps.externalIdeReason}

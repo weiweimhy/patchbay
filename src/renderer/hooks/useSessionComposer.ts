@@ -8,9 +8,10 @@ import {
   type SetStateAction
 } from 'react'
 import type { StagedAttachment } from '@shared/types'
-import { transport } from '../transport/ElectronIpcTransport'
+import { getLocalPathForFile, transport } from '../transport/ElectronIpcTransport'
 import { primeSessionAttachmentPreview } from '../utils/attachmentPreviewCache'
 import {
+  appendFileReferencesToDraft,
   clearPersistedDrafts,
   DRAFT_DEBOUNCE_MS,
   extractClipboardImageFiles,
@@ -20,6 +21,7 @@ import {
   MAX_PROMPT_HISTORY,
   mergeRestoredAttachmentsAndPreviews,
   mergeSeededPromptHistory,
+  partitionComposerIncomingFiles,
   pruneOrphanPreviewUrls,
   readPersistedDrafts,
   replaceSessionAttachmentsAndPreviews,
@@ -29,6 +31,7 @@ import {
   upsertPersistedDraft,
   validateImageAttachments,
   writePersistedDrafts,
+  type LocalFileReferenceItem,
   type PersistedDraftMap
 } from '../utils/composerHelpers'
 
@@ -370,6 +373,48 @@ export function useSessionComposer(
     [sessionId, onError, setAttachments, bumpStagingCount]
   )
 
+  const stageLocalFiles = useCallback(
+    (
+      files: File[],
+      opts?: { projectRootPath?: string | null; target?: string | null }
+    ): {
+      imageCount: number
+      oversizedImageCount: number
+      fileReferences: LocalFileReferenceItem<File>[]
+      unresolvedNonImages: File[]
+    } => {
+      const target = opts?.target ?? sessionId
+      if (!target || files.length === 0) {
+        return {
+          imageCount: 0,
+          oversizedImageCount: 0,
+          fileReferences: [],
+          unresolvedNonImages: []
+        }
+      }
+      const partitioned = partitionComposerIncomingFiles(files, {
+        projectRootPath: opts?.projectRootPath,
+        maxImageBytes: MAX_IMAGE_ATTACHMENT_BYTES,
+        getPathForFile: getLocalPathForFile
+      })
+      const imagesForStaging = [...partitioned.imageFiles, ...partitioned.oversizedImages]
+      if (imagesForStaging.length > 0) {
+        stageImageFiles(imagesForStaging, target)
+      }
+      if (partitioned.fileReferences.length > 0) {
+        const refs = partitioned.fileReferences.map((item) => item.referenceText)
+        setDraft((prev) => appendFileReferencesToDraft(prev, refs), target)
+      }
+      return {
+        imageCount: partitioned.imageFiles.length,
+        oversizedImageCount: partitioned.oversizedImages.length,
+        fileReferences: partitioned.fileReferences,
+        unresolvedNonImages: partitioned.unresolvedNonImages
+      }
+    },
+    [sessionId, stageImageFiles, setDraft]
+  )
+
   const handlePaste = useCallback(
     (e: ClipboardEvent<HTMLTextAreaElement>) => {
       const target = sessionId
@@ -441,6 +486,7 @@ export function useSessionComposer(
     replaceAttachments,
     setAttachmentPreview,
     stageImageFiles,
+    stageLocalFiles,
     removeAttachment,
     handlePaste,
     history,

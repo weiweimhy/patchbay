@@ -66,7 +66,7 @@ import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { transport } from '../transport/ElectronIpcTransport'
+import { getLocalPathForFile, transport } from '../transport/ElectronIpcTransport'
 import { useComposerCatalog } from '../hooks/useComposerCatalog'
 import { copyImageToClipboard } from '../utils/clipboard'
 import {
@@ -92,11 +92,13 @@ import {
   type SlashPaletteItem
 } from '../utils/composerCompletionHelpers'
 import {
+  appendFileReferencesToDraft,
   extractReferencedFiles,
   findFirstEnabledIndex,
   findNextEnabledIndex,
   formatHandoffBytes,
-  isAcceptedImageFile,
+  MAX_IMAGE_ATTACHMENT_BYTES,
+  partitionComposerIncomingFiles,
   removeReferencedFileFromText,
   removeSlashTokenFromText,
   resolveHistoryNavigation,
@@ -713,6 +715,7 @@ export interface PromptComposerProps {
   onAbort: () => void | Promise<void>
   onModeChange: (mode: UnifiedMode) => void | Promise<void>
   onModelChange: (model: string | null) => void | Promise<void>
+  modelPendingNextTurn?: boolean
   serviceTier?: string | null
   reasoningSummary?: ReasoningSummaryLevel | null
   onServiceTierChange?: (serviceTier: string | null) => void | Promise<void>
@@ -792,6 +795,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onAbort,
   onModeChange,
   onModelChange,
+  modelPendingNextTurn = false,
   serviceTier = null,
   reasoningSummary = null,
   onServiceTierChange,
@@ -1810,29 +1814,66 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     }
   }
 
+  const handleIncomingLocalFiles = useCallback(
+    (allFiles: File[]) => {
+      if (allFiles.length === 0) return
+      const partitioned = partitionComposerIncomingFiles(allFiles, {
+        projectRootPath: project?.rootPath ?? null,
+        maxImageBytes: MAX_IMAGE_ATTACHMENT_BYTES,
+        getPathForFile: getLocalPathForFile
+      })
+      const imagesForStaging = [...partitioned.imageFiles, ...partitioned.oversizedImages]
+      if (imagesForStaging.length > 0) {
+        onStageFiles(imagesForStaging)
+      }
+      if (partitioned.fileReferences.length > 0) {
+        const refs = partitioned.fileReferences.map((item) => item.referenceText)
+        const nextDraft = appendFileReferencesToDraft(value, refs)
+        onChange(nextDraft)
+        const names = partitioned.fileReferences
+          .slice(0, 2)
+          .map((item) =>
+            item.isOversized
+              ? `${item.file.name || '文件'} (${formatHandoffBytes(item.file.size)})`
+              : item.file.name || item.relPath || '文件'
+          )
+          .join('、')
+        const extra =
+          partitioned.fileReferences.length > 2
+            ? ` 等 ${partitioned.fileReferences.length} 个文件`
+            : ''
+        const hasOversized = partitioned.fileReferences.some((item) => item.isOversized)
+        pushToast({
+          id: 'composer-file-path-ref',
+          tone: 'info',
+          message: hasOversized
+            ? `超大非图片文件已自动降级为路径引用：${names}${extra}`
+            : `已转为路径引用：${names}${extra}`,
+          durationMs: 3200
+        })
+        window.requestAnimationFrame(() => {
+          const el = textareaRef.current
+          if (!el) return
+          el.focus()
+          el.setSelectionRange(nextDraft.length, nextDraft.length)
+        })
+      }
+      if (partitioned.unresolvedNonImages.length > 0) {
+        pushToast({
+          tone: 'warn',
+          message: `已跳过 ${partitioned.unresolvedNonImages.length} 个非图片文件（当前环境无法解析本地路径，引用项目文件请使用 @）`,
+          durationMs: 3200
+        })
+      }
+    },
+    [project?.rootPath, onStageFiles, value, onChange]
+  )
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     setIsDragging(false)
     const allFiles = [...e.dataTransfer.files]
-    if (allFiles.length === 0) return
-    const droppedImages = allFiles.filter((f) => isAcceptedImageFile(f))
-    const skippedCount = allFiles.length - droppedImages.length
-    if (droppedImages.length > 0) {
-      onStageFiles(droppedImages)
-      if (skippedCount > 0) {
-        pushToast({
-          tone: 'warn',
-          message: `已跳过 ${skippedCount} 个非图片文件（仅支持光栅图片附件，引用项目文件请使用 @）`,
-          durationMs: 3200
-        })
-      }
-    } else {
-      pushToast({
-        tone: 'warn',
-        message: '仅支持拖入常见图片作为附件；如需引用代码或文档请使用 @ 搜索项目文件',
-        durationMs: 3200
-      })
-    }
+    handleIncomingLocalFiles(allFiles)
   }
 
   const previewableAttachments = useMemo(
@@ -3000,7 +3041,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           {isDragging && (
             <div className="composer-drop-overlay">
               <Upload size={16} />
-              <span>松开鼠标添加图片附件（暂存至 Patchbay 私有目录）</span>
+              <span>松开鼠标添加图片附件或本地文件（非图片自动转为路径引用）</span>
             </div>
           )}
 
@@ -3286,16 +3327,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             onKeyDown={handleKeyDown}
           />
 
-          {/* Hidden File Picker for Image Attachments */}
+          {/* Hidden File Picker for Images & Local Files (non-image files auto-degrade to path references) */}
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
             multiple
             style={{ display: 'none' }}
             onChange={(e) => {
               const picked = e.target.files ? [...e.target.files] : []
-              if (picked.length > 0) onStageFiles(picked)
+              if (picked.length > 0) handleIncomingLocalFiles(picked)
               e.target.value = ''
             }}
           />
@@ -3354,7 +3394,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               {/* Inline Model Picker Trigger */}
               <button
                 type="button"
-                className={`composer-picker-trigger composer-model-trigger${modelPopoverOpen ? ' open' : ''}`}
+                className={`composer-picker-trigger composer-model-trigger${
+                  modelPopoverOpen ? ' open' : ''
+                }${modelPendingNextTurn ? ' is-next-turn-pending' : ''}`}
                 aria-haspopup="listbox"
                 aria-expanded={modelPopoverOpen}
                 title={
@@ -3362,6 +3404,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   (session.engine === 'codex' && reasoningSummary
                     ? ` · 思考摘要：${formatReasoningSummaryLabel(reasoningSummary)}`
                     : '') +
+                  (modelPendingNextTurn ? ' · 已切换，将在下一回合生效' : '') +
                   '）'
                 }
                 onClick={toggleModelPopover}
@@ -3380,6 +3423,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   !((canSwitchEngineDirectly || onOpenSwitchEngine) && modelDisplay.isDefault) && (
                     <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
                   )}
+                {modelPendingNextTurn && (
+                  <span
+                    className="composer-model-next-turn-badge"
+                    title="当前回合继续使用原模型，新模型将在下一回合生效"
+                  >
+                    下回合生效
+                  </span>
+                )}
                 <ChevronDown
                   size={12}
                   className={`composer-picker-chevron${modelPopoverOpen ? ' open' : ''}`}

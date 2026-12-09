@@ -1035,6 +1035,106 @@ export function searchSettingsCatalog(rawQuery: string): SettingsSearchEntry[] {
   })
 }
 
+export interface SettingsFindShortcutEventLike {
+  key: string
+  ctrlKey: boolean
+  metaKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  isComposing?: boolean
+  keyCode?: number
+  defaultPrevented?: boolean
+}
+
+/**
+ * Decides whether a keydown inside an open SettingsModal should focus and select
+ * the top settings search input (`Ctrl+F` / `Cmd+F`).
+ */
+export function shouldFocusSettingsSearchShortcut(
+  event: SettingsFindShortcutEventLike,
+  opts: {
+    settingsOpen: boolean
+    isRecordingShortcut?: boolean
+    hasNestedDialog?: boolean
+  }
+): boolean {
+  if (!opts.settingsOpen || opts.isRecordingShortcut || opts.hasNestedDialog) return false
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false
+  return event.key.toLowerCase() === 'f'
+}
+
+export interface SettingsSearchSectionState {
+  isFiltering: boolean
+  matchedSectionIds: ReadonlySet<string>
+  matchedSectionIdsInActiveTab: ReadonlySet<string>
+  otherTabMatches: SettingsSearchEntry[]
+  hasMatchInActiveTab: boolean
+  primaryMatch: SettingsSearchEntry | null
+}
+
+/**
+ * Computes active-tab filtering & highlight visibility state for SettingsModal right-pane sections.
+ */
+export function resolveSettingsSearchSectionState(
+  results: readonly SettingsSearchEntry[],
+  activeTab: SettingsTabId,
+  rawQuery: string
+): SettingsSearchSectionState {
+  const isFiltering = rawQuery.trim().length > 0
+  if (!isFiltering) {
+    return {
+      isFiltering: false,
+      matchedSectionIds: new Set<string>(),
+      matchedSectionIdsInActiveTab: new Set<string>(),
+      otherTabMatches: [],
+      hasMatchInActiveTab: false,
+      primaryMatch: null
+    }
+  }
+  const matchedSectionIds = new Set<string>()
+  const matchedSectionIdsInActiveTab = new Set<string>()
+  const otherTabMatches: SettingsSearchEntry[] = []
+  for (const entry of results) {
+    matchedSectionIds.add(entry.sectionId)
+    if (entry.tab === activeTab) {
+      matchedSectionIdsInActiveTab.add(entry.sectionId)
+    } else {
+      otherTabMatches.push(entry)
+    }
+  }
+  return {
+    isFiltering: true,
+    matchedSectionIds,
+    matchedSectionIdsInActiveTab,
+    otherTabMatches,
+    hasMatchInActiveTab: matchedSectionIdsInActiveTab.size > 0,
+    primaryMatch: results[0] ?? null
+  }
+}
+
+export function getSettingsSectionClassName(
+  sectionId: string,
+  highlightedSectionId: string | null,
+  searchState: Pick<
+    SettingsSearchSectionState,
+    'isFiltering' | 'hasMatchInActiveTab' | 'matchedSectionIdsInActiveTab'
+  >
+): string {
+  const classes = ['settings-section-block']
+  if (highlightedSectionId === sectionId) {
+    classes.push('is-highlighted')
+  }
+  if (searchState.isFiltering) {
+    if (searchState.matchedSectionIdsInActiveTab.has(sectionId)) {
+      classes.push('is-search-match')
+    } else if (searchState.hasMatchInActiveTab) {
+      classes.push('is-search-filtered-out')
+    }
+  }
+  return classes.join(' ')
+}
+
 export interface ShortcutCheatsheetGroup {
   group: string
   items: ReadonlyArray<{ keys: string; desc: string }>

@@ -142,9 +142,12 @@ import {
 } from '../utils/safeMarkdown'
 import {
   cloneReusedAttachments,
+  computeNextTurnModelSwitchState,
   countMessagesClearedByEditResend,
   DEFAULT_SWITCH_CONTINUATION_PROMPT,
-  formatHandoffBytes
+  formatHandoffBytes,
+  formatMidTurnModelSwitchToast,
+  type PendingNextTurnModelState
 } from '../utils/composerHelpers'
 import {
   createFollowUpDrainController,
@@ -2519,6 +2522,30 @@ export const ChatPane: React.FC = () => {
 
   const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
+  const [pendingNextTurnModelBySession, setPendingNextTurnModelBySession] = useState<
+    Record<string, PendingNextTurnModelState>
+  >({})
+
+  useEffect(() => {
+    setPendingNextTurnModelBySession((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      let changed = false
+      const next: Record<string, PendingNextTurnModelState> = {}
+      for (const sid of keys) {
+        if (sendingBySession[sid]) {
+          next[sid] = prev[sid]!
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [sendingBySession])
+
+  const activeModelPendingNextTurn = Boolean(
+    activeSessionId && isSending && pendingNextTurnModelBySession[activeSessionId]
+  )
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
   const liveSpeed = activeSessionId ? liveSpeedBySession[activeSessionId] : undefined
   const lastCompletedSpeed = activeSessionId
@@ -4903,16 +4930,50 @@ export const ChatPane: React.FC = () => {
 
   const handleModelChange = async (model: string | null) => {
     if (!activeSession) return
+    const sessionId = activeSession.id
+    const switchDecision = computeNextTurnModelSwitchState({
+      isSending: Boolean(sendingBySession[sessionId]),
+      currentModel: activeSession.model,
+      nextModel: model,
+      existingPending: pendingNextTurnModelBySession[sessionId] ?? null
+    })
+    if (!switchDecision.changed) return
     try {
       let nextServiceTierPatch: { serviceTier?: string | null } = {}
       if (activeSession.engine === 'codex' && activeServiceTier) {
         const { tiers } = resolveModelServiceTiers(model, availableModels)
         if (!tiers.some((t) => t.id === activeServiceTier)) {
           nextServiceTierPatch = { serviceTier: null }
-          setSessionCodexPrefs(activeSession.id, { serviceTier: null })
+          setSessionCodexPrefs(sessionId, { serviceTier: null })
         }
       }
-      await updateSession(activeSession.id, { model, ...nextServiceTierPatch })
+      await updateSession(sessionId, { model, ...nextServiceTierPatch })
+      const stillSending = Boolean(useChatStore.getState().sendingBySession[sessionId])
+      if (stillSending && switchDecision.pending) {
+        setPendingNextTurnModelBySession((prev) => ({
+          ...prev,
+          [sessionId]: switchDecision.pending!
+        }))
+        if (switchDecision.shouldNotifyNextTurn) {
+          const targetLabel =
+            model === null
+              ? `默认模型 (${activeSession.engine.toUpperCase()})`
+              : availableModels.find((m) => m.id === model)?.label ?? model
+          pushToast({
+            id: `model-next-turn-${sessionId}`,
+            tone: 'info',
+            message: formatMidTurnModelSwitchToast(targetLabel),
+            durationMs: 3000
+          })
+        }
+      } else {
+        setPendingNextTurnModelBySession((prev) => {
+          if (!(sessionId in prev)) return prev
+          const next = { ...prev }
+          delete next[sessionId]
+          return next
+        })
+      }
     } catch (err) {
       showChatNotice(
         'error',
@@ -6863,6 +6924,7 @@ export const ChatPane: React.FC = () => {
         onInterruptAndSendQueueItem={handleInterruptAndSendQueueItem}
         onModeChange={handleModeChange}
         onModelChange={handleModelChange}
+        modelPendingNextTurn={activeModelPendingNextTurn}
         serviceTier={activeServiceTier}
         reasoningSummary={activeReasoningSummary}
         onServiceTierChange={activeSession.engine === 'codex' ? handleServiceTierChange : undefined}

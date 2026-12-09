@@ -1024,3 +1024,213 @@ export function shouldTriggerDiffUndoShortcut(input: DiffUndoShortcutInput): boo
   if (input.targetEditable || input.targetInTerminal) return false
   return input.targetInDiffOrWorkbench || input.targetIsFallbackBody
 }
+
+export const CSV_PREVIEW_MAX_ROWS = 500
+export const WORKBENCH_MARKDOWN_VIEW_MODE_STORAGE_KEY = 'patchbay.workbench.markdownViewMode.v1'
+
+export type MarkdownPreviewViewMode = 'rendered' | 'source'
+export type CsvPreviewViewMode = 'table' | 'source'
+
+export function isCsvPreviewFile(relPath: string | null | undefined): boolean {
+  if (!relPath) return false
+  return /\.csv$/i.test(relPath.trim())
+}
+
+export function isMarkdownPreviewFile(relPath: string | null | undefined): boolean {
+  if (!relPath) return false
+  return /\.(?:md|mdx|markdown)$/i.test(relPath.trim())
+}
+
+export function loadMarkdownPreviewViewMode(
+  storage?: StorageLike | null
+): MarkdownPreviewViewMode {
+  if (!storage) return 'rendered'
+  try {
+    const raw = storage.getItem(WORKBENCH_MARKDOWN_VIEW_MODE_STORAGE_KEY)
+    return raw === 'source' ? 'source' : 'rendered'
+  } catch {
+    return 'rendered'
+  }
+}
+
+export function saveMarkdownPreviewViewMode(
+  storage: StorageLike | null | undefined,
+  mode: MarkdownPreviewViewMode
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(WORKBENCH_MARKDOWN_VIEW_MODE_STORAGE_KEY, mode === 'source' ? 'source' : 'rendered')
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+export interface CsvPreviewResult {
+  headers: string[]
+  rows: string[][]
+  columnCount: number
+  totalDataRows: number
+  page: number
+  pageSize: number
+  totalPages: number
+  truncated: boolean
+  omittedRowCount: number
+}
+
+function parseCsvPageInternal(
+  text: string,
+  pageSize: number,
+  page: number
+): { headers: string[]; rows: string[][]; totalDataRows: number } {
+  const headers: string[] = []
+  const rows: string[][] = []
+  const len = text.length
+  if (len === 0) {
+    return { headers, rows, totalDataRows: 0 }
+  }
+
+  const pageStart = (page - 1) * pageSize
+  const pageEnd = pageStart + pageSize
+
+  let recordIndex = 0
+  let inQuotes = false
+  let atFieldStart = true
+  let recordStarted = false
+  let recordHasQuotes = false
+  let currentRow: string[] | null = []
+  let currentField = ''
+
+  const shouldCaptureRecord = (recIdx: number): boolean => {
+    if (recIdx === 0) return true
+    const dataIdx = recIdx - 1
+    return dataIdx >= pageStart && dataIdx < pageEnd
+  }
+
+  let capturing = shouldCaptureRecord(0)
+
+  const finishField = () => {
+    if (capturing && currentRow) {
+      currentRow.push(currentField)
+    }
+    currentField = ''
+    atFieldStart = true
+  }
+
+  const finishRecord = () => {
+    finishField()
+    const isSpuriousBlankLine =
+      !recordHasQuotes &&
+      capturing &&
+      currentRow !== null &&
+      currentRow.length === 1 &&
+      currentRow[0] === ''
+    if (!isSpuriousBlankLine) {
+      if (recordIndex === 0) {
+        if (currentRow) headers.push(...currentRow)
+      } else if (capturing && currentRow) {
+        rows.push(currentRow)
+      }
+      recordIndex += 1
+    }
+    capturing = shouldCaptureRecord(recordIndex)
+    currentRow = capturing ? [] : null
+    currentField = ''
+    atFieldStart = true
+    recordStarted = false
+    recordHasQuotes = false
+  }
+
+  for (let i = 0; i < len; i++) {
+    const ch = text[i]!
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < len && text[i + 1] === '"') {
+          if (capturing) currentField += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else if (capturing) {
+        currentField += ch
+      }
+      continue
+    }
+
+    if (atFieldStart && ch === '"') {
+      inQuotes = true
+      atFieldStart = false
+      recordStarted = true
+      recordHasQuotes = true
+      continue
+    }
+
+    if (ch === ',') {
+      recordStarted = true
+      finishField()
+      continue
+    }
+
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < len && text[i + 1] === '\n') {
+        i += 1
+      }
+      if (recordStarted || recordIndex === 0) {
+        finishRecord()
+      }
+      continue
+    }
+
+    recordStarted = true
+    atFieldStart = false
+    if (capturing) {
+      currentField += ch
+    }
+  }
+
+  if (recordStarted || inQuotes) {
+    finishRecord()
+  }
+
+  const totalDataRows = Math.max(0, recordIndex - 1)
+  return { headers, rows, totalDataRows }
+}
+
+/**
+ * Zero-dependency RFC4180 CSV parser for read-only table preview with bounded per-page rows
+ * (default 500 data rows) so large CSV files never stall the renderer DOM.
+ */
+export function parseCsvPreview(
+  rawContent: string,
+  opts?: { maxRows?: number; page?: number }
+): CsvPreviewResult {
+  const pageSize = Math.max(1, Math.floor(opts?.maxRows ?? CSV_PREVIEW_MAX_ROWS))
+  const requestedPage = Math.max(1, Math.floor(opts?.page ?? 1))
+  const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
+
+  let parsed = parseCsvPageInternal(cleaned, pageSize, requestedPage)
+  const totalPages = Math.max(1, Math.ceil(parsed.totalDataRows / pageSize))
+  let effectivePage = Math.min(requestedPage, totalPages)
+
+  if (effectivePage !== requestedPage && parsed.totalDataRows > 0) {
+    parsed = parseCsvPageInternal(cleaned, pageSize, effectivePage)
+  } else if (parsed.totalDataRows === 0) {
+    effectivePage = 1
+  }
+
+  let columnCount = parsed.headers.length
+  for (const row of parsed.rows) {
+    if (row.length > columnCount) columnCount = row.length
+  }
+
+  return {
+    headers: parsed.headers,
+    rows: parsed.rows,
+    columnCount,
+    totalDataRows: parsed.totalDataRows,
+    page: effectivePage,
+    pageSize,
+    totalPages,
+    truncated: parsed.totalDataRows > pageSize,
+    omittedRowCount: Math.max(0, parsed.totalDataRows - parsed.rows.length)
+  }
+}

@@ -73,8 +73,8 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
         id: 'image',
         group: 'context',
         icon: <ImagePlus size={14} />,
-        label: '添加图片附件',
-        description: '选择本地图片，也支持 Ctrl+V 粘贴或拖入',
+        label: '添加图片 / 本地文件',
+        description: '图片直传（≤20MB），非图片本地文件自动转为路径引用',
         hint: 'Ctrl+V',
         onSelect: () => {
           onClose()

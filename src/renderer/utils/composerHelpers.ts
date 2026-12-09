@@ -828,3 +828,214 @@ export function resolveAdjacentHandoffFile<T extends { fileName: string }>(
   const nextIdx = (idx + delta + files.length) % files.length
   return { currentIndex: idx, target: files[nextIdx] ?? null }
 }
+
+export interface LocalFileReferenceItem<T extends ImageFileLike = ImageFileLike> {
+  file: T
+  absPath: string
+  relPath: string | null
+  referenceText: string
+  isInsideProject: boolean
+  isOversized: boolean
+}
+
+export interface PartitionComposerFilesResult<T extends ImageFileLike> {
+  imageFiles: T[]
+  oversizedImages: T[]
+  fileReferences: LocalFileReferenceItem<T>[]
+  unresolvedNonImages: T[]
+}
+
+const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:\//
+const AT_TOKEN_FORBIDDEN_RE = /[\s@,，、;；()（）[\]【】]/
+
+/**
+ * Formats a non-image local file path into a canonical workspace `@relPath` reference
+ * (when inside the active project root without whitespace/delimiters) or a portable
+ * `[Attached file: name at absPath]` reference otherwise.
+ */
+export function formatLocalFileReference(
+  absPath: string,
+  fileName: string,
+  projectRootPath?: string | null
+): { referenceText: string; relPath: string | null; isInsideProject: boolean } {
+  const cleanedAbs = absPath.replace(/[\r\n]+/g, '').trim()
+  const normAbs = cleanedAbs.replace(/\\/g, '/')
+  const baseName =
+    (fileName || normAbs.split('/').pop() || 'file').replace(/[\r\n\]]+/g, ' ').trim() || 'file'
+
+  let relPath: string | null = null
+  let isInsideProject = false
+
+  const rawRoot = (projectRootPath ?? '').replace(/[\r\n]+/g, '').trim()
+  if (rawRoot) {
+    const normRoot = rawRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (normRoot) {
+      const caseInsensitive =
+        WINDOWS_DRIVE_PREFIX_RE.test(normRoot) || WINDOWS_DRIVE_PREFIX_RE.test(normAbs)
+      const cmpAbs = caseInsensitive ? normAbs.toLowerCase() : normAbs
+      const cmpRoot = caseInsensitive ? normRoot.toLowerCase() : normRoot
+      if (cmpAbs.startsWith(`${cmpRoot}/`)) {
+        const candidate = normAbs.slice(normRoot.length + 1).replace(/^\/+/, '')
+        const segments = candidate.split('/')
+        if (candidate && !segments.some((seg) => seg === '..' || seg === '.')) {
+          relPath = candidate
+          isInsideProject = true
+        }
+      }
+    }
+  }
+
+  if (isInsideProject && relPath && !AT_TOKEN_FORBIDDEN_RE.test(relPath)) {
+    return {
+      referenceText: `@${relPath}`,
+      relPath,
+      isInsideProject: true
+    }
+  }
+
+  const safeAbs = cleanedAbs.replace(/\]/g, '')
+  return {
+    referenceText: `[Attached file: ${baseName} at ${safeAbs}]`,
+    relPath,
+    isInsideProject
+  }
+}
+
+/**
+ * Appends canonical local file path references to the composer draft without duplicating
+ * references already present in the text.
+ */
+export function appendFileReferencesToDraft(draft: string, references: readonly string[]): string {
+  const uniqueNew: string[] = []
+  const seen = new Set<string>()
+  for (const raw of references) {
+    const ref = raw.trim()
+    if (!ref || seen.has(ref)) continue
+    seen.add(ref)
+    if (draft.includes(ref)) continue
+    uniqueNew.push(ref)
+  }
+  if (uniqueNew.length === 0) return draft
+  const joined = uniqueNew.join(' ')
+  if (!draft) return `${joined} `
+  return /\s$/.test(draft) ? `${draft}${joined} ` : `${draft} ${joined} `
+}
+
+/**
+ * Classifies dropped or picked local files for PromptComposer:
+ * - Raster images <= 20MB stay in `imageFiles` (direct staging).
+ * - Raster images > 20MB stay in `oversizedImages` (preserving the strict 20MB image limit).
+ * - Non-image files (including oversized logs/CSVs/archives) degrade automatically to canonical
+ *   path references when a local path is resolvable, instead of failing with a rejection error.
+ */
+export function partitionComposerIncomingFiles<T extends ImageFileLike>(
+  files: readonly T[],
+  opts?: {
+    projectRootPath?: string | null
+    maxImageBytes?: number
+    getPathForFile?: ((file: T) => string | null | undefined) | null
+  }
+): PartitionComposerFilesResult<T> {
+  const maxImageBytes = opts?.maxImageBytes ?? MAX_IMAGE_ATTACHMENT_BYTES
+  const imageFiles: T[] = []
+  const oversizedImages: T[] = []
+  const fileReferences: LocalFileReferenceItem<T>[] = []
+  const unresolvedNonImages: T[] = []
+
+  for (const file of files) {
+    if (isAcceptedImageFile(file)) {
+      if (file.size > maxImageBytes) {
+        oversizedImages.push(file)
+      } else {
+        imageFiles.push(file)
+      }
+      continue
+    }
+
+    const bridgedPath = opts?.getPathForFile?.(file)?.trim()
+    const legacyPath = (file as T & { path?: string }).path?.trim()
+    const absPath = bridgedPath || legacyPath || ''
+
+    if (!absPath) {
+      unresolvedNonImages.push(file)
+      continue
+    }
+
+    const formatted = formatLocalFileReference(absPath, file.name, opts?.projectRootPath)
+    fileReferences.push({
+      file,
+      absPath,
+      relPath: formatted.relPath,
+      referenceText: formatted.referenceText,
+      isInsideProject: formatted.isInsideProject,
+      isOversized: file.size > maxImageBytes
+    })
+  }
+
+  return {
+    imageFiles,
+    oversizedImages,
+    fileReferences,
+    unresolvedNonImages
+  }
+}
+
+export interface PendingNextTurnModelState {
+  runningModel: string | null
+  nextModel: string | null
+}
+
+/**
+ * Tracks whether a model change made while a turn is actively streaming is pending
+ * for the next turn. Switching back to the currently running model clears the pending state.
+ */
+export function computeNextTurnModelSwitchState(input: {
+  isSending: boolean
+  currentModel: string | null
+  nextModel: string | null
+  existingPending?: PendingNextTurnModelState | null
+}): {
+  changed: boolean
+  pending: PendingNextTurnModelState | null
+  shouldNotifyNextTurn: boolean
+} {
+  if (input.currentModel === input.nextModel) {
+    return {
+      changed: false,
+      pending: input.existingPending ?? null,
+      shouldNotifyNextTurn: false
+    }
+  }
+  if (!input.isSending) {
+    return {
+      changed: true,
+      pending: null,
+      shouldNotifyNextTurn: false
+    }
+  }
+  const runningModel = input.existingPending
+    ? input.existingPending.runningModel
+    : input.currentModel
+  if (input.nextModel === runningModel) {
+    return {
+      changed: true,
+      pending: null,
+      shouldNotifyNextTurn: false
+    }
+  }
+  return {
+    changed: true,
+    pending: {
+      runningModel,
+      nextModel: input.nextModel
+    },
+    shouldNotifyNextTurn: true
+  }
+}
+
+export function formatMidTurnModelSwitchToast(targetModelLabel?: string | null): string {
+  const clean = (targetModelLabel ?? '').trim()
+  return clean
+    ? `已切换模型，将在下一回合生效（${clean}）`
+    : '已切换模型，将在下一回合生效'
+}
