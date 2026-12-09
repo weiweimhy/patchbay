@@ -1003,6 +1003,11 @@ export class WebSocketTransport implements IPatchbayTransport {
       sessionId
     )
   }
+  searchSessionMessages = (input: Parameters<IPatchbayTransport['searchSessionMessages']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['searchSessionMessages']>>>(
+      'searchSessionMessages',
+      input
+    )
   setMessageFeedback = (
     sessionId: string,
     messageId: string,

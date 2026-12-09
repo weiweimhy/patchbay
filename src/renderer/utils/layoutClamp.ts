@@ -247,6 +247,7 @@ export type GlobalShortcutAction =
   | 'toggle-right'
   | 'toggle-terminal'
   | 'focus-sidebar-search'
+  | 'open-global-search'
   | 'open-settings'
   | 'toggle-plugin-dock'
   | 'focus-workbench-files'
@@ -309,6 +310,15 @@ export function resolveGlobalShortcut(input: GlobalShortcutKeyInput): GlobalShor
       }
       return action
     }
+    if (
+      !input.inTerminal &&
+      (input.ctrlKey || input.metaKey) &&
+      input.shiftKey &&
+      !input.altKey &&
+      (input.key.toLowerCase() === 'f' || input.code === 'KeyF')
+    ) {
+      return 'open-global-search'
+    }
     return null
   }
 
@@ -326,6 +336,9 @@ export function resolveGlobalShortcut(input: GlobalShortcutKeyInput): GlobalShor
   }
 
   const mod = input.ctrlKey || input.metaKey
+  if (mod && input.shiftKey && !input.altKey && !input.inTerminal && (key === 'f' || input.code === 'KeyF')) {
+    return 'open-global-search'
+  }
   if (!mod || input.altKey || input.shiftKey) return null
 
   if (key === ',') {

@@ -102,6 +102,8 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getSessionMessages = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionMessages']>>('getSessionMessages', sessionId)
+  searchSessionMessages = (input: Parameters<IPatchbayTransport['searchSessionMessages']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['searchSessionMessages']>>('searchSessionMessages', input)
   setMessageFeedback = (
     sessionId: string,
     messageId: string,

@@ -85,6 +85,8 @@ import type {
   SessionBatchAction,
   SessionGroup,
   SessionLineage,
+  SessionMessageSearchQuery,
+  SessionMessageSearchResult,
   SessionRecoverableError,
   SessionRuntimeInfo,
   SessionRuntimeState,
@@ -151,6 +153,7 @@ import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
 import { CodexQuotaService } from './CodexQuotaService'
 import { ComposerCatalogService } from './ComposerCatalogService'
 import { SessionMessageStore } from './SessionMessageStore'
+import { SessionSearchService } from './SessionSearchService'
 import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
 
 export interface PatchbayCoreOptions {
@@ -318,6 +321,7 @@ export class PatchbayCore {
   public readonly autoCompact: AutoCompactService
   public readonly ttl: TtlCleanupService
   public readonly messageStore: SessionMessageStore
+  public readonly sessionSearch: SessionSearchService
   public readonly events: EventRingBuffer
   public readonly handoffs: HandoffStore
   public readonly handoffPack: HandoffPackService
@@ -389,6 +393,7 @@ export class PatchbayCore {
     this.autoCompact = new AutoCompactService(this.paths)
     this.ttl = new TtlCleanupService(this.paths, this.repo)
     this.messageStore = new SessionMessageStore(this.paths)
+    this.sessionSearch = new SessionSearchService(this.paths, this.repo)
     this.events = new EventRingBuffer(500)
     this.handoffs = new HandoffStore(this.paths)
     this.handoffPack = new HandoffPackService({
@@ -1034,6 +1039,7 @@ export class PatchbayCore {
       this.coldStartInterruptedSessions.delete(id)
       this.recoverableErrorsBySession.delete(id)
       this.repo.deleteSession(id)
+      this.sessionSearch.invalidateSession(id)
       fs.rmSync(this.paths.sessionMessagesPath(id), { force: true })
       this.modelsBySession.delete(id)
       this.rateLimitBySession.delete(id)
@@ -1047,6 +1053,11 @@ export class PatchbayCore {
   getSessionMessages(sessionId: string): ChatMessage[] {
     if (!this.repo.getSession(sessionId)) return []
     return this.messageStore.readMessages(sessionId)
+  }
+
+  searchSessionMessages(input: SessionMessageSearchQuery): SessionMessageSearchResult {
+    this.assertNotClosing()
+    return this.sessionSearch.search(input)
   }
 
   setMessageFeedback(
@@ -2833,6 +2844,7 @@ export class PatchbayCore {
       this.recoverableErrorsBySession.clear()
       this.resolvedApprovals.clear()
       this.modeVersionBySession.clear()
+      this.sessionSearch.clearCache()
       const refreshedSettings = this.settings.get()
       for (const listener of this.settingsListeners) {
         try {

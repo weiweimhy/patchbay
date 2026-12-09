@@ -7,7 +7,7 @@ import type {
 } from '@shared/gateway'
 
 const readOnly = new Set([
-  'probeEnvironment', 'listEngineModels', 'getComposerCatalog', 'getSettings', 'getWorkspace', 'getSessionMessages', 'getSessionRuntime',
+  'probeEnvironment', 'listEngineModels', 'getComposerCatalog', 'getSettings', 'getWorkspace', 'getSessionMessages', 'searchSessionMessages', 'getSessionRuntime',
   'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
   'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats',
@@ -71,8 +71,35 @@ interface Verdict {
   args: unknown[]
   code?: 'REMOTE_POLICY_DENIED'
 }
+const REMOTE_SEARCH_MAX_QUERY_LENGTH = 500
+const REMOTE_SEARCH_MAX_LIMIT = 50
+const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_MAX = 20
+const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000
+
+export interface RemotePolicyGuardOptions {
+  maxAuditFileBytes?: number
+  searchRateLimitMax?: number
+  searchRateLimitWindowMs?: number
+  now?: () => number
+}
+
 export class RemotePolicyGuard {
-  constructor(private readonly paths: PatchbayPaths, private readonly options: { maxAuditFileBytes?: number } = {}) {}
+  private readonly searchRequestTimestamps: number[] = []
+  constructor(private readonly paths: PatchbayPaths, private readonly options: RemotePolicyGuardOptions = {}) {}
+
+  private allowSearchRate(): boolean {
+    const now = this.options.now ? this.options.now() : Date.now()
+    const windowMs = Math.max(100, this.options.searchRateLimitWindowMs ?? REMOTE_SEARCH_DEFAULT_RATE_LIMIT_WINDOW_MS)
+    const maxReq = Math.max(1, this.options.searchRateLimitMax ?? REMOTE_SEARCH_DEFAULT_RATE_LIMIT_MAX)
+    while (this.searchRequestTimestamps.length > 0 && now - this.searchRequestTimestamps[0]! >= windowMs) {
+      this.searchRequestTimestamps.shift()
+    }
+    if (this.searchRequestTimestamps.length >= maxReq) {
+      return false
+    }
+    this.searchRequestTimestamps.push(now)
+    return true
+  }
 
   canSubscribeTerminal(config: RemoteGatewayConfig, deviceKind: RemoteDeviceKind): boolean {
     return config.allowRemoteTerminal === true && deviceKind === 'remote-desktop'
@@ -106,6 +133,50 @@ export class RemotePolicyGuard {
         ) {
           return deny('L0')
         }
+      }
+      // Guard cross-session search query length, schema & rate limits on remote clients.
+      if (method === 'searchSessionMessages') {
+        if (!record(input) || typeof input.query !== 'string') return deny('L0')
+        const trimmed = input.query.trim()
+        if (trimmed.length > REMOTE_SEARCH_MAX_QUERY_LENGTH) return deny('L0')
+        if (
+          input.projectId != null &&
+          (typeof input.projectId !== 'string' || input.projectId.length > 128)
+        ) {
+          return deny('L0')
+        }
+        if (input.engine != null && input.engine !== 'agy' && input.engine !== 'codex') {
+          return deny('L0')
+        }
+        if (
+          input.limit != null &&
+          (typeof input.limit !== 'number' || !Number.isFinite(input.limit) || input.limit <= 0)
+        ) {
+          return deny('L0')
+        }
+        if (input.includeSideChats != null && typeof input.includeSideChats !== 'boolean') {
+          return deny('L0')
+        }
+        if (input.includeArchived != null && typeof input.includeArchived !== 'boolean') {
+          return deny('L0')
+        }
+        if (!this.allowSearchRate()) {
+          return deny('L0')
+        }
+        const safeLimit =
+          typeof input.limit === 'number'
+            ? Math.max(1, Math.min(REMOTE_SEARCH_MAX_LIMIT, Math.floor(input.limit)))
+            : REMOTE_SEARCH_MAX_LIMIT
+        return allow('L0', [
+          {
+            query: trimmed,
+            ...(input.projectId != null ? { projectId: input.projectId } : {}),
+            ...(input.engine != null ? { engine: input.engine } : {}),
+            limit: safeLimit,
+            ...(input.includeSideChats != null ? { includeSideChats: input.includeSideChats } : {}),
+            ...(input.includeArchived != null ? { includeArchived: input.includeArchived } : {})
+          }
+        ])
       }
       // Enforce host TTL cache for remote quota queries to prevent forced CLI probe spam.
       if (method === 'getEngineQuotas') return allow('L0', [])

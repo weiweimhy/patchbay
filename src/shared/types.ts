@@ -1054,3 +1054,46 @@ export interface DiffReviewDispatchResult {
     | 'send-failed'
   message?: string
 }
+
+// ---------------- Cross-Session Global Full-Text Search (P9.2a) ----------------
+
+export type SessionSearchMatchedField = 'content' | 'thinking' | 'toolCalls' | 'steps'
+
+export interface SessionMessageSearchQuery {
+  query: string
+  projectId?: string | null
+  engine?: EngineId | null
+  limit?: number
+  includeSideChats?: boolean
+  includeArchived?: boolean
+}
+
+export interface SessionMessageSearchHit {
+  sessionId: string
+  projectId: string
+  projectName: string
+  sessionTitle: string
+  engine: EngineId
+  archived: boolean
+  messageIndex: number
+  messageId: string
+  role: ChatMessage['role']
+  timestamp: number
+  snippet: string
+  matchStart: number
+  matchEnd: number
+  matchRanges?: Array<{ start: number; end: number }>
+  matchedField: SessionSearchMatchedField
+}
+
+export interface SessionMessageSearchResult {
+  query: string
+  hits: SessionMessageSearchHit[]
+  totalMatches: number
+  truncated: boolean
+  scannedSessions: number
+  cacheHits: number
+  streamedColdSessions: number
+  skippedCorruptSessions: number
+  durationMs: number
+}

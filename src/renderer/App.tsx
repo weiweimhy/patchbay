@@ -9,6 +9,7 @@ import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
 import { DetachedWorkbenchShell } from './components/DetachedWorkbenchShell'
 import { GlobalPluginDock } from './components/GlobalPluginDock'
+import { GlobalSessionSearchModal } from './components/GlobalSessionSearchModal'
 import { LeftSidebar } from './components/LeftSidebar'
 import { OnboardingWizardModal } from './components/OnboardingWizardModal'
 import { RemoteHostConnectView, RemoteHostStatusBar } from './components/RemoteHostConnectView'
@@ -67,10 +68,12 @@ import {
 import { getModalEscapeStackSize } from './utils/modalEscapeStack'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
 import { diffReviewCommentsStore } from './utils/diffReviewCommentsStore'
+import { useGlobalSearchStore } from './utils/globalSearchStore'
 
 function hasBlockingModalOpen(): boolean {
   if (getModalEscapeStackSize() > 0) return true
   if (useDialogStore.getState().active) return true
+  if (useGlobalSearchStore.getState().open) return true
   const ws = useWorkspaceStore.getState()
   if (ws.settingsOpen || ws.usageReportOpen || ws.cliHistoryImportOpen) return true
   if (useRemoteHostStore.getState().connectViewOpen) return true
@@ -293,6 +296,10 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         return
       }
 
+      if (action === 'open-global-search' && Boolean(target?.closest?.('.terminal-panel'))) {
+        return
+      }
+
       e.preventDefault()
 
       const resolveTargetProjectId = (): string | null => {
@@ -301,7 +308,10 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         return activeSession?.projectId ?? ws.selectedProjectId ?? null
       }
 
-      if (action === 'toggle-left') {
+      if (action === 'open-global-search') {
+        e.stopPropagation()
+        useGlobalSearchStore.getState().openModal()
+      } else if (action === 'toggle-left') {
         toggleLeftCollapsed()
       } else if (action === 'toggle-terminal') {
         const wsHasProjects = useWorkspaceStore.getState().projects.length > 0
@@ -972,6 +982,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <SettingsModal />
       <UsageReportModal />
       <CliHistoryImportModal />
+      <GlobalSessionSearchModal />
       {isLocalElectron && <RemoteHostConnectView />}
       {sharedGlobalHosts}
     </div>

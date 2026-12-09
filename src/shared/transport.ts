@@ -67,6 +67,8 @@ import type {
   SessionBatchAction,
   SessionGroup,
   SessionLineage,
+  SessionMessageSearchQuery,
+  SessionMessageSearchResult,
   SessionRuntimeInfo,
   SessionRuntimeState,
   SessionUsageSummary,
@@ -186,6 +188,7 @@ export interface IPatchbayTransport {
 
   // Agent Conversation, Messages, Approvals, Usage, Export, Auto-Compact
   getSessionMessages(sessionId: string): Promise<ChatMessage[]>
+  searchSessionMessages(input: SessionMessageSearchQuery): Promise<SessionMessageSearchResult>
   setMessageFeedback(
     sessionId: string,
     messageId: string,

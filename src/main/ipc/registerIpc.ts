@@ -51,6 +51,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'batchSessions',
   'deleteSession',
   'getSessionMessages',
+  'searchSessionMessages',
   'setMessageFeedback',
   'getSessionRuntime',
   'getSessionUsageSummary',

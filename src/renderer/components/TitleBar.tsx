@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo } from 'react'
-import { ArrowUpLeft, PanelLeft, PanelRight, Plug, ShieldAlert } from 'lucide-react'
+import { ArrowUpLeft, PanelLeft, PanelRight, Plug, Search, ShieldAlert } from 'lucide-react'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
   formatShortcutDisplay,
@@ -15,6 +15,7 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
+import { useGlobalSearchStore } from '../utils/globalSearchStore'
 import { isSideChatSession } from '../utils/chatSelectionHelpers'
 import {
   detectTitleBarPlatformMode,
@@ -143,6 +144,10 @@ export const TitleBar: React.FC = () => {
     ? formatShortcutDisplay(shortcuts.togglePluginDock, platformHint)
     : formatAltShortcut('P', platformHint)
 
+  const globalSearchShortcut = formatShortcutDisplay('Ctrl+Shift+F', platformHint)
+  const globalSearchLabel = `跨会话全局搜索 (${globalSearchShortcut})`
+  const openGlobalSearch = useGlobalSearchStore((s) => s.openModal)
+
   const leftToggleLabel = leftCollapsed
     ? `展开左侧项目栏 (${leftShortcut})`
     : `收起左侧项目栏 (${leftShortcut})`
@@ -229,6 +234,17 @@ export const TitleBar: React.FC = () => {
             <span>{pendingApprovals.totalCount} 待审批</span>
           </button>
         )}
+
+        <button
+          type="button"
+          className="icon-btn titlebar-btn titlebar-search-btn"
+          title={globalSearchLabel}
+          aria-label={globalSearchLabel}
+          data-testid="titlebar-global-search-btn"
+          onClick={() => openGlobalSearch()}
+        >
+          <Search size={14} strokeWidth={1.85} />
+        </button>
 
         <button
           type="button"

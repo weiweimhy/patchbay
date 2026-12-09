@@ -137,6 +137,7 @@ import {
   summarizeToolCall
 } from '../utils/chatProcessSummary'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
+import { resolveJumpTargetMessage, useGlobalSearchStore } from '../utils/globalSearchStore'
 import {
   formatCollapsibleOutput,
   TOOL_ARGS_COLLAPSE_CHARS,
@@ -3621,10 +3622,14 @@ export const ChatPane: React.FC = () => {
     cancelScrollAnimations()
     resetMessageMeasurements()
     lastScrollTopRef.current = 0
+    const pendingGlobalJump = useGlobalSearchStore.getState().pendingJump
     const savedAnchor = activeSessionId
       ? scrollAnchorBySessionRef.current.get(activeSessionId)
       : undefined
-    if (activeSessionId && savedAnchor && !savedAnchor.atBottom) {
+    if (activeSessionId && pendingGlobalJump && pendingGlobalJump.sessionId === activeSessionId) {
+      isNearBottomRef.current = false
+      pendingRestoreSessionRef.current = null
+    } else if (activeSessionId && savedAnchor && !savedAnchor.atBottom) {
       isNearBottomRef.current = false
       pendingRestoreSessionRef.current = activeSessionId
     } else {
@@ -3709,6 +3714,10 @@ export const ChatPane: React.FC = () => {
     const el = scrollRef.current
     if (!el) return
     if (activeSessionId && pendingRestoreSessionRef.current === activeSessionId) {
+      return
+    }
+    const pendingGlobalJumpNow = useGlobalSearchStore.getState().pendingJump
+    if (activeSessionId && pendingGlobalJumpNow && pendingGlobalJumpNow.sessionId === activeSessionId) {
       return
     }
     if (isNearBottomRef.current) {
@@ -4009,6 +4018,64 @@ export const ChatPane: React.FC = () => {
     },
     [jumpToMessageIndex, searchMatches]
   )
+
+  const pendingGlobalSearchJump = useGlobalSearchStore((s) => s.pendingJump)
+  const consumeGlobalSearchJump = useGlobalSearchStore((s) => s.consumeJump)
+  const globalSearchJumpRafRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (globalSearchJumpRafRef.current !== null) {
+        window.cancelAnimationFrame(globalSearchJumpRafRef.current)
+        globalSearchJumpRafRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!activeSessionId || !pendingGlobalSearchJump) return
+    if (pendingGlobalSearchJump.sessionId !== activeSessionId) return
+    if (messages.length === 0) return
+
+    const resolved = resolveJumpTargetMessage(messages, pendingGlobalSearchJump)
+    if (!resolved) {
+      consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
+      return
+    }
+
+    if (pendingGlobalSearchJump.matchedField === 'thinking') {
+      setFoldStateByMsgId((prev) =>
+        updateMessageFoldStateMap(prev, resolved.messageId, { thinkingOpen: true })
+      )
+    } else if (pendingGlobalSearchJump.matchedField === 'toolCalls') {
+      setFoldStateByMsgId((prev) =>
+        updateMessageFoldStateMap(prev, resolved.messageId, {
+          toolsOpen: true,
+          showSucceededTools: true
+        })
+      )
+    } else if (pendingGlobalSearchJump.matchedField === 'steps') {
+      setFoldStateByMsgId((prev) =>
+        updateMessageFoldStateMap(prev, resolved.messageId, { stepsOpen: true })
+      )
+    }
+
+    const targetNonce = pendingGlobalSearchJump.nonce
+    if (globalSearchJumpRafRef.current !== null) {
+      window.cancelAnimationFrame(globalSearchJumpRafRef.current)
+    }
+    globalSearchJumpRafRef.current = window.requestAnimationFrame(() => {
+      globalSearchJumpRafRef.current = null
+      jumpToMessageIndex(resolved.messageIndex, resolved.messageId, 'center', false)
+      consumeGlobalSearchJump(targetNonce)
+    })
+  }, [
+    activeSessionId,
+    messages,
+    pendingGlobalSearchJump,
+    consumeGlobalSearchJump,
+    jumpToMessageIndex
+  ])
 
   const handleSelectOutlineTurn = useCallback(
     (item: TurnOutlineItem) => {
