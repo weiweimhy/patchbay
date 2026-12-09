@@ -1414,6 +1414,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       throw err
     } finally {
+      this.cancelPendingTurnRequests(runtime)
       runtime.startingTurnPromise = undefined
       runtime.activeTurnId = null
       runtime.activeTurnForceApproval = false
@@ -1584,10 +1585,40 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.callbacks.onEvent(sessionId, { type: 'questions.updated', questions: [] })
   }
 
+  private cancelPendingTurnRequests(runtime: CodexSessionRuntime): void {
+    const pendingApprovals = [...runtime.approvals.values()]
+    runtime.approvals.clear()
+    const pendingInputs = [...runtime.pendingUserInputs.values()]
+    runtime.pendingUserInputs.clear()
+    if (!runtime.client.isRunning()) return
+    for (const pending of pendingApprovals) {
+      if (pending.method === 'item/permissions/requestApproval') {
+        const resp: PermissionsRequestApprovalResponse = { permissions: {}, scope: 'turn' }
+        runtime.client.respond(pending.rpcId, resp)
+      } else if (pending.method === 'execCommandApproval' || pending.method === 'applyPatchApproval') {
+        const legacyDecision: ReviewDecision = {
+          denied: { rejection: '回合已中止或结束，挂起审批已自动拒绝' }
+        }
+        runtime.client.respond(pending.rpcId, { decision: legacyDecision })
+      } else {
+        runtime.client.respond(pending.rpcId, { decision: 'decline' })
+      }
+    }
+    for (const pending of pendingInputs) {
+      const formatted: ToolRequestUserInputResponse = { answers: {} }
+      for (const qId of pending.questionIds) {
+        formatted.answers[qId] = { answers: [] }
+      }
+      runtime.client.respond(pending.rpcId, formatted)
+    }
+  }
+
   async abortTurn(sessionId: string): Promise<void> {
     this.abortRequested.add(sessionId)
     const runtime = this.sessions.get(sessionId)
-    if (!runtime || !runtime.client.isRunning() || !runtime.activeTurnId) return
+    if (!runtime) return
+    this.cancelPendingTurnRequests(runtime)
+    if (!runtime.client.isRunning() || !runtime.activeTurnId) return
     try {
       await runtime.client.request(
         'turn/interrupt',
@@ -1816,6 +1847,19 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     this.retireRuntime(runtime, '会话已关闭')
     await runtime.client.kill()
     this.clients.delete(runtime.client)
+  }
+
+  /**
+   * Closes all currently tracked sessions (idle or starting) without permanently marking the adapter disposed.
+   * Used during hot backup restore so future turns never reuse pre-restore CLI processes or external threads.
+   */
+  async closeAllSessions(): Promise<void> {
+    const sessionIds = new Set<string>([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])
+    await Promise.allSettled([...sessionIds].map((sid) => this.closeSession(sid)))
   }
 
   async disposeAll(): Promise<void> {
@@ -2158,18 +2202,22 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         runtime.turnUsageByTurnId.delete(turnId)
         runtime.toolMutations?.clear()
         this.clearTurnReviewState(runtime)
+        this.cancelPendingTurnRequests(runtime)
         runtime.activeTurnId = null
         runtime.client.stopHeartbeat()
-        runtime.callbacks.onEvent(runtime.sessionId, {
-          type: 'turn.completed',
-          turnId,
-          usage: completedUsage,
-          stopReason
-        })
         const resolve = runtime.pendingTurnResolve
         runtime.pendingTurnResolve = undefined
         runtime.pendingTurnReject = undefined
-        resolve?.()
+        try {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'turn.completed',
+            turnId,
+            usage: completedUsage,
+            stopReason
+          })
+        } finally {
+          resolve?.()
+        }
         break
       }
       default:

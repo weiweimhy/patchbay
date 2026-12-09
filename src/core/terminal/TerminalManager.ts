@@ -201,6 +201,12 @@ export class TerminalManager {
       .sort((a, b) => a.createdAt - b.createdAt)
   }
 
+  listAll(): TerminalTabInfo[] {
+    return [...this.instances.values()]
+      .map((inst) => ({ ...inst.info }))
+      .sort((a, b) => a.createdAt - b.createdAt)
+  }
+
   create(
     projectId: string,
     cwd: string,

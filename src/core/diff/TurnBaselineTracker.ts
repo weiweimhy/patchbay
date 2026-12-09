@@ -14,6 +14,11 @@ export interface TurnBeginOptions {
    * turns without any mutating tool evidence will not attribute external workspace changes.
    */
   requireToolEvidence?: boolean
+  /**
+   * Unique ownership token for this turn so delayed cleanup from an earlier turn
+   * can never interrupt or tear down a newer turn's baseline origin.
+   */
+  turnToken?: string
 }
 
 export interface TurnDiscoverOptions {
@@ -22,6 +27,11 @@ export interface TurnDiscoverOptions {
    * workspace discovery even if no mutating `tool.call` event arrived before interruption.
    */
   allowUnverifiedFallback?: boolean
+  /**
+   * Optional ownership token; when provided, discovery is ignored if the session's active
+   * origin belongs to a different turn.
+   */
+  turnToken?: string
 }
 
 interface DirtyPreimage {
@@ -38,6 +48,7 @@ interface RecordedTurnBaseline {
 }
 
 interface TurnOrigin {
+  turnToken: string | null
   project: Project
   files: Map<string, string>
   complete: boolean
@@ -194,6 +205,7 @@ async function collectFilesUnderDirAsync(
 
 export class TurnBaselineTracker {
   private readonly origins = new Map<string, TurnOrigin>()
+  private readonly activeTokens = new Map<string, string | null>()
   private readonly activeSessionsByProject = new Map<string, Set<string>>()
   private readonly discoverQueues = new Map<string, Promise<void>>()
 
@@ -263,6 +275,7 @@ export class TurnBaselineTracker {
     cancelled: () => boolean,
     opts?: TurnBeginOptions
   ): Promise<void> {
+    const turnToken = opts?.turnToken ?? null
     let activeSet = this.activeSessionsByProject.get(project.id)
     if (!activeSet) {
       activeSet = new Set()
@@ -270,8 +283,17 @@ export class TurnBaselineTracker {
     }
 
     activeSet.add(id)
+    this.activeTokens.set(id, turnToken)
+
+    const removeIfStillOwner = () => {
+      if (this.activeTokens.get(id) === turnToken) {
+        this.activeTokens.delete(id)
+        this.removeActive(project.id, id)
+      }
+    }
 
     const origin: TurnOrigin = {
+      turnToken,
       project,
       files: new Map(),
       complete: false,
@@ -335,7 +357,7 @@ export class TurnBaselineTracker {
         this.origins.set(id, origin)
         linkOverlappingSiblings()
       } else {
-        this.removeActive(project.id, id)
+        removeIfStillOwner()
       }
       return
     }
@@ -343,12 +365,12 @@ export class TurnBaselineTracker {
     try {
       origin.head = project.vcsType === 'git' ? await this.vcs.gitHead(project.rootPath) : null
       if (cancelled()) {
-        this.removeActive(project.id, id)
+        removeIfStillOwner()
         return
       }
       const changes = await this.vcs.getStatus(project.rootPath, project.vcsType)
       if (cancelled()) {
-        this.removeActive(project.id, id)
+        removeIfStillOwner()
         return
       }
       origin.reliableStatus = true
@@ -359,7 +381,7 @@ export class TurnBaselineTracker {
         for (const file of [change.relPath, change.origPath]) {
           if (!file) continue
           if (cancelled()) {
-            this.removeActive(project.id, id)
+            removeIfStillOwner()
             return
           }
           try {
@@ -376,7 +398,7 @@ export class TurnBaselineTracker {
                 entryStat = null
               }
               if (cancelled()) {
-                this.removeActive(project.id, id)
+                removeIfStillOwner()
                 return
               }
               if (entryStat?.isDirectory()) {
@@ -390,7 +412,7 @@ export class TurnBaselineTracker {
                 if (!scan.complete) origin.svnUnversionedComplete = false
                 for (const subRel of scan.files) {
                   if (cancelled()) {
-                    this.removeActive(project.id, id)
+                    removeIfStillOwner()
                     return
                   }
                   origin.svnUnversionedFiles.add(subRel)
@@ -399,7 +421,7 @@ export class TurnBaselineTracker {
                   if (this.baselines.hasPendingRecord(id, subRel)) continue
                   const pre = await this.capturePreimage(project.rootPath, subRel, cancelled, budget)
                   if (cancelled()) {
-                    this.removeActive(project.id, id)
+                    removeIfStillOwner()
                     return
                   }
                   if (pre) {
@@ -415,7 +437,7 @@ export class TurnBaselineTracker {
 
             const pre = await this.capturePreimage(project.rootPath, relPath, cancelled, budget)
             if (cancelled()) {
-              this.removeActive(project.id, id)
+              removeIfStillOwner()
               return
             }
             if (pre) {
@@ -434,12 +456,25 @@ export class TurnBaselineTracker {
       this.origins.set(id, origin)
       linkOverlappingSiblings()
     } else {
-      this.removeActive(project.id, id)
+      removeIfStillOwner()
     }
   }
 
-  recordToolActivity(id: string, scope: ToolMutationScope): void {
+  private getMatchingOrigin(id: string, turnToken?: string): TurnOrigin | null {
     const origin = this.origins.get(id)
+    if (!origin) return null
+    if (turnToken !== undefined && origin.turnToken !== turnToken) return null
+    return origin
+  }
+
+  hasActiveTurnToken(id: string, turnToken: string): boolean {
+    const origin = this.origins.get(id)
+    if (origin && origin.turnToken === turnToken) return true
+    return this.activeTokens.get(id) === turnToken
+  }
+
+  recordToolActivity(id: string, scope: ToolMutationScope, turnToken?: string): void {
+    const origin = this.getMatchingOrigin(id, turnToken)
     if (!origin) return
     origin.sawToolActivity = true
     if (scope.kind === 'none') return
@@ -471,8 +506,8 @@ export class TurnBaselineTracker {
     }
   }
 
-  markInterrupted(id: string): void {
-    const origin = this.origins.get(id)
+  markInterrupted(id: string, turnToken?: string): void {
+    const origin = this.getMatchingOrigin(id, turnToken)
     if (!origin) return
     origin.fallbackBroadAllowed = true
     this.propagateBroadOverlapToSiblings(origin)
@@ -554,8 +589,11 @@ export class TurnBaselineTracker {
   }
 
   discover(id: string, opts?: TurnDiscoverOptions): void | Promise<void> {
-    const origin = this.origins.get(id)
-    if (!origin) return this.discoverQueues.get(id)
+    const origin = this.getMatchingOrigin(id, opts?.turnToken)
+    if (!origin) {
+      if (opts?.turnToken !== undefined) return undefined
+      return this.discoverQueues.get(id)
+    }
     if (opts?.allowUnverifiedFallback) {
       origin.fallbackBroadAllowed = true
       this.propagateBroadOverlapToSiblings(origin)
@@ -880,8 +918,15 @@ export class TurnBaselineTracker {
     }
   }
 
-  end(id: string): void {
+  end(id: string, turnToken?: string): void {
     const origin = this.origins.get(id)
+    if (turnToken !== undefined) {
+      if (origin) {
+        if (origin.turnToken !== turnToken) return
+      } else if (this.activeTokens.get(id) !== turnToken) {
+        return
+      }
+    }
     if (origin) {
       this.removeActive(origin.project.id, id)
     } else {
@@ -889,8 +934,18 @@ export class TurnBaselineTracker {
         if (set.delete(id) && set.size === 0) this.activeSessionsByProject.delete(projId)
       }
     }
+    if (turnToken === undefined || this.activeTokens.get(id) === turnToken) {
+      this.activeTokens.delete(id)
+    }
     this.origins.delete(id)
     this.discoverQueues.delete(id)
+  }
+
+  dispose(): void {
+    this.origins.clear()
+    this.activeTokens.clear()
+    this.activeSessionsByProject.clear()
+    this.discoverQueues.clear()
   }
 
   private removeActive(projectId: string, sessionId: string): void {

@@ -53,4 +53,9 @@ export class EventRingBuffer {
     this.bufferBySession.delete(sessionId)
     this.seqBySession.delete(sessionId)
   }
+
+  clearAll(): void {
+    this.bufferBySession.clear()
+    this.seqBySession.clear()
+  }
 }

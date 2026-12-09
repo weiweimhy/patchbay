@@ -17,6 +17,53 @@ interface DirFileEntry {
   mtimeMs: number
 }
 
+function normalizeComparablePath(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function collectReferencedAttachmentPaths(messagesPath: string): Set<string> {
+  const referenced = new Set<string>()
+  if (!fs.existsSync(messagesPath)) return referenced
+  try {
+    const raw = fs.readFileSync(messagesPath, 'utf8')
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return referenced
+    for (const msg of parsed) {
+      if (!msg || typeof msg !== 'object') continue
+      const attachments = (msg as { attachments?: unknown }).attachments
+      if (!Array.isArray(attachments)) continue
+      for (const att of attachments) {
+        if (!att || typeof att !== 'object') continue
+        const absPath = (att as { absPath?: unknown }).absPath
+        if (typeof absPath === 'string' && absPath.trim()) {
+          referenced.add(normalizeComparablePath(absPath))
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable or corrupt messages.json
+  }
+  return referenced
+}
+
+function pruneEmptyDirsBottomUp(rootDir: string, removeRootIfEmpty: boolean): void {
+  if (!fs.existsSync(rootDir)) return
+  try {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        pruneEmptyDirsBottomUp(path.join(rootDir, entry.name), true)
+      }
+    }
+    if (removeRootIfEmpty && fs.readdirSync(rootDir).length === 0) {
+      fs.rmdirSync(rootDir)
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
 function walkFiles(dirPath: string): DirFileEntry[] {
   if (!fs.existsSync(dirPath)) return []
   const result: DirFileEntry[] = []
@@ -115,11 +162,22 @@ export class TtlCleanupService {
    */
   runCleanup(
     policy: TtlPolicyConfig,
-    options?: { now?: number; forceTmpAndTrash?: boolean }
+    options?: {
+      now?: number
+      forceTmpAndTrash?: boolean
+      activeSessionIds?: ReadonlySet<string>
+    }
   ): TtlCleanupResult {
     const now = options?.now ?? Date.now()
     const sessions = this.repo.listSessions()
     const sessionById = new Map(sessions.map((s) => [s.id, s]))
+    const isSessionActive = (session: { id: string; status: string } | undefined): boolean =>
+      Boolean(
+        session &&
+          (options?.activeSessionIds?.has(session.id) ||
+            session.status === 'running' ||
+            session.status === 'waiting-approval')
+      )
 
     let removedFiles = 0
     let freedBytes = 0
@@ -164,56 +222,75 @@ export class TtlCleanupService {
           continue
         }
 
+        const sessionIsActive = isSessionActive(session)
         const lastActive = session?.lastActiveAt ?? 0
         const sessionAgeDays = lastActive > 0 ? (now - lastActive) / MS_PER_DAY : 999
 
-        // 1. tmp/ and trash/ -> 7 days (or force)
-        for (const sub of ['tmp', 'trash']) {
+        // 1. tmp/ and trash/ -> 7 days (or force). Active sessions never lose tmp/;
+        //    non-expired tmp/ attachments referenced by persisted messages are preserved during forceTmpAndTrash.
+        const referencedTmpPaths =
+          options?.forceTmpAndTrash && session && !sessionIsActive
+            ? collectReferencedAttachmentPaths(this.paths.sessionMessagesPath(session.id))
+            : null
+        for (const sub of ['tmp', 'trash'] as const) {
+          if (sub === 'tmp' && sessionIsActive) continue
           for (const f of walkFiles(path.join(sRoot, sub))) {
             const ageDays = Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY)
-            if (options?.forceTmpAndTrash || ageDays >= policy.tmpAndTrashDays) {
+            const expired = ageDays >= policy.tmpAndTrashDays
+            if (
+              !expired &&
+              sub === 'tmp' &&
+              referencedTmpPaths &&
+              referencedTmpPaths.has(normalizeComparablePath(f.absPath))
+            ) {
+              continue
+            }
+            if (options?.forceTmpAndTrash || expired) {
               removeFile(f)
             }
           }
         }
 
-        // 2. baselines/ -> accepted: 7 days; pending: warn >= 12 days, clean >= 14 days
-        const baselines = session ? this.repo.listDiffBaselines(session.id) : []
-        const hasPending = baselines.some(
-          (b) => b.status === 'modified' || b.status === 'added' || b.status === 'deleted'
-        )
-        const baselineFiles = walkFiles(path.join(sRoot, 'baselines'))
-        const pruneDbBaselineByBlob = (blobPath: string): void => {
-          if (!session) return
-          for (const rec of baselines) {
-            if (rec.baselineBlobPath && path.resolve(rec.baselineBlobPath) === path.resolve(blobPath)) {
-              this.repo.deleteDiffBaseline(session.id, rec.relPath)
-            }
-          }
-        }
-        if (baselineFiles.length > 0) {
-          if (!hasPending) {
-            for (const f of baselineFiles) {
-              const ageDays = Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY)
-              if (ageDays >= policy.acceptedBaselinesDays) {
-                if (removeFile(f)) pruneDbBaselineByBlob(f.absPath)
+        // 2. baselines/ -> accepted: 7 days; pending: warn >= 12 days, clean >= 14 days (skipped for active sessions)
+        if (!sessionIsActive) {
+          const baselines = session ? this.repo.listDiffBaselines(session.id) : []
+          const hasPending = baselines.some(
+            (b) => b.status === 'modified' || b.status === 'added' || b.status === 'deleted'
+          )
+          const baselineFiles = walkFiles(path.join(sRoot, 'baselines'))
+          const pruneDbBaselineByBlob = (blobPath: string): void => {
+            if (!session) return
+            const targetKey = normalizeComparablePath(blobPath)
+            for (const rec of baselines) {
+              if (rec.baselineBlobPath && normalizeComparablePath(rec.baselineBlobPath) === targetKey) {
+                this.repo.deleteDiffBaseline(session.id, rec.relPath)
               }
             }
-          } else {
-            if (
-              session &&
-              sessionAgeDays >= Math.max(1, policy.pendingBaselinesDays - 2) &&
-              sessionAgeDays < policy.pendingBaselinesDays
-            ) {
-              pendingBaselineWarnings.push({
-                sessionId: session.id,
-                title: session.title,
-                ageDays: Math.floor(sessionAgeDays)
-              })
-            }
-            if (sessionAgeDays >= policy.pendingBaselinesDays) {
+          }
+          if (baselineFiles.length > 0) {
+            if (!hasPending) {
               for (const f of baselineFiles) {
-                if (removeFile(f)) pruneDbBaselineByBlob(f.absPath)
+                const ageDays = Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY)
+                if (ageDays >= policy.acceptedBaselinesDays) {
+                  if (removeFile(f)) pruneDbBaselineByBlob(f.absPath)
+                }
+              }
+            } else {
+              if (
+                session &&
+                sessionAgeDays >= Math.max(1, policy.pendingBaselinesDays - 2) &&
+                sessionAgeDays < policy.pendingBaselinesDays
+              ) {
+                pendingBaselineWarnings.push({
+                  sessionId: session.id,
+                  title: session.title,
+                  ageDays: Math.floor(sessionAgeDays)
+                })
+              }
+              if (sessionAgeDays >= policy.pendingBaselinesDays) {
+                for (const f of baselineFiles) {
+                  if (removeFile(f)) pruneDbBaselineByBlob(f.absPath)
+                }
               }
             }
           }
@@ -231,36 +308,70 @@ export class TtlCleanupService {
       }
     }
 
-    // 4. 2GB LRU fallback across non-exempt sessions (only tmp/trash/baselines/checkpoints/handoff, never usage_records)
+    // 4. 2GB LRU fallback (only tmp/trash/baselines/checkpoints/handoff & orphan/_vcs_trash, never usage_records):
+    //    Priority 1: orphan session dirs & _vcs_trash (oldest mtime first)
+    //    Priority 2: non-exempt, non-active DB sessions (oldest lastActiveAt first)
     let lruEvictedBytes = 0
     const statsAfter = this.getCacheStats(policy)
     if (statsAfter.totalBytes > policy.maxDiskBytes) {
       let excess = statsAfter.totalBytes - policy.maxDiskBytes
-      const evictableSessions = sessions
-        .filter((s) => !s.pinned && !s.neverExpire)
-        .sort((a, b) => a.lastActiveAt - b.lastActiveAt)
 
-      for (const s of evictableSessions) {
-        if (excess <= 0) break
-        const sRoot = this.paths.sessionDir(s.id)
-        const sBaselines = this.repo.listDiffBaselines(s.id)
-        for (const sub of ['tmp', 'trash', 'baselines', 'checkpoints', 'handoff']) {
+      if (fs.existsSync(this.paths.sessionsDir) && excess > 0) {
+        const orphanAndVcsTrashFiles: DirFileEntry[] = []
+        const orphanDirPaths: string[] = []
+        const dirs = fs
+          .readdirSync(this.paths.sessionsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+        for (const dir of dirs) {
+          if (dir.name === '_vcs_trash' || !sessionById.has(dir.name)) {
+            const targetRoot = path.join(this.paths.sessionsDir, dir.name)
+            orphanAndVcsTrashFiles.push(...walkFiles(targetRoot))
+            if (dir.name !== '_vcs_trash') {
+              orphanDirPaths.push(targetRoot)
+            }
+          }
+        }
+        orphanAndVcsTrashFiles.sort((a, b) => a.mtimeMs - b.mtimeMs)
+        for (const f of orphanAndVcsTrashFiles) {
           if (excess <= 0) break
-          for (const f of walkFiles(path.join(sRoot, sub))) {
+          if (removeFile(f)) {
+            lruEvictedBytes += f.size
+            excess -= f.size
+          }
+        }
+        for (const orphanRoot of orphanDirPaths) {
+          pruneEmptyDirsBottomUp(orphanRoot, true)
+        }
+      }
+
+      if (excess > 0) {
+        const evictableSessions = sessions
+          .filter((s) => !s.pinned && !s.neverExpire && !isSessionActive(s))
+          .sort((a, b) => a.lastActiveAt - b.lastActiveAt)
+
+        for (const s of evictableSessions) {
+          if (excess <= 0) break
+          const sRoot = this.paths.sessionDir(s.id)
+          const sBaselines = this.repo.listDiffBaselines(s.id)
+          for (const sub of ['tmp', 'trash', 'baselines', 'checkpoints', 'handoff']) {
             if (excess <= 0) break
-            if (removeFile(f)) {
-              if (sub === 'baselines') {
-                for (const rec of sBaselines) {
-                  if (
-                    rec.baselineBlobPath &&
-                    path.resolve(rec.baselineBlobPath) === path.resolve(f.absPath)
-                  ) {
-                    this.repo.deleteDiffBaseline(s.id, rec.relPath)
+            for (const f of walkFiles(path.join(sRoot, sub))) {
+              if (excess <= 0) break
+              if (removeFile(f)) {
+                if (sub === 'baselines') {
+                  const targetKey = normalizeComparablePath(f.absPath)
+                  for (const rec of sBaselines) {
+                    if (
+                      rec.baselineBlobPath &&
+                      normalizeComparablePath(rec.baselineBlobPath) === targetKey
+                    ) {
+                      this.repo.deleteDiffBaseline(s.id, rec.relPath)
+                    }
                   }
                 }
+                lruEvictedBytes += f.size
+                excess -= f.size
               }
-              lruEvictedBytes += f.size
-              excess -= f.size
             }
           }
         }

@@ -1,9 +1,11 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import type { PatchbayPaths } from '../paths'
 
 export const PENDING_RESTORE_DB_FILENAME = 'pending-restore.db'
+export const REQUIRED_RESTORE_CORE_TABLES = ['projects', 'sessions', 'usage_records'] as const
 
 const RESTORE_TABLE_INSERT_ORDER = [
   'project_groups',
@@ -64,21 +66,102 @@ function removeSqliteSidecars(dbFilePath: string): void {
   }
 }
 
+/**
+ * Verifies integrity (`quick_check`, required core tables, `foreign_key_check`) and sanitizes
+ * a standalone SQLite restore file in-place by deleting `paired_devices`/`remote_devices` rows
+ * and running `VACUUM` so no remote device credentials or freelist residue can be imported.
+ */
+export function sanitizeAndVerifyRestoreDatabaseFile(
+  dbPath: string,
+  requiredTables: readonly string[] = REQUIRED_RESTORE_CORE_TABLES
+): void {
+  let probe: Database.Database | null = null
+  try {
+    probe = new Database(dbPath)
+    const check = runQuickCheckOnDatabase(probe)
+    if (!check.ok) {
+      throw new Error(`目标数据库 PRAGMA quick_check 未通过：${check.details.join('; ')}`)
+    }
+    const existingTables = new Set(
+      (
+        probe
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name: string }>
+      ).map((row) => row.name)
+    )
+    for (const reqTable of requiredTables) {
+      if (!existingTables.has(reqTable)) {
+        throw new Error(`目标数据库缺少核心表「${reqTable}」，已拒绝还原。`)
+      }
+    }
+    const fkViolations = probe.pragma('foreign_key_check') as unknown[]
+    if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+      throw new Error(`目标数据库外键一致性校验失败（${fkViolations.length} 条冲突），已拒绝还原。`)
+    }
+    probe.pragma('journal_mode = DELETE')
+    let strippedSensitive = false
+    for (const sensitiveTable of ['paired_devices', 'remote_devices'] as const) {
+      if (existingTables.has(sensitiveTable)) {
+        probe.exec(`DELETE FROM "${sensitiveTable}"`)
+        strippedSensitive = true
+      }
+    }
+    if (strippedSensitive) {
+      probe.exec('VACUUM')
+      const postCheck = runQuickCheckOnDatabase(probe)
+      if (!postCheck.ok) {
+        throw new Error(`目标数据库脱敏后完整性自检失败：${postCheck.details.join('; ')}`)
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('目标数据库')) {
+      throw err
+    }
+    throw new Error(
+      `目标数据库无法打开或已损坏：${err instanceof Error ? err.message : String(err)}`
+    )
+  } finally {
+    try {
+      probe?.close()
+    } catch {
+      // ignore
+    }
+    removeSqliteSidecars(dbPath)
+  }
+}
+
 function applyStagedPendingRestore(paths: PatchbayPaths): void {
   const stagedPath = path.join(paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
   if (!fs.existsSync(stagedPath)) return
-  let verified = false
+
+  const dbDir = path.dirname(paths.dbPath)
+  fs.mkdirSync(dbDir, { recursive: true })
+  const tempPath = path.join(dbDir, `.patchbay-restore-${crypto.randomUUID()}.db`)
+  const backupOldPath = path.join(dbDir, `.patchbay-prev-${crypto.randomUUID()}.db`)
+
+  // Step 1: Copy staged DB into same directory as live DB before touching live DB or its WAL/SHM.
   try {
-    const probe = new Database(stagedPath, { readonly: true })
-    try {
-      verified = runQuickCheckOnDatabase(probe).ok
-    } finally {
-      probe.close()
-    }
+    fs.copyFileSync(stagedPath, tempPath)
   } catch {
-    verified = false
+    try {
+      fs.rmSync(tempPath, { force: true })
+    } catch {
+      // ignore
+    }
+    removeSqliteSidecars(tempPath)
+    return
   }
-  if (!verified) {
+
+  // Step 2: Verify integrity, foreign keys, and strip any paired_devices/remote_devices rows on temp copy.
+  try {
+    sanitizeAndVerifyRestoreDatabaseFile(tempPath, REQUIRED_RESTORE_CORE_TABLES)
+  } catch {
+    try {
+      fs.rmSync(tempPath, { force: true })
+    } catch {
+      // ignore
+    }
+    removeSqliteSidecars(tempPath)
     try {
       fs.rmSync(stagedPath, { force: true })
     } catch {
@@ -86,9 +169,42 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
     }
     return
   }
+
+  // Step 3: Preserve live DB and perform atomic same-volume swap; keep live WAL/SHM intact until swap succeeds.
+  const hadLiveDb = fs.existsSync(paths.dbPath)
+  let movedLiveToBackup = false
+  try {
+    if (hadLiveDb) {
+      fs.renameSync(paths.dbPath, backupOldPath)
+      movedLiveToBackup = true
+    }
+    fs.renameSync(tempPath, paths.dbPath)
+  } catch {
+    if (movedLiveToBackup && !fs.existsSync(paths.dbPath) && fs.existsSync(backupOldPath)) {
+      try {
+        fs.renameSync(backupOldPath, paths.dbPath)
+      } catch {
+        // Best-effort rollback of live DB
+      }
+    }
+    try {
+      fs.rmSync(tempPath, { force: true })
+    } catch {
+      // ignore
+    }
+    removeSqliteSidecars(tempPath)
+    return
+  }
+
+  // Step 4: Swap succeeded; now safe to remove old WAL/SHM sidecars, temporary live backup, and staged file.
   removeSqliteSidecars(paths.dbPath)
-  fs.copyFileSync(stagedPath, paths.dbPath)
-  removeSqliteSidecars(paths.dbPath)
+  if (movedLiveToBackup) {
+    try {
+      fs.rmSync(backupOldPath, { force: true })
+    } catch {
+      // ignore
+    }
+  }
   try {
     fs.rmSync(stagedPath, { force: true })
   } catch {

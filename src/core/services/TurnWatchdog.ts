@@ -136,13 +136,13 @@ export class TurnWatchdog {
     return wasStalled
   }
 
-  pauseForApproval(sessionId: string): void {
+  pauseForApproval(sessionId: string, label = '等待人工审批'): void {
     const entry = this.entries.get(sessionId)
     if (!entry) return
     entry.pausedForApproval = true
     entry.stalledSince = null
     entry.stallNotified = false
-    entry.lastActivityLabel = '等待人工审批'
+    entry.lastActivityLabel = label
   }
 
   resumeFromApproval(sessionId: string, label = '审批已处理，等待继续响应'): void {

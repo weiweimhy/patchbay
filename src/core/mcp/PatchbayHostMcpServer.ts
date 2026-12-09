@@ -579,6 +579,11 @@ export class PatchbayHostMcpServer {
     this.createTimestampsBySession.delete(sessionId)
   }
 
+  revokeAllSessionEndpoints(): void {
+    this.tokensBySession.clear()
+    this.createTimestampsBySession.clear()
+  }
+
   async stop(): Promise<void> {
     this.stopped = true
     this.tokensBySession.clear()

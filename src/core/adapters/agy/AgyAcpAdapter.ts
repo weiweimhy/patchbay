@@ -1722,6 +1722,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       throw err
     } finally {
+      this.cancelPendingApprovals(runtime)
       runtime.hasActiveTurn = false
       runtime.activeTurnForceApproval = false
       runtime.client.stopHeartbeat()
@@ -1815,10 +1816,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
   }
 
+  private cancelPendingApprovals(runtime: AgySessionRuntime): void {
+    if (runtime.approvals.size === 0) return
+    const pendingEntries = [...runtime.approvals.values()]
+    runtime.approvals.clear()
+    if (!runtime.client.isRunning()) return
+    for (const pending of pendingEntries) {
+      runtime.client.respond(pending.rpcId, {
+        outcome: { outcome: 'cancelled' }
+      })
+    }
+  }
+
   async abortTurn(sessionId: string): Promise<void> {
     this.abortRequested.add(sessionId)
     const runtime = this.sessions.get(sessionId)
-    if (!runtime || !runtime.client.isRunning()) return
+    if (!runtime) return
+    this.cancelPendingApprovals(runtime)
+    if (!runtime.client.isRunning()) return
     runtime.client.notify('session/cancel', { sessionId: runtime.externalSessionId })
   }
 
@@ -2139,6 +2154,19 @@ export class AgyAcpAdapter implements IAgentAdapter {
     this.retireRuntime(runtime)
     await runtime.client.kill()
     this.clients.delete(runtime.client)
+  }
+
+  /**
+   * Closes all currently tracked sessions (idle or starting) without permanently marking the adapter disposed.
+   * Used during hot backup restore so future turns never reuse pre-restore CLI processes or external session IDs.
+   */
+  async closeAllSessions(): Promise<void> {
+    const sessionIds = new Set<string>([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])
+    await Promise.allSettled([...sessionIds].map((sid) => this.closeSession(sid)))
   }
 
   async disposeAll(): Promise<void> {

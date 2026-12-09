@@ -20,7 +20,8 @@ import {
 import {
   PatchbayDatabase,
   PENDING_RESTORE_DB_FILENAME,
-  runQuickCheckOnDatabase
+  REQUIRED_RESTORE_CORE_TABLES,
+  sanitizeAndVerifyRestoreDatabaseFile
 } from '../db/Database'
 import type { PatchbayPaths } from '../paths'
 
@@ -31,7 +32,6 @@ const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024 // 128 MB compressed cap
 const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024 // 256 MB decompressed cap (zip-bomb guard)
 const MAX_PRE_RESTORE_KEEP = 10
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii')
-const REQUIRED_RESTORE_TABLES = ['projects', 'sessions', 'usage_records'] as const
 
 export interface PatchbayBackupArchivePayload {
   formatVersion: 1
@@ -356,31 +356,24 @@ export class DataBackupService {
           }
         }
 
-        // Step 2: Apply restore atomically into live database handle (or stage for next restart if live DB is broken)
+        // Step 2: Apply restore atomically into live database handle (or stage sanitized DB for next restart if live DB is broken)
         const restoredSettings = sanitizeSettingsForBackupArchive(verified.settings)
+        let hotReloaded = false
         try {
           this.database.restoreFromFile(tmpVerifyDbPath)
           const postCheck = this.database.runQuickIntegrityCheck()
           if (!postCheck.ok) {
             throw new Error(`还原后完整性自检失败：${postCheck.details.join('; ')}`)
           }
-          this.settings.replaceAll(restoredSettings)
-          return {
-            restored: true,
-            requiresRestart: false,
-            hotReloaded: true,
-            preRestoreBackup,
-            restoredFrom: archivePath,
-            message: preRestoreBackup
-              ? `已安全还原备份并完成完整性自检（已自动留存应急备份 ${preRestoreBackup.fileName}）。`
-              : '已安全还原备份并完成完整性自检。'
-          }
+          hotReloaded = true
         } catch (liveRestoreErr) {
           if (this.database.inMemory) {
             throw liveRestoreErr
           }
+          // tmpVerifyDbPath was already verified, FK-checked, stripped of paired_devices/remote_devices, and VACUUMed
+          const sanitizedStagedBuffer = fs.readFileSync(tmpVerifyDbPath)
           const stagedDbPath = path.join(this.paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
-          writeFileAtomicCrossDevice(stagedDbPath, verified.dbBuffer)
+          writeFileAtomicCrossDevice(stagedDbPath, sanitizedStagedBuffer)
           this.settings.replaceAll(restoredSettings)
           return {
             restored: true,
@@ -390,6 +383,21 @@ export class DataBackupService {
             restoredFrom: archivePath,
             message: '已通过校验并写入待还原快照（当前运行库无法热替换），请重启 Patchbay 自动完成切换。'
           }
+        }
+
+        // Apply settings OUTSIDE liveRestoreErr catch so a settings write error never stages a bogus pending-restore.db
+        if (hotReloaded) {
+          this.settings.replaceAll(restoredSettings)
+        }
+        return {
+          restored: true,
+          requiresRestart: false,
+          hotReloaded: true,
+          preRestoreBackup,
+          restoredFrom: archivePath,
+          message: preRestoreBackup
+            ? `已安全还原备份并完成完整性自检（已自动留存应急备份 ${preRestoreBackup.fileName}）。`
+            : '已安全还原备份并完成完整性自检。'
         }
       } finally {
         safeRemoveFileAndSidecars(tmpVerifyDbPath)
@@ -591,38 +599,6 @@ export class DataBackupService {
   }
 
   private verifyRestoredSqliteFile(dbPath: string): void {
-    let probe: Database.Database | null = null
-    try {
-      probe = new Database(dbPath, { readonly: true })
-      const check = runQuickCheckOnDatabase(probe)
-      if (!check.ok) {
-        throw new Error(`目标数据库 PRAGMA quick_check 未通过：${check.details.join('; ')}`)
-      }
-      const existingTables = new Set(
-        (
-          probe
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-            .all() as Array<{ name: string }>
-        ).map((row) => row.name)
-      )
-      for (const reqTable of REQUIRED_RESTORE_TABLES) {
-        if (!existingTables.has(reqTable)) {
-          throw new Error(`目标数据库缺少核心表「${reqTable}」，已拒绝还原。`)
-        }
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('目标数据库')) {
-        throw err
-      }
-      throw new Error(
-        `目标数据库无法打开或已损坏：${err instanceof Error ? err.message : String(err)}`
-      )
-    } finally {
-      try {
-        probe?.close()
-      } catch {
-        // ignore
-      }
-    }
+    sanitizeAndVerifyRestoreDatabaseFile(dbPath, REQUIRED_RESTORE_CORE_TABLES)
   }
 }
