@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 R1.1`（`P9` 全部 6 项、`M-P9.1` 人工抽检及 P9 审计修复已全部闭环，可按序进入 **R 发布前全量代码审查与质量收敛循环**）
-- **最新交接与增量基线**：[handoff/P9.5-review-annotations-search-and-p9-closure.md](handoff/P9.5-review-annotations-search-and-p9-closure.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.1`–`R.FINAL`。
+- **当前阶段**：`待启动 R1.2`（`R1.1` 共享契约/主进程/预加载/工程与 CI 只读审计已闭环，台账已落盘 `RV-001`–`RV-010`）
+- **最新交接与增量基线**：[handoff/R1.1-shared-main-preload-build-audit.md](handoff/R1.1-shared-main-preload-build-audit.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.2`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -37,7 +37,7 @@
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
-| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 0 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 1 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
 
@@ -66,7 +66,7 @@
 
 ### R：发布前全量代码审查、缺陷修复与收敛闭环 *(8 维度全仓审计 P0–P9，未达标自动循环，上限 4 轮)*
 
-- [ ] **R1.1** Round 1 全仓审查 1/7：只读审计 `src/shared/`、`src/main/`、`src/preload/`、打包配置、CI 与 `scripts/` 并写入台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [x] **R1.1** Round 1 全仓审查 1/7：只读审计 `src/shared/`、`src/main/`、`src/preload/`、打包配置、CI 与 `scripts/` 并写入台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.1-shared-main-preload-build-audit.md)
 - [ ] **R1.2** Round 1 全仓审查 2/7：只读审计 `src/core/` 引擎协议适配（不含 `codex/generated/`）、会话编排、SQLite 持久化与备份/导入模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
 - [ ] **R1.3** Round 1 全仓审查 3/7：只读审计 `src/core/` Diff/VCS、远端安全网关、审批规则与插件/文件/终端/压缩导出模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
 - [ ] **R1.4** Round 1 全仓审查 4/7：只读审计 `src/renderer/` 壳层、IPC/WS 传输、Zustand Stores、Hooks、左栏与全局交互原语 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
