@@ -509,6 +509,63 @@ export function hasRestorableDiscardBackups(backups: VcsDiscardResult[]): boolea
   return backups.some((b) => Boolean(b.trashPath))
 }
 
+export interface RunUndoDiscardBackupsResult {
+  restoredCount: number
+  remaining: VcsDiscardResult[]
+  missingPaths: string[]
+  errors: string[]
+}
+
+/**
+ * Restores all backups that have a valid `trashPath`, skipping entries lacking a backup so a
+ * single missing-trash entry can never deadlock restoration of remaining valid backups.
+ * Only genuinely unrestored valid backups remain in `remaining` for retry.
+ */
+export async function runUndoDiscardBackups(
+  backups: readonly VcsDiscardResult[],
+  restoreOne: (relPath: string, trashPath: string) => Promise<void>,
+  onUpdateRemaining?: (nextRemaining: VcsDiscardResult[]) => void
+): Promise<RunUndoDiscardBackupsResult> {
+  const restorable: VcsDiscardResult[] = []
+  const missingPaths: string[] = []
+  for (const item of backups) {
+    if (item.trashPath) {
+      restorable.push(item)
+    } else {
+      missingPaths.push(item.relPath)
+    }
+  }
+
+  let remaining = [...restorable]
+  if (missingPaths.length > 0) {
+    onUpdateRemaining?.([...remaining])
+  }
+
+  let restoredCount = 0
+  const errors: string[] = []
+  for (const item of restorable) {
+    try {
+      await restoreOne(item.relPath, item.trashPath!)
+      restoredCount += 1
+      remaining = remaining.filter((entry) => entry !== item)
+      onUpdateRemaining?.([...remaining])
+    } catch (err) {
+      errors.push(`${item.relPath}：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  if (missingPaths.length > 0) {
+    errors.push(`以下文件缺少备份，无法恢复：${missingPaths.join('、')}`)
+  }
+
+  return {
+    restoredCount,
+    remaining,
+    missingPaths,
+    errors
+  }
+}
+
 export function filterVcsCommits(commits: VcsCommit[], query: string): VcsCommit[] {
   const q = query.trim().toLowerCase()
   if (!q) return commits

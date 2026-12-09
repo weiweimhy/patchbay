@@ -38,6 +38,7 @@ export interface MarkdownLinkRouteDeps {
   resolveSessionHandoff?: (href: string) => string | null
   openSessionHandoff?: (fileName: string) => void | Promise<void>
   anchorContainer?: AnchorContainerLike | null
+  baseFileRelPath?: string
 }
 
 /**
@@ -225,6 +226,78 @@ export function matchSessionHandoffHref(
   return null
 }
 
+/**
+ * Resolves a relative Markdown href against `baseFileRelPath`'s parent directory.
+ * Returns `null` when `rawHref` is absolute, has a scheme, escapes above project root,
+ * or has no meaningful base directory.
+ */
+export function resolveRelativeMarkdownHref(
+  rawHref: string,
+  baseFileRelPath?: string
+): { resolvedHref: string; explicitRelative: boolean } | null {
+  const trimmed = rawHref.trim()
+  if (!trimmed || !baseFileRelPath) return null
+  if (
+    /^https?:\/\//i.test(trimmed) ||
+    /^mailto:/i.test(trimmed) ||
+    /^file:/i.test(trimmed) ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\')
+  ) {
+    return null
+  }
+
+  let body = trimmed
+  let hashSuffix = ''
+  const hashIdx = body.indexOf('#')
+  if (hashIdx >= 0) {
+    hashSuffix = body.slice(hashIdx)
+    body = body.slice(0, hashIdx)
+  }
+
+  let lineSuffix = ''
+  const lineMatch = /(:\d+(?::\d+)?)$/.exec(body)
+  if (lineMatch) {
+    lineSuffix = lineMatch[1]
+    body = body.slice(0, body.length - lineSuffix.length)
+  }
+
+  const normalizedHref = body.replace(/\\/g, '/')
+  if (!normalizedHref) return null
+  const explicitRelative =
+    normalizedHref.startsWith('./') || normalizedHref.startsWith('../') || normalizedHref === '.' || normalizedHref === '..'
+
+  const baseSegments = baseFileRelPath
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .split('/')
+    .filter(Boolean)
+  baseSegments.pop() // drop current filename to obtain parent directory
+  if (baseSegments.length === 0 && !explicitRelative) {
+    return null
+  }
+
+  const stack = [...baseSegments]
+  for (const seg of normalizedHref.split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (stack.length === 0) {
+        return null
+      }
+      stack.pop()
+    } else {
+      stack.push(seg)
+    }
+  }
+  if (stack.length === 0) return null
+  return {
+    resolvedHref: `${stack.join('/')}${lineSuffix}${hashSuffix}`,
+    explicitRelative
+  }
+}
+
 export async function routeMarkdownHref(
   href: string,
   projectId: string | undefined,
@@ -248,8 +321,22 @@ export async function routeMarkdownHref(
   }
 
   if (!projectId) throw new Error('请先选择文件所属项目')
-  const resolved = await deps.resolveWorkspaceLink(projectId, classified.target)
-  if (!resolved.isWorkspaceFile || !resolved.relPath) {
+  const relCandidate = resolveRelativeMarkdownHref(classified.target, deps.baseFileRelPath)
+  let resolved: WorkspaceLinkResolutionResult | null = null
+  if (relCandidate) {
+    try {
+      const candidateRes = await deps.resolveWorkspaceLink(projectId, relCandidate.resolvedHref)
+      if (candidateRes.isWorkspaceFile && candidateRes.relPath) {
+        resolved = candidateRes
+      }
+    } catch {
+      // Fall back to project-root resolution below when not explicitly relative
+    }
+  }
+  if (!resolved && !relCandidate?.explicitRelative) {
+    resolved = await deps.resolveWorkspaceLink(projectId, classified.target)
+  }
+  if (!resolved || !resolved.isWorkspaceFile || !resolved.relPath) {
     throw new Error('链接不是可打开的工作区文件')
   }
   await deps.openFile(resolved.relPath, {

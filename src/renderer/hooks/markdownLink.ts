@@ -26,6 +26,7 @@ export {
 export interface HandleMarkdownLinkOptions {
   resolveSessionHandoff?: (href: string) => string | null
   openSessionHandoff?: (fileName: string) => void | Promise<void>
+  baseFileRelPath?: string
 }
 
 export async function handleMarkdownLink(
@@ -53,6 +54,7 @@ export async function handleMarkdownLink(
     openFile,
     resolveSessionHandoff: options?.resolveSessionHandoff,
     openSessionHandoff: options?.openSessionHandoff,
-    anchorContainer
+    anchorContainer,
+    baseFileRelPath: options?.baseFileRelPath
   })
 }

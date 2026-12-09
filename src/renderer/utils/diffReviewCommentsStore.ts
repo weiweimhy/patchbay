@@ -1,5 +1,10 @@
 import { createStore, useStore } from 'zustand'
 import type { DiffReviewDispatchMode, ImageDiffPreview } from '@shared/types'
+import {
+  resolveHostScopedStorageKey,
+  subscribeDraftClear,
+  subscribeHostStorageNamespaceChange
+} from './composerHelpers'
 
 export const DIFF_REVIEW_COMMENTS_STORAGE_KEY = 'patchbay.diffReviewComments.v1'
 export const MAX_DIFF_REVIEW_COMMENTS_PER_PROJECT = 100
@@ -43,9 +48,16 @@ export interface DiffReviewComposerAction {
   commentIds: string[]
 }
 
+export interface DiffReviewComposerDispatchOutcome {
+  ok: boolean
+  reason?: 'no-session' | 'busy' | 'send-failed' | 'unhandled'
+  message?: string
+}
+
 export interface DiffCommentsStorageLike {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
+  removeItem?(key: string): void
 }
 
 export interface StorageEventLike {
@@ -131,11 +143,14 @@ function sanitizeStoredComment(projectId: string, raw: unknown): DiffReviewComme
 }
 
 export function readPersistedDiffReviewComments(
-  storage?: DiffCommentsStorageLike | null
+  storage?: DiffCommentsStorageLike | null,
+  hostNamespace?: string
 ): Record<string, DiffReviewComment[]> {
   if (!storage) return {}
   try {
-    const raw = storage.getItem(DIFF_REVIEW_COMMENTS_STORAGE_KEY)
+    const raw = storage.getItem(
+      resolveHostScopedStorageKey(DIFF_REVIEW_COMMENTS_STORAGE_KEY, hostNamespace)
+    )
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -163,7 +178,8 @@ export function readPersistedDiffReviewComments(
 
 export function writePersistedDiffReviewComments(
   storage: DiffCommentsStorageLike | null | undefined,
-  byProject: Record<string, DiffReviewComment[]>
+  byProject: Record<string, DiffReviewComment[]>,
+  hostNamespace?: string
 ): void {
   if (!storage) return
   try {
@@ -173,7 +189,25 @@ export function writePersistedDiffReviewComments(
         compact[projectId] = list.slice(0, MAX_DIFF_REVIEW_COMMENTS_PER_PROJECT)
       }
     }
-    storage.setItem(DIFF_REVIEW_COMMENTS_STORAGE_KEY, JSON.stringify(compact))
+    const scopedKey = resolveHostScopedStorageKey(DIFF_REVIEW_COMMENTS_STORAGE_KEY, hostNamespace)
+    storage.setItem(scopedKey, JSON.stringify(compact))
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+export function clearPersistedDiffReviewComments(
+  storage: DiffCommentsStorageLike | null | undefined,
+  hostNamespace?: string
+): void {
+  if (!storage) return
+  try {
+    const scopedKey = resolveHostScopedStorageKey(DIFF_REVIEW_COMMENTS_STORAGE_KEY, hostNamespace)
+    if (typeof storage.removeItem === 'function') {
+      storage.removeItem(scopedKey)
+    } else {
+      storage.setItem(scopedKey, '{}')
+    }
   } catch {
     // Ignore storage quota or private mode errors
   }
@@ -188,10 +222,17 @@ export interface DiffReviewCommentsState {
   removeCommentsByIds: (projectId: string, commentIds: readonly string[]) => void
   clearProjectComments: (projectId: string) => void
   syncFromStorage: () => void
+  reloadFromStorage: () => void
+  reset: () => void
   enqueueComposerAction: (
     action: Omit<DiffReviewComposerAction, 'nonce'>
   ) => DiffReviewComposerAction
+  dispatchComposerAction: (
+    action: Omit<DiffReviewComposerAction, 'nonce'>,
+    timeoutMs?: number
+  ) => Promise<DiffReviewComposerDispatchOutcome>
   consumeComposerAction: (nonce: number) => void
+  resolveComposerAction: (nonce: number, outcome: DiffReviewComposerDispatchOutcome) => void
 }
 
 interface BrowserGlobalLike {
@@ -229,6 +270,31 @@ let composerActionSeq = 0
 export function createDiffReviewCommentsStore(
   storage: DiffCommentsStorageLike | null | undefined = getDefaultStorage()
 ) {
+  let pendingQueue: DiffReviewComposerAction[] = []
+  const pendingResolvers = new Map<
+    number,
+    {
+      resolve: (outcome: DiffReviewComposerDispatchOutcome) => void
+      timer: ReturnType<typeof setTimeout> | null
+    }
+  >()
+
+  const readLatestBase = (fallback: Record<string, DiffReviewComment[]>): Record<string, DiffReviewComment[]> => {
+    if (!storage) return fallback
+    return readPersistedDiffReviewComments(storage)
+  }
+
+  const settleAllPending = (outcome: DiffReviewComposerDispatchOutcome) => {
+    pendingQueue = []
+    for (const [, entry] of pendingResolvers) {
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer)
+      }
+      entry.resolve(outcome)
+    }
+    pendingResolvers.clear()
+  }
+
   return createStore<DiffReviewCommentsState>((set, get) => ({
     byProject: readPersistedDiffReviewComments(storage),
     pendingComposerAction: null,
@@ -243,8 +309,10 @@ export function createDiffReviewCommentsStore(
       if (!comment) {
         return { ok: false, reason: 'empty-comment', error: '请输入审阅批注内容' }
       }
-      const existing = get().byProject[projectId] ?? []
+      const latest = readLatestBase(get().byProject)
+      const existing = latest[projectId] ?? []
       if (existing.length >= MAX_DIFF_REVIEW_COMMENTS_PER_PROJECT) {
+        if (storage) set({ byProject: latest })
         return {
           ok: false,
           reason: 'limit-reached',
@@ -264,7 +332,7 @@ export function createDiffReviewCommentsStore(
         createdAt: Date.now()
       }
       const nextByProject = {
-        ...get().byProject,
+        ...latest,
         [projectId]: [...existing, item]
       }
       set({ byProject: nextByProject })
@@ -275,25 +343,33 @@ export function createDiffReviewCommentsStore(
     updateComment(projectId, commentId, nextComment) {
       const cleaned = sanitizeCommentText(nextComment)
       if (!cleaned) return false
-      const existing = get().byProject[projectId] ?? []
+      const latest = readLatestBase(get().byProject)
+      const existing = latest[projectId] ?? []
       let found = false
       const updated = existing.map((item) => {
         if (item.id !== commentId) return item
         found = true
         return { ...item, comment: cleaned, updatedAt: Date.now() }
       })
-      if (!found) return false
-      const nextByProject = { ...get().byProject, [projectId]: updated }
+      if (!found) {
+        if (storage) set({ byProject: latest })
+        return false
+      }
+      const nextByProject = { ...latest, [projectId]: updated }
       set({ byProject: nextByProject })
       writePersistedDiffReviewComments(storage, nextByProject)
       return true
     },
 
     removeComment(projectId, commentId) {
-      const existing = get().byProject[projectId] ?? []
+      const latest = readLatestBase(get().byProject)
+      const existing = latest[projectId] ?? []
       const filtered = existing.filter((item) => item.id !== commentId)
-      if (filtered.length === existing.length) return
-      const nextByProject = { ...get().byProject }
+      if (filtered.length === existing.length) {
+        if (storage) set({ byProject: latest })
+        return
+      }
+      const nextByProject = { ...latest }
       if (filtered.length > 0) {
         nextByProject[projectId] = filtered
       } else {
@@ -306,10 +382,14 @@ export function createDiffReviewCommentsStore(
     removeCommentsByIds(projectId, commentIds) {
       if (commentIds.length === 0) return
       const removeSet = new Set(commentIds)
-      const existing = get().byProject[projectId] ?? []
+      const latest = readLatestBase(get().byProject)
+      const existing = latest[projectId] ?? []
       const filtered = existing.filter((item) => !removeSet.has(item.id))
-      if (filtered.length === existing.length) return
-      const nextByProject = { ...get().byProject }
+      if (filtered.length === existing.length) {
+        if (storage) set({ byProject: latest })
+        return
+      }
+      const nextByProject = { ...latest }
       if (filtered.length > 0) {
         nextByProject[projectId] = filtered
       } else {
@@ -320,8 +400,12 @@ export function createDiffReviewCommentsStore(
     },
 
     clearProjectComments(projectId) {
-      if (!get().byProject[projectId]?.length) return
-      const nextByProject = { ...get().byProject }
+      const latest = readLatestBase(get().byProject)
+      if (!latest[projectId]?.length) {
+        if (storage) set({ byProject: latest })
+        return
+      }
+      const nextByProject = { ...latest }
       delete nextByProject[projectId]
       set({ byProject: nextByProject })
       writePersistedDiffReviewComments(storage, nextByProject)
@@ -332,19 +416,67 @@ export function createDiffReviewCommentsStore(
       set({ byProject: latest })
     },
 
+    reloadFromStorage() {
+      settleAllPending({ ok: false, reason: 'unhandled', message: '主机上下文已切换，批注草稿已保留' })
+      const latest = readPersistedDiffReviewComments(storage)
+      set({ byProject: latest, pendingComposerAction: null })
+    },
+
+    reset() {
+      settleAllPending({ ok: false, reason: 'unhandled', message: '会话上下文已重置' })
+      clearPersistedDiffReviewComments(storage)
+      set({ byProject: {}, pendingComposerAction: null })
+    },
+
     enqueueComposerAction(action) {
       const next: DiffReviewComposerAction = {
         ...action,
         nonce: ++composerActionSeq
       }
-      set({ pendingComposerAction: next })
+      pendingQueue = [...pendingQueue, next]
+      set({ pendingComposerAction: pendingQueue[0] ?? null })
       return next
     },
 
+    dispatchComposerAction(action, timeoutMs = 15000) {
+      const enqueued = get().enqueueComposerAction(action)
+      return new Promise<DiffReviewComposerDispatchOutcome>((resolve) => {
+        const timer =
+          timeoutMs > 0
+            ? setTimeout(() => {
+                const entry = pendingResolvers.get(enqueued.nonce)
+                if (!entry) return
+                pendingResolvers.delete(enqueued.nonce)
+                get().consumeComposerAction(enqueued.nonce)
+                entry.resolve({
+                  ok: false,
+                  reason: 'unhandled',
+                  message: '主对话面板未就绪，批注草稿已保留'
+                })
+              }, timeoutMs)
+            : null
+        pendingResolvers.set(enqueued.nonce, { resolve, timer })
+      })
+    },
+
     consumeComposerAction(nonce) {
-      if (get().pendingComposerAction?.nonce === nonce) {
-        set({ pendingComposerAction: null })
+      const nextQueue = pendingQueue.filter((item) => item.nonce !== nonce)
+      if (nextQueue.length !== pendingQueue.length || get().pendingComposerAction?.nonce === nonce) {
+        pendingQueue = nextQueue
+        set({ pendingComposerAction: pendingQueue[0] ?? null })
       }
+    },
+
+    resolveComposerAction(nonce, outcome) {
+      const entry = pendingResolvers.get(nonce)
+      if (entry) {
+        if (entry.timer !== null) {
+          clearTimeout(entry.timer)
+        }
+        pendingResolvers.delete(nonce)
+      }
+      get().consumeComposerAction(nonce)
+      entry?.resolve(outcome)
     }
   }))
 }
@@ -355,7 +487,8 @@ export function bindDiffReviewCommentsCrossWindowSync(
 ): () => void {
   if (!target) return () => {}
   const onStorage = (ev: StorageEventLike) => {
-    if (ev.key === null || ev.key === DIFF_REVIEW_COMMENTS_STORAGE_KEY) {
+    const activeScopedKey = resolveHostScopedStorageKey(DIFF_REVIEW_COMMENTS_STORAGE_KEY)
+    if (ev.key === null || ev.key === activeScopedKey) {
       store.getState().syncFromStorage()
     }
   }
@@ -370,6 +503,16 @@ export const diffReviewCommentsStore = createDiffReviewCommentsStore()
 if (getDefaultStorageTarget()) {
   bindDiffReviewCommentsCrossWindowSync(diffReviewCommentsStore)
 }
+
+// Wipe persisted review comments on remote sign-out / draft clear
+subscribeDraftClear(() => {
+  diffReviewCommentsStore.getState().reset()
+})
+
+// Isolate persisted review comments per host profile when switching hosts
+subscribeHostStorageNamespaceChange(() => {
+  diffReviewCommentsStore.getState().reloadFromStorage()
+})
 
 export function useDiffReviewCommentsStore<T>(
   selector: (state: DiffReviewCommentsState) => T

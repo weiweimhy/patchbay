@@ -459,6 +459,36 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const latestScrollRef = useRef({ scrollTop: initialScrollTop, scrollLeft: initialScrollLeft })
   const focusTimerRef = useRef<number | null>(null)
   const actionInFlightRef = useRef(false)
+  const mountedRef = useRef(true)
+  const dispatchingCommentsRef = useRef(false)
+  const clearingCommentsRef = useRef(false)
+  const commentComposingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const latestActionTargetRef = useRef({
+    projectId,
+    relPath,
+    baselineSource: view.baselineSource,
+    baselineSha256: view.baselineSha256,
+    diskSha256: view.diskSha256,
+    onAcceptAll,
+    onRevertAll
+  })
+  latestActionTargetRef.current = {
+    projectId,
+    relPath,
+    baselineSource: view.baselineSource,
+    baselineSha256: view.baselineSha256,
+    diskSha256: view.diskSha256,
+    onAcceptAll,
+    onRevertAll
+  }
 
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -513,6 +543,13 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   const [findQuery, setFindQuery] = useState('')
   const [findCaseSensitive, setFindCaseSensitive] = useState(false)
   const [findActiveIndex, setFindActiveIndex] = useState(-1)
+  const findActiveIndexRef = useRef(-1)
+  findActiveIndexRef.current = findActiveIndex
+
+  const isCommentComposerOpen = Boolean(commentComposer)
+  const commentComposerTargetKey = commentComposer
+    ? `${commentComposer.editingId ?? 'new'}:${commentComposer.startLine}:${commentComposer.endLine}`
+    : ''
 
   const isContentOmitted = Boolean(view.contentOmitted)
   const isBinary = Boolean(view.isBinary)
@@ -615,22 +652,24 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     })
   }, [findOpen, shouldSkipEditor, findQuery, findMode, findCaseSensitive, normalizedDiskText, totalDocLines])
 
-  // Reset active hunk index & SVG visual mode when file or baseline source changes
+  // Reset active hunk index & SVG visual mode when project, file, or baseline source changes
   useEffect(() => {
     setActiveHunkIndex(-1)
+    setActionError(null)
     pendingAdvanceHunkRef.current = null
     pendingRemovedHunkRef.current = null
     removedHunkGapRef.current = null
     setSvgViewMode('visual')
     setImageToggleSide('after')
     setCommentComposer(null)
-  }, [relPath, view.baselineSource])
+  }, [projectId, relPath, view.baselineSource])
 
   // Close review comments popover on Escape or outside click
   useEffect(() => {
     if (!reviewPopoverOpen) return
     const popEscape = pushModalEscape(() => setReviewPopoverOpen(false))
     const onPointerDown = (e: MouseEvent) => {
+      if (document.querySelector('[aria-modal="true"], .modal-backdrop')) return
       if (!reviewPopoverRef.current?.contains(e.target as Node)) {
         setReviewPopoverOpen(false)
       }
@@ -642,18 +681,28 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     }
   }, [reviewPopoverOpen])
 
-  // Close inline comment composer on Escape without closing outer modal/drawer
+  // Close inline comment composer on Escape without closing outer modal/drawer (stable across typing)
   useEffect(() => {
-    if (!commentComposer) return
-    const popEscape = pushModalEscape(() => setCommentComposer(null))
+    if (!isCommentComposerOpen) return
+    const popEscape = pushModalEscape(() => {
+      if (commentComposingRef.current) return
+      setCommentComposer(null)
+    })
+    return () => {
+      popEscape()
+    }
+  }, [isCommentComposerOpen])
+
+  // Focus comment textarea only when opening or switching target line/comment
+  useEffect(() => {
+    if (!isCommentComposerOpen || !commentComposerTargetKey) return
     const raf = window.requestAnimationFrame(() => {
       commentTextareaRef.current?.focus()
     })
     return () => {
       window.cancelAnimationFrame(raf)
-      popEscape()
     }
-  }, [commentComposer])
+  }, [isCommentComposerOpen, commentComposerTargetKey])
 
   const openCommentForRange = useCallback(
     (startLine: number, endLine: number, snippetOverride?: string) => {
@@ -742,7 +791,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
 
   const handleDispatchComments = useCallback(
     async (mode: DiffReviewDispatchMode) => {
-      if (!projectId || projectComments.length === 0 || dispatchingComments) return
+      if (!projectId || projectComments.length === 0 || dispatchingCommentsRef.current) return
       const markdown = formatDiffReviewCommentsMarkdown(projectComments)
       const ids = projectComments.map((c) => c.id)
       if (!onDispatchReviewComments) {
@@ -753,17 +802,27 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         })
         return
       }
+      dispatchingCommentsRef.current = true
       setDispatchingComments(true)
       try {
         const ok = await onDispatchReviewComments(mode, markdown, ids)
-        if (ok) {
+        if (ok && mountedRef.current) {
           setReviewPopoverOpen(false)
         }
+      } catch (err) {
+        pushToast({
+          message: `回发审阅批注失败（批注已保留）：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3400
+        })
       } finally {
-        setDispatchingComments(false)
+        dispatchingCommentsRef.current = false
+        if (mountedRef.current) {
+          setDispatchingComments(false)
+        }
       }
     },
-    [projectId, projectComments, dispatchingComments, onDispatchReviewComments]
+    [projectId, projectComments, onDispatchReviewComments]
   )
 
   const reconciledFileComments = useMemo(
@@ -1013,21 +1072,22 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     const editorView = editorViewRef.current
     if (!editorView || shouldSkipEditor) return
     if (!findOpen || findMatches.length === 0) {
+      findActiveIndexRef.current = -1
       setFindActiveIndex(-1)
       editorView.dispatch({
         effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
       })
       return
     }
-    setFindActiveIndex((prev) => {
-      const nextIdx = prev >= 0 && prev < findMatches.length ? prev : 0
-      editorView.dispatch({
-        effects: setReadOnlySearchHighlightsEffect.of({
-          matches: findMatches,
-          activeIndex: nextIdx
-        })
+    const prevIdx = findActiveIndexRef.current
+    const nextIdx = prevIdx >= 0 && prevIdx < findMatches.length ? prevIdx : 0
+    findActiveIndexRef.current = nextIdx
+    setFindActiveIndex(nextIdx)
+    editorView.dispatch({
+      effects: setReadOnlySearchHighlightsEffect.of({
+        matches: findMatches,
+        activeIndex: nextIdx
       })
-      return nextIdx
     })
   }, [findOpen, findMatches, shouldSkipEditor])
 
@@ -1239,7 +1299,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       (findOpen ? 1 : 0) +
       (fileMenuOpen ? 1 : 0) +
       (reviewPopoverOpen ? 1 : 0) +
-      (commentComposer ? 1 : 0)
+      (isCommentComposerOpen ? 1 : 0)
     if (hasBlockingModalOverlay(ownLayers)) return
     const activeEl = document.activeElement as HTMLElement | null
     const focusLostToBody =
@@ -1256,36 +1316,90 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     if (focusLostToBody || focusOnDisabledOwnButton) {
       root.focus({ preventScroll: true })
     }
-  }, [findOpen, fileMenuOpen, reviewPopoverOpen, commentComposer])
+  }, [findOpen, fileMenuOpen, reviewPopoverOpen, isCommentComposerOpen])
 
   const runAction = useCallback(
-    async (fn?: () => Promise<void> | void, onError?: () => void) => {
+    async (fn?: () => Promise<void> | void, onError?: () => void, onStart?: () => void) => {
       if (!fn || busy || actionInFlightRef.current) return
       actionInFlightRef.current = true
       setBusy(true)
       setActionError(null)
+      onStart?.()
       try {
         await fn()
       } catch (err) {
         onError?.()
-        setActionError(err instanceof Error ? err.message : String(err))
+        if (mountedRef.current) {
+          setActionError(err instanceof Error ? err.message : String(err))
+        }
       } finally {
         actionInFlightRef.current = false
-        setBusy(false)
-        window.requestAnimationFrame(() => restoreDiffFocusIfLost())
+        if (mountedRef.current) {
+          setBusy(false)
+          window.requestAnimationFrame(() => restoreDiffFocusIfLost())
+        }
+      }
+    },
+    [busy, restoreDiffFocusIfLost]
+  )
+
+  const runConfirmedAction = useCallback(
+    async (
+      confirmOptions: Parameters<typeof confirmAction>[0],
+      pickAction: (
+        target: typeof latestActionTargetRef.current
+      ) => (() => Promise<void> | void) | undefined
+    ) => {
+      if (busy || actionInFlightRef.current) return
+      const snap = { ...latestActionTargetRef.current }
+      actionInFlightRef.current = true
+      setBusy(true)
+      try {
+        const confirmed = await confirmAction(confirmOptions)
+        if (!confirmed || !mountedRef.current) return
+        const latest = latestActionTargetRef.current
+        if (
+          latest.projectId !== snap.projectId ||
+          latest.relPath !== snap.relPath ||
+          latest.baselineSource !== snap.baselineSource ||
+          latest.baselineSha256 !== snap.baselineSha256 ||
+          latest.diskSha256 !== snap.diskSha256
+        ) {
+          pushToast({
+            message: '文件或基线状态已变更，高危操作已自动取消，请确认后重试',
+            tone: 'warn',
+            durationMs: 3400
+          })
+          return
+        }
+        const fn = pickAction(latest)
+        if (!fn) return
+        setActionError(null)
+        await fn()
+      } catch (err) {
+        if (mountedRef.current) {
+          setActionError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        actionInFlightRef.current = false
+        if (mountedRef.current) {
+          setBusy(false)
+          window.requestAnimationFrame(() => restoreDiffFocusIfLost())
+        }
       }
     },
     [busy, restoreDiffFocusIfLost]
   )
 
   const runUndoAction = useCallback(() => {
-    if (!onUndo) return
-    removedHunkGapRef.current = null
-    pendingRemovedHunkRef.current = null
-    pendingAdvanceHunkRef.current = null
-    setActiveHunkIndex(-1)
-    void runAction(onUndo)
-  }, [onUndo, runAction])
+    if (!onUndo || !allowRevert) return
+    void runAction(onUndo, undefined, () => {
+      removedHunkGapRef.current = null
+      pendingRemovedHunkRef.current = null
+      pendingAdvanceHunkRef.current = null
+      setActiveHunkIndex(-1)
+    })
+  }, [onUndo, allowRevert, runAction])
 
   inlineHunkCallbacksRef.current = {
     onSelectHunk: (idx) => {
@@ -1294,21 +1408,25 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     },
     onAcceptHunk: (hunk, idx) => {
       if (!onAcceptHunk) return
-      pendingRemovedHunkRef.current = { idx, hunkId: hunk.id, prevLength: view.hunks.length }
       void runAction(
         () => onAcceptHunk(hunk.index),
         () => {
           pendingRemovedHunkRef.current = null
+        },
+        () => {
+          pendingRemovedHunkRef.current = { idx, hunkId: hunk.id, prevLength: view.hunks.length }
         }
       )
     },
     onRevertHunk: (hunk, idx) => {
       if (!onRevertHunk || !allowRevert) return
-      pendingRemovedHunkRef.current = { idx, hunkId: hunk.id, prevLength: view.hunks.length }
       void runAction(
         () => onRevertHunk(hunk.index),
         () => {
           pendingRemovedHunkRef.current = null
+        },
+        () => {
+          pendingRemovedHunkRef.current = { idx, hunkId: hunk.id, prevLength: view.hunks.length }
         }
       )
     },
@@ -1346,10 +1464,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       (findOpen ? 1 : 0) +
       (fileMenuOpen ? 1 : 0) +
       (reviewPopoverOpen ? 1 : 0) +
-      (commentComposer ? 1 : 0)
+      (isCommentComposerOpen ? 1 : 0)
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return
+      if (!isDiffRootVisible(rootRef.current)) return
       if (hasBlockingModalOverlay(ownLayers)) return
 
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
@@ -1361,7 +1480,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           hunkStripRef.current?.contains(targetEl))
 
       const diffNavAction =
-        !findOpen && !fileMenuOpen
+        !findOpen && !fileMenuOpen && !reviewPopoverOpen && !isCommentComposerOpen
           ? resolveDiffNavigationShortcut({
               shortcuts,
               event: {
@@ -1393,7 +1512,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       if (
         (e.key === 'Tab' || e.key === 'Escape') &&
         !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !findOpen && !fileMenuOpen && view.hunks.length > 0 &&
+        !findOpen && !fileMenuOpen && !reviewPopoverOpen && !isCommentComposerOpen && view.hunks.length > 0 &&
         inReviewSurface
       ) {
         e.preventDefault()
@@ -1429,7 +1548,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         !targetEl.isConnected ||
         targetEl === document.body ||
         targetEl === document.documentElement
-      const undoBlockedByRemotePolicy = view.baselineSource === 'vcs' && !allowRevert
+      const undoBlockedByRemotePolicy = !allowRevert
       if (
         !undoBlockedByRemotePolicy &&
         shouldTriggerDiffUndoShortcut({
@@ -1479,11 +1598,13 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         if (e.key === 'Enter' && canAcceptDiff && onAcceptHunk) {
           e.preventDefault()
           e.stopPropagation()
-          pendingAdvanceHunkRef.current = targetIdx
           void runAction(
             () => onAcceptHunk(targetHunk.index),
             () => {
               pendingAdvanceHunkRef.current = null
+            },
+            () => {
+              pendingAdvanceHunkRef.current = targetIdx
             }
           )
           return
@@ -1492,17 +1613,20 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           e.preventDefault()
           e.stopPropagation()
           if (!allowRevert) return
-          pendingAdvanceHunkRef.current = targetIdx
           void runAction(
             () => onRevertHunk(targetHunk.index),
             () => {
               pendingAdvanceHunkRef.current = null
+            },
+            () => {
+              pendingAdvanceHunkRef.current = targetIdx
             }
           )
           return
         }
       }
 
+      if (reviewPopoverOpen || isCommentComposerOpen) return
       if (view.hunks.length === 0) return
       if (isEditableKeyboardTarget(e.target)) return
       const hunkNav = resolveDiffNavigationShortcut({
@@ -1541,7 +1665,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     findOpen,
     fileMenuOpen,
     reviewPopoverOpen,
-    commentComposer,
+    isCommentComposerOpen,
     openFindBar,
     canActionDiff,
     canAcceptDiff,
@@ -1822,8 +1946,24 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                         className="ghost diff-review-clear-btn"
                         disabled={dispatchingComments}
                         onClick={() => {
-                          diffReviewCommentsStore.getState().clearProjectComments(projectId)
-                          setReviewPopoverOpen(false)
+                          if (!projectId || dispatchingComments || clearingCommentsRef.current) return
+                          clearingCommentsRef.current = true
+                          void (async () => {
+                            try {
+                              const confirmed = await confirmAction({
+                                title: '清空全部待发审阅批注',
+                                message: `确定清空当前项目的全部 ${projectComments.length} 条待发 Diff 审阅批注吗？此操作不可撤销。`,
+                                confirmLabel: '确认清空',
+                                cancelLabel: '取消',
+                                tone: 'danger'
+                              })
+                              if (!confirmed || !mountedRef.current) return
+                              diffReviewCommentsStore.getState().clearProjectComments(projectId)
+                              setReviewPopoverOpen(false)
+                            } finally {
+                              clearingCommentsRef.current = false
+                            }
+                          })()
                         }}
                       >
                         清空全部
@@ -2179,13 +2319,10 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 title="保留当前磁盘内容（含外部手改）并确认为新的 Session Baseline"
                 onClick={() => {
                   if (!allowRevert) return
-                  void (async () => {
-                    const confirmed = await confirmAction(
-                      buildAdoptDiskAsBaselineConfirmOptions(relPath)
-                    )
-                    if (!confirmed) return
-                    await runAction(onAcceptAll)
-                  })()
+                  void runConfirmedAction(
+                    buildAdoptDiskAsBaselineConfirmOptions(relPath),
+                    (target) => target.onAcceptAll
+                  )
                 }}
               >
                 <Check size={12} />
@@ -2235,8 +2372,20 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
             onChange={(e) =>
               setCommentComposer((prev) => (prev ? { ...prev, text: e.target.value } : null))
             }
+            onCompositionStart={() => {
+              commentComposingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              commentComposingRef.current = false
+            }}
             onKeyDown={(e) => {
-              if (shouldIgnoreDiffCommentKeyEvent(e.nativeEvent)) return
+              if (commentComposingRef.current || shouldIgnoreDiffCommentKeyEvent(e.nativeEvent)) {
+                if (e.key === 'Escape' || e.keyCode === 27 || e.keyCode === 229) {
+                  e.stopPropagation()
+                  e.nativeEvent.stopPropagation?.()
+                }
+                return
+              }
               if (e.key === 'Escape') {
                 e.preventDefault()
                 e.stopPropagation()
@@ -2728,9 +2877,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
               <button
                 type="button"
                 className="diff-footer-btn diff-footer-btn--undo"
-                disabled={busy || !view.canUndo || (view.baselineSource === 'vcs' && !allowRevert)}
+                disabled={busy || !view.canUndo || !allowRevert}
                 title={
-                  view.baselineSource === 'vcs' && !allowRevert
+                  !allowRevert
                     ? revertDisabledReason ?? '主机远端安全策略已禁用回撤与还原操作'
                     : '撤销上一次审阅写回操作 (Ctrl+Z)'
                 }
@@ -2758,17 +2907,14 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                   }
                   onClick={() => {
                     if (!allowRevert) return
-                    void (async () => {
-                      const confirmed = await confirmAction(
-                        buildDiffRevertAllConfirmOptions(
-                          relPath,
-                          Boolean(view.externalConflict),
-                          view.baselineSource
-                        )
-                      )
-                      if (!confirmed) return
-                      await runAction(onRevertAll)
-                    })()
+                    void runConfirmedAction(
+                      buildDiffRevertAllConfirmOptions(
+                        relPath,
+                        Boolean(view.externalConflict),
+                        view.baselineSource
+                      ),
+                      (target) => target.onRevertAll
+                    )
                   }}
                 >
                   <RotateCcw size={13} />

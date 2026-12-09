@@ -8,12 +8,12 @@ import { html } from '@codemirror/lang-html'
 import { python } from '@codemirror/lang-python'
 
 export function normalizeDocNewlines(text: string): string {
-  return text.replace(/\r\n/g, '\n')
+  return text.replace(/\r\n?/g, '\n')
 }
 
 export function stripBomAndNormalizeNewlines(text: string): string {
   const withoutBom = text.startsWith('\uFEFF') ? text.slice(1) : text
-  return withoutBom.replace(/\r\n/g, '\n')
+  return withoutBom.replace(/\r\n?/g, '\n')
 }
 
 export interface TextSearchMatch {
@@ -74,7 +74,8 @@ export function findTextMatchesInDoc(
     const idx = haystack.indexOf(needle, searchFrom)
     if (idx === -1) break
     while (lineScanPos < idx) {
-      if (docText.charCodeAt(lineScanPos) === 10) {
+      const ch = docText.charCodeAt(lineScanPos)
+      if (ch === 10 || (ch === 13 && docText.charCodeAt(lineScanPos + 1) !== 10)) {
         currentLine++
       }
       lineScanPos++

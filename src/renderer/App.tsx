@@ -730,8 +730,15 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
               durationMs: 2800
             })
           }
-        })().catch(() => {
-          // Ignore stale session dispatch errors
+        })().catch((err) => {
+          if (evt.mode === 'insert') {
+            pushToast({
+              id: 'diff-review-dispatch-failed',
+              tone: 'warn',
+              message: `未能定位目标会话以插入批注（批注草稿已保留）：${err instanceof Error ? err.message : String(err)}`,
+              durationMs: 3600
+            })
+          }
         })
         return
       }

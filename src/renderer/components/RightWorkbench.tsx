@@ -202,6 +202,7 @@ interface VirtualizedFileTreeProps {
   onOpenBlame: (relPath: string) => void
   onRevealFile: (relPath: string) => void
   pendingReviewCommentCount?: number
+  dispatchingReviewComments?: boolean
   onDispatchAllReviewComments?: (mode: DiffReviewDispatchMode) => void | Promise<void>
 }
 
@@ -236,6 +237,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   onOpenBlame,
   onRevealFile,
   pendingReviewCommentCount = 0,
+  dispatchingReviewComments = false,
   onDispatchAllReviewComments
 }) => {
   const [searchQuery, setSearchQuery] = useState('')
@@ -248,6 +250,14 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   const [revealedPath, setRevealedPath] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const revealTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Reset changed-files-only filter immediately when there is no active session for this project
   useEffect(() => {
@@ -421,9 +431,19 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   const handleRefresh = () => {
     if (refreshing) return
     setRefreshing(true)
-    void onRefreshTree().finally(() => {
-      setRefreshing(false)
-    })
+    void onRefreshTree()
+      .catch((err) => {
+        pushToast({
+          message: `刷新文件树失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3200
+        })
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setRefreshing(false)
+        }
+      })
   }
 
   const openFileRowContextMenu = (
@@ -634,6 +654,7 @@ const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
                     <button
                       type="button"
                       className="diff-review-capsule diff-review-capsule--compact"
+                      disabled={dispatchingReviewComments}
                       title={`一键发送当前项目的 ${pendingReviewCommentCount} 条待发 Diff 审阅批注给当前会话`}
                       onClick={() => void onDispatchAllReviewComments('send')}
                     >
@@ -1099,6 +1120,8 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   const [findQuery, setFindQuery] = useState('')
   const [findCaseSensitive, setFindCaseSensitive] = useState(false)
   const [findActiveIndex, setFindActiveIndex] = useState(-1)
+  const findActiveIndexRef = useRef(-1)
+  findActiveIndexRef.current = findActiveIndex
 
   const isCsvFile = useMemo(() => isCsvPreviewFile(file.relPath), [file.relPath])
   const isMarkdownFile = useMemo(() => isMarkdownPreviewFile(file.relPath), [file.relPath])
@@ -1142,29 +1165,90 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     [isShowingMarkdownPreview, file.content, expandedMdCodeBlocks]
   )
 
-  useEffect(() => {
-    if (!isSourceView) return
-    const rafId = window.requestAnimationFrame(() => {
-      const editorView = editorViewRef.current
-      if (!editorView) return
-      editorView.requestMeasure()
-      if (
+  const applyPreviewJumpAndPulse = useCallback(
+    (editorView: EditorView, opts?: { requestMeasure?: boolean }): (() => void) | void => {
+      const isFreshJump =
         tab.startLine !== undefined &&
         tab.startLine > 0 &&
         tab.jumpNonce !== undefined &&
         tab.jumpNonce !== jumpConsumedNonceRef.current
-      ) {
-        const nonce = tab.jumpNonce
-        const clampedLine = Math.min(Math.max(1, tab.startLine), Math.max(1, editorView.state.doc.lines))
-        const lineObj = editorView.state.doc.line(clampedLine)
+
+      editorView.dispatch({
+        effects: setPreviewHighlightEffect.of({
+          startLine: tab.startLine,
+          endLine: tab.endLine,
+          pulsing: isFreshJump
+        })
+      })
+
+      if (!isFreshJump || !tab.startLine || tab.jumpNonce === undefined) {
+        if (opts?.requestMeasure) {
+          const measureRaf = window.requestAnimationFrame(() => {
+            if (editorViewRef.current === editorView) {
+              editorView.requestMeasure()
+            }
+          })
+          return () => window.cancelAnimationFrame(measureRaf)
+        }
+        return
+      }
+
+      const nonce = tab.jumpNonce
+      const targetStartLine = tab.startLine
+      const targetEndLine = tab.endLine
+      const clampedLine = Math.min(Math.max(1, targetStartLine), Math.max(1, editorView.state.doc.lines))
+      const lineObj = editorView.state.doc.line(clampedLine)
+      const rafId = window.requestAnimationFrame(() => {
+        if (editorViewRef.current !== editorView) return
+        if (opts?.requestMeasure) {
+          editorView.requestMeasure()
+        }
         editorView.dispatch({
           effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' })
         })
         jumpConsumedNonceRef.current = nonce
         onConsumeJumpRef.current(nonce)
+      })
+
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current)
       }
-    })
-    return () => window.cancelAnimationFrame(rafId)
+      pulseTimerRef.current = window.setTimeout(() => {
+        pulseTimerRef.current = null
+        if (editorViewRef.current === editorView) {
+          editorView.dispatch({
+            effects: setPreviewHighlightEffect.of({
+              startLine: targetStartLine,
+              endLine: targetEndLine,
+              pulsing: false
+            })
+          })
+        }
+      }, 1200)
+
+      return () => {
+        window.cancelAnimationFrame(rafId)
+      }
+    },
+    [tab.startLine, tab.endLine, tab.jumpNonce]
+  )
+  const applyPreviewJumpAndPulseRef = useRef(applyPreviewJumpAndPulse)
+  applyPreviewJumpAndPulseRef.current = applyPreviewJumpAndPulse
+
+  useEffect(() => {
+    if (!isSourceView) {
+      setFindOpen(false)
+      const editorView = editorViewRef.current
+      if (editorView) {
+        editorView.dispatch({
+          effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
+        })
+      }
+      return
+    }
+    const editorView = editorViewRef.current
+    if (!editorView) return
+    return applyPreviewJumpAndPulseRef.current(editorView, { requestMeasure: true })
   }, [isSourceView])
 
   // Switch back to source view automatically when an explicit fresh line jump arrives (without overwriting saved Markdown pref)
@@ -1214,14 +1298,23 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         return
       }
       try {
-        await handleMarkdownLink(e, projectId, (relPath, range) => {
-          onOpenLinkedFile(relPath, range)
+        await handleMarkdownLink(
+          e,
+          projectId,
+          (relPath, range) => {
+            onOpenLinkedFile(relPath, range)
+          },
+          { baseFileRelPath: file.relPath }
+        )
+      } catch (err) {
+        pushToast({
+          message: `无法打开文档链接：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'warn',
+          durationMs: 2800
         })
-      } catch {
-        // Ignore unresolvable relative links inside previewed docs
       }
     },
-    [projectId, onOpenLinkedFile]
+    [projectId, file.relPath, onOpenLinkedFile]
   )
 
   const normalizedText = useMemo(() => normalizeDocNewlines(file.content), [file.content])
@@ -1368,82 +1461,32 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   useEffect(() => {
     const editorView = editorViewRef.current
     if (!editorView || !isSourceView) return
-
-    const isFreshJump =
-      tab.startLine !== undefined &&
-      tab.startLine > 0 &&
-      tab.jumpNonce !== undefined &&
-      tab.jumpNonce !== jumpConsumedNonceRef.current
-
-    editorView.dispatch({
-      effects: setPreviewHighlightEffect.of({
-        startLine: tab.startLine,
-        endLine: tab.endLine,
-        pulsing: isFreshJump
-      })
-    })
-
-    if (!isFreshJump || !tab.startLine || tab.jumpNonce === undefined) {
-      return
-    }
-
-    const nonce = tab.jumpNonce
-    const targetStartLine = tab.startLine
-    const targetEndLine = tab.endLine
-    const clampedLine = Math.min(Math.max(1, targetStartLine), Math.max(1, editorView.state.doc.lines))
-    const lineObj = editorView.state.doc.line(clampedLine)
-    const rafId = window.requestAnimationFrame(() => {
-      if (editorViewRef.current !== editorView) return
-      editorView.dispatch({
-        effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' })
-      })
-      jumpConsumedNonceRef.current = nonce
-      onConsumeJumpRef.current(nonce)
-    })
-
-    if (pulseTimerRef.current !== null) {
-      window.clearTimeout(pulseTimerRef.current)
-    }
-    pulseTimerRef.current = window.setTimeout(() => {
-      pulseTimerRef.current = null
-      if (editorViewRef.current === editorView) {
-        editorView.dispatch({
-          effects: setPreviewHighlightEffect.of({
-            startLine: targetStartLine,
-            endLine: targetEndLine,
-            pulsing: false
-          })
-        })
-      }
-    }, 1200)
-
-    return () => {
-      window.cancelAnimationFrame(rafId)
-    }
+    return applyPreviewJumpAndPulseRef.current(editorView)
   }, [tab.id, tab.startLine, tab.endLine, tab.jumpNonce])
 
   // Sync read-only search highlight decorations in CM6
   useEffect(() => {
     const editorView = editorViewRef.current
     if (!editorView) return
-    if (!findOpen || findMatches.length === 0) {
+    if (!findOpen || !isSourceView || findMatches.length === 0) {
+      findActiveIndexRef.current = -1
       setFindActiveIndex(-1)
       editorView.dispatch({
         effects: setReadOnlySearchHighlightsEffect.of({ matches: [], activeIndex: -1 })
       })
       return
     }
-    setFindActiveIndex((prev) => {
-      const nextIdx = prev >= 0 && prev < findMatches.length ? prev : 0
-      editorView.dispatch({
-        effects: setReadOnlySearchHighlightsEffect.of({
-          matches: findMatches,
-          activeIndex: nextIdx
-        })
+    const prevIdx = findActiveIndexRef.current
+    const nextIdx = prevIdx >= 0 && prevIdx < findMatches.length ? prevIdx : 0
+    findActiveIndexRef.current = nextIdx
+    setFindActiveIndex(nextIdx)
+    editorView.dispatch({
+      effects: setReadOnlySearchHighlightsEffect.of({
+        matches: findMatches,
+        activeIndex: nextIdx
       })
-      return nextIdx
     })
-  }, [findOpen, findMatches])
+  }, [findOpen, isSourceView, findMatches])
 
   const openFindBar = useCallback((mode: CodeMirrorFindMode) => {
     setFindMode(mode)
@@ -1944,6 +1987,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   >({})
   const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false)
   const [hideHubTestFiles, setHideHubTestFiles] = useState(false)
+  const [dispatchingReviewComments, setDispatchingReviewComments] = useState(false)
   const commentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
 
   const tabScrollRef = useRef<HTMLDivElement | null>(null)
@@ -1952,6 +1996,17 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const vcsInitLoadedRef = useRef<Set<string>>(new Set())
   const notifiedDowngradeTabsRef = useRef<Set<string>>(new Set())
+  const dispatchingCommentsRef = useRef(false)
+  const mountedRef = useRef(true)
+  const lastRehydrateTargetRef = useRef('')
+  const failedRehydrateAttemptRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const toggleEditorLineWrap = useCallback(() => {
     toggleStoreEditorLineWrap()
@@ -1996,14 +2051,17 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const projectScopedSessionId =
     sessions.find((s) => s.id === activeSessionId && s.projectId === selectedProjectId)?.id ?? null
 
-  const validProjectSessionIds = useMemo(() => {
-    const set = new Set<string>()
-    if (!selectedProject) return set
-    for (const s of sessions) {
-      if (s.projectId === selectedProject.id) set.add(s.id)
-    }
-    return set
-  }, [sessions, selectedProject])
+  const selectedProjectSessionIdsKey = selectedProject
+    ? sessions
+        .filter((s) => s.projectId === selectedProject.id)
+        .map((s) => s.id)
+        .sort()
+        .join('\u0000')
+    : ''
+  const validProjectSessionIds = useMemo(
+    () => new Set(selectedProjectSessionIdsKey ? selectedProjectSessionIdsKey.split('\u0000') : []),
+    [selectedProjectSessionIdsKey]
+  )
 
   const projectState = selectedProject ? byProject[selectedProject.id] : undefined
   const tabs = projectState?.tabs ?? []
@@ -2033,17 +2091,21 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
 
   const handleDispatchReviewComments = useCallback(
     async (mode: DiffReviewDispatchMode, markdown: string, commentIds: string[]): Promise<boolean> => {
-      if (!selectedProject || commentIds.length === 0 || !markdown.trim()) return false
-      if (isDetachedWindow) {
-        if (typeof transport.dispatchDiffReviewAction !== 'function') {
-          pushToast({
-            message: '当前运行环境不支持跨窗回发批注，批注草稿已保留',
-            tone: 'warn',
-            durationMs: 3200
-          })
-          return false
-        }
-        try {
+      if (!selectedProject || commentIds.length === 0 || !markdown.trim() || dispatchingCommentsRef.current) {
+        return false
+      }
+      dispatchingCommentsRef.current = true
+      setDispatchingReviewComments(true)
+      try {
+        if (isDetachedWindow) {
+          if (typeof transport.dispatchDiffReviewAction !== 'function') {
+            pushToast({
+              message: '当前运行环境不支持跨窗回发批注，批注草稿已保留',
+              tone: 'warn',
+              durationMs: 3200
+            })
+            return false
+          }
           const res = await transport.dispatchDiffReviewAction({
             projectId: selectedProject.id,
             sessionId: projectScopedSessionId,
@@ -2059,55 +2121,101 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             })
             return false
           }
-          diffReviewCommentsStore.getState().removeCommentsByIds(selectedProject.id, commentIds)
+          // Only remove locally on `send` (core.startPromptAsync already succeeded);
+          // for `insert`, primary window removes comments after actually appending into composer draft.
+          if (mode === 'send') {
+            diffReviewCommentsStore.getState().removeCommentsByIds(selectedProject.id, commentIds)
+          }
           pushToast({
             message:
               mode === 'send'
                 ? `已将 ${commentIds.length} 条审阅批注发送至主窗口活跃会话`
-                : `已将 ${commentIds.length} 条审阅批注汇总插入主窗口输入框`,
+                : `已向主窗口投递 ${commentIds.length} 条审阅批注，写入输入框后自动清理草稿`,
             tone: 'success',
             durationMs: 2800
           })
           return true
-        } catch (err) {
+        }
+
+        if (!projectScopedSessionId) {
           pushToast({
-            message: `跨窗回发批注失败（批注已保留）：${err instanceof Error ? err.message : String(err)}`,
-            tone: 'error',
-            durationMs: 3600
+            message: '当前项目暂无活跃会话，请先选中或新建会话后再回发批注（批注草稿已保留）',
+            tone: 'warn',
+            durationMs: 3400
           })
           return false
         }
-      }
 
-      if (!projectScopedSessionId) {
+        const outcome = await diffReviewCommentsStore.getState().dispatchComposerAction({
+          projectId: selectedProject.id,
+          sessionId: projectScopedSessionId,
+          mode,
+          markdown,
+          commentIds
+        })
+        if (!outcome.ok && outcome.reason === 'unhandled') {
+          pushToast({
+            message: outcome.message ?? '主对话面板未就绪，批注草稿已保留',
+            tone: 'warn',
+            durationMs: 3400
+          })
+        }
+        return outcome.ok
+      } catch (err) {
         pushToast({
-          message: '当前项目暂无活跃会话，请先选中或新建会话后再回发批注（批注草稿已保留）',
-          tone: 'warn',
-          durationMs: 3400
+          message: `回发批注失败（批注已保留）：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3600
         })
         return false
+      } finally {
+        dispatchingCommentsRef.current = false
+        if (mountedRef.current) {
+          setDispatchingReviewComments(false)
+        }
       }
-
-      diffReviewCommentsStore.getState().enqueueComposerAction({
-        projectId: selectedProject.id,
-        sessionId: projectScopedSessionId,
-        mode,
-        markdown,
-        commentIds
-      })
-      return true
     },
     [selectedProject, isDetachedWindow, projectScopedSessionId]
   )
 
   const handleDispatchAllProjectReviewComments = useCallback(
     async (mode: DiffReviewDispatchMode) => {
-      if (projectReviewComments.length === 0) return
+      if (projectReviewComments.length === 0 || dispatchingCommentsRef.current) return
       const markdown = formatDiffReviewCommentsMarkdown(projectReviewComments)
       const ids = projectReviewComments.map((c) => c.id)
       await handleDispatchReviewComments(mode, markdown, ids)
     },
     [projectReviewComments, handleDispatchReviewComments]
+  )
+
+  const safeOpenFilePreview = useCallback(
+    (projectId: string, relPath: string, range?: { startLine?: number; endLine?: number }) => {
+      void openFilePreview(projectId, relPath, range).catch((err) => {
+        pushToast({
+          message: `打开文件预览失败（${relPath}）：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3400
+        })
+      })
+    },
+    [openFilePreview]
+  )
+
+  const safeOpenDiffTab = useCallback(
+    (
+      projectId: string,
+      relPath: string,
+      opts: { sessionId?: string | null; source: 'session' | 'vcs' },
+      entryHunk?: 'first' | 'last'
+    ) =>
+      openDiffTab(projectId, relPath, opts, entryHunk).catch((err) => {
+        pushToast({
+          message: `打开 Diff 失败（${relPath}）：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3400
+        })
+      }),
+    [openDiffTab]
   )
 
   // Fetch current session changed-files overview strictly when projectScopedSessionId !== null
@@ -2126,28 +2234,33 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   // Auto-refresh session changed-files overview (and active session Diff tab) on mutating tool completions and turn end
   useEffect(() => {
     if (!projectScopedSessionId || !selectedProjectId) return
+    let cancelled = false
     let liveTimer: ReturnType<typeof setTimeout> | null = null
     const triggerRefresh = () => {
-      void refreshStoreSessionDiffs(projectScopedSessionId, { force: true }).then(() => {
-        const projState = useWorkbenchStore.getState().byProject[selectedProjectId]
-        const curTab = projState?.tabs.find((t) => t.id === projState.activeTabId)
-        if (
-          curTab &&
-          curTab.kind === 'diff' &&
-          !curTab.commitRev &&
-          curTab.relPath &&
-          (curTab.baselineSource ?? 'session') === 'session' &&
-          (curTab.baselineSessionId ?? projectScopedSessionId) === projectScopedSessionId
-        ) {
-          void refreshDiffTab(selectedProjectId, curTab.relPath, {
-            sessionId: projectScopedSessionId,
-            source: 'session'
-          }).catch(() => {})
-        }
-      })
+      if (cancelled) return
+      void refreshStoreSessionDiffs(projectScopedSessionId, { force: true })
+        .then(() => {
+          if (cancelled) return
+          const projState = useWorkbenchStore.getState().byProject[selectedProjectId]
+          const curTab = projState?.tabs.find((t) => t.id === projState.activeTabId)
+          if (
+            curTab &&
+            curTab.kind === 'diff' &&
+            !curTab.commitRev &&
+            curTab.relPath &&
+            (curTab.baselineSource ?? 'session') === 'session' &&
+            (curTab.baselineSessionId ?? projectScopedSessionId) === projectScopedSessionId
+          ) {
+            void refreshDiffTab(selectedProjectId, curTab.relPath, {
+              sessionId: projectScopedSessionId,
+              source: 'session'
+            }).catch(() => {})
+          }
+        })
+        .catch(() => {})
     }
     const unsubscribe = transport.subscribeSessionEvents((envelope) => {
-      if (envelope.sessionId !== projectScopedSessionId) return
+      if (cancelled || envelope.sessionId !== projectScopedSessionId) return
       const trigger = classifySessionDiffRefreshTrigger(envelope.event)
       if (!trigger) return
       if (trigger === 'immediate') {
@@ -2167,6 +2280,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }, LIVE_DIFF_REFRESH_DEBOUNCE_MS)
     })
     return () => {
+      cancelled = true
       if (liveTimer !== null) clearTimeout(liveTimer)
       unsubscribe()
     }
@@ -2413,47 +2527,84 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     }
   }, [activeTabId, selectedProjectId])
 
+  // Compute targeted readiness booleans so unrelated map mutations never re-trigger or storm rehydration
+  const activePreviewReady = Boolean(
+    activeTab?.kind === 'preview' &&
+      activeTab.relPath &&
+      projectState?.fileContentByPath[activeTab.relPath]
+  )
+  const activeDiffTarget = useMemo(() => {
+    if (!selectedProject || !activeTab || activeTab.kind !== 'diff' || !activeTab.relPath) {
+      return null
+    }
+    if (activeTab.commitRev) {
+      return {
+        key: makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath),
+        downgradedToVcs: false
+      }
+    }
+    const binding = resolveEffectiveDiffBinding({
+      baselineSource: activeTab.baselineSource,
+      baselineSessionId: activeTab.baselineSessionId,
+      validSessionIds: validProjectSessionIds,
+      fallbackSessionId: projectScopedSessionId
+    })
+    return {
+      key: makeDiffViewKey(activeTab.relPath, binding.effectiveSource, binding.effectiveSessionId),
+      downgradedToVcs: binding.downgradedToVcs
+    }
+  }, [
+    selectedProject?.id,
+    activeTab?.id,
+    activeTab?.kind,
+    activeTab?.relPath,
+    activeTab?.commitRev,
+    activeTab?.baselineSource,
+    activeTab?.baselineSessionId,
+    validProjectSessionIds,
+    projectScopedSessionId
+  ])
+  const activeDiffReady = Boolean(
+    activeDiffTarget &&
+      projectState?.diffViewByKey[activeDiffTarget.key] &&
+      !activeDiffTarget.downgradedToVcs
+  )
+  const rehydrateTargetKey =
+    selectedProject && activeTab
+      ? `${selectedProject.id}|${activeTab.id}|${activeTab.relPath ?? ''}|${activeTab.commitRev ?? ''}|${activeTab.baselineSource ?? ''}|${activeTab.baselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
+      : ''
+  const rehydrateAttemptKey = `${rehydrateTargetKey}|${rehydrateNonce}`
+
   // Lazy rehydration when switching back to an LRU-evicted or restored Diff / Preview tab
   useEffect(() => {
+    if (lastRehydrateTargetRef.current !== rehydrateTargetKey) {
+      lastRehydrateTargetRef.current = rehydrateTargetKey
+      failedRehydrateAttemptRef.current = null
+      setRehydrateError(null)
+    }
     if (!selectedProject || !activeTab) return
-    setRehydrateError(null)
 
     if (activeTab.kind === 'preview' && activeTab.relPath) {
-      if (!projectState?.fileContentByPath[activeTab.relPath]) {
-        let cancelled = false
-        void rehydratePreviewTab(selectedProject.id, activeTab.id).catch((err) => {
-          if (!cancelled) {
-            setRehydrateError(err instanceof Error ? err.message : String(err))
-          }
-        })
-        return () => {
-          cancelled = true
-        }
+      if (activePreviewReady) {
+        failedRehydrateAttemptRef.current = null
+        setRehydrateError(null)
+        return
       }
-      return
+      if (failedRehydrateAttemptRef.current === rehydrateAttemptKey) return
+      let cancelled = false
+      void rehydratePreviewTab(selectedProject.id, activeTab.id).catch((err) => {
+        if (!cancelled) {
+          failedRehydrateAttemptRef.current = rehydrateAttemptKey
+          setRehydrateError(err instanceof Error ? err.message : String(err))
+        }
+      })
+      return () => {
+        cancelled = true
+      }
     }
 
-    if (activeTab.kind === 'diff' && activeTab.relPath) {
-      let key: string
-      let downgradedToVcs = false
-      if (activeTab.commitRev) {
-        key = makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath)
-      } else {
-        const binding = resolveEffectiveDiffBinding({
-          baselineSource: activeTab.baselineSource,
-          baselineSessionId: activeTab.baselineSessionId,
-          validSessionIds: validProjectSessionIds,
-          fallbackSessionId: projectScopedSessionId
-        })
-        downgradedToVcs = binding.downgradedToVcs
-        key = makeDiffViewKey(
-          activeTab.relPath,
-          binding.effectiveSource,
-          binding.effectiveSessionId
-        )
-      }
-
-      if (downgradedToVcs) {
+    if (activeTab.kind === 'diff' && activeTab.relPath && activeDiffTarget) {
+      if (activeDiffTarget.downgradedToVcs) {
         const noticeKey = `${selectedProject.id}:${activeTab.id}:${activeTab.baselineSessionId ?? 'none'}`
         if (!notifiedDowngradeTabsRef.current.has(noticeKey)) {
           notifiedDowngradeTabsRef.current.add(noticeKey)
@@ -2465,33 +2616,44 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         }
       }
 
-      if (!projectState?.diffViewByKey[key] || downgradedToVcs) {
-        let cancelled = false
-        void rehydrateDiffTab(selectedProject.id, activeTab.id, projectScopedSessionId, {
-          validSessionIds: validProjectSessionIds
-        }).catch((err) => {
-          if (!cancelled) {
-            setRehydrateError(err instanceof Error ? err.message : String(err))
-          }
-        })
-        return () => {
-          cancelled = true
+      if (activeDiffReady) {
+        failedRehydrateAttemptRef.current = null
+        setRehydrateError(null)
+        return
+      }
+      if (failedRehydrateAttemptRef.current === rehydrateAttemptKey) return
+      let cancelled = false
+      void rehydrateDiffTab(selectedProject.id, activeTab.id, projectScopedSessionId, {
+        validSessionIds: validProjectSessionIds
+      }).catch((err) => {
+        if (!cancelled) {
+          failedRehydrateAttemptRef.current = rehydrateAttemptKey
+          setRehydrateError(err instanceof Error ? err.message : String(err))
         }
+      })
+      return () => {
+        cancelled = true
       }
     }
   }, [
-    selectedProject,
-    activeTab,
-    projectState?.fileContentByPath,
-    projectState?.diffViewByKey,
+    selectedProject?.id,
+    activeTab?.id,
+    activeTab?.kind,
+    activeTab?.relPath,
+    activeTab?.baselineSessionId,
+    activePreviewReady,
+    activeDiffReady,
+    activeDiffTarget,
+    rehydrateTargetKey,
+    rehydrateAttemptKey,
     projectScopedSessionId,
     validProjectSessionIds,
     rehydratePreviewTab,
-    rehydrateDiffTab,
-    rehydrateNonce
+    rehydrateDiffTab
   ])
 
   const handleRetryRehydrate = useCallback(() => {
+    failedRehydrateAttemptRef.current = null
     setRehydrateError(null)
     setRehydrateNonce((n) => n + 1)
   }, [])
@@ -2856,9 +3018,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           onCollapseAll={() => collapseAllDirectories(selectedProject.id)}
           onToggleDir={(relPath) => void toggleDirectory(selectedProject.id, relPath)}
           onRetryDir={(relPath) => void loadDirectory(selectedProject.id, relPath).catch(() => {})}
-          onOpenPreview={(relPath) => void openFilePreview(selectedProject.id, relPath)}
+          onOpenPreview={(relPath) => safeOpenFilePreview(selectedProject.id, relPath)}
           onOpenDiff={(relPath) =>
-            void openDiffTab(selectedProject.id, relPath, {
+            void safeOpenDiffTab(selectedProject.id, relPath, {
               sessionId: projectScopedSessionId,
               source: projectScopedSessionId ? 'session' : 'vcs'
             })
@@ -2874,6 +3036,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           }
           onRevealFile={handleRevealFile}
           pendingReviewCommentCount={projectReviewComments.length}
+          dispatchingReviewComments={dispatchingReviewComments}
           onDispatchAllReviewComments={handleDispatchAllProjectReviewComments}
         />
       )
@@ -2946,6 +3109,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                     <button
                       type="button"
                       className="diff-review-capsule diff-review-capsule--compact"
+                      disabled={dispatchingReviewComments}
                       onClick={() => void handleDispatchAllProjectReviewComments('send')}
                     >
                       <MessageSquareText size={11} />
@@ -2970,7 +3134,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                       className="diff-empty-session-row"
                       title={`打开 ${item.relPath} 的内联 Diff`}
                       onClick={() =>
-                        void openDiffTab(selectedProject.id, item.relPath, {
+                        void safeOpenDiffTab(selectedProject.id, item.relPath, {
                           sessionId: projectScopedSessionId,
                           source: 'session'
                         })
@@ -3045,7 +3209,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       const scrollSnap = projectState?.tabScrollById[activeTab.id]
       return (
         <ReadOnlyCodePreview
-          key={activeTab.id}
+          key={`${selectedProject.id}:${activeTab.id}`}
           projectId={selectedProject.id}
           file={file}
           tab={activeTab}
@@ -3067,13 +3231,13 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             })
           }}
           onOpenLinkedFile={(relPath, range) =>
-            void openFilePreview(selectedProject.id, relPath, range)
+            safeOpenFilePreview(selectedProject.id, relPath, range)
           }
           onRevealInTree={() => handleRevealFile(file.relPath)}
           canOpenExternalIde={caps.canOpenExternalIde}
           externalIdeReason={caps.externalIdeReason}
           onOpenDiff={() =>
-            void openDiffTab(selectedProject.id, file.relPath, {
+            void safeOpenDiffTab(selectedProject.id, file.relPath, {
               sessionId: projectScopedSessionId,
               source: projectScopedSessionId ? 'session' : 'vcs'
             })
@@ -3103,14 +3267,14 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         }
         return (
           <CodeMirrorDiffView
-            key={activeTab.id}
+            key={`${selectedProject.id}:${activeTab.id}`}
             projectId={selectedProject.id}
             relPath={activeTab.relPath}
             view={view}
             readOnlyCommitDiff
             isDetachedWindow={isDetachedWindow}
             onOpenCommentFile={(nextRelPath) =>
-              openDiffTab(selectedProject.id, nextRelPath, {
+              safeOpenDiffTab(selectedProject.id, nextRelPath, {
                 sessionId: projectScopedSessionId,
                 source: projectScopedSessionId ? 'session' : 'vcs'
               })
@@ -3171,7 +3335,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
       return (
         <CodeMirrorDiffView
-          key={activeTab.id}
+          key={`${selectedProject.id}:${activeTab.id}`}
           projectId={selectedProject.id}
           relPath={relPath}
           view={view}
@@ -3179,7 +3343,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           sessionId={switchableSessionId}
           sessionTitle={tabSessionTitle}
           onOpenCommentFile={(nextRelPath) =>
-            openDiffTab(selectedProject.id, nextRelPath, {
+            safeOpenDiffTab(selectedProject.id, nextRelPath, {
               sessionId: switchableSessionId,
               source: switchableSessionId ? 'session' : 'vcs'
             })
@@ -3193,10 +3357,15 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           onSelectChangedFile={
             projectScopedSessionId
               ? (nextRelPath, entryHunk) =>
-                  openDiffTab(selectedProject.id, nextRelPath, {
-                    sessionId: projectScopedSessionId,
-                    source: 'session'
-                  }, entryHunk)
+                  safeOpenDiffTab(
+                    selectedProject.id,
+                    nextRelPath,
+                    {
+                      sessionId: projectScopedSessionId,
+                      source: 'session'
+                    },
+                    entryHunk
+                  )
               : undefined
           }
           lineWrap={editorLineWrap}

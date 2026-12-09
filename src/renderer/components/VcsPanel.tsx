@@ -49,6 +49,7 @@ import {
   isUncommittedBlameRev,
   partitionDiscardTargets,
   removeHiddenSelectedVcsPaths,
+  runUndoDiscardBackups,
   stepChangeListLimit,
   toggleSelectVcsPaths,
   VCS_CHANGE_LIST_PAGE_SIZE,
@@ -896,12 +897,25 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     [projectId, setVcsUndoBarDismissed]
   )
 
+  const mountedRef = useRef(true)
+  const writeActionInFlightRef = useRef(false)
+  const commitComposingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const runRefreshVcs = useCallback(async () => {
     setRefreshing(true)
     try {
       await refreshVcs(projectId)
     } finally {
-      setRefreshing(false)
+      if (mountedRef.current) {
+        setRefreshing(false)
+      }
     }
   }, [projectId, refreshVcs])
 
@@ -1052,33 +1066,57 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     [projectId, loadFileHistoryAndBlame]
   )
 
-  const handleCommit = async () => {
-    if (commitDisabledReason || !caps.canCommitVcs) return
-    const trimmedMessage = commitMessage.trim()
-    if (vcsKind === 'svn') {
-      const confirmed = await confirmAction({
-        title: '确认 SVN 提交至远程仓库',
-        message: `即将把所选 ${selectedFiles.length} 个文件直接提交至 SVN 远程仓库（此操作不可撤销，请确认文件与提交说明无误）。`,
-        details: [`提交说明：${trimmedMessage}`, ...selectedFiles],
-        confirmLabel: '确认提交至仓库',
-        cancelLabel: '取消',
-        tone: 'primary'
+  const handleOpenWorkingDiff = useCallback(
+    (relPath: string) => {
+      void openDiffTab(projectId, relPath, {
+        sessionId: projectScopedSessionId,
+        source: 'vcs'
+      }).catch((err) => {
+        pushToast({
+          message: `打开 Diff 失败（${relPath}）：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3400
+        })
       })
-      if (!confirmed) return
-    }
+    },
+    [openDiffTab, projectId, projectScopedSessionId]
+  )
 
-    setBusy(true)
-    setError(null)
+  const handleCommit = async () => {
+    if (commitDisabledReason || !caps.canCommitVcs || writeActionInFlightRef.current) return
+    const trimmedMessage = commitMessage.trim()
+    const filesToCommit = [...selectedFiles]
+    writeActionInFlightRef.current = true
     try {
-      const rev = await transport.vcsCommit(projectId, selectedFiles, trimmedMessage)
+      if (vcsKind === 'svn') {
+        const confirmed = await confirmAction({
+          title: '确认 SVN 提交至远程仓库',
+          message: `即将把所选 ${filesToCommit.length} 个文件直接提交至 SVN 远程仓库（此操作不可撤销，请确认文件与提交说明无误）。`,
+          details: [`提交说明：${trimmedMessage}`, ...filesToCommit],
+          confirmLabel: '确认提交至仓库',
+          cancelLabel: '取消',
+          tone: 'primary'
+        })
+        if (!confirmed || !mountedRef.current) return
+      }
+
+      setBusy(true)
+      setError(null)
+      const rev = await transport.vcsCommit(projectId, filesToCommit, trimmedMessage)
+      if (!mountedRef.current) return
       setCommitMessage('')
       setSelectedFiles([])
       setFeedback(vcsKind === 'svn' ? `SVN 提交至仓库成功：${rev}` : `提交成功：${rev}`)
       await runRefreshVcs()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setBusy(false)
+      writeActionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
@@ -1086,7 +1124,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     targets: VcsFileStatus[],
     skippedBlocked?: ReadonlyArray<{ item: VcsFileStatus; reason: string }>
   ) => {
-    if (!caps.canDiscardOrRevert || targets.length === 0 || busy) return
+    if (!caps.canDiscardOrRevert || targets.length === 0 || busy || writeActionInFlightRef.current) return
     const blocked = targets
       .map((item) => ({ item, reason: getDiscardBlockReason(item) }))
       .filter((entry): entry is { item: VcsFileStatus; reason: string } => Boolean(entry.reason))
@@ -1095,61 +1133,88 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       return
     }
 
-    const copy = buildDiscardConfirmCopy(targets, vcsKind, skippedBlocked)
-    const confirmed = await confirmAction({
-      title: copy.title,
-      message: copy.message,
-      details: copy.details,
-      confirmLabel: copy.confirmLabel,
-      cancelLabel: '取消',
-      tone: 'danger'
-    })
-    if (!confirmed) return
-
-    const relPaths = targets.map((t) => t.relPath)
-    setBusy(true)
-    setError(null)
+    writeActionInFlightRef.current = true
     try {
-      const backups = await transport.vcsRevertFiles(projectId, relPaths, projectScopedSessionId)
-      setLastDiscardBackups(projectId, backups)
-      if (backups.some((b) => b.rollbackError)) {
-        setFeedback('部分文件未能自动还原，请点击下方持久 Undo 条恢复')
-        throw new Error(backups.find((b) => b.rollbackError)?.rollbackError)
+      const copy = buildDiscardConfirmCopy(targets, vcsKind, skippedBlocked)
+      const confirmed = await confirmAction({
+        title: copy.title,
+        message: copy.message,
+        details: copy.details,
+        confirmLabel: copy.confirmLabel,
+        cancelLabel: '取消',
+        tone: 'danger'
+      })
+      if (!confirmed || !mountedRef.current) return
+
+      const relPaths = targets.map((t) => t.relPath)
+      setBusy(true)
+      setError(null)
+      try {
+        const backups = await transport.vcsRevertFiles(projectId, relPaths, projectScopedSessionId)
+        setLastDiscardBackups(projectId, backups)
+        if (!mountedRef.current) return
+        if (backups.some((b) => b.rollbackError)) {
+          setFeedback('部分文件未能自动还原，请点击下方持久 Undo 条恢复')
+          throw new Error(backups.find((b) => b.rollbackError)?.rollbackError)
+        }
+        setSelectedFiles((prev) => prev.filter((p) => !relPaths.includes(p)))
+        const skipSuffix =
+          skippedBlocked && skippedBlocked.length > 0
+            ? `，已跳过 ${skippedBlocked.length} 个受保护项`
+            : ''
+        setFeedback(`已安全回撤 ${backups.length} 个文件（原内容已备份至私有 trash/${skipSuffix}）`)
+        await runRefreshVcs()
+      } catch (err) {
+        if (mountedRef.current) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+        await runRefreshVcs()
       }
-      setSelectedFiles((prev) => prev.filter((p) => !relPaths.includes(p)))
-      const skipSuffix =
-        skippedBlocked && skippedBlocked.length > 0
-          ? `，已跳过 ${skippedBlocked.length} 个受保护项`
-          : ''
-      setFeedback(`已安全回撤 ${backups.length} 个文件（原内容已备份至私有 trash/${skipSuffix}）`)
-      await runRefreshVcs()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      await runRefreshVcs()
     } finally {
-      setBusy(false)
+      writeActionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
   const handleUndoDiscard = async () => {
-    if (!hasRestorableDiscardBackups(lastDiscardBackups) || busy) return
+    if (
+      !caps.canDiscardOrRevert ||
+      !hasRestorableDiscardBackups(lastDiscardBackups) ||
+      busy ||
+      writeActionInFlightRef.current
+    ) {
+      return
+    }
+    writeActionInFlightRef.current = true
     setBusy(true)
     setError(null)
     try {
-      const remaining = [...lastDiscardBackups]
-      for (const b of lastDiscardBackups) {
-        if (!b.trashPath) throw new Error(`缺少备份，无法恢复：${b.relPath}`)
-        await transport.vcsRestoreTrash(projectId, b.relPath, b.trashPath)
-        remaining.shift()
-        setLastDiscardBackups(projectId, [...remaining])
+      const result = await runUndoDiscardBackups(
+        lastDiscardBackups,
+        (relPath, trashPath) => transport.vcsRestoreTrash(projectId, relPath, trashPath),
+        (nextRemaining) => setLastDiscardBackups(projectId, nextRemaining)
+      )
+      if (mountedRef.current) {
+        if (result.restoredCount > 0) {
+          setFeedback(`已从私有 trash/ 还原 ${result.restoredCount} 个最近回撤的文件`)
+        }
+        if (result.errors.length > 0) {
+          setError(result.errors.join('；'))
+        }
       }
-      setFeedback('已从私有 trash/ 还原最近回撤的文件')
       await runRefreshVcs()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
       await runRefreshVcs()
     } finally {
-      setBusy(false)
+      writeActionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
@@ -1367,7 +1432,12 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
             <button
               type="button"
               className="primary vcs-undo-btn"
-              disabled={busy}
+              disabled={busy || !caps.canDiscardOrRevert}
+              title={
+                caps.canDiscardOrRevert
+                  ? '从私有 trash/ 还原最近回撤的文件'
+                  : caps.discardReason ?? '主机远端安全策略已禁用回撤与还原操作'
+              }
               onClick={() => void handleUndoDiscard()}
             >
               <Undo2 size={12} />
@@ -1543,12 +1613,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               selectedFiles={selectedFiles}
               onToggleSelect={toggleSelect}
               onToggleGroupSelect={handleToggleGroupSelect}
-              onOpenDiff={(relPath) =>
-                void openDiffTab(projectId, relPath, {
-                  sessionId: projectScopedSessionId,
-                  source: 'vcs'
-                })
-              }
+              onOpenDiff={handleOpenWorkingDiff}
               onOpenBlame={handleOpenFileHistory}
               onDiscard={(item) => void requestSafeDiscard([item])}
               canDiscard={caps.canDiscardOrRevert}
@@ -1584,8 +1649,16 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               }
               value={commitMessage}
               onChange={(e) => setCommitMessage(e.target.value)}
+              onCompositionStart={() => {
+                commitComposingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                commitComposingRef.current = false
+              }}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return
+                if (commitComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                   e.preventDefault()
                   void handleCommit()
@@ -1767,12 +1840,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
                   blame={fileHistory.blame}
                   canOpenExternalIde={caps.canOpenExternalIde}
                   onJumpToCommit={handleJumpFromBlameToCommit}
-                  onOpenWorkingDiff={(relPath) =>
-                    void openDiffTab(projectId, relPath, {
-                      sessionId: projectScopedSessionId,
-                      source: 'vcs'
-                    })
-                  }
+                  onOpenWorkingDiff={handleOpenWorkingDiff}
                 />
               </div>
             </>

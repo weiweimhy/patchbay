@@ -2594,11 +2594,15 @@ export const ChatPane: React.FC = () => {
       ? ws.sessions.find((s) => s.id === targetId && s.projectId === action.projectId) ?? null
       : null
     if (!targetSession) {
+      const msg = '当前项目暂无活跃会话，批注草稿已保留'
       pushToast({
-        message: '当前项目暂无活跃会话，批注草稿已保留',
+        message: msg,
         tone: 'warn',
         durationMs: 3200
       })
+      diffReviewCommentsStore
+        .getState()
+        .resolveComposerAction(action.nonce, { ok: false, reason: 'no-session', message: msg })
       return
     }
 
@@ -2616,48 +2620,70 @@ export const ChatPane: React.FC = () => {
         tone: 'success',
         durationMs: 2600
       })
+      diffReviewCommentsStore.getState().resolveComposerAction(action.nonce, { ok: true })
       return
     }
 
     const chatState = useChatStore.getState()
     if (chatState.sendingBySession[targetSession.id] || chatState.compactingBySession[targetSession.id]) {
+      const msg = '当前会话正忙，批注草稿已保留，可等待完成后重试或先插入输入框'
       pushToast({
-        message: '当前会话正忙，批注草稿已保留，可等待完成后重试或先插入输入框',
+        message: msg,
         tone: 'warn',
         durationMs: 3400
       })
+      diffReviewCommentsStore
+        .getState()
+        .resolveComposerAction(action.nonce, { ok: false, reason: 'busy', message: msg })
       return
     }
 
     void (async () => {
-      const outboundText = applyPinnedSkillToPrompt(action.markdown, {
-        engine: targetSession.engine,
-        pinnedSkill: targetSession.pinnedSkill,
-        permissionMode: targetSession.mode
-      })
-      pushHistoryRef.current(outboundText, targetSession.id)
-      drainControllerRef.current?.markSessionRunning(targetSession.id)
-      const ok = await sendPrompt({
-        sessionId: targetSession.id,
-        text: outboundText,
-        mode: targetSession.mode,
-        model: targetSession.model
-      })
-      if (ok) {
-        diffReviewCommentsStore
-          .getState()
-          .removeCommentsByIds(action.projectId, action.commentIds)
-        pushToast({
-          message: `已将 ${action.commentIds.length} 条 Diff 审阅批注发送给当前会话`,
-          tone: 'success',
-          durationMs: 2600
+      try {
+        const outboundText = applyPinnedSkillToPrompt(action.markdown, {
+          engine: targetSession.engine,
+          pinnedSkill: targetSession.pinnedSkill,
+          permissionMode: targetSession.mode
         })
-      } else {
+        pushHistoryRef.current(outboundText, targetSession.id)
+        drainControllerRef.current?.markSessionRunning(targetSession.id)
+        const ok = await sendPrompt({
+          sessionId: targetSession.id,
+          text: outboundText,
+          mode: targetSession.mode,
+          model: targetSession.model
+        })
+        if (ok) {
+          diffReviewCommentsStore
+            .getState()
+            .removeCommentsByIds(action.projectId, action.commentIds)
+          pushToast({
+            message: `已将 ${action.commentIds.length} 条 Diff 审阅批注发送给当前会话`,
+            tone: 'success',
+            durationMs: 2600
+          })
+          diffReviewCommentsStore.getState().resolveComposerAction(action.nonce, { ok: true })
+        } else {
+          const msg = '发送审阅批注失败，批注草稿已保留'
+          pushToast({
+            message: msg,
+            tone: 'error',
+            durationMs: 3400
+          })
+          diffReviewCommentsStore
+            .getState()
+            .resolveComposerAction(action.nonce, { ok: false, reason: 'send-failed', message: msg })
+        }
+      } catch (err) {
+        const msg = `发送审阅批注失败，批注草稿已保留：${err instanceof Error ? err.message : String(err)}`
         pushToast({
-          message: '发送审阅批注失败，批注草稿已保留',
+          message: msg,
           tone: 'error',
           durationMs: 3400
         })
+        diffReviewCommentsStore
+          .getState()
+          .resolveComposerAction(action.nonce, { ok: false, reason: 'send-failed', message: msg })
       }
     })()
   }, [pendingDiffReviewAction, sendPrompt, setPromptText])

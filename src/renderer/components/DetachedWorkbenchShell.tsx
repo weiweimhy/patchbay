@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpLeft, ChevronRight, GitBranch, MessageSquareText, Send, Sparkles } from 'lucide-react'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -62,10 +62,19 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
     [targetProject, commentsByProject]
   )
   const [dispatchingComments, setDispatchingComments] = useState(false)
+  const dispatchingCommentsRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const handleDetachedDispatchComments = useCallback(
     async (mode: 'insert' | 'send') => {
-      if (!targetProject || pendingComments.length === 0 || dispatchingComments) return
+      if (!targetProject || pendingComments.length === 0 || dispatchingCommentsRef.current) return
       if (typeof transport.dispatchDiffReviewAction !== 'function') {
         pushToast({
           message: '当前运行环境不支持跨窗回发批注，批注草稿已保留',
@@ -74,6 +83,7 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
         })
         return
       }
+      dispatchingCommentsRef.current = true
       setDispatchingComments(true)
       try {
         const markdown = formatDiffReviewCommentsMarkdown(pendingComments)
@@ -93,12 +103,16 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
           })
           return
         }
-        diffReviewCommentsStore.getState().removeCommentsByIds(targetProject.id, commentIds)
+        // Only remove comments locally for `send` (where core.startPromptAsync already succeeded);
+        // for `insert`, the primary window removes them after actually writing into the composer draft.
+        if (mode === 'send') {
+          diffReviewCommentsStore.getState().removeCommentsByIds(targetProject.id, commentIds)
+        }
         pushToast({
           message:
             mode === 'send'
               ? `已将 ${commentIds.length} 条审阅批注发送至主窗口活跃会话`
-              : `已将 ${commentIds.length} 条审阅批注插入主窗口输入框`,
+              : `已向主窗口投递 ${commentIds.length} 条审阅批注，写入输入框后自动清理草稿`,
           tone: 'success',
           durationMs: 2800
         })
@@ -109,10 +123,13 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
           durationMs: 3600
         })
       } finally {
-        setDispatchingComments(false)
+        dispatchingCommentsRef.current = false
+        if (mountedRef.current) {
+          setDispatchingComments(false)
+        }
       }
     },
-    [targetProject, pendingComments, dispatchingComments, scopedSession]
+    [targetProject, pendingComments, scopedSession]
   )
 
   const handleCopyProjectPath = useCallback(async () => {

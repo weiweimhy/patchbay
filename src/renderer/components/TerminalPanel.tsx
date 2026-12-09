@@ -101,6 +101,10 @@ const OBSIDIAN_XTERM_THEME = {
   brightWhite: '#f8fafc'
 } as const
 
+const EMPTY_TERMINALS: TerminalTabInfo[] = []
+const EMPTY_EXIT_CODES: Record<string, number> = {}
+const EMPTY_TITLE_OVERRIDES: Record<string, string> = {}
+
 // Persistent bounded global terminal output buffer & subscribers so output survives tab/project switches without unbounded growth
 const terminalBuffers = new TerminalBufferRegistry({
   maxBytesPerTerminal: TERMINAL_BUFFER_MAX_BYTES,
@@ -130,7 +134,13 @@ export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
   }
   const subs = liveTerminalListeners.get(evt.terminalId)
   if (subs) {
-    for (const fn of subs) fn(evt)
+    for (const fn of [...subs]) {
+      try {
+        fn(evt)
+      } catch {
+        // Isolate subscriber exceptions so other terminal hosts continue receiving data/exit
+      }
+    }
   }
   // If no UI listener is attached when a terminal exits naturally, remove empty listener bucket
   if (evt.type === 'exit' && (!subs || subs.size === 0)) {
@@ -191,24 +201,39 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   onOscTitleChangeRef.current = onOscTitleChange
 
   const copySelection = useCallback((term: Terminal) => {
+    if (xtermRef.current !== term) return
     const selected = term.getSelection()
     if (!selected) return
-    void copyToClipboard(selected).then((ok) => {
-      if (ok) {
-        term.clearSelection()
-      } else {
+    void copyToClipboard(selected)
+      .then((ok) => {
+        if (ok) {
+          if (xtermRef.current === term) {
+            try {
+              term.clearSelection()
+            } catch {
+              // Ignore if xterm disposed concurrently
+            }
+          }
+        } else {
+          pushToast({ message: '复制终端选区失败', tone: 'error', durationMs: 2400 })
+        }
+      })
+      .catch(() => {
         pushToast({ message: '复制终端选区失败', tone: 'error', durationMs: 2400 })
-      }
-    })
+      })
   }, [])
 
   const pasteClipboard = useCallback((term: Terminal) => {
-    if (!aliveRef.current) return
+    if (!aliveRef.current || xtermRef.current !== term) return
     void navigator.clipboard
       .readText()
       .then((text) => {
-        if (text && aliveRef.current) {
-          term.paste(text)
+        if (text && aliveRef.current && xtermRef.current === term) {
+          try {
+            term.paste(text)
+          } catch {
+            // Ignore if xterm disposed concurrently
+          }
         }
       })
       .catch(() => {
@@ -393,13 +418,14 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     let lastRows = 0
 
     const performFit = () => {
+      if (xtermRef.current !== term) return
       if (container.clientWidth <= 32 || container.clientHeight <= 32) return
       try {
         fitAddon.fit()
         if (term.cols > 0 && term.rows > 0 && (term.cols !== lastCols || term.rows !== lastRows)) {
           lastCols = term.cols
           lastRows = term.rows
-          void transport.resizeTerminal(terminal.terminalId, term.cols, term.rows)
+          void transport.resizeTerminal(terminal.terminalId, term.cols, term.rows).catch(() => {})
         }
       } catch {
         // Ignore transient fit errors while container is hidden or transitioning
@@ -439,7 +465,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
 
     const inputDisp = term.onData((data) => {
       if (!aliveRef.current) return
-      void transport.writeTerminal(terminal.terminalId, data)
+      void transport.writeTerminal(terminal.terminalId, data).catch(() => {})
     })
 
     const titleDisp = term.onTitleChange((oscTitle) => {
@@ -593,10 +619,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     closeTerminal
   } = useWorkbenchStore()
   const state = byProject[projectId]
-  const terminals = state?.terminals ?? []
+  const terminals = state?.terminals ?? EMPTY_TERMINALS
   const activeTerminalId = state?.activeTerminalId ?? null
-  const terminalExitCodes = state?.terminalExitCodes ?? {}
-  const terminalTitleOverrides = state?.terminalTitleOverrides ?? {}
+  const terminalExitCodes = state?.terminalExitCodes ?? EMPTY_EXIT_CODES
+  const terminalTitleOverrides = state?.terminalTitleOverrides ?? EMPTY_TITLE_OVERRIDES
   const activeTerminal = terminals.find((t) => t.terminalId === activeTerminalId) ?? null
 
   const settingsTerminalFontSize = useWorkspaceStore((s) => s.settings?.workbench?.terminalFontSize)
@@ -610,17 +636,18 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   const [fontSize, setFontSize] = useState<number>(() =>
     loadPersistedTerminalFontSize(getBrowserStorage())
   )
+  const fontSizeRef = useRef(fontSize)
+  fontSizeRef.current = fontSize
 
   useEffect(() => {
     if (typeof settingsTerminalFontSize !== 'number' || !Number.isFinite(settingsTerminalFontSize)) {
       return
     }
     const clamped = clampTerminalFontSize(settingsTerminalFontSize)
-    setFontSize((prev) => {
-      if (prev === clamped) return prev
-      savePersistedTerminalFontSize(getBrowserStorage(), clamped)
-      return clamped
-    })
+    if (fontSizeRef.current === clamped) return
+    fontSizeRef.current = clamped
+    savePersistedTerminalFontSize(getBrowserStorage(), clamped)
+    setFontSize(clamped)
   }, [settingsTerminalFontSize])
   const [creating, setCreating] = useState(false)
   const [restartingId, setRestartingId] = useState<string | null>(null)
@@ -640,6 +667,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   const tabsStripRef = useRef<HTMLDivElement | null>(null)
   const renameInputRef = useRef<HTMLInputElement | null>(null)
   const renameComposingRef = useRef(false)
+  const skipBlurCommitRef = useRef(false)
+  const creatingRef = useRef(false)
+  const restartingRef = useRef(false)
+  const closingIdsRef = useRef<Set<string>>(new Set())
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const searchComposingRef = useRef(false)
   const activeTerminalIdRef = useRef(activeTerminalId)
@@ -682,19 +713,18 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
 
   const updateFontSize = useCallback(
     (updater: (prev: number) => number, focusBack = false) => {
-      setFontSize((prev) => {
-        const next = clampTerminalFontSize(updater(prev))
-        savePersistedTerminalFontSize(getBrowserStorage(), next)
-        if (caps.canModifyHostSettings && settingsWorkbench && settingsWorkbench.terminalFontSize !== next) {
-          void updateSettings({
-            workbench: {
-              ...settingsWorkbench,
-              terminalFontSize: next
-            }
-          }).catch(() => {})
-        }
-        return next
-      })
+      const next = clampTerminalFontSize(updater(fontSizeRef.current))
+      fontSizeRef.current = next
+      setFontSize(next)
+      savePersistedTerminalFontSize(getBrowserStorage(), next)
+      if (caps.canModifyHostSettings && settingsWorkbench && settingsWorkbench.terminalFontSize !== next) {
+        void updateSettings({
+          workbench: {
+            ...settingsWorkbench,
+            terminalFontSize: next
+          }
+        }).catch(() => {})
+      }
       if (focusBack) {
         focusTerminalSoon()
       }
@@ -733,12 +763,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   closeSearchBarRef.current = closeSearchBar
 
   useEffect(() => {
-    if (!searchOpen) return
+    if (!searchOpen || !visible) return
     return pushModalEscape(() => closeSearchBarRef.current())
-  }, [searchOpen])
+  }, [searchOpen, visible])
 
   useEffect(() => {
-    if (!searchOpen) return
+    if (!searchOpen || !visible) return
     const rafId = window.requestAnimationFrame(() => {
       const input = searchInputRef.current
       if (!input) return
@@ -746,7 +776,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       input.select()
     })
     return () => window.cancelAnimationFrame(rafId)
-  }, [searchOpen, searchFocusNonce])
+  }, [searchOpen, visible, searchFocusNonce])
 
   // Re-run buffer search whenever query, case sensitivity, visibility, or active terminal changes
   useEffect(() => {
@@ -814,12 +844,14 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       return
     }
 
+    if (creatingRef.current) return
+    creatingRef.current = true
     setCreating(true)
     void ensureTerminal(projectId, {
       shouldCreate: () => visibleRef.current && capsCanUseTerminalRef.current
     })
       .then((ensured) => {
-        if (ensured && visibleRef.current) {
+        if (ensured && visibleRef.current && mountedRef.current) {
           focusTerminalSoonRef.current(ensured.terminalId)
         }
       })
@@ -831,6 +863,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         })
       })
       .finally(() => {
+        creatingRef.current = false
         if (mountedRef.current) {
           setCreating(false)
         }
@@ -916,27 +949,34 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   const getDisplayTitle = (t: TerminalTabInfo): string => getTitleInfo(t).displayTitle
 
   const beginRename = (t: TerminalTabInfo) => {
+    skipBlurCommitRef.current = false
     setRenamingTerminalId(t.terminalId)
     setRenameDraft(getDisplayTitle(t))
   }
 
   const commitRename = (terminalId: string) => {
+    if (skipBlurCommitRef.current) return
+    skipBlurCommitRef.current = true
     setTerminalTitleOverride(projectId, terminalId, renameDraft)
     setRenamingTerminalId(null)
     focusTerminalSoon()
   }
 
   const cancelRename = () => {
+    skipBlurCommitRef.current = true
     setRenamingTerminalId(null)
     focusTerminalSoon()
   }
 
   const handleCreateTerminal = useCallback(async () => {
-    if (creating) return
+    if (creatingRef.current) return
+    creatingRef.current = true
     setCreating(true)
     try {
       const created = await createTerminal(projectId)
-      focusTerminalSoon(created.terminalId)
+      if (mountedRef.current) {
+        focusTerminalSoon(created.terminalId)
+      }
     } catch (err) {
       pushToast({
         message: `创建终端失败：${err instanceof Error ? err.message : String(err)}`,
@@ -944,29 +984,38 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         durationMs: 3600
       })
     } finally {
-      setCreating(false)
+      creatingRef.current = false
+      if (mountedRef.current) {
+        setCreating(false)
+      }
     }
-  }, [creating, createTerminal, projectId, focusTerminalSoon])
+  }, [createTerminal, projectId, focusTerminalSoon])
 
   const handleCloseTerminal = useCallback(
     async (terminalId: string) => {
+      if (closingIdsRef.current.has(terminalId)) return
+      closingIdsRef.current.add(terminalId)
       try {
         await closeTerminal(projectId, terminalId)
         terminalBuffers.delete(terminalId)
         liveTerminalListeners.delete(terminalId)
-        setOscTitlesById((prev) => {
-          if (!(terminalId in prev)) return prev
-          const next = { ...prev }
-          delete next[terminalId]
-          return next
-        })
-        setRenamingTerminalId((prev) => (prev === terminalId ? null : prev))
+        if (mountedRef.current) {
+          setOscTitlesById((prev) => {
+            if (!(terminalId in prev)) return prev
+            const next = { ...prev }
+            delete next[terminalId]
+            return next
+          })
+          setRenamingTerminalId((prev) => (prev === terminalId ? null : prev))
+        }
       } catch (err) {
         pushToast({
           message: `关闭终端失败：${err instanceof Error ? err.message : String(err)}`,
           tone: 'error',
           durationMs: 3200
         })
+      } finally {
+        closingIdsRef.current.delete(terminalId)
       }
     },
     [closeTerminal, projectId]
@@ -1154,19 +1203,22 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   }
 
   const handleRestartTerminal = async (target: TerminalTabInfo) => {
-    if (restartingId) return
+    if (restartingRef.current) return
+    restartingRef.current = true
     setRestartingId(target.terminalId)
     try {
       const created = await restartTerminal(projectId, target.terminalId)
       terminalBuffers.delete(target.terminalId)
       liveTerminalListeners.delete(target.terminalId)
-      setOscTitlesById((prev) => {
-        if (!(target.terminalId in prev)) return prev
-        const next = { ...prev }
-        delete next[target.terminalId]
-        return next
-      })
-      focusTerminalSoon(created.terminalId)
+      if (mountedRef.current) {
+        setOscTitlesById((prev) => {
+          if (!(target.terminalId in prev)) return prev
+          const next = { ...prev }
+          delete next[target.terminalId]
+          return next
+        })
+        focusTerminalSoon(created.terminalId)
+      }
     } catch (err) {
       pushToast({
         message: `重启终端失败：${err instanceof Error ? err.message : String(err)}`,
@@ -1174,7 +1226,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         durationMs: 3600
       })
     } finally {
-      setRestartingId(null)
+      restartingRef.current = false
+      if (mountedRef.current) {
+        setRestartingId(null)
+      }
     }
   }
 
@@ -1316,7 +1371,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                       onCompositionEnd={() => {
                         renameComposingRef.current = false
                       }}
-                      onBlur={() => commitRename(t.terminalId)}
+                      onBlur={() => {
+                        if (skipBlurCommitRef.current) {
+                          skipBlurCommitRef.current = false
+                          return
+                        }
+                        commitRename(t.terminalId)
+                      }}
                       onKeyDown={(e) => {
                         if (renameComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
                           return
