@@ -4,7 +4,7 @@
 
 - **定位**：跨 Agent 编排与审阅桌面工作台（**只做编排、全文内联 Diff 审阅、Git/SVN 视图与 Token/Context 观测；绝不做全能代码编辑器 / LSP / 调试器 / 内置重型浏览器**）。
 - **已定稿技术栈（待 P0 初始化）**：Electron + TypeScript + React 19 + Vite + Zustand + CodeMirror 6（`@codemirror/merge` `unifiedMergeView`）+ `better-sqlite3` + `node-pty`。
-- **底层 CLI 实测基线**：Windows 环境，本机已验证 `agy 1.5.21`（`agy acp`）与 `codex-cli 0.172.0`（`codex app-server` / `codex exec --json`）。
+- **底层 CLI 实测基线**：Windows 环境，立项基线为 `agy 1.5.21`（本机现已升级至 `agy 1.5.26`，`agy acp` / `agy usage --json`）与 `codex-cli 0.172.0`（本机现已升级至 `0.174.0`，官方最新 `0.175.0`，`codex app-server` / `codex exec --json`）。
 
 ## 2. 命令与契约脚本（已实测）
 
@@ -69,6 +69,8 @@
 | 规划或执行 P5 全工作台面板体验精修 | [docs/specs/08-P5全工作台面板体验精修施工图.md](docs/specs/08-P5全工作台面板体验精修施工图.md) |
 | 规划或执行 P6 深度体验升级与状态稳定性治理 | [docs/specs/09-P6深度体验升级与状态稳定性施工图.md](docs/specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | 规划或执行 P7 防事故守护、长程运行效率与多窗审阅闭环 | [docs/specs/10-P7防事故守护与长程运行效率施工图.md](docs/specs/10-P7防事故守护与长程运行效率施工图.md) |
+| 规划或执行 P8 双引擎协议深化、兼容加固与底层防坑 | [docs/specs/12-P8-双引擎协议深化与工作台微调施工图.md](docs/specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
+| 规划或执行 P9 审阅批注闭环、跨会话检索与效率守护 | [docs/specs/13-P9-审阅批注闭环与工作台效率升级施工图.md](docs/specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | 执行发布前全量代码审查、台账修复与收敛闭环（阶段 R） | [docs/specs/11-发布前全量代码审查与收敛施工图.md](docs/specs/11-发布前全量代码审查与收敛施工图.md) |
 | 查看当前发布审查缺陷台账与收敛进度 | [docs/reviews/release-review-ledger.md](docs/reviews/release-review-ledger.md) |
 | 查看最近一次跨会话交接背景 | [docs/handoff/P7.8-multi-window-and-p7-closure.md](docs/handoff/P7.8-multi-window-and-p7-closure.md) |

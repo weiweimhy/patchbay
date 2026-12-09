@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 R1.1（P0–P7 自动阶段已全部闭环，进入发布前全量代码审查与质量收敛循环 R）`
-- **最新交接**：[handoff/P7.8-multi-window-and-p7-closure.md](handoff/P7.8-multi-window-and-p7-closure.md)（发布审查施工图见 [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md)，问题台账见 [reviews/release-review-ledger.md](reviews/release-review-ledger.md)）
-- **下一步直接执行**：启动 `roadmap-runner` 自动推进 `R1.1`（全仓 8 维度代码审查 → 落盘问题台账 → 按台账修复并补回归测试 → 独立对抗复审 → 未达标自动循环直至满足发布标准）。
+- **当前阶段**：`待启动 P8.1（P0–P7 自动阶段及近期基线增强已闭环；前置依次执行 P8 双引擎协议深化与底盘防坑 → P9 审阅批注闭环与工作台效率升级，全部完工后统一进入发布前全量代码审查与质量收敛循环 R）`
+- **最新交接**：[handoff/P7.8-multi-window-and-p7-closure.md](handoff/P7.8-multi-window-and-p7-closure.md)（P7 之后主分支已增量落地划词侧聊抽屉 `SideChatDrawer`、Codex 原生 `turn/steer`、结构化问答坞、`Diff Hub`/块尾内联操作与本地宿主 MCP 会话桥接 `PatchbayHostMcpServer`，并移除旧多步骤 Workflow 编排；P8 施工图见 [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md)，P9 施工图见 [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md)，后续发布审查施工图见 [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md)）
+- **下一步直接执行**：启动 `roadmap-runner` 按序自动推进 `P8.1`–`P8.6b`（Codex `0.175` `-c` 弃用兼容与权限/问答/错误码补全 → 双引擎免会话配额直连与 `≤ 20%` 低水位预警 → `agy acp` 协议深挖/按模型思考档位/MCP 超时告警与异步共享审批分叉底座 → Codex Guardian 预览/原生 `thread/fork`/速度与摘要档 → 终端 OSC/设置 `Ctrl+F`/大文件降级/运行中切模型提示/CSV 与 MD 预览 → Steer 排版与压缩期排队/24h 恢复横幅/过程折叠/中止保 Diff → Git 防 `gc` 锁仓/GBK 解码与大小写改名回撤/200 行分页/坏文件容错与收口），继而推进 `P9.1`–`P9.5`（CM6 Diff 行内批注跨窗回发与图片·SVG Diff → 内存有界跨会话全文搜索与弹窗 → 左栏分组置顶/Snooze/Send & Move On → Prompt 暂存箱/队列切模型与斜杠分流/一键压缩并发送/剪贴板加固 → 侧聊整段回引/Always-on Skill 常驻模式/Context 浮层增强 → 远程主机防休眠/远端新设备安全告警与 Force Stop/Patchbay Doctor 自检面板），全部收口后无缝进入 `R1.1` 全仓 8 维度代码审查与发布收敛。
 
 ### 人工实机核验清单（不进入 `roadmap-runner` 自动阶段队列）
 
@@ -30,6 +30,8 @@
 | `M-P6.2` | P6.9 | P6 移动端真机核验：配对页软键盘完整可滚与零草稿残留退出、横屏看 Diff 锁定移动态、二段确认琥珀色不丢高亮、切 Tab 保活待发图片与滚动位、输入直点发送无漂移及审批浮层折叠 | 待真机实测 |
 | `M-P7.1` | P7.8 | P7 运行守护实机核验：运行中关窗保护弹窗与托盘最小化/恢复、窗口失焦 OS 原生通知点击直达与 DND 静默、追问队列连续发送与异常暂停、看门狗告警与 Workflow 预算熔断、长会话轮次大纲跳转与项目审批白名单放行/高危拦截 | 待手测 |
 | `M-P7.2` | P7.8 | P7 数据与多窗实机核验：`.patchbay-backup.json.gz` 导出与安全还原往返、扫描导入本机真实 `codex`/`agy` 历史且零脏文本泄漏、右键新窗口打开项目与独立弹出审阅窗双屏并行互不干扰 | 待手测 |
+| `M-P8.1` | P8.6b | P8 双引擎协议与底层防坑实机抽检：本机按需升级 `codex-cli 0.175.0` 并执行 `npm run sync:codex-types` 校验无 `-c` 宿主 MCP 桥接；真机核验双引擎免会话额度胶囊与 `≤ 20%` 低水位提示、审批卡升级原因/多 Hunk 预览、双引擎原生分叉、Codex 速度与摘要档、终端 OSC 标题、设置页 `Ctrl+F`、CSV/MD 预览、GBK 文件预览与 Diff 及 Steer/中断恢复横幅 | 待手测 |
+| `M-P9.1` | P9.5 | P9 审阅闭环与效率升级实机抽检：在 CM6 Diff（含独立审阅窗）添加多条行内批注汇总回发 Agent、预览图片与 SVG 视觉/源码 Diff 及隐藏测试文件；用 `Ctrl+Shift+F` 跨会话精确短语搜索直跳轮次、体验分组置顶/Snooze/`Ctrl+Shift+Enter` Send & Move On；验证 Prompt 暂存箱/压缩并发送/侧聊整段回引/Always-on Skill/Context 浮层瘦身联动；实机开启远程防休眠（`powerSaveBlocker`）、测试新设备连入安全通知/桌面与移动端 Force Stop 与 Patchbay Doctor 诊断面板 | 待手测 |
 | `M-R.FINAL` | R.FINAL | 发布前最终人工签收：审阅 `docs/reviews/release-readiness-report.md` 已知局限清单，在干净 Windows 环境运行 `dist:win` 生成的 NSIS/便携版安装包并抽检双引擎核心链路，确认后打 Tag 发版 | 待终审实机 |
 
 ---
@@ -47,7 +49,9 @@
 | **P5** | 全工作台面板精修与视觉一致性 | 按需连续推进 | 10 / 10 *(待 M-P5.1/5.2)* | 统一 Obsidian Token 与 `ConfirmDialog`/`ModalShell`/`ToastHost` 原语、四区窄屏自适应防裁切与 TitleBar 防重叠、左/中/右/插件/弹窗/移动端逐面板 P0/P1 精修（零新依赖、零 Schema 变更） | 全仓零 `window.confirm`、`typecheck` + `test` + `build` 全绿、既有架构与浏览器集成测试零回归、完成桌面与移动真机抽检 | [08-P5全工作台面板体验精修施工图](specs/08-P5全工作台面板体验精修施工图.md) |
 | **P6** | 深度体验升级与状态稳定性治理 | 按需连续推进 | 9 / 9 *(待 M-P6.1/6.2)* | 根除全仓并发竞态/卸载丢状态/焦点穿透与窄宽截断；补齐会话内与文件/终端内搜索、桌面端会话变更总览、CM6 折叠未改行、左栏分组排序、Workflow 实时耗时、设置/报表防呆与移动端保活零残留（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有 42 套与 P6 新增单测零回归、完成桌面与移动真机核验 | [09-P6深度体验升级与状态稳定性施工图](specs/09-P6深度体验升级与状态稳定性施工图.md) |
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 按需连续推进 | 8 / 8 *(待 M-P7.1/7.2)* | 基于主流 AI 客户端社区痛点补齐关窗保护与系统托盘、OS 原生通知/DND、运行中追问队列、Thinking 假死看门狗与 Workflow 预算熔断、长会话轮次大纲与外部手改回撤强护栏、项目/会话级审批白名单与高危硬拦截、本地轮转备份与安全还原、本机 CLI 历史干净导入及多窗口/独立审阅窗（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、既有全部静态与功能单测零回归、完成 P7 实机核验 `M-P7.1`/`M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
-| **R** | 发布前全量代码审查与质量收敛循环 | 发布前自动收敛 | 0 / 15 *(未达标自动循环，上限 4 轮)* | 由 `agy` 按 8 大维度（正确性/安全/数据恢复/并发/资源性能/Windows跨端/交互/发布工程）全量审查全仓代码，发现写入台账、按台账修复并补回归测试、独立对抗复审，未达标自动循环直至清零 `P0` 与 `P1-Core` | `Open P0 == 0`、`Open P1-Core == 0`、`fixed-pending-verify == 0`、`P1-NonCore` 豁免 `≤ 3`、`typecheck` + `test:run` + `build` + `pack:dir` 全绿、11 条系统不变量零违背、产出发布总评并经 `R.FINAL [CHECKPOINT]` 交人工终审 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **P8** | 双引擎协议深化、兼容加固与底层防坑 | 按需连续推进 | 0 / 7 | 对齐 Antigravity `v2.39`/`agy 1.5.26`、Codex `26.1120`/`0.175.0` 与 T3 Code 实战防坑：优先解除 `-c` 弃用风险并补全 Codex 权限/问答/错误码与 `model/rerouted`；双引擎免会话额度直连与 `≤ 20%` 低水位预警；`agy`（按模型思考档位/MCP 超时告警）与 Codex 共享 `autoReview`/多 Hunk 审批预览/异步原生分叉与速度·摘要档；补齐终端 OSC 标题、设置页 `Ctrl+F`、大文件降级、运行中切模型提示、CSV/MD 预览；分两步收口 Steer/24h 恢复横幅/过程折叠/中止保 Diff 与 Git 防 `gc` 锁仓、GBK 解码与大小写改名回撤、200 行分页与单坏文件容错（零新依赖、零 Schema 变更、不手改 `generated/`） | `typecheck` + `test` + `build` 全绿、P0–P8 全部回归单测零破坏、产出 `P8.6b` 交接并可选抽检 `M-P8.1` 后衔接 `P9` | [12-P8-双引擎协议深化与工作台微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
+| **P9** | 审阅批注闭环、跨会话检索与效率守护 | 按需连续推进 | 0 / 6 | 吸收 Cursor & T3 Code 高价值本地工作台能力：CM6 Diff 行内审阅批注（含独立审阅窗跨窗同步）汇总回发 Agent + 图片/SVG 双态 Diff + 测试文件筛选；分两步落地内存有界零 Schema 跨会话全文搜索（`Ctrl+Shift+F`，排除侧聊碎片）与左栏分组置顶/Snooze/Send & Move On（`Ctrl+Shift+Enter`）；Prompt 暂存箱 + 队列单条切模型/保附件/斜杠分流 + 一键「压缩并发送」+ 混贴/富文本剪贴板加固；侧聊整段回引（复用 `ChatQuoteItem`）+ Always-on Skill 常驻模式（兼容 `/` 与 `$`）+ 升级既有 Context 浮层联动侧聊瘦身；远程防休眠（`powerSaveBlocker` 双源绑定）+ 新设备绕过 DND 告警/强杀语义 Force Stop（桌面+移动端）+ Patchbay Doctor 零凭证自检面板（零新依赖、零 Schema 变更） | `typecheck` + `test` + `build` 全绿、P0–P9 全部回归单测零破坏、产出 `P9.5` 交接并可选抽检 `M-P9.1` 后直入 `R` | [13-P9-审阅批注闭环与工作台效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 | 发布前自动收敛 | 0 / 15 *(未达标自动循环，上限 4 轮)* | 在 P0–P9 全功能闭环后由 `agy` 按 8 大维度（正确性/安全/数据恢复/并发/资源性能/Windows跨端/交互/发布工程）全量审查全仓代码，发现写入台账、按台账修复并补回归测试、独立对抗复审，未达标自动循环直至清零 `P0` 与 `P1-Core` | `Open P0 == 0`、`Open P1-Core == 0`、`fixed-pending-verify == 0`、`P1-NonCore` 豁免 `≤ 3`、`typecheck` + `test:run` + `build` + `pack:dir` 全绿、11 条系统不变量零违背、产出发布总评并经 `R.FINAL [CHECKPOINT]` 交人工终审 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ### 推进原则
 
@@ -146,7 +150,26 @@
 - [x] **P7.7** 本机 CLI（`agy` / `codex`）历史会话只读扫描与干净导入（`CliHistoryImportService` 只读扫描与凭据黑名单跳过、剥离 `<system-reminder>`/`<environment_context>`/compaction 脏块、去重落库为只读参考会话及 `CliHistoryImportModal` 批量导入向导） | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P7.7-cli-history-import.md](handoff/P7.7-cli-history-import.md)
 - [x] **P7.8** [CHECKPOINT] 多窗口 / 独立弹出审阅窗口与 P7 全工作台回归收口（`WindowRegistry` 共享单一 `PatchbayCore` 多窗与安全事件广播、右键「在新窗口打开项目」与右栏「独立审阅窗」弹出、辅窗关闭不触发主窗退出及全量回归收口） *(收口暂停见 `M-P7.1` / `M-P7.2`)* | Spec: [10-P7防事故守护与长程运行效率施工图.md](specs/10-P7防事故守护与长程运行效率施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | 交接: [P7.8-multi-window-and-p7-closure.md](handoff/P7.8-multi-window-and-p7-closure.md)
 
-### R：发布前全量代码审查、缺陷修复与收敛闭环 *(`agy` 8 维度全仓审计 → 落盘台账 → 按台账修复 → 独立复审 → 未达标自动循环至发布标准，上限 4 轮)*
+### P8：双引擎（Agy & Codex）协议深化、兼容加固与底层防坑 *(前置到 P9 与 R 之前收口，零新增依赖 / 零 Schema 变更 / 严守 `codex/generated/` 只读禁区)*
+
+- [ ] **P8.1** Codex `0.175` 兼容加固与服务端交互补全（宿主 MCP 注入从已弃用 `-c` 迁移至 `thread/start`·`thread/resume` `config` 对象、补齐 `item/permissions/requestApproval`·`writeStdin`/网络审批·`serverRequest/resolved` 按 `rpcId` 反查清僵尸卡·被动兼容 `item/tool/requestUserInput` 接问答坞、映射 `CodexErrorInfo` 错误码与 `model/rerouted` 提示并更新 Codex 基线） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P8.2** 双引擎免会话配额直连、`agy` 错误分类与 `≤ 20%` 低水位预警（新增 `AgyQuotaService` `agy usage --json` 与 Codex 主动 `account/rateLimits/read` 顶层与快照内层多组/消费限额解析、`AgyAcpAdapter` 5h 限额含重置时间提示与 `-32002` 分类、统一 `RateLimitInfo.groups` 接入胶囊与报表将低水位预警上调至 `≤ 20%` 并同步 `agy 1.5.26` 基线） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P8.3** `agy acp` 协议深挖与双引擎共享审批/异步分叉底座（`autoReview` 自动放行/升级审批原因、`edit_file` 多块审批预览、`session/set_config_option` 按 `modelId` 动态学习透传并持久化至 `meta.json`、宿主 MCP 启动超时与告警加固、异步化原生 `session/fork` 快速分叉路由与中栏 `<ApprovalRowCard>` 共享升级原因/可折叠预览 UI） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P8.4** Codex 协议深化与双引擎审阅/分叉/速度档对齐（Guardian `[UNSTABLE]` `autoApprovalReview` 防御解析 & `fileChange/patchUpdated` 复用共享审批 UI、原生 `thread/fork` 含 `lastTurnId` 精准历史轮次分叉及失败回退、解析 `serviceTiers` 速度档并透传/持久化 `serviceTier` 与 `reasoningSummary`） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P8.5** 工作台高频微调（集成终端 OSC 实时标题保留用户自定义名称、复用既有设置检索补齐 `Ctrl+F` 聚焦与高亮、超大非图片本地文件自动降级路径引用并保留现行图片上限口径、运行中切模型下回合生效提示、右栏零依赖只读 CSV 表格 500 行切换与 Markdown 预览/源码偏好记忆） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P8.6a** 对话流审阅体验四项打磨（Steer 分段保留被打断半截回复与压缩期排队提示、冷启动 24h 中断会话状态对账与顶部可关闭恢复横幅、已完成与失败回合过程细节折叠保 `Ctrl+F` 自动展开、中止回合异步基线竞态加固保 Diff） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P8.6b** [CHECKPOINT] Git/Windows 底层防坑、大仓库分页保护、单坏文件容错与 P8 回归收口（`GitProvider` 附加 `maintenance.auto=0`/`gc.auto=0`、GB18030 中文只读/Diff 自动回退、Windows 仅大小写改名安全回撤护栏、200 行分批分页且全量过滤优先、`SessionMessageStore` 坏文件安全降级与 `writeMeta` 原子写及 `CliHistoryImportService` 隔离收口） *(可选抽检见 `M-P8.1`，完成后衔接 `P9.1`)* | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+
+### P9：审阅批注闭环、跨会话全局检索与工作台效率守护 *(前置到发布审查 R 之前统一收口，零新增依赖 / 零 Schema 变更)*
+
+- [ ] **P9.1** CM6 Diff 行内审阅批注闭环（含跨窗同步）、图片/SVG Diff 可视化对比与测试文件筛选（行内批注草稿持久化/IME 保护/主窗与独立审阅窗跨窗同步回发 `path:Lstart-Lend`、`DiffService` 5MB 有界图片与 SVG 视觉/源码双态安全对比预览、变更列表「隐藏测试文件」衔接全量分页） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P9.2a** 跨会话全局全文搜索与最近搜索历史弹窗（零 Schema 变更 `SessionSearchService` 按 `mtime` 增量索引精确短语、设 300 会话/20MB 内存 LRU 上限并默认排除 `__patchbay_side_chat__` 侧聊、`Ctrl+Shift+F` 全局搜索弹窗与最近 10 条历史直跳轮次） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P9.2b** 左栏总控流增强：单层分组置顶、会话 Snooze 与 Send & Move On（分组置顶持久化于 `settings.json` 严守单层固定序、会话 Snooze 暂缓提醒持久化于 `meta.json` 并按新事件或到期自动唤醒、`Ctrl+Shift+Enter` 发送并切下一待处理会话避开 `Alt+Enter`） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P9.3** 输入编排深化与剪贴板加固（按会话隔离 Prompt 暂存箱 Stash 保缩进/满箱拒覆盖/不落大 Base64、追问队列单条切模型/保附件/斜杠命令出队分流、一键「压缩并发送」失败保草稿、修复 `useSessionComposer` 图文混贴与富文本回退纯文本及 Markdown 表格复制加固） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P9.4** 侧聊整段回引、常驻自定义模式锁与既有 Context 浮层增强（`SideChatDrawer` 顶栏整段摘要回引统一复用 `ChatQuoteItem`、Always-on Skill 常驻模式兼容 `agy` `/` 与 `codex` `$` 存 `meta.json` 且不被发送复位、升级 `PromptComposer` 既有 `composer-context-popover` 区分单轮占用与累计计费并联动侧聊瘦身） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **P9.5** [CHECKPOINT] 远程防休眠守护、远端新设备安全告警/强杀 Force Stop、Patchbay Doctor 自检面板与 P9 回归收口（主进程 `PowerAwakeGuard` 双源绑定网关启停与设置、新设备连入回调走独立于常规 DND 的桌面告警、强杀进程树语义的远端 `forceStopSession` 同步接入桌面与移动端 PWA、零凭证 Doctor 自检面板与全量回归收口） *(可选抽检见 `M-P9.1`，完成后直入 `R1.1`)* | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+
+### R：发布前全量代码审查、缺陷修复与收敛闭环 *(`agy` 8 维度全仓审计 P0–P9 → 落盘台账 → 按台账修复 → 独立复审 → 未达标自动循环至发布标准，上限 4 轮)*
 
 - [ ] **R1.1** Round 1 全仓审查 1/7：只读审计 `src/shared/`、`src/main/`、`src/preload/`、打包配置、CI 与 `scripts/`，将核实发现写入 `docs/reviews/release-review-ledger.md` | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
 - [ ] **R1.2** Round 1 全仓审查 2/7：只读审计 `src/core/` 引擎协议适配（不含 `codex/generated/`）、会话编排、SQLite 持久化与备份/导入模块，追加写入审查台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
@@ -170,14 +193,14 @@
 
 | 痛点 # | 核心痛点摘要 | 落地阶段与施工图模块编号 |
 |---|---|---|
-| #1 | 缺少清晰持续的 Context 上下文监控 | `P0.5`（`P0.5.2` 顶栏进度条）+ `P1.6`（`P1.6.1` 双阈值自动压缩联动） |
-| #2 | 左侧项目树顺序跳动 | `P0.3`（`P0.3.2` 排序落库）+ `P1.1`（`P1.1.1`/`P1.1.3` 固定自定义拖拽排序） |
-| #3 | 跨项目会话易漏看、Pinned 无项目徽标 | `P1.1`（`P1.1.2`/`P1.1.3` 跨项目看板强制 `[项目徽标]` + 状态灯） |
+| #1 | 缺少清晰持续的 Context 上下文监控 | `P0.5`（`P0.5.2` 顶栏进度条）+ `P1.6`（双阈值自动压缩）+ `P9.4`（Context 构成拆解与侧聊瘦身分析） |
+| #2 | 左侧项目树顺序跳动 | `P0.3`（`P0.3.2` 排序落库）+ `P1.1`（固定自定义拖拽排序）+ `P9.2b`（单层分组置顶） |
+| #3 | 跨项目会话易漏看、Pinned 无项目徽标 | `P1.1`（跨项目看板强制 `[项目徽标]` + 状态灯）+ `P9.2a`/`P9.2b`（跨会话全文搜索、Snooze 与 Send & Move On） |
 | #4 | Markdown 链接跳转错误、中文路径异常 | `P1.2`（`P1.2.1`/`P1.2.3` UTF-8 解码 + 站内右栏精准定位） |
-| #5 | 代码对比缺少 IDE 风格全文内联逐块 Diff | `P1.4`（`P1.4.1`–`P1.4.4` CM6 `unifiedMergeView` + Baseline + 逐 Hunk/Undo） |
+| #5 | 代码对比缺少 IDE 风格全文内联逐块 Diff | `P1.4`（CM6 `unifiedMergeView` + Baseline + 逐 Hunk/Undo）+ `P9.1`（行内审阅批注跨窗回发 Agent + 图片/SVG Diff） |
 | #6 | 无会话时右侧工作台无法打开 | `P1.3`（`P1.3.1`–`P1.3.4` 右栏绑定项目与会话彻底解耦） |
 | #7 | 自定义插件无法全局固定 | `P2.3a` + `P2.3b`（最右侧 Global Plugin Dock） |
-| #8 | 写死 Git 不支持 SVN；缺少 Log/History/Blame | `P1.5`（`P1.5.1`–`P1.5.4` Git & SVN `--xml` 统一抽象 + Log/History/Blame） |
+| #8 | 写死 Git 不支持 SVN；缺少 Log/History/Blame | `P1.5`（Git & SVN `--xml` 统一抽象 + Log/History/Blame）+ `P8.6b`（Git 防 `gc` 锁仓 + Windows GBK/GB18030 解码与大小写改名回撤护栏） |
 | #9 | 缺少精细 Token 与缓存命中率统计 | `P0.3`/`P0.5`（永久入库）+ `P2.4`（多维可视化报表） |
 | #10 | Discard 高危操作无二次确认 | `P1.4`（Diff 软删 Undo）+ `P1.5`（VCS Discard 强确认 + `trash/`） |
 | #11 | 缺少一键只读模式锁 | `P0.4`（底层权限映射）+ `P1.2`（常驻三档模式锁） |
@@ -185,3 +208,17 @@
 | #13 | 重型特性叠加导致高内存与卡顿 | `P1.6`（TTL 清理）+ `P3.1a`/`P3.1b`（虚拟滚动、懒回收、防孤儿与 `250–350MB` 治理） |
 | #14 | Worktree 隔离与外部 IDE 割裂 | 全程直连工作区 + 私有目录隔离 + `P2.5`（外部 IDE 一键定位） |
 | #15 | 整段对话难以导出 Markdown | `P1.2`（`P1.2.2`/`P1.2.3` 干净 GFM Markdown 一键导出） |
+
+---
+
+## 四、远期扩展 Backlog（`v0.2.0` / `P10` 候选，不进入当前自动推进队列）
+
+> 以下项来自 Codex / Agy / Cursor / T3 Code 生态演进方向，但涉及 SQLite Schema 扩展、工作区模型重塑或外部诊断归档子系统，统一延后至 `v0.1.0` 发布收敛（`R.FINAL`）之后以带前置 `[PLAN] [CHECKPOINT]` 的新大阶段立项，避免干扰当前发版冲刺：
+
+| 候选方向 | 来源参考 | 核心价值与前置评估要点 |
+|---|---|---|
+| **Git Worktree 托管与「Fork 会话到新 Worktree」** | `Codex CLI 0.154–0.162`、`Codex app 26.1021 / 26.1111`、`T3 Code` | 彻底隔离并发会话磁盘写冲突；需规划 Worktree 生命周期、rebase/cherry-pick 已合入清理二次确认、与外部 IDE 定位衔接及左栏层级展示模型 |
+| **多目录关联项目与跨仓汇总 Diff** | `Codex app 26.715 / 26.727 / 26.730`、`T3 Code v0.1.12` | 适配前后端分离/微服务多仓联调；需评估 `projects` 表主目录 + 附加目录 Schema 迁移及右栏 VCS 多仓聚合 |
+| **Codex 原生 `review/start` 与 `thread/goal/*` 预算联动** | `Codex app 26.519`、`ClientRequest.ts` | 将 Codex 原生 commit/branch/uncommitted 审阅协议与长程 Goal `tokenBudget` 接入本地 Host MCP 会话编排链路 |
+| **SQLite FTS5 持久化全文索引与脱敏诊断 ZIP 导出** | `Codex CLI 0.166 / 0.169`、`Cursor 3.11` | 当单机历史突破万级会话时以 FTS5 持久化索引替代 `P9.2a` 内存增量缓存（涉及 DB Schema 迁移），并在 `P9.5` Doctor 面板上扩展一键打包脱敏诊断 ZIP（严格剔除凭证与 Token） |
+| **待发截图应用内 Canvas 轻标注弹窗** | `T3 Code v0.1.12–v0.1.16` | 原 `P9.3` 候选，考虑 Windows 系统自带 `Win+Shift+S`/Snipaste 已成熟且 Canvas 高 DPI/文字/撤销维护成本较高，延后至 `v0.2.0` 按需评估 |
