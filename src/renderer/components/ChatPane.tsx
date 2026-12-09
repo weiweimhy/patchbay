@@ -1353,14 +1353,6 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             />
           </div>
           <div className="msg-user-footer">
-            {msg.steered && (
-              <span
-                className="msg-steered-badge"
-                title="此指令在回合运行中无损注入，已于下一步推理生效"
-              >
-                运行中补充
-              </span>
-            )}
             <div className={`msg-user-actions${copied ? ' is-visible' : ''}`}>
               <button
                 type="button"
@@ -1383,6 +1375,14 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 </button>
               )}
             </div>
+            {msg.steered && (
+              <span
+                className="msg-steered-badge"
+                title="此指令在回合运行中无损注入，已于下一步推理生效"
+              >
+                运行中补充
+              </span>
+            )}
             <span className="msg-user-time">{timeLabel}</span>
           </div>
         </div>
