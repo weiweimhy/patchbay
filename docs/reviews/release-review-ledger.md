@@ -7,10 +7,10 @@
 
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
-| `Open P0` | 11 | 必须 `= 0` |
-| `Open P1-Core` | 54 | 必须 `= 0` |
+| `Open P0` | 12 | 必须 `= 0` |
+| `Open P1-Core` | 56 | 必须 `= 0` |
 | `fixed-pending-verify`（待独立复审） | 0 | 必须 `= 0` |
-| `Open P1-NonCore` | 14 | 优先清零 |
+| `Open P1-NonCore` | 11 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
 | `deferred-p2` | 15 | 不阻断发布 |
 | `verified-closed`（已独立复审关闭） | 0 | — |
@@ -26,6 +26,30 @@
 | `R1.5` | `src/renderer/components/` 对话中栏/输入/编排/切引擎/大纲与对应 `utils/` | Done | 16 | [handoff/R1.5-renderer-chat-composer-streaming-audit.md](../handoff/R1.5-renderer-chat-composer-streaming-audit.md) |
 | `R1.6` | `src/renderer/components/` 右栏工作台/CM6 Diff/VCS/终端与对应 `utils/` | Done | 10 | [handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md](../handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md) |
 | `R1.7` | `src/renderer/components/` 设置/插件/报表/导入/远端、`mobile/`、`styles.css` 与 `tests/` 覆盖抽审 | Done | 11 | [handoff/R1.7-renderer-modals-mobile-css-tests-audit.md](../handoff/R1.7-renderer-modals-mobile-css-tests-audit.md) |
+| `R1.8` | Round 1 台账去重定级、`npm run pack:dir` 原生模块打包实测与修复批次编排 | Done | 0 | [handoff/R1.8-ledger-triage-pack-dir-and-fix-plan.md](../handoff/R1.8-ledger-triage-pack-dir-and-fix-plan.md) |
+
+### 2.1 R1.8 去重定级、`pack:dir` 打包实测与修复批次编排
+
+- **`npm run pack:dir` 打包与原生模块完整性实测（PASS，新增 P0 = 0）**：
+  - `npm run typecheck && npm run build && npm run pack:dir` 退出码 `0`；
+  - `release/win-unpacked/resources/app.asar`（`25,904,534` 字节，`2,334` 个文件）完整包含 `out/main/index.js`、`out/preload/index.js`、`out/renderer/*` 及 `resources/icon.{ico,png}`；
+  - `release/win-unpacked/resources/app.asar.unpacked` 完整解包 `node_modules/better-sqlite3/prebuilds/win32-x64.node`（`2,021,888` 字节）及 `node_modules/@lydell/node-pty-win32-x64/prebuilds/win32-x64/{conpty.node,conpty_console_list.node,conpty/conpty.dll,conpty/OpenConsole.exe}`，且已正确剔除非 `win32-x64` 平台二进制；主进程 `resolveWindowIconPath()` 对 `.asar` 图标具备自动物化兜底。
+- **台账复核、去重归并与定级调整（全量 94 条均具源码实证，零误报剔除；15 条 `P2` 全部确认置 `deferred-p2`）**：
+  1. **严重度上调（4 项）**：`RV-085`（`P1-Core` → **`P0`**，键入裸 `%` 即在渲染期 `useMemo` 抛未捕获 `URIError` 致白屏崩溃，命中 `P0.3`）；`RV-007`（`P1-NonCore` → **`P1-Core`**，与 `RV-087` 共同构成桌面副机配对无超时锁死弹窗与丢网关中文错误体）；`RV-028`（`P1-NonCore` → **`P1-Core`**，命中 Spec 1.1 `P1-Core.1` 明文标准：远端/切引擎/宿主 MCP 路径绕过 Always-on Skill 注入）；`RV-045`（`P1-NonCore` → **`P1-Core`**，400ms 超时移除 `error` 监听致延迟 spawn 失败触发主进程 `Unhandled 'error' event` 崩溃）。
+  2. **跨切片文件所有权归并（2 项）**：将原 `RV-087` 中 `src/renderer/utils/remoteHostStoreFactory.ts:366-432`（`connectToProfile` 引导失败回滚与 `switchToLocal` 异常捕获）归并入 `RV-050`（`R1.F2` 一次性根治 `remoteHostStoreFactory.ts`），`RV-087` 聚焦 `RemoteHostConnectView.tsx` + `remoteHostHelpers.ts`（`R1.F3b`）；将 `RV-090`（Main/IPC/安全/构建/终端测试守卫）划归 `R1.F1d` 统筹收口，避免跨层改测试。
+  3. **跨层协同标注**：`RV-002`↔`RV-035`（均在 `R1.F1`）、`RV-016`↔`RV-058`（前后端中止清审批）、`RV-036`↔`RV-079`（前后端 Undo 对齐 `allowRemoteDiscard`）、`RV-064`↔`RV-077`↔`RV-088`（统一通过 `subscribeDraftClear` 与主机命名空间清理持久化缓存）。
+- **Round 1 修复批次队列映射（全部 `12 P0 + 56 P1-Core = 68` 项核心阻断拆为 8 个 ≤10 项高内聚批次）**：
+
+| 批次 | 负责模块域 | 必清核心项（`P0` + `P1-Core`） | 核心数 | 可顺手清零 `P1-NonCore` |
+|---|---|---|---:|---|
+| `R1.F1` | Main / Shared / Plugin / ExternalIde / Terminal | `RV-001`(P0), `RV-002`(P0), `RV-003`(P0), `RV-035`(P0), `RV-004`, `RV-005`, `RV-006`, `RV-007`, `RV-042`, `RV-045` | 10 | — |
+| `R1.F1b` | Core 双引擎适配 / Stdio / MCP / 探测与导入 | `RV-012`(P0), `RV-013`(P0), `RV-014`(P0), `RV-015`, `RV-019`, `RV-020`, `RV-025`, `RV-026`, `RV-027` | 9 | — |
+| `R1.F1c` | Core `PatchbayCore` / 看门狗 / 备份还原 / TTL | `RV-011`(P0), `RV-016`, `RV-017`, `RV-018`, `RV-021`, `RV-022`, `RV-023`, `RV-024`, `RV-028`, `RV-043` | 10 | — |
+| `R1.F1d` | Core 远端网关 / Diff / VCS / 附件路径 / 安全测试收口 | `RV-033`(P0), `RV-034`(P0), `RV-036`, `RV-037`, `RV-038`, `RV-039`, `RV-040`, `RV-041`, `RV-044`, `RV-090` | 10 | — |
+| `R1.F2` | Renderer 壳层 / 传输 / Store / 快捷键（`R1.4`） | `RV-048`(P0), `RV-049`, `RV-050`(含 `remoteHostStoreFactory` 失败回滚), `RV-051`, `RV-052`, `RV-053` | 6 | `RV-054`, `RV-055` |
+| `R1.F2b` | Renderer 对话中栏 / 输入编排 / 队列 / 侧聊（`R1.5`） | `RV-058`, `RV-059`, `RV-060`, `RV-061`, `RV-062`, `RV-063`, `RV-064`, `RV-065`, `RV-066`, `RV-067` | 10 | `RV-068`, `RV-069`, `RV-070`, `RV-071` |
+| `R1.F3` | Renderer 右侧工作台 / CM6 Diff / VCS / 终端（`R1.6`） | `RV-074`, `RV-075`, `RV-076`, `RV-077`, `RV-078`, `RV-079`, `RV-080` | 7 | `RV-081`, `RV-082` |
+| `R1.F3b` | Renderer 弹窗 / 插件 / 远端 / 移动端 / CSS（`R1.7`） | `RV-085`(P0), `RV-084`, `RV-086`, `RV-087`, `RV-088`, `RV-089` | 6 | `RV-091`, `RV-092`, `RV-093` |
 
 ## 三、缺陷总表（全局递增编号 `RV-001` 起）
 
@@ -39,7 +63,7 @@
 | `RV-004` | `P1-Core` | `D3` | `R1.1` | `src/main/index.ts:493-506,691,703-713` | `app.whenReady()` 缺异常捕获且无主进程 `uncaughtException`/`unhandledRejection` 守卫，启动失败将残留无窗僵尸进程锁死单实例锁 | `open` | `R1` | — | — | — |
 | `RV-005` | `P1-Core` | `D4` | `R1.1` | `src/main/ipc/registerIpc.ts:266-311` | `remoteSocketOpen` 销毁/导航竞态缺少 `webContents.isDestroyed()` 保护与 `try/catch`、无所有权校验且旧 `close` 可误删新连接 | `open` | `R1` | — | — | — |
 | `RV-006` | `P1-Core` | `D2` | `R1.1` | `src/main/ipc/registerIpc.ts:673-679`; `src/main/index.ts:186-191` | IPC `openExternalUrl` 仅校验 `/^https?:\/\//i` 未过滤控制字符且未走 `new URL` 严格解析校验 | `open` | `R1` | — | — | — |
-| `RV-007` | `P1-NonCore` | `D7` | `R1.1` | `src/main/ipc/registerIpc.ts:258-265` | `remoteHostPair` 主进程 `fetch` 缺超时控制且非 2xx 时丢弃网关错误 JSON | `open` | `R1` | — | — | — |
+| `RV-007` | `P1-Core` | `D7` | `R1.1` | `src/main/ipc/registerIpc.ts:258-265` | `remoteHostPair` 主进程 `fetch` 缺超时控制（联动 `RV-087` 锁死副机配对窗）且非 2xx 时丢弃网关错误 JSON | `open` | `R1` | — | — | — |
 | `RV-008` | `P2` | `D8` | `R1.1` | `scripts/sync-codex-types.ps1:17,55` | `sync-codex-types.ps1` 将 `$stageDir` 建于系统 Temp（`C:`）后跨卷 `Move-Item` 至非 `C:` 盘仓库必然失败 | `deferred-p2` | `R1` | — | — | — |
 | `RV-009` | `P2` | `D8` | `R1.1` | `.github/workflows/release.yml:9-12,62-72` | 发布工作流忽略手动输入 `create_draft_release` 且 Release Notes 硬编码 `v0.1.0` | `deferred-p2` | `R1` | — | — | — |
 | `RV-010` | `P2` | `D3` | `R1.1` | `src/main/lifecycle/TrayAndCloseGuard.ts:278-291,319-346`; `src/main/index.ts:74-83,688-690` | macOS 关闭主窗经 Dock 重开后 `TrayAndCloseGuard.isQuitting` 保持 `true` 导致关窗保护失效；异步关窗确认返回后未复检 `isQuitting` | `deferred-p2` | `R1` | — | — | — |
@@ -60,7 +84,7 @@
 | `RV-025` | `P1-Core` | `D2` | `R1.2` | `src/core/services/ProbeService.ts:57,386,410,418,439` | `ProbeService` Doctor 脱敏正则漏脱引号/JSON 形态凭据，且 `probeAll()`（远端 L0 可调）透传未脱敏 `stderr` 与原始 `codex` 配置对象 | `open` | `R1` | — | — | — |
 | `RV-026` | `P1-Core` | `D1` | `R1.2` | `src/core/import/CliHistoryImportService.ts:69-72,272-302,328-365,384-430` | `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签提前闭合泄漏系统上下文，且 `findMatchingJsonEnd` 无扫描上限可致 $O(N^2)$ 卡死主进程 | `open` | `R1` | — | — | — |
 | `RV-027` | `P1-Core` | `D5` | `R1.2` | `src/core/services/ModelDiscoveryService.ts:120-133,190-230`; `src/core/services/ProbeService.ts:320-347` | `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树；`ModelDiscoveryService` `agy` 过期缓存回退为死代码且 `seedCache` 存在并发覆写 | `open` | `R1` | — | — | — |
-| `RV-028` | `P1-NonCore` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:1728-1993` | `PatchbayCore.executePrompt` 未在 Core 层统一应用 `pinnedSkill`，导致远端发送、切引擎自动发送与宿主 MCP 建会话绕过 Always-on Skill 注入 | `open` | `R1` | — | — | — |
+| `RV-028` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:1728-1993` | `PatchbayCore.executePrompt` 未在 Core 层统一应用 `pinnedSkill`，导致远端发送、切引擎自动发送与宿主 MCP 建会话绕过 Always-on Skill 注入 | `open` | `R1` | — | — | — |
 | `RV-029` | `P2` | `D3` | `R1.2` | `src/core/backup/DataBackupService.ts:91-128`; `src/core/config/SettingsStore.ts:749-753`; `src/core/services/PatchbayCore.ts:1426-1436` | `sanitizeSettingsForBackupArchive` 遗漏分组置顶与防休眠/新设备告警字段；`SettingsStore.writeAtomic` 与 `writeRecoveryMeta` 缺 Windows 原子重命名重试 | `deferred-p2` | `R1` | — | — | — |
 | `RV-030` | `P2` | `D1` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:910-912,1183-1194,1628-1638,1892`; `src/core/adapters/agy/AgyAcpAdapter.ts:1549,1665` | `CodexAppServerAdapter` 吞掉宿主 MCP 启动告警、随机占位 `turnId` 通知竞态与 `configWarning` 原始 JSON 回退；`AgyAcpAdapter.compactSession` 丢 `thoughtLevel` 且未防 `setMode` 误杀 | `deferred-p2` | `R1` | — | — | — |
 | `RV-031` | `P2` | `D4` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:559-575,934-953`; `src/core/import/CliHistoryImportService.ts:725-730` | `PatchbayHostMcpServer` 停服竞态残留 token 且默认引擎推断与 Core 不一致；`CliHistoryImportService` 缺 `session_meta` 时误用 `payload.id` 计算幂等哈希 | `deferred-p2` | `R1` | — | — | — |
@@ -77,12 +101,12 @@
 | `RV-042` | `P1-Core` | `D5` | `R1.3` | `src/core/terminal/TerminalManager.ts:196-246,260-303` | `TerminalManager.emit` 未隔离订阅者异常致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 异常兜底与并发终端上限 | `open` | `R1` | — | — | — |
 | `RV-043` | `P1-Core` | `D3` | `R1.3` | `src/core/ttl/TtlCleanupService.ts:151-193,234-268` | `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写差异致基线表残留孤儿记录 | `open` | `R1` | — | — | — |
 | `RV-044` | `P1-Core` | `D5` | `R1.3` | `src/core/gateway/LocalGatewayServer.ts:238-240,277-286,388-408`; `src/core/gateway/RemotePolicyGuard.ts:387-393`; `src/core/approval/ApprovalRuleEngine.ts:61-68` | `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽 8 路并发上限；审计日志缺目录确保与轮转容错可致正常 RPC 返回前断链 | `open` | `R1` | — | — | — |
-| `RV-045` | `P1-NonCore` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `open` | `R1` | — | — | — |
+| `RV-045` | `P1-Core` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `open` | `R1` | — | — | — |
 | `RV-046` | `P2` | `D6` | `R1.3` | `src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51,74` | `FileTreeService.readFile` 忽略 `readSync` 实际读长可因尾部零字节误判二进制；`clampBoundedText` 可能劈裂 UTF-16 代理对；`taskkill` 未指定 `System32` 绝对路径 | `deferred-p2` | `R1` | — | — | — |
 | `RV-047` | `P2` | `D5` | `R1.3` | `src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294` | `TunnelProbeService` Windows 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚 | `deferred-p2` | `R1` | — | — | — |
 | `RV-048` | `P0` | `D7` | `R1.4` | `src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12` | `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks（切换移动/桌面视图必崩白屏），且全应用缺根级 `ErrorBoundary` 兜底 | `open` | `R1` | — | — | — |
 | `RV-049` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/WebSocketTransport.ts:254-261,347-366,376-426,462-471,626-643,696-792` | `WebSocketTransport` 断线追帧重试覆写丢失 `bufferedLive`、快照后缺口静默丢弃含 `turn.completed` 致永久卡死、心跳超时遇半开连接永不重连、LRU 漏清 `resyncTimers` 且广播/`sendFrame` 无异常隔离 | `open` | `R1` | — | — | — |
-| `RV-050` | `P1-Core` | `D4` | `R1.4` | `src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163` | 切换远程主机/切回本地缺代际并发守卫（慢握手回来可反客为主劫持当前传输），`PluginDockStore` 缺 `generation` 守卫，且切主机未重置 `GlobalSearchStore`/`DialogStore`/`useComposerCatalog` 缓存 | `open` | `R1` | — | — | — |
+| `RV-050` | `P1-Core` | `D4` | `R1.4` | `src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163` | 切换远程主机/切回本地缺代际并发守卫、`connectToProfile` 引导失败未回滚已销毁 WS 且 `switchToLocal` 缺错捕（归并自 `RV-087`），`PluginDockStore` 缺 `generation`，且切主机未重置 `GlobalSearchStore`/`DialogStore`/`useComposerCatalog` 缓存 | `open` | `R1` | — | — | — |
 | `RV-051` | `P1-Core` | `D4` | `R1.4` | `src/renderer/stores/workbenchStore.ts:604-615,764-888,988-1032,1083-1134,1399-1508,1809-1828` | `WorkbenchStore` 缺跨主机代际守卫、VCS 刷新 seq 守卫与普通打开 Diff/预览 Tab 竞态守卫（慢返回覆写状态/抢焦点），且 `closeTerminal` 未容错远端已销毁终端致孤儿标签无法关闭 | `open` | `R1` | — | — | — |
 | `RV-052` | `P1-Core` | `D4` | `R1.4` | `src/renderer/transport/transportRegistry.ts:37-55,75-77,91-95,110-114,129-133`; `src/renderer/transport/ElectronIpcTransport.ts:468-510` | `transportRegistry` 事件广播无异常隔离单监听抛错即断流；`createDesktopGatewaySocket` 存在关闭后延迟 `open` 复活与 `fail()` 漏关主进程 socket；`pairDesktopGateway` 未钳制非法 HTTP status | `open` | `R1` | — | — | — |
 | `RV-053` | `P1-Core` | `D1` | `R1.4` | `src/renderer/utils/workbenchShortcuts.ts:32,48,63-86` | `resolveWorkbenchSubTabAction` 忽略入参 `targetInWorkbenchOrBody` 且 `tabClose`/`tabIndex` 缺可编辑输入隔离，焦点在主对话区按 `Ctrl+W` 会误关右侧审阅 Diff/预览标签 | `open` | `R1` | — | — | — |
@@ -117,12 +141,12 @@
 | `RV-082` | `P1-NonCore` | `D7` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:421-427,2845-2865,2973-2977,3069-3080,3112-3117,3181-3186,3195-3200`; `src/renderer/components/VcsPanel.tsx:1546-1551,1770-1775` | `RightWorkbench` 与 `VcsPanel` 多处打开预览/Diff 与刷新目录树调用缺 `.catch()` 错误反馈，文件被删或断网时产生未处理 Promise Rejection 且无 Toast 提示 | `open` | `R1` | — | — | — |
 | `RV-083` | `P2` | `D5` | `R1.6` | `src/renderer/components/{RightWorkbench,VcsPanel,CodeMirrorDiffView}.tsx`; `src/renderer/utils/{codeMirrorShared,diffTabLru}.ts` | 右栏工作台次级性能与边界卫生汇总（`mountedTerminalProjectIds` 无上限、`vcsInitLoadedRef` 不重置、展开全部确认旧闭包、`ReadOnlyCodePreview` 非源码态预建隐藏 CM6、本文件批注条文案歧义、Unicode 长度变体查找偏移与 patch 空上下文行计数） | `deferred-p2` | `R1` | — | — | — |
 | `RV-084` | `P1-Core` | `D5` | `R1.7` | `src/renderer/components/SettingsModal.tsx:498,600-639,881,1332-1372,2791,3196-3210` | `SettingsModal` Doctor 自检失败因 `useEffect` 依赖循环无限重触发 CLI 探针风暴；「快速验证 SVN」临时改写持久化 `settings.json` 与保存竞态覆写；异步加载缺 `seq` 守卫、确认前缺锁、`isProjectDefaultsDirty` 未入脏保护且审批规则框缺 IME 守卫 | `open` | `R1` | — | — | — |
-| `RV-085` | `P1-Core` | `D7` | `R1.7` | `src/renderer/utils/pluginDockHelpers.ts:132,183-192`; `src/renderer/components/GlobalPluginDock.tsx:455-458,506-552,598-637,750-753` | `validatePluginEntryInput` 对 `file://` URL 直接调用 `decodeURIComponent` 无 `try/catch`，键入含裸 `%` 路径即在渲染期抛 `URIError` 白屏崩溃；前端放行 `file:////` UNC 路径；插件管理多处异步动作缺错捕/并发锁且「唤醒」绕过脏表单确认 | `open` | `R1` | — | — | — |
+| `RV-085` | `P0` | `D7` | `R1.7` | `src/renderer/utils/pluginDockHelpers.ts:132,183-192`; `src/renderer/components/GlobalPluginDock.tsx:455-458,506-552,598-637,750-753` | `validatePluginEntryInput` 对 `file://` URL 直接调用 `decodeURIComponent` 无 `try/catch`，键入含裸 `%` 路径即在渲染期抛 `URIError` 白屏崩溃；前端放行 `file:////` UNC 路径；插件管理多处异步动作缺错捕/并发锁且「唤醒」绕过脏表单确认 | `open` | `R1` | — | — | — |
 | `RV-086` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteGatewaySettings.tsx:138,180-198,235-290,360-498` | `RemoteGatewaySettings` 混用非响应式 `getTransportMode()`、首挂载双发无 `seq`/卸载守卫，配对码生成/网关启停/设备吊销缺同步并发锁，停网关先写 `enabled:false` 失败脱节，外部单字段更新覆写全部未保存表单 | `open` | `R1` | — | — | — |
-| `RV-087` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteHostConnectView.tsx:96-131,149-171,197,297-309,353,637,701`; `src/renderer/utils/remoteHostHelpers.ts:276-344`; `src/renderer/utils/remoteHostStoreFactory.ts:366-432` | 副机配对缺超时保护可永久锁死 `RemoteHostConnectView` 弹窗且缺并发提交锁与重命名 IME 守卫；`connectToProfile` 引导失败仅销毁 WS 未回滚 `activeTransport`/`mode` 致工作台瘫痪，`switchToLocal` 缺异常捕获 | `open` | `R1` | — | — | — |
+| `RV-087` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteHostConnectView.tsx:96-131,149-171,197,297-309,353,637,701`; `src/renderer/utils/remoteHostHelpers.ts:276-344` | 副机配对缺前端超时保护（联动 `RV-007` 锁死 `RemoteHostConnectView` 弹窗）且缺并发提交锁、移除错误捕获与重命名 IME 守卫（注：原 `remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050`） | `open` | `R1` | — | — | — |
 | `RV-088` | `P1-Core` | `D6` | `R1.7` | `src/renderer/mobile/MobileChatTab.tsx:491-512,600-602,796-876,1085,1426,1438-1472`; `src/renderer/mobile/MobileChangesTab.tsx:119,286-298,344-387`; `src/renderer/mobile/MobilePwaShell.tsx:168-171`; `src/renderer/mobile/RemotePairingGate.tsx:114-129,327-368` | 移动端 `MobileChatTab` 发送按钮漏判附件致纯图无法发送、`waiting-approval` 卡死态无强停入口、审批/发消息/强停缺并发锁；`MobileChangesTab` 加载中折叠或切范围致 `diffLoading` 永久卡死；`RemotePairingGate` 退出漏清队列/暂存箱/侧聊/批注缓存 | `open` | `R1` | — | — | — |
 | `RV-089` | `P1-Core` | `D7` | `R1.7` | `src/renderer/styles.css:150,190,4740-4749,5380,5884-5886,8537,16331,20677-22019,23142-23304`; `src/renderer/components/RemoteGatewaySettings.tsx:602`; `src/renderer/mobile/mobile.css:1732,1928-1962` | `.composer-shell`/`.composer-card` `container-type` 锁死堆叠上下文致输入区弹出层被上方浮层遮挡，`.model-picker-submenu` `z-index:9999` 越级盖过确认框与右键菜单，`.mobile-force-stop-btn.is-armed` 红底被 `button:hover` 覆写，且 8 处未定义暗色变量致告警与边框失效 | `open` | `R1` | — | — | — |
-| `RV-090` | `P1-Core` | `D8` | `R1.7` | `tests/security-and-build-smoke.test.ts:408-414,435-443,455-496`; `tests/fixtures/round1/main.cjs:98-102`; `tests/terminal-manager.test.ts:1-35`; `tests/p7-approval-rules.test.ts:603-605` | 核心安全与主进程测试守卫存在严重盲区与假绿：`security-and-build-smoke` 漏检 `sandbox:true` 且无构建产物时零断言早退、`src/main/index.ts` 与 `registerIpc.ts` 零运行时单测、`terminal-manager` 仅 35 行未验进程退出、10+ 核心弹窗全靠 `readFileSync` 源码 grep | `open` | `R1` | — | — | — |
+| `RV-090` | `P1-Core` | `D8` | `R1.7` *(归 `R1.F1d`)* | `tests/security-and-build-smoke.test.ts:408-414,435-443,455-496`; `tests/fixtures/round1/main.cjs:98-102`; `tests/terminal-manager.test.ts:1-35`; `tests/p7-approval-rules.test.ts:603-605` | 核心安全与主进程测试守卫存在严重盲区与假绿：`security-and-build-smoke` 漏检 `sandbox:true` 且无构建产物时零断言早退、`src/main/index.ts` 与 `registerIpc.ts` 零运行时单测、`terminal-manager` 仅 35 行未验进程退出、10+ 核心弹窗全靠 `readFileSync` 源码 grep | `open` | `R1` | — | — | — |
 | `RV-091` | `P1-NonCore` | `D4` | `R1.7` | `src/renderer/components/UsageReportModal.tsx:130,168-220,424-463` | `UsageReportModal` 将报表查询与配额探针耦合在同一 `Promise.all` 致配额失败拖垮账本页，无效自定义日期早退未作废在途请求，常驻挂载切主机残留筛选与缓存，导出缺同步锁 | `open` | `R1` | — | — | — |
 | `RV-092` | `P1-NonCore` | `D1` | `R1.7` | `src/renderer/components/CliHistoryImportModal.tsx:190-198,221-227,255-355,370`; `src/renderer/components/OnboardingWizardModal.tsx:77-90,120-137,175-181,213-219,266-311,317,662` | `CliHistoryImportModal` 筛选后提交仍导入隐藏已选项、关窗未作废在途扫描且导入重扫缺 `seq`；`OnboardingWizardModal` IDE 探测慢返回覆写手选预设、`handleSkip` 失败仍叠开设置中心、缺 `cursor` 预设且指引路径文案过时 | `open` | `R1` | — | — | — |
 | `RV-093` | `P1-NonCore` | `D6` | `R1.7` | `src/renderer/mobile/mobile.css:7,301,401,870-913,945,953,1345,1750,1887,1928-1962`; `src/renderer/styles.css:4964,5009,5014,8179-8208`; `src/renderer/public/manifest.webmanifest:8,11-24` | 移动端缺 `visualViewport` 软键盘高度适配与灯箱安全区、`320-375px` 聊天二级头横向裁切、输入与导航栏安全区双倍叠加、`manifest.webmanifest` 锁竖屏与横屏策略冲突且触屏 `@media (hover: none)` 遗漏多处按钮 | `open` | `R1` | — | — | — |
@@ -223,7 +247,7 @@
 - **修复记录**：待 `R1.F1` 修复。
 - **独立复审结论**：待 `R1.V1` 复审。
 
-### RV-007：[P1-NonCore][D7] `remoteHostPair` 主进程 `fetch` 缺超时控制且非 2xx 时丢弃网关错误体
+### RV-007：[P1-Core][D7] `remoteHostPair` 主进程 `fetch` 缺超时控制且非 2xx 时丢弃网关错误体（R1.8 由 `P1-NonCore` 上调，联动 `RV-087`）
 
 - **位置**：`src/main/ipc/registerIpc.ts:258-265`（调用方 `src/renderer/transport/ElectronIpcTransport.ts:507-510`）
 - **触发条件**：副机桌面端连接无响应网关地址（防火墙丢包/假活隧道）或输入过期/错误配对码、触发配对限流时。
@@ -232,8 +256,8 @@
   - `src/main/ipc/registerIpc.ts:264` 仅在 `response.ok` 时读取 `await response.json()`，非 2xx（400/401/429）一律返回 `body: null`，丢失网关返回的具体中文错误原因。
 - **修复方向**：
   - 为 `fetch` 增加 `signal: AbortSignal.timeout(15_000)`；在非 2xx 分支同样安全尝试读取 JSON（失败回退 `null`）透传给副机配对 UI，并补充单元测试。
-- **修复记录**：待 `R1.F1` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：待 `R1.F1` 修复（与 `RV-087` 前端超时形成端到端闭环）。
+- **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-008：[P2][D8] `scripts/sync-codex-types.ps1` 跨盘符 `Move-Item` 目录替换在非 `C:` 盘仓库必然失败
 
@@ -517,7 +541,7 @@
 - **修复记录**：待 `R1.F1` 修复。
 - **独立复审结论**：待 `R1.V1` 复审。
 
-### RV-028：[P1-NonCore][D1] `PatchbayCore.executePrompt` 未统一应用 `pinnedSkill`，非桌面中栏入口绕过 Always-on Skill 注入
+### RV-028：[P1-Core][D1] `PatchbayCore.executePrompt` 未统一应用 `pinnedSkill`，非桌面中栏入口绕过 Always-on Skill 注入（R1.8 由 `P1-NonCore` 上调，命中 Spec 1.1 `P1-Core.1`）
 
 - **位置**：`src/core/services/PatchbayCore.ts:1728-1993`（对照 `src/main/ipc/registerIpc.ts:634-638`、`src/shared/pinnedSkill.ts:82-134`）
 - **触发条件**：会话已固定 Always-on Skill（`pinnedSkill`），但通过远端网关 `sendPrompt`、`switchSessionEngine(..., { autoSend: true })` 或宿主 MCP `create_session` 提交消息。
@@ -525,8 +549,8 @@
   - `applyPinnedSkillToPrompt` 仅在渲染层 `ChatPane` 与主进程 `dispatchDiffReviewAction` 中调用，未在 `PatchbayCore.executePrompt` 内统一执行，导致远端发送等非主画布路径静默丢失常驻技能前缀与只读提示守卫（实际沙箱/审批硬锁仍由底层保障）。
 - **修复方向**：
   - 在 `PatchbayCore.executePrompt` 中读取 `this.getSessionPinnedSkill(session.id)` 并幂等调用 `applyPinnedSkillToPrompt`（`pinnedSkill.ts` 已自带去重防重注），确保所有入口行为一致并补回归单测。
-- **修复记录**：待 `R1.F1` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：待 `R1.F1c` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-029：[P2][D3] 备份脱敏遗漏分组置顶与远端防休眠/告警字段；`SettingsStore.writeAtomic` 与 `writeRecoveryMeta` 缺 Windows 原子写重试
 
@@ -763,7 +787,7 @@
 - **修复记录**：待 `R1.F1` 修复。
 - **独立复审结论**：待 `R1.V1` 复审。
 
-### RV-045：[P1-NonCore][D7] `ExternalIdeService.spawnDetachedIde` 超时移除 `error` 监听器，延迟 spawn 失败可致未捕获事件崩溃主进程
+### RV-045：[P1-Core][D7] `ExternalIdeService.spawnDetachedIde` 超时移除 `error` 监听器，延迟 spawn 失败可致未捕获事件崩溃主进程（R1.8 由 `P1-NonCore` 上调）
 
 - **位置**：`src/core/ide/ExternalIdeService.ts:584-627`
 - **触发条件**：Windows 安全软件扫描或慢磁盘导致外部 IDE 进程 `spawn` 超过 `400ms` 后才触发 `'error'`（如 `EACCES`/`EBUSY`/`ENOENT`）。
@@ -771,8 +795,8 @@
   - `ExternalIdeService.ts:615-623` 在 `400ms` 超时后调用 `finish(...)`，而 `finish`（`591` 行）执行了 `child.removeListener('error', onError)`；随后 `ChildProcess` 若在 `400ms` 后触发 `'error'` 事件，因无任何监听器绑定，Node.js 将抛出未捕获异常（`Unhandled 'error' event`）直接崩溃主进程。
 - **修复方向**：
   - 在超时分支结算返回前，为 `child` 绑定兜底空 `error` 监听器（或仅在 `onSpawn` 后再移除 `onError`），并补充超时后触发 `error` 不抛出未捕获异常的单元测试。
-- **修复记录**：待 `R1.F1` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：待 `R1.F1` 修复。
+- **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-046：[P2][D6] `FileTreeService.readFile` 忽略 `readSync` 实际读长；`OutputRingBuffer.clampBoundedText` 未避开 UTF-16 代理对；`taskkill` 未用绝对路径
 
@@ -837,20 +861,22 @@
 - **修复记录**：待 `R1.F2` 修复。
 - **独立复审结论**：待 `R1.V2` 复审。
 
-### RV-050：[P1-Core][D4] 切换远程主机/切回本地缺代际并发守卫，`PluginDockStore` 无 `generation` 且切主机漏清全局检索/弹窗/目录缓存
+### RV-050：[P1-Core][D4] 切换远程主机/切回本地缺代际并发守卫与引导失败回滚，`PluginDockStore` 无 `generation` 且切主机漏清全局检索/弹窗/目录缓存（R1.8 归并原 `RV-087` 中 `remoteHostStoreFactory.ts:366-432`）
 
 - **位置**：`src/renderer/utils/remoteHostStoreFactory.ts:266-432`; `src/renderer/stores/remoteHostStore.ts:28-36`; `src/renderer/utils/pluginDockStoreFactory.ts:76-163`
 - **触发条件**：
   1. 桌面端点击连接主机 A，在 12s 初始握手期间点击切回本地（`switchToLocal`）或点击连接主机 B；
-  2. 切换主机触发 `resetAllWorkspaceStores()` 时，旧主机尚有未决的 `pluginDockStore.bootstrap()`/`refresh()`，或先前打开过全局搜索/确认弹窗/斜杠目录。
+  2. `connectToProfile` WebSocket 握手成功，但紧随其后的 `bootstrapWorkspace()` 因超时/错误抛出异常；或 `switchToLocal` 异常；
+  3. 切换主机触发 `resetAllWorkspaceStores()` 时，旧主机尚有未决的 `pluginDockStore.bootstrap()`/`refresh()`，或先前打开过全局搜索/确认弹窗/斜杠目录。
 - **实际后果与源码证据**：
   - `remoteHostStoreFactory.ts:266-402`（`connectToProfile`）与 L415-432（`switchToLocal`）均无单调递增代际号校验；慢握手成功的主机 A 会在用户切回本地或切至主机 B 之后执行 `detachActiveWs()`、`setActiveTransport(wsA, 'remote-ws')` 与 `resetWorkspaceStores()`，强行将工作台劫持回旧目标主机。
+  - `remoteHostStoreFactory.ts:366-401`（原 `RV-087` 归并）：`connectToProfile` 在 `await deps.bootstrapWorkspace()`（L380）之前即切换 `setActiveTransport(ws, 'remote-ws')` 与 `mode: 'remote-ws'`；若 `bootstrapWorkspace()` 抛错，`catch` 仅 `ws.dispose()` 未回滚 `activeTransport` 与 `mode` 回 `local-ipc`，导致工作台滞留于已销毁 WS 死锁状态；同时 `switchToLocal`（L415-432）无 `try/catch`。
   - `pluginDockStoreFactory.ts:76-163` 无 `generation` 计数器，`reset()` 后旧主机延迟返回的 `bootstrap()`/`refresh()`/`runIdleHibernationCheck()` 会用旧主机数据覆写新主机的 `plugins`/`runtimeStates`/`dockSettings`。
   - `remoteHostStore.ts:28-36` `resetAllWorkspaceStores()` 未重置 `useDialogStore`（残留旧主机挂起确认弹窗）、未关闭并清理 `useGlobalSearchStore`（残留跨主机检索与待跳目标）、未清空 `useComposerCatalog` 模块级 `catalogCache`（跨主机串显示旧主机 Skill/Command 列表）。
 - **修复方向**：
-  1. 在 `createRemoteHostStore` 引入单调递增 `switchGen` 守卫 `connectToProfile` 与 `switchToLocal`，过期握手立即 `ws.dispose()` 返回；
+  1. 在 `createRemoteHostStore` 引入单调递增 `switchGen` 守卫 `connectToProfile` 与 `switchToLocal`，过期握手立即 `ws.dispose()` 返回；在 `connectToProfile` `bootstrapWorkspace()` 失败时完整回滚至 `local-ipc` 并恢复 `localTransport`，并在 `switchToLocal` 包裹 `try/catch` 兜底；
   2. 在 `createPluginDockStore` 引入 `generation` 守卫（`reset()` 递增），全部异步回写前校验代际一致；
-  3. 在 `resetAllWorkspaceStores()` 中同步重置 `useDialogStore`、关闭/重置 `useGlobalSearchStore` 瞬态并清空 `useComposerCatalog` 缓存；补充并发切主机回归单测。
+  3. 在 `resetAllWorkspaceStores()` 中同步重置 `useDialogStore`、关闭/重置 `useGlobalSearchStore` 瞬态并清空 `useComposerCatalog` 缓存；补充并发切主机与引导失败回滚回归单测。
 - **修复记录**：待 `R1.F2` 修复。
 - **独立复审结论**：待 `R1.V2` 复审。
 
@@ -1377,7 +1403,7 @@
 - **修复记录**：待 `R1.F3` 修复。
 - **独立复审结论**：待 `R1.V2` 复审。
 
-### RV-085：[P1-Core][D7] `pluginDockHelpers.validatePluginEntryInput` 对 `file://` URL 调用 `decodeURIComponent` 缺异常保护导致渲染崩溃，且放行 `file:////` UNC 与弹窗操作缺并发/脏保护
+### RV-085：[P0][D7] `pluginDockHelpers.validatePluginEntryInput` 对 `file://` URL 调用 `decodeURIComponent` 缺异常保护导致渲染白屏崩溃，且放行 `file:////` UNC 与弹窗操作缺并发/脏保护（R1.8 由 `P1-Core` 上调，命中 Spec 1.1 `P0.3`）
 
 - **位置**：`src/renderer/utils/pluginDockHelpers.ts:132, 183-192`; `src/renderer/components/GlobalPluginDock.tsx:455-458, 506-552, 598-637, 750-753`
 - **触发条件**：
@@ -1391,7 +1417,7 @@
 - **修复方向**：
   1. 在 `validatePluginEntryInput` 中以 `try/catch` 包裹 `decodeURIComponent` 并拦截 `parsed.pathname.startsWith('//')` 的 `file:////` UNC 变体；
   2. 在 `PluginManageModal` 中为所有异步操作补同步锁与错误处理反馈，「唤醒」前若 `isFormDirty` 经由 `handleRequestClose()` 确认；补充 `URIError` 与 `file:////` 回归单测。
-- **修复记录**：待 `R1.F3` 修复。
+- **修复记录**：待 `R1.F3b` 修复。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-086：[P1-Core][D4] `RemoteGatewaySettings` 混用非响应式传输判断、首挂载双发无 `seq`/卸载守卫、配对发码/启停/吊销缺并发锁且外部更新覆写未保存草稿
@@ -1412,22 +1438,19 @@
 - **修复记录**：待 `R1.F3` 修复。
 - **独立复审结论**：待 `R1.V2` 复审。
 
-### RV-087：[P1-Core][D4] 副机配对无超时可锁死 `RemoteHostConnectView` 且缺并发锁与 IME 守卫；`connectToProfile` 引导失败未回滚已销毁传输且 `switchToLocal` 缺异常捕获
+### RV-087：[P1-Core][D4] 副机配对无前端超时可锁死 `RemoteHostConnectView`，且提交/移除缺并发锁与异常捕获、重命名缺 IME 守卫（注：`remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050`）
 
-- **位置**：`src/renderer/components/RemoteHostConnectView.tsx:96-131, 149-171, 197, 297-309, 353, 637, 701`; `src/renderer/utils/remoteHostHelpers.ts:276-344`; `src/renderer/utils/remoteHostStoreFactory.ts:366-432`
+- **位置**：`src/renderer/components/RemoteHostConnectView.tsx:96-131, 149-171, 197, 297-309, 353, 637, 701`; `src/renderer/utils/remoteHostHelpers.ts:276-344`
 - **触发条件**：
   1. 副机桌面端输入不可达或黑洞隧道地址点击「配对并连接远程主机」；
-  2. `connectToProfile` WebSocket 握手成功，但紧随其后的 `bootstrapWorkspace()` 因超时/错误抛出异常；
-  3. 副机快速连按 Enter 提交配对表单、连点「移除」主机，或在重命名主机别名时使用中文输入法按 Enter/Esc。
+  2. 副机快速连按 Enter 提交配对表单、连点「移除」主机，或在重命名主机别名时使用中文输入法按 Enter/Esc。
 - **实际后果与源码证据**：
   - `remoteHostHelpers.ts:276-344` 的桌面副机 `exchangePairingCode` 缺少超时与 `AbortController` 保护（对比 `mobileCredentials.ts:543` 已有 `12_000ms` 超时；且叠加 `RV-007` 主进程 `remoteHostPair` 无超时），网络挂起时 `busy` 永久保持 `true`，`ModalShell`（`RemoteHostConnectView.tsx:177`）禁用 `Esc` 与关闭按钮导致弹窗永久卡死。
-  - `remoteHostStoreFactory.ts:366-401`（补充 `RV-050` 未覆盖的失败回滚缺陷）：`connectToProfile` 在 `await deps.bootstrapWorkspace()`（L380）之前就调用了 `deps.setActiveTransport(ws, 'remote-ws')` 并置 `mode: 'remote-ws'`；若 `bootstrapWorkspace()` 抛错，`catch` 仅 `ws.dispose()` 而未把 `activeTransport` 与 `mode` 回滚回 `local-ipc`，工作台滞留在持有已销毁 WS 的死锁状态；同时 `switchToLocal`（L415-432）无 `try/catch`，`RemoteHostConnectView.tsx:197, 353, 637, 701` 直接 `void switchToLocal(...)` 会抛出未捕获 Rejection。
-  - `RemoteHostConnectView.tsx:96-131` `handleSubmitPair` 未在入口校验 `busy`/同步 `inFlightRef`（重复提交消耗一次性配对码并触发限流计数），L149-171 `handleRemoveProfile` 确认前无锁且 `removeProfile` 缺 `try/catch`，L297-309 内联重命名 `onKeyDown` 缺 `e.nativeEvent.isComposing || e.keyCode === 229` IME 守卫。
+  - `RemoteHostConnectView.tsx:96-131` `handleSubmitPair` 未在入口校验 `busy`/同步 `inFlightRef`（重复提交消耗一次性配对码并触发限流计数），L149-171 `handleRemoveProfile` 确认前无锁且 `removeProfile` 缺 `try/catch`，L197/353/637/701 直接 `void switchToLocal(...)` 缺异常兜底，L297-309 内联重命名 `onKeyDown` 缺 `e.nativeEvent.isComposing || e.keyCode === 229` IME 守卫。
 - **修复方向**：
   1. 为 `remoteHostHelpers.exchangePairingCode` 增加 `AbortController` + `12s` 超时控制（与 `RV-007` 主进程超时对齐）；
-  2. 在 `remoteHostStoreFactory.connectToProfile` 中将 `bootstrapWorkspace()` 失败回滚至 `local-ipc` 并恢复 `localTransport`（且在 `switchToLocal` 包裹 `try/catch`）；
-  3. 为 `handleSubmitPair`/`handleRemoveProfile` 补同步 `inFlightRef` 锁与错误捕获，为别名重命名框补 IME 守卫与 `modalEscapeStack` 集成；补充失败回滚与超时回归单测。
-- **修复记录**：待 `R1.F3`（并协同 `R1.F2` 处理 `remoteHostStoreFactory.ts`）修复。
+  2. 为 `handleSubmitPair`/`handleRemoveProfile`/`switchToLocal` 按钮调用补同步 `inFlightRef` 锁与错误捕获，为别名重命名框补 IME 守卫与 `modalEscapeStack` 集成；补充超时与并发锁回归单测。
+- **修复记录**：待 `R1.F3b` 修复（原 `remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050` 由 `R1.F2` 一次性修复）。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-088：[P1-Core][D6] 移动端 `MobileChatTab` 纯图片发送按钮被错误禁用、`waiting-approval` 态缺强停入口且操作缺并发锁；`MobileChangesTab` 加载中折叠致 `diffLoading` 永久卡死
@@ -1484,8 +1507,8 @@
   1. 在 `tests/security-and-build-smoke.test.ts` 强制断言 `src/main/index.ts` 启用 `sandbox: true`（且零 `sandbox: false`）并覆盖 CSP/`will-redirect`；为无构建产物场景改用显式环境门控或独立构建校验步骤，杜绝静默早退假绿；
   2. 为 `registerIpcBridge` 补充基于 mock Electron `ipcMain`/`BrowserWindow` 的真实运行时单测（覆盖发送方/mainFrame 拒绝、socket 跨窗隔离与销毁态保护、`openExternalUrl` 恶意协议拒绝）；
   3. 扩充 `tests/terminal-manager.test.ts`（`disposeAllAsync`、`NaN` 缩放、`onExit`、未知 ID 安全降级）与 `ApprovalAuditLogger` 轮转/坏行测试，并在 `round1-browser.test.ts` 或行为测试中补齐高危弹窗核心交互回归。
-- **修复记录**：待 `R1.F1`（主进程/IPC/终端/安全守卫测试）与 `R1.F3`（高危渲染组件交互与 CSS 守卫测试）协同补齐。
-- **独立复审结论**：待 `R1.V1` / `R1.V2` 复审。
+- **修复记录**：待 `R1.F1`（修复 `RV-001`/`RV-005`/`RV-006`/`RV-042` 随手补齐主进程/IPC/安全/终端单测）与 `R1.F1d`（统筹收口验证全部安全与主进程测试守卫，并随 `RV-044` 补 `ApprovalAuditLogger` 轮转测试后标为 `fixed-pending-verify`）；高危渲染组件/CSS 守卫测试随 `R1.F2`/`R1.F3`/`R1.F3b` 对应条目落地。
+- **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-091：[P1-NonCore][D4] `UsageReportModal` 报表与配额共用 `Promise.all` 易被配额失败拖垮，无效日期早退未作废在途请求且切主机残留筛选
 
