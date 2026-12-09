@@ -316,6 +316,17 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
           setInlineExpandedKey(null)
         }
       } else if (e.key === 'Enter') {
+        const targetEl = e.target as HTMLElement | null
+        const inAuxControl = Boolean(
+          targetEl?.closest(
+            '[data-model-picker-submenu="true"], .model-picker-inline-variants, .model-picker-header, .model-picker-codex-prefs, .model-picker-empty-footer, button'
+          )
+        )
+        const inMainSearchOrRow =
+          targetEl === searchInputRef.current ||
+          targetEl === popoverRef.current ||
+          Boolean(targetEl?.closest('.model-picker-row'))
+        if (inAuxControl || !inMainSearchOrRow) return
         const target = groups[highlightedIdx] ?? groups[0]
         if (target) {
           e.preventDefault()

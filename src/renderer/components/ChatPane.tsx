@@ -80,12 +80,15 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useHandoffStore } from '../stores/handoffStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
+import { getActiveTransport, subscribeTransportChange } from '../transport/transportRegistry'
+import { OPTIMISTIC_USER_PREFIX } from '../utils/chatStoreFactory'
 import {
   copyImageToClipboard,
   copyToClipboard,
   extractTableClipboardFromDomSelection
 } from '../utils/clipboard'
 import {
+  evictSessionAttachmentPreviews,
   getCachedSessionAttachmentPreview,
   loadSessionAttachmentPreview,
   primeSessionAttachmentPreview
@@ -659,14 +662,35 @@ const ToolCallItemView: React.FC<{
   tc: ChatToolCallItem
   defaultExpanded?: boolean
   focusExpandNonce?: number
+  searchHighlightQuery?: string | null
   onOpenWorkspacePath?: OpenWorkspacePathHandler
-}> = memo(({ tc, defaultExpanded = false, focusExpandNonce, onOpenWorkspacePath }) => {
-  const [expanded, setExpanded] = useState(defaultExpanded)
-  const [argsExpanded, setArgsExpanded] = useState(false)
-  const [outputExpanded, setOutputExpanded] = useState(false)
+}> = memo(({ tc, defaultExpanded = false, focusExpandNonce, searchHighlightQuery, onOpenWorkspacePath }) => {
+  const normalizedSearchQuery = (searchHighlightQuery ?? '').trim().toLowerCase()
+  const searchMatchedArgs = Boolean(
+    normalizedSearchQuery && (tc.argsPreview ?? '').toLowerCase().includes(normalizedSearchQuery)
+  )
+  const searchMatchedOutput = Boolean(
+    normalizedSearchQuery && (tc.outputPreview ?? '').toLowerCase().includes(normalizedSearchQuery)
+  )
+  const searchMatchedReason = Boolean(
+    normalizedSearchQuery &&
+      (tc.autoReview?.reason ?? '').toLowerCase().includes(normalizedSearchQuery)
+  )
+  const searchMatchedAnyPayload = searchMatchedArgs || searchMatchedOutput || searchMatchedReason
+
+  const [expanded, setExpanded] = useState(defaultExpanded || searchMatchedAnyPayload)
+  const [argsExpanded, setArgsExpanded] = useState(searchMatchedArgs)
+  const [outputExpanded, setOutputExpanded] = useState(searchMatchedOutput)
   const [copiedField, setCopiedField] = useState<'args' | 'output' | null>(null)
   const rowRef = useRef<HTMLDivElement | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!searchMatchedAnyPayload) return
+    setExpanded(true)
+    if (searchMatchedArgs) setArgsExpanded(true)
+    if (searchMatchedOutput) setOutputExpanded(true)
+  }, [searchMatchedAnyPayload, searchMatchedArgs, searchMatchedOutput, normalizedSearchQuery])
 
   useEffect(() => {
     if (!focusExpandNonce) return
@@ -981,6 +1005,7 @@ interface ToolCallsFoldProps {
   onToggle?: () => void
   collapseSucceededTools?: boolean
   onToggleSucceededTools?: () => void
+  searchHighlightQuery?: string | null
   onOpenWorkspacePath?: OpenWorkspacePathHandler
 }
 
@@ -993,6 +1018,7 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
     onToggle,
     collapseSucceededTools = false,
     onToggleSucceededTools,
+    searchHighlightQuery,
     onOpenWorkspacePath
   }) => {
     const [localOpen, setLocalOpen] = useState(defaultOpen)
@@ -1118,6 +1144,7 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                     focusExpandNonce={
                       focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
                     }
+                    searchHighlightQuery={searchHighlightQuery}
                     onOpenWorkspacePath={onOpenWorkspacePath}
                   />
                 ))}
@@ -1139,6 +1166,7 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                   focusExpandNonce={
                     focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
                   }
+                  searchHighlightQuery={searchHighlightQuery}
                   onOpenWorkspacePath={onOpenWorkspacePath}
                 />
               ))
@@ -1400,6 +1428,7 @@ interface ChatMessageCardProps {
   isSearchMatch?: boolean
   isSearchActive?: boolean
   isSearchPulsing?: boolean
+  activeSearchQuery?: string | null
   isForking?: boolean
   forkDisabled?: boolean
   isEditResendTarget?: boolean
@@ -1434,6 +1463,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     isSearchMatch = false,
     isSearchActive = false,
     isSearchPulsing = false,
+    activeSearchQuery = null,
     isForking = false,
     forkDisabled = false,
     isEditResendTarget = false,
@@ -1450,8 +1480,16 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     onOpenAttachmentLightbox
   }) => {
     const [copied, setCopied] = useState(false)
-    const [checkpointOpen, setCheckpointOpen] = useState(false)
+    const [checkpointOpen, setCheckpointOpen] = useState(
+      () => msg.role === 'checkpoint' && Boolean(isSearchActive && activeSearchQuery)
+    )
     const copyTimerRef = useRef<number | null>(null)
+
+    useEffect(() => {
+      if (msg.role === 'checkpoint' && isSearchActive && activeSearchQuery) {
+        setCheckpointOpen(true)
+      }
+    }, [msg.role, isSearchActive, activeSearchQuery])
 
     useEffect(() => {
       return () => {
@@ -1790,6 +1828,7 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               defaultOpen={processVisibility.toolsOpen}
               collapseSucceededTools={processVisibility.collapseSucceededTools}
               onToggleSucceededTools={onToggleFold ? handleToggleSucceededTools : undefined}
+              searchHighlightQuery={isSearchActive ? activeSearchQuery : null}
               onOpenWorkspacePath={onOpenWorkspacePath}
             />
           )}
@@ -2094,7 +2133,6 @@ export const ChatPane: React.FC = () => {
   )
   const openSideChatWithQuote = useSideChatStore((s) => s.openWithQuote)
   const toggleSideChatOpen = useSideChatStore((s) => s.toggleOpen)
-  const pruneSideChatSessions = useSideChatStore((s) => s.pruneMissingSessions)
 
   const sideChatOpen = Boolean(sideChatThread?.open)
   const boundSideSessionId = sideChatThread?.sideSessionId ?? null
@@ -2113,11 +2151,6 @@ export const ChatPane: React.FC = () => {
     }
     return ids
   }, [sessions])
-
-  useEffect(() => {
-    if (sessions.length === 0) return
-    pruneSideChatSessions(new Set(sessions.map((s) => s.id)))
-  }, [sessions, pruneSideChatSessions])
 
   useEffect(() => {
     return () => {
@@ -2402,12 +2435,30 @@ export const ChatPane: React.FC = () => {
   >({})
   const whitelistingApprovalIdsRef = useRef<Record<string, 'session' | 'project'>>({})
   whitelistingApprovalIdsRef.current = whitelistingApprovalIds
-  const [denyingAllApprovals, setDenyingAllApprovals] = useState(false)
+  const [denyingAllApprovalsBySession, setDenyingAllApprovalsBySession] = useState<
+    Record<string, boolean>
+  >({})
+  const denyingAllApprovalsRef = useRef<Record<string, boolean>>({})
   const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({})
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
   const [dismissedUnansweredKey, setDismissedUnansweredKey] = useState<string | null>(null)
-  const [restartingStalledMode, setRestartingStalledMode] = useState<'resume' | 'retry' | null>(null)
-  const [retryingLastPrompt, setRetryingLastPrompt] = useState(false)
+  const [restartingStalledModeBySession, setRestartingStalledModeBySession] = useState<
+    Record<string, 'resume' | 'retry'>
+  >({})
+  const restartingStalledModeRef = useRef<Record<string, 'resume' | 'retry'>>({})
+  const [retryingLastPromptBySession, setRetryingLastPromptBySession] = useState<
+    Record<string, boolean>
+  >({})
+  const retryingLastPromptRef = useRef<Record<string, boolean>>({})
+  const denyingAllApprovals = activeSessionId
+    ? Boolean(denyingAllApprovalsBySession[activeSessionId])
+    : false
+  const restartingStalledMode = activeSessionId
+    ? restartingStalledModeBySession[activeSessionId] ?? null
+    : null
+  const retryingLastPrompt = activeSessionId
+    ? Boolean(retryingLastPromptBySession[activeSessionId])
+    : false
   const restartingStalled = restartingStalledMode !== null
 
   const clearChatNotice = useCallback(() => {
@@ -2491,6 +2542,7 @@ export const ChatPane: React.FC = () => {
     setAttachments,
     previewUrls,
     stagingCount,
+    stagingCountBySession,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     restoreAttachments,
@@ -2790,11 +2842,12 @@ export const ChatPane: React.FC = () => {
     drainControllerRef.current = createFollowUpDrainController(controllerDeps)
   }
 
-  // Subscribe to session envelopes so background & active sessions drain safely on clean turn.completed
+  // Subscribe to session envelopes, snapshot syncs, and transport switches so follow-up queue
+  // tracking stays aligned across host restarts and remote host switches.
   useEffect(() => {
     const controller = drainControllerRef.current
     if (!controller) return
-    return transport.subscribeSessionEvents((env) => {
+    const unsubEvents = transport.subscribeSessionEvents((env) => {
       controller.handleSessionEnvelope(env)
       if (
         env.sessionId === activeSessionIdRef.current &&
@@ -2810,6 +2863,41 @@ export const ChatPane: React.FC = () => {
         })
       }
     })
+
+    let unsubSnapshot: (() => void) | null = null
+    const bindSnapshotSync = (candidate: unknown) => {
+      unsubSnapshot?.()
+      unsubSnapshot = null
+      const maybeWs = candidate as {
+        subscribeSnapshotSync?: (
+          listener: (payload: { sessionId: string }) => void
+        ) => () => void
+      } | null
+      if (typeof maybeWs?.subscribeSnapshotSync === 'function') {
+        unsubSnapshot = maybeWs.subscribeSnapshotSync((payload) => {
+          if (payload?.sessionId) {
+            controller.resetSessionTracking(payload.sessionId)
+          }
+        })
+      }
+    }
+
+    try {
+      bindSnapshotSync(getActiveTransport())
+    } catch {
+      // Active transport not ready yet; subscribeTransportChange will bind once initialized
+    }
+
+    const unsubTransportChange = subscribeTransportChange(({ transport: nextTransport }) => {
+      controller.resetAll()
+      bindSnapshotSync(nextTransport)
+    })
+
+    return () => {
+      unsubEvents()
+      unsubTransportChange()
+      unsubSnapshot?.()
+    }
   }, [])
 
   // Keep drain controller synced with already-running & compacting sessions (auto-drain post-compact queues)
@@ -2821,12 +2909,29 @@ export const ChatPane: React.FC = () => {
     drainControllerRef.current?.syncCompactingSessions(compactingBySession)
   }, [compactingBySession])
 
-  // Synchronously prune persisted follow-up queues & prompt stashes when sessions are deleted
+  const prevValidSessionIdsRef = useRef<Set<string>>(new Set())
+
+  // Synchronously prune persisted follow-up queues, prompt stashes, side-chat bindings,
+  // chatStore caches & attachment previews when sessions are deleted.
   useEffect(() => {
     if (!settings || workspaceLoading) return
     const validIds = new Set(sessions.map((s) => s.id))
+    const removedIds: string[] = []
+    for (const prevId of prevValidSessionIdsRef.current) {
+      if (!validIds.has(prevId)) {
+        removedIds.push(prevId)
+      }
+    }
+    prevValidSessionIdsRef.current = validIds
+
     useFollowUpQueueStore.getState().pruneSessions(validIds)
     usePromptStashStore.getState().pruneSessions(validIds)
+    useSideChatStore.getState().pruneMissingSessions(validIds)
+    useChatStore.getState().pruneSessions(validIds)
+    for (const removedId of removedIds) {
+      evictSessionAttachmentPreviews(removedId)
+      drainControllerRef.current?.resetSessionTracking(removedId)
+    }
   }, [settings, workspaceLoading, sessions])
 
   const [collaborationModeBySession, setCollaborationModeBySession] = useState<Record<string, string>>({})
@@ -2860,7 +2965,6 @@ export const ChatPane: React.FC = () => {
     clearChatNotice()
     setDismissedErrorKey(null)
     setExpandedApprovalIds({})
-    setDenyingAllApprovals(false)
     setSearchOpen(false)
     setSearchQuery('')
     setActiveSearchIndex(-1)
@@ -2869,8 +2973,6 @@ export const ChatPane: React.FC = () => {
     setInterruptingQueueItemId(null)
     setSteeringQueueItemId(null)
     setSteeringInFlight(false)
-    setRestartingStalledMode(null)
-    setRetryingLastPrompt(false)
     setDismissedUnansweredKey(null)
     let cancelled = false
     setSessionHydratedForId(null)
@@ -3803,30 +3905,39 @@ export const ChatPane: React.FC = () => {
       : -1
 
     programmaticScrollRef.current = true
+    const restoreSessionId = activeSessionId
     if (targetIdx >= 0) {
-      scrollToMessageIndex(targetIdx, 'start')
-      restoreScrollRafRef.current = window.requestAnimationFrame(() => {
-        restoreScrollRafRef.current = null
+      scrollToMessageIndex(targetIdx, 'start', () => {
+        if (activeSessionIdRef.current !== restoreSessionId) {
+          programmaticScrollRef.current = false
+          return
+        }
         const container = scrollRef.current
         if (!container) {
           programmaticScrollRef.current = false
           return
         }
-        const anchorNode = savedAnchor.topMessageId
-          ? container.querySelector<HTMLElement>(
-              `[data-msg-id="${CSS.escape(savedAnchor.topMessageId)}"]`
+        if (savedAnchor.topOffsetPx > 0) {
+          const anchorNode = savedAnchor.topMessageId
+            ? container.querySelector<HTMLElement>(
+                `[data-msg-id="${CSS.escape(savedAnchor.topMessageId)}"]`
+              )
+            : null
+          const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight)
+          if (anchorNode) {
+            const cRect = container.getBoundingClientRect()
+            const nRect = anchorNode.getBoundingClientRect()
+            const exactTop = container.scrollTop + (nRect.top - cRect.top) + savedAnchor.topOffsetPx
+            container.scrollTop = Math.min(maxScrollTop, Math.max(0, exactTop))
+          } else {
+            container.scrollTop = Math.min(
+              maxScrollTop,
+              Math.max(0, container.scrollTop + savedAnchor.topOffsetPx)
             )
-          : null
-        if (anchorNode) {
-          const cRect = container.getBoundingClientRect()
-          const nRect = anchorNode.getBoundingClientRect()
-          const exactTop = container.scrollTop + (nRect.top - cRect.top) + savedAnchor.topOffsetPx
-          container.scrollTop = Math.max(0, exactTop)
-        } else if (savedAnchor.topOffsetPx > 0) {
-          container.scrollTop = Math.max(0, container.scrollTop + savedAnchor.topOffsetPx)
+          }
+          syncVirtualScrollNow()
         }
         lastScrollTopRef.current = container.scrollTop
-        syncVirtualScrollNow()
         setShowScrollBottom(
           shouldShowScrollToBottom({
             scrollHeight: container.scrollHeight,
@@ -3834,7 +3945,10 @@ export const ChatPane: React.FC = () => {
             clientHeight: container.clientHeight
           })
         )
-        programmaticScrollRef.current = false
+        restoreScrollRafRef.current = window.requestAnimationFrame(() => {
+          restoreScrollRafRef.current = null
+          programmaticScrollRef.current = false
+        })
       })
     } else {
       const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
@@ -4203,18 +4317,19 @@ export const ChatPane: React.FC = () => {
     jumpBottomLockUntilRef.current = Math.max(jumpBottomLockUntilRef.current, Date.now() + 900)
 
     const isHydrated = sessionHydratedForId === activeSessionId
+    if (!isHydrated) {
+      // Wait for loadSession(activeSessionId) to finish hydrating fresh messages before
+      // consuming the jump nonce so stale cached history never misaligns the jump target.
+      return
+    }
     if (messages.length === 0) {
-      if (isHydrated) {
-        consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
-      }
+      consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
       return
     }
 
     const resolved = resolveJumpTargetMessage(messages, pendingGlobalSearchJump)
     if (!resolved) {
-      if (isHydrated) {
-        consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
-      }
+      consumeGlobalSearchJump(pendingGlobalSearchJump.nonce)
       return
     }
 
@@ -4600,11 +4715,13 @@ export const ChatPane: React.FC = () => {
   )
 
   const handleDenyAllApprovals = useCallback(async () => {
-    if (!activeSession || denyingAllApprovals || approvals.length === 0) return
+    if (!activeSession || approvals.length === 0) return
+    const sessionId = activeSession.id
+    if (denyingAllApprovalsRef.current[sessionId]) return
     const pendingTargets = approvals.filter((req) => !respondingApprovalIdsRef.current[req.requestId])
     if (pendingTargets.length === 0) return
-    const sessionId = activeSession.id
-    setDenyingAllApprovals(true)
+    denyingAllApprovalsRef.current[sessionId] = true
+    setDenyingAllApprovalsBySession((prev) => ({ ...prev, [sessionId]: true }))
     setRespondingApprovalIds((prev) => {
       const next = { ...prev }
       for (const req of pendingTargets) {
@@ -4618,9 +4735,15 @@ export const ChatPane: React.FC = () => {
       )
       const failedCount = results.filter((r) => r.status === 'rejected').length
       if (failedCount > 0) {
-        showChatNotice('error', `批量拒绝完成，但有 ${failedCount} 项提交失败，请重试`)
+        const msg = `批量拒绝完成，但有 ${failedCount} 项提交失败，请重试`
+        if (activeSessionIdRef.current === sessionId) {
+          showChatNotice('error', msg)
+        } else {
+          pushToast({ tone: 'error', message: msg })
+        }
       }
     } finally {
+      delete denyingAllApprovalsRef.current[sessionId]
       setRespondingApprovalIds((prev) => {
         const next = { ...prev }
         for (const req of pendingTargets) {
@@ -4628,9 +4751,14 @@ export const ChatPane: React.FC = () => {
         }
         return next
       })
-      setDenyingAllApprovals(false)
+      setDenyingAllApprovalsBySession((prev) => {
+        if (!(sessionId in prev)) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
     }
-  }, [activeSession, approvals, denyingAllApprovals, respondApproval, showChatNotice])
+  }, [activeSession, approvals, respondApproval, showChatNotice])
 
   const getActiveSessionHandoffCandidates = () => {
     if (!activeSessionId) return []
@@ -5021,6 +5149,8 @@ export const ChatPane: React.FC = () => {
       attachmentsOverride?: StagedAttachment[]
       previewUrlsOverride?: Record<string, string>
       quotesOverride?: ChatQuoteItem[]
+      collaborationModeOverride?: ReturnType<typeof resolveCollaborationMode>
+      allowDuringCompactAndSend?: boolean
     }
   ): Promise<boolean> => {
     const targetSession = opts?.sessionOverride ?? activeSession
@@ -5033,22 +5163,29 @@ export const ChatPane: React.FC = () => {
     const targetIsSending = targetSession
       ? Boolean(useChatStore.getState().sendingBySession[targetSession.id])
       : isSending
+    const targetStagingCount = targetSession
+      ? stagingCountBySession[targetSession.id] ?? 0
+      : stagingCount
     if (
       !targetSession ||
+      (!opts?.allowDuringCompactAndSend && compactAndSendingRef.current) ||
       (!rawDraft.trim() && targetAttachments.length === 0 && sessionQuotes.length === 0) ||
       targetIsSending ||
-      stagingCount > 0
+      targetStagingCount > 0
     ) {
       return false
     }
     const sessionId = targetSession.id
     const submittedRaw = rawDraft
     const submittedQuotes = [...sessionQuotes]
-    const prevCollabMode = activeCollaborationMode
+    const prevCollabMode =
+      opts?.collaborationModeOverride ??
+      resolveCollaborationMode(targetSession.engine, collaborationModeBySession[sessionId])
     const prevEditResend = editResendBySessionRef.current[sessionId] ?? null
+    const targetMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
     const rewindFromMessageId =
       prevEditResend &&
-      countMessagesClearedByEditResend(messages, prevEditResend.messageId) !== null
+      countMessagesClearedByEditResend(targetMessages, prevEditResend.messageId) !== null
         ? prevEditResend.messageId
         : undefined
     const baseText =
@@ -5071,7 +5208,9 @@ export const ChatPane: React.FC = () => {
         primeSessionAttachmentPreview(sessionId, att.absPath, url)
       }
     }
-    isNearBottomRef.current = true
+    if (activeSessionIdRef.current === sessionId) {
+      isNearBottomRef.current = true
+    }
     pushHistory(text, sessionId)
     if (submittedIds.size > 0) {
       protectSubmittingAttachments(submittedIds)
@@ -5128,7 +5267,7 @@ export const ChatPane: React.FC = () => {
     if (submittedIds.size > 0) {
       releaseSubmittingAttachments(submittedIds)
     }
-    if (moveOnAfterSend) {
+    if (moveOnAfterSend && activeSessionIdRef.current === sessionId) {
       const latestSessions = useWorkspaceStore.getState().sessions
       const latestSending = useChatStore.getState().sendingBySession
       const nextTarget = selectNextActionableSession(latestSessions, sessionId, {
@@ -5178,7 +5317,6 @@ export const ChatPane: React.FC = () => {
       return
     }
 
-    const capturedSession = activeSession
     const capturedRaw = promptTextRef.current
     const capturedAttachments = [...attachmentsRef.current]
     const capturedPreviewUrls: Record<string, string> = {}
@@ -5187,6 +5325,7 @@ export const ChatPane: React.FC = () => {
       if (url) capturedPreviewUrls[att.id] = url
     }
     const capturedQuotes = [...currentQuotes]
+    const capturedCollabMode = activeCollaborationMode
 
     compactAndSendingRef.current = true
     setCompactAndSendingSessionId(sessionId)
@@ -5195,14 +5334,20 @@ export const ChatPane: React.FC = () => {
         sessionId,
         triggerCompact,
         sendAfterCompact: async () => {
-          const latestSession =
-            useWorkspaceStore.getState().sessions.find((s) => s.id === sessionId) ?? capturedSession
+          const latestSession = useWorkspaceStore
+            .getState()
+            .sessions.find((s) => s.id === sessionId)
+          if (!latestSession) {
+            return false
+          }
           return executeSend(false, {
             sessionOverride: latestSession,
             rawTextOverride: capturedRaw,
             attachmentsOverride: capturedAttachments,
             previewUrlsOverride: capturedPreviewUrls,
-            quotesOverride: capturedQuotes
+            quotesOverride: capturedQuotes,
+            collaborationModeOverride: capturedCollabMode,
+            allowDuringCompactAndSend: true
           })
         },
         onCompactFailed: (sid) => {
@@ -5210,7 +5355,9 @@ export const ChatPane: React.FC = () => {
           const detail = errMsg
             ? `上下文压缩失败（${errMsg}），已中止发送并保留当前草稿与附件`
             : '上下文压缩失败，已中止发送并保留当前草稿与附件'
-          showChatNotice('error', detail)
+          if (activeSessionIdRef.current === sid) {
+            showChatNotice('error', detail)
+          }
           pushToast({
             id: `compact-and-send-fail-${sid}`,
             tone: 'error',
@@ -5602,8 +5749,17 @@ export const ChatPane: React.FC = () => {
     if (!activeSession) return
     const sessionId = activeSession.id
     drainControllerRef.current?.markManualAbort(sessionId)
-    await abortTurn(sessionId)
-  }, [activeSession, abortTurn])
+    try {
+      await abortTurn(sessionId)
+    } catch (err) {
+      const msg = `中止当前回合失败：${err instanceof Error ? err.message : String(err)}`
+      if (activeSessionIdRef.current === sessionId) {
+        showChatNotice('error', msg)
+      } else {
+        pushToast({ tone: 'error', message: msg })
+      }
+    }
+  }, [activeSession, abortTurn, showChatNotice])
 
   const handleForceStopSession = useCallback(async () => {
     if (!activeSession) return
@@ -5648,69 +5804,95 @@ export const ChatPane: React.FC = () => {
   }, [activeSession, dismissStall])
 
   const handleAbortAndResumeFromWatchdog = useCallback(async () => {
-    if (!activeSession || restartingStalled) return
+    if (!activeSession) return
     const sessionId = activeSession.id
-    setRestartingStalledMode('resume')
+    if (restartingStalledModeRef.current[sessionId]) return
+    restartingStalledModeRef.current[sessionId] = 'resume'
+    setRestartingStalledModeBySession((prev) => ({ ...prev, [sessionId]: 'resume' }))
     try {
       drainControllerRef.current?.markManualAbort(sessionId)
       await abortTurn(sessionId)
       const ok = await resumeSession(sessionId)
-      if (ok) {
+      if (ok && activeSessionIdRef.current === sessionId) {
         showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可点击重试或继续发送指令。', 4500)
       }
     } catch (err) {
-      showChatNotice(
-        'error',
-        `中止并恢复会话失败：${err instanceof Error ? err.message : String(err)}`
-      )
+      const msg = `中止并恢复会话失败：${err instanceof Error ? err.message : String(err)}`
+      if (activeSessionIdRef.current === sessionId) {
+        showChatNotice('error', msg)
+      } else {
+        pushToast({ tone: 'error', message: msg })
+      }
     } finally {
-      setRestartingStalledMode(null)
+      delete restartingStalledModeRef.current[sessionId]
+      setRestartingStalledModeBySession((prev) => {
+        if (!(sessionId in prev)) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
     }
-  }, [activeSession, restartingStalled, abortTurn, resumeSession, showChatNotice])
+  }, [activeSession, abortTurn, resumeSession, showChatNotice])
 
   const handleAbortAndRetryFromWatchdog = useCallback(async () => {
-    if (!activeSession || restartingStalled || retryingLastPrompt) return
+    if (!activeSession) return
     const sessionId = activeSession.id
+    if (restartingStalledModeRef.current[sessionId] || retryingLastPromptRef.current[sessionId]) {
+      return
+    }
     const fallbackUserMsg = findLatestUserMessage(messages)
-    setRestartingStalledMode('retry')
+    restartingStalledModeRef.current[sessionId] = 'retry'
+    setRestartingStalledModeBySession((prev) => ({ ...prev, [sessionId]: 'retry' }))
     try {
       drainControllerRef.current?.markManualAbort(sessionId)
       await abortTurn(sessionId)
       const resumed = await resumeSession(sessionId)
       if (!resumed) return
       await loadSession(sessionId)
+      const latestSession = useWorkspaceStore.getState().sessions.find((s) => s.id === sessionId)
+      if (!latestSession) return
       const latestMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
       const trailingRetry = resolveTrailingRetryContext(latestMessages)
       const retryTarget = trailingRetry?.userMessage ?? fallbackUserMsg
       if (!retryTarget) {
-        showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可继续发送指令。', 4500)
+        if (activeSessionIdRef.current === sessionId) {
+          showChatNotice('success', '已中止卡死回合并重启底层 CLI 恢复会话，可继续发送指令。', 4500)
+        }
         return
       }
-      isNearBottomRef.current = true
+      if (activeSessionIdRef.current === sessionId) {
+        isNearBottomRef.current = true
+      }
       drainControllerRef.current?.markSessionRunning(sessionId)
       const ok = await sendPrompt({
         sessionId,
         text: retryTarget.content,
-        mode: activeSession.mode,
-        model: activeSession.model,
+        mode: latestSession.mode,
+        model: latestSession.model,
         attachments: retryTarget.attachments?.length ? retryTarget.attachments : undefined,
         retryMessageId: trailingRetry?.replaceTrailingInPlace ? trailingRetry.userMessage.id : undefined
       })
-      if (ok) {
+      if (ok && activeSessionIdRef.current === sessionId) {
         showChatNotice('success', '已重启底层 CLI 并重新发送上一条消息。', 3200)
       }
     } catch (err) {
-      showChatNotice(
-        'error',
-        `中止并重试失败：${err instanceof Error ? err.message : String(err)}`
-      )
+      const msg = `中止并重试失败：${err instanceof Error ? err.message : String(err)}`
+      if (activeSessionIdRef.current === sessionId) {
+        showChatNotice('error', msg)
+      } else {
+        pushToast({ tone: 'error', message: msg })
+      }
     } finally {
-      setRestartingStalledMode(null)
+      delete restartingStalledModeRef.current[sessionId]
+      setRestartingStalledModeBySession((prev) => {
+        if (!(sessionId in prev)) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
     }
   }, [
     activeSession,
-    restartingStalled,
-    retryingLastPrompt,
     messages,
     abortTurn,
     resumeSession,
@@ -5727,14 +5909,16 @@ export const ChatPane: React.FC = () => {
         isSending ||
         isResuming ||
         isCompacting ||
-        restartingStalled ||
-        retryingLastPrompt ||
         !targetContext
       ) {
         return
       }
       const sessionId = activeSession.id
-      setRetryingLastPrompt(true)
+      if (restartingStalledModeRef.current[sessionId] || retryingLastPromptRef.current[sessionId]) {
+        return
+      }
+      retryingLastPromptRef.current[sessionId] = true
+      setRetryingLastPromptBySession((prev) => ({ ...prev, [sessionId]: true }))
       try {
         if (opts?.resumeFirst) {
           const resumed = await resumeSession(sessionId)
@@ -5742,7 +5926,7 @@ export const ChatPane: React.FC = () => {
         }
         let targetMsg = targetContext.userMessage
         let replaceInPlace = targetContext.replaceTrailingInPlace
-        if (targetMsg.id.startsWith('__optimistic_user__')) {
+        if (targetMsg.id.startsWith(OPTIMISTIC_USER_PREFIX)) {
           await loadSession(sessionId)
           const refreshed = resolveTrailingRetryContext(
             useChatStore.getState().messagesBySession[sessionId] ?? []
@@ -5752,23 +5936,35 @@ export const ChatPane: React.FC = () => {
             replaceInPlace = refreshed.replaceTrailingInPlace
           }
         }
-        isNearBottomRef.current = true
+        const latestSession = useWorkspaceStore.getState().sessions.find((s) => s.id === sessionId)
+        if (!latestSession) return
+        if (activeSessionIdRef.current === sessionId) {
+          isNearBottomRef.current = true
+        }
         drainControllerRef.current?.markSessionRunning(sessionId)
         await sendPrompt({
           sessionId,
           text: targetMsg.content,
-          mode: activeSession.mode,
-          model: activeSession.model,
+          mode: latestSession.mode,
+          model: latestSession.model,
           attachments: targetMsg.attachments?.length ? targetMsg.attachments : undefined,
           retryMessageId: replaceInPlace ? targetMsg.id : undefined
         })
       } catch (err) {
-        showChatNotice(
-          'error',
-          `重试发送失败：${err instanceof Error ? err.message : String(err)}`
-        )
+        const msg = `重试发送失败：${err instanceof Error ? err.message : String(err)}`
+        if (activeSessionIdRef.current === sessionId) {
+          showChatNotice('error', msg)
+        } else {
+          pushToast({ tone: 'error', message: msg })
+        }
       } finally {
-        setRetryingLastPrompt(false)
+        delete retryingLastPromptRef.current[sessionId]
+        setRetryingLastPromptBySession((prev) => {
+          if (!(sessionId in prev)) return prev
+          const next = { ...prev }
+          delete next[sessionId]
+          return next
+        })
       }
     },
     [
@@ -5776,8 +5972,6 @@ export const ChatPane: React.FC = () => {
       isSending,
       isResuming,
       isCompacting,
-      restartingStalled,
-      retryingLastPrompt,
       errorRetryTarget,
       trailingRetryContext,
       resumeSession,
@@ -6112,29 +6306,42 @@ export const ChatPane: React.FC = () => {
     }
   }
 
+  const exportingRef = useRef(false)
+
   const handleExport = async (saveToDisk: boolean) => {
-    if (!activeSession) return
+    if (!activeSession || exportingRef.current) return
+    const sessionId = activeSession.id
     if (messages.length === 0) {
       showChatNotice('error', '当前会话暂无可导出的已落盘消息', 3000)
       return
     }
+    exportingRef.current = true
+    const notifyForSession = (tone: 'success' | 'error', message: string, autoHideMs = 0) => {
+      if (activeSessionIdRef.current === sessionId) {
+        showChatNotice(tone, message, autoHideMs)
+      } else {
+        pushToast({ tone, message, durationMs: autoHideMs > 0 ? autoHideMs : 3600 })
+      }
+    }
     try {
-      const res = await transport.exportSessionMarkdown(activeSession.id, exportOpts, saveToDisk)
+      const res = await transport.exportSessionMarkdown(sessionId, exportOpts, saveToDisk)
       if (!saveToDisk) {
         const copied = await copyToClipboard(res.markdown)
         if (!copied) {
-          showChatNotice('error', '导出复制失败：剪贴板不可用')
+          notifyForSession('error', '导出复制失败：剪贴板不可用')
           return
         }
-        showChatNotice('success', `已复制干净 GFM Markdown 到剪贴板 (${res.fileName})`, 4000)
+        notifyForSession('success', `已复制干净 GFM Markdown 到剪贴板 (${res.fileName})`, 4000)
       } else if (res.savedPath) {
-        showChatNotice('success', `已导出至 ${res.savedPath}`, 4000)
+        notifyForSession('success', `已导出至 ${res.savedPath}`, 4000)
       }
     } catch (err) {
-      showChatNotice(
+      notifyForSession(
         'error',
         `导出 Markdown 失败：${err instanceof Error ? err.message : String(err)}`
       )
+    } finally {
+      exportingRef.current = false
     }
   }
 
@@ -6200,9 +6407,9 @@ export const ChatPane: React.FC = () => {
     result: SwitchSessionEngineResult,
     opts: { initialPrompt: string; autoSend: boolean }
   ) => {
-    setSwitchModalOpen(false)
     await refreshWorkspace()
     await selectSession(result.newSession.id)
+    setSwitchModalOpen(false)
     if (opts.autoSend) {
       const promptToRun = opts.initialPrompt || DEFAULT_SWITCH_CONTINUATION_PROMPT
       const ok = await sendPrompt({
@@ -6396,25 +6603,32 @@ export const ChatPane: React.FC = () => {
   )
 
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null)
+  const forkingRef = useRef(false)
 
   const handleForkFromMessage = useCallback(
     (messageId: string) => {
-      if (!activeSessionId || forkingMessageId) return
+      if (!activeSessionId || forkingRef.current) return
+      const sourceSessionId = activeSessionId
+      forkingRef.current = true
       setForkingMessageId(messageId)
       void (async () => {
         try {
           const result = await transport.forkSessionFromMessage({
-            sourceSessionId: activeSessionId,
+            sourceSessionId,
             upToMessageId: messageId
           })
           await refreshWorkspace()
-          await selectSession(result.newSession.id)
+          const stillOnSource = activeSessionIdRef.current === sourceSessionId
+          if (stillOnSource) {
+            await selectSession(result.newSession.id)
+          }
           pushToast({
             tone: 'success',
-            message:
-              result.forkMode === 'native'
+            message: stillOnSource
+              ? result.forkMode === 'native'
                 ? `已通过原生分叉创建新会话「${result.newSession.title}」`
                 : `已从该回复分叉出新会话「${result.newSession.title}」`
+              : `已分叉创建新会话「${result.newSession.title}」（保留当前会话视图）`
           })
         } catch (err) {
           pushToast({
@@ -6422,11 +6636,12 @@ export const ChatPane: React.FC = () => {
             message: `分叉会话失败：${err instanceof Error ? err.message : String(err)}`
           })
         } finally {
+          forkingRef.current = false
           setForkingMessageId(null)
         }
       })()
     },
-    [activeSessionId, forkingMessageId, refreshWorkspace, selectSession]
+    [activeSessionId, refreshWorkspace, selectSession]
   )
 
   const handleSetMessageFeedback = useCallback(
@@ -7346,6 +7561,7 @@ export const ChatPane: React.FC = () => {
                         isSearchMatch={searchMatchIdSet.has(msg.id)}
                         isSearchActive={activeSearchMatch?.messageId === msg.id}
                         isSearchPulsing={searchPulse?.messageId === msg.id}
+                        activeSearchQuery={searchOpen ? searchQuery : null}
                         isForking={forkingMessageId === msg.id}
                         forkDisabled={forkingMessageId !== null}
                         isEditResendTarget={isEditResendTarget}
@@ -8114,6 +8330,7 @@ export const ChatPane: React.FC = () => {
 
         {/* Docked / Responsive Side Chat Drawer */}
         <SideChatDrawer
+          key={activeSession.id}
           mainSession={activeSession}
           mainProject={activeProject}
           mainMessages={messages}

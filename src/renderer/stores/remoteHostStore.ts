@@ -17,6 +17,8 @@ import {
   type RemoteHostStoreState
 } from '../utils/remoteHostStoreFactory'
 import { clearComposerCatalogCache } from '../hooks/useComposerCatalog'
+import { clearSessionAttachmentPreviewCache } from '../utils/attachmentPreviewCache'
+import { setActiveHostStorageNamespace } from '../utils/composerHelpers'
 import { useGlobalSearchStore } from '../utils/globalSearchStore'
 import { useChatStore } from './chatStore'
 import { useContextMenuStore } from './contextMenuStore'
@@ -39,12 +41,14 @@ export function resetAllWorkspaceStores(): void {
   useDialogStore.getState().reset()
   useGlobalSearchStore.getState().resetTransient()
   clearComposerCatalogCache()
+  clearSessionAttachmentPreviewCache()
 }
 
 export const useRemoteHostStore = createRemoteHostStore({
   localTransport: defaultLocalTransport,
   hasLocalIpc: hasLocalIpcBridge,
   setActiveTransport,
+  onHostNamespaceChange: setActiveHostStorageNamespace,
   exchangePairing: input => exchangePairingCode(input, hasLocalIpcBridge() ? pairDesktopGateway : undefined),
   createWsTransport: (opts) => new WebSocketTransport({ ...opts, webSocketFactory: (hasLocalIpcBridge() ? createDesktopGatewaySocket : undefined) }),
   resetWorkspaceStores: resetAllWorkspaceStores,

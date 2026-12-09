@@ -145,9 +145,14 @@ import {
   getComposerModeMeta,
   isHighCostServiceTier,
   resolveModelDisplay,
-  resolveModelServiceTiers
+  resolveModelServiceTiers,
+  resolveSelectedModelOption
 } from '../utils/composerPickerHelpers'
-import type { QueuedPromptItem, QueuePauseState } from '../utils/followUpQueueStore'
+import {
+  parseQueuedSlashCommand,
+  type QueuedPromptItem,
+  type QueuePauseState
+} from '../utils/followUpQueueStore'
 import {
   buildSpeedChartSeries,
   computeComposerTokenSpeed,
@@ -1121,6 +1126,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       setOpenPopover(null)
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      const targetEl = e.target as HTMLElement | null
+      if (
+        targetEl &&
+        (targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'SELECT' ||
+          targetEl.isContentEditable)
+      ) {
+        return
+      }
       if (openPopover === 'mode') {
         if (e.key === 'ArrowDown') {
           e.preventDefault()
@@ -1128,7 +1144,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         } else if (e.key === 'ArrowUp') {
           e.preventDefault()
           setModeHighlightIdx((i) => (i - 1 + COMPOSER_MODES.length) % COMPOSER_MODES.length)
-        } else if (e.key === 'Enter') {
+        } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
           e.preventDefault()
           const target = COMPOSER_MODES[modeHighlightIdx]
           if (target) selectPermissionMode(target.id)
@@ -1704,23 +1720,35 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     })
   }
 
+  const dispatchSteerOrSlashQueue = useCallback(() => {
+    if (parseQueuedSlashCommand(value) && canUseEnqueueAction) {
+      void onEnqueue?.()
+      return
+    }
+    if (!steeringInFlight) {
+      void onSteer?.()
+    }
+  }, [value, canUseEnqueueAction, onEnqueue, steeringInFlight, onSteer])
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Strictly guard CJK IME composition (never trigger send/select while choosing IME candidates!)
     if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
       return
     }
 
+    const hasNoModifiers = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+
     // 1. Floating @context / /command / $skill menu keyboard navigation
     if (activeToken?.kind === '@' && atLoading && activeToken.query.length > 0) {
       // Prevent accidental send of partial @query or selecting stale items while debounced search is in flight
-      if (e.key === 'Enter' || e.key === 'Tab') {
+      if ((e.key === 'Enter' || e.key === 'Tab') && hasNoModifiers) {
         e.preventDefault()
         return
       }
     }
 
     if (activeToken && popupItemsCount > 0) {
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' && hasNoModifiers) {
         e.preventDefault()
         if (activeToken.kind === '/' || activeToken.kind === '$') {
           setSelectedIndex((i) => findNextEnabledIndex(slashPaletteItems, i, 1))
@@ -1729,7 +1757,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         }
         return
       }
-      if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp' && hasNoModifiers) {
         e.preventDefault()
         if (activeToken.kind === '/' || activeToken.kind === '$') {
           setSelectedIndex((i) => findNextEnabledIndex(slashPaletteItems, i, -1))
@@ -1738,18 +1766,34 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         }
         return
       }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault()
+      if ((e.key === 'Enter' || e.key === 'Tab') && hasNoModifiers) {
         if (activeToken.kind === '@') {
+          e.preventDefault()
           const match = atMentionItems[selectedIndex]
           if (match) applyAtItemSelection(match)
-        } else {
-          const cmd =
-            (selectedIndex >= 0 ? slashPaletteItems[selectedIndex] : undefined) ??
-            slashPaletteItems.find((c) => !c.disabled)
-          if (cmd && !cmd.disabled) applySlashPaletteSelection(cmd)
+          return
         }
-        return
+        const cmd =
+          (selectedIndex >= 0 ? slashPaletteItems[selectedIndex] : undefined) ??
+          slashPaletteItems.find((c) => !c.disabled)
+        if (cmd && !cmd.disabled) {
+          e.preventDefault()
+          applySlashPaletteSelection(cmd)
+          return
+        }
+        // When running/compacting disables immediate /compact or /switch in the palette,
+        // allow Enter to close the popup and fall through to queue submission instead of deadlocking.
+        if (
+          e.key === 'Enter' &&
+          (isSending || isCompacting) &&
+          canUseEnqueueAction &&
+          parseQueuedSlashCommand(value)
+        ) {
+          setActiveToken(null)
+        } else {
+          e.preventDefault()
+          return
+        }
       }
     }
 
@@ -1828,7 +1872,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           return
         }
         if (altTarget === 'steer') {
-          if (!steeringInFlight) void onSteer?.()
+          dispatchSteerOrSlashQueue()
         } else {
           void onEnqueue?.()
         }
@@ -1838,6 +1882,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       if (enterAction === 'send-and-move-on') {
         e.preventDefault()
         setOpenPopover(null)
+        setActiveToken(null)
         if (stagingCount > 0) {
           pushToast({
             id: 'composer-staging-send',
@@ -1847,13 +1892,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           })
           return
         }
-        if (isSending || isCompacting) {
+        if (isSending || isCompacting || isCompactAndSending) {
           pushToast({
             id: 'composer-busy-send',
             tone: 'info',
-            message: isCompacting
-              ? '正在压缩上下文，完成后可使用「发送并切下一会话」'
-              : '模型正在生成中，请先停止或等待本轮结束后再使用「发送并切下一会话」',
+            message: isCompactAndSending
+              ? '正在压缩并发送，请稍候完成后再使用「发送并切下一会话」'
+              : isCompacting
+                ? '正在压缩上下文，完成后可使用「发送并切下一会话」'
+                : '模型正在生成中，请先停止或等待本轮结束后再使用「发送并切下一会话」',
             durationMs: 2600
           })
           return
@@ -1870,6 +1917,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
       if (enterAction === 'modifier-submit') {
         e.preventDefault()
+        setOpenPopover(null)
+        setActiveToken(null)
+        if (isCompactAndSending) {
+          pushToast({
+            id: 'composer-busy-send',
+            tone: 'info',
+            message: '正在压缩并发送，请稍候完成后再发送',
+            durationMs: 2400
+          })
+          return
+        }
         if (stagingCount > 0) {
           pushToast({
             id: 'composer-staging-send',
@@ -1880,7 +1938,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         } else if (isCompacting) {
           if (hasQueueContent && !editResendState) {
             if (canUseSteerAction && !steeringInFlight) {
-              void onSteer?.()
+              dispatchSteerOrSlashQueue()
             } else if (canUseEnqueueAction) {
               void onEnqueue?.()
             } else {
@@ -1901,7 +1959,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           }
         } else if (isSending) {
           if (preferSteerWhileRunning && hasQueueContent) {
-            if (!steeringInFlight) void onSteer?.()
+            dispatchSteerOrSlashQueue()
           } else if (canUseEnqueueAction && hasQueueContent) {
             void onEnqueue?.()
           } else {
@@ -1926,6 +1984,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         return
       }
       if (enterAction === 'plain-submit') {
+        if (isCompactAndSending) {
+          e.preventDefault()
+          return
+        }
         if (isCompacting) {
           // Let plain Enter insert a newline so the user can draft the next prompt smoothly
           return
@@ -1934,6 +1996,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           if (!hasQueueContent) return
           if (preferSteerWhileRunning) {
             e.preventDefault()
+            setOpenPopover(null)
+            setActiveToken(null)
             if (stagingCount > 0) {
               pushToast({
                 id: 'composer-staging-send',
@@ -1943,11 +2007,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               })
               return
             }
-            if (!steeringInFlight) void onSteer?.()
+            dispatchSteerOrSlashQueue()
             return
           }
           if (!canUseEnqueueAction) return
           e.preventDefault()
+          setOpenPopover(null)
+          setActiveToken(null)
           if (stagingCount > 0) {
             pushToast({
               id: 'composer-staging-send',
@@ -1961,6 +2027,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           return
         }
         e.preventDefault()
+        setOpenPopover(null)
+        setActiveToken(null)
         if (stagingCount > 0) {
           pushToast({
             id: 'composer-staging-send',
@@ -3247,8 +3315,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       lostImgCount > 0
                         ? `刷新前曾附带 ${lostImgCount} 张图片（${(item.lostImageNames ?? []).join('、') || '内存图片'}），刷新后已失活`
                         : undefined
-                    const queueModelOption =
-                      models.find((m) => m.id === (item.model ?? session.model)) ?? null
+                    const queueModelOption = resolveSelectedModelOption(
+                      item.model ?? session.model,
+                      models
+                    )
                     const queueThoughtLevels = queueModelOption?.thoughtLevels ?? []
                     const queueModelLabel = item.model
                       ? resolveModelDisplay(item.model, models, session.engine).primary
@@ -3505,8 +3575,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                               value={item.model ?? ''}
                               onChange={(e) => {
                                 const nextModel = e.target.value || null
-                                const nextOpt =
-                                  models.find((m) => m.id === (nextModel ?? session.model)) ?? null
+                                const nextOpt = resolveSelectedModelOption(
+                                  nextModel ?? session.model,
+                                  models
+                                )
                                 const nextLevels = nextOpt?.thoughtLevels ?? []
                                 const keepThought =
                                   item.thoughtLevel && nextLevels.includes(item.thoughtLevel)
@@ -3994,7 +4066,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             value={value}
             onChange={handleTextChange}
             onPaste={onPaste}
+            onFocus={() => {
+              if (openPopover) setOpenPopover(null)
+            }}
             onClick={(e) => {
+              if (openPopover) setOpenPopover(null)
               browsingHistoryUneditedRef.current = false
               updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
             }}
@@ -4393,7 +4469,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                                   : `补充当前轮 (Ctrl+Enter) · 不中断正在执行的工具，下一步推理生效${canUseEnqueueAction ? '；Alt+Enter 加入队列' : ''}`
                       }
                       aria-label="补充当前轮"
-                      onClick={() => void onSteer?.()}
+                      onClick={() => dispatchSteerOrSlashQueue()}
                     >
                       {steeringInFlight ? (
                         <Loader2 size={14} className="spin" />

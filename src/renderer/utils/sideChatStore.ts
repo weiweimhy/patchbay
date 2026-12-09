@@ -8,13 +8,19 @@ import {
   upsertQuoteList,
   type ChatQuoteItem
 } from './chatSelectionHelpers'
+import {
+  resolveHostScopedStorageKey,
+  subscribeDraftClear,
+  subscribeHostStorageNamespaceChange,
+  type StorageLike
+} from './composerHelpers'
 
 export const SIDE_CHAT_MIN_WIDTH = 300
 export const SIDE_CHAT_MAX_WIDTH = 560
 export const SIDE_CHAT_DEFAULT_WIDTH = 380
 
 const SIDE_CHAT_WIDTH_STORAGE_KEY = 'patchbay.sideChat.width.v1'
-const SIDE_CHAT_THREADS_STORAGE_KEY = 'patchbay.sideChat.threads.v1'
+export const SIDE_CHAT_THREADS_STORAGE_KEY = 'patchbay.sideChat.threads.v1'
 const MAX_PERSISTED_SIDE_THREADS = 30
 
 interface PersistedSideChatMeta {
@@ -68,6 +74,7 @@ export interface SideChatStoreState {
   resetThread(mainSessionId: string, opts?: { keepOpen?: boolean }): void
   pruneMissingSessions(validSessionIds: ReadonlySet<string>): void
   setDrawerWidth(width: number, persist?: boolean): void
+  reloadFromStorage(): void
   reset(): void
 }
 
@@ -202,12 +209,8 @@ function clampSideChatWidth(width: number): number {
   return Math.min(SIDE_CHAT_MAX_WIDTH, Math.max(SIDE_CHAT_MIN_WIDTH, Math.round(width)))
 }
 
-interface StorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-}
-
-function getDefaultStorage(): StorageLike | null {
+function resolveSideChatStorage(custom?: StorageLike | null): StorageLike | null {
+  if (custom !== undefined) return custom
   const candidate = (globalThis as { localStorage?: unknown }).localStorage
   if (
     candidate &&
@@ -220,8 +223,8 @@ function getDefaultStorage(): StorageLike | null {
   return null
 }
 
-function readStoredWidth(): number {
-  const store = getDefaultStorage()
+function readStoredWidth(customStorage?: StorageLike | null): number {
+  const store = resolveSideChatStorage(customStorage)
   if (!store) return SIDE_CHAT_DEFAULT_WIDTH
   try {
     const raw = store.getItem(SIDE_CHAT_WIDTH_STORAGE_KEY)
@@ -234,8 +237,8 @@ function readStoredWidth(): number {
   }
 }
 
-function writeStoredWidth(width: number): void {
-  const store = getDefaultStorage()
+function writeStoredWidth(width: number, customStorage?: StorageLike | null): void {
+  const store = resolveSideChatStorage(customStorage)
   if (!store) return
   try {
     store.setItem(SIDE_CHAT_WIDTH_STORAGE_KEY, String(width))
@@ -244,16 +247,23 @@ function writeStoredWidth(width: number): void {
   }
 }
 
-function readPersistedThreads(): Record<string, SideChatThreadState> {
-  const store = getDefaultStorage()
+function readPersistedThreads(
+  customStorage?: StorageLike | null,
+  hostNamespace?: string
+): Record<string, SideChatThreadState> {
+  const store = resolveSideChatStorage(customStorage)
   if (!store) return {}
   try {
-    const raw = store.getItem(SIDE_CHAT_THREADS_STORAGE_KEY)
+    const raw = store.getItem(
+      resolveHostScopedStorageKey(SIDE_CHAT_THREADS_STORAGE_KEY, hostNamespace)
+    )
     if (!raw) return {}
-    const parsed = JSON.parse(raw) as Record<string, Partial<PersistedSideChatMeta>>
-    if (!parsed || typeof parsed !== 'object') return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     const out: Record<string, SideChatThreadState> = {}
-    for (const [mainId, entry] of Object.entries(parsed)) {
+    for (const [mainId, entry] of Object.entries(
+      parsed as Record<string, Partial<PersistedSideChatMeta>>
+    )) {
       if (!mainId || !entry || typeof entry.sideSessionId !== 'string' || !entry.sideSessionId) {
         continue
       }
@@ -277,10 +287,15 @@ function readPersistedThreads(): Record<string, SideChatThreadState> {
   }
 }
 
-function writePersistedThreads(byMainSession: Record<string, SideChatThreadState>): void {
-  const store = getDefaultStorage()
+function writePersistedThreads(
+  byMainSession: Record<string, SideChatThreadState>,
+  customStorage?: StorageLike | null,
+  hostNamespace?: string
+): void {
+  const store = resolveSideChatStorage(customStorage)
   if (!store) return
   try {
+    const storageKey = resolveHostScopedStorageKey(SIDE_CHAT_THREADS_STORAGE_KEY, hostNamespace)
     const entries: Array<[string, PersistedSideChatMeta]> = []
     for (const [mainId, thread] of Object.entries(byMainSession)) {
       if (!thread.sideSessionId) continue
@@ -294,22 +309,37 @@ function writePersistedThreads(byMainSession: Record<string, SideChatThreadState
         }
       ])
     }
+    if (entries.length === 0) {
+      if (typeof store.removeItem === 'function') {
+        store.removeItem(storageKey)
+      } else {
+        store.setItem(storageKey, '{}')
+      }
+      return
+    }
     const trimmed = entries.slice(-MAX_PERSISTED_SIDE_THREADS)
     const payload: Record<string, PersistedSideChatMeta> = {}
     for (const [k, v] of trimmed) {
       payload[k] = v
     }
-    store.setItem(SIDE_CHAT_THREADS_STORAGE_KEY, JSON.stringify(payload))
+    store.setItem(storageKey, JSON.stringify(payload))
   } catch {
     // Ignore storage errors
   }
 }
 
-export function createSideChatStore(options?: { persist?: boolean }) {
+export function createSideChatStore(options?: {
+  persist?: boolean
+  storage?: StorageLike | null
+}) {
   const persistEnabled = options?.persist !== false
+  const customStorage = options?.storage
+  const persistThreads = (byMain: Record<string, SideChatThreadState>) => {
+    if (persistEnabled) writePersistedThreads(byMain, customStorage)
+  }
   return create<SideChatStoreState>((set, get) => ({
-    drawerWidth: persistEnabled ? readStoredWidth() : SIDE_CHAT_DEFAULT_WIDTH,
-    byMainSession: persistEnabled ? readPersistedThreads() : {},
+    drawerWidth: persistEnabled ? readStoredWidth(customStorage) : SIDE_CHAT_DEFAULT_WIDTH,
+    byMainSession: persistEnabled ? readPersistedThreads(customStorage) : {},
 
     openWithQuote(mainSessionId, quote) {
       if (!mainSessionId) return
@@ -352,7 +382,7 @@ export function createSideChatStore(options?: { persist?: boolean }) {
             focusSignal: cur.focusSignal + 1
           }
         }
-        if (persistEnabled) writePersistedThreads(nextByMain)
+        persistThreads(nextByMain)
         return { byMainSession: nextByMain }
       })
     },
@@ -501,7 +531,7 @@ export function createSideChatStore(options?: { persist?: boolean }) {
           ...state.byMainSession,
           [mainSessionId]: { ...cur, mode }
         }
-        if (persistEnabled) writePersistedThreads(nextByMain)
+        persistThreads(nextByMain)
         return { byMainSession: nextByMain }
       })
     },
@@ -519,7 +549,7 @@ export function createSideChatStore(options?: { persist?: boolean }) {
             mode: mode ?? cur.mode
           }
         }
-        if (persistEnabled) writePersistedThreads(nextByMain)
+        persistThreads(nextByMain)
         return { byMainSession: nextByMain }
       })
     },
@@ -537,7 +567,7 @@ export function createSideChatStore(options?: { persist?: boolean }) {
             focusSignal: keepOpen ? (cur?.focusSignal ?? 0) + 1 : 0
           }
         }
-        if (persistEnabled) writePersistedThreads(nextByMain)
+        persistThreads(nextByMain)
         return { byMainSession: nextByMain }
       })
     },
@@ -563,21 +593,38 @@ export function createSideChatStore(options?: { persist?: boolean }) {
           }
         }
         if (!changed) return state
-        if (persistEnabled) writePersistedThreads(nextByMain)
+        persistThreads(nextByMain)
         return { byMainSession: nextByMain }
       })
     },
 
     setDrawerWidth(width, persist = false) {
       const clamped = clampSideChatWidth(width)
-      if (persist && persistEnabled) writeStoredWidth(clamped)
+      if (persist && persistEnabled) writeStoredWidth(clamped, customStorage)
       set({ drawerWidth: clamped })
     },
 
+    reloadFromStorage() {
+      set({
+        byMainSession: persistEnabled ? readPersistedThreads(customStorage) : {}
+      })
+    },
+
     reset() {
+      persistThreads({})
       set({ byMainSession: {} })
     }
   }))
 }
 
 export const useSideChatStore = createSideChatStore({ persist: true })
+
+// Wipe persisted side-chat bindings on remote sign-out / draft clear
+subscribeDraftClear(() => {
+  useSideChatStore.getState().reset()
+})
+
+// Isolate persisted side-chat bindings per host profile when switching hosts
+subscribeHostStorageNamespaceChange(() => {
+  useSideChatStore.getState().reloadFromStorage()
+})

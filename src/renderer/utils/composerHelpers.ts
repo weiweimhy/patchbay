@@ -343,7 +343,49 @@ export interface StorageLike {
 }
 
 let draftStorageEpoch = 0
+let activeHostStorageNamespace = ''
 const draftClearListeners = new Set<() => void>()
+const hostNamespaceChangeListeners = new Set<(nextNamespace: string, prevNamespace: string) => void>()
+
+export function getActiveHostStorageNamespace(): string {
+  return activeHostStorageNamespace
+}
+
+export function resolveHostScopedStorageKey(
+  baseKey: string,
+  namespace: string = activeHostStorageNamespace
+): string {
+  const clean = namespace.trim()
+  if (!clean || clean === 'local') return baseKey
+  return `${baseKey}::${clean}`
+}
+
+export function setActiveHostStorageNamespace(nextNamespace: string | null | undefined): string {
+  const normalized = (nextNamespace ?? '').trim()
+  const canonical = normalized === 'local' ? '' : normalized
+  if (canonical === activeHostStorageNamespace) {
+    return activeHostStorageNamespace
+  }
+  const prev = activeHostStorageNamespace
+  activeHostStorageNamespace = canonical
+  for (const listener of [...hostNamespaceChangeListeners]) {
+    try {
+      listener(canonical, prev)
+    } catch {
+      // Isolate listener errors
+    }
+  }
+  return activeHostStorageNamespace
+}
+
+export function subscribeHostStorageNamespaceChange(
+  listener: (nextNamespace: string, prevNamespace: string) => void
+): () => void {
+  hostNamespaceChangeListeners.add(listener)
+  return () => {
+    hostNamespaceChangeListeners.delete(listener)
+  }
+}
 
 export function getDraftStorageEpoch(): number {
   return draftStorageEpoch
@@ -374,10 +416,11 @@ export function clearPersistedDrafts(customStorage?: StorageLike | null): number
   const storage = resolveStorage(customStorage)
   if (storage) {
     try {
+      const scopedKey = resolveHostScopedStorageKey(DRAFT_STORAGE_KEY)
       if (typeof storage.removeItem === 'function') {
-        storage.removeItem(DRAFT_STORAGE_KEY)
+        storage.removeItem(scopedKey)
       } else {
-        storage.setItem(DRAFT_STORAGE_KEY, '{}')
+        storage.setItem(scopedKey, '{}')
       }
     } catch {
       // Ignore quota or private-mode storage errors
@@ -410,11 +453,14 @@ function resolveStorage(custom?: StorageLike | null): StorageLike | null {
  * Safely reads persisted per-session drafts from localStorage.
  * Corrupt JSON or invalid entries are silently ignored.
  */
-export function readPersistedDrafts(customStorage?: StorageLike | null): PersistedDraftMap {
+export function readPersistedDrafts(
+  customStorage?: StorageLike | null,
+  hostNamespace?: string
+): PersistedDraftMap {
   const storage = resolveStorage(customStorage)
   if (!storage) return {}
   try {
-    const raw = storage.getItem(DRAFT_STORAGE_KEY)
+    const raw = storage.getItem(resolveHostScopedStorageKey(DRAFT_STORAGE_KEY, hostNamespace))
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -471,13 +517,17 @@ export function upsertPersistedDraft(
 
 export function writePersistedDrafts(
   map: PersistedDraftMap,
-  customStorage?: StorageLike | null
+  customStorage?: StorageLike | null,
+  hostNamespace?: string
 ): void {
   const storage = resolveStorage(customStorage)
   if (!storage) return
   try {
     const pruned = enforceDraftLruLimit(map, MAX_PERSISTED_DRAFTS)
-    storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(pruned))
+    storage.setItem(
+      resolveHostScopedStorageKey(DRAFT_STORAGE_KEY, hostNamespace),
+      JSON.stringify(pruned)
+    )
   } catch {
     // Ignore quota or private-mode storage errors
   }

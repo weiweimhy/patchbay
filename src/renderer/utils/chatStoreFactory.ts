@@ -41,8 +41,9 @@ function resolveEnvelopeTimestamp(ts: unknown): number {
 
 const MAX_STREAMING_WARNINGS = 100
 const MAX_TOOL_ARGS_CHARS = 4096
-const OPTIMISTIC_USER_PREFIX = 'optimistic-user-'
+export const OPTIMISTIC_USER_PREFIX = 'optimistic-user-'
 const OPTIMISTIC_MATCH_CLOCK_SKEW_MS = 5000
+export const DEFAULT_MAX_CACHED_MESSAGE_SESSIONS = 40
 
 function mergeUnpersistedOptimisticMessages(
   existing: ChatMessage[],
@@ -149,6 +150,8 @@ export interface ChatState {
     sessionId: string,
     patch: { serviceTier?: string | null; reasoningSummary?: ReasoningSummaryLevel | null }
   ): void
+  evictSessions(sessionIds: Iterable<string>): void
+  pruneSessions(validSessionIds: ReadonlySet<string>): void
   reset(): void
   applySnapshotSync(payload: {
     sessionId: string
@@ -217,17 +220,86 @@ export interface ChatStoreDeps {
       >
     >
   refreshWorkspace: () => Promise<void>
+  maxCachedMessageSessions?: number
 }
 
 export function createChatStore(deps: ChatStoreDeps) {
   const { transport, refreshWorkspace } = deps
+  const maxCachedMessageSessions = Math.max(
+    1,
+    deps.maxCachedMessageSessions ?? DEFAULT_MAX_CACHED_MESSAGE_SESSIONS
+  )
   const epochs = new Map<string, string>()
   const snapshotVersions = new Map<string, number>()
   const approvalVersions = new Map<string, number>()
+  const messageVersions = new Map<string, number>()
   const loadSeqBySession = new Map<string, number>()
+  const messageCacheOrder = new Set<string>()
   const engineModelRequests = new Map<EngineId, Promise<ModelOption[]>>()
   const localSendErrorBySession = new Set<string>()
   let generation = 0
+
+  const bumpApprovalVersion = (sessionId: string) => {
+    approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
+  }
+
+  const bumpMessageVersion = (sessionId: string) => {
+    messageVersions.set(sessionId, (messageVersions.get(sessionId) ?? 0) + 1)
+  }
+
+  const touchMessageLru = (
+    messagesBySession: Record<string, ChatMessage[]>,
+    sessionId: string,
+    state: Pick<
+      ChatState,
+      | 'sendingBySession'
+      | 'streamingBySession'
+      | 'compactingBySession'
+      | 'resumingBySession'
+      | 'approvalsBySession'
+    >
+  ): Record<string, ChatMessage[]> => {
+    messageCacheOrder.delete(sessionId)
+    messageCacheOrder.add(sessionId)
+    if (messageCacheOrder.size <= maxCachedMessageSessions) {
+      return messagesBySession
+    }
+    let trimmed: Record<string, ChatMessage[]> | null = null
+    for (const candidateId of [...messageCacheOrder]) {
+      if (messageCacheOrder.size <= maxCachedMessageSessions) break
+      if (candidateId === sessionId) continue
+      const isBusy = Boolean(
+        state.sendingBySession[candidateId] ||
+          state.streamingBySession[candidateId] ||
+          state.compactingBySession[candidateId] ||
+          state.resumingBySession[candidateId] ||
+          (state.approvalsBySession[candidateId]?.length ?? 0) > 0
+      )
+      if (isBusy) continue
+      messageCacheOrder.delete(candidateId)
+      if (candidateId in (trimmed ?? messagesBySession)) {
+        if (!trimmed) trimmed = { ...messagesBySession }
+        delete trimmed[candidateId]
+      }
+    }
+    return trimmed ?? messagesBySession
+  }
+
+  const removeSessionKeys = <T,>(
+    record: Record<string, T>,
+    toRemove: ReadonlySet<string>
+  ): Record<string, T> => {
+    let changed = false
+    const next: Record<string, T> = {}
+    for (const [key, val] of Object.entries(record)) {
+      if (toRemove.has(key)) {
+        changed = true
+      } else {
+        next[key] = val
+      }
+    }
+    return changed ? next : record
+  }
   return create<ChatState>((set, get) => ({
     messagesBySession: {},
     streamingBySession: {},
@@ -275,12 +347,100 @@ export function createChatStore(deps: ChatStoreDeps) {
       }))
     },
 
+    evictSessions(sessionIds) {
+      const toRemove = new Set<string>()
+      for (const id of sessionIds) {
+        if (id) toRemove.add(id)
+      }
+      if (toRemove.size === 0) return
+      for (const id of toRemove) {
+        epochs.delete(id)
+        snapshotVersions.delete(id)
+        approvalVersions.delete(id)
+        messageVersions.delete(id)
+        loadSeqBySession.delete(id)
+        messageCacheOrder.delete(id)
+        localSendErrorBySession.delete(id)
+      }
+      set((state) => ({
+        messagesBySession: removeSessionKeys(state.messagesBySession, toRemove),
+        streamingBySession: removeSessionKeys(state.streamingBySession, toRemove),
+        usageSummaryBySession: removeSessionKeys(state.usageSummaryBySession, toRemove),
+        liveUsageBySession: removeSessionKeys(state.liveUsageBySession, toRemove),
+        modelsBySession: removeSessionKeys(state.modelsBySession, toRemove),
+        rateLimitBySession: removeSessionKeys(state.rateLimitBySession, toRemove),
+        approvalsBySession: removeSessionKeys(state.approvalsBySession, toRemove),
+        lastSeqBySession: removeSessionKeys(state.lastSeqBySession, toRemove),
+        sendingBySession: removeSessionKeys(state.sendingBySession, toRemove),
+        turnStartedAtBySession: removeSessionKeys(state.turnStartedAtBySession, toRemove),
+        liveSpeedBySession: removeSessionKeys(state.liveSpeedBySession, toRemove),
+        lastTurnSpeedBySession: removeSessionKeys(state.lastTurnSpeedBySession, toRemove),
+        resumingBySession: removeSessionKeys(state.resumingBySession, toRemove),
+        compactingBySession: removeSessionKeys(state.compactingBySession, toRemove),
+        compactedContextStaleBySession: removeSessionKeys(
+          state.compactedContextStaleBySession,
+          toRemove
+        ),
+        compactErrorBySession: removeSessionKeys(state.compactErrorBySession, toRemove),
+        errorBySession: removeSessionKeys(state.errorBySession, toRemove),
+        recoverableErrorBySession: removeSessionKeys(state.recoverableErrorBySession, toRemove),
+        stalledBySession: removeSessionKeys(state.stalledBySession, toRemove),
+        supportsSteerBySession: removeSessionKeys(state.supportsSteerBySession, toRemove),
+        serviceTierBySession: removeSessionKeys(state.serviceTierBySession, toRemove),
+        reasoningSummaryBySession: removeSessionKeys(state.reasoningSummaryBySession, toRemove)
+      }))
+    },
+
+    pruneSessions(validSessionIds) {
+      const state = get()
+      const candidates = new Set<string>()
+      const collect = (rec: Record<string, unknown>) => {
+        for (const key of Object.keys(rec)) {
+          if (!validSessionIds.has(key)) candidates.add(key)
+        }
+      }
+      collect(state.messagesBySession)
+      collect(state.streamingBySession)
+      collect(state.usageSummaryBySession)
+      collect(state.liveUsageBySession)
+      collect(state.modelsBySession)
+      collect(state.rateLimitBySession)
+      collect(state.approvalsBySession)
+      collect(state.lastSeqBySession)
+      collect(state.sendingBySession)
+      collect(state.turnStartedAtBySession)
+      collect(state.liveSpeedBySession)
+      collect(state.lastTurnSpeedBySession)
+      collect(state.resumingBySession)
+      collect(state.compactingBySession)
+      collect(state.compactedContextStaleBySession)
+      collect(state.compactErrorBySession)
+      collect(state.errorBySession)
+      collect(state.recoverableErrorBySession)
+      collect(state.stalledBySession)
+      collect(state.supportsSteerBySession)
+      collect(state.serviceTierBySession)
+      collect(state.reasoningSummaryBySession)
+      for (const key of epochs.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of snapshotVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of approvalVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of messageVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of loadSeqBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of messageCacheOrder) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of localSendErrorBySession) if (!validSessionIds.has(key)) candidates.add(key)
+      if (candidates.size > 0) {
+        get().evictSessions(candidates)
+      }
+    },
+
     reset() {
       generation++
       epochs.clear()
       snapshotVersions.clear()
       approvalVersions.clear()
+      messageVersions.clear()
       loadSeqBySession.clear()
+      messageCacheOrder.clear()
       engineModelRequests.clear()
       localSendErrorBySession.clear()
       set({
@@ -364,6 +524,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       loadSeqBySession.set(sessionId, seq)
       const version = snapshotVersions.get(sessionId)
       const approvalVer = approvalVersions.get(sessionId) ?? 0
+      const msgVer = messageVersions.get(sessionId) ?? 0
       const [messages, runtime, usageSummary] = await Promise.all([
         transport.getSessionMessages(sessionId),
         transport.getSessionRuntime(sessionId),
@@ -379,9 +540,17 @@ export function createChatStore(deps: ChatStoreDeps) {
       }
       set((state) => {
         const approvalsStale = (approvalVersions.get(sessionId) ?? 0) !== approvalVer
+        const messagesStale = (messageVersions.get(sessionId) ?? 0) !== msgVer
         const nextMessages = state.sendingBySession[sessionId]
           ? mergeUnpersistedOptimisticMessages(state.messagesBySession[sessionId] ?? [], messages)
           : messages
+        const nextMessagesBySession = messagesStale
+          ? state.messagesBySession
+          : touchMessageLru(
+              { ...state.messagesBySession, [sessionId]: nextMessages },
+              sessionId,
+              state
+            )
         const nextErrorBySession = recoverableError
           ? {
               ...state.errorBySession,
@@ -391,7 +560,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             ? { ...state.errorBySession, [sessionId]: null }
             : state.errorBySession
         return {
-          messagesBySession: { ...state.messagesBySession, [sessionId]: nextMessages },
+          messagesBySession: nextMessagesBySession,
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
           approvalsBySession: approvalsStale
@@ -442,12 +611,14 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     applySnapshotSync({ sessionId, latestSeq, messages, runtime, workspace, hostEpochId, reason }) {
-      if (!messages || !runtime || workspace === null) return
+      if (!messages || !runtime || !workspace) return
       if (reason !== 'seq-ahead' && hostEpochId && epochs.get(sessionId) === hostEpochId && latestSeq < (get().lastSeqBySession[sessionId] ?? 0)) return
       snapshotVersions.set(sessionId, (snapshotVersions.get(sessionId) ?? 0) + 1)
       loadSeqBySession.set(sessionId, (loadSeqBySession.get(sessionId) ?? 0) + 1)
+      bumpApprovalVersion(sessionId)
+      bumpMessageVersion(sessionId)
       if (hostEpochId) epochs.set(sessionId, hostEpochId)
-      const status = workspace?.sessions.find(s => s.id === sessionId)?.status
+      const status = workspace.sessions.find((s) => s.id === sessionId)?.status
       set((state) => {
         const recoverableError = runtime ? (runtime.recoverableError ?? null) : state.recoverableErrorBySession[sessionId] ?? null
         const nextErrorBySession =
@@ -456,8 +627,14 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.errorBySession[sessionId] != null
             ? { ...state.errorBySession, [sessionId]: null }
             : state.errorBySession
+        const nextMessagesBySession = touchMessageLru(
+          { ...state.messagesBySession, [sessionId]: messages },
+          sessionId,
+          state
+        )
         return {
           sendingBySession: { ...state.sendingBySession, [sessionId]: status === 'running' || status === 'waiting-approval' },
+          compactingBySession: { ...state.compactingBySession, [sessionId]: false },
           turnStartedAtBySession: {
             ...state.turnStartedAtBySession,
             [sessionId]:
@@ -466,9 +643,7 @@ export function createChatStore(deps: ChatStoreDeps) {
                 : undefined
           },
           lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
-          messagesBySession: messages
-            ? { ...state.messagesBySession, [sessionId]: messages }
-            : state.messagesBySession,
+          messagesBySession: nextMessagesBySession,
           modelsBySession: runtime
             ? { ...state.modelsBySession, [sessionId]: runtime.models }
             : state.modelsBySession,
@@ -561,7 +736,9 @@ export function createChatStore(deps: ChatStoreDeps) {
               void refreshWorkspace()
             }
             if (event.messagesRewound) {
-              void get().loadSession(sessionId)
+              bumpApprovalVersion(sessionId)
+              bumpMessageVersion(sessionId)
+              void get().loadSession(sessionId).catch(() => undefined)
               return {
                 lastSeqBySession: nextLastSeq,
                 modelsBySession: nextModels,
@@ -664,6 +841,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               }
             }
             nextMessages.push(steeredMsg)
+            bumpMessageVersion(sessionId)
 
             const nextStreamState: StreamingTurnState | undefined = hasPartialAssistant
               ? {
@@ -683,10 +861,14 @@ export function createChatStore(deps: ChatStoreDeps) {
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
-              messagesBySession: {
-                ...state.messagesBySession,
-                [sessionId]: nextMessages
-              },
+              messagesBySession: touchMessageLru(
+                {
+                  ...state.messagesBySession,
+                  [sessionId]: nextMessages
+                },
+                sessionId,
+                state
+              ),
               ...(hasPartialAssistant
                 ? {
                     streamingBySession: {
@@ -964,13 +1146,20 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'error': {
-            localSendErrorBySession.delete(sessionId)
             const isRecoverableCrash = Boolean(
               event.fatal ||
                 event.recoverable ||
                 event.code === 'process-exited' ||
                 event.code === 'heartbeat-timeout'
             )
+            if (isRecoverableCrash) {
+              localSendErrorBySession.delete(sessionId)
+              bumpApprovalVersion(sessionId)
+            } else {
+              // Preserve non-fatal turn error banner while converging persisted messages via loadSession
+              localSendErrorBySession.add(sessionId)
+            }
+            void get().loadSession(sessionId).catch(() => undefined)
             void refreshWorkspace()
             return {
               lastSeqBySession: nextLastSeq,
@@ -978,9 +1167,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
               liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
-              streamingBySession: isRecoverableCrash
-                ? { ...state.streamingBySession, [sessionId]: undefined }
-                : state.streamingBySession,
+              streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
               approvalsBySession: isRecoverableCrash
                 ? { ...state.approvalsBySession, [sessionId]: [] }
                 : state.approvalsBySession,
@@ -1020,6 +1207,12 @@ export function createChatStore(deps: ChatStoreDeps) {
         createdAt: Date.now()
       }
       const sentAt = Date.now()
+      if (rewindFromMessageId || retryMessageId) {
+        bumpMessageVersion(input.sessionId)
+      }
+      if (rewindFromMessageId) {
+        bumpApprovalVersion(input.sessionId)
+      }
       set((state) => {
         const currentMessages = state.messagesBySession[input.sessionId] ?? []
         let baseMessages = currentMessages
@@ -1044,10 +1237,14 @@ export function createChatStore(deps: ChatStoreDeps) {
           }
         }
         return {
-          messagesBySession: {
-            ...state.messagesBySession,
-            [input.sessionId]: [...baseMessages, optimisticMsg]
-          },
+          messagesBySession: touchMessageLru(
+            {
+              ...state.messagesBySession,
+              [input.sessionId]: [...baseMessages, optimisticMsg]
+            },
+            input.sessionId,
+            state
+          ),
           sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
           turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: sentAt },
           liveSpeedBySession: {
@@ -1130,13 +1327,17 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     async setMode(sessionId, mode) {
+      const request = generation
       await transport.setSessionMode(sessionId, mode)
+      if (request !== generation) return
       await refreshWorkspace()
     },
 
     async respondApproval(sessionId, requestId, decision) {
+      const request = generation
       await transport.respondApproval({ sessionId, requestId, decision })
-      approvalVersions.set(sessionId, (approvalVersions.get(sessionId) ?? 0) + 1)
+      if (request !== generation) return
+      bumpApprovalVersion(sessionId)
       set((state) => ({
         approvalsBySession: {
           ...state.approvalsBySession,
@@ -1150,8 +1351,10 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async respondUserInput(sessionId, requestId, answers) {
       if (!transport.respondUserInput) return false
+      const request = generation
       try {
         await transport.respondUserInput({ sessionId, requestId, answers })
+        if (request !== generation) return false
         set((state) => {
           const cur = state.streamingBySession[sessionId]
           if (!cur || cur.questionRequestId !== requestId) return state
@@ -1173,23 +1376,30 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     async abortTurn(sessionId) {
+      const request = generation
       await transport.abortTurn(sessionId)
+      if (request !== generation) return
+      bumpApprovalVersion(sessionId)
       set((state) => ({
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },
         turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
         streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
         liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
-        stalledBySession: { ...state.stalledBySession, [sessionId]: null }
+        stalledBySession: { ...state.stalledBySession, [sessionId]: null },
+        approvalsBySession: { ...state.approvalsBySession, [sessionId]: [] }
       }))
       await refreshWorkspace()
     },
 
     async forceStopSession(sessionId) {
+      const request = generation
       if (typeof transport.forceStopSession === 'function') {
         await transport.forceStopSession(sessionId)
       } else {
         await transport.abortTurn(sessionId)
       }
+      if (request !== generation) return
+      bumpApprovalVersion(sessionId)
       set((state) => ({
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },
         compactingBySession: { ...state.compactingBySession, [sessionId]: false },
@@ -1216,12 +1426,15 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async resumeSession(sessionId) {
       if (get().resumingBySession[sessionId]) return false
+      const request = generation
       localSendErrorBySession.delete(sessionId)
       set((state) => ({
         resumingBySession: { ...state.resumingBySession, [sessionId]: true }
       }))
       try {
         const runtime = await transport.resumeSession(sessionId)
+        if (request !== generation) return false
+        bumpApprovalVersion(sessionId)
         set((state) => ({
           resumingBySession: { ...state.resumingBySession, [sessionId]: false },
           sendingBySession: { ...state.sendingBySession, [sessionId]: false },
@@ -1241,6 +1454,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         await refreshWorkspace()
         return true
       } catch (err) {
+        if (request !== generation) return false
         const message = err instanceof Error ? err.message : String(err)
         set((state) => ({
           resumingBySession: { ...state.resumingBySession, [sessionId]: false },

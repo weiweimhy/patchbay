@@ -27,6 +27,7 @@ import {
   resolveComposerPasteAction,
   shouldFlushPersistedDrafts,
   subscribeDraftClear,
+  subscribeHostStorageNamespaceChange,
   toDraftTextRecord,
   upsertPersistedDraft,
   validateImageAttachments,
@@ -122,8 +123,31 @@ export function useSessionComposer(
       draftEpochRef.current = getDraftStorageEpoch()
       setDrafts({})
     })
+    const unsubNamespace = subscribeHostStorageNamespaceChange((_nextNs, prevNs) => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current)
+        persistTimerRef.current = null
+      }
+      if (
+        shouldFlushPersistedDrafts(
+          draftEpochRef.current,
+          getDraftStorageEpoch(),
+          dirtyPersistRef.current
+        )
+      ) {
+        dirtyPersistRef.current = false
+        writePersistedDrafts(persistedMapRef.current ?? {}, undefined, prevNs)
+      } else {
+        dirtyPersistRef.current = false
+      }
+      const nextPersisted = readPersistedDrafts()
+      persistedMapRef.current = nextPersisted
+      draftEpochRef.current = getDraftStorageEpoch()
+      setDrafts(toDraftTextRecord(nextPersisted))
+    })
     return () => {
       unsubClear()
+      unsubNamespace()
       if (persistTimerRef.current !== null) {
         window.clearTimeout(persistTimerRef.current)
         persistTimerRef.current = null
@@ -483,6 +507,7 @@ export function useSessionComposer(
     setAttachments,
     previewUrls: attachmentState.previewUrls,
     stagingCount: stagingCountBySession[key] ?? 0,
+    stagingCountBySession,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     restoreAttachments,

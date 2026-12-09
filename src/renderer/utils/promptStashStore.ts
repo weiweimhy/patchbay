@@ -2,7 +2,9 @@ import { create } from 'zustand'
 import type { StagedAttachment } from '@shared/types'
 import {
   extractReferencedFiles,
+  resolveHostScopedStorageKey,
   subscribeDraftClear,
+  subscribeHostStorageNamespaceChange,
   type StorageLike
 } from './composerHelpers'
 
@@ -64,6 +66,7 @@ export interface PromptStashState {
   clearSession(sessionId: string): void
   clearAll(): void
   pruneSessions(validSessionIds: ReadonlySet<string>): void
+  reloadFromStorage(): void
 }
 
 export interface PromptStashStoreOptions {
@@ -207,12 +210,15 @@ export function buildPromptStashPreview(item: Pick<PromptStashItem, 'text' | 'at
 export function readPersistedPromptStashes(
   customStorage?: StorageLike | null,
   maxItemsPerSession = MAX_STASH_ITEMS_PER_SESSION,
-  maxPersistedSessions = MAX_PERSISTED_STASH_SESSIONS
+  maxPersistedSessions = MAX_PERSISTED_STASH_SESSIONS,
+  hostNamespace?: string
 ): Record<string, PromptStashItem[]> {
   const storage = resolveStorage(customStorage)
   if (!storage) return {}
   try {
-    const raw = storage.getItem(PROMPT_STASH_STORAGE_KEY)
+    const raw = storage.getItem(
+      resolveHostScopedStorageKey(PROMPT_STASH_STORAGE_KEY, hostNamespace)
+    )
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -284,11 +290,13 @@ export function writePersistedPromptStashes(
   itemsBySession: Record<string, PromptStashItem[]>,
   customStorage?: StorageLike | null,
   maxItemsPerSession = MAX_STASH_ITEMS_PER_SESSION,
-  maxPersistedSessions = MAX_PERSISTED_STASH_SESSIONS
+  maxPersistedSessions = MAX_PERSISTED_STASH_SESSIONS,
+  hostNamespace?: string
 ): void {
   const storage = resolveStorage(customStorage)
   if (!storage) return
   try {
+    const storageKey = resolveHostScopedStorageKey(PROMPT_STASH_STORAGE_KEY, hostNamespace)
     const entries: Array<[string, PersistedPromptStashItem[], number]> = []
     for (const [sessionId, list] of Object.entries(itemsBySession)) {
       if (!sessionId || !Array.isArray(list) || list.length === 0) continue
@@ -327,9 +335,9 @@ export function writePersistedPromptStashes(
 
     if (entries.length === 0) {
       if (typeof storage.removeItem === 'function') {
-        storage.removeItem(PROMPT_STASH_STORAGE_KEY)
+        storage.removeItem(storageKey)
       } else {
-        storage.setItem(PROMPT_STASH_STORAGE_KEY, '{}')
+        storage.setItem(storageKey, '{}')
       }
       return
     }
@@ -338,7 +346,7 @@ export function writePersistedPromptStashes(
     for (const [sessionId, items] of entries.slice(0, Math.max(1, maxPersistedSessions))) {
       payload[sessionId] = items
     }
-    storage.setItem(PROMPT_STASH_STORAGE_KEY, JSON.stringify(payload))
+    storage.setItem(storageKey, JSON.stringify(payload))
   } catch {
     // Ignore storage quota or private-mode errors
   }
@@ -460,6 +468,11 @@ export function createPromptStashStore(options: PromptStashStoreOptions = {}) {
       if (!changed) return
       persist(nextItemsBySession)
       set({ itemsBySession: nextItemsBySession })
+    },
+
+    reloadFromStorage() {
+      const nextItems = readPersistedPromptStashes(customStorage, maxItems, maxSessions)
+      set({ itemsBySession: nextItems })
     }
   }))
 }
@@ -470,4 +483,8 @@ export const usePromptStashStore = createPromptStashStore()
 
 subscribeDraftClear(() => {
   usePromptStashStore.getState().clearAll()
+})
+
+subscribeHostStorageNamespaceChange(() => {
+  usePromptStashStore.getState().reloadFromStorage()
 })

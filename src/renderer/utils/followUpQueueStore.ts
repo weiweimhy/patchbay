@@ -3,7 +3,9 @@ import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 import {
   extractReferencedFiles,
+  resolveHostScopedStorageKey,
   subscribeDraftClear,
+  subscribeHostStorageNamespaceChange,
   type StorageLike
 } from './composerHelpers'
 
@@ -118,6 +120,7 @@ export interface FollowUpQueueState {
   resumeSession(sessionId: string): void
   shiftNext(sessionId: string): QueuedPromptItem | null
   pruneSessions(validSessionIds: ReadonlySet<string>): void
+  reloadFromStorage(): void
 }
 
 export interface FollowUpQueueStoreOptions {
@@ -222,12 +225,15 @@ function normalizeOptionalString(val: unknown): string | undefined {
 export function readPersistedFollowUpQueues(
   customStorage?: StorageLike | null,
   maxItemsPerSession = MAX_QUEUED_PROMPTS_PER_SESSION,
-  maxPersistedSessions = MAX_PERSISTED_QUEUE_SESSIONS
+  maxPersistedSessions = MAX_PERSISTED_QUEUE_SESSIONS,
+  hostNamespace?: string
 ): Record<string, QueuedPromptItem[]> {
   const storage = resolveStorage(customStorage)
   if (!storage) return {}
   try {
-    const raw = storage.getItem(FOLLOW_UP_QUEUE_STORAGE_KEY)
+    const raw = storage.getItem(
+      resolveHostScopedStorageKey(FOLLOW_UP_QUEUE_STORAGE_KEY, hostNamespace)
+    )
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -301,11 +307,13 @@ export function writePersistedFollowUpQueues(
   itemsBySession: Record<string, QueuedPromptItem[]>,
   customStorage?: StorageLike | null,
   maxItemsPerSession = MAX_QUEUED_PROMPTS_PER_SESSION,
-  maxPersistedSessions = MAX_PERSISTED_QUEUE_SESSIONS
+  maxPersistedSessions = MAX_PERSISTED_QUEUE_SESSIONS,
+  hostNamespace?: string
 ): void {
   const storage = resolveStorage(customStorage)
   if (!storage) return
   try {
+    const storageKey = resolveHostScopedStorageKey(FOLLOW_UP_QUEUE_STORAGE_KEY, hostNamespace)
     const entries: Array<[string, PersistedQueuedPromptItem[], number]> = []
     for (const [sessionId, list] of Object.entries(itemsBySession)) {
       if (!sessionId || !Array.isArray(list) || list.length === 0) continue
@@ -349,9 +357,9 @@ export function writePersistedFollowUpQueues(
     }
     if (entries.length === 0) {
       if (typeof storage.removeItem === 'function') {
-        storage.removeItem(FOLLOW_UP_QUEUE_STORAGE_KEY)
+        storage.removeItem(storageKey)
       } else {
-        storage.setItem(FOLLOW_UP_QUEUE_STORAGE_KEY, '{}')
+        storage.setItem(storageKey, '{}')
       }
       return
     }
@@ -360,7 +368,7 @@ export function writePersistedFollowUpQueues(
     for (const [sessionId, items] of entries.slice(0, Math.max(1, maxPersistedSessions))) {
       payload[sessionId] = items
     }
-    storage.setItem(FOLLOW_UP_QUEUE_STORAGE_KEY, JSON.stringify(payload))
+    storage.setItem(storageKey, JSON.stringify(payload))
   } catch {
     // Ignore storage quota or private-mode errors
   }
@@ -670,6 +678,14 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
         itemsBySession: nextItemsBySession,
         pausedBySession: nextPausedBySession
       })
+    },
+
+    reloadFromStorage() {
+      const nextItems = readPersistedFollowUpQueues(customStorage, maxItems, maxSessions)
+      set({
+        itemsBySession: nextItems,
+        pausedBySession: {}
+      })
     }
   }))
 }
@@ -681,6 +697,11 @@ export const useFollowUpQueueStore = createFollowUpQueueStore()
 // Clear persisted follow-up queues whenever remote sign-out wipes composer drafts
 subscribeDraftClear(() => {
   useFollowUpQueueStore.getState().clearAll()
+})
+
+// Isolate persisted follow-up queues per host profile when switching hosts
+subscribeHostStorageNamespaceChange(() => {
+  useFollowUpQueueStore.getState().reloadFromStorage()
 })
 
 export type FollowUpResumeOutcome = 'drained' | 'resumed-waiting' | 'blocked' | 'empty'
@@ -748,6 +769,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
   const { store } = deps
   const drainingSessionIds = new Set<string>()
   const priorityInterruptingSessions = new Set<string>()
+  const pendingPriorityAbortSessions = new Set<string>()
   const observedRunningSessions = new Set<string>()
   const observedCompactingSessions = new Set<string>()
   const manualAbortedSessions = new Set<string>()
@@ -755,6 +777,9 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
   const scheduleMicrotask = deps.scheduleMicrotask ?? defaultScheduleMicrotask
   const waitStep = deps.waitStep ?? defaultWaitStep
   const maxAbortSettleSteps = Math.max(1, deps.maxAbortSettleSteps ?? 20)
+
+  const sessionStillExists = (sessionId: string): boolean =>
+    !deps.hasSession || deps.hasSession(sessionId)
 
   const hasQueuedItems = (sessionId: string): boolean =>
     (store.getState().itemsBySession[sessionId]?.length ?? 0) > 0
@@ -810,13 +835,21 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       }
     }
 
-    const ok = await deps.sendQueuedPrompt(sessionId, item)
-    if (!ok) {
-      return { ok: false, chainNext: false }
-    }
+    // Pre-mark running BEFORE awaiting sendQueuedPrompt so a fast turn.completed arriving
+    // during the await clears it cleanly without leaving a stale running flag afterward.
     observedRunningSessions.add(sessionId)
-    deps.onDrained?.(sessionId, item, mode)
-    return { ok: true, chainNext: false }
+    try {
+      const ok = await deps.sendQueuedPrompt(sessionId, item)
+      if (!ok) {
+        observedRunningSessions.delete(sessionId)
+        return { ok: false, chainNext: false }
+      }
+      deps.onDrained?.(sessionId, item, mode)
+      return { ok: true, chainNext: false }
+    } catch (err) {
+      observedRunningSessions.delete(sessionId)
+      throw err
+    }
   }
 
   const drainNextOnce = async (sessionId: string): Promise<boolean> => {
@@ -829,6 +862,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       if (!shifted) return false
       const result = await dispatchQueuedItem(sessionId, shifted, 'auto')
       if (!result.ok) {
+        if (!sessionStillExists(sessionId)) return false
         store.getState().prependItem(sessionId, shifted)
         const reason = result.pauseReason ?? '自动发送下一条追问失败，待发队列已自动暂停'
         store.getState().pauseSession(sessionId, reason)
@@ -838,6 +872,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       shouldChainNext = result.chainNext
       return true
     } catch (err) {
+      if (!sessionStillExists(sessionId)) return false
       if (shifted) {
         store.getState().prependItem(sessionId, shifted)
       }
@@ -848,7 +883,12 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
       return false
     } finally {
       drainingSessionIds.delete(sessionId)
-      if (shouldChainNext && hasQueuedItems(sessionId) && !isPaused(sessionId)) {
+      if (
+        shouldChainNext &&
+        sessionStillExists(sessionId) &&
+        hasQueuedItems(sessionId) &&
+        !isPaused(sessionId)
+      ) {
         scheduleMicrotask(() => {
           void drainNextOnce(sessionId)
         })
@@ -856,15 +896,16 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
     }
   }
 
-  const waitUntilIdle = async (sessionId: string): Promise<void> => {
+  const waitUntilIdle = async (sessionId: string): Promise<boolean> => {
     for (let step = 0; step < maxAbortSettleSteps; step++) {
       if (!deps.isSessionSending(sessionId)) {
         // Yield once so backend abortTurn cleanup can finalize activeTurns before re-sending
         await waitStep()
-        return
+        return !deps.isSessionSending(sessionId)
       }
       await waitStep()
     }
+    return !deps.isSessionSending(sessionId)
   }
 
   return {
@@ -929,6 +970,7 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
         case 'turn.started': {
           observedRunningSessions.add(sessionId)
           manualAbortedSessions.delete(sessionId)
+          pendingPriorityAbortSessions.delete(sessionId)
           break
         }
         case 'approval.request': {
@@ -955,8 +997,19 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
 
           if (priorityInterruptingSessions.has(sessionId)) {
             manualAbortedSessions.delete(sessionId)
+            pendingPriorityAbortSessions.delete(sessionId)
             return
           }
+
+          if (
+            pendingPriorityAbortSessions.has(sessionId) &&
+            isAbnormalTurnStopReason(event.stopReason)
+          ) {
+            pendingPriorityAbortSessions.delete(sessionId)
+            manualAbortedSessions.delete(sessionId)
+            return
+          }
+          pendingPriorityAbortSessions.delete(sessionId)
 
           if (manualAbortedSessions.has(sessionId)) {
             manualAbortedSessions.delete(sessionId)
@@ -1016,22 +1069,40 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
 
       drainingSessionIds.add(sessionId)
       let shouldChainNext = false
+      let keepPendingAbortShield = false
       try {
         const wasRunning =
           deps.isSessionSending(sessionId) || observedRunningSessions.has(sessionId)
         if (wasRunning) {
           priorityInterruptingSessions.add(sessionId)
-          try {
-            await deps.abortTurn(sessionId)
-            observedRunningSessions.delete(sessionId)
-            manualAbortedSessions.delete(sessionId)
-            await waitUntilIdle(sessionId)
-          } finally {
-            priorityInterruptingSessions.delete(sessionId)
+          pendingPriorityAbortSessions.add(sessionId)
+          await deps.abortTurn(sessionId)
+          observedRunningSessions.delete(sessionId)
+          manualAbortedSessions.delete(sessionId)
+          const settled = await waitUntilIdle(sessionId)
+          if (!sessionStillExists(sessionId)) {
+            pendingPriorityAbortSessions.delete(sessionId)
+            return false
           }
+          if (!settled) {
+            pendingPriorityAbortSessions.delete(sessionId)
+            store.getState().prependItem(sessionId, targetItem)
+            const reason = '等待当前回合中止超时，已恢复至队列首位并暂停自动发送'
+            store.getState().pauseSession(sessionId, reason)
+            deps.onPaused?.(sessionId, reason)
+            return false
+          }
+          keepPendingAbortShield = pendingPriorityAbortSessions.has(sessionId)
+        }
+        if (!sessionStillExists(sessionId)) {
+          pendingPriorityAbortSessions.delete(sessionId)
+          return false
         }
         const result = await dispatchQueuedItem(sessionId, targetItem, 'priority')
         if (!result.ok) {
+          keepPendingAbortShield = false
+          pendingPriorityAbortSessions.delete(sessionId)
+          if (!sessionStillExists(sessionId)) return false
           store.getState().prependItem(sessionId, targetItem)
           const reason = result.pauseReason ?? '插队发送失败，已恢复至队列首位并暂停自动发送'
           store.getState().pauseSession(sessionId, reason)
@@ -1041,6 +1112,9 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
         shouldChainNext = result.chainNext
         return true
       } catch (err) {
+        keepPendingAbortShield = false
+        pendingPriorityAbortSessions.delete(sessionId)
+        if (!sessionStillExists(sessionId)) return false
         store.getState().prependItem(sessionId, targetItem)
         const msg = err instanceof Error ? err.message : String(err)
         const reason = `插队发送失败（${msg}），已恢复至队列首位并暂停自动发送`
@@ -1049,8 +1123,16 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
         return false
       } finally {
         priorityInterruptingSessions.delete(sessionId)
+        if (!keepPendingAbortShield) {
+          pendingPriorityAbortSessions.delete(sessionId)
+        }
         drainingSessionIds.delete(sessionId)
-        if (shouldChainNext && hasQueuedItems(sessionId) && !isPaused(sessionId)) {
+        if (
+          shouldChainNext &&
+          sessionStillExists(sessionId) &&
+          hasQueuedItems(sessionId) &&
+          !isPaused(sessionId)
+        ) {
           scheduleMicrotask(() => {
             void drainNextOnce(sessionId)
           })
@@ -1060,8 +1142,18 @@ export function createFollowUpDrainController(deps: FollowUpDrainControllerDeps)
 
     resetSessionTracking(sessionId: string) {
       observedRunningSessions.delete(sessionId)
+      observedCompactingSessions.delete(sessionId)
       manualAbortedSessions.delete(sessionId)
+      pendingPriorityAbortSessions.delete(sessionId)
       lastSeqBySession.delete(sessionId)
+    },
+
+    resetAll() {
+      observedRunningSessions.clear()
+      observedCompactingSessions.clear()
+      manualAbortedSessions.clear()
+      pendingPriorityAbortSessions.clear()
+      lastSeqBySession.clear()
     }
   }
 }

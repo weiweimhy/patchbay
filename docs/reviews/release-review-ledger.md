@@ -8,9 +8,9 @@
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
 | `Open P0` | 1 | 必须 `= 0` |
-| `Open P1-Core` | 22 | 必须 `= 0` |
-| `fixed-pending-verify`（待独立复审） | 47 | 必须 `= 0` |
-| `Open P1-NonCore` | 9 | 优先清零 |
+| `Open P1-Core` | 12 | 必须 `= 0` |
+| `fixed-pending-verify`（待独立复审） | 61 | 必须 `= 0` |
+| `Open P1-NonCore` | 5 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
 | `deferred-p2` | 15 | 不阻断发布 |
 | `verified-closed`（已独立复审关闭） | 0 | — |
@@ -114,20 +114,20 @@
 | `RV-055` | `P1-NonCore` | `D7` | `R1.4` | `src/renderer/utils/clipboard.ts:78-88,112-158` | `copyImageToClipboard` / `convertDataUrlToPng` 中 `atob()` 无 `try/catch`，畸形图片 Base64 Data URL 触发未处理 Rejection 而非返回 `false` | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
 | `RV-056` | `P2` | `D7` | `R1.4` | `src/renderer/components/LeftSidebar.tsx:963-1031,2049-2056,4155-4159,4573-4625`; `src/renderer/utils/leftSidebarHelpers.ts:516-556` | 左栏已暂缓会话右键内联编辑无宿主输入框卡住状态；跨项目多选批量移动隐藏/禁用「未分组」入口；置顶/未置顶分组跨区拖拽松手弹回 | `deferred-p2` | `R1` | — | — | — |
 | `RV-057` | `P2` | `D7` | `R1.4` | `src/renderer/components/{ContextMenuHost,ConfirmDialogHost,GlobalSessionSearchModal,HomeStage,DetachedWorkbenchShell}.tsx`; `src/renderer/utils/{modalEscapeStack,globalSearchStore,clipboard,workbenchShortcuts}.ts`; `src/renderer/hooks/{markdownLink,useSessionComposer}.ts` | 壳层与交互原语 9 项非阻断边角卫生（子菜单 `ArrowLeft` 焦点跌落、弹窗队列复选框延迟一帧、`modalEscapeStack` 缺 `keyCode===229`、全局搜索防抖期换筛选按 Enter 跳旧结果、`HomeStage` `@` 竞态与拖拽锁、空 `href` 未拦截、实体二次反转义、macOS 工作台便携快捷键等） | `deferred-p2` | `R1` | — | — | — |
-| `RV-058` | `P1-Core` | `D4` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:444-460,570,618-699,985,1023-1068,1132-1261` | `chatStoreFactory` 5 处异步动作缺跨主机 `generation` 守卫，`loadSession` 与 `turn.steered`/回卷并发覆写消息，`applySnapshotSync` 漏检 `workspace===undefined` 且未重置 `compactingBySession`，`abortTurn` 与多处清审批漏清或漏增 `approvalVersions` | `open` | `R1` | — | — | — |
-| `RV-059` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:44,966-1000`; `src/renderer/components/ChatPane.tsx:3355-3366,5745,7377-7383` | 非致命 `error` 事件终止回合后残留 `streamingBySession` 致 UI 永久旋转并屏蔽重试卡片，且 `ChatPane` 重试分支硬编码错误乐观前缀 `'__optimistic_user__'` 致 `loadSession` 永不触发 | `open` | `R1` | — | — | — |
-| `RV-060` | `P1-Core` | `D2` | `R1.5` | `src/renderer/utils/safeMarkdown.ts:342-379,828-852` | `safeMarkdown.ts` `isSafeHref` 采用黑名单而非协议白名单，放行非标准危险 URI Scheme、单斜杠 `file:` 与 `/\`/`\/` 网络路径变体（暴露于移动端 PWA 及原生点击/中键导航） | `open` | `R1` | — | — | — |
-| `RV-061` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/followUpQueueStore.ts:822-868,919-926,956-970,1003-1065`; `src/renderer/components/ChatPane.tsx:2794-2813` | 追问队列插队中断窗口过早释放且 `waitUntilIdle` 超时静默放行致旧回合 `aborted` 误暂停队列，失败回滚漏检 `hasSession` 复活已删会话，且 `lastSeqBySession` 在主机重启/切主机时永不重置致后续事件全丢 | `open` | `R1` | — | — | — |
-| `RV-062` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1085-1092,1320-1336,1502-1510,1713-1754,1838-1977`; `src/renderer/components/ChatPane.tsx:5016-5155,5164-5226` | 「压缩并发送」键盘发送路径漏检 `isCompactAndSending` 可双发且切会话串读新会话草稿/协作模式/暂存计数；`@`/`/`/`$` 补全浮层缺 `Esc` 关闭与修饰键隔离并死锁运行中 `/compact` 入队 | `open` | `R1` | — | — | — |
-| `RV-063` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/AgentQuestionDock.tsx:67-78,224-256` | `AgentQuestionDock` 受控折叠切换在 `useEffect` 清空全部待确认问题答案与进度，提交返回 `true`/`void` 永锁按钮且静默吞错，自定义输入缺 `keyCode===229` IME 守卫 | `open` | `R1` | — | — | — |
-| `RV-064` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/SideChatDrawer.tsx:139-140,201-206,263-302,333-446,475-495`; `src/renderer/components/ChatPane.tsx:2825-2830,8116`; `src/renderer/utils/sideChatStore.ts:17,280-306,545-569,577-579` | `SideChatDrawer` 复用实例切主会话污染局部状态、建侧聊缺同步互斥锁与重置代际校验；`sideChatStore.reset()` 漏清 `localStorage` 且未订阅登出清空，4 个输入持久化键无主机命名空间隔离致切主机误删本地队列/暂存箱/侧聊绑定 | `open` | `R1` | — | — | — |
-| `RV-065` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/ChatPane.tsx:664-666,833,908-924,1114-1144,1453,1597-1617,3788-3856,4160-4276` | `ChatPane` `Ctrl+F` 命中工具输出或 Checkpoint 摘要时目标折叠块仍未挂载；全局搜索跳转在缓存命中时过早消费 nonce 致加载后错位；历史阅读锚点恢复与虚拟列表 8 帧校准冲突弹回偏移 `0` | `open` | `R1` | — | — | — |
-| `RV-066` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/ChatPane.tsx:2405,2863,2872-2873,4521-4633,5601-5606,5650-5788,7174,7505` | 看门狗「强制中止」`handleAbortTurn` 缺 `try/catch`；审批批量拒绝与看门狗恢复/重试使用全局布尔状态并在切会话清零，导致跨会话提前解锁、重入与通知串会话 | `open` | `R1` | — | — | — |
-| `RV-067` | `P1-Core` | `D5` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:224-255`; `src/renderer/utils/attachmentPreviewCache.ts:9-13,19-29,72-101` | `chatStoreFactory` 20+ 会话缓存缺删会话清理与 LRU 上限；`attachmentPreviewCache` 缺总字节上限、全仓零清理调用点且无 `cacheEpoch` 防清缓存后在途加载回写污染 | `open` | `R1` | — | — | — |
-| `RV-068` | `P1-NonCore` | `D7` | `R1.5` | `src/renderer/components/ModelPickerPopover.tsx:296-353`; `src/renderer/components/ComposerPlusMenu.tsx:228-255`; `src/renderer/components/PromptComposer.tsx:1115-1144` | `ModelPickerPopover` 根 `Enter` 拦截破坏 Portal 子菜单/档位芯片/工具按钮操作；工具栏 `+`/权限模式弹出层点击输入框不关闭且 `Enter` 发送穿透误触菜单项 | `open` | `R1` | — | — | — |
-| `RV-069` | `P1-NonCore` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1903,1935,3250-3258,3508-3546,4396` | 运行中默认 Steer 模式提交工作台斜杠命令未分流至追问队列；队列单条模型选择器未解析 `<model>::<effort>` 致 Codex 思考档下拉消失与切换误清 | `open` | `R1` | — | — | — |
-| `RV-070` | `P1-NonCore` | `D4` | `R1.5` | `src/renderer/components/SwitchEngineModal.tsx:202-245`; `src/renderer/components/ChatPane.tsx:6115-6139,6203-6219,6398-6430` | `SwitchEngineModal` 重新生成确认与提交缺竞态/防重入守卫且关窗后报错不可见；`ChatPane` 分叉与导出缺同步并发锁，分叉异步返回强切当前会话且导出通知串会话 | `open` | `R1` | — | — | — |
-| `RV-071` | `P1-NonCore` | `D5` | `R1.5` | `src/renderer/utils/chatProcessSummary.ts:46-58`; `src/renderer/utils/followUpQueueStore.ts:813-818,951-955,1020-1026` | `extractThinkingPreview` 在流式思考期每 delta 全量分割正则清洗形成 $O(N^2)$ 性能退化；`followUpQueueStore` `observedRunningSessions` 在 `await` 后标记可遗留脏运行态 | `open` | `R1` | — | — | — |
+| `RV-058` | `P1-Core` | `D4` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:444-460,570,618-699,985,1023-1068,1132-1261` | `chatStoreFactory` 5 处异步动作缺跨主机 `generation` 守卫，`loadSession` 与 `turn.steered`/回卷并发覆写消息，`applySnapshotSync` 漏检 `workspace===undefined` 且未重置 `compactingBySession`，`abortTurn` 与多处清审批漏清或漏增 `approvalVersions` | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-059` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:44,966-1000`; `src/renderer/components/ChatPane.tsx:3355-3366,5745,7377-7383` | 非致命 `error` 事件终止回合后残留 `streamingBySession` 致 UI 永久旋转并屏蔽重试卡片，且 `ChatPane` 重试分支硬编码错误乐观前缀 `'__optimistic_user__'` 致 `loadSession` 永不触发 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-060` | `P1-Core` | `D2` | `R1.5` | `src/renderer/utils/safeMarkdown.ts:342-379,828-852` | `safeMarkdown.ts` `isSafeHref` 采用黑名单而非协议白名单，放行非标准危险 URI Scheme、单斜杠 `file:` 与 `/\`/`\/` 网络路径变体（暴露于移动端 PWA 及原生点击/中键导航） | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-061` | `P1-Core` | `D1` | `R1.5` | `src/renderer/utils/followUpQueueStore.ts:822-868,919-926,956-970,1003-1065`; `src/renderer/components/ChatPane.tsx:2794-2813` | 追问队列插队中断窗口过早释放且 `waitUntilIdle` 超时静默放行致旧回合 `aborted` 误暂停队列，失败回滚漏检 `hasSession` 复活已删会话，且 `lastSeqBySession` 在主机重启/切主机时永不重置致后续事件全丢 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-062` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1085-1092,1320-1336,1502-1510,1713-1754,1838-1977`; `src/renderer/components/ChatPane.tsx:5016-5155,5164-5226` | 「压缩并发送」键盘发送路径漏检 `isCompactAndSending` 可双发且切会话串读新会话草稿/协作模式/暂存计数；`@`/`/`/`$` 补全浮层缺修饰键隔离并死锁运行中 `/compact` 入队 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-063` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/AgentQuestionDock.tsx:67-78,224-256` | `AgentQuestionDock` 受控折叠切换在 `useEffect` 清空全部待确认问题答案与进度，提交返回 `true`/`void` 永锁按钮且静默吞错，自定义输入缺 `keyCode===229` IME 守卫 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-064` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/SideChatDrawer.tsx:139-140,201-206,263-302,333-446,475-495`; `src/renderer/components/ChatPane.tsx:2825-2830,8116`; `src/renderer/utils/sideChatStore.ts:17,280-306,545-569,577-579` | `SideChatDrawer` 复用实例切主会话污染局部状态、建侧聊缺同步互斥锁与重置代际校验；`sideChatStore.reset()` 漏清 `localStorage` 且未订阅登出清空，4 个输入持久化键无主机命名空间隔离致切主机误删本地队列/暂存箱/侧聊绑定 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-065` | `P1-Core` | `D1` | `R1.5` | `src/renderer/components/ChatPane.tsx:664-666,833,908-924,1114-1144,1453,1597-1617,3788-3856,4160-4276` | `ChatPane` `Ctrl+F` 命中工具输出或 Checkpoint 摘要时目标折叠块仍未挂载；全局搜索跳转在缓存命中时过早消费 nonce 致加载后错位；历史阅读锚点恢复与虚拟列表 8 帧校准冲突弹回偏移 `0` | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-066` | `P1-Core` | `D4` | `R1.5` | `src/renderer/components/ChatPane.tsx:2405,2863,2872-2873,4521-4633,5601-5606,5650-5788,7174,7505` | 看门狗「强制中止」`handleAbortTurn` 缺 `try/catch`；审批批量拒绝与看门狗恢复/重试使用全局布尔状态并在切会话清零，导致跨会话提前解锁、重入与通知串会话 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-067` | `P1-Core` | `D5` | `R1.5` | `src/renderer/utils/chatStoreFactory.ts:224-255`; `src/renderer/utils/attachmentPreviewCache.ts:9-13,19-29,72-101` | `chatStoreFactory` 20+ 会话缓存缺删会话清理与 LRU 上限；`attachmentPreviewCache` 缺总字节上限、全仓零清理调用点且无 `cacheEpoch` 防清缓存后在途加载回写污染 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-068` | `P1-NonCore` | `D7` | `R1.5` | `src/renderer/components/ModelPickerPopover.tsx:296-353`; `src/renderer/components/ComposerPlusMenu.tsx:228-255`; `src/renderer/components/PromptComposer.tsx:1115-1144` | `ModelPickerPopover` 根 `Enter` 拦截破坏 Portal 子菜单/档位芯片/工具按钮操作；工具栏 `+`/权限模式弹出层点击输入框不关闭且 `Enter` 发送穿透误触菜单项 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-069` | `P1-NonCore` | `D1` | `R1.5` | `src/renderer/components/PromptComposer.tsx:1903,1935,3250-3258,3508-3546,4396` | 运行中默认 Steer 模式提交工作台斜杠命令未分流至追问队列；队列单条模型选择器未解析 `<model>::<effort>` 致 Codex 思考档下拉消失与切换误清 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-070` | `P1-NonCore` | `D4` | `R1.5` | `src/renderer/components/SwitchEngineModal.tsx:202-245`; `src/renderer/components/ChatPane.tsx:6115-6139,6203-6219,6398-6430` | `SwitchEngineModal` 重新生成确认与提交缺竞态/防重入守卫且关窗后报错不可见；`ChatPane` 分叉与导出缺同步并发锁，分叉异步返回强切当前会话且导出通知串会话 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
+| `RV-071` | `P1-NonCore` | `D5` | `R1.5` | `src/renderer/utils/chatProcessSummary.ts:46-58`; `src/renderer/utils/followUpQueueStore.ts:813-818,951-955,1020-1026` | `extractThinkingPreview` 在流式思考期每 delta 全量分割正则清洗形成 $O(N^2)$ 性能退化；`followUpQueueStore` `observedRunningSessions` 在 `await` 后标记可遗留脏运行态 | `fixed-pending-verify` | `R1` | `R1.F2b` | — | `tests/r1-f2b-renderer-chat-composer-fixes.test.ts` |
 | `RV-072` | `P2` | `D7` | `R1.5` | `src/renderer/components/{SideChatDrawer,PromptComposer,ChatPane,AgentQuestionDock,TurnMinimapRail,ComposerCompletionPopup}.tsx` | 对话中栏组件次级交互与状态卫生汇总（侧聊模式失败未回滚/转主提前清线程、暂存箱恢复未禁暂存中、代码块双击永久改文案、外链图灯箱复制必败、`AgentQuestionDock` updater 内定时、`TurnMinimapRail` Esc 冒泡等） | `deferred-p2` | `R1` | — | — | — |
 | `RV-073` | `P2` | `D1` | `R1.5` | `src/renderer/utils/{safeMarkdown,markdownLinkHelpers,contextBreakdownHelpers,chatPaneHelpers,outputTrim,virtualList,sideChatStore,followUpQueueStore,agentQuestionHelpers,composerCompletionHelpers,composerHelpers}.ts` | 对话辅助工具边界与防御卫生汇总（含 `%` 中文路径解码与 `codespan` `&` 双重转义、`contextRatio<=0.6` 预警反超、`aborted` 重试漏判 `hasSteps`、`sideChatStore` 淘汰序、队列编辑丢非内置斜杠标志、越界选项校验与 Codex 同名 `$skill` 隐藏等） | `deferred-p2` | `R1` | — | — | — |
 | `RV-074` | `P1-Core` | `D7` | `R1.6` | `src/renderer/components/TerminalPanel.tsx:131-134,193-217,402,442,683-701,735-738,934-973,1156-1179,1319-1332`; `src/renderer/components/RightWorkbench.tsx:3742-3758` | 隐藏保活 `TerminalPanel` 未按 `visible` 释放 `modalEscapeStack` 劫持全局 `Esc` 并致全工作台 Diff/预览/VCS 快捷键失灵；存在已销毁 xterm 异步访问、PTY 写/缩放未捕获拒绝、监听无异常隔离与并发建/关/重启缺锁 | `open` | `R1` | — | — | — |
@@ -1003,7 +1003,7 @@
   1. 为 `setMode`/`respondApproval`/`respondUserInput`/`abortTurn`/`forceStopSession`/`resumeSession` 统一增加 `const request = generation` 守卫（覆盖 `try`/`catch`）；
   2. 引入 `messageVersionBySession`（在 `turn.steered` 与 `sendPrompt` rewind/retry 时递增），在 `loadSession` 发现落后时保留领先变更或触发重新拉取；所有清理 `approvalsBySession` 分支与 `applySnapshotSync` 均递增 `approvalVersions`，并在 `abortTurn` 清空挂起审批；
   3. `applySnapshotSync` 改为 `if (!messages || !runtime || !workspace) return` 并同步重置 `compactingBySession[sessionId]: false`；补充并发/跨主机/快照同步回归单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatStoreFactory.ts`（为 `setMode`/`respondApproval`/`respondUserInput`/`abortTurn`/`forceStopSession`/`resumeSession` 统一补齐 `generation` 跨主机守卫；新增 `messageVersions` 防慢 `loadSession` 覆写 `turn.steered` 或复活回卷历史；全量清审批路径与 `applySnapshotSync`/`abortTurn` 递增 `approvalVersions` 并在 `abortTurn` 清空挂起审批；`applySnapshotSync` 严格校验 `!workspace` 并复位 `compactingBySession[sessionId]: false`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-059：[P1-Core][D1] 非致命 `error` 事件终止回合后残留 `streamingBySession` 致 UI 永久旋转，且 `ChatPane` 重试分支硬编码错误乐观前缀 `'__optimistic_user__'`
@@ -1018,7 +1018,7 @@
 - **修复方向**：
   1. 在 `chatStoreFactory.ts:case 'error'` 终止回合时统一清理 `streamingBySession[sessionId]: undefined` 并按需安全调用 `loadSession(sessionId).catch(() => undefined)`；
   2. 导出 `OPTIMISTIC_USER_PREFIX` 常量并在 `ChatPane.tsx:5745` 复用，补充对应单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatStoreFactory.ts`（导出 `OPTIMISTIC_USER_PREFIX`；`case 'error'` 终止回合时统一清理 `streamingBySession[sessionId]`、对非致命错误保留 `localSendErrorBySession` 以免落盘收敛清空错误条并安全触发 `loadSession`）、`src/renderer/components/ChatPane.tsx`（复用 `OPTIMISTIC_USER_PREFIX` 消除 `'__optimistic_user__'` 错误字面量）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-060：[P1-Core][D2] `safeMarkdown.ts` `isSafeHref` 采用黑名单而非协议白名单，放行危险外部 Scheme、单斜杠 `file:` 与 `/\`/`\/` 变体
@@ -1030,7 +1030,7 @@
   - `file:/C:/...` 不以 `file://` 开头绕过 L363；`/\evil.com` 与 `\/evil.com` 绕过 L361-362（WHATWG URL 解析器均视为网络路径 `//evil.com`）；其余外部协议（`ms-msdt:`、`search-ms:`、`smb:` 等）直接进入 `<a href="...">`。`MobileChatTab.tsx:155, 624, 628` 在浏览器环境直接渲染该 HTML，缺少 Electron 主进程兜底。
 - **修复方向**：
   - 将 `isSafeHref` 改造为**严格协议白名单**：仅放行 `http://`、`https://`、`mailto:`、`#anchor`、规范本地 `file:///`（含 `file://localhost/` 且首字符非 `/`/`\`）、Windows 盘符路径（`/^[a-zA-Z]:[\\/]/`）及无 scheme 的工作区相对路径；显式拒绝单斜杠 `file:`、`/\`、`\/` 及任何其他 `scheme:` 前缀，并补充单测矩阵。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/safeMarkdown.ts`（将 `isSafeHref` 改造并导出为严格协议白名单，仅放行 `http://`/`https://`/`mailto:`/`#anchor`/规范本地 `file:///` 与 `file://localhost/`/Windows 盘符路径/无 scheme 工作区相对路径，拒绝单斜杠 `file:`、`/\`/`\/`/`//`/`\\` 及一切非白名单 `scheme:`；`resolveInlineCodeFileRef` 对裸 `file:line` 补 `./` 规避浏览器误解析为协议）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-061：[P1-Core][D1] 追问队列插队中断窗口过早释放且超时静默放行，失败回滚复活已删会话，且 `lastSeqBySession` 缺主机重启/切主机重置
@@ -1048,7 +1048,7 @@
   1. `waitUntilIdle` 超时返回 `false` 走失败回滚而非静默发送；将插队屏蔽窗口延续至旧回合 `turn.completed` 消费或 `dispatchQueuedItem` 完成后释放；
   2. 两处回滚与 `interruptAndSendItem` 跨 `await` 后均校验 `deps.hasSession?.(sessionId) !== false`；
   3. 为控制器增加 `resetAll()` 与 `resetSessionTracking` 清理 `observedCompactingSessions`，并在 `ChatPane` 传输切换/快照同步时重置对应 `lastSeqBySession`；补充回归单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/followUpQueueStore.ts`（`waitUntilIdle` 返回收敛布尔、超时走失败回滚不重叠双发；新增 `pendingPriorityAbortSessions` 将插队屏蔽窗口延续至旧回合 `turn.completed(aborted)` 消费或新 `turn.started` 到达；跨 `await` 与失败回滚均校验 `hasSession` 防复活已删会话；`resetSessionTracking` 补清 `observedCompactingSessions` 并新增 `resetAll()`）、`src/renderer/components/ChatPane.tsx`（接入 `subscribeTransportChange` 调 `resetAll()` 与 `subscribeSnapshotSync` 调 `resetSessionTracking()`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-062：[P1-Core][D1] 「压缩并发送」键盘路径漏检锁且跨会话串读状态；`@`/`/`/`$` 补全浮层缺 `Esc` 关闭与修饰键隔离并死锁运行中 `/compact`
@@ -1064,7 +1064,7 @@
 - **修复方向**：
   1. `PromptComposer.handleKeyDown` 统一拦截 `isCompactAndSending`，`ChatPane.handleCompactAndSend` 捕获会话 A 的 `collaborationMode`、在 `executeSend` 内严格按 `sessionId` 取状态且在 `triggerCompact` 返回后确认会话仍存在，跨会话不触发 `isNearBottomRef`/`showChatNotice`；
   2. 为 `activeToken` 补充 `Escape` 关闭逻辑，限制补全 `Enter`/`Tab` 仅无修饰键生效，当 `/` 浮层全项禁用且处于可入队态时允许 `Enter` 关闭浮层并走入队路径；补充单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/PromptComposer.tsx`（3 条键盘发送分支均拦截 `isCompactAndSending`；`@`/`/`/`$` 补全 `Enter`/`Tab`/`Arrow` 严格校验无修饰键 `hasNoModifiers`；运行/压缩态 `/` 浮层全禁用且命中 `parseQueuedSlashCommand` 时放行 `Enter` 关闭浮层并走入队路径；注：经核查既有 Chromium E2E 守卫 `tests/fixtures/round1/main.cjs:73-82` 及提交 `06d0069`，`@` 存在期间 `Esc` 不关闭补全浮层属明确保留的产品契约，已完整保留未改动）、`src/renderer/components/ChatPane.tsx` + `src/renderer/hooks/useSessionComposer.ts`（`executeSend` 补 `compactAndSendingRef.current` 锁并按目标 `sessionId` 读取 `stagingCountBySession`/`messagesBySession`/捕获的 `collaborationModeOverride`；`handleCompactAndSend` 校验目标会话仍存在不回退已删会话，跨会话不触发 `isNearBottomRef`/`showChatNotice`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts` + `tests/round1-browser.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-063：[P1-Core][D1] `AgentQuestionDock` 受控折叠切换清空用户全部问题答案，提交返回 `true`/`void` 锁死按钮且静默吞错
@@ -1080,7 +1080,7 @@
   - `AgentQuestionDock.tsx:245`：仅检查 `e.nativeEvent.isComposing`，缺失 `composingRef` 与 `e.keyCode === 229` 守卫。
 - **修复方向**：
   - 从重置 `answersById`/`activeIndex` 的 `useEffect` 依赖中移除 `controlledCollapsed`（仅随 `messageId` 重置）；`handleSubmit` 增加同步 `submittingRef`、在 `finally` 安全复位 `submitting` 并对异常透传错误提示；自定义输入框补齐 `composingRef` + `keyCode === 229` IME 守卫；补充单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/AgentQuestionDock.tsx`（移除重置效应对 `controlledCollapsed` 的依赖仅随 `messageId` 重置；新增 `submittingRef` 同步防连击锁、`mountedRef` 保护、`finally` 恒定复位 `submitting` 与 `pushToast` 异常提示；自定义输入补齐 `composingRef` + `keyCode === 229` IME 守卫）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-064：[P1-Core][D4] `SideChatDrawer` 复用实例切会话状态污染与建会话竞态，`sideChatStore` 登出漏清且 4 类输入持久化键切主机互删
@@ -1096,7 +1096,7 @@
 - **修复方向**：
   1. `SideChatDrawer` 按 `mainSession.id` 重置局部状态（含 `!isOpen` 时复位 `resizing`），为 `sendSideMessage` 引入同步 `sendingLockRef` 与 `threadEpochRef`（在 `handleResetSideChat`/切会话时递增并校验所有 `await` 后未过期）；
   2. `sideChatStore` 接入 `subscribeDraftClear` 并在 `reset()` 清理持久化；为 4 类输入 `localStorage` 键增加主机/profile 命名空间隔离（或在远程态禁用破坏本地持久化的全局 `pruneSessions`）；补充回归单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/SideChatDrawer.tsx` + `src/renderer/components/ChatPane.tsx`（切 `mainSession.id` 重置局部态且 `!isOpen` 取消拖拽、`SideChatDrawer` 加 `key={activeSession.id}`；`sendSideMessage` 加同步 `sendingLockRef` 与 `threadEpochRef` 代际校验并在过期后清理孤儿侧聊会话）；`src/renderer/utils/composerHelpers.ts` + `src/renderer/utils/followUpQueueStore.ts` + `src/renderer/utils/promptStashStore.ts` + `src/renderer/utils/sideChatStore.ts` + `src/renderer/hooks/useSessionComposer.ts` + `src/renderer/utils/remoteHostStoreFactory.ts` + `src/renderer/stores/remoteHostStore.ts`（新增向后兼容的主机持久化命名空间 `resolveHostScopedStorageKey`/`setActiveHostStorageNamespace` 隔离 4 类输入 `localStorage` 键，切主机自动重载不互相覆盖删除；`sideChatStore.reset()` 清理持久化并接入 `subscribeDraftClear`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-065：[P1-Core][D1] `ChatPane` `Ctrl+F` 命中工具输出或 Checkpoint 摘要仍折叠不可见，全局搜索跳转与阅读锚点恢复存在竞态错位
@@ -1114,7 +1114,7 @@
   1. 向 `ToolCallsFold`/`ToolCallItemView` 透传活跃搜索词或命中 `callId` 自动展开 `expanded` 与 `outputExpanded`，为 `ChatMessageCard` 的 Checkpoint 增加搜索命中自动展开；
   2. 全局搜索跳转在 `sessionHydratedForId !== activeSessionId` 时等待 `loadSession` 完成后再消费 nonce；
   3. 阅读锚点恢复改在 `scrollToMessageIndex(targetIdx, 'start', onSettled)` 的 `onSettled` 回调中应用 `savedAnchor.topOffsetPx` 并释放 `programmaticScrollRef`；补充单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/ChatPane.tsx`（向 `ChatMessageCard`/`ToolCallsFold`/`ToolCallItemView` 透传 `activeSearchQuery`/`searchHighlightQuery`，命中工具参数/输出/审阅原因自动展开 `expanded` 与 `argsExpanded`/`outputExpanded`，命中 Checkpoint 自动展开 `checkpointOpen`；全局搜索跳转严格等待 `sessionHydratedForId === activeSessionId` 后再消费 `nonce`；阅读锚点恢复改在 `scrollToMessageIndex(targetIdx, 'start', onSettled)` 回调内施加 `savedAnchor.topOffsetPx` 并释放 `programmaticScrollRef`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-066：[P1-Core][D4] 看门狗「强制中止」`handleAbortTurn` 缺异常兜底，审批批量拒绝与看门狗恢复/重试存在跨会话锁污染
@@ -1128,7 +1128,7 @@
   - `denyingAllApprovals`（L2405）、`restartingStalledMode`（L2872）与 `retryingLastPrompt`（L2873）均为单一全局布尔状态，缺同步 `ref` 锁且在切会话时强制清零；会话 A 先结束会在 `finally` 解锁会话 B 的禁用态，且 `showChatNotice`/`isNearBottomRef` 串写至新会话；L5694-5695 与 L5760-5761 在 `await` 后仍读取旧闭包 `activeSession.mode/model`。
 - **修复方向**：
   - 为 `handleAbortTurn` 补 `try/catch` 与错误提示；将 `denyingAllApprovals`/`restartingStalledMode`/`retryingLastPrompt` 改为按 `sessionId` 维护的状态 + `ref` 锁，移除切会话强清逻辑，异步完成后从 store 读取最新 session 并在 `activeSessionIdRef.current === sessionId` 时再操作提示/滚底。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/ChatPane.tsx`（为 `handleAbortTurn` 补 `try/catch` 与错误反馈；将 `denyingAllApprovals`/`restartingStalledMode`/`retryingLastPrompt` 重构为按 `sessionId` 维护的状态 Map + 同步 `ref` 锁并移除切会话强清逻辑；异步完成后从 store 读取最新 session 并在 `activeSessionIdRef.current === sessionId` 时再触发 `showChatNotice`/`isNearBottomRef`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-067：[P1-Core][D5] `chatStoreFactory` 会话缓存与 `attachmentPreviewCache` 缺清理/字节上限及清空代际守卫，长程运行持续涨内存
@@ -1141,7 +1141,7 @@
 - **修复方向**：
   1. 在 `chatStoreFactory` 增加 `evictSessions(removedIds)`（在删会话/prune 时调用）与非活跃会话 `messagesBySession` 有界 LRU 裁剪；
   2. 为 `attachmentPreviewCache` 增加 `cacheEpoch`、近似总字节上限（如 64MB）与 `evictSessionAttachmentPreviews(sessionId)`，并在 `resetAllWorkspaceStores` 与删会话时接入清理；补充回归单测。
-- **修复记录**：待 `R1.F2` 修复。
+- **修复记录**：`R1.F2b` 已修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatStoreFactory.ts`（新增 `evictSessions`/`pruneSessions` 清理全部会话态与闭包 Map/Set，并为非活跃 `messagesBySession` 增加默认 40 会话有界 LRU 淘汰且保护活跃/待审批会话）、`src/renderer/utils/attachmentPreviewCache.ts`（新增 64MB 总字节上限、`blob:` URL `revokeObjectURL` 回收、`cacheEpoch` + `sessionEpochs` 防清缓存/删会话后在途加载回写与 `evictSessionAttachmentPreviews`）、`src/renderer/stores/remoteHostStore.ts` + `src/renderer/components/ChatPane.tsx`（切主机重置调用 `clearSessionAttachmentPreviewCache()`，删会话同步调用 `useChatStore.pruneSessions` 与 `evictSessionAttachmentPreviews`）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
 - **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-068：[P1-NonCore][D7] `ModelPickerPopover` 与 `ComposerPlusMenu`/`PromptComposer` 弹窗键盘 `Enter` 拦截越界
@@ -1155,8 +1155,8 @@
   - `PromptComposer.tsx:1119` 认为点击 `shellRef` 内目标不关闭 `openPopover`，按 `Enter` 发送未 `stopPropagation()` 且 `window` 级监听（`PromptComposer.tsx:1123` 与 `ComposerPlusMenu.tsx:231`）缺 IME 守卫和文本域焦点判断，导致发送消息同时误触发 `+` 菜单项或切权限模式；`ComposerPlusMenu` 的 `highlightIdx` 在 `items` 缩减时亦未同步修正。
 - **修复方向**：
   - `ModelPickerPopover` 仅在焦点位于主列表选项或搜索框时拦截 `Enter`；`PromptComposer` 在 `<textarea>` `onFocus`/`onClick` 关闭 `openPopover`，为 `window` 级监听补 IME 守卫与可编辑区隔离，并随 `items` 修正 `ComposerPlusMenu` 的 `highlightIdx`。
-- **修复记录**：待 `R1.F2` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/ModelPickerPopover.tsx`（根 `Enter` 仅对搜索框与主列表行生效，放行 Portal 子菜单/档位芯片/工具按钮）、`src/renderer/components/ComposerPlusMenu.tsx`（随 `items` 同步修正 `highlightIdx`，`window` 键盘监听补 IME 与可编辑区隔离）、`src/renderer/components/PromptComposer.tsx`（`<textarea>` 聚焦/点击关闭 `openPopover`，模式弹出层 `window` 监听补 IME 与可编辑区隔离）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
+- **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-069：[P1-NonCore][D1] 运行中 Steer 模式未将工作台斜杠命令分流至追问队列，且队列单条模型选择器未解析 `<model>::<effort>`
 
@@ -1169,8 +1169,8 @@
   - `PromptComposer.tsx:3250-3251, 3508-3509` 用 `models.find((m) => m.id === (item.model ?? session.model))` 精确比对而未调用 `resolveSelectedModelOption`，无法匹配带 `::effort` 后缀的 `session.model`，导致思考档 `<select>` 消失且切回「跟随会话模型」时误清空 `item.thoughtLevel`。
 - **修复方向**：
   - Steer 提交前检测 `parseQueuedSlashCommand(value)` 命中工作台命令时强制转入 `onEnqueue?.()`；队列模型面板改用 `resolveSelectedModelOption` 解析基础模型与 `thoughtLevels`。
-- **修复记录**：待 `R1.F2` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/PromptComposer.tsx`（新增 `dispatchSteerOrSlashQueue` 将 Steer 路径命中 `parseQueuedSlashCommand(value)` 的工作台命令自动分流至 `onEnqueue`；队列单条模型面板改用 `resolveSelectedModelOption` 解析 `<model>::<effort>` 恢复 Codex 思考档下拉并避免误清）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
+- **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-070：[P1-NonCore][D4] `SwitchEngineModal` 确认/提交与 `ChatPane` 分叉/导出缺少并发防重入与跨会话守卫
 
@@ -1183,8 +1183,8 @@
   - `ChatPane.tsx:6402, 6411` 分叉缺同步 `forkingRef` 锁且异步结束后无条件 `selectSession` 强切走用户当前会话；L6115-6139 导出无并发锁可弹出重复原生保存窗，且 `showChatNotice` 泄漏至新会话。
 - **修复方向**：
   - 分别为重新生成、切引擎提交、分叉与导出补齐同步防重入锁与会话/开窗状态守卫，并在关窗后错误改走 `pushToast`。
-- **修复记录**：待 `R1.F2` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/components/SwitchEngineModal.tsx`（补齐 `regeneratingRef`/`submittingRef`/`openRef`/`sessionIdRef` 并发与过期守卫，关窗后异常改走 `pushToast`）、`src/renderer/components/ChatPane.tsx`（`handleEngineSwitched` 在刷新切会话后再关窗；`handleExport` 加 `exportingRef` 锁与跨会话通知分流；`handleForkFromMessage` 加 `forkingRef` 锁且切离原会话后不强切当前视图）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
+- **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-071：[P1-NonCore][D5] `extractThinkingPreview` 流式思考期 $O(N^2)$ 全文分割退化，`followUpQueueStore` 延迟标记 `observedRunningSessions` 遗留脏态
 
@@ -1197,8 +1197,8 @@
   - `followUpQueueStore.ts:817` 在 `await deps.sendQueuedPrompt` 之后才 `observedRunningSessions.add(sessionId)`，会在空闲会话上写回脏运行态，导致后续 `interruptAndSendItem`（L1021）对空闲会话误调 `abortTurn`。
 - **修复方向**：
   - `extractThinkingPreview` 改为从末尾反向扫描截取最后一条非空行（均摊 $O(1)$）；`dispatchQueuedItem` 改为发送前预标记运行态（失败则删除）或仅在 `deps.isSessionSending(sessionId)` 仍为真时标记。
-- **修复记录**：待 `R1.F2` 评估顺手修复。
-- **独立复审结论**：待复审。
+- **修复记录**：`R1.F2b` 已顺手修复（置 `fixed-pending-verify`）。变更文件：`src/renderer/utils/chatProcessSummary.ts`（`extractThinkingPreview` 改为末尾反向行扫描，由 $O(N^2)$ 降至均摊 $O(1)$）、`src/renderer/utils/followUpQueueStore.ts`（`dispatchQueuedItem` 发送前预标记 `observedRunningSessions` 并在失败/异常时清理，杜绝快回合完成残留脏运行态）；回归测试：`tests/r1-f2b-renderer-chat-composer-fixes.test.ts`。
+- **独立复审结论**：待 `R1.V2` 复审。
 
 ### RV-072：[P2][D7] 对话中栏组件次级交互与状态卫生汇总（`SideChatDrawer`、`PromptComposer`、`ChatPane`、`AgentQuestionDock`、`TurnMinimapRail`、`ComposerCompletionPopup`）
 

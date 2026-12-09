@@ -45,6 +45,7 @@ export interface RemoteHostStoreDeps {
     autoConnect: boolean
   }) => ManagedRemoteWsClient
   exchangePairing?: (input: ExchangePairingInput) => Promise<PairExchangeResponse>
+  onHostNamespaceChange?: (namespace: string) => void
   resetWorkspaceStores: () => void
   bootstrapWorkspace: () => Promise<void>
   refreshWorkspace: () => Promise<void>
@@ -374,6 +375,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           persistProfiles(updatedProfiles)
 
           deps.setActiveTransport(ws, 'remote-ws')
+          deps.onHostNamespaceChange?.(`remote:${profile.id}`)
           deps.resetWorkspaceStores()
           switchedToRemote = true
 
@@ -419,6 +421,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           if (switchedToRemote && deps.hasLocalIpc()) {
             // Roll back transport and stores cleanly to local IPC so workspace is never stuck on a disposed WS
             deps.setActiveTransport(deps.localTransport, 'local-ipc')
+            deps.onHostNamespaceChange?.('')
             deps.resetWorkspaceStores()
             set({
               mode: 'local-ipc',
@@ -470,6 +473,7 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
         const gen = ++switchGen
         detachActiveWs()
         deps.setActiveTransport(deps.localTransport, 'local-ipc')
+        deps.onHostNamespaceChange?.('')
         deps.resetWorkspaceStores()
         set({
           mode: 'local-ipc',

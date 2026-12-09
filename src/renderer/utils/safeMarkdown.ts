@@ -339,39 +339,72 @@ function decodeBasicHtmlEntities(input: string): string {
   })
 }
 
-function isSafeHref(href: string | null | undefined): boolean {
+const STRICT_URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
+const WINDOWS_DRIVE_HREF_RE = /^[a-z]:[\\/]/i
+const ALLOWED_LOCAL_FILE_URL_RE = /^file:\/\/(?:localhost)?\/(?![\\/])/i
+const FORBIDDEN_NETWORK_PREFIX_RE = /^(?:\/\/|\\\\|\/\\|\\\/)/
+
+export function isSafeHref(href: string | null | undefined): boolean {
   if (!href) return false
   const trimmed = href.trim()
   if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false
 
-  const checkScheme = (candidate: string): boolean => {
-    const compact = candidate.replace(/[\u0000-\u0020]+/g, '').toLowerCase()
-    if (
-      compact.startsWith('javascript:') ||
-      compact.startsWith('vbscript:') ||
-      compact.startsWith('data:') ||
-      compact.startsWith('blob:') ||
-      compact.startsWith('about:') ||
-      compact.startsWith('chrome:')
-    ) {
+  const checkCandidate = (candidate: string): boolean => {
+    const raw = candidate.trim()
+    if (!raw) return false
+    const compact = raw.replace(/[\u0000-\u0020]+/g, '')
+    if (!compact) return false
+    const lowerCompact = compact.toLowerCase()
+
+    // 1. In-page anchor
+    if (raw.startsWith('#') && compact.startsWith('#')) {
+      return true
+    }
+
+    // 2. Reject UNC / protocol-relative / slash-backslash network path variants (//, \\, /\, \/)
+    if (FORBIDDEN_NETWORK_PREFIX_RE.test(raw) || FORBIDDEN_NETWORK_PREFIX_RE.test(compact)) {
       return false
     }
-    // Block UNC paths and remote file:// hosts
-    if (
-      compact.startsWith('\\\\') ||
-      compact.startsWith('//') ||
-      (compact.startsWith('file://') && !/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(compact))
-    ) {
+
+    // 3. Explicit protocol allowlist: http://, https://, mailto:, canonical local file:/// or file://localhost/
+    if (/^https?:\/\//i.test(lowerCompact)) {
+      return /^https?:\/\//i.test(raw)
+    }
+    if (lowerCompact.startsWith('mailto:')) {
+      return /^mailto:/i.test(raw)
+    }
+    if (lowerCompact.startsWith('file:')) {
+      // Strictly reject single-slash file:/, remote file://host/, and file://// UNC forms
+      return ALLOWED_LOCAL_FILE_URL_RE.test(lowerCompact) && ALLOWED_LOCAL_FILE_URL_RE.test(raw)
+    }
+
+    // 4. Windows absolute drive path (e.g. C:\dir\file.ts or E:/apps/a.md)
+    if (WINDOWS_DRIVE_HREF_RE.test(compact)) {
+      return WINDOWS_DRIVE_HREF_RE.test(raw)
+    }
+
+    // 5. Reject any other URI scheme (javascript:, vbscript:, data:, blob:, about:, chrome:, ms-msdt:, search-ms:, smb:, etc.)
+    const firstDelimiterIdx = compact.search(/[\\/?#]/)
+    const headBeforeDelimiter =
+      firstDelimiterIdx >= 0 ? compact.slice(0, firstDelimiterIdx) : compact
+    if (STRICT_URI_SCHEME_RE.test(headBeforeDelimiter) || STRICT_URI_SCHEME_RE.test(compact)) {
       return false
     }
+    if (headBeforeDelimiter.includes(':')) {
+      return false
+    }
+
+    // 6. Schemeless workspace relative path
     return true
   }
 
   const entityDecoded = decodeBasicHtmlEntities(trimmed)
-  if (!checkScheme(trimmed) || !checkScheme(entityDecoded)) return false
+  if (!checkCandidate(trimmed) || !checkCandidate(entityDecoded)) return false
   try {
     const uriDecoded = decodeURIComponent(entityDecoded.replace(/%(?![0-9a-f]{2})/gi, '%25'))
-    if (!checkScheme(uriDecoded) || !checkScheme(decodeBasicHtmlEntities(uriDecoded))) return false
+    if (!checkCandidate(uriDecoded) || !checkCandidate(decodeBasicHtmlEntities(uriDecoded))) {
+      return false
+    }
   } catch {
     return false
   }
@@ -722,10 +755,12 @@ export function resolveInlineCodeFileRef(
   if (!baseName) return null
   const lowerBase = baseName.toLowerCase()
 
+  const safeCandidateHref = !hasPathSep && trimmed.includes(':') ? `./${trimmed}` : trimmed
+
   if (INLINE_CODE_DOTFILES.has(lowerBase) || EXTENSIONLESS_FILE_NAMES.has(lowerBase)) {
-    if (!isSafeHref(trimmed)) return null
-    const meta = resolveMarkdownFileLinkMeta(trimmed)
-    return meta ? { href: trimmed, meta } : null
+    if (!isSafeHref(safeCandidateHref)) return null
+    const meta = resolveMarkdownFileLinkMeta(safeCandidateHref)
+    return meta ? { href: safeCandidateHref, meta } : null
   }
 
   const dotIdx = lowerBase.lastIndexOf('.')
@@ -744,9 +779,9 @@ export function resolveInlineCodeFileRef(
     if (ext.length === 1 && stem.length < 2) return null
   }
 
-  if (!isSafeHref(trimmed)) return null
-  const meta = resolveMarkdownFileLinkMeta(trimmed)
-  return meta ? { href: trimmed, meta } : null
+  if (!isSafeHref(safeCandidateHref)) return null
+  const meta = resolveMarkdownFileLinkMeta(safeCandidateHref)
+  return meta ? { href: safeCandidateHref, meta } : null
 }
 
 interface ParsedGfmAlert {

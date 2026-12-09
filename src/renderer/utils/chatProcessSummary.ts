@@ -47,14 +47,26 @@ export function extractThinkingPreview(
   thinking: string,
   maxChars = DEFAULT_THINKING_PREVIEW_CHARS
 ): string {
-  const lines = thinking
-    .split(/\r\n|\n/)
-    .map((line) => collapseWhitespace(line.replace(/^[#>*\-\d.\s]+/, '')))
-    .filter(Boolean)
-
-  if (lines.length === 0) return ''
-  const latest = lines[lines.length - 1]
-  return truncateText(latest, maxChars)
+  if (!thinking) return ''
+  let end = thinking.length
+  while (end > 0) {
+    const nlIdx = thinking.lastIndexOf('\n', end - 1)
+    let lineEnd = end
+    if (lineEnd > nlIdx + 1 && thinking.charCodeAt(lineEnd - 1) === 13) {
+      lineEnd -= 1
+    }
+    const start = nlIdx + 1
+    if (lineEnd > start) {
+      const rawLine = thinking.slice(start, lineEnd)
+      const cleaned = collapseWhitespace(rawLine.replace(/^[#>*\-\d.\s]+/, ''))
+      if (cleaned) {
+        return truncateText(cleaned, maxChars)
+      }
+    }
+    if (nlIdx < 0) break
+    end = nlIdx
+  }
+  return ''
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   Send,
   Sparkles
 } from 'lucide-react'
+import { pushToast } from '../stores/toastStore'
 import {
   createEmptyDraftAnswer,
   extractStructuredQuestionAnswers,
@@ -54,6 +55,11 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
   const [submitting, setSubmitting] = useState(false)
   const customInputRef = useRef<HTMLInputElement | null>(null)
   const advanceTimerRef = useRef<number | null>(null)
+  const submittingRef = useRef(false)
+  const composingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const controlledCollapsedRef = useRef(controlledCollapsed)
+  controlledCollapsedRef.current = controlledCollapsed
 
   const collapsed = controlledCollapsed ?? internalCollapsed
   const setCollapsed = (next: boolean) => {
@@ -63,22 +69,26 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
     onCollapsedChange?.(next)
   }
 
-  // Reset local interaction state whenever a new question message becomes active
+  // Reset local interaction state ONLY when a new question message becomes active
+  // (never clear user answers when toggling controlled collapsed state)
   useEffect(() => {
     setActiveIndex(0)
     setAnswersById({})
+    submittingRef.current = false
     setSubmitting(false)
-    if (controlledCollapsed === undefined) {
+    if (controlledCollapsedRef.current === undefined) {
       setInternalCollapsed(false)
     }
     if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current)
       advanceTimerRef.current = null
     }
-  }, [messageId, controlledCollapsed])
+  }, [messageId])
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current)
       }
@@ -222,27 +232,40 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
   }
 
   const handleSubmit = async () => {
-    if (isBusy) return
+    if (isBusy || submittingRef.current) return
     const prompt = formatQuestionAnswersPrompt(questions, answersById)
     if (!prompt) return
+    submittingRef.current = true
     setSubmitting(true)
     try {
-      const ok = onSubmitStructuredAnswers
-        ? await onSubmitStructuredAnswers(
+      await (onSubmitStructuredAnswers
+        ? onSubmitStructuredAnswers(
             extractStructuredQuestionAnswers(questions, answersById),
             prompt
           )
-        : await onSubmitAnswers(prompt)
-      if (ok === false) {
+        : onSubmitAnswers(prompt))
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        message: `提交待确认问题失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      submittingRef.current = false
+      if (mountedRef.current) {
         setSubmitting(false)
       }
-    } catch {
-      setSubmitting(false)
     }
   }
 
   const handleCustomInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+    if (
+      e.key !== 'Enter' ||
+      composingRef.current ||
+      e.nativeEvent.isComposing ||
+      e.keyCode === 229
+    ) {
+      return
+    }
     e.preventDefault()
     if (!activeAnswer.customText.trim()) return
     if (questions.length > 1) {
@@ -474,6 +497,15 @@ export const AgentQuestionDock: React.FC<AgentQuestionDockProps> = ({
                       if (!activeAnswer.customEnabled) {
                         handleActivateCustom(activeQuestion)
                       }
+                    }}
+                    onCompositionStart={() => {
+                      composingRef.current = true
+                    }}
+                    onCompositionEnd={() => {
+                      composingRef.current = false
+                    }}
+                    onBlur={() => {
+                      composingRef.current = false
                     }}
                     onChange={(e) => handleCustomTextChange(activeQuestion, e.target.value)}
                     onKeyDown={handleCustomInputKeyDown}

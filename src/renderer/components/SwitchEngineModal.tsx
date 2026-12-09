@@ -20,6 +20,7 @@ import type {
   Session,
   SwitchSessionEngineResult
 } from '@shared/types'
+import { pushToast } from '../stores/toastStore'
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { transport } from '../transport/ElectronIpcTransport'
@@ -87,13 +88,27 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
     sessionId: null
   })
   const closingConfirmRef = useRef(false)
+  const regeneratingRef = useRef(false)
+  const submittingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  const sessionIdRef = useRef(session.id)
   const promptComposingRef = useRef(false)
   const sessionModeRef = useRef(session.mode)
   const canUseAutoModeRef = useRef(caps.canUseAutoMode)
   const canUseTurboModeRef = useRef(caps.canUseTurboMode)
+  openRef.current = open
+  sessionIdRef.current = session.id
   sessionModeRef.current = session.mode
   canUseAutoModeRef.current = caps.canUseAutoMode
   canUseTurboModeRef.current = caps.canUseTurboMode
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const dedupedModels = useMemo(() => {
     const seen = new Set<string>()
@@ -200,25 +215,40 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   )
 
   const handleRegenerate = async () => {
-    if (loading || submitting) return
-    if (isHandoffDirty) {
-      const confirmed = await confirmAction({
-        title: '重新生成交接摘要',
-        message: '你已手动修改过交接包内容，重新生成将覆盖当前编辑，是否继续？',
-        confirmLabel: '覆盖并重新生成',
-        cancelLabel: '保留当前编辑',
-        tone: 'danger'
-      })
-      if (!confirmed) return
+    if (loading || submitting || regeneratingRef.current || submittingRef.current) return
+    const capturedSessionId = session.id
+    regeneratingRef.current = true
+    try {
+      if (isHandoffDirty) {
+        const confirmed = await confirmAction({
+          title: '重新生成交接摘要',
+          message: '你已手动修改过交接包内容，重新生成将覆盖当前编辑，是否继续？',
+          confirmLabel: '覆盖并重新生成',
+          cancelLabel: '保留当前编辑',
+          tone: 'danger'
+        })
+        if (
+          !confirmed ||
+          !mountedRef.current ||
+          !openRef.current ||
+          sessionIdRef.current !== capturedSessionId
+        ) {
+          return
+        }
+      }
+      await loadPreview()
+    } finally {
+      regeneratingRef.current = false
     }
-    await loadPreview()
   }
 
   const handleConfirm = async () => {
+    if (loading || submitting || submittingRef.current) return
     if (!handoffMarkdown.trim()) {
       setError('交接包正文不能为空')
       return
     }
+    submittingRef.current = true
     setSubmitting(true)
     setError(null)
     try {
@@ -238,9 +268,20 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
         autoSend
       })
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      if (mountedRef.current && openRef.current) {
+        setError(message)
+      } else {
+        pushToast({
+          tone: 'error',
+          message: `切换引擎后续处理失败：${message}`
+        })
+      }
     } finally {
-      setSubmitting(false)
+      submittingRef.current = false
+      if (mountedRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 

@@ -210,6 +210,33 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const composingRef = useRef(false)
   const dragRef = useRef<{ startX: number; startWidth: number; lastWidth: number } | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const sendingLockRef = useRef(false)
+  const threadEpochRef = useRef(0)
+  const activeMainSessionIdRef = useRef(mainSession.id)
+  activeMainSessionIdRef.current = mainSession.id
+
+  // Reset per-session transient UI state when switching main sessions without remounting
+  useEffect(() => {
+    threadEpochRef.current += 1
+    sendingLockRef.current = false
+    dragRef.current = null
+    setCreatingSession(false)
+    setOpeningSideReview(false)
+    setPromoting(false)
+    setResizing(false)
+    setCopiedMsgId(null)
+    setLocalError(null)
+    setExpandedThinkingIds({})
+    setExpandedToolsIds({})
+  }, [mainSession.id])
+
+  // Cancel any active left-edge drag when drawer closes
+  useEffect(() => {
+    if (!isOpen && resizing) {
+      dragRef.current = null
+      setResizing(false)
+    }
+  }, [isOpen, resizing])
 
   useEffect(() => {
     return () => {
@@ -332,23 +359,31 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
 
   const sendSideMessage = useCallback(
     async (overrideText?: string, opts?: { forceMode?: UnifiedMode }) => {
-      if (isSending || creatingSession) return
+      if (isSending || creatingSession || sendingLockRef.current) return
+      const targetMainSessionId = mainSession.id
+      const startEpoch = threadEpochRef.current
+      const isStale = () =>
+        threadEpochRef.current !== startEpoch ||
+        activeMainSessionIdRef.current !== targetMainSessionId
+
       const effectiveMode: UnifiedMode = opts?.forceMode ?? mode
-      if (opts?.forceMode && opts.forceMode !== mode) {
-        setMode(mainSession.id, opts.forceMode)
-      }
       const rawUserText = overrideText !== undefined ? overrideText : draft
       const currentQuotes = [...quotes]
       const composedPrompt = composePromptWithQuotes(currentQuotes, rawUserText)
       if (!composedPrompt.trim()) return
 
+      sendingLockRef.current = true
+      if (opts?.forceMode && opts.forceMode !== mode) {
+        setMode(targetMainSessionId, opts.forceMode)
+      }
+
       setLocalError(null)
       const prevDraft = draft
       if (overrideText === undefined) {
-        setDraft(mainSession.id, '')
+        setDraft(targetMainSessionId, '')
       }
       if (currentQuotes.length > 0) {
-        clearQuotes(mainSession.id)
+        clearQuotes(targetMainSessionId)
       }
 
       let targetSideSessionId = sideSessionId
@@ -367,7 +402,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
 
           if (forkAnchorId) {
             const forked = await transport.forkSessionFromMessage({
-              sourceSessionId: mainSession.id,
+              sourceSessionId: targetMainSessionId,
               upToMessageId: forkAnchorId,
               title: suggestedTitle,
               mode: effectiveMode
@@ -385,16 +420,36 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
             copiedPrefixCount = 0
           }
 
+          if (isStale()) {
+            void transport
+              .deleteSession(createdSession.id)
+              .then(() => refreshWorkspace())
+              .catch(() => undefined)
+            return
+          }
+
           await transport.updateSession(createdSession.id, {
             tags: [SIDE_CHAT_SESSION_TAG]
           })
-          bindSideSession(mainSession.id, createdSession.id, copiedPrefixCount, effectiveMode)
+
+          if (isStale()) {
+            void transport
+              .deleteSession(createdSession.id)
+              .then(() => refreshWorkspace())
+              .catch(() => undefined)
+            return
+          }
+
+          bindSideSession(targetMainSessionId, createdSession.id, copiedPrefixCount, effectiveMode)
           targetSideSessionId = createdSession.id
           await refreshWorkspace()
+          if (isStale()) return
           await loadSession(createdSession.id)
+          if (isStale()) return
           setCreatingSession(false)
         } else if (opts?.forceMode && sideSession && sideSession.mode !== opts.forceMode) {
           await setSessionMode(targetSideSessionId, opts.forceMode)
+          if (isStale()) return
         }
 
         const ok = await sendPrompt({
@@ -404,23 +459,30 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           model: sideSession?.model ?? mainSession.model
         })
 
-        if (!ok) {
+        if (!ok && !isStale()) {
           if (overrideText === undefined) {
-            setDraft(mainSession.id, prevDraft)
+            setDraft(targetMainSessionId, prevDraft)
           }
           for (const q of currentQuotes) {
-            useSideChatStore.getState().addQuote(mainSession.id, q)
+            useSideChatStore.getState().addQuote(targetMainSessionId, q)
           }
         }
       } catch (err) {
-        setCreatingSession(false)
-        const msg = err instanceof Error ? err.message : String(err)
-        setLocalError(msg)
-        if (overrideText === undefined) {
-          setDraft(mainSession.id, prevDraft)
+        if (!isStale()) {
+          setCreatingSession(false)
+          const msg = err instanceof Error ? err.message : String(err)
+          setLocalError(msg)
+          if (overrideText === undefined) {
+            setDraft(targetMainSessionId, prevDraft)
+          }
+          for (const q of currentQuotes) {
+            useSideChatStore.getState().addQuote(targetMainSessionId, q)
+          }
         }
-        for (const q of currentQuotes) {
-          useSideChatStore.getState().addQuote(mainSession.id, q)
+      } finally {
+        sendingLockRef.current = false
+        if (!isStale()) {
+          setCreatingSession(false)
         }
       }
     },
@@ -473,6 +535,11 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   ])
 
   const handleResetSideChat = useCallback(async () => {
+    const targetMainSessionId = mainSession.id
+    threadEpochRef.current += 1
+    sendingLockRef.current = false
+    setCreatingSession(false)
+    setLocalError(null)
     const oldSessionId = sideSessionId
     const oldSession = sideSession
     if (oldSessionId && isSending) {
@@ -482,8 +549,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
         // Proceed with reset even if abort already settled
       }
     }
-    setLocalError(null)
-    resetThread(mainSession.id, { keepOpen: true })
+    resetThread(targetMainSessionId, { keepOpen: true })
     if (oldSessionId && (!oldSession || isSideChatSession(oldSession))) {
       void transport
         .deleteSession(oldSessionId)

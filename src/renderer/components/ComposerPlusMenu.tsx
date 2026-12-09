@@ -228,7 +228,27 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
   const [highlightIdx, setHighlightIdx] = useState(() => items.findIndex((i) => !i.disabled))
 
   useEffect(() => {
+    setHighlightIdx((prev) => {
+      if (prev >= 0 && prev < items.length && !items[prev]?.disabled) {
+        return prev
+      }
+      return items.findIndex((i) => !i.disabled)
+    })
+  }, [items])
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         const dir = e.key === 'ArrowDown' ? 1 : -1
@@ -242,11 +262,11 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
           }
           return -1
         })
-      } else if (e.key === 'Enter') {
-        const target = items[highlightIdx]
-        if (target && !target.disabled) {
+      } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const targetItem = items[highlightIdx]
+        if (targetItem && !targetItem.disabled) {
           e.preventDefault()
-          target.onSelect()
+          targetItem.onSelect()
         }
       }
     }
