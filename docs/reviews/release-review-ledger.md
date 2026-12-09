@@ -8,11 +8,11 @@
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
 | `Open P0` | 11 | 必须 `= 0` |
-| `Open P1-Core` | 40 | 必须 `= 0` |
+| `Open P1-Core` | 47 | 必须 `= 0` |
 | `fixed-pending-verify`（待独立复审） | 0 | 必须 `= 0` |
-| `Open P1-NonCore` | 9 | 优先清零 |
+| `Open P1-NonCore` | 11 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
-| `deferred-p2` | 13 | 不阻断发布 |
+| `deferred-p2` | 14 | 不阻断发布 |
 | `verified-closed`（已独立复审关闭） | 0 | — |
 
 ## 二、全仓源码审查覆盖进度（Round 1）
@@ -24,7 +24,7 @@
 | `R1.3` | `src/core/{diff,vcs,gateway,approval,handoff,plugins,ide,analytics,files,utils,terminal,ttl,export,compact}` | Done | 15 | [handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md](../handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md) |
 | `R1.4` | `src/renderer/{App,main,index.html,transport,stores,hooks}`、壳层/左栏/全局原语与对应 `utils/` | Done | 10 | [handoff/R1.4-renderer-shell-transport-stores-sidebar-audit.md](../handoff/R1.4-renderer-shell-transport-stores-sidebar-audit.md) |
 | `R1.5` | `src/renderer/components/` 对话中栏/输入/编排/切引擎/大纲与对应 `utils/` | Done | 16 | [handoff/R1.5-renderer-chat-composer-streaming-audit.md](../handoff/R1.5-renderer-chat-composer-streaming-audit.md) |
-| `R1.6` | `src/renderer/components/` 右栏工作台/CM6 Diff/VCS/终端与对应 `utils/` | Pending | 0 | — |
+| `R1.6` | `src/renderer/components/` 右栏工作台/CM6 Diff/VCS/终端与对应 `utils/` | Done | 10 | [handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md](../handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md) |
 | `R1.7` | `src/renderer/components/` 设置/插件/报表/导入/远端、`mobile/`、`styles.css` 与 `tests/` 覆盖抽审 | Pending | 0 | — |
 
 ## 三、缺陷总表（全局递增编号 `RV-001` 起）
@@ -106,6 +106,16 @@
 | `RV-071` | `P1-NonCore` | `D5` | `R1.5` | `src/renderer/utils/chatProcessSummary.ts:46-58`; `src/renderer/utils/followUpQueueStore.ts:813-818,951-955,1020-1026` | `extractThinkingPreview` 在流式思考期每 delta 全量分割正则清洗形成 $O(N^2)$ 性能退化；`followUpQueueStore` `observedRunningSessions` 在 `await` 后标记可遗留脏运行态 | `open` | `R1` | — | — | — |
 | `RV-072` | `P2` | `D7` | `R1.5` | `src/renderer/components/{SideChatDrawer,PromptComposer,ChatPane,AgentQuestionDock,TurnMinimapRail,ComposerCompletionPopup}.tsx` | 对话中栏组件次级交互与状态卫生汇总（侧聊模式失败未回滚/转主提前清线程、暂存箱恢复未禁暂存中、代码块双击永久改文案、外链图灯箱复制必败、`AgentQuestionDock` updater 内定时、`TurnMinimapRail` Esc 冒泡等） | `deferred-p2` | `R1` | — | — | — |
 | `RV-073` | `P2` | `D1` | `R1.5` | `src/renderer/utils/{safeMarkdown,markdownLinkHelpers,contextBreakdownHelpers,chatPaneHelpers,outputTrim,virtualList,sideChatStore,followUpQueueStore,agentQuestionHelpers,composerCompletionHelpers,composerHelpers}.ts` | 对话辅助工具边界与防御卫生汇总（含 `%` 中文路径解码与 `codespan` `&` 双重转义、`contextRatio<=0.6` 预警反超、`aborted` 重试漏判 `hasSteps`、`sideChatStore` 淘汰序、队列编辑丢非内置斜杠标志、越界选项校验与 Codex 同名 `$skill` 隐藏等） | `deferred-p2` | `R1` | — | — | — |
+| `RV-074` | `P1-Core` | `D7` | `R1.6` | `src/renderer/components/TerminalPanel.tsx:131-134,193-217,402,442,683-701,735-738,934-973,1156-1179,1319-1332`; `src/renderer/components/RightWorkbench.tsx:3742-3758` | 隐藏保活 `TerminalPanel` 未按 `visible` 释放 `modalEscapeStack` 劫持全局 `Esc` 并致全工作台 Diff/预览/VCS 快捷键失灵；存在已销毁 xterm 异步访问、PTY 写/缩放未捕获拒绝、监听无异常隔离与并发建/关/重启缺锁 | `open` | `R1` | — | — | — |
+| `RV-075` | `P1-Core` | `D4` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1088-1092,1246-1333,3048,3106,3174`; `src/renderer/components/CodeMirrorDiffView.tsx:459,619-627,708-741` | `RightWorkbench` 对 `CodeMirrorDiffView` 与 `ReadOnlyCodePreview` 仅以无项目前缀的 `activeTab.id` 作为 React `key`，跨项目切换同名文件串用滚动位、未保存批注草稿（保存串项目）与查找/跳行态 | `open` | `R1` | — | — | — |
+| `RV-076` | `P1-Core` | `D1` | `R1.6` | `src/renderer/components/CodeMirrorDiffView.tsx:646-656,1011-1032,1295-1314,1344-1398,1474-1544,2180-2189,2236-2251,2759-2772`; `src/renderer/components/RightWorkbench.tsx:1426-1446` | `CodeMirrorDiffView` 批注编辑每键重推 `modalEscapeStack` 抢焦点且 IME `Esc` 冒泡清空草稿，折叠隐藏/批注弹窗态仍拦截 `F7`/`Ctrl+PageDown`，高危确认操作缺并发锁与过期闭包守卫，搜索更新器内调 `editorView.dispatch` | `open` | `R1` | — | — | — |
+| `RV-077` | `P1-Core` | `D4` | `R1.6` | `src/renderer/utils/diffReviewCommentsStore.ts:4,184,236-349,368-372`; `src/renderer/components/RightWorkbench.tsx:633-644,2034-2111,2945-2954`; `src/renderer/components/CodeMirrorDiffView.tsx:743-767,1820-1830`; `src/renderer/components/DetachedWorkbenchShell.tsx:66-116` | Diff 审阅批注跨窗 `insert` 未待主窗落盘即先删草稿且双窗无合并覆写 `localStorage`，同窗入队即判成功并缺并发锁/异常捕获（文件树/Hub 双击双发），无主机隔离/登出清理且「清空全部」无确认 | `open` | `R1` | — | — | — |
+| `RV-078` | `P1-Core` | `D4` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1999-2006,2127-2173,2416-2492` | `RightWorkbench` 按需恢复 `rehydrateDiffTab`/`rehydratePreviewTab` 因 `validProjectSessionIds` 随任意会话更新重建而反复清空错误重触发请求风暴，且实时 Diff 自动刷新缺卸载/切会话取消守卫与外层 `.catch()` | `open` | `R1` | — | — | — |
+| `RV-079` | `P1-Core` | `D3` | `R1.6` | `src/renderer/components/VcsPanel.tsx:1055-1154,1361-1375,1588`; `src/renderer/components/CodeMirrorDiffView.tsx:1432,2731` | `VcsPanel` 批量 Undo 在首项缺 `trashPath` 时直接抛错阻断后续有效备份恢复，提交/回撤/撤销缺同步并发锁与卸载守卫，Undo 按钮未受远端 `canDiscardOrRevert` 策略门禁，提交框缺 `keyCode===229` IME 守卫 | `open` | `R1` | — | — | — |
+| `RV-080` | `P1-Core` | `D6` | `R1.6` | `src/renderer/utils/codeMirrorShared.ts:10-17,76-86`; `src/renderer/components/CodeMirrorDiffView.tsx:590-598,956-985`; `src/renderer/components/RightWorkbench.tsx:1228-1235,1349-1364` | `codeMirrorShared.normalizeDocNewlines` 未规范化独立 `\r`，导致含 `\r` 文件在 CM6 Diff/预览中每次渲染反复触发伪增量替换与滚动跳动，且 `findTextMatchesInDoc`/`totalDocLines` 漏计行数致跳行错位 | `open` | `R1` | — | — | — |
+| `RV-081` | `P1-NonCore` | `D1` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:1145-1183,1216-1222,1368-1423,1719-1735` | `ReadOnlyCodePreview` 从 Markdown 渲染/CSV 表格态跳行切回源码态遗漏行高亮脉冲且切换模式残留 `findOpen`，预览内 Markdown 相对链接按项目根而非当前文档目录解析并静默吞错 | `open` | `R1` | — | — | — |
+| `RV-082` | `P1-NonCore` | `D7` | `R1.6` | `src/renderer/components/RightWorkbench.tsx:421-427,2845-2865,2973-2977,3069-3080,3112-3117,3181-3186,3195-3200`; `src/renderer/components/VcsPanel.tsx:1546-1551,1770-1775` | `RightWorkbench` 与 `VcsPanel` 多处打开预览/Diff 与刷新目录树调用缺 `.catch()` 错误反馈，文件被删或断网时产生未处理 Promise Rejection 且无 Toast 提示 | `open` | `R1` | — | — | — |
+| `RV-083` | `P2` | `D5` | `R1.6` | `src/renderer/components/{RightWorkbench,VcsPanel,CodeMirrorDiffView}.tsx`; `src/renderer/utils/{codeMirrorShared,diffTabLru}.ts` | 右栏工作台次级性能与边界卫生汇总（`mountedTerminalProjectIds` 无上限、`vcsInitLoadedRef` 不重置、展开全部确认旧闭包、`ReadOnlyCodePreview` 非源码态预建隐藏 CM6、本文件批注条文案歧义、Unicode 长度变体查找偏移与 patch 空上下文行计数） | `deferred-p2` | `R1` | — | — | — |
 
 ## 四、缺陷详情与复审证据记录
 
@@ -1181,4 +1191,159 @@
   8. `composerCompletionHelpers.ts:24, 65, 539-544` & `composerHelpers.ts:633-634, 666, 671`：`caret=NaN` 索引传播异常；Codex `/` 面板按裸名去重隐藏同名 `$skill`。
 - **修复方向**：发布后或收口余量阶段按需逐项精修。
 - **修复记录**：`deferred-p2`（低频边界防御卫生汇总，不阻断发版）。
+- **独立复审结论**：—
+
+### RV-074：[P1-Core][D7] 隐藏保活 `TerminalPanel` 未按 `visible` 释放 `modalEscapeStack` 劫持全工作台快捷键，且存在已销毁 xterm 访问、PTY 未捕获拒绝与并发缺锁
+
+- **位置**：`src/renderer/components/TerminalPanel.tsx:131-134, 193-217, 402, 442, 683-701, 735-738, 869-882, 934-973, 1156-1179, 1319-1332`（联动 `src/renderer/components/RightWorkbench.tsx:3742-3758`）
+- **触发条件**：
+  1. 在右侧终端标签按 `Ctrl+F` 打开终端搜索条，不关闭搜索条直接切换至 Diff / 文件树 / VCS 标签、切换项目或折叠右侧工作台；
+  2. 剪贴板异步读写返回前终端已关闭/卸载，或远端断链/PTY 刚退出瞬间触发终端输入与 `ResizeObserver` 自适应缩放；
+  3. 快速双击「新建」「重启」「关闭」终端按钮，或在重命名输入框按 `Escape` 取消。
+- **实际后果与源码证据**：
+  - `RightWorkbench.tsx:3742-3758` 对所有访问过的项目永久保活挂载 `<TerminalPanel visible={isWorkbenchVisible && isTerminalVisible} />`；但 `TerminalPanel.tsx:735-738` 的 `useEffect` 仅判断 `if (!searchOpen) return`，未纳入 `visible` 条件。隐藏态终端仍将回调长期留在全局 `modalEscapeStack` 中，既劫持全应用 `Esc`，更直接导致 `CodeMirrorDiffView.tsx:320`、`ReadOnlyCodePreview`（`RightWorkbench.tsx:1527`）与 `RightWorkbench.tsx:2207` 的 `getModalEscapeStackSize() > ownLayers` 恒判存在阻塞弹窗，**令整个工作台的 `Ctrl+Z`（Diff Undo）、`Alt+Enter`/`Alt+Backspace`、`F7`、`Tab`、`Ctrl+F`/`Ctrl+G`、`Ctrl+W`/`Ctrl+Tab` 快捷键全盘瘫痪**。
+  - `TerminalPanel.tsx:196-216`：`copySelection` 与 `pasteClipboard` 异步返回后未核对 `xtermRef.current === term`，对已销毁 xterm 调用 `clearSelection()`/`paste()` 抛错（`copySelection` 缺 `.catch`）；L402 `transport.resizeTerminal` 与 L442 `transport.writeTerminal` 均无 `.catch(() => {})`，断链/退出瞬间触发大量未处理 Promise Rejection；L131-134 `dispatchGlobalTerminalEvent` 未做订阅者异常隔离。
+  - `TerminalPanel.tsx:685-697` 在 React `setFontSize` 更新器内直接写 `localStorage` 与发 `updateSettings` IPC（StrictMode 重复副作用）；L935 `handleCreateTerminal`、L1157 `handleRestartTerminal` 仅查 React 状态缺同步 ref 锁，L951 `handleCloseTerminal` 无防重入锁且 `finally` 缺 `mountedRef` 保护；L1319 `onBlur` 提交重命名未与 L1330 `Escape` 取消隔离；L869-882 因 `state?.terminals ?? []` 每次新建数组在空态每渲染均执行 prune。
+- **修复方向**：
+  1. 将 `TerminalPanel.tsx:735-738` 改为 `if (!searchOpen || !visible) return`（并在 `!visible` 时按需收起搜索或解绑 Escape 栈）；
+  2. 为 `TerminalSessionHost` 增加 `disposed` 校验保护异步 `copySelection`/`pasteClipboard`，为 `writeTerminal`/`resizeTerminal` 补 `.catch(() => {})`，并在 `dispatchGlobalTerminalEvent` 对回调加快照与 `try/catch`；
+  3. 将 `updateFontSize` 持久化副作用移出 `setFontSize` 更新器，为新建/重启/关闭补同步 ref 锁与 `mountedRef` 保护，为重命名输入补 `skipBlurCommitRef`，并用稳定空数组常量稳定 `terminals` 引用；补充回归单测。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-075：[P1-Core][D4] `RightWorkbench` 对 `CodeMirrorDiffView` 与 `ReadOnlyCodePreview` 仅用无项目前缀的 `activeTab.id` 作 `key`，跨项目同名文件切换串用滚动位与未保存批注草稿
+
+- **位置**：`src/renderer/components/RightWorkbench.tsx:1088-1092, 1246-1333, 3048, 3106, 3174`; `src/renderer/components/CodeMirrorDiffView.tsx:459, 619-627, 708-741`
+- **触发条件**：项目 A 与项目 B 均在右侧工作台打开并激活同名相对路径的预览或 Diff 标签（如 `package.json`、`README.md`、`AGENTS.md`、`src/index.ts`），用户在左栏于项目 A 与项目 B 间切换。
+- **实际后果与源码证据**：
+  - `workbenchStore.ts:990, 1087` 生成的 `tabId` 为 `preview:${relPath}` / `diff:${relPath}`，不含 `projectId`；`RightWorkbench.tsx:3048`（`ReadOnlyCodePreview`）、L3106（Commit Diff）与 L3174（Live Diff）均仅传 `key={activeTab.id}`。
+  - 跨项目切换至同名活跃标签时 React 复用同一组件实例，不执行卸载与重建：
+    - `CodeMirrorDiffView` 保留项目 A 的 `latestScrollRef`（不恢复项目 B 的 `initialScrollTop`，并在下一次滚动/卸载时把项目 A 的滚动位写回项目 B）；L619-627 的重置效应仅依赖 `[relPath, view.baselineSource]` 而无 `projectId`，导致项目 A 的未保存 `commentComposer`（含项目 A 的代码片段与批注正文）、`actionError`、`findQuery` 与 `activeHunkIndex` 完整泄漏至项目 B——若用户此时点击保存（L723-730），将把项目 A 的代码片段与批注错误写入项目 B 的审阅批注；
+    - `ReadOnlyCodePreview` 的挂载 `useEffect(..., [tab.id])`（L1333）不重跑，`latestScrollRef`、`jumpConsumedNonceRef`（L1088）、`findOpen`/`findQuery` 与 `csvViewMode` 全部跨项目污染。
+- **修复方向**：
+  - 在 `RightWorkbench.tsx:3048, 3106, 3174` 将组件 `key` 统一改为 `` `${selectedProject.id}:${activeTab.id}` ``（同时在 `CodeMirrorDiffView` 的重置效应依赖中补入 `projectId` 作为纵深防御），并补充跨项目同名文件切换回归单测。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-076：[P1-Core][D1] `CodeMirrorDiffView` 批注编辑每键重推 `modalEscapeStack` 抢焦点且 IME `Esc` 误删草稿，隐藏/浮层态快捷键越界且确认类高危操作缺并发锁
+
+- **位置**：`src/renderer/components/CodeMirrorDiffView.tsx:646-656, 1011-1032, 1295-1314, 1344-1398, 1474-1544, 2180-2189, 2236-2251, 2759-2772`; `src/renderer/components/RightWorkbench.tsx:1426-1446`
+- **触发条件**：
+  1. 在 Diff 行内批注输入卡片连续打字，或使用 Windows 中文/日文 IME 组合选词时按 `Esc` 取消候选框；
+  2. 打开「待发批注」浮层（`reviewPopoverOpen`）时按 `Ctrl+PageDown`/`Ctrl+PageUp`，或在右侧工作台折叠（`.right-collapsed`）时在主对话区按 `F7`/`Ctrl+PageDown`；
+  3. 双击「全部回撤」或「采纳当前磁盘为新基线」按钮，或在确认弹窗打开期间文件视图刷新后再确认；
+  4. 在 Diff 视图或只读代码预览中搜索高亮更新（React 19 StrictMode / 并发渲染）。
+- **实际后果与源码证据**：
+  - `CodeMirrorDiffView.tsx:646-656` 将整个 `commentComposer` 对象作为 `useEffect` 依赖，而 L2236 每键 `onChange` 均生成新对象，导致每次按键都反复注销重推 `modalEscapeStack`、调度 `rAF` 强焦输入框，同时触发 L1344-1567（L1544 依赖 `commentComposer`）每键解绑重绑全局 `window.keydown`；L2239 遇到 IME 态（`isComposing`/`keyCode===229`）仅 `return` 未 `stopPropagation()` 且缺 `onCompositionStart`/`End` ref 追踪，Windows IME 按 `Esc` 会冒泡触发 `modalEscapeStack` 直接清空未保存批注草稿。
+  - `CodeMirrorDiffView.tsx:1363-1390`（`next-file`/`prev-file`）与 L1506-1536（`F7`/`next-hunk`/`prev-hunk`）未校验 `isDiffRootVisible(rootRef.current)`（`App.tsx:990-992` 在右侧栏折叠时仍保持 `RightWorkbench` 挂载），隐藏态 Diff 持续劫持全局 `F7`/`Ctrl+PageDown`；L1364 与 L1396 漏检 `!reviewPopoverOpen && !commentComposer`，在待发批注弹窗打开时按 `Ctrl+PageDown` 直接切走文件。
+  - L2180-2189（「采纳当前磁盘为新基线」）与 L2759-2772（「全部回撤」）在 `await confirmAction(...)` 之前未检查 `busy || actionInFlightRef.current`，且未校验确认后当前 `relPath`/`view` 仍未变化，存在双重确认与过期闭包写回风险；L1297/L1307/L1482/L1495 在进入 `runAction` 并发守卫前即覆写 `pendingRemovedHunkRef`/`pendingAdvanceHunkRef`。
+  - `CodeMirrorDiffView.tsx:1022-1031` 与 `RightWorkbench.tsx:1436-1445` 均在 `setFindActiveIndex((prev) => ...)` React 状态更新器内部直接调用 `editorView.dispatch(...)` 产生 DOM/事务副作用。
+- **修复方向**：
+  1. 将 L646-656 与 L1344-1567 改为依赖布尔态 `isCommentComposerOpen = Boolean(commentComposer)`（仅打开/切换编辑目标时聚焦），为批注文本框补 `composingRef` 并在 IME 态按 `Esc` 时 `stopPropagation()` 阻断穿透 `modalEscapeStack`；
+  2. 为 `handleKeyDown` 的切文件与 `F7` 分支补 `isDiffRootVisible(rootRef.current)` 守卫，并在 `diffNavAction`/`Tab`/`Escape` 补 `!reviewPopoverOpen && !commentComposer`；
+  3. 将 `confirmAction` 纳入同步 `actionInFlightRef` 防重入保护并通过最新 ref/代际校验防过期闭包写回，仅在进入 `runAction` 后设置 pending hunk ref；
+  4. 将两处 `editorView.dispatch(...)` 移出 `setFindActiveIndex` 状态更新器；补充回归单测。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-077：[P1-Core][D4] Diff 审阅批注跨窗回发存在「先删后插」丢批注竞态与 `localStorage` 覆写，同窗回发缺结果反馈与并发锁，且缺主机隔离与清零确认
+
+- **位置**：`src/renderer/utils/diffReviewCommentsStore.ts:4, 184, 236-349, 368-372`; `src/renderer/components/RightWorkbench.tsx:633-644, 2034-2111, 2945-2954`; `src/renderer/components/CodeMirrorDiffView.tsx:743-767, 1820-1830`; `src/renderer/components/DetachedWorkbenchShell.tsx:66-116`（联动 `src/main/ipc/registerIpc.ts:608-629`、`src/renderer/App.tsx:708-735`、`src/renderer/components/ChatPane.tsx:2535-2611`）
+- **触发条件**：
+  1. 在独立审阅窗点击「插入主窗」，主窗 `selectSession` 失败/目标会话被删/主窗 `ChatPane` 未挂载，或在回发间隙另一窗口新增了批注；
+  2. 同窗下会话正忙（`sending`/`compacting`）时在 Diff 待发批注浮层点击「一键发送」，或在文件树变更视图 / `diff-hub` 空态双击「待发批注」胶囊按钮；
+  3. 切换远程主机/远端登出，或误点批注弹窗「清空全部」。
+- **实际后果与源码证据**：
+  - **跨窗 `insert` 丢批注与双窗写覆写**：`registerIpc.ts:608-629` 仅异步向主窗发送 `diff-review.dispatch` 即返回 `{ delivered: true }`，独立窗（`RightWorkbench.tsx:2062` 与 `DetachedWorkbenchShell.tsx:96`）随即删除全部 `commentIds`；主窗 `App.tsx:709-734` 若 `selectSession` 抛错（被 `.catch(() => {})` 吞掉）或 `ChatPane` 找不到目标会话，批注即永久丢失。正常链路下独立窗与主窗（`ChatPane.tsx:2559-2561`）还会并发将各自的旧内存 `byProject` 整包覆盖写回 `DIFF_REVIEW_COMMENTS_STORAGE_KEY`，覆盖另一窗口间隙新增的批注。
+  - **同窗回发无送达回执、并发双发与吞错**：`RightWorkbench.tsx:2091-2098` 仅将动作写入单槽 `pendingComposerAction`（`diffReviewCommentsStore.ts:184, 340`）即返回 `true`，即使 `ChatPane.tsx:2571` 因会话忙拒绝发送，`CodeMirrorDiffView.tsx:759` 仍提前关闭浮层；`CodeMirrorDiffView.tsx:745-764` 用 React 状态 `dispatchingComments` 缺同步 ref 锁且 `try/finally` 无 `catch`；`RightWorkbench.tsx:638, 2949` 两个「待发批注」胶囊按钮无任何 `disabled`/防重入锁，双击直接向 Agent 重复发送两轮完全相同的审阅 Prompt。
+  - **缺主机隔离、登出清理与误清确认**：`diffReviewCommentsStore` 未接入 `subscribeDraftClear` 且无 `reset()`/主机命名空间（含源码片段的批注在远端登出或切主机后残留暴露）；`CodeMirrorDiffView.tsx:1825`「清空全部」无 `confirmAction` 二次确认，单次误点即不可逆清空整项目全部批注。
+- **修复方向**：
+  1. 跨窗 `insert` 仅由主窗实际写入草稿成功后执行 `removeCommentsByIds`（独立窗仅依赖 `storage` 事件同步，不再提前盲删），并在 `diffReviewCommentsStore` 每次落盘前基于最新 storage 做增量合并而非整包覆写；
+  2. 为 `pendingComposerAction` 改为队列或附送达回执 Promise，为 `CodeMirrorDiffView` / `RightWorkbench` / `DetachedWorkbenchShell` 所有批注回发入口补同步 ref 防重入锁、`disabled` 态与 `catch` 提示；
+  3. 为 `diffReviewCommentsStore` 接入 `subscribeDraftClear` 与主机命名空间隔离，为「清空全部」补 `confirmAction` 二次确认；补充回归单测。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-078：[P1-Core][D4] `RightWorkbench` 按需恢复 `rehydrateDiffTab` 随任意会话更新反复重触发请求风暴，且实时 Diff 自动刷新缺取消守卫与外层异常捕获
+
+- **位置**：`src/renderer/components/RightWorkbench.tsx:1999-2006, 2127-2173, 2416-2492`
+- **触发条件**：
+  1. 右侧工作台激活了一个已 LRU 淘汰/恢复态的 Diff 或预览标签，该文件已被删除或首次恢复报错（或原归属会话已删处于 `downgradedToVcs` 失败态），同时工作区内任意会话状态/活跃时间发生更新；
+  2. Agent 运行中触发 `LIVE_DIFF_REFRESH_DEBOUNCE_MS` 实时 Diff 刷新，`refreshStoreSessionDiffs` 尚在飞行时用户切换会话/项目或切主机。
+- **实际后果与源码证据**：
+  - `RightWorkbench.tsx:1999-2006` 的 `validProjectSessionIds` 依赖完整 `sessions` 数组，工作区任意会话的任何字段变更（`lastActiveAt`/`status`/`unread`）都会生成新 `Set` 实例。
+  - L2416-2492 的按需恢复 `useEffect` 将 `validProjectSessionIds`、`projectState?.diffViewByKey`、`projectState?.fileContentByPath` 全部作为依赖且入口无条件 `setRehydrateError(null)`，又未检查已有错误态或飞行态。结果：文件恢复报错后，每次任意会话更新都会清空错误提示并再次触发 `rehydrateDiffTab`/`rehydratePreviewTab` RPC 造成闪烁与持续报错风暴；正常恢复期间若相邻操作更新了 `diffViewByKey`，`cleanup` 置 `cancelled = true` 后又立刻重发第二笔相同 RPC。
+  - `RightWorkbench.tsx:2127-2173` 中 `triggerRefresh` 的 `refreshStoreSessionDiffs(...).then(...)` 既未在 `useEffect` 清理时设 `cancelled = true` 拦截过期 `.then` 回调（切会话/切项目后仍对旧项目触发 `refreshDiffTab`），也缺少外层 `.catch(() => {})`。
+- **修复方向**：
+  1. 以当前项目排序会话 ID 签名字符串稳定 `validProjectSessionIds` 引用，在按需恢复效应中仅在目标标签变化或用户显式点击「重试」（`rehydrateNonce`）时清空 `rehydrateError` 并避免因无关 `diffViewByKey` 变更重复重发在途请求；
+  2. 为 L2127-2173 自动刷新效应增加 `let cancelled = false` 守卫（cleanup 置 `true`）与 `.catch(() => {})`；补充回归单测。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-079：[P1-Core][D3] `VcsPanel` 批量 Undo 在首项缺 `trashPath` 时直接抛错锁死后续有效备份恢复，核心写操作缺并发锁，且 Undo 未受远端策略门禁
+
+- **位置**：`src/renderer/components/VcsPanel.tsx:1055-1154, 1361-1375, 1588`（联动 `src/renderer/utils/vcsUiHelpers.ts:508-510`、`src/renderer/components/CodeMirrorDiffView.tsx:1432, 2731`）
+- **触发条件**：
+  1. 批量 Discard 出现部分失败，`lastDiscardBackups` 中靠前条目 `trashPath` 为空、后续条目持有有效 `trashPath`，用户点击持久 Undo 条「Undo 还原」；
+  2. SVN 提交或安全 Discard 确认弹窗弹出前/弹出期双击按钮或连按 `Ctrl+Enter`，或 Git 提交同帧双击；
+  3. 远端只读策略（`canDiscardOrRevert === false`）下存在已有 Undo 态，或在 Windows 中文 IME 组合期于提交说明输入框按 `Ctrl+Enter`。
+- **实际后果与源码证据**：
+  - `vcsUiHelpers.ts:508-510` 定义 `hasRestorableDiscardBackups` 为 `backups.some((b) => Boolean(b.trashPath))`，但 `VcsPanel.tsx:1139-1145` 顺序遍历 `lastDiscardBackups` 并在首项 `!b.trashPath` 时直接 `throw new Error(...)` 终止循环且未移出该坏项——导致其余全部拥有有效 `trashPath` 的文件永久无法经 UI 还原。
+  - `VcsPanel.tsx:1055-1083`（`handleCommit`）、L1085-1132（`requestSafeDiscard`）在 `await confirmAction(...)` 之前尚未 `setBusy(true)`，且三处写操作（含 `handleUndoDiscard` L1134-1154）均无同步 `ref` 锁与 `mountedRef` 校验，连击可打开多重确认框并触发并发提交/回撤（后发回撤还会覆盖 `lastDiscardBackups`）。
+  - `VcsPanel.tsx:1135, 1370` 的 Undo 按钮与处理器未校验 `caps.canDiscardOrRevert`；`CodeMirrorDiffView.tsx:1432, 2731` 对 Session Diff Undo 亦仅按 `view.baselineSource === 'vcs' && !allowRevert` 门控（与 `RV-036` 收归 `undoDiffAction` 至 `allowRemoteDiscard` 的后端策略不一致）；`VcsPanel.tsx:1588` 仅检 `e.nativeEvent.isComposing`，缺失 `e.keyCode === 229` IME 守卫。
+- **修复方向**：
+  1. `handleUndoDiscard` 优先跳过无 `trashPath` 条目继续还原所有有效备份，记录缺备份项汇总错误并仅保留真正未还原的有效备份；
+  2. 为 `handleCommit`/`requestSafeDiscard`/`handleUndoDiscard` 增加同步 `inFlightRef` 并发锁（覆盖 `confirmAction` 阶段）与 `mountedRef` 保护；
+  3. 将 `VcsPanel` Undo 与 `CodeMirrorDiffView` Session Diff Undo 统一对齐 `!allowRevert` / `!caps.canDiscardOrRevert` 策略门禁，并为提交框补 `composingRef` + `keyCode === 229` 守卫；补充回归单测。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-080：[P1-Core][D6] `codeMirrorShared.normalizeDocNewlines` 未规范化独立 `\r`，导致含 `\r` 文件在 CM6 Diff/预览中反复触发伪增量替换与查找行号错位
+
+- **位置**：`src/renderer/utils/codeMirrorShared.ts:10-17, 76-86`; `src/renderer/components/CodeMirrorDiffView.tsx:590-598, 956-985`; `src/renderer/components/RightWorkbench.tsx:1228-1235, 1349-1364`
+- **触发条件**：在右侧 Diff 视图或只读代码预览中打开包含独立 `\r`（旧版 CR 换行或命令行进度输出日志）的文本文件，并触发视图更新、查找或 `Ctrl+G` 跳行。
+- **实际后果与源码证据**：
+  - `codeMirrorShared.ts:10-17` 的 `normalizeDocNewlines` 与 `stripBomAndNormalizeNewlines` 仅执行 `.replace(/\r\n/g, '\n')`，保留独立 `\r`；而 CodeMirror 6 `Text` 在建档与更新时按 `/\r\n?|\n/` 切行并将全部 `\r` 转为 `\n`，因此 `editorView.state.doc.toString()` 永远只含 `\n`。
+  - `CodeMirrorDiffView.tsx:956-985` 与 `ReadOnlyCodePreview`（`RightWorkbench.tsx:1349-1364`）每次重跑增量同步效应时，对比 `prevDisk`/`prevText`（`\n`）与 `nextDisk`/`nextText`（含 `\r`）恒判定不相等，反复派发无意义 `editorView.dispatch` 替换事务并触发滚动恢复跳动；`findTextMatchesInDoc`（`codeMirrorShared.ts:77`）与 `totalDocLines`（`CodeMirrorDiffView.tsx:595`、`RightWorkbench.tsx:1232`）仅计 `charCode === 10`（`\n`），导致查找匹配行号与 `Ctrl+G` 行号上限与 CM6 行号槽不一致。
+- **修复方向**：
+  - 将 `normalizeDocNewlines` 与 `stripBomAndNormalizeNewlines` 统一改为 `.replace(/\r\n?/g, '\n')`，并补充含独立 `\r` 与混合换行文件的单测覆盖。
+- **修复记录**：待 `R1.F3` 修复。
+- **独立复审结论**：待 `R1.V2` 复审。
+
+### RV-081：[P1-NonCore][D1] `ReadOnlyCodePreview` 从 Markdown/CSV 渲染态跳行切回源码态遗漏行高亮脉冲，且相对 Markdown 链接按项目根解析并静默吞错
+
+- **位置**：`src/renderer/components/RightWorkbench.tsx:1145-1183, 1216-1222, 1368-1423, 1719-1735`
+- **触发条件**：
+  1. 在 Markdown 渲染预览态或 CSV 表格态收到带 `startLine` 的新跳行请求（如点击对话区 `[README.md](README.md#L120)`），或在源码态打开 `Ctrl+F` 后切至渲染/表格态再切回源码态；
+  2. 在 `docs/specs/01-foo.md` 的 Markdown 渲染预览中点击相对路径链接（如 `[Roadmap](../Roadmap.md)` 或 `[02-PoC](02-bar.md)`）。
+- **实际后果与源码证据**：
+  - `RightWorkbench.tsx:1368-1423` 在首次 `isSourceView === false` 时提前返回，且依赖数组（L1423）遗漏 `isSourceView`；待 L1171-1183 切回 `'source'` 后仅 L1145-1168 执行无高亮滚动并消费 `jumpNonce`，目标行高亮与 1.2s 脉冲永不出现；切换至非源码态亦未关闭 `findOpen`，返回源码态会意外弹出查找条。
+  - `RightWorkbench.tsx:1216-1222` 直接调用 `handleMarkdownLink(e, projectId, ...)` 而未基于当前文档 `file.relPath` 所在目录解析 `./`/`../` 相对链接，并在 `catch {}` 静默吞错导致文档内相对跳转无响应。
+- **修复方向**：
+  - 将 `isSourceView` 加入 L1368-1423 效应依赖（避免与 L1145-1168 重复消费 nonce），切离源码态时复位 `findOpen`；为预览内相对 Markdown 链接基于 `file.relPath` 所在目录规范化后再交给 `resolveWorkspaceLink`，失败时给轻量提示。
+- **修复记录**：待 `R1.F3` 评估顺手修复。
+- **独立复审结论**：待复审。
+
+### RV-082：[P1-NonCore][D7] `RightWorkbench` 与 `VcsPanel` 多处打开预览/Diff 与刷新目录树调用缺失错误捕获反馈
+
+- **位置**：`src/renderer/components/RightWorkbench.tsx:421-427, 2845-2865, 2973-2977, 3069-3080, 3112-3117, 3181-3186, 3195-3200`; `src/renderer/components/VcsPanel.tsx:1546-1551, 1770-1775`
+- **触发条件**：在文件树、变更总览、`diff-hub` 或 VCS 面板点击刚被外部删除/无权限读取的文件，或在远端断网瞬间点击打开预览/Diff 或刷新文件树。
+- **实际后果与源码证据**：
+  - `VirtualizedFileTree.handleRefresh`（`RightWorkbench.tsx:424` `void onRefreshTree().finally(...)`）以及上述 9 处 `void openFilePreview(...)` / `void openDiffTab(...)` 调用均未挂载 `.catch(...)`（对比同文件 `loadFileHistoryAndBlame` 均已弹 error toast），失败时静默无反馈并抛出未处理 Promise Rejection。
+- **修复方向**：
+  - 封装统一的带错误 Toast 兜底的 `safeOpenPreview` / `safeOpenDiff` 回调，并为 `handleRefresh` 补 `.catch(...)` 提示。
+- **修复记录**：待 `R1.F3` 评估顺手修复。
+- **独立复审结论**：待复审。
+
+### RV-083：[P2][D5] 右侧工作台与 Diff/VCS 辅助模块次级性能与边界卫生汇总（`RightWorkbench`、`VcsPanel`、`CodeMirrorDiffView`、`codeMirrorShared`、`diffTabLru`）
+
+- **位置**：`src/renderer/components/{RightWorkbench,VcsPanel,CodeMirrorDiffView}.tsx`; `src/renderer/utils/{codeMirrorShared,diffTabLru}.ts`
+- **触发条件与源码证据**：
+  1. `RightWorkbench.tsx:2320-2370, 3742-3758`：`mountedTerminalProjectIds` 无最大保活项目数 LRU 上限，依次在大量项目打开终端会常驻全部 xterm DOM/Canvas；`vcsInitLoadedRef`（L2387-2392）在切远程主机或首次加载失败后不重置；
+  2. `RightWorkbench.tsx:279-293` & `VcsPanel.tsx:948-962`：「展开全部」二次确认弹窗等待期间若过滤条件变化，确认后回写旧闭包 `totalCount`/`totalFilteredCount`；`VcsPanel.tsx:1223-1254` `handleOpenFileHistoryCommit` 缺同步 ref 锁；
+  3. `RightWorkbench.tsx:1246-1333, 1863-1878`：`ReadOnlyCodePreview` 在 CSV 表格/Markdown 渲染态下仍提前构建并隐藏完整 CM6 `EditorView`；
+  4. `CodeMirrorDiffView.tsx:259, 1275, 2287-2294`：本文件批注条「插入输入框」文案未说明汇总全项目批注；`runAction` 结束 `rAF(restoreDiffFocusIfLost)` 卸载时未取消；`renderInlineHunkBarDOM` 在 `projectId === null` 时仍展示「批注」按钮；
+  5. `codeMirrorShared.ts:63-88`：`findTextMatchesInDoc` 在大小写不敏感模式对 Unicode 长度变体字符（如 `İ` → `i\u0307`）存在索引偏移；`diffTabLru.ts:132-135` `parseUnifiedPatchHunks` 遇 hunk 内部无前导空格的空行仅 `flushRun()` 未递增 `curOld`/`curNew`。
+- **修复方向**：发布后或收口余量阶段按需逐项精修。
+- **修复记录**：`deferred-p2`（低频性能与边界卫生汇总，不阻断发版）。
 - **独立复审结论**：—

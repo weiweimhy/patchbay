@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 R1.6`（`R1.5` Renderer 对话中栏/输入编排/追问队列/侧聊/流式渲染与 Markdown 链接 31 文件只读审计已闭环，台账累计落盘 `RV-001`–`RV-073`）
-- **最新交接与增量基线**：[handoff/R1.5-renderer-chat-composer-streaming-audit.md](handoff/R1.5-renderer-chat-composer-streaming-audit.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.6`–`R.FINAL`。
+- **当前阶段**：`待启动 R1.7`（`R1.6` Renderer 右侧独立工作台/CM6 内联 Diff/VCS/持久化终端 12 文件只读审计已闭环，台账累计落盘 `RV-001`–`RV-083`）
+- **最新交接与增量基线**：[handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md](handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.7`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -37,7 +37,7 @@
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
-| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 5 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 6 / 15 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
 
@@ -71,7 +71,7 @@
 - [x] **R1.3** Round 1 全仓审查 3/7：只读审计 `src/core/` Diff/VCS、远端安全网关、审批规则与插件/文件/终端/压缩导出模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md)
 - [x] **R1.4** Round 1 全仓审查 4/7：只读审计 `src/renderer/` 壳层、IPC/WS 传输、Zustand Stores、Hooks、左栏与全局交互原语 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.4-renderer-shell-transport-stores-sidebar-audit.md)
 - [x] **R1.5** Round 1 全仓审查 5/7：只读审计 `src/renderer/` 对话中栏、输入编排、追问队列、Workflow、切引擎、流式渲染与 Markdown 链接模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.5-renderer-chat-composer-streaming-audit.md)
-- [ ] **R1.6** Round 1 全仓审查 6/7：只读审计 `src/renderer/` 右侧独立工作台、CM6 内联 Diff、VCS 与持久化终端模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
+- [x] **R1.6** Round 1 全仓审查 6/7：只读审计 `src/renderer/` 右侧独立工作台、CM6 内联 Diff、VCS 与持久化终端模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md)
 - [ ] **R1.7** Round 1 全仓审查 7/7：只读审计 `src/renderer/` 设置/插件/报表/导入/远端弹窗、移动端 PWA、CSS 冲突与 `tests/` 覆盖盲区 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck`
 - [ ] **R1.8** Round 1 台账去重定级、执行 `npm run pack:dir` 校验原生模块完整性并核对后续修复队列 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run build`
 - [ ] **R1.F1** Round 1 缺陷修复 1/3：按台账修复 Main/Shared/Core/工程构建层全部 `open` 的 `P0` 与 `P1-Core` 缺陷并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
