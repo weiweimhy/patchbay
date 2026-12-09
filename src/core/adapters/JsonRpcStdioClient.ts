@@ -33,6 +33,7 @@ export interface JsonRpcStdioClientOptions {
   spawnFn?: (command: string, args: string[], options: SpawnOptionsWithoutStdio) => JsonRpcStdioChildProcess
   killProcessTree?: typeof terminateProcessTree
   killProcessTreeSync?: typeof terminateProcessTreeSync
+  env?: NodeJS.ProcessEnv
 }
 
 export interface StdioAdapterOptions {
@@ -78,12 +79,13 @@ export class JsonRpcStdioClient {
 
   start(): void {
     if (this.child) return
-    const spawnOptions = {
+    const spawnOptions: SpawnOptionsWithoutStdio = {
       cwd: this.cwd,
       stdio: 'pipe' as const,
       detached: process.platform !== 'win32',
       windowsHide: true,
-      shell: false
+      shell: false,
+      ...(this.options.env ? { env: { ...process.env, ...this.options.env } } : {})
     }
     const spec = this.options.spawnFn
       ? { command: this.command, argsPrefix: [] }

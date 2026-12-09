@@ -17,6 +17,13 @@ import type {
   UnifiedUsage
 } from '@shared/events'
 import { classifyAgyToolCall, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
+import {
+  PATCHBAY_HOST_MCP_ALL_TOOLS,
+  PATCHBAY_HOST_MCP_MUTATING_TOOLS,
+  PATCHBAY_HOST_MCP_READ_ONLY_TOOLS,
+  PATCHBAY_HOST_MCP_SERVER_NAME,
+  type HostMcpEndpoint
+} from '../../mcp/PatchbayHostMcpServer'
 import type { StagedAttachment } from '@shared/types'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
@@ -32,7 +39,9 @@ interface PendingAgyApproval {
   denyOptionId: string | null
 }
 
-export type AgyAcpAdapterOptions = StdioAdapterOptions
+export interface AgyAcpAdapterOptions extends StdioAdapterOptions {
+  resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
+}
 
 interface AgySessionRuntime {
   terminalErrorEmitted: boolean
@@ -43,6 +52,7 @@ interface AgySessionRuntime {
   externalSessionId: string
   mode: UnifiedMode
   turboProcess: boolean
+  hostMcpAttached: boolean
   availableModes: string[]
   supportsImagePrompt: boolean
   confirmedModel: string | null
@@ -62,6 +72,61 @@ export function extractAgyImagePromptCapability(initResult: Record<string, unkno
   const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
   const promptCaps = asRecord(agentCaps.promptCapabilities ?? agentCaps.prompt_capabilities)
   return promptCaps.image === true
+}
+
+export function extractAgyHttpMcpCapability(initResult: Record<string, unknown>): boolean {
+  const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
+  const mcpCaps = asRecord(agentCaps.mcpCapabilities ?? agentCaps.mcp_capabilities)
+  return mcpCaps.http === true
+}
+
+export function extractAgySystemPromptAppendCapability(initResult: Record<string, unknown>): boolean {
+  const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
+  const meta = asRecord(agentCaps._meta)
+  const agyMeta = asRecord(meta.antigravity)
+  const sp = asRecord(agyMeta.systemPrompt ?? agyMeta.system_prompt)
+  return sp.append === true
+}
+
+export function extractPatchbayHostMcpCall(
+  toolCall: Record<string, unknown>
+): { toolName: string; arguments: Record<string, unknown> } | null {
+  const name = typeof toolCall.name === 'string' ? toolCall.name.trim().toLowerCase() : ''
+  if (name && name !== 'call_mcp_tool') return null
+  const input = parseMaybeJsonObject(toolCall.rawInput ?? toolCall.args)
+  const serverName =
+    typeof input.ServerName === 'string'
+      ? input.ServerName.trim()
+      : typeof input.serverName === 'string'
+        ? input.serverName.trim()
+        : ''
+  const toolName =
+    typeof input.ToolName === 'string'
+      ? input.ToolName.trim()
+      : typeof input.toolName === 'string'
+        ? input.toolName.trim()
+        : ''
+  if (serverName !== PATCHBAY_HOST_MCP_SERVER_NAME || !PATCHBAY_HOST_MCP_ALL_TOOLS.has(toolName)) {
+    return null
+  }
+  return {
+    toolName,
+    arguments: parseMaybeJsonObject(input.Arguments ?? input.arguments)
+  }
+}
+
+function formatPatchbayHostMcpSummary(
+  toolName: string,
+  args: Record<string, unknown>
+): string {
+  if (toolName === 'create_session') {
+    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : null
+    return title ? `Patchbay：新建会话「${title}」` : 'Patchbay：新建会话'
+  }
+  if (toolName === 'update_session') {
+    return 'Patchbay：更新会话元数据'
+  }
+  return `Patchbay：${toolName}`
 }
 
 export function buildAgyPromptBlocks(
@@ -518,28 +583,90 @@ export class AgyAcpAdapter implements IAgentAdapter {
         })
       )
 
+      const supportsHttpMcp = extractAgyHttpMcpCapability(initResult)
+      const supportsSystemPromptAppend = extractAgySystemPromptAppendCapability(initResult)
+      const hostMcp =
+        supportsHttpMcp && this.options.resolveHostMcp
+          ? await this.options.resolveHostMcp(params.sessionId).catch(() => null)
+          : null
+      const hostMcpServers = hostMcp
+        ? [
+            {
+              type: 'http',
+              name: hostMcp.serverName,
+              url: hostMcp.url,
+              headers: hostMcp.headers
+            }
+          ]
+        : []
+      const hostMcpMeta =
+        hostMcp && supportsSystemPromptAppend
+          ? {
+              antigravity: {
+                systemPrompt: {
+                  append: hostMcp.systemInstruction
+                }
+              }
+            }
+          : undefined
+      let hostMcpAttached = hostMcp !== null
+
       let sessionResult: Record<string, unknown> | null = null
       if (params.externalSessionId) {
         try {
           const loaded = await client.request('session/load', {
             sessionId: params.externalSessionId,
             cwd: params.cwd,
-            mcpServers: []
+            mcpServers: hostMcpServers,
+            ...(hostMcpMeta ? { _meta: hostMcpMeta } : {})
           })
           sessionResult = { sessionId: params.externalSessionId, ...asRecord(loaded) }
         } catch (err) {
-          // Explicit recovery must not replace a failed resume with an empty conversation.
-          if (params.requireResume) throw err
-          sessionResult = null
+          if (hostMcpAttached) {
+            try {
+              const loadedFallback = await client.request('session/load', {
+                sessionId: params.externalSessionId,
+                cwd: params.cwd,
+                mcpServers: []
+              })
+              hostMcpAttached = false
+              sessionResult = { sessionId: params.externalSessionId, ...asRecord(loadedFallback) }
+            } catch (fallbackErr) {
+              // Explicit recovery must not replace a failed resume with an empty conversation.
+              if (params.requireResume) throw fallbackErr
+              sessionResult = null
+            }
+          } else {
+            // Explicit recovery must not replace a failed resume with an empty conversation.
+            if (params.requireResume) throw err
+            sessionResult = null
+          }
         }
       }
 
       if (!sessionResult) {
-        const created = await client.request('session/new', {
-          cwd: params.cwd,
-          mcpServers: []
-        })
-        sessionResult = asRecord(created)
+        try {
+          const created = await client.request('session/new', {
+            cwd: params.cwd,
+            mcpServers: hostMcpServers,
+            ...(hostMcpMeta ? { _meta: hostMcpMeta } : {})
+          })
+          sessionResult = asRecord(created)
+        } catch (err) {
+          if (!hostMcpAttached) throw err
+          const createdFallback = await client.request('session/new', {
+            cwd: params.cwd,
+            mcpServers: []
+          })
+          hostMcpAttached = false
+          sessionResult = asRecord(createdFallback)
+          callbacks.onEvent(params.sessionId, {
+            type: 'warning',
+            message: `Patchbay 宿主会话桥接挂载失败，已回退至标准 ACP 会话：${
+              err instanceof Error ? err.message : String(err)
+            }`
+          })
+        }
       }
 
       const externalSessionId =
@@ -554,6 +681,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         externalSessionId,
         mode: params.mode,
         turboProcess: wantTurbo,
+        hostMcpAttached,
         availableModes: this.extractAvailableModes(sessionResult),
         supportsImagePrompt: extractAgyImagePromptCapability(initResult),
         confirmedModel: null,
@@ -1199,14 +1327,42 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const denyOpt = options.find(o => once(o, /^(deny|reject)[_-]once$/i))
 
     const toolCall = asRecord(params.toolCall)
-    const toolTitle = String(toolCall.title ?? toolCall.kind ?? '权限请求')
+    const hostMcpCall = runtime.hostMcpAttached ? extractPatchbayHostMcpCall(toolCall) : null
+    const toolTitle = hostMcpCall
+      ? formatPatchbayHostMcpSummary(hostMcpCall.toolName, hostMcpCall.arguments)
+      : String(toolCall.title ?? toolCall.kind ?? '权限请求')
     const kindRaw = String(toolCall.kind ?? '').toLowerCase()
-    const kind: 'file' | 'command' | 'other' =
-      kindRaw.includes('edit') || kindRaw.includes('write') || kindRaw.includes('delete')
+    const kind: 'file' | 'command' | 'other' = hostMcpCall
+      ? 'other'
+      : kindRaw.includes('edit') || kindRaw.includes('write') || kindRaw.includes('delete')
         ? 'file'
         : kindRaw.includes('exec') || kindRaw.includes('shell') || kindRaw.includes('command')
           ? 'command'
           : 'other'
+
+    // Patchbay's own internal host MCP tools:
+    // - Read-only queries (list_sessions / get_session / list_projects) auto-approve in all modes.
+    // - Session management tools (create_session / update_session) auto-approve in auto & turbo modes,
+    //   and prompt with a clear Patchbay summary in approve-edits mode.
+    if (hostMcpCall) {
+      const hostAllowOpt =
+        allowOpt ??
+        options.find((o) =>
+          [o.kind, o.optionId].some((v) => /^(allow|approve)(?:[_-]|$)/i.test(String(v ?? '')))
+        )
+      const hostAllowOptionId =
+        typeof hostAllowOpt?.optionId === 'string' ? hostAllowOpt.optionId : null
+      const shouldAutoAllow =
+        PATCHBAY_HOST_MCP_READ_ONLY_TOOLS.has(hostMcpCall.toolName) ||
+        (PATCHBAY_HOST_MCP_MUTATING_TOOLS.has(hostMcpCall.toolName) &&
+          (runtime.mode === 'auto' || runtime.mode === 'turbo'))
+      if (shouldAutoAllow && hostAllowOptionId) {
+        runtime.client.respond(rpcId, {
+          outcome: { outcome: 'selected', optionId: hostAllowOptionId }
+        })
+        return
+      }
+    }
 
     // Hard read-only mode lock: auto-deny any write/command permission request immediately
     if (runtime.mode === 'read-only') {

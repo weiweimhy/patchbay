@@ -29,6 +29,7 @@ import { TunnelProbeService } from '../gateway/TunnelProbeService'
 import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
+import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import type {
   AddApprovalRuleInput,
   ApprovalAuditEntry,
@@ -224,6 +225,7 @@ export class PatchbayCore {
   public readonly turnWatchdog: TurnWatchdog
   public readonly backup: DataBackupService
   public readonly cliHistoryImport: CliHistoryImportService
+  public readonly hostMcp: PatchbayHostMcpServer
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
@@ -305,9 +307,49 @@ export class PatchbayCore {
       ...options?.cliHistoryImportOptions
     })
 
+    this.hostMcp = new PatchbayHostMcpServer(
+      {
+        getWorkspace: () => this.getWorkspace(),
+        getSession: (id) => this.repo.getSession(id),
+        getProject: (id) => this.repo.getProject(id),
+        getSessionRuntime: (sessionId) => this.getSessionRuntime(sessionId),
+        hasActiveTurn: (sessionId) => this.activeTurns.has(sessionId),
+        getSessionMessageStats: (sessionId) => {
+          const messages = this.messageStore.readMessages(sessionId)
+          const last = messages[messages.length - 1]
+          return {
+            messageCount: messages.length,
+            lastRole: last?.role ?? null,
+            lastPreview: last?.content ? last.content.slice(0, 300) : null
+          }
+        },
+        getCachedEngineModels: (engine) => this.modelsByEngine.get(engine) ?? [],
+        getTurnSecurityContext: (sessionId) => {
+          const turn = this.activeTurns.get(sessionId)
+          return {
+            isRemoteTriggered: turn?.isRemoteTriggered === true,
+            forceApproval: turn?.forceApproval === true
+          }
+        },
+        createSession: (input) => this.createSession(input),
+        updateSession: (id, patch) => this.updateSession(id, patch),
+        startPromptAsync: (input, opts) => this.startPromptAsync(input, opts),
+        notifySessionWorkspaceMeta: (session) => {
+          this.emitSessionEvent(session.id, {
+            type: 'session.meta',
+            title: session.title,
+            tags: session.tags
+          })
+        }
+      },
+      options?.now
+    )
+
+    const resolveHostMcp = (sessionId: string) => this.hostMcp.issueSessionEndpoint(sessionId)
+
     this.adapters = {
-      agy: options?.adapters?.agy ?? new AgyAcpAdapter(),
-      codex: options?.adapters?.codex ?? new CodexAppServerAdapter()
+      agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp }),
+      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp })
     }
 
     this.turnWatchdog = new TurnWatchdog({
@@ -771,6 +813,7 @@ export class PatchbayCore {
         }
       }
       this.events.clearSession(id)
+      this.hostMcp.revokeSessionEndpoint(id)
       this.approvalsBySession.delete(id)
       this.sessionApprovalRules.delete(id)
       this.activeTurns.delete(id)
@@ -2364,6 +2407,7 @@ export class PatchbayCore {
         }
         this.turnWatchdog.dispose()
         await this.gateway.stop()
+        await this.hostMcp.stop()
         await Promise.allSettled([
           () => this.terminals.disposeAllAsync(),
           () => this.adapters.agy.disposeAll(),
@@ -2383,6 +2427,7 @@ export class PatchbayCore {
     }
     this.turnWatchdog.dispose()
     this.gateway.forceStopSync()
+    this.hostMcp.forceStopSync()
     const cleanups = [
       () => this.terminals.disposeAllSync(),
       ...Object.values(this.adapters).map((adapter) => () => {

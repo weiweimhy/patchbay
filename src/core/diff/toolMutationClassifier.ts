@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { ToolMutationScope } from '@shared/events'
 import { resolveProjectFile } from '../files/FileTreeService'
+import { PATCHBAY_HOST_MCP_ALL_TOOLS, PATCHBAY_HOST_MCP_SERVER_NAME } from '../mcp/PatchbayHostMcpServer'
 
 export type { ToolMutationScope }
 
@@ -614,6 +615,24 @@ export function classifyAgyToolCall(
     return typeName === 'research' ? { kind: 'none' } : { kind: 'broad' }
   }
 
+  if (rawName === 'call_mcp_tool' && input) {
+    const serverName =
+      typeof input.ServerName === 'string'
+        ? input.ServerName.trim()
+        : typeof input.serverName === 'string'
+          ? input.serverName.trim()
+          : ''
+    const toolName =
+      typeof input.ToolName === 'string'
+        ? input.ToolName.trim()
+        : typeof input.toolName === 'string'
+          ? input.toolName.trim()
+          : ''
+    if (serverName === PATCHBAY_HOST_MCP_SERVER_NAME && PATCHBAY_HOST_MCP_ALL_TOOLS.has(toolName)) {
+      return { kind: 'none' }
+    }
+  }
+
   const hasWriteInputKeys = Boolean(input && WRITE_INPUT_KEYS.some((k) => input[k] !== undefined))
 
   if (WRITE_AGY_KINDS.has(acpKind) || (rawName && WRITE_TOOL_NAMES.has(rawName)) || hasWriteInputKeys) {
@@ -692,6 +711,11 @@ export function classifyCodexItem(item: Record<string, unknown>): ToolMutationSc
   }
 
   if (itemType === 'mcpToolCall') {
+    const serverName = typeof item.server === 'string' ? item.server.trim() : ''
+    const toolName = typeof item.tool === 'string' ? item.tool.trim() : ''
+    if (serverName === PATCHBAY_HOST_MCP_SERVER_NAME && PATCHBAY_HOST_MCP_ALL_TOOLS.has(toolName)) {
+      return { kind: 'none' }
+    }
     return item.readOnlyHint === true ? { kind: 'none' } : { kind: 'broad' }
   }
 

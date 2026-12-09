@@ -13,6 +13,10 @@ import type {
   UnifiedUsage
 } from '@shared/events'
 import { classifyCodexItem, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
+import {
+  PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
+  type HostMcpEndpoint
+} from '../../mcp/PatchbayHostMcpServer'
 import type { StagedAttachment } from '@shared/types'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
@@ -47,7 +51,9 @@ interface PendingCodexApproval {
   method: string
 }
 
-export type CodexAppServerAdapterOptions = StdioAdapterOptions
+export interface CodexAppServerAdapterOptions extends StdioAdapterOptions {
+  resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
+}
 
 interface CodexSessionRuntime {
   terminalErrorEmitted: boolean
@@ -229,9 +235,31 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       return existing.threadId
     }
 
+    const hostMcp = this.options.resolveHostMcp
+      ? await this.options.resolveHostMcp(params.sessionId).catch(() => null)
+      : null
+    const codexArgs = ['app-server']
+    if (hostMcp) {
+      codexArgs.push(
+        '-c',
+        `mcp_servers.${hostMcp.serverName}.url=${JSON.stringify(hostMcp.url)}`,
+        '-c',
+        `mcp_servers.${hostMcp.serverName}.bearer_token_env_var=${JSON.stringify(PATCHBAY_HOST_MCP_TOKEN_ENV_VAR)}`
+      )
+    }
+    const clientOptions = hostMcp
+      ? {
+          ...this.options.clientOptions,
+          env: {
+            ...this.options.clientOptions?.env,
+            [PATCHBAY_HOST_MCP_TOKEN_ENV_VAR]: hostMcp.token
+          }
+        }
+      : this.options.clientOptions
+
     const runtimeHolder: { current: CodexSessionRuntime | null } = { current: null }
 
-    const client = new JsonRpcStdioClient('codex', ['app-server'], params.cwd, {
+    const client = new JsonRpcStdioClient('codex', codexArgs, params.cwd, {
       onNotification: (method, rawParams) => {
         const rt = runtimeHolder.current
         if (!rt) return
@@ -265,7 +293,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           })
         }
       }
-    }, undefined, this.options.clientOptions)
+    }, undefined, clientOptions)
 
     client.start()
     this.clients.add(client)
@@ -297,7 +325,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
               threadId: params.externalSessionId,
               cwd: params.cwd,
               sandbox: policy.sandbox,
-              approvalPolicy: policy.approvalPolicy
+              approvalPolicy: policy.approvalPolicy,
+              ...(hostMcp ? { developerInstructions: hostMcp.systemInstruction } : {})
             })
           )
           const threadObj = asRecord(resumed.thread)
@@ -320,7 +349,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           cwd: params.cwd,
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
-          model: resolvedModel
+          model: resolvedModel,
+          ...(hostMcp ? { developerInstructions: hostMcp.systemInstruction } : {})
         }
         const started = asRecord(await client.request('thread/start', startParams))
         const threadObj = asRecord(started.thread)
