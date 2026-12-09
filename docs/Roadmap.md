@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动 R1.V1`（`R1.F3b` Renderer 弹窗/插件/远端/移动端/CSS 6 项核心 `RV-084`–`RV-089` 与 3 项顺手 `RV-091`–`RV-093` 已修复并补回归单测；Round 1 全部修复批次收口，看板 `Open P0=0`、`Open P1-Core=0`、`Open P1-NonCore=0`、`fixed-pending-verify=79`、`deferred-p2=15`）
-- **最新交接与增量基线**：[handoff/R1.F3b-renderer-modals-mobile-css-fixes.md](handoff/R1.F3b-renderer-modals-mobile-css-fixes.md)。
-- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.V1`–`R.FINAL`。
+- **当前阶段**：`待启动 R1.V2`（`R1.V1` 独立对抗复审 Main/Shared/Core/工程层 39 项完毕：35 项关闭为 `verified-closed`，4 项打回 `open`〔`RV-011`/`RV-012`/`RV-033` P0、`RV-022` P1-Core〕，新增 1 项 `RV-095` P1-Core；看板 `Open P0=3`、`Open P1-Core=2`、`fixed-pending-verify=40`〔待 `R1.V2`〕、`verified-closed=35`、`deferred-p2=15`）
+- **最新交接与增量基线**：[handoff/R1.V1-backend-security-core-verification.md](handoff/R1.V1-backend-security-core-verification.md)。
+- **下一步直接执行**：运行 `roadmap-runner` 按序推进 `R1.V2`–`R.FINAL`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -37,7 +37,7 @@
 | **P7** | 防事故守护、长程运行效率与多窗审阅闭环 | 8 / 8 | `M-P7.1` 完成，待 `M-P7.2` | [10-P7防事故守护与长程运行效率施工图](specs/10-P7防事故守护与长程运行效率施工图.md) |
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
-| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 16 / 20 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 17 / 20 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 
 ---
 
@@ -82,7 +82,7 @@
 - [x] **R1.F2b** Round 1 缺陷修复 2b（Renderer 对话中栏/输入编排/队列/侧聊 10 项核心 `RV-058`–`RV-067` 与顺手 `RV-068`–`RV-071`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F2b-renderer-chat-composer-queue-sidechat-fixes.md)
 - [x] **R1.F3** Round 1 缺陷修复 3a（Renderer 右栏工作台/CM6 Diff/VCS/终端 7 项核心 `RV-074`–`RV-080` 与顺手 `RV-081`–`RV-082`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F3-renderer-workbench-diff-vcs-terminal-fixes.md)
 - [x] **R1.F3b** Round 1 缺陷修复 3b（Renderer 弹窗/插件/远端/移动端/CSS 6 项核心 `RV-084`–`RV-089` 与顺手 `RV-091`–`RV-093`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F3b-renderer-modals-mobile-css-fixes.md)
-- [ ] **R1.V1** Round 1 独立复审 1/2：对抗式复核 Main/Shared/Core/工程层全部 `fixed-pending-verify` 修复与调用方回归 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run`
+- [x] **R1.V1** Round 1 独立复审 1/2：对抗式复核 Main/Shared/Core/工程层全部 `fixed-pending-verify` 修复与调用方回归 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run` | [交接](handoff/R1.V1-backend-security-core-verification.md)
 - [ ] **R1.V2** Round 1 独立复审 2/2：对抗式复核 Renderer/移动端/样式层全部 `fixed-pending-verify` 修复与跨面板回归 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run`
 - [ ] **R1.G** Round 1 发布门禁总评与自动循环调度：核算 5 大发布标准与 `pack:dir`，达标放行 `R.FINAL`，未达标在 `R.FINAL` 前动态追加下一轮循环（上限 4 轮） | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **R.FINAL** [CHECKPOINT] 发布就绪收口：冻结 `docs/reviews/release-readiness-report.md`、执行全量构建与 `pack:dir` 终验并停机等待最终发版签收 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

@@ -7,13 +7,13 @@
 
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
-| `Open P0` | 0 | 必须 `= 0` |
-| `Open P1-Core` | 0 | 必须 `= 0` |
-| `fixed-pending-verify`（待独立复审） | 79 | 必须 `= 0` |
+| `Open P0` | 3 | 必须 `= 0` |
+| `Open P1-Core` | 2 | 必须 `= 0` |
+| `fixed-pending-verify`（待独立复审） | 40 | 必须 `= 0` |
 | `Open P1-NonCore` | 0 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
 | `deferred-p2` | 15 | 不阻断发布 |
-| `verified-closed`（已独立复审关闭） | 0 | — |
+| `verified-closed`（已独立复审关闭） | 35 | — |
 
 ## 二、全仓源码审查覆盖进度（Round 1）
 
@@ -57,51 +57,51 @@
 
 | ID | 严重度 | 维度 | 归属切片 | 文件与行号 | 问题摘要 | 状态 | 发现轮次 | 修复轮次 | 复审轮次 | 回归测试 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `RV-001` | `P0` | `D2` | `R1.1` | `src/main/index.ts:258-264` | 主窗与辅窗显式降级关闭 OS 级渲染沙箱（`sandbox: false`）且主进程未配置 CSP 响应头 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/security-and-build-smoke.test.ts` + `tests/r1-f1-main-ipc-security.test.ts` |
-| `RV-002` | `P0` | `D2` | `R1.1` | `src/main/plugins/PluginSecurityGuard.ts:179-277` | 插件 `<webview>` 守卫未拦截 `will-redirect`/`will-frame-navigate` 且 `pendingAttachments` 队列错配可绕过本地目录隔离，缺分区权限拒绝 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/plugin-service-and-guard.test.ts` |
-| `RV-003` | `P0` | `D2` | `R1.1` | `src/shared/approvalRules.ts:91-102,154,458-469` | 命令白名单漏检单个 `&` 串联符（Windows `cmd`/POSIX 绕过）且 `git` 硬拦截正则可被 `--flag=value` 绕过 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/p7-approval-rules.test.ts` |
-| `RV-004` | `P1-Core` | `D3` | `R1.1` | `src/main/index.ts:493-506,691,703-713` | `app.whenReady()` 缺异常捕获且无主进程 `uncaughtException`/`unhandledRejection` 守卫，启动失败将残留无窗僵尸进程锁死单实例锁 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` + `tests/security-and-build-smoke.test.ts` |
-| `RV-005` | `P1-Core` | `D4` | `R1.1` | `src/main/ipc/registerIpc.ts:266-311` | `remoteSocketOpen` 销毁/导航竞态缺少 `webContents.isDestroyed()` 保护与 `try/catch`、无所有权校验且旧 `close` 可误删新连接 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` |
-| `RV-006` | `P1-Core` | `D2` | `R1.1` | `src/main/ipc/registerIpc.ts:673-679`; `src/main/index.ts:186-191` | IPC `openExternalUrl` 仅校验 `/^https?:\/\//i` 未过滤控制字符且未走 `new URL` 严格解析校验 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` |
-| `RV-007` | `P1-Core` | `D7` | `R1.1` | `src/main/ipc/registerIpc.ts:258-265` | `remoteHostPair` 主进程 `fetch` 缺超时控制（联动 `RV-087` 锁死副机配对窗）且非 2xx 时丢弃网关错误 JSON | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-001` | `P0` | `D2` | `R1.1` | `src/main/index.ts:258-264` | 主窗与辅窗显式降级关闭 OS 级渲染沙箱（`sandbox: false`）且主进程未配置 CSP 响应头 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/security-and-build-smoke.test.ts` + `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-002` | `P0` | `D2` | `R1.1` | `src/main/plugins/PluginSecurityGuard.ts:179-277` | 插件 `<webview>` 守卫未拦截 `will-redirect`/`will-frame-navigate` 且 `pendingAttachments` 队列错配可绕过本地目录隔离，缺分区权限拒绝 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/plugin-service-and-guard.test.ts` |
+| `RV-003` | `P0` | `D2` | `R1.1` | `src/shared/approvalRules.ts:91-102,154,458-469` | 命令白名单漏检单个 `&` 串联符（Windows `cmd`/POSIX 绕过）且 `git` 硬拦截正则可被 `--flag=value` 绕过 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/p7-approval-rules.test.ts` |
+| `RV-004` | `P1-Core` | `D3` | `R1.1` | `src/main/index.ts:493-506,691,703-713` | `app.whenReady()` 缺异常捕获且无主进程 `uncaughtException`/`unhandledRejection` 守卫，启动失败将残留无窗僵尸进程锁死单实例锁 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/r1-f1-main-ipc-security.test.ts` + `tests/security-and-build-smoke.test.ts` |
+| `RV-005` | `P1-Core` | `D4` | `R1.1` | `src/main/ipc/registerIpc.ts:266-311` | `remoteSocketOpen` 销毁/导航竞态缺少 `webContents.isDestroyed()` 保护与 `try/catch`、无所有权校验且旧 `close` 可误删新连接 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-006` | `P1-Core` | `D2` | `R1.1` | `src/main/ipc/registerIpc.ts:673-679`; `src/main/index.ts:186-191` | IPC `openExternalUrl` 仅校验 `/^https?:\/\//i` 未过滤控制字符且未走 `new URL` 严格解析校验 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-007` | `P1-Core` | `D7` | `R1.1` | `src/main/ipc/registerIpc.ts:258-265` | `remoteHostPair` 主进程 `fetch` 缺超时控制（联动 `RV-087` 锁死副机配对窗）且非 2xx 时丢弃网关错误 JSON | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/r1-f1-main-ipc-security.test.ts` |
 | `RV-008` | `P2` | `D8` | `R1.1` | `scripts/sync-codex-types.ps1:17,55` | `sync-codex-types.ps1` 将 `$stageDir` 建于系统 Temp（`C:`）后跨卷 `Move-Item` 至非 `C:` 盘仓库必然失败 | `deferred-p2` | `R1` | — | — | — |
 | `RV-009` | `P2` | `D8` | `R1.1` | `.github/workflows/release.yml:9-12,62-72` | 发布工作流忽略手动输入 `create_draft_release` 且 Release Notes 硬编码 `v0.1.0` | `deferred-p2` | `R1` | — | — | — |
 | `RV-010` | `P2` | `D3` | `R1.1` | `src/main/lifecycle/TrayAndCloseGuard.ts:278-291,319-346`; `src/main/index.ts:74-83,688-690` | macOS 关闭主窗经 Dock 重开后 `TrayAndCloseGuard.isQuitting` 保持 `true` 导致关窗保护失效；异步关窗确认返回后未复检 `isQuitting` | `deferred-p2` | `R1` | — | — | — |
-| `RV-011` | `P0` | `D2` | `R1.2` | `src/core/backup/DataBackupService.ts:382-384,593-613`; `src/core/db/Database.ts:67-97` | 暂存还原（`pending-restore.db`）未剥离 `paired_devices`/`remote_devices` 且拷贝前先删现库 WAL，既可注入远端设备凭证又可能在拷贝失败时损毁现库 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-012` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:566,2004-2006,2057-2071`; `src/core/adapters/agy/AgyAcpAdapter.ts:2273-2275,2355-2368`; `src/core/services/PatchbayCore.ts:3645-3655` | 双引擎 Adapter 审批请求截断命令至 220 字符并剥离文件路径，可绕过核心高危硬拦截自动放行危险命令并令文件白名单失效 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-013` | `P0` | `D2` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:909-932,946-985,1064-1116` | `PatchbayHostMcpServer` 未拦截 `read-only`/`approve-edits` 会话调用 `create_session`/`update_session`，只读会话可创建 `auto` 会话并立即执行代码逃逸只读锁 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-014` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:1965-1972,2023-2028`; `src/core/adapters/agy/AgyAcpAdapter.ts:2327-2341`; `src/core/services/PatchbayCore.ts:1504,1507-1519,3607-3611` | 双引擎 Adapter 在 `runtime.mode === 'turbo'` 直接短路放行审批，运行中切 `turbo` 可绕过远端 `forceApproval` 强制审批锁 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-015` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:113-161`; `src/core/services/AgyQuotaService.ts:232-233,245-251` | `JsonRpcStdioClient` 与 `AgyQuotaService` 子进程 stdout/stderr 读取无单行/总字节上限，超大或无换行输出可致主进程 V8 OOM | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-016` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:2353-2391,765-770`; `src/core/adapters/agy/AgyAcpAdapter.ts:1470,1531-1534,1621-1626`; `src/core/adapters/codex/CodexAppServerAdapter.ts:1150,1373-1389,1915-1937` | `PatchbayCore.abortTurn` 未清理挂起审批与底层挂起 RPC 且可能重复发射 `turn.completed`，残留幽灵审批永久阻塞关窗/自动备份/还原 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-017` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:1916-1921,2026-2030,2353-2391,2649-2685,3825-3830` | `executePrompt` `finally` 与 `abortTurn` 缺少回合归属校验，前回合延迟清理可销毁下一回合的 `TurnBaselineTracker` 上下文 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-018` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:840-846,3809-3814`; `src/core/adapters/codex/CodexAppServerAdapter.ts:1926-1935` | `emitSessionEvent` 未隔离订阅者异常致多窗事件断流与 Codex 回合永久挂死，且 `turn.completed` 自动压缩调用缺 `.catch()` 防未处理拒绝 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-019` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:900-912,1098-1112,1410-1549,1602-1618`; `src/core/adapters/agy/AgyAcpAdapter.ts:1151-1174,1249,1376,1420-1424` | `CodexAppServerAdapter` 缺 `disposed`/代际守卫、双适配器 `ensureSession` 无并发去重且启动失败残留 `startingClients`，可致子进程孤儿泄漏 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-020` | `P1-Core` | `D1` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:115,157,173-188,239-274` | `JsonRpcStdioClient` 在 `'exit'` 立即关闭流丢弃未排空尾部输出，且 `stdin.write` 同步异常泄漏 `pending` 条目与定时器 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-021` | `P1-Core` | `D3` | `R1.2` | `src/core/services/PatchbayCore.ts:2026-2030,2649-2685,3372-3393` | `PatchbayCore.dispose()` 关闭 SQLite 前未等待/阻断异步 `finalizeTurnBaselines`，退出期活跃回合可触发数据库已关闭异常并丢基线 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-022` | `P1-Core` | `D3` | `R1.2` | `src/core/services/PatchbayCore.ts:3251-3282` | `restoreBackupArchive` 热还原后未关闭旧空闲适配器进程、撤销宿主 MCP 令牌或清空事件缓冲与冷启动恢复表，致旧外部会话串扰 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-023` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:1116-1152,1502-1506,1808,1927-1940` | `setSessionMode` 与 `executePrompt` 模式版本号窗口期竞态导致旧模式回写覆盖；`switchEmptySessionEngine` 跨 `await` 缺互斥锁 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-024` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:2077-2080`; `src/core/services/TurnWatchdog.ts:139-156` | `PatchbayCore.resolveApproval` 解除看门狗暂停前漏检 `pendingUserInputsBySession`，等待用户回答问题期间误触发 `turn.stalled` | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
-| `RV-025` | `P1-Core` | `D2` | `R1.2` | `src/core/services/ProbeService.ts:57,386,410,418,439` | `ProbeService` Doctor 脱敏正则漏脱引号/JSON 形态凭据，且 `probeAll()`（远端 L0 可调）透传未脱敏 `stderr` 与原始 `codex` 配置对象 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-026` | `P1-Core` | `D1` | `R1.2` | `src/core/import/CliHistoryImportService.ts:69-72,272-302,328-365,384-430` | `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签提前闭合泄漏系统上下文，且 `findMatchingJsonEnd` 无扫描上限可致 $O(N^2)$ 卡死主进程 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-027` | `P1-Core` | `D5` | `R1.2` | `src/core/services/ModelDiscoveryService.ts:120-133,190-230`; `src/core/services/ProbeService.ts:320-347` | `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树；`ModelDiscoveryService` `agy` 过期缓存回退为死代码且 `seedCache` 存在并发覆写 | `fixed-pending-verify` | `R1` | `R1.F1b` | — | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
-| `RV-028` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:1728-1993` | `PatchbayCore.executePrompt` 未在 Core 层统一应用 `pinnedSkill`，导致远端发送、切引擎自动发送与宿主 MCP 建会话绕过 Always-on Skill 注入 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-011` | `P0` | `D2` | `R1.2` | `src/core/backup/DataBackupService.ts:382-384,593-613`; `src/core/db/Database.ts:67-97` | 暂存还原（`pending-restore.db`）未剥离 `paired_devices`/`remote_devices` 且拷贝前先删现库 WAL，既可注入远端设备凭证又可能在拷贝失败时损毁现库（`R1.V1` 打回：替换后 `removeSqliteSidecars` 吞错未校验旧 `-wal` 清除） | `open` | `R1` | `R1.F1c` | `R1`（打回） | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-012` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:566,2004-2006,2057-2071`; `src/core/adapters/agy/AgyAcpAdapter.ts:2273-2275,2355-2368`; `src/core/services/PatchbayCore.ts:3645-3655` | 双引擎 Adapter 审批请求截断命令至 220 字符并剥离文件路径，可绕过核心高危硬拦截自动放行危险命令并令文件白名单失效（`R1.V1` 打回：`AgyAcpAdapter` 缺目标未标 `targetMissing: true`） | `open` | `R1` | `R1.F1b` | `R1`（打回） | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-013` | `P0` | `D2` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:909-932,946-985,1064-1116` | `PatchbayHostMcpServer` 未拦截 `read-only`/`approve-edits` 会话调用 `create_session`/`update_session`，只读会话可创建 `auto` 会话并立即执行代码逃逸只读锁 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-014` | `P0` | `D2` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:1965-1972,2023-2028`; `src/core/adapters/agy/AgyAcpAdapter.ts:2327-2341`; `src/core/services/PatchbayCore.ts:1504,1507-1519,3607-3611` | 双引擎 Adapter 在 `runtime.mode === 'turbo'` 直接短路放行审批，运行中切 `turbo` 可绕过远端 `forceApproval` 强制审批锁 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-015` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:113-161`; `src/core/services/AgyQuotaService.ts:232-233,245-251` | `JsonRpcStdioClient` 与 `AgyQuotaService` 子进程 stdout/stderr 读取无单行/总字节上限，超大或无换行输出可致主进程 V8 OOM | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-016` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:2353-2391,765-770`; `src/core/adapters/agy/AgyAcpAdapter.ts:1470,1531-1534,1621-1626`; `src/core/adapters/codex/CodexAppServerAdapter.ts:1150,1373-1389,1915-1937` | `PatchbayCore.abortTurn` 未清理挂起审批与底层挂起 RPC 且可能重复发射 `turn.completed`，残留幽灵审批永久阻塞关窗/自动备份/还原 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-017` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:1916-1921,2026-2030,2353-2391,2649-2685,3825-3830` | `executePrompt` `finally` 与 `abortTurn` 缺少回合归属校验，前回合延迟清理可销毁下一回合的 `TurnBaselineTracker` 上下文 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-018` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:840-846,3809-3814`; `src/core/adapters/codex/CodexAppServerAdapter.ts:1926-1935` | `emitSessionEvent` 未隔离订阅者异常致多窗事件断流与 Codex 回合永久挂死，且 `turn.completed` 自动压缩调用缺 `.catch()` 防未处理拒绝 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-019` | `P1-Core` | `D5` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:900-912,1098-1112,1410-1549,1602-1618`; `src/core/adapters/agy/AgyAcpAdapter.ts:1151-1174,1249,1376,1420-1424` | `CodexAppServerAdapter` 缺 `disposed`/代际守卫、双适配器 `ensureSession` 无并发去重且启动失败残留 `startingClients`，可致子进程孤儿泄漏 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-020` | `P1-Core` | `D1` | `R1.2` | `src/core/adapters/JsonRpcStdioClient.ts:115,157,173-188,239-274` | `JsonRpcStdioClient` 在 `'exit'` 立即关闭流丢弃未排空尾部输出，且 `stdin.write` 同步异常泄漏 `pending` 条目与定时器 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-021` | `P1-Core` | `D3` | `R1.2` | `src/core/services/PatchbayCore.ts:2026-2030,2649-2685,3372-3393` | `PatchbayCore.dispose()` 关闭 SQLite 前未等待/阻断异步 `finalizeTurnBaselines`，退出期活跃回合可触发数据库已关闭异常并丢基线 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-022` | `P1-Core` | `D3` | `R1.2` | `src/core/services/PatchbayCore.ts:3251-3282` | `restoreBackupArchive` 热还原后未关闭旧空闲适配器进程、撤销宿主 MCP 令牌或清空事件缓冲与冷启动恢复表，致旧外部会话串扰（`R1.V1` 打回：热还原清空 `paired_devices` 后未停网关/踢出在线远端设备） | `open` | `R1` | `R1.F1c` | `R1`（打回） | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-023` | `P1-Core` | `D4` | `R1.2` | `src/core/services/PatchbayCore.ts:1116-1152,1502-1506,1808,1927-1940` | `setSessionMode` 与 `executePrompt` 模式版本号窗口期竞态导致旧模式回写覆盖；`switchEmptySessionEngine` 跨 `await` 缺互斥锁 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-024` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:2077-2080`; `src/core/services/TurnWatchdog.ts:139-156` | `PatchbayCore.resolveApproval` 解除看门狗暂停前漏检 `pendingUserInputsBySession`，等待用户回答问题期间误触发 `turn.stalled` | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
+| `RV-025` | `P1-Core` | `D2` | `R1.2` | `src/core/services/ProbeService.ts:57,386,410,418,439` | `ProbeService` Doctor 脱敏正则漏脱引号/JSON 形态凭据，且 `probeAll()`（远端 L0 可调）透传未脱敏 `stderr` 与原始 `codex` 配置对象 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-026` | `P1-Core` | `D1` | `R1.2` | `src/core/import/CliHistoryImportService.ts:69-72,272-302,328-365,384-430` | `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签提前闭合泄漏系统上下文，且 `findMatchingJsonEnd` 无扫描上限可致 $O(N^2)$ 卡死主进程 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-027` | `P1-Core` | `D5` | `R1.2` | `src/core/services/ModelDiscoveryService.ts:120-133,190-230`; `src/core/services/ProbeService.ts:320-347` | `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树；`ModelDiscoveryService` `agy` 过期缓存回退为死代码且 `seedCache` 存在并发覆写 | `verified-closed` | `R1` | `R1.F1b` | `R1` | `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` |
+| `RV-028` | `P1-Core` | `D1` | `R1.2` | `src/core/services/PatchbayCore.ts:1728-1993` | `PatchbayCore.executePrompt` 未在 Core 层统一应用 `pinnedSkill`，导致远端发送、切引擎自动发送与宿主 MCP 建会话绕过 Always-on Skill 注入 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/r1-f1c-core-lifecycle-backup-ttl.test.ts` |
 | `RV-029` | `P2` | `D3` | `R1.2` | `src/core/backup/DataBackupService.ts:91-128`; `src/core/config/SettingsStore.ts:749-753`; `src/core/services/PatchbayCore.ts:1426-1436` | `sanitizeSettingsForBackupArchive` 遗漏分组置顶与防休眠/新设备告警字段；`SettingsStore.writeAtomic` 与 `writeRecoveryMeta` 缺 Windows 原子重命名重试 | `deferred-p2` | `R1` | — | — | — |
 | `RV-030` | `P2` | `D1` | `R1.2` | `src/core/adapters/codex/CodexAppServerAdapter.ts:910-912,1183-1194,1628-1638,1892`; `src/core/adapters/agy/AgyAcpAdapter.ts:1549,1665` | `CodexAppServerAdapter` 吞掉宿主 MCP 启动告警、随机占位 `turnId` 通知竞态与 `configWarning` 原始 JSON 回退；`AgyAcpAdapter.compactSession` 丢 `thoughtLevel` 且未防 `setMode` 误杀 | `deferred-p2` | `R1` | — | — | — |
 | `RV-031` | `P2` | `D4` | `R1.2` | `src/core/mcp/PatchbayHostMcpServer.ts:559-575,934-953`; `src/core/import/CliHistoryImportService.ts:725-730` | `PatchbayHostMcpServer` 停服竞态残留 token 且默认引擎推断与 Core 不一致；`CliHistoryImportService` 缺 `session_meta` 时误用 `payload.id` 计算幂等哈希 | `deferred-p2` | `R1` | — | — | — |
 | `RV-032` | `P2` | `D5` | `R1.2` | `src/core/services/TurnWatchdog.ts:113-124,174-182,206-209`; `src/core/services/ComposerCatalogService.ts:308-326,495-496` | `TurnWatchdog.syncConfig()` 重启未刷新静默时间戳且禁用态空转定时器；`ComposerCatalogService` 项目 Skill 软链缺边界校验且 Windows 缓存键未归一大小写 | `deferred-p2` | `R1` | — | — | — |
-| `RV-033` | `P0` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:19,247-257`; `src/core/gateway/LocalGatewayServer.ts:342-357,398`; `src/core/services/PatchbayCore.ts:1566-1633` | 远端 `steerSession` 未校验会话与回合模式，绕过 `forceApprovalForRemote` 与禁 `turbo` 策略，可向桌面运行中全自动/免沙箱回合注入任意指令 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-034` | `P0` | `D2` | `R1.3` | `src/core/vcs/VcsService.ts:258-261`; `src/core/diff/BaselineManager.ts:195-218` | `VcsService.restoreFromTrash` 兼容分支放行无 `.meta.json` 的 `BaselineManager` 回收文件，跳过项目/路径归属与外部修改校验，可跨项目静默覆写任意文件 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-035` | `P0` | `D2` | `R1.3` | `src/core/plugins/PluginService.ts:547-607` | `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机网关/服务且在缺 `partition` 时 fail-open 放行 `file://` | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/plugin-service-and-guard.test.ts` |
-| `RV-036` | `P1-Core` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:22`; `src/core/diff/DiffService.ts:858-865` | `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）策略门禁 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/gateway-security.test.ts` + `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-037` | `P1-Core` | `D2` | `R1.3` | `src/core/files/FileTreeService.ts:45-54,597-624`; `src/core/gateway/RemotePolicyGuard.ts:346-351`; `src/core/services/PatchbayCore.ts:2582-2589`; `src/core/paths.ts:38-44` | `stageImageAttachment` 缺会话存在校验与扩展名清洗，且 `assertSafeSegment` 放行 `.`/`_vcs_trash`/控制字符，远端可在伪造/保留目录落盘任意后缀文件 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/gateway-security.test.ts` + `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-038` | `P1-Core` | `D3` | `R1.3` | `src/core/diff/DiffService.ts:657-667,836,855-857,910-946,971-995,1035-1064,1092-1104,1169` | `DiffService.revertHunk` 修改现有文件前未备份至私有 `trash/`，且 VCS 回撤/Undo 跨子进程 `await` 存在静默覆写外部修改的 TOCTOU 竞态 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-039` | `P1-Core` | `D5` | `R1.3` | `src/core/diff/DiffService.ts:195-197,219-237`; `src/core/diff/BaselineManager.ts:25` | `DiffService` 内存撤销栈与 `BaselineManager.lastSeenDiskHash` 缺总字节上限及删会话/删项目清理，长程审阅持续涨内存 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-040` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/SvnProvider.ts:24-37,91-92,197-289,315-373` | `SvnProvider` 缺失 `--non-interactive` 与超时/进程树清理可永久挂死；`getCommitDiff`/`getBlame` 缺 GB18030/二进制解码、peg 版本与目录过滤 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-041` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/GitProvider.ts:45-58,206-216` | `GitProvider.restoreIndex` 在仓库子目录项目下用相对 `cwd` 路径写 `--cacheinfo` 损坏顶层暂存区，且 `defaultGitRunner` 缺非交互环境与超时保护 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
-| `RV-042` | `P1-Core` | `D5` | `R1.3` | `src/core/terminal/TerminalManager.ts:196-246,260-303` | `TerminalManager.emit` 未隔离订阅者异常致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 异常兜底与并发终端上限 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/terminal-manager.test.ts` + `tests/crash-recovery-and-process-cleanup.test.ts` |
-| `RV-043` | `P1-Core` | `D3` | `R1.3` | `src/core/ttl/TtlCleanupService.ts:151-193,234-268` | `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写差异致基线表残留孤儿记录 | `fixed-pending-verify` | `R1` | `R1.F1c` | — | `tests/compact-ttl-export.test.ts` |
-| `RV-044` | `P1-Core` | `D5` | `R1.3` | `src/core/gateway/LocalGatewayServer.ts:238-240,277-286,388-408`; `src/core/gateway/RemotePolicyGuard.ts:387-393`; `src/core/approval/ApprovalRuleEngine.ts:61-68` | `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽 8 路并发上限；审计日志缺目录确保与轮转容错可致正常 RPC 返回前断链 | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` + `tests/p7-approval-rules.test.ts` |
-| `RV-045` | `P1-Core` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/external-ide.test.ts` |
+| `RV-033` | `P0` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:19,247-257`; `src/core/gateway/LocalGatewayServer.ts:342-357,398`; `src/core/services/PatchbayCore.ts:1566-1633` | 远端 `steerSession` 未校验会话与回合模式，绕过 `forceApprovalForRemote` 与禁 `turbo` 策略，可向桌面运行中全自动/免沙箱回合注入任意指令（`R1.V1` 打回：`runSetSessionMode` 未同步 `turnBuffer.mode`，`read-only` 回合热切 `approve-edits`/`auto` 后仍可绕过 `steerSession` 策略） | `open` | `R1` | `R1.F1d` | `R1`（打回） | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-034` | `P0` | `D2` | `R1.3` | `src/core/vcs/VcsService.ts:258-261`; `src/core/diff/BaselineManager.ts:195-218` | `VcsService.restoreFromTrash` 兼容分支放行无 `.meta.json` 的 `BaselineManager` 回收文件，跳过项目/路径归属与外部修改校验，可跨项目静默覆写任意文件 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-035` | `P0` | `D2` | `R1.3` | `src/core/plugins/PluginService.ts:547-607` | `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机网关/服务且在缺 `partition` 时 fail-open 放行 `file://` | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/plugin-service-and-guard.test.ts` |
+| `RV-036` | `P1-Core` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:22`; `src/core/diff/DiffService.ts:858-865` | `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）策略门禁 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/gateway-security.test.ts` + `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-037` | `P1-Core` | `D2` | `R1.3` | `src/core/files/FileTreeService.ts:45-54,597-624`; `src/core/gateway/RemotePolicyGuard.ts:346-351`; `src/core/services/PatchbayCore.ts:2582-2589`; `src/core/paths.ts:38-44` | `stageImageAttachment` 缺会话存在校验与扩展名清洗，且 `assertSafeSegment` 放行 `.`/`_vcs_trash`/控制字符，远端可在伪造/保留目录落盘任意后缀文件 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/gateway-security.test.ts` + `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-038` | `P1-Core` | `D3` | `R1.3` | `src/core/diff/DiffService.ts:657-667,836,855-857,910-946,971-995,1035-1064,1092-1104,1169` | `DiffService.revertHunk` 修改现有文件前未备份至私有 `trash/`，且 VCS 回撤/Undo 跨子进程 `await` 存在静默覆写外部修改的 TOCTOU 竞态 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-039` | `P1-Core` | `D5` | `R1.3` | `src/core/diff/DiffService.ts:195-197,219-237`; `src/core/diff/BaselineManager.ts:25` | `DiffService` 内存撤销栈与 `BaselineManager.lastSeenDiskHash` 缺总字节上限及删会话/删项目清理，长程审阅持续涨内存 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-040` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/SvnProvider.ts:24-37,91-92,197-289,315-373` | `SvnProvider` 缺失 `--non-interactive` 与超时/进程树清理可永久挂死；`getCommitDiff`/`getBlame` 缺 GB18030/二进制解码、peg 版本与目录过滤 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-041` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/GitProvider.ts:45-58,206-216` | `GitProvider.restoreIndex` 在仓库子目录项目下用相对 `cwd` 路径写 `--cacheinfo` 损坏顶层暂存区，且 `defaultGitRunner` 缺非交互环境与超时保护 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` |
+| `RV-042` | `P1-Core` | `D5` | `R1.3` | `src/core/terminal/TerminalManager.ts:196-246,260-303` | `TerminalManager.emit` 未隔离订阅者异常致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 异常兜底与并发终端上限 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/terminal-manager.test.ts` + `tests/crash-recovery-and-process-cleanup.test.ts` |
+| `RV-043` | `P1-Core` | `D3` | `R1.3` | `src/core/ttl/TtlCleanupService.ts:151-193,234-268` | `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写差异致基线表残留孤儿记录 | `verified-closed` | `R1` | `R1.F1c` | `R1` | `tests/compact-ttl-export.test.ts` |
+| `RV-044` | `P1-Core` | `D5` | `R1.3` | `src/core/gateway/LocalGatewayServer.ts:238-240,277-286,388-408`; `src/core/gateway/RemotePolicyGuard.ts:387-393`; `src/core/approval/ApprovalRuleEngine.ts:61-68` | `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽 8 路并发上限；审计日志缺目录确保与轮转容错可致正常 RPC 返回前断链 | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts` + `tests/p7-approval-rules.test.ts` |
+| `RV-045` | `P1-Core` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `verified-closed` | `R1` | `R1.F1` | `R1` | `tests/external-ide.test.ts` |
 | `RV-046` | `P2` | `D6` | `R1.3` | `src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51,74` | `FileTreeService.readFile` 忽略 `readSync` 实际读长可因尾部零字节误判二进制；`clampBoundedText` 可能劈裂 UTF-16 代理对；`taskkill` 未指定 `System32` 绝对路径 | `deferred-p2` | `R1` | — | — | — |
 | `RV-047` | `P2` | `D5` | `R1.3` | `src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294` | `TunnelProbeService` Windows 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚 | `deferred-p2` | `R1` | — | — | — |
 | `RV-048` | `P0` | `D7` | `R1.4` | `src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12` | `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks（切换移动/桌面视图必崩白屏），且全应用缺根级 `ErrorBoundary` 兜底 | `fixed-pending-verify` | `R1` | `R1.F2` | — | `tests/r1-f2-renderer-shell-transport-stores-fixes.test.ts` |
@@ -146,11 +146,12 @@
 | `RV-087` | `P1-Core` | `D4` | `R1.7` | `src/renderer/components/RemoteHostConnectView.tsx:96-131,149-171,197,297-309,353,637,701`; `src/renderer/utils/remoteHostHelpers.ts:276-344` | 副机配对缺前端超时保护（联动 `RV-007` 锁死 `RemoteHostConnectView` 弹窗）且缺并发提交锁、移除错误捕获与重命名 IME 守卫（注：原 `remoteHostStoreFactory.ts:366-432` 回滚项已归并至 `RV-050`） | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-088` | `P1-Core` | `D6` | `R1.7` | `src/renderer/mobile/MobileChatTab.tsx:491-512,600-602,796-876,1085,1426,1438-1472`; `src/renderer/mobile/MobileChangesTab.tsx:119,286-298,344-387`; `src/renderer/mobile/MobilePwaShell.tsx:168-171`; `src/renderer/mobile/RemotePairingGate.tsx:114-129,327-368` | 移动端 `MobileChatTab` 发送按钮漏判附件致纯图无法发送、`waiting-approval` 卡死态无强停入口、审批/发消息/强停缺并发锁；`MobileChangesTab` 加载中折叠或切范围致 `diffLoading` 永久卡死；`RemotePairingGate` 退出漏清队列/暂存箱/侧聊/批注缓存 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-089` | `P1-Core` | `D7` | `R1.7` | `src/renderer/styles.css:150,190,4740-4749,5380,5884-5886,8537,16331,20677-22019,23142-23304`; `src/renderer/components/RemoteGatewaySettings.tsx:602`; `src/renderer/mobile/mobile.css:1732,1928-1962` | `.composer-shell`/`.composer-card` `container-type` 锁死堆叠上下文致输入区弹出层被上方浮层遮挡，`.model-picker-submenu` `z-index:9999` 越级盖过确认框与右键菜单，`.mobile-force-stop-btn.is-armed` 红底被 `button:hover` 覆写，且 8 处未定义暗色变量致告警与边框失效 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
-| `RV-090` | `P1-Core` | `D8` | `R1.7` *(归 `R1.F1d`)* | `tests/security-and-build-smoke.test.ts:408-414,435-443,455-496`; `tests/fixtures/round1/main.cjs:98-102`; `tests/terminal-manager.test.ts:1-35`; `tests/p7-approval-rules.test.ts:603-605` | 核心安全与主进程测试守卫存在严重盲区与假绿：`security-and-build-smoke` 漏检 `sandbox:true` 且无构建产物时零断言早退、`src/main/index.ts` 与 `registerIpc.ts` 零运行时单测、`terminal-manager` 仅 35 行未验进程退出、10+ 核心弹窗全靠 `readFileSync` 源码 grep | `fixed-pending-verify` | `R1` | `R1.F1d` | — | `tests/security-and-build-smoke.test.ts` + `tests/r1-f1-main-ipc-security.test.ts` + `tests/terminal-manager.test.ts` + `tests/p7-approval-rules.test.ts` |
+| `RV-090` | `P1-Core` | `D8` | `R1.7` *(归 `R1.F1d`)* | `tests/security-and-build-smoke.test.ts:408-414,435-443,455-496`; `tests/fixtures/round1/main.cjs:98-102`; `tests/terminal-manager.test.ts:1-35`; `tests/p7-approval-rules.test.ts:603-605` | 核心安全与主进程测试守卫存在严重盲区与假绿：`security-and-build-smoke` 漏检 `sandbox:true` 且无构建产物时零断言早退、`src/main/index.ts` 与 `registerIpc.ts` 零运行时单测、`terminal-manager` 仅 35 行未验进程退出、10+ 核心弹窗全靠 `readFileSync` 源码 grep | `verified-closed` | `R1` | `R1.F1d` | `R1` | `tests/security-and-build-smoke.test.ts` + `tests/r1-f1-main-ipc-security.test.ts` + `tests/terminal-manager.test.ts` + `tests/p7-approval-rules.test.ts` |
 | `RV-091` | `P1-NonCore` | `D4` | `R1.7` | `src/renderer/components/UsageReportModal.tsx:130,168-220,424-463` | `UsageReportModal` 将报表查询与配额探针耦合在同一 `Promise.all` 致配额失败拖垮账本页，无效自定义日期早退未作废在途请求，常驻挂载切主机残留筛选与缓存，导出缺同步锁 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-092` | `P1-NonCore` | `D1` | `R1.7` | `src/renderer/components/CliHistoryImportModal.tsx:190-198,221-227,255-355,370`; `src/renderer/components/OnboardingWizardModal.tsx:77-90,120-137,175-181,213-219,266-311,317,662` | `CliHistoryImportModal` 筛选后提交仍导入隐藏已选项、关窗未作废在途扫描且导入重扫缺 `seq`；`OnboardingWizardModal` IDE 探测慢返回覆写手选预设、`handleSkip` 失败仍叠开设置中心、缺 `cursor` 预设且指引路径文案过时 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-093` | `P1-NonCore` | `D6` | `R1.7` | `src/renderer/mobile/mobile.css:7,301,401,870-913,945,953,1345,1750,1887,1928-1962`; `src/renderer/styles.css:4964,5009,5014,8179-8208`; `src/renderer/public/manifest.webmanifest:8,11-24` | 移动端缺 `visualViewport` 软键盘高度适配与灯箱安全区、`320-375px` 聊天二级头横向裁切、输入与导航栏安全区双倍叠加、`manifest.webmanifest` 锁竖屏与横屏策略冲突且触屏 `@media (hover: none)` 遗漏多处按钮 | `fixed-pending-verify` | `R1` | `R1.F3b` | — | `tests/r1-f3b-renderer-modals-mobile-css-fixes.test.ts` |
 | `RV-094` | `P2` | `D5` | `R1.7` | `src/renderer/components/{TokenSpeedChart,RemoteHostConnectView,OnboardingWizardModal}.tsx`; `src/renderer/utils/{tokenSpeedHelpers,settingsHelpers,usageReportHelpers,remoteHostHelpers,pluginDockHelpers,qrSvg}.ts`; `src/renderer/types/webview.d.ts` | 弹窗/图表/辅助工具次级性能与边界卫生汇总（`TokenSpeedChart` 空闲每帧 `Date.now()` 击穿 `useMemo`、时长格式化 `60.0s`/`1m60s` 溢出、`__proto__` 与 `NaN` 容错、`qrSvg` 参数未转义、`[::1]` 别名、`allowpopups` 类型定义等） | `deferred-p2` | `R1` | — | — | — |
+| `RV-095` | `P1-Core` | `D2` | `R1.V1` | `src/core/gateway/RemotePolicyGuard.ts:245-249`; `src/core/services/PatchbayCore.ts:3324-3329`; `src/core/handoff/HandoffPackService.ts:308,338` | `forkSessionFromMessage` 在远端策略、Core 与 Handoff 层均未校验 `targetEngine`，远端可写入非法引擎名至 SQLite `sessions.engine` 致会话后续操作/删会话/热还原全部抛错卡死 | `open` | `R1-V` | — | — | — |
 
 ## 四、缺陷详情与复审证据记录
 
@@ -168,7 +169,7 @@
   1. 在 `src/main/index.ts:262` 将 `sandbox: false` 改为 `sandbox: true`，并在 `tests/security-and-build-smoke.test.ts` 补齐 `sandbox: true` 守卫断言；
   2. 在 `src/main/index.ts` 启动时为生产模式下主窗口所属 `session.defaultSession` 安装响应头 CSP（放行自身脚本/样式、`data:`/`blob:` 图片预览及本地/HTTPS/WSS 网关连接，禁用 `object-src`、`eval` 与任意外域脚本），避免影响开发态 Vite HMR 与插件独立 `persist:plugin-*` partition。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/index.ts` 将 `sandbox` 改为 `true` 并在非开发态对 `session.defaultSession` 调用 `installProductionRendererCsp`；新增 `src/main/security/mainSecurityHelpers.ts`；回归测试：`tests/security-and-build-smoke.test.ts`、`tests/r1-f1-main-ipc-security.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `src/main/index.ts:272`（主窗与辅窗唯一构造入口 `buildWindowChromeOptions`）固定 `sandbox: true`、全目录零 `sandbox: false`；`app.whenReady` 生产态对 `session.defaultSession` 注入 `PRODUCTION_RENDERER_CSP`（不干扰开发态 HMR 与插件 `persist:plugin-*` 分区）；`tests/r1-f1-main-ipc-security.test.ts` 与 `PATCHBAY_REQUIRE_BUILD_ARTIFACTS=1` 构建产物校验全绿。
 
 ### RV-002：[P0][D2] 插件 `<webview>` 守卫未拦截 `will-redirect`/`will-frame-navigate` 且 `pendingAttachments` 队列错配可绕过本地目录隔离
 
@@ -185,7 +186,7 @@
   2. 在 `installPluginSecurityGuard` 中避免脆弱 FIFO 错配（优先从 `guestContents` 关联会话或确定性键提取 `partition`，且 `partition` 缺失时对本地 `file://` 导航 fail-closed 拒绝），并在放行挂载时为对应 `persist:plugin-*` partition 安装默认拒绝敏感权限的 `setPermissionRequestHandler`；
   3. 补充 `will-redirect`、`will-frame-navigate`、缺失 `partition` fail-closed 与权限拒绝的单元测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/plugins/PluginSecurityGuard.ts` 补齐 `will-redirect`/`will-frame-navigate` 拦截、基于 `session` 的确定性 partition 绑定（无 session 且多挂起时 fail-closed）与 `hardenPluginPartitionSession`（默认拒绝权限请求与检查）；`src/main/index.ts` 接入 `resolvePartitionSession` 并为主机窗口补充 `will-redirect` 拦截；回归测试：`tests/plugin-service-and-guard.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PluginSecurityGuard.ts:325-356` 完整监听 `will-navigate`/`will-redirect`/`will-frame-navigate` 并兼容 Electron `(event, url)` 与 `event.url` 双签名；`sessionToPartition` WeakMap 与 `resolvePartitionSession` 实现确定性 partition 绑定，歧义多挂起保持 `undefined` fail-closed；`hardenPluginPartitionSession` 默认拒绝权限请求与检查；`tests/plugin-service-and-guard.test.ts` 实证通过。
 
 ### RV-003：[P0][D2] 审批白名单引擎漏检单个 `&` 命令串联且 `git` 硬拦截正则可被 `--flag=value` 绕过
 
@@ -201,7 +202,7 @@
   2. 增强 `src/shared/approvalRules.ts:91-102` 的 `git` 全局参数正则，支持 `--[\w-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?` 及带引号的短参数值（如 `-C "path with spaces"`）；
   3. 在 `tests/` 补充单 `&` 命令串联绕过与 `git --git-dir=... push/reset/clean` 绕过的回归测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/shared/approvalRules.ts` 将单 `&` 加入 `SHELL_CHAIN_OR_REDIR_RE`，并用无指数回溯的 `GIT_GLOBAL_OPTS` 支持 `--flag=value` 及带引号短参数值；回归测试：`tests/p7-approval-rules.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `src/shared/approvalRules.ts:164` 已将单 `&` 纳入 `SHELL_CHAIN_OR_REDIR_RE`，`69-71,99-111` 的 `GIT_GLOBAL_OPTS` 覆盖 `--git-dir=.git`、`--work-tree="..."`、`-C "..."` 与 `-c k=v` 且无回溯退化；`tests/p7-approval-rules.test.ts` 回归单测通过。
 
 ### RV-004：[P1-Core][D3] 主进程启动 `app.whenReady()` 缺少异常兜底且未注册 `uncaughtException`/`unhandledRejection` 守卫
 
@@ -215,7 +216,7 @@
   2. 注册 `process.on('uncaughtException')` 与 `process.on('unhandledRejection')` 兜底处理器，记录脱敏错误并在不可恢复异常时通过 `shutdownCoordinator.handleProcessExit()` 同步清理子进程/防休眠后安全退出；
   3. 补充相关生命周期/静态守卫回归测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/security/mainSecurityHelpers.ts` 新增 `installMainProcessErrorGuards` 与 `sanitizeFatalMainError`，`src/main/index.ts` 为 `app.whenReady()` 挂载 `.catch(handleStartupFailure)` 并注册 `uncaughtException`/`unhandledRejection` 脱敏清理守卫；回归测试：`tests/r1-f1-main-ipc-security.test.ts`、`tests/security-and-build-smoke.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `src/main/index.ts:503-507,714-716` 在申请单实例锁前即安装幂等错误守卫，`whenReady` 失败与 `uncaughtException` 均脱敏落日志、调用 `shutdownCoordinator.handleProcessExit()` 同步清理资源并 `app.exit(1)` 释放单实例锁；回归单测通过。
 
 ### RV-005：[P1-Core][D4] 主进程 `remoteSocketOpen` 回调缺销毁态保护与跨窗所有权隔离，旧 `close` 可误删新连接
 
@@ -231,7 +232,7 @@
   3. `cleanup()` 同步执行 `detachLifecycle()`，`socket.on('close')` 仅在 `sockets.get(id)?.socket === socket` 时删除映射；
   4. 为销毁/导航竞态与跨窗隔离补齐定向单元测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/ipc/registerIpc.ts` 将 `sockets` 升级为含 `owner` 与 `detachLifecycle` 的映射并限制并发上限（默认 16），`notify`/`detachLifecycle` 增 `isDestroyed()` + `try/catch` 保护，`cleanup` 同步摘除监听，且 `close` 仅在引用匹配时删除；回归测试：`tests/r1-f1-main-ipc-security.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `src/main/ipc/registerIpc.ts:333-438,830` 完整实现连接上限（16）、发送方 `owner === evt.sender` 归属校验、`isOwnerAlive()` + `try/catch` 防毁损异常、`cleanup` 同步摘监听、`close` 引用比对防误删及卸载全清；运行时单测覆盖全部竞态。
 
 ### RV-006：[P1-Core][D2] IPC `openExternalUrl` 未过滤控制字符且未复用 `isSafeExternalUrl` URL 解析校验
 
@@ -245,7 +246,7 @@
   2. 在 `src/main/index.ts:186-191` 对 `http(s)` 复用 `isSafeExternalUrl`，对 `mailto:` 亦通过 `new URL` 校验并拒绝控制字符；
   3. 补充 `openExternalUrl` 拦截控制字符与畸形 URL 的回归测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/security/mainSecurityHelpers.ts` 复用 `isSafeExternalUrl` 提供 `normalizeSafeExternalHttpUrl` 与 `isSafeWindowOpenUrl`（严格校验 `http(s)` 与 `mailto:`），接入 `src/main/ipc/registerIpc.ts` 与 `src/main/index.ts`；回归测试：`tests/r1-f1-main-ipc-security.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `mainSecurityHelpers.ts:97-129`、`PluginService.ts:224-235`、`registerIpc.ts:797-803` 与 `src/main/index.ts:192-198` 均经 `new URL` 严格校验协议、主机名及控制字符拦截；运行时单测通过。
 
 ### RV-007：[P1-Core][D7] `remoteHostPair` 主进程 `fetch` 缺超时控制且非 2xx 时丢弃网关错误体（R1.8 由 `P1-NonCore` 上调，联动 `RV-087`）
 
@@ -257,7 +258,7 @@
 - **修复方向**：
   - 为 `fetch` 增加 `signal: AbortSignal.timeout(15_000)`；在非 2xx 分支同样安全尝试读取 JSON（失败回退 `null`）透传给副机配对 UI，并补充单元测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/ipc/registerIpc.ts` 为 `remoteHostPair` 接入 `AbortSignal.timeout(15_000)` 超时保护，并在非 2xx 响应下安全读取 JSON 错误体（失败回退 `null`）；回归测试：`tests/r1-f1-main-ipc-security.test.ts`（将与 `R1.F3b` 的 `RV-087` 形成端到端闭环）。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `registerIpc.ts:308-332` 已配置 `AbortSignal.timeout(pairTimeoutMs)`（默认 15s）并转译 `TimeoutError`，非 2xx 响应下同样安全解析 JSON 错误体回传；运行时单测通过。
 
 ### RV-008：[P2][D8] `scripts/sync-codex-types.ps1` 跨盘符 `Move-Item` 目录替换在非 `C:` 盘仓库必然失败
 
@@ -306,7 +307,7 @@
   2. 在 `Database.ts:applyStagedPendingRestore` 中先拷贝至同目录临时文件并校验完整，先留存旧库回滚副本再原子替换目标库，替换成功后再清理旧 `-wal`/`-shm` 与 `stagedPath`；
   3. 补充暂存还原剔除 `paired_devices` 及复制失败保留现库的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/db/Database.ts` 新增 `sanitizeAndVerifyRestoreDatabaseFile` 校验 `quick_check`/核心表/`foreign_key_check` 并清表 `VACUUM` 剥离 `paired_devices`/`remote_devices`；`applyStagedPendingRestore` 先拷贝至同目录临时文件校验脱敏，再保留现库回滚副本并原子替换，替换成功后方清旧 `-wal`/`-shm`；`src/core/backup/DataBackupService.ts` 落盘脱敏后暂存库并将 `settings.replaceAll` 移出热还原 `catch` 块；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` **打回 `open`**（缺口：旧 `-wal` 清除失败吞错致新库回放旧 WAL 损坏数据）。`paired_devices`/`remote_devices` 脱敏、`VACUUM`、热还原失败隔离与 `copyFileSync` 失败保护均已实证生效；但 `src/core/db/Database.ts:174-200` 在 `renameSync(tempPath, paths.dbPath)` 后才调 `removeSqliteSidecars(paths.dbPath)`（`59-67` 静默 `catch` 吞错），未校验 `${paths.dbPath}-wal` 是否真实清除即于第 `341` 行执行 `new Database(paths.dbPath)`。若 Windows AV/索引器或残留句柄锁住旧 `-wal`，SQLite 将把旧库 WAL 帧回放至新还原库 B-tree 页致库损坏。**Round 2 补齐方向**：在替换 `paths.dbPath` 时将现库 `-wal`/`-shm` 同卷移至 `backupOldPath` 旁，若旧 `-wal` 存在且无法移走或清除则立即回滚 `backupOldPath -> paths.dbPath` 并中止本次暂存还原（保留 `stagedPath` 待下次启动重试），并补 `-wal` 删除失败回滚单测。
 
 ### RV-012：[P0][D2] 双引擎 Adapter 审批请求截断命令至 220 字符并剥离文件路径，可绕过核心高危硬拦截
 
@@ -322,7 +323,7 @@
   2. 在 `PatchbayCore.ts:3647` 将 `event.diffPreviews` 中的 `path` 一并传入 `evaluateApproval`；当命令或路径被截断/缺失目标时，审批白名单规则必须 fail-closed 退回人工审批；
   3. 补充超长 220+ 字符危险命令拦截与文件修改敏感路径硬拦截的回归测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`CodexAppServerAdapter.ts` 与 `AgyAcpAdapter.ts` 在严守 Invariant #4（不透传原始协议字段）下向 `rawPayload` 写入脱敏完整命令（8192 字符上限，超长标 `truncated: true`）与目标文件路径数组（上限 64 条，缺目标标 `targetMissing: true`）；`PatchbayCore.ts` 将 `event.diffPreviews` 一并传入 `evaluateApproval`；`src/shared/approvalRules.ts` 将 `diffPreviews` 纳入高危与白名单评估并对 `truncated`/`targetMissing` 强制 fail-closed；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` **打回 `open`**（缺口：`AgyAcpAdapter` 遗漏 `targetMissing: true`）。`CodexAppServerAdapter.ts:2278,2355,2363`、`PatchbayCore.ts:3985-3999` 与 `approvalRules.ts:330-334,541-547` 核验完整；但 `src/core/adapters/agy/AgyAcpAdapter.ts:2608-2616` 实际仅写入了 `truncated: true`，未对 `!hostMcpCall && ((kind === 'command' && !evalTargets.command) || (kind === 'file' && evalTargets.paths.length === 0))` 标记 `targetMissing: true`（且 `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` 仅测了 Codex 的 `targetMissing`）。当 Agy ACP 的 `rawInput` 缺失或使用未识别字段名而 `toolCall.title` 为摘要文案（如 `"Run command: npm test"`）时，`approvalRules.ts:371` 将回退解析 `summary` 误触白名单自动放行。**Round 2 补齐方向**：在 `AgyAcpAdapter.ts:2608-2616` 补齐 `targetMissing: true`（排除 `hostMcpCall`），并在 `tests/r1-f1b-core-adapters-mcp-probe-import.test.ts` 补 Agy 缺目标 fail-closed 回归单测。
 
 ### RV-013：[P0][D2] `PatchbayHostMcpServer` 未拦截 `read-only`/`approve-edits` 会话经宿主 MCP 提权创建 `auto` 会话并立即执行
 
@@ -335,7 +336,7 @@
   1. 在 `PatchbayHostMcpServer.ts` 引入严格权限序（`read-only < approve-edits < auto < turbo`）：禁止 `callingSession.mode === 'read-only'` 调用 `create_session` / `update_session`（或至少对 `create_session` 强制钳制不得超过 `callingSession.mode`，即只读仅允许只读或直接拒绝写工具）；禁止 `approve-edits` 会话创建 `auto` / `turbo` 会话；
   2. 补充 `read-only` 与 `approve-edits` 会话调用宿主 MCP `create_session` / `update_session` 提权拦截的回归测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`src/core/mcp/PatchbayHostMcpServer.ts` 在 `handleCreateSession` 与 `handleUpdateSession` 拒绝 `callingSession.mode === 'read-only'`（保留只读查询工具），并对 `approve-edits` 主叫将显式或继承的 `auto`/`turbo` 统一钳制为 `approve-edits`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayHostMcpServer.ts:914-941,1081-1087` 完整封堵 `read-only` 调用 `create_session`/`update_session`（无其他写工具）并将 `approve-edits` 主叫的显式或默认继承 `auto`/`turbo` 钳制为 `approve-edits`；回归测试真实覆测通过。
 
 ### RV-014：[P0][D2] 双引擎 Adapter 在 `runtime.mode === 'turbo'` 直接短路放行审批，运行中切 `turbo` 绕过远端 `forceApproval` 强制审批锁
 
@@ -348,7 +349,7 @@
   1. 移除 Adapter 层在 `runtime.mode === 'turbo'` 时的无条件短路自动放行，统一将 `approval.request` 上报至 `PatchbayCore.ts:3607-3644` 由核心层结合 `turn.isRemoteTriggered` / `turn.forceApproval` 决策放行（或向 Adapter 显式透传当前回合的 `forceApproval` 锁定状态）；
   2. 补充远端回合运行中切 `turbo` 仍强制走人工审批的回归测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`AgentPromptParams` 新增非破坏性可选字段 `forceApproval?: boolean` 并在 `PatchbayCore` 透传当前回合的 `isRemoteTriggered || forceApproval` 及 `isApprovalForced` 回调；`AgyAcpAdapter` 与 `CodexAppServerAdapter` 在 `forceApproval` 激活时全面禁止 `turbo` 审批短路与宿主 MCP 写工具自动放行，统一上报核心人工审批；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayCore.ts:515-522,1593-1598,2131`、`AgyAcpAdapter.ts:1253-1258,1657,1727,2525-2584` 与 `CodexAppServerAdapter.ts:1048-1053,1348,1419,2199,2264` 双向封堵了运行中切 `turbo` 绕过 `forceApproval` 的全部路径，并在 `finally`/`retireRuntime` 干净复位；回归测试通过。
 
 ### RV-015：[P1-Core][D5] `JsonRpcStdioClient` 与 `AgyQuotaService` 子进程 stdout/stderr 读取无字节上限，异常海量输出可致主进程 OOM
 
@@ -362,7 +363,7 @@
   2. 在 `AgyQuotaService.defaultAgyQuotaRunner` 中为 `stdout`/`stderr` 增加累计字节上限（如 `2 MiB` / `256 KiB`），超限即中止并调用 `terminateProcessTree` 终止子进程；
   3. 补充超大单行/无换行输出不触发 OOM 的单元测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`JsonRpcStdioClient.ts` 用带硬性单行字节上限（默认 `32 MiB` stdout / `64 KiB` stderr）的 `attachBoundedLineReader` 替代 `readline`；新增 `src/core/utils/runBoundedCommand.ts`（`2 MiB` stdout / `256 KiB` stderr 上限 + 超限 `terminateProcessTree`），接入 `AgyQuotaService.ts`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `JsonRpcStdioClient.ts:20-146` 分块扫描器丢弃超限无换行字节直至 `\n` 且拷贝小切片避免 slab 驻留；`runBoundedCommand.ts` 硬上限与超限 `terminateProcessTree` 已接入 `AgyQuotaService`/`ProbeService`/`ModelDiscoveryService`；回归单测通过。
 
 ### RV-016：[P1-Core][D1] `PatchbayCore.abortTurn` 未清理挂起审批与底层挂起 RPC 且可能重复发射 `turn.completed`
 
@@ -377,7 +378,7 @@
   2. 在 `AgyAcpAdapter` 与 `CodexAppServerAdapter` 的 `abortTurn` 及回合结束清理路径中清空挂起 `approvals`（向 `agy` 回复 `{ outcome: { outcome: 'cancelled' } }`、向 Codex 回复拒绝/空答案）与 `pendingUserInputs`；
   3. 补充审批等待态中止后任务计数归零、可正常备份/还原且不重复发 `turn.completed` 的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 抽离 `clearPendingApprovalsForSession` 在 `abortTurn`/`forceStopSession`/`turn.completed` 统一清审批并广播 `approval.resolved (resolvedBy: 'server', decision: 'deny')`，`finalizeTurnOnce` 返回首次收口布尔值防止重复发 `turn.completed`；`AgyAcpAdapter.ts` 与 `CodexAppServerAdapter.ts` 在 `abortTurn` 及回合收尾路径自动回复并清空挂起审批与用户输入 RPC；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayCore.ts:2428-2469,2544-2591,4083` 与双适配器 `cancelPendingApprovals`/`cancelPendingTurnRequests` 完整解除挂起审批与 RPC、确保任务计数归零且不重复发射 `turn.completed`；回归单测通过。
 
 ### RV-017：[P1-Core][D4] `executePrompt` `finally` 与 `abortTurn` 缺回合归属校验，延迟清理可销毁下一回合 `TurnBaselineTracker`
 
@@ -389,7 +390,7 @@
   1. 为每次 `turnBaselines.begin` 绑定唯一 `turnToken`（或 `turnBuffer` 引用），`finalizeTurnBaselines` / `markInterrupted` / `end` 仅对匹配的 `turnToken` 生效，绝不跨回合清理；同时在 `executePrompt` `finally` 仅当当前会话未开启更新的回合（或按 `turnToken` 归属）时收尾；
   2. 为 `abortTurn` 增加类似 `forceStoppingSessions` 的并发去重守卫，并补充跨回合错误恢复后基线不丢失的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/diff/TurnBaselineTracker.ts` 引入 `turnToken` 归属令牌（覆盖 `begin`/`recordToolActivity`/`markInterrupted`/`discover`/`end`/`hasActiveTurnToken`）；`src/core/services/PatchbayCore.ts` 为每个 `ActiveTurnBuffer` 绑定唯一 `baselineToken`、`finalizeTurnBaselines` 忽略过期令牌，并增加 `abortingTurns` 并发去重守卫；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `TurnBaselineTracker.ts` 与 `PatchbayCore.ts:2041-2044,2173-2178,2538-2610,2875-2940` 严格按 `baselineToken` 绑定基线生命周期，旧回合延迟 `finally` 不会误清下一回合基线；回归单测通过。
 
 ### RV-018：[P1-Core][D4] `emitSessionEvent` 未隔离订阅者异常且 `turn.completed` 自动压缩缺 `.catch()` 防未处理拒绝
 
@@ -405,7 +406,7 @@
   2. 在 `PatchbayCore.ts:3812` 为 `triggerCompact` 追加 `.catch(...)`（静默吞掉删除/关闭态或发射非致命 `warning`），并在 `runCompact` 外层统一兜底；
   3. 补充坏订阅者不阻断事件流/不挂死回合及自动压缩异常不产生 unhandledRejection 的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 在 `emitSessionEvent` 对每个订阅者包裹 `try/catch` 隔离异常并在 `turn.completed` 的 `triggerCompact` 挂 `.catch(...)` 降级发非致命 `warning`（删除/关闭态静默跳过）；`src/core/adapters/codex/CodexAppServerAdapter.ts` 在 `turn/completed` 用 `try ... finally { resolve?.() }` 确保回合必然兑现；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证三处改动均已到位，坏订阅者不中断事件流也不挂死 Codex 回合，自动压缩失败不产生 `unhandledRejection`；回归单测通过。
 
 ### RV-019：[P1-Core][D5] `CodexAppServerAdapter` 缺 `disposed`/代际守卫、双适配器 `ensureSession` 无并发去重且失败残留 `startingClients`
 
@@ -423,7 +424,7 @@
   2. 为双适配器增加 `ensuringSessions: Map<string, Promise<string>>` 合并同会话并发初始化，并在 `catch` 块中按引用比对清理 `startingClients` 与 `sessions`；
   3. 补充 `disposeAll` 并发、重复 `ensureSession` 及 `spawn ENOENT` 清理的回归测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`CodexAppServerAdapter` 补齐 `disposed` 与 `closedGenerations` 守卫（覆盖 `ensureSession`、`forkExternalSession`、`closeSession`、`disposeAll`/`disposeAllSync`）；双适配器新增 `ensuringSessions` 并发去重（`AgyAcpAdapter` 的 `pendingMode` 切进程收敛免死锁）并在所有 `await` 后复检代际、于 `catch` 按引用清理 `startingClients` 与 `sessions`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证双适配器 `ensureSessionInternal` 所有 `await` 节点后均复检 `isStaleSession`，`catch` 块按引用清理 `startingClients`/`sessions` 并销毁 `client`，`CodexAppServerAdapter.forkExternalSession` 各 `await` 后均校验 `this.disposed`；回归单测覆盖并发、关停与 `ENOENT`。
 
 ### RV-020：[P1-Core][D1] `JsonRpcStdioClient` 在 `'exit'` 立即丢弃未排空尾部输出且 `stdin.write` 同步异常泄漏 `pending`/定时器
 
@@ -439,7 +440,7 @@
   2. 在 `request()`/`notify()`/`respond()`/`respondError()` 中校验 `stdin` 可写状态并 `try/catch` 包裹 `stdin.write`，写失败时清理 `timer` 与 `this.pending` 并干净 reject；
   3. 补充短进程尾输出排空与 `stdin` 销毁写错不泄漏 `pending` 的单元测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`JsonRpcStdioClient.ts` 对非主动退出等待 `stdout`/`stderr` `'end'`/`'close'`（附 200ms 兜底并锁定退出时刻的 `intentional` 标志防止清理期误吞启动崩溃），并在 `canWriteStdin`/`writeStdinLine` 统一做可写校验与 `try/catch`，写错时立即清理 `timer` 与 `pending`；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`、`tests/crash-recovery-and-process-cleanup.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `JsonRpcStdioClient.ts:266-303,401-414,457-485` 锁定退出态 `intentional` 并等待流排空，同步 `stdin.write` 异常立即回收 `pending` 与定时器；回归单测通过。
 
 ### RV-021：[P1-Core][D3] `PatchbayCore.dispose()` 关闭 SQLite 前未等待/阻断异步 `finalizeTurnBaselines`
 
@@ -451,7 +452,7 @@
   1. 在 `dispose()` 关闭数据库前等待 `Promise.allSettled([...this.closingBaselines.values()])`（附合理超时），并在 `finalizeTurnBaselines` 入口与回调路径增加 `this.dbClosed || this.disposePromise` 守卫；
   2. 补充退出期间存在在途 `closingBaselines` 时无 `SqliteError` 抛出的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 在 `dispose()` 关库前带 2000ms 有界超时等待全部在途 `closingBaselines` 并调用 `turnBaselines.dispose()`，同时在 `finalizeTurnBaselines` 入口与异步回调均加 `this.dbClosed || this.disposePromise` 守卫；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayCore.ts:2879-2936,3709-3724` 完整等待在途基线并阻断关闭后数据库写入；回归单测通过。
 
 ### RV-022：[P1-Core][D3] `PatchbayCore.restoreBackupArchive` 热还原后未关闭旧空闲适配器会话与撤销旧宿主 MCP 令牌
 
@@ -463,7 +464,7 @@
   1. 在 `restoreBackupArchive` 热还原前/后关闭所有空闲适配器会话（逐个 `closeSession` 而不置 `disposed = true`）、撤销全部旧 `hostMcp` 会话令牌、关闭不属于还原后项目列表的终端、清空 `coldStartInterruptedSessions` 与事件缓冲并刷新 `reconcileColdStartInterruptedSessions()`；
   2. 补充热还原后不复用还原前旧适配器进程与旧 MCP 令牌的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 在 `restoreBackupArchive` 热还原后关闭新旧全部空闲适配器会话（调用 `closeSession` 与双适配器新增 `closeAllSessions()` 而不置 `disposed`）、撤销 `hostMcp.revokeAllSessionEndpoints()`、关闭失效项目终端（`TerminalManager.listAll()`）、清空 `events.clearAll()` 与 `coldStartInterruptedSessions` 并重新对账；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` **打回 `open`**（缺口：热还原清空 `paired_devices` 并重置 `remoteGateway.enabled=false` 后，未停止运行中的 `LocalGatewayServer` 或断开已认证在线 WebSocket 设备）。适配器、宿主 MCP、失效终端、事件缓冲与冷启动恢复表清理均已核验生效；但 `src/core/services/PatchbayCore.ts:3539-3600` 未调用 `await this.gateway.stop()`（亦未清空未过期一次性配对码），导致热还原前已在线的远端设备虽在数据库已被清空 `paired_devices`，仍可凭内存活跃 WS 长连接继续发送 L0/L1/L2 RPC 访问新还原数据库。**Round 2 补齐方向**：在 `restoreBackupArchive` 热还原后立即 `await this.gateway.stop()` 并使未过期配对码失效，补充热还原后既有在线远端 WS 被立即断开的回归单测。
 
 ### RV-023：[P1-Core][D4] `setSessionMode` 与 `executePrompt` 模式版本号窗口竞态，且 `switchEmptySessionEngine` 跨 `await` 缺互斥锁
 
@@ -479,7 +480,7 @@
   2. 引入 `switchingEngineSessions: Set<string>` 互斥守卫并在 `executePrompt`/`deleteSession`/`triggerCompact`/`resumeSession` 入口拦截；
   3. 补充两类并发竞态的回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 引入 `pendingModeUpdates` 串行化同会话 `setSessionMode` 并将 `modeVersionBySession` 递增推迟至 `repo.updateSession` 落库后，`executePrompt` 在校验模式前等待在途 `pendingModeUpdates`；新增 `switchingEngineSessions` 互斥集合并在 `executePrompt`/`deleteSession`/`triggerCompact`/`resumeSession`/`steerSession`/`setSessionMode`/`restoreBackupArchive` 入口拦截；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayCore.ts:1553-1589,2023-2062` 串行化模式更新、落库后才递增 `modeVersionBySession`，`switchingEngineSessions` 完整覆盖 7 处并发入口；回归单测通过。
 
 ### RV-024：[P1-Core][D1] `PatchbayCore.resolveApproval` 恢复看门狗前漏检 `pendingUserInputsBySession`，等待用户回答期间误触发卡顿告警
 
@@ -491,7 +492,7 @@
   1. 在 `PatchbayCore.ts:2079` 补齐 `if (!this.pendingUserInputsBySession.has(input.sessionId))` 守卫（或在 `TurnWatchdog` 内按原因集合管理暂停态）；
   2. 补充审批与提问并存场景下不提前恢复看门狗的单元测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 在 `resolveApproval` 恢复看门狗前补齐 `!this.pendingUserInputsBySession.has(input.sessionId)` 守卫，并配合 `TurnWatchdog.pauseForApproval(sessionId, label)` 区分审批与问答暂停文案；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayCore.ts:2227-2229,2255-2261,3845` 双向检查挂起审批与挂起问答集合，避免等待回答期间误报 `turn.stalled`；回归单测通过。
 
 ### RV-025：[P1-Core][D2] `ProbeService` Doctor 脱敏正则漏脱引号/JSON 形态凭据，且 `probeAll()` 透传未脱敏 `stderr` 与原始 `codex` 配置
 
@@ -507,7 +508,7 @@
   2. 在 `probeAll()` 中对 `stderr` 摘要与 `codex` `details` 字段进行最小白名单提取与脱敏；
   3. 补充引号/JSON 凭据脱敏与 `probeAll()` 零凭据泄漏的单元测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`src/core/services/ProbeService.ts` 升级 `DOCTOR_REDACT_PATTERNS` 覆盖引号包裹值、JSON 凭据字段、`pairingToken` 与 JWT；`probeAll()`（含 `probeAgy`/`probeCodex`/`probeGit`/`probeSvn`）对 `stderr` 与路径统一脱敏，并对 `codex.details` 实施最小标量字段白名单；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `ProbeService.ts:49-111,394-503` 覆盖引号/JSON/JWT/Bearer/配对令牌与用户目录路径脱敏，`codex.details` 仅保留 6 个安全标量键，且 `LocalGatewayServer.ts:412-414` 在远端调用 `probeEnvironment` 时亦剥离了 `svnPathOverride`；回归单测通过。
 
 ### RV-026：[P1-Core][D1] `CliHistoryImportService` 脏块剥离正则缺反向引用易跨标签泄漏系统上下文，且 `findMatchingJsonEnd` 可致 $O(N^2)$ 卡死
 
@@ -523,7 +524,7 @@
   2. 为 `findMatchingJsonEnd` 增加 `maxScanChars`（如 `512_000`）与总扫描预算上限，防止 $O(N^2)$ 退化；
   3. 补充嵌套标签防泄漏、真实 Antigravity 脏块剥离及 10 万个 `{` 病理文本毫秒级完成的回归测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：`src/core/import/CliHistoryImportService.ts` 用线性同标签深度平衡剥离器 `stripBalancedXmlBlocks` 替代非反向引用正则并补齐 Antigravity 脏块标签（`<USER_SETTINGS_CHANGE>`/`<RULE[...]>`/`<SYSTEM_MESSAGE>`/`<identity>`/`<artifacts>` 等）；`findMatchingJsonEnd` 与 `stripEmbeddedNoiseJsonBlocks` 增加单块 512k 与全局 2M 扫描预算及无闭合符短路；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `CliHistoryImportService.ts:65-145,358-487,512-543` 已实现同标签深度平衡剥离与单块/全局线性预算短路，回归单测实测嵌套标签无泄漏且病理括号毫秒级完成。
 
 ### RV-027：[P1-Core][D5] `ModelDiscoveryService` 与 `ProbeService` Windows 超时未清子进程树，且 `ModelDiscoveryService` 存在缓存回退死代码与并发覆写
 
@@ -539,7 +540,7 @@
   2. 为 `ModelDiscoveryService` 引入 `cacheEpoch` 与 `inFlightForced` 守卫，并在 `discoverAgy()` 失败时回退过期缓存而非返回空数组；
   3. 补充超时进程树清理、`agy` 失败回退旧缓存及 `seedCache` 防并发覆写的单元测试。
 - **修复记录**：`R1.F1b` 已修复（`fixed-pending-verify`）：抽离统一 `src/core/utils/runBoundedCommand.ts` 供 `AgyQuotaService`/`ModelDiscoveryService`/`ProbeService` 复用（超时/超限均 `terminateProcessTree` 且空 `stderr` 回退明确错误信息）；`ModelDiscoveryService` 引入 `cacheEpoch`/`probeSeq`/`inFlightForced` 并修复 `discoverAgy()` 失败抛错触发过期缓存兜底；回归测试：`tests/r1-f1b-core-adapters-mcp-probe-import.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `runBoundedCommand.ts` 与 `ModelDiscoveryService.ts:176-241` 完整处理进程树清理、`seedCache` 并发 `cacheEpoch` 保护、`refresh: true` 绕过旧非强制 `inFlight` 及 `discoverAgy()` 过期缓存回退；回归单测通过。
 
 ### RV-028：[P1-Core][D1] `PatchbayCore.executePrompt` 未统一应用 `pinnedSkill`，非桌面中栏入口绕过 Always-on Skill 注入（R1.8 由 `P1-NonCore` 上调，命中 Spec 1.1 `P1-Core.1`）
 
@@ -550,7 +551,7 @@
 - **修复方向**：
   - 在 `PatchbayCore.executePrompt` 中读取 `this.getSessionPinnedSkill(session.id)` 并幂等调用 `applyPinnedSkillToPrompt`（`pinnedSkill.ts` 已自带去重防重注），确保所有入口行为一致并补回归单测。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/services/PatchbayCore.ts` 在 `executePrompt` 调用 `adapter.sendPrompt` 前统一读取 `getSessionPinnedSkill` 并按最终 `effectiveMode` 幂等调用 `applyPinnedSkillToPrompt`，覆盖远端发送、切引擎自动发送、宿主 MCP 与桌面路径且无重复注入；回归测试：`tests/r1-f1c-core-lifecycle-backup-ttl.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PatchbayCore.ts:2109-2116` 在全部发送入口汇聚点幂等应用 `pinnedSkill` 并携带最终 `effectiveMode` 读锁护栏；回归单测通过。
 
 ### RV-029：[P2][D3] 备份脱敏遗漏分组置顶与远端防休眠/告警字段；`SettingsStore.writeAtomic` 与 `writeRecoveryMeta` 缺 Windows 原子写重试
 
@@ -613,7 +614,7 @@
   2. 在 `RemotePolicyGuard.ts:247-257` 中硬拒绝向 `turbo` 回合执行远端 `steerSession`；当 `config.forceApprovalForRemote === true` 时，拒绝向非 `read-only` 且未锁定 `forceApproval`（或处于 `auto`/`turbo`）的活跃回合执行远端 `steerSession`；
   3. 在 `tests/gateway-security.test.ts` 与 `tests/turn-steer.test.ts` 补充远端 `steerSession` 试图劫持桌面 `auto`/`turbo` 回合被拒绝的回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`PatchbayCore` 在 `ActiveTurnBuffer` 记录回合模式并暴露 `getActiveTurnPolicyContext`，`LocalGatewayServer.rpc` 在 `steerSession` 传入会话与活跃回合模式及 `forceApproval`，`RemotePolicyGuard` 硬拒绝 `turbo` 并按 `forceApprovalForRemote` 拒绝非 `read-only` 未锁 `forceApproval` 的活跃/auto 回合；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` **打回 `open`**（缺口：`setSessionMode` 运行中热改模式未同步 `turnBuffer.mode`，存在组合绕过 `forceApprovalForRemote` 的权限提升链路）。实证 `src/core/services/PatchbayCore.ts:1573-1613`（`runSetSessionMode`）热改 `adapter.setMode` 与 DB `session.mode` 时未更新 `turnBuffer.mode`，而 `src/core/gateway/RemotePolicyGuard.ts:276-285` 仅以 `effectiveMode = turnMode ?? inheritedMode` 判断是否为 `'read-only'`。当桌面端以 `'read-only'` 启动本地回合（`isRemoteTriggered: false, forceApproval: false`）后，远端在 `forceApprovalForRemote: true` 下可先调用 `setSessionMode(id, 'approve-edits')`（`RemotePolicyGuard.ts:299` 允许）或桌面端切 `'auto'`，再调用 `steerSession` 时 `getActiveTurnPolicyContext` 仍返回旧的 `turnMode: 'read-only'` 从而绕过策略放行注入，且后续审批仍按 `forceApproval: false` 命中白名单自动放行。**Round 2 补齐方向**：在 `RemotePolicyGuard.ts:276-285` 同时校验 `turnMode` 与 `inheritedMode`（任一非 `'read-only'` 且 `forceApproval !== true` 即拒绝），并在 `PatchbayCore.runSetSessionMode` 同步更新活跃 `turn.mode`（同时不降级已有高危模式记录），补回归单测。
 
 ### RV-034：[P0][D2] `VcsService.restoreFromTrash` 兼容分支放行无 `.meta.json` 的 `BaselineManager` 回收文件，可跨项目静默覆写任意文件
 
@@ -627,7 +628,7 @@
   1. 在 `BaselineManager.softDeleteToTrash` 与 `backupFileToVcsTrash` 中统一写入带 `repo`、`rel`、`existed`、`afterDiskSha256` 的 `.meta.json`（或为 `VcsService.restoreFromTrash` 移除无元数据裸覆写分支，强制要求合法 `.meta.json` 存在并校验 `meta.repo`、`meta.rel` 与 `afterDiskSha256`）；
   2. 核对现有测试（`vcs-and-links.test.ts`、`review-hardening.test.ts`）确保所有合法 Undo 路径均携带完整 `.meta.json` 校验，并补充跨项目/伪造 `relPath`/外部手改后拒绝覆写的回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`src/core/vcs/VcsService.ts` 移除无 `.meta.json` 裸覆写兼容分支，强制要求 `.meta.json` 存在且字段结构完整并通过 `meta.repo`/`meta.rel`/`afterDiskSha256` 校验；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `src/core/vcs/VcsService.ts:258-281` 已彻底移除无元数据裸覆写分支并逐字段校验 `meta.repo`/`meta.rel`/`existed`/`afterDiskSha256`；回归单测覆盖跨项目/缺失元数据/外部手改拦截。
 
 ### RV-035：[P0][D2] `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机服务并在缺 `partition` 时 fail-open 放行 `file://`
 
@@ -645,7 +646,7 @@
   2. 禁止 `https` / `local-html` 插件导航至 `http://localhost` / `http://127.0.0.1`；对 `http-localhost` 插件仅允许同源（`origin` 精确匹配注册入口）导航；同时禁止 `http(s)` 插件跳转至 `file://`；
   3. 在 `tests/plugin-service-and-guard.test.ts` 补充 `https -> http://127.0.0.1`、缺失 `partition` 放行 `file://` 与禁用插件导航拦截的回归测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/core/plugins/PluginService.ts` 重构 `authorizeGuestNavigation` 为严格 fail-closed（校验 partition 存在、插件已注册且启用），禁止 `https`/`local-html` 跳向本机回环 HTTP、禁止非本地插件跳 `file://`，并限制 `http-localhost` 仅同源导航；回归测试：`tests/plugin-service-and-guard.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `PluginService.ts:549-668` 严格校验 `partition`、已注册且 `enabled` 插件、协议边界与 `http-localhost` 同源锚定，阻断 `https`/`local-html` 跳向 `127.0.0.1`/`localhost`；回归单测通过。
 
 ### RV-036：[P1-Core][D2] `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）门禁
 
@@ -658,7 +659,7 @@
   1. 将 `undoDiffAction` 从 `controlled`（`L1`）移至 `discard`（`L2`），与 `undoVcsDiffAction` 保持一致（均受 `config.allowRemoteDiscard` 约束）；
   2. 在 `tests/gateway-security.test.ts` 补充 `allowRemoteDiscard: false` 时拒绝 `undoDiffAction` 的回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`src/core/gateway/RemotePolicyGuard.ts` 将 `undoDiffAction` 从 `controlled`（`L1`）迁入 `discard`（`L2`），受 `config.allowRemoteDiscard` 约束；回归测试：`tests/gateway-security.test.ts`、`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `RemotePolicyGuard.ts` 已将 `undoDiffAction` 划入 `discard`（`L2`）并与 `undoVcsDiffAction` 一致受 `allowRemoteDiscard` 门控；回归单测通过。
 
 ### RV-037：[P1-Core][D2] `stageImageAttachment` 缺会话存在校验与扩展名清洗，`assertSafeSegment` 放行 `.`/`_vcs_trash`/控制字符
 
@@ -674,7 +675,7 @@
   3. 在 `FileTreeService.stageImageAttachment` 中清洗 `ext` 并限制为安全图片白名单扩展名（如 `.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`/`.bmp`，否则回退 `.bin`），并收紧 `resolveSafeRasterImageMime` 对 `hint` 的正则校验（`/^image\/[a-z0-9.+-]+$/` 且不含 `svg`）；
   4. 补充相关边界与远端安全回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`src/core/paths.ts` 加固 `assertSafeSegment` 拦截 `.`/`..`/`_vcs_trash`/控制字符/首尾点空格；`PatchbayCore.stageImageAttachment` 校验会话存在；`RemotePolicyGuard` 校验 `sessionId`/`fileName`/`mimeType` 合法性；`FileTreeService` 按白名单清洗图片扩展名并收紧 `resolveSafeRasterImageMime` 正则；回归测试：`tests/gateway-security.test.ts`、`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `paths.ts:38-60`、`PatchbayCore.ts:2805-2815`、`RemotePolicyGuard.ts:376-410` 与 `FileTreeService.ts:45-87,637-665` 四层联防完整封堵目录穿越、保留目录、伪造会话、可执行扩展名与非法 MIME 注入；回归单测通过。
 
 ### RV-038：[P1-Core][D3] `DiffService.revertHunk` 修改现有文件前未备份至私有 `trash/`，且 VCS 回撤/Undo 跨子进程 `await` 存在外部编辑 TOCTOU 竞态
 
@@ -691,7 +692,7 @@
   2. 在 `revertVcsHunk`、`revertAllVcs`、`undoVcsAction` 完成 `await this.vcs.getFileBaseContent(...)` 之后、真正写入/删除磁盘前，再次 `lstatSync` + 读取并校验磁盘 SHA-256 未变化（同时按文件键串行化并发变更）；
   3. 统一将 `undoAction:836` 与 `verifyMutation:1169` 改为 `lstatSync` + `isFile()` 守卫，移除重复行，并补齐 TOCTOU 与 `revertHunk` 备份回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`BaselineManager` 新增 `backupFileToSessionTrash`，`DiffService.revertHunk` 覆写已有文件前先落盘备份至私有 `trash/`；为全部 Diff 写路径增加每文件串行化锁 `withFileMutationLock`；`revertVcsHunk`/`revertAllVcs`/`undoVcsAction` 在 `await vcs.getFileBaseContent` 后写盘前重算磁盘 SHA-256 杜绝 TOCTOU；`undoAction`/`verifyMutation`/`requireMutableSessionBaseline`/`revertAll` 统一改用 `lstatSync` + `isFile()` 守卫并去重；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `DiffService.ts` 全部 8 个写方法均串行化于 `withFileMutationLock`，写前均用 `lstatSync` + `isFile()` + 大小写守卫，`revertHunk` 已先 `backupFileToSessionTrash`，VCS 回撤/Undo 在异步后重算 SHA-256 杜绝 TOCTOU；回归单测通过。
 
 ### RV-039：[P1-Core][D5] `DiffService` 内存撤销栈与 `BaselineManager.lastSeenDiskHash` 缺少总字节上限及删会话/删项目清理
 
@@ -705,7 +706,7 @@
   2. 为 `BaselineManager` 提供 `clearSession(sessionId)` 清理 `lastSeenDiskHash`，并在 `PatchbayCore.deleteSession` / `deleteProject` / `restoreBackupArchive` 中联动调用；
   3. 补充总字节上限淘汰与删会话释放内存映射的单元测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`DiffService` 新增 `64 MiB` 全局 `maxTotalUndoBytes` 按最旧快照 LRU 淘汰与 `clearSession`/`clearProject`/`clearAll`/`getUndoMemoryBytes`；`BaselineManager` 新增 `clearSession`/`clearAll`/`getObservedHashCount`；`PatchbayCore` 在 `deleteSession`/`deleteProject`/`restoreBackupArchive`/`dispose`/`forceCleanupSync` 联动释放；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `DiffService.ts:270-383,1059-1065,1264-1270` `totalUndoBytes` 在压栈、超深度裁剪、LRU 淘汰、Undo 与全部 `clear*` 路径中加减守恒，`PatchbayCore.ts:1050,1388-1389,3577-3578,3722-3723,3751-3752` 完整联动释放；回归单测通过。
 
 ### RV-040：[P1-Core][D6] `SvnProvider` 缺 `--non-interactive` 与超时/进程树清理易永久挂死，`getCommitDiff`/`getBlame` 缺 GB18030 解码、peg 版本与目录过滤
 
@@ -723,7 +724,7 @@
   2. 修复 `getCommitDiff`：跳过 `kind="dir"`、按历史 URL/peg 版本拉取已删文件、使用 `decodeTextBuffer` 正确处理二进制与 GB18030；`getBlame` 改用 `decodeTextBuffer`；`revertFile` 改用 `lstatSync` + `inspectExactDiskPathCase`；`parseSvnStatusXml` 过滤 `relPath === '.'`；
   3. 在 `tests/svn-and-vcs-diff-revert.test.ts` 补齐上述全部场景单测。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：新增 `src/core/vcs/runVcsCommand.ts` 提供有界 `spawn` + 超时 + `terminateProcessTree` 清理；`SvnProvider` 自动注入 `--non-interactive`（不重复）、`parseSvnStatusXml` 过滤 `.`、`getCommitDiff` 跳过 `kind="dir"` 并支持历史仓库 URL/peg 版本与 `decodeTextBuffer` GB18030/二进制解码、`getBlame` 改用 `decodeTextBuffer`、`revertFile` 补 `lstatSync` 与 `inspectExactDiskPathCase` 大小写护栏；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `runVcsCommand.ts` 与 `SvnProvider.ts:18-64,122,327-470` 完整覆盖 `--non-interactive`、超时进程树清理、`.` 过滤、`kind="dir"` 跳过、历史 URL/peg 拉取、`decodeTextBuffer` 解码及 `lstatSync`/大小写护栏；回归单测通过。
 
 ### RV-041：[P1-Core][D6] `GitProvider.restoreIndex` 在 Git 仓库子目录项目下写 `--cacheinfo` 路径错位损坏暂存区，且 `defaultGitRunner` 缺非交互环境与超时
 
@@ -737,7 +738,7 @@
   2. 在 `defaultGitRunner` 中注入 `GIT_TERMINAL_PROMPT: '0'`、`GCM_INTERACTIVE: 'never'` 及有界超时 + `terminateProcessTree` 清理；
   3. 在 `tests/vcs-and-links.test.ts` 补充 Git 子目录项目暂存文件 Discard -> Undo 完整恢复真实路径暂存区的回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`GitProvider.restoreIndex` 先通过 `getSubdirPrefix(root)` 拼接完整仓库根相对路径并以 `--cacheinfo <mode>,<sha>,<repoRel>` 写回暂存区；`defaultGitRunner` 接入 `runBoundedVcsCommand` 并注入 `GIT_TERMINAL_PROMPT=0` / `GCM_INTERACTIVE=never` 与超时进程树清理；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `GitProvider.ts:50-65,201-217` 正确拼接 `subdirPrefix` 并将 `--cacheinfo` 参数分离传参，非交互环境变量与超时进程树清理均已生效；真实 Git 子目录仓库回归单测通过。
 
 ### RV-042：[P1-Core][D5] `TerminalManager.emit` 未隔离订阅者异常导致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 兜底与并发终端上限
 
@@ -751,7 +752,7 @@
   2. 为 `write()` 增加 `try/catch` 兜底，在 `onData` 检查 `inst.info.alive` 并在关闭时释放 disposable；增加 `disposed` 守卫与合理并发终端上限（如每项目 8 个 / 全局 24 个）；
   3. 在 `tests/terminal-manager.test.ts` 补充坏监听器不泄漏实例、退出态拒绝创建与 `write` 容错的回归测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/core/terminal/TerminalManager.ts` 在 `emit` 隔离订阅者异常、`onExit` 先删实例并释放 disposable 再广播、`close` 立即释放 `onData` 并保留 `onExit` 回调、`write` 增 `try/catch`、补齐 `disposed` 守卫与每项目 8 / 全局 24 并发上限；回归测试：`tests/terminal-manager.test.ts`、`tests/crash-recovery-and-process-cleanup.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `TerminalManager.ts:216-383` 完整覆盖 `emit` 异常隔离、`onExit` 先删实例后广播、`close` 停 `onData` 保 `onExit`、`write` 异常兜底、`resize` `Number.isFinite` 钳制、`disposed` 守卫与并发上限；真实 PTY 与 mock 回归单测均通过。
 
 ### RV-043：[P1-Core][D3] `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写致基线表残留
 
@@ -769,7 +770,7 @@
   2. 为 `runCleanup` 支持传入活跃会话集合 `activeSessionIds?: ReadonlySet<string>`，跳过运行中会话的 `tmp/` 与 `baselines/`；
   3. 路径比对在 `win32` 下统一规范化小写，并在 `tests/compact-ttl-export.test.ts` 补齐三类场景回归测试。
 - **修复记录**：`R1.F1c` 已修复（`fixed-pending-verify`）：`src/core/ttl/TtlCleanupService.ts` 在 2GB LRU 中优先按 `mtimeMs` 淘汰孤儿目录与 `_vcs_trash` 再按 `lastActiveAt` 淘汰非置顶非活跃会话，支持 `activeSessionIds` 跳过活跃会话的 `tmp/` 与 `baselines/` 并在 `forceTmpAndTrash` 下保护未过期消息引用附件，Windows 路径比对统一经 `normalizeComparablePath` 规范化小写；`PatchbayCore.runTtlCleanup` 传入运行时活跃会话集；回归测试：`tests/compact-ttl-export.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `TtlCleanupService.ts:174-380` 完整实现孤儿/`_vcs_trash` 优先 LRU、活跃会话 `tmp/`/`baselines/` 保护、未过期引用附件保留、Windows 大小写归一路径比对且严守 `usage_records` 永不清理与 `Pinned` 免清理不变量；回归单测通过。
 
 ### RV-044：[P1-Core][D5] `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽并发上限；审计日志缺目录确保与轮转容错可中断正常 RPC
 
@@ -785,7 +786,7 @@
   2. 在 `RemotePolicyGuard.writeAudit` 调用 `this.paths.ensureBaseDirs()`，为 `RemotePolicyGuard` 与 `ApprovalAuditLogger` 的轮转 `renameSync` 增加先删旧 `.2.jsonl` / 容错降级处理，避免日志 I/O 异常击断已完成的业务 RPC；
   3. 在 `tests/gateway-security.test.ts` 与 `tests/p7-approval-rules.test.ts` 补充相应回归测试。
 - **修复记录**：`R1.F1d` 已修复（`fixed-pending-verify`）：`LocalGatewayServer.authError` 立即调用 `this.release(conn)` 并附加 `100ms` `ws.terminate()` 兜底；`LocalGatewayServer.audit` 与配对审计点增加异常容错；`RemotePolicyGuard.writeAudit` 补 `ensureBaseDirs()`，与 `ApprovalAuditLogger.write` 统一支持先删旧 `.2.jsonl` 及轮转/I/O 容错降级；回归测试：`tests/r1-f1d-core-gateway-diff-vcs-fixes.test.ts`、`tests/p7-approval-rules.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `LocalGatewayServer.ts:281-310` 在 `authError` 立即释放连接槽并设 `100ms` `terminate()` 兜底，`RemotePolicyGuard.writeAudit` 与 `ApprovalAuditLogger.write` 均在 `try/catch` 内完成目录确保与先删 `.2.jsonl` 轮转降级；回归单测通过。
 
 ### RV-045：[P1-Core][D7] `ExternalIdeService.spawnDetachedIde` 超时移除 `error` 监听器，延迟 spawn 失败可致未捕获事件崩溃主进程（R1.8 由 `P1-NonCore` 上调）
 
@@ -796,7 +797,7 @@
 - **修复方向**：
   - 在超时分支结算返回前，为 `child` 绑定兜底空 `error` 监听器（或仅在 `onSpawn` 后再移除 `onError`），并补充超时后触发 `error` 不抛出未捕获异常的单元测试。
 - **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/core/ide/ExternalIdeService.ts` 在 `spawnDetachedIde` 400ms 超时结算移除 `onError` 前绑定兜底空 `error` 监听器防止 `Unhandled 'error' event`；回归测试：`tests/external-ide.test.ts`。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `ExternalIdeService.ts:586-633` 在移除 `onError` 前先注册 `child.once('error', swallowDelayedError)`，零无监听窗口期；回归单测通过。
 
 ### RV-046：[P2][D6] `FileTreeService.readFile` 忽略 `readSync` 实际读长；`OutputRingBuffer.clampBoundedText` 未避开 UTF-16 代理对；`taskkill` 未用绝对路径
 
@@ -1508,7 +1509,7 @@
   2. 为 `registerIpcBridge` 补充基于 mock Electron `ipcMain`/`BrowserWindow` 的真实运行时单测（覆盖发送方/mainFrame 拒绝、socket 跨窗隔离与销毁态保护、`openExternalUrl` 恶意协议拒绝）；
   3. 扩充 `tests/terminal-manager.test.ts`（`disposeAllAsync`、`NaN` 缩放、`onExit`、未知 ID 安全降级）与 `ApprovalAuditLogger` 轮转/坏行测试，并在 `round1-browser.test.ts` 或行为测试中补齐高危弹窗核心交互回归。
 - **修复记录**：`R1.F1` + `R1.F1d` 已联合收口（`fixed-pending-verify`）：`tests/security-and-build-smoke.test.ts` 强制校验 `sandbox: true`/CSP/`will-redirect` 与 `electron-builder.yml` 打包契约并支持 `PATCHBAY_REQUIRE_BUILD_ARTIFACTS=1` 强验且校验构建产物无 `sandbox:false`；`tests/r1-f1-main-ipc-security.test.ts` 补齐 `registerIpcBridge` 非法 `sender`/`mainFrame`/非白名单方法与 `remoteSocket*`/`openExternalUrl`/`remoteHostPair` 运行时单测；`tests/terminal-manager.test.ts` 补齐 `disposeAllAsync`、`NaN` 缩放钳制（同步修复 `TerminalManager.resize` `Number.isFinite` 守卫）与未知 ID 降级单测；`tests/p7-approval-rules.test.ts` 补齐 `ApprovalAuditLogger` 3 文件轮转、坏行跳过与 EPERM 容错单测。高危渲染组件/CSS 守卫测试按归属随 `R1.F2`/`R1.F3`/`R1.F3b` 对应条目落地。
-- **独立复审结论**：待 `R1.V1` 复审。
+- **独立复审结论**：`R1.V1` 核验通过（`verified-closed`）。实证 `tests/security-and-build-smoke.test.ts:435-516`（含实跑 `PATCHBAY_REQUIRE_BUILD_ARTIFACTS=1` 6/6 通过）、`tests/r1-f1-main-ipc-security.test.ts`（真实导入 `registerIpcBridge` 运行时验证）、`tests/terminal-manager.test.ts` 与 `tests/p7-approval-rules.test.ts` 均消除零断言假绿并真实覆测主进程与核心边界。
 
 ### RV-091：[P1-NonCore][D4] `UsageReportModal` 报表与配额共用 `Promise.all` 易被配额失败拖垮，无效日期早退未作废在途请求且切主机残留筛选
 
@@ -1562,4 +1563,18 @@
   5. `remoteHostHelpers.ts:358, 399-405`：`deriveDefaultHostAlias` 漏判 `[::1]`、`sortProfiles` 未防非有限时间戳；`RemoteHostConnectView.tsx:649-658` 浏览器桌面视图「退出远程连接」缺二次确认；`OnboardingWizardModal.tsx:308, 326` 切至 Remote Host 未标 `onboardingCompleted`、硬编码 `v0.1.0`；`webview.d.ts:33` 将 `allowpopups` 声明为 `string`（HTML 布尔属性传 `"false"` 亦视为真）。
 - **修复方向**：发布后或收口余量阶段按需逐项精修。
 - **修复记录**：`deferred-p2`（次级性能与边界卫生汇总，不阻断发版）。
+- **独立复审结论**：—
+
+### RV-095：[P1-Core][D2] `forkSessionFromMessage` 缺失 `targetEngine` 白名单校验，远端可写入非法引擎名破坏会话持久化与删除/还原流程
+
+- **位置**：`src/core/gateway/RemotePolicyGuard.ts:245-249`; `src/core/services/PatchbayCore.ts:3324-3329`; `src/core/handoff/HandoffPackService.ts:308,338`
+- **触发条件**：已配对远端设备调用 `L1` RPC `forkSessionFromMessage({ sourceSessionId, upToMessageId, targetEngine: 'invalid-engine' })`（或 `__proto__` 等非 `'agy' | 'codex'` 字符串）。
+- **实际后果与源码证据**：
+  - `RemotePolicyGuard.ts:215` 对 `createSession` 校验了 `engine !== 'codex' && engine !== 'agy'`、`360` 对 `switchEmptySessionEngine` 校验了合法引擎、`HandoffPackService.ts:246` 对 `switchSessionEngine` 调用了 `assertValidSwitchTarget`；但 `forkSessionFromMessage` 在 `RemotePolicyGuard.ts:245-249`、`PatchbayCore.ts:3324` 与 `HandoffPackService.ts:308,338` 三层均遗漏 `targetEngine` 校验（且 `Database.ts:254` `sessions.engine` 列无枚举约束）。
+  - 传入非法 `targetEngine` 时 `canTryNative` 为 `false`，直接落入 `HandoffPackService.forkSessionFromMessage` 写入非法 `engine` 至 SQLite；此后对该会话调用 `sendPrompt`/`setSessionMode`/`deleteSession`（`PatchbayCore.ts:1361`）乃至全库 `restoreBackupArchive`（`PatchbayCore.ts:3550`）访问 `this.adapters[session.engine]` 均将抛出 `TypeError: Cannot read properties of undefined`，导致毒会话无法正常删除甚至破坏全库维护流程。
+- **修复方向**：
+  1. 在 `src/core/gateway/RemotePolicyGuard.ts:245-249` 校验 `input.targetEngine == null || input.targetEngine === 'codex' || input.targetEngine === 'agy'`；
+  2. 在 `src/core/services/PatchbayCore.ts:3324` 与 `src/core/handoff/HandoffPackService.ts:308` 强制校验 `targetEngine === 'agy' || targetEngine === 'codex'`，非法值立即抛错拒绝；
+  3. 补充远端与 Core 层非法 `targetEngine` 分叉被拦截的回归单测。
+- **修复记录**：`open`（`R1.V1` 对抗复审新发现，发现轮次：`R1-V`，待 Round 2 定向修复）。
 - **独立复审结论**：—
