@@ -7,9 +7,9 @@
 
 | 指标 | 数量 | 发布要求 |
 |---|---:|---|
-| `Open P0` | 12 | 必须 `= 0` |
-| `Open P1-Core` | 56 | 必须 `= 0` |
-| `fixed-pending-verify`（待独立复审） | 0 | 必须 `= 0` |
+| `Open P0` | 8 | 必须 `= 0` |
+| `Open P1-Core` | 50 | 必须 `= 0` |
+| `fixed-pending-verify`（待独立复审） | 10 | 必须 `= 0` |
 | `Open P1-NonCore` | 11 | 优先清零 |
 | `wontfix-waived (P1-NonCore)` | 0 | 上限 `≤ 3`（须附依据） |
 | `deferred-p2` | 15 | 不阻断发布 |
@@ -57,13 +57,13 @@
 
 | ID | 严重度 | 维度 | 归属切片 | 文件与行号 | 问题摘要 | 状态 | 发现轮次 | 修复轮次 | 复审轮次 | 回归测试 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `RV-001` | `P0` | `D2` | `R1.1` | `src/main/index.ts:258-264` | 主窗与辅窗显式降级关闭 OS 级渲染沙箱（`sandbox: false`）且主进程未配置 CSP 响应头 | `open` | `R1` | — | — | — |
-| `RV-002` | `P0` | `D2` | `R1.1` | `src/main/plugins/PluginSecurityGuard.ts:179-277` | 插件 `<webview>` 守卫未拦截 `will-redirect`/`will-frame-navigate` 且 `pendingAttachments` 队列错配可绕过本地目录隔离，缺分区权限拒绝 | `open` | `R1` | — | — | — |
-| `RV-003` | `P0` | `D2` | `R1.1` | `src/shared/approvalRules.ts:91-102,154,458-469` | 命令白名单漏检单个 `&` 串联符（Windows `cmd`/POSIX 绕过）且 `git` 硬拦截正则可被 `--flag=value` 绕过 | `open` | `R1` | — | — | — |
-| `RV-004` | `P1-Core` | `D3` | `R1.1` | `src/main/index.ts:493-506,691,703-713` | `app.whenReady()` 缺异常捕获且无主进程 `uncaughtException`/`unhandledRejection` 守卫，启动失败将残留无窗僵尸进程锁死单实例锁 | `open` | `R1` | — | — | — |
-| `RV-005` | `P1-Core` | `D4` | `R1.1` | `src/main/ipc/registerIpc.ts:266-311` | `remoteSocketOpen` 销毁/导航竞态缺少 `webContents.isDestroyed()` 保护与 `try/catch`、无所有权校验且旧 `close` 可误删新连接 | `open` | `R1` | — | — | — |
-| `RV-006` | `P1-Core` | `D2` | `R1.1` | `src/main/ipc/registerIpc.ts:673-679`; `src/main/index.ts:186-191` | IPC `openExternalUrl` 仅校验 `/^https?:\/\//i` 未过滤控制字符且未走 `new URL` 严格解析校验 | `open` | `R1` | — | — | — |
-| `RV-007` | `P1-Core` | `D7` | `R1.1` | `src/main/ipc/registerIpc.ts:258-265` | `remoteHostPair` 主进程 `fetch` 缺超时控制（联动 `RV-087` 锁死副机配对窗）且非 2xx 时丢弃网关错误 JSON | `open` | `R1` | — | — | — |
+| `RV-001` | `P0` | `D2` | `R1.1` | `src/main/index.ts:258-264` | 主窗与辅窗显式降级关闭 OS 级渲染沙箱（`sandbox: false`）且主进程未配置 CSP 响应头 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/security-and-build-smoke.test.ts` + `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-002` | `P0` | `D2` | `R1.1` | `src/main/plugins/PluginSecurityGuard.ts:179-277` | 插件 `<webview>` 守卫未拦截 `will-redirect`/`will-frame-navigate` 且 `pendingAttachments` 队列错配可绕过本地目录隔离，缺分区权限拒绝 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/plugin-service-and-guard.test.ts` |
+| `RV-003` | `P0` | `D2` | `R1.1` | `src/shared/approvalRules.ts:91-102,154,458-469` | 命令白名单漏检单个 `&` 串联符（Windows `cmd`/POSIX 绕过）且 `git` 硬拦截正则可被 `--flag=value` 绕过 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/p7-approval-rules.test.ts` |
+| `RV-004` | `P1-Core` | `D3` | `R1.1` | `src/main/index.ts:493-506,691,703-713` | `app.whenReady()` 缺异常捕获且无主进程 `uncaughtException`/`unhandledRejection` 守卫，启动失败将残留无窗僵尸进程锁死单实例锁 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` + `tests/security-and-build-smoke.test.ts` |
+| `RV-005` | `P1-Core` | `D4` | `R1.1` | `src/main/ipc/registerIpc.ts:266-311` | `remoteSocketOpen` 销毁/导航竞态缺少 `webContents.isDestroyed()` 保护与 `try/catch`、无所有权校验且旧 `close` 可误删新连接 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-006` | `P1-Core` | `D2` | `R1.1` | `src/main/ipc/registerIpc.ts:673-679`; `src/main/index.ts:186-191` | IPC `openExternalUrl` 仅校验 `/^https?:\/\//i` 未过滤控制字符且未走 `new URL` 严格解析校验 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` |
+| `RV-007` | `P1-Core` | `D7` | `R1.1` | `src/main/ipc/registerIpc.ts:258-265` | `remoteHostPair` 主进程 `fetch` 缺超时控制（联动 `RV-087` 锁死副机配对窗）且非 2xx 时丢弃网关错误 JSON | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/r1-f1-main-ipc-security.test.ts` |
 | `RV-008` | `P2` | `D8` | `R1.1` | `scripts/sync-codex-types.ps1:17,55` | `sync-codex-types.ps1` 将 `$stageDir` 建于系统 Temp（`C:`）后跨卷 `Move-Item` 至非 `C:` 盘仓库必然失败 | `deferred-p2` | `R1` | — | — | — |
 | `RV-009` | `P2` | `D8` | `R1.1` | `.github/workflows/release.yml:9-12,62-72` | 发布工作流忽略手动输入 `create_draft_release` 且 Release Notes 硬编码 `v0.1.0` | `deferred-p2` | `R1` | — | — | — |
 | `RV-010` | `P2` | `D3` | `R1.1` | `src/main/lifecycle/TrayAndCloseGuard.ts:278-291,319-346`; `src/main/index.ts:74-83,688-690` | macOS 关闭主窗经 Dock 重开后 `TrayAndCloseGuard.isQuitting` 保持 `true` 导致关窗保护失效；异步关窗确认返回后未复检 `isQuitting` | `deferred-p2` | `R1` | — | — | — |
@@ -91,17 +91,17 @@
 | `RV-032` | `P2` | `D5` | `R1.2` | `src/core/services/TurnWatchdog.ts:113-124,174-182,206-209`; `src/core/services/ComposerCatalogService.ts:308-326,495-496` | `TurnWatchdog.syncConfig()` 重启未刷新静默时间戳且禁用态空转定时器；`ComposerCatalogService` 项目 Skill 软链缺边界校验且 Windows 缓存键未归一大小写 | `deferred-p2` | `R1` | — | — | — |
 | `RV-033` | `P0` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:19,247-257`; `src/core/gateway/LocalGatewayServer.ts:342-357,398`; `src/core/services/PatchbayCore.ts:1566-1633` | 远端 `steerSession` 未校验会话与回合模式，绕过 `forceApprovalForRemote` 与禁 `turbo` 策略，可向桌面运行中全自动/免沙箱回合注入任意指令 | `open` | `R1` | — | — | — |
 | `RV-034` | `P0` | `D2` | `R1.3` | `src/core/vcs/VcsService.ts:258-261`; `src/core/diff/BaselineManager.ts:195-218` | `VcsService.restoreFromTrash` 兼容分支放行无 `.meta.json` 的 `BaselineManager` 回收文件，跳过项目/路径归属与外部修改校验，可跨项目静默覆写任意文件 | `open` | `R1` | — | — | — |
-| `RV-035` | `P0` | `D2` | `R1.3` | `src/core/plugins/PluginService.ts:547-607` | `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机网关/服务且在缺 `partition` 时 fail-open 放行 `file://` | `open` | `R1` | — | — | — |
+| `RV-035` | `P0` | `D2` | `R1.3` | `src/core/plugins/PluginService.ts:547-607` | `PluginService.authorizeGuestNavigation` 允许网络/本地插件跳转至 `http://127.0.0.1` 本机网关/服务且在缺 `partition` 时 fail-open 放行 `file://` | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/plugin-service-and-guard.test.ts` |
 | `RV-036` | `P1-Core` | `D2` | `R1.3` | `src/core/gateway/RemotePolicyGuard.ts:22`; `src/core/diff/DiffService.ts:858-865` | `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）策略门禁 | `open` | `R1` | — | — | — |
 | `RV-037` | `P1-Core` | `D2` | `R1.3` | `src/core/files/FileTreeService.ts:45-54,597-624`; `src/core/gateway/RemotePolicyGuard.ts:346-351`; `src/core/services/PatchbayCore.ts:2582-2589`; `src/core/paths.ts:38-44` | `stageImageAttachment` 缺会话存在校验与扩展名清洗，且 `assertSafeSegment` 放行 `.`/`_vcs_trash`/控制字符，远端可在伪造/保留目录落盘任意后缀文件 | `open` | `R1` | — | — | — |
 | `RV-038` | `P1-Core` | `D3` | `R1.3` | `src/core/diff/DiffService.ts:657-667,836,855-857,910-946,971-995,1035-1064,1092-1104,1169` | `DiffService.revertHunk` 修改现有文件前未备份至私有 `trash/`，且 VCS 回撤/Undo 跨子进程 `await` 存在静默覆写外部修改的 TOCTOU 竞态 | `open` | `R1` | — | — | — |
 | `RV-039` | `P1-Core` | `D5` | `R1.3` | `src/core/diff/DiffService.ts:195-197,219-237`; `src/core/diff/BaselineManager.ts:25` | `DiffService` 内存撤销栈与 `BaselineManager.lastSeenDiskHash` 缺总字节上限及删会话/删项目清理，长程审阅持续涨内存 | `open` | `R1` | — | — | — |
 | `RV-040` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/SvnProvider.ts:24-37,91-92,197-289,315-373` | `SvnProvider` 缺失 `--non-interactive` 与超时/进程树清理可永久挂死；`getCommitDiff`/`getBlame` 缺 GB18030/二进制解码、peg 版本与目录过滤 | `open` | `R1` | — | — | — |
 | `RV-041` | `P1-Core` | `D6` | `R1.3` | `src/core/vcs/GitProvider.ts:45-58,206-216` | `GitProvider.restoreIndex` 在仓库子目录项目下用相对 `cwd` 路径写 `--cacheinfo` 损坏顶层暂存区，且 `defaultGitRunner` 缺非交互环境与超时保护 | `open` | `R1` | — | — | — |
-| `RV-042` | `P1-Core` | `D5` | `R1.3` | `src/core/terminal/TerminalManager.ts:196-246,260-303` | `TerminalManager.emit` 未隔离订阅者异常致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 异常兜底与并发终端上限 | `open` | `R1` | — | — | — |
+| `RV-042` | `P1-Core` | `D5` | `R1.3` | `src/core/terminal/TerminalManager.ts:196-246,260-303` | `TerminalManager.emit` 未隔离订阅者异常致 `onExit` 泄漏实例，缺 `disposed` 守卫、`write()` 异常兜底与并发终端上限 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/terminal-manager.test.ts` + `tests/crash-recovery-and-process-cleanup.test.ts` |
 | `RV-043` | `P1-Core` | `D3` | `R1.3` | `src/core/ttl/TtlCleanupService.ts:151-193,234-268` | `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写差异致基线表残留孤儿记录 | `open` | `R1` | — | — | — |
 | `RV-044` | `P1-Core` | `D5` | `R1.3` | `src/core/gateway/LocalGatewayServer.ts:238-240,277-286,388-408`; `src/core/gateway/RemotePolicyGuard.ts:387-393`; `src/core/approval/ApprovalRuleEngine.ts:61-68` | `LocalGatewayServer.authError` 缺连接槽位释放与 `terminate` 兜底可耗尽 8 路并发上限；审计日志缺目录确保与轮转容错可致正常 RPC 返回前断链 | `open` | `R1` | — | — | — |
-| `RV-045` | `P1-Core` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `open` | `R1` | — | — | — |
+| `RV-045` | `P1-Core` | `D7` | `R1.3` | `src/core/ide/ExternalIdeService.ts:584-627` | `ExternalIdeService.spawnDetachedIde` 400ms 超时后移除 `error` 监听器，延迟触发的 spawn 错误将演变为未捕获事件崩溃主进程 | `fixed-pending-verify` | `R1` | `R1.F1` | — | `tests/external-ide.test.ts` |
 | `RV-046` | `P2` | `D6` | `R1.3` | `src/core/files/FileTreeService.ts:445-459`; `src/core/utils/OutputRingBuffer.ts:35-38`; `src/core/utils/processTree.ts:51,74` | `FileTreeService.readFile` 忽略 `readSync` 实际读长可因尾部零字节误判二进制；`clampBoundedText` 可能劈裂 UTF-16 代理对；`taskkill` 未指定 `System32` 绝对路径 | `deferred-p2` | `R1` | — | — | — |
 | `RV-047` | `P2` | `D5` | `R1.3` | `src/core/gateway/TunnelProbeService.ts:10-16`; `src/core/ide/ExternalIdeService.ts:212-237`; `src/core/handoff/HandoffPackService.ts:256-294` | `TunnelProbeService` Windows 超时缺进程树清理；`ExternalIdeService` 同步 `where.exe` 无超时；`createSwitchedSession` 写元数据失败缺回滚 | `deferred-p2` | `R1` | — | — | — |
 | `RV-048` | `P0` | `D7` | `R1.4` | `src/renderer/App.tsx:780-831`; `src/renderer/main.tsx:8-12` | `WorkspaceRuntimeView` 在条件提前 `return` 之后调用 `useMemo`/`useCallback` 违反 React Rules of Hooks（切换移动/桌面视图必崩白屏），且全应用缺根级 `ErrorBoundary` 兜底 | `open` | `R1` | — | — | — |
@@ -167,7 +167,7 @@
 - **修复方向**：
   1. 在 `src/main/index.ts:262` 将 `sandbox: false` 改为 `sandbox: true`，并在 `tests/security-and-build-smoke.test.ts` 补齐 `sandbox: true` 守卫断言；
   2. 在 `src/main/index.ts` 启动时为生产模式下主窗口所属 `session.defaultSession` 安装响应头 CSP（放行自身脚本/样式、`data:`/`blob:` 图片预览及本地/HTTPS/WSS 网关连接，禁用 `object-src`、`eval` 与任意外域脚本），避免影响开发态 Vite HMR 与插件独立 `persist:plugin-*` partition。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/index.ts` 将 `sandbox` 改为 `true` 并在非开发态对 `session.defaultSession` 调用 `installProductionRendererCsp`；新增 `src/main/security/mainSecurityHelpers.ts`；回归测试：`tests/security-and-build-smoke.test.ts`、`tests/r1-f1-main-ipc-security.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-002：[P0][D2] 插件 `<webview>` 守卫未拦截 `will-redirect`/`will-frame-navigate` 且 `pendingAttachments` 队列错配可绕过本地目录隔离
@@ -184,7 +184,7 @@
   1. 在 `attachGuestWebContentsGuard` 中补充监听 `will-redirect` 与 `will-frame-navigate`，对不合规 URL 调用 `event.preventDefault()` 并回调 `onBlocked`；同时在 `src/main/index.ts:attachWindowSecurity` 中为主机窗口补充 `will-redirect` 拦截；
   2. 在 `installPluginSecurityGuard` 中避免脆弱 FIFO 错配（优先从 `guestContents` 关联会话或确定性键提取 `partition`，且 `partition` 缺失时对本地 `file://` 导航 fail-closed 拒绝），并在放行挂载时为对应 `persist:plugin-*` partition 安装默认拒绝敏感权限的 `setPermissionRequestHandler`；
   3. 补充 `will-redirect`、`will-frame-navigate`、缺失 `partition` fail-closed 与权限拒绝的单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/plugins/PluginSecurityGuard.ts` 补齐 `will-redirect`/`will-frame-navigate` 拦截、基于 `session` 的确定性 partition 绑定（无 session 且多挂起时 fail-closed）与 `hardenPluginPartitionSession`（默认拒绝权限请求与检查）；`src/main/index.ts` 接入 `resolvePartitionSession` 并为主机窗口补充 `will-redirect` 拦截；回归测试：`tests/plugin-service-and-guard.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-003：[P0][D2] 审批白名单引擎漏检单个 `&` 命令串联且 `git` 硬拦截正则可被 `--flag=value` 绕过
@@ -200,7 +200,7 @@
   1. 将 `src/shared/approvalRules.ts:154` 修改为 `/(?:&&|\|\||[;&|`<>]|\$\(|\r|\n)/`，无条件阻断单个 `&` 串联/调用进入前缀白名单自动放行；
   2. 增强 `src/shared/approvalRules.ts:91-102` 的 `git` 全局参数正则，支持 `--[\w-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?` 及带引号的短参数值（如 `-C "path with spaces"`）；
   3. 在 `tests/` 补充单 `&` 命令串联绕过与 `git --git-dir=... push/reset/clean` 绕过的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/shared/approvalRules.ts` 将单 `&` 加入 `SHELL_CHAIN_OR_REDIR_RE`，并用无指数回溯的 `GIT_GLOBAL_OPTS` 支持 `--flag=value` 及带引号短参数值；回归测试：`tests/p7-approval-rules.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-004：[P1-Core][D3] 主进程启动 `app.whenReady()` 缺少异常兜底且未注册 `uncaughtException`/`unhandledRejection` 守卫
@@ -214,7 +214,7 @@
   1. 为 `app.whenReady().then(...).catch((err) => ...)` 增加致命启动兜底：展示脱敏错误对话框、调用 `forceCleanupSync()` 清理已初始化资源并 `app.exit(1)` 释放单实例锁；
   2. 注册 `process.on('uncaughtException')` 与 `process.on('unhandledRejection')` 兜底处理器，记录脱敏错误并在不可恢复异常时通过 `shutdownCoordinator.handleProcessExit()` 同步清理子进程/防休眠后安全退出；
   3. 补充相关生命周期/静态守卫回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/security/mainSecurityHelpers.ts` 新增 `installMainProcessErrorGuards` 与 `sanitizeFatalMainError`，`src/main/index.ts` 为 `app.whenReady()` 挂载 `.catch(handleStartupFailure)` 并注册 `uncaughtException`/`unhandledRejection` 脱敏清理守卫；回归测试：`tests/r1-f1-main-ipc-security.test.ts`、`tests/security-and-build-smoke.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-005：[P1-Core][D4] 主进程 `remoteSocketOpen` 回调缺销毁态保护与跨窗所有权隔离，旧 `close` 可误删新连接
@@ -230,7 +230,7 @@
   2. `notify()` 与 `detachLifecycle()` 校验 `!win.isDestroyed() && !win.webContents.isDestroyed()` 并使用 `try/catch` 兜底；
   3. `cleanup()` 同步执行 `detachLifecycle()`，`socket.on('close')` 仅在 `sockets.get(id)?.socket === socket` 时删除映射；
   4. 为销毁/导航竞态与跨窗隔离补齐定向单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/ipc/registerIpc.ts` 将 `sockets` 升级为含 `owner` 与 `detachLifecycle` 的映射并限制并发上限（默认 16），`notify`/`detachLifecycle` 增 `isDestroyed()` + `try/catch` 保护，`cleanup` 同步摘除监听，且 `close` 仅在引用匹配时删除；回归测试：`tests/r1-f1-main-ipc-security.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-006：[P1-Core][D2] IPC `openExternalUrl` 未过滤控制字符且未复用 `isSafeExternalUrl` URL 解析校验
@@ -244,7 +244,7 @@
   1. 在 `registerIpc.ts:673-679` 中复用 `isSafeExternalUrl(url)` 校验并使用 `new URL(url.trim()).toString()` 规范化后调用 `shell.openExternal`；
   2. 在 `src/main/index.ts:186-191` 对 `http(s)` 复用 `isSafeExternalUrl`，对 `mailto:` 亦通过 `new URL` 校验并拒绝控制字符；
   3. 补充 `openExternalUrl` 拦截控制字符与畸形 URL 的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/security/mainSecurityHelpers.ts` 复用 `isSafeExternalUrl` 提供 `normalizeSafeExternalHttpUrl` 与 `isSafeWindowOpenUrl`（严格校验 `http(s)` 与 `mailto:`），接入 `src/main/ipc/registerIpc.ts` 与 `src/main/index.ts`；回归测试：`tests/r1-f1-main-ipc-security.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-007：[P1-Core][D7] `remoteHostPair` 主进程 `fetch` 缺超时控制且非 2xx 时丢弃网关错误体（R1.8 由 `P1-NonCore` 上调，联动 `RV-087`）
@@ -256,7 +256,7 @@
   - `src/main/ipc/registerIpc.ts:264` 仅在 `response.ok` 时读取 `await response.json()`，非 2xx（400/401/429）一律返回 `body: null`，丢失网关返回的具体中文错误原因。
 - **修复方向**：
   - 为 `fetch` 增加 `signal: AbortSignal.timeout(15_000)`；在非 2xx 分支同样安全尝试读取 JSON（失败回退 `null`）透传给副机配对 UI，并补充单元测试。
-- **修复记录**：待 `R1.F1` 修复（与 `RV-087` 前端超时形成端到端闭环）。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/main/ipc/registerIpc.ts` 为 `remoteHostPair` 接入 `AbortSignal.timeout(15_000)` 超时保护，并在非 2xx 响应下安全读取 JSON 错误体（失败回退 `null`）；回归测试：`tests/r1-f1-main-ipc-security.test.ts`（将与 `R1.F3b` 的 `RV-087` 形成端到端闭环）。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-008：[P2][D8] `scripts/sync-codex-types.ps1` 跨盘符 `Move-Item` 目录替换在非 `C:` 盘仓库必然失败
@@ -644,7 +644,7 @@
   1. 在 `PluginService.authorizeGuestNavigation` 中强制 fail-closed：若 `partition` 缺失或对应插件不存在/已禁用，一律拒绝导航；
   2. 禁止 `https` / `local-html` 插件导航至 `http://localhost` / `http://127.0.0.1`；对 `http-localhost` 插件仅允许同源（`origin` 精确匹配注册入口）导航；同时禁止 `http(s)` 插件跳转至 `file://`；
   3. 在 `tests/plugin-service-and-guard.test.ts` 补充 `https -> http://127.0.0.1`、缺失 `partition` 放行 `file://` 与禁用插件导航拦截的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/core/plugins/PluginService.ts` 重构 `authorizeGuestNavigation` 为严格 fail-closed（校验 partition 存在、插件已注册且启用），禁止 `https`/`local-html` 跳向本机回环 HTTP、禁止非本地插件跳 `file://`，并限制 `http-localhost` 仅同源导航；回归测试：`tests/plugin-service-and-guard.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-036：[P1-Core][D2] `RemotePolicyGuard` 将可改写/删除工作区文件的 `undoDiffAction` 误划为 `L1`，绕过 `allowRemoteDiscard`（`L2`）门禁
@@ -750,7 +750,7 @@
   1. 在 `emit()` 中对每个监听器包裹 `try/catch`，并在 `onExit` 中先将 `this.instances.delete(terminalId)` 与 `this.closing.delete(inst)` 移至 `this.emit(...)` 之前；
   2. 为 `write()` 增加 `try/catch` 兜底，在 `onData` 检查 `inst.info.alive` 并在关闭时释放 disposable；增加 `disposed` 守卫与合理并发终端上限（如每项目 8 个 / 全局 24 个）；
   3. 在 `tests/terminal-manager.test.ts` 补充坏监听器不泄漏实例、退出态拒绝创建与 `write` 容错的回归测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/core/terminal/TerminalManager.ts` 在 `emit` 隔离订阅者异常、`onExit` 先删实例并释放 disposable 再广播、`close` 立即释放 `onData` 并保留 `onExit` 回调、`write` 增 `try/catch`、补齐 `disposed` 守卫与每项目 8 / 全局 24 并发上限；回归测试：`tests/terminal-manager.test.ts`、`tests/crash-recovery-and-process-cleanup.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-043：[P1-Core][D3] `TtlCleanupService` 2GB LRU 遗漏 `_vcs_trash` 与孤儿目录、强清 `tmp/` 误删活跃会话附件，且 Windows 盘符大小写致基线表残留
@@ -795,7 +795,7 @@
   - `ExternalIdeService.ts:615-623` 在 `400ms` 超时后调用 `finish(...)`，而 `finish`（`591` 行）执行了 `child.removeListener('error', onError)`；随后 `ChildProcess` 若在 `400ms` 后触发 `'error'` 事件，因无任何监听器绑定，Node.js 将抛出未捕获异常（`Unhandled 'error' event`）直接崩溃主进程。
 - **修复方向**：
   - 在超时分支结算返回前，为 `child` 绑定兜底空 `error` 监听器（或仅在 `onSpawn` 后再移除 `onError`），并补充超时后触发 `error` 不抛出未捕获异常的单元测试。
-- **修复记录**：待 `R1.F1` 修复。
+- **修复记录**：`R1.F1` 已修复（`fixed-pending-verify`）：`src/core/ide/ExternalIdeService.ts` 在 `spawnDetachedIde` 400ms 超时结算移除 `onError` 前绑定兜底空 `error` 监听器防止 `Unhandled 'error' event`；回归测试：`tests/external-ide.test.ts`。
 - **独立复审结论**：待 `R1.V1` 复审。
 
 ### RV-046：[P2][D6] `FileTreeService.readFile` 忽略 `readSync` 实际读长；`OutputRingBuffer.clampBoundedText` 未避开 UTF-16 代理对；`taskkill` 未用绝对路径

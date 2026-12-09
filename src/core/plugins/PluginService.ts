@@ -543,6 +543,8 @@ export class PluginService {
 
   /**
    * Authorizes in-guest navigation for an already-attached plugin <webview>.
+   * Strictly fail-closed: requires a valid, registered, enabled plugin partition and enforces
+   * protocol/origin/directory isolation against loopback escalation and local file escapes.
    */
   authorizeGuestNavigation(
     currentUrl: string,
@@ -559,13 +561,51 @@ export class PluginService {
       }
     }
 
-    // Never allow http/https guest pages to escalate/navigate into local file:// URLs
+    // Fail-closed: require a valid plugin partition bound to a registered, enabled plugin
+    const trimmedPartition = typeof partition === 'string' ? partition.trim() : ''
+    const pluginId = trimmedPartition ? extractPluginIdFromPartition(trimmedPartition) : null
+    if (!pluginId) {
+      return {
+        allowed: false,
+        reason: '缺少或非法的插件 partition，已拒绝插件内导航。'
+      }
+    }
+
+    const plugin = this.repo.getGlobalPlugin(pluginId)
+    if (!plugin) {
+      return {
+        allowed: false,
+        pluginId,
+        reason: `插件不存在或已删除，已拒绝导航：${pluginId}`
+      }
+    }
+    if (!plugin.enabled) {
+      return {
+        allowed: false,
+        pluginId: plugin.id,
+        reason: `插件「${plugin.name}」已禁用，禁止继续导航。`
+      }
+    }
+
+    let expected: ValidatedPluginEntry
+    try {
+      expected = validatePluginEntryUrlOrPath(plugin.entryUrlOrPath)
+    } catch (err) {
+      return {
+        allowed: false,
+        pluginId: plugin.id,
+        reason: err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    // Defense-in-depth: never allow http/https guest pages to escalate into local file:// URLs
     if (currentUrl) {
       try {
         const currentProto = new URL(currentUrl).protocol.toLowerCase()
         if ((currentProto === 'https:' || currentProto === 'http:') && target.kind === 'local-html') {
           return {
             allowed: false,
+            pluginId: plugin.id,
             reason: '禁止网络插件跳转至本地 file:// 资源。'
           }
         }
@@ -574,36 +614,57 @@ export class PluginService {
       }
     }
 
-    if (target.kind === 'local-html' && partition) {
-      const pluginId = extractPluginIdFromPartition(partition)
-      const plugin = pluginId ? this.repo.getGlobalPlugin(pluginId) : null
-      if (!plugin || !plugin.enabled) {
-        return { allowed: false, reason: '未授权的本地插件导航目标。' }
-      }
-      try {
-        const expected = validatePluginEntryUrlOrPath(plugin.entryUrlOrPath)
-        if (
-          expected.kind !== 'local-html' ||
-          !expected.localFilePath ||
-          !target.localFilePath ||
-          !isWithinDirectory(path.dirname(expected.localFilePath), target.localFilePath)
-        ) {
-          return {
-            allowed: false,
-            pluginId: plugin.id,
-            reason: '本地插件禁止跳转至插件目录外的本地文件。'
-          }
-        }
-      } catch (err) {
+    // Enforce strict kind & origin boundaries based on the plugin's registered entry
+    if (target.kind === 'local-html') {
+      if (
+        expected.kind !== 'local-html' ||
+        !expected.localFilePath ||
+        !target.localFilePath
+      ) {
         return {
           allowed: false,
           pluginId: plugin.id,
-          reason: err instanceof Error ? err.message : String(err)
+          reason: '禁止非本地 HTML 插件跳转至本地 file:// 资源。'
         }
+      }
+      if (!isWithinDirectory(path.dirname(expected.localFilePath), target.localFilePath)) {
+        return {
+          allowed: false,
+          pluginId: plugin.id,
+          reason: '本地插件禁止跳转至插件目录外的本地文件。'
+        }
+      }
+      return { allowed: true, pluginId: plugin.id }
+    }
+
+    if (target.kind === 'http-localhost') {
+      if (expected.kind !== 'http-localhost') {
+        return {
+          allowed: false,
+          pluginId: plugin.id,
+          reason: '禁止 HTTPS 或本地 HTML 插件导航至本机回环 HTTP 服务（localhost / 127.0.0.1）。'
+        }
+      }
+      if (new URL(target.resolvedEntryUrl).origin !== new URL(expected.resolvedEntryUrl).origin) {
+        return {
+          allowed: false,
+          pluginId: plugin.id,
+          reason: '本地回环 HTTP 插件仅允许在已注册同源地址内导航。'
+        }
+      }
+      return { allowed: true, pluginId: plugin.id }
+    }
+
+    // target.kind === 'https': http-localhost plugins stay pinned to their registered origin
+    if (expected.kind === 'http-localhost') {
+      return {
+        allowed: false,
+        pluginId: plugin.id,
+        reason: '本地回环 HTTP 插件仅允许在已注册同源地址内导航。'
       }
     }
 
-    return { allowed: true }
+    return { allowed: true, pluginId: plugin.id }
   }
 
   private ensureRuntimeRecord(plugin: GlobalPlugin): InternalRuntimeRecord {

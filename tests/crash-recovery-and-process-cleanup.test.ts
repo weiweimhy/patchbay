@@ -388,10 +388,16 @@ describe('process and PTY tree cleanup', () => {
     expect(kill.mock.calls).toEqual([[101, expect.any(Function)], [102, expect.any(Function)]])
     release.resolve()
     await disposing
-    manager.create('p', os.tmpdir())
-    manager.disposeAllSync()
+    expect(() => manager.create('p', os.tmpdir())).toThrow(/已关闭/)
+
+    const syncManager = new TerminalManager({
+      spawnPty: () => ({ pid: ++pid, onData: vi.fn(), onExit: vi.fn(), kill: vi.fn() } as unknown as IPty),
+      killProcessTree: kill, killProcessTreeSync: killSync
+    })
+    syncManager.create('p', os.tmpdir())
+    syncManager.disposeAllSync()
     expect(killSync.mock.calls).toEqual([[103, expect.any(Function)]])
-    expect(manager.listByProject('p')).toEqual([])
+    expect(syncManager.listByProject('p')).toEqual([])
   })
 
   it.each(['ok', 'nonzero', 'error', 'timeout'])('handles Windows taskkill result: %s', async (result) => {

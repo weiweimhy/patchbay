@@ -1,0 +1,238 @@
+import { isSafeExternalUrl } from '@core/plugins/PluginService'
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+
+const FATAL_ERROR_REDACT_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
+    replacement: '$1[REDACTED]'
+  },
+  {
+    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    replacement: '[REDACTED_JWT]'
+  },
+  {
+    pattern:
+      /("(?:api[_-]?key|access[_-]?token|auth[_-]?token|pairing[_-]?token|token|secret|password|cookie)"\s*:\s*")[^"]*(")/gi,
+    replacement: '$1[REDACTED]$2'
+  },
+  {
+    pattern:
+      /\b(api[_-]?key|access[_-]?token|auth[_-]?token|pairing[_-]?token|secret|password|cookie)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;'"`]+)/gi,
+    replacement: '$1=[REDACTED]'
+  }
+]
+
+/**
+ * Production Content-Security-Policy for Patchbay's own renderer BrowserWindows.
+ * Allows local bundle scripts/styles, data:/blob:/https: image previews, and
+ * loopback or HTTPS/WSS gateway connections while blocking eval, plugins, and remote scripts.
+ */
+export const PRODUCTION_RENDERER_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  "media-src 'self' data: blob:",
+  "connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'"
+].join('; ')
+
+export interface HeadersReceivedDetailsLike {
+  url?: string
+  responseHeaders?: Record<string, string[]>
+}
+
+export interface WebRequestLike {
+  onHeadersReceived(
+    listener:
+      | ((
+          details: HeadersReceivedDetailsLike,
+          callback: (response: { responseHeaders?: Record<string, string[]> }) => void
+        ) => void)
+      | null
+  ): void
+}
+
+export interface DefaultSessionLike {
+  webRequest: WebRequestLike
+}
+
+export function applyProductionCspHeaders(
+  responseHeaders: Record<string, string[]> | undefined,
+  csp: string = PRODUCTION_RENDERER_CSP
+): Record<string, string[]> {
+  const next: Record<string, string[]> = {}
+  if (responseHeaders) {
+    for (const [key, value] of Object.entries(responseHeaders)) {
+      if (key.toLowerCase() === 'content-security-policy') continue
+      next[key] = value
+    }
+  }
+  next['Content-Security-Policy'] = [csp]
+  return next
+}
+
+export function installProductionRendererCsp(
+  targetSession: DefaultSessionLike,
+  isDevMode: boolean,
+  csp: string = PRODUCTION_RENDERER_CSP
+): boolean {
+  if (isDevMode) return false
+  targetSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: applyProductionCspHeaders(details.responseHeaders, csp)
+    })
+  })
+  return true
+}
+
+/**
+ * Strict URL allowlist for IPC `openExternalUrl` (http/https only, no control chars, valid host).
+ */
+export function normalizeSafeExternalHttpUrl(rawUrl: string): string | null {
+  if (!isSafeExternalUrl(rawUrl)) return null
+  try {
+    return new URL(rawUrl.trim()).toString()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Strict URL allowlist for Electron host window `setWindowOpenHandler` (http/https/mailto).
+ */
+export function isSafeWindowOpenUrl(rawUrl: string): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null
+
+  const httpUrl = normalizeSafeExternalHttpUrl(trimmed)
+  if (httpUrl) return httpUrl
+
+  if (/^mailto:/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.protocol.toLowerCase() !== 'mailto:') return null
+      if (!parsed.pathname.trim()) return null
+      return parsed.toString()
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
+/**
+ * Produces a credential-redacted, bounded summary of a fatal main-process error.
+ */
+export function sanitizeFatalMainError(err: unknown): string {
+  const raw =
+    err instanceof Error
+      ? err.message || err.name || '未知错误'
+      : typeof err === 'string'
+        ? err
+        : String(err ?? '未知错误')
+
+  let sanitized = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim()
+  for (const rule of FATAL_ERROR_REDACT_PATTERNS) {
+    sanitized = sanitized.replace(rule.pattern, rule.replacement)
+  }
+  if (!sanitized) return '未知错误'
+  return sanitized.length > 600 ? `${sanitized.slice(0, 600)}…` : sanitized
+}
+
+export interface ProcessEventTargetLike {
+  on(event: 'uncaughtException', listener: (err: unknown) => void): unknown
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown
+  removeListener?(event: 'uncaughtException', listener: (err: unknown) => void): unknown
+  removeListener?(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown
+}
+
+export interface MainProcessErrorGuardDeps {
+  processTarget?: ProcessEventTargetLike
+  cleanupSync: () => void
+  exitProcess: (code: number) => void
+  showErrorBox?: (title: string, content: string) => void
+  logError?: (message: string) => void
+}
+
+export interface MainProcessErrorGuardHandle {
+  handleStartupFailure: (err: unknown) => void
+  dispose: () => void
+}
+
+/**
+ * Installs uncaughtException / unhandledRejection guards and provides a single
+ * idempotent startup-failure handler so fatal faults always release single-instance
+ * locks, powerSaveBlocker, and child process trees cleanly.
+ */
+export function installMainProcessErrorGuards(
+  deps: MainProcessErrorGuardDeps
+): MainProcessErrorGuardHandle {
+  const processTarget = deps.processTarget ?? process
+  const logError = deps.logError ?? ((msg: string) => console.error(msg))
+  let handlingFatal = false
+
+  const terminateAfterFatal = (source: string, err: unknown, showDialog: boolean): void => {
+    if (handlingFatal) return
+    handlingFatal = true
+
+    const safeDetail = sanitizeFatalMainError(err)
+    try {
+      logError(`[Patchbay Main] Fatal error (${source}): ${safeDetail}`)
+    } catch {
+      // ignore logger errors during fatal teardown
+    }
+
+    if (showDialog && deps.showErrorBox) {
+      try {
+        deps.showErrorBox(
+          'Patchbay 启动失败',
+          `应用初始化过程中发生致命错误，即将退出以释放资源：\n\n${safeDetail}`
+        )
+      } catch {
+        // ignore dialog errors if Electron app is not ready
+      }
+    }
+
+    try {
+      deps.cleanupSync()
+    } catch {
+      // never throw during forced cleanup
+    }
+
+    deps.exitProcess(1)
+  }
+
+  const onUncaughtException = (err: unknown): void => {
+    terminateAfterFatal('uncaughtException', err, false)
+  }
+
+  const onUnhandledRejection = (reason: unknown): void => {
+    const safeDetail = sanitizeFatalMainError(reason)
+    try {
+      logError(`[Patchbay Main] Unhandled promise rejection: ${safeDetail}`)
+    } catch {
+      // ignore logger errors
+    }
+  }
+
+  processTarget.on('uncaughtException', onUncaughtException)
+  processTarget.on('unhandledRejection', onUnhandledRejection)
+
+  return {
+    handleStartupFailure(err: unknown) {
+      terminateAfterFatal('whenReady', err, true)
+    },
+    dispose() {
+      processTarget.removeListener?.('uncaughtException', onUncaughtException)
+      processTarget.removeListener?.('unhandledRejection', onUnhandledRejection)
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import type { Event as ElectronEvent, WebContents, WebPreferences } from 'electron'
 import {
+  buildPluginPartition,
   extractPluginIdFromPartition,
   isSafeExternalUrl,
   validateResolvedPluginUrl,
@@ -8,6 +9,7 @@ import {
 
 export interface PreventableEventLike {
   preventDefault(): void
+  url?: string
 }
 
 export interface WebPreferencesLike {
@@ -25,12 +27,47 @@ export interface WebPreferencesLike {
   [key: string]: unknown
 }
 
+export interface GuestSessionLike {
+  storagePath?: string | null
+  getStoragePath?: () => string | null
+  setPermissionRequestHandler?: (
+    handler:
+      | ((
+          webContents: unknown,
+          permission: string,
+          callback: (permissionGranted: boolean) => void,
+          details?: unknown
+        ) => void)
+      | null
+  ) => void
+  setPermissionCheckHandler?: (
+    handler:
+      | ((
+          webContents: unknown,
+          permission: string,
+          requestingOrigin: string,
+          details?: unknown
+        ) => boolean)
+      | null
+  ) => void
+}
+
 export interface GuestWebContentsLike {
   getURL?: () => string
+  session?: GuestSessionLike
+  partition?: string
   setWindowOpenHandler(
     handler: (details: { url: string }) => { action: 'deny' | 'allow' }
   ): void
   on(event: 'will-navigate', listener: (event: PreventableEventLike, url: string) => void): unknown
+  on(
+    event: 'will-redirect',
+    listener: (event: PreventableEventLike, url?: string) => void
+  ): unknown
+  on(
+    event: 'will-frame-navigate',
+    listener: (event: PreventableEventLike, url?: string) => void
+  ): unknown
   on(
     event: 'will-attach-webview',
     listener: (
@@ -73,12 +110,79 @@ export interface PluginSecurityGuardOptions {
     partition?: string
   ) => PluginSecurityDecision
   /**
+   * Optional resolver mapping a plugin partition (`persist:plugin-<id>`) to its Electron Session
+   * for deterministic partition binding and permission denial hardening.
+   */
+  resolvePartitionSession?: (partition: string) => GuestSessionLike | null | undefined
+  /**
    * Invoked when a guest webview triggers window.open / target="_blank" for a safe http(s) URL.
    * All popups are still strictly denied ({ action: 'deny' }) inside Electron.
    */
   onExternalLink?: (url: string) => void
-  /** Optional hook for diagnostics/auditing when an attachment, navigation, or popup is blocked. */
-  onBlocked?: (detail: { kind: 'attach' | 'navigate' | 'popup'; url: string; reason: string }) => void
+  /** Optional hook for diagnostics/auditing when an attachment, navigation, popup, or permission is blocked. */
+  onBlocked?: (detail: {
+    kind: 'attach' | 'navigate' | 'popup' | 'permission'
+    url: string
+    reason: string
+  }) => void
+}
+
+const PARTITION_STORAGE_PATH_RE = /[\\/]Partitions[\\/]plugin-([a-zA-Z0-9_-]{1,80})[\\/]?$/i
+const hardenedSessions = new WeakSet<object>()
+
+/**
+ * Installs default-deny permission handlers on a plugin partition Session so guests
+ * cannot access camera/microphone/geolocation/notifications/clipboard-read/openExternal/etc.
+ */
+export function hardenPluginPartitionSession(
+  guestSession: GuestSessionLike | null | undefined,
+  options?: Pick<PluginSecurityGuardOptions, 'onBlocked'>
+): void {
+  if (!guestSession || typeof guestSession !== 'object') return
+  if (hardenedSessions.has(guestSession)) return
+  hardenedSessions.add(guestSession)
+
+  if (typeof guestSession.setPermissionRequestHandler === 'function') {
+    guestSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      options?.onBlocked?.({
+        kind: 'permission',
+        url: '',
+        reason: `已拒绝插件敏感权限请求：${permission}`
+      })
+      callback(false)
+    })
+  }
+  if (typeof guestSession.setPermissionCheckHandler === 'function') {
+    guestSession.setPermissionCheckHandler(() => false)
+  }
+}
+
+function inferPartitionFromGuest(
+  guestContents: GuestWebContentsLike,
+  sessionToPartition: WeakMap<object, string>
+): string | undefined {
+  if (guestContents.session && typeof guestContents.session === 'object') {
+    const mapped = sessionToPartition.get(guestContents.session)
+    if (mapped) return mapped
+  }
+  if (typeof guestContents.partition === 'string' && extractPluginIdFromPartition(guestContents.partition)) {
+    return guestContents.partition.trim()
+  }
+  const rawStoragePath =
+    typeof guestContents.session?.getStoragePath === 'function'
+      ? guestContents.session.getStoragePath()
+      : guestContents.session?.storagePath
+  if (typeof rawStoragePath === 'string') {
+    const match = PARTITION_STORAGE_PATH_RE.exec(rawStoragePath.trim())
+    if (match?.[1]) {
+      try {
+        return buildPluginPartition(match[1])
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return undefined
 }
 
 /**
@@ -153,14 +257,35 @@ export function enforceWebviewAttachPolicy(
   return { allowed: true, pluginId }
 }
 
-function defaultAuthorizeNavigation(currentUrl: string, targetUrl: string): PluginSecurityDecision {
+function defaultAuthorizeNavigation(
+  currentUrl: string,
+  targetUrl: string,
+  partition?: string
+): PluginSecurityDecision {
   try {
     const target = validateResolvedPluginUrl(targetUrl)
+    if (target.kind === 'local-html' && (!partition || !extractPluginIdFromPartition(partition))) {
+      return { allowed: false, reason: '缺少合法插件 partition，禁止本地 file:// 导航。' }
+    }
     if (currentUrl) {
       try {
-        const currentProto = new URL(currentUrl).protocol.toLowerCase()
+        const currentParsed = new URL(currentUrl)
+        const currentProto = currentParsed.protocol.toLowerCase()
         if ((currentProto === 'https:' || currentProto === 'http:') && target.kind === 'local-html') {
           return { allowed: false, reason: '禁止网络插件跳转至本地 file:// 资源。' }
+        }
+        if (currentProto === 'https:' && target.kind === 'http-localhost') {
+          return { allowed: false, reason: '禁止 HTTPS 插件跳转至本机回环 HTTP 服务。' }
+        }
+        if (currentProto === 'file:' && target.kind === 'http-localhost') {
+          return { allowed: false, reason: '禁止本地 HTML 插件跳转至本机回环 HTTP 服务。' }
+        }
+        if (
+          currentProto === 'http:' &&
+          (target.kind !== 'http-localhost' ||
+            new URL(target.resolvedEntryUrl).origin !== currentParsed.origin)
+        ) {
+          return { allowed: false, reason: '本地回环 HTTP 插件仅允许同源导航。' }
         }
       } catch {
         // ignore unparseable currentUrl
@@ -173,17 +298,20 @@ function defaultAuthorizeNavigation(currentUrl: string, targetUrl: string): Plug
 }
 
 /**
- * Attaches popup blocking (setWindowOpenHandler), navigation allowlist, and nested webview blocking
- * to a newly attached guest <webview> WebContents.
+ * Attaches popup blocking (setWindowOpenHandler), navigation/redirect/subframe allowlist,
+ * and nested webview blocking to a newly attached guest <webview> WebContents.
  */
 export function attachGuestWebContentsGuard(
   guestContents: GuestWebContentsLike,
   options?: PluginSecurityGuardOptions & { partition?: string }
 ): void {
+  // Defense-in-depth: harden the guest's session permissions if present
+  hardenPluginPartitionSession(guestContents.session, options)
+
   // Always deny creating new Electron windows; safely delegate only http(s) links to OS browser
   guestContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) {
-      options?.onExternalLink?.(url)
+      options?.onExternalLink?.(new URL(url.trim()).toString())
     } else {
       options?.onBlocked?.({
         kind: 'popup',
@@ -194,12 +322,17 @@ export function attachGuestWebContentsGuard(
     return { action: 'deny' }
   })
 
-  // Block in-guest navigation to disallowed protocols or unauthorized local files
-  guestContents.on('will-navigate', (event, targetUrl) => {
+  const guardNavigation = (event: PreventableEventLike, rawUrl?: string): void => {
+    const targetUrl =
+      typeof rawUrl === 'string' && rawUrl.length > 0
+        ? rawUrl
+        : typeof event?.url === 'string'
+          ? event.url
+          : ''
     const currentUrl = guestContents.getURL ? guestContents.getURL() : ''
     const decision = options?.authorizeNavigation
       ? options.authorizeNavigation(currentUrl, targetUrl, options.partition)
-      : defaultAuthorizeNavigation(currentUrl, targetUrl)
+      : defaultAuthorizeNavigation(currentUrl, targetUrl, options?.partition)
 
     if (!decision.allowed) {
       event.preventDefault()
@@ -209,6 +342,17 @@ export function attachGuestWebContentsGuard(
         reason: decision.reason || '已拦截非法插件导航目标。'
       })
     }
+  }
+
+  // Block in-guest top-level navigations, HTTP redirects, and subframe navigations
+  guestContents.on('will-navigate', (event, targetUrl) => {
+    guardNavigation(event, targetUrl)
+  })
+  guestContents.on('will-redirect', (event, targetUrl) => {
+    guardNavigation(event, targetUrl)
+  })
+  guestContents.on('will-frame-navigate', (event, targetUrl) => {
+    guardNavigation(event, targetUrl)
   })
 
   // Defense-in-depth: never allow nested <webview> inside a plugin guest
@@ -231,6 +375,7 @@ export function installPluginSecurityGuard(
   options?: PluginSecurityGuardOptions
 ): () => void {
   const pendingAttachments: Array<{ partition: string; src: string }> = []
+  const sessionToPartition = new WeakMap<object, string>()
 
   const onWillAttachWebview = (
     event: ElectronEvent | PreventableEventLike,
@@ -244,9 +389,16 @@ export function installPluginSecurityGuard(
       options
     )
     if (decision.allowed && params?.partition && params?.src) {
+      const normalizedPartition = params.partition.trim()
+      const normalizedSrc = params.src.trim()
+      const partitionSession = options?.resolvePartitionSession?.(normalizedPartition)
+      if (partitionSession && typeof partitionSession === 'object') {
+        sessionToPartition.set(partitionSession, normalizedPartition)
+        hardenPluginPartitionSession(partitionSession, options)
+      }
       pendingAttachments.push({
-        partition: params.partition.trim(),
-        src: params.src.trim()
+        partition: normalizedPartition,
+        src: normalizedSrc
       })
       // Keep queue bounded in case a webview attach is cancelled before did-attach-webview
       if (pendingAttachments.length > 32) {
@@ -259,18 +411,28 @@ export function installPluginSecurityGuard(
     _event: unknown,
     guestContents: WebContents | GuestWebContentsLike
   ): void => {
-    const guestUrl = typeof guestContents.getURL === 'function' ? guestContents.getURL() : ''
-    let matchedPartition: string | undefined
+    const guest = guestContents as GuestWebContentsLike
+    const guestUrl = typeof guest.getURL === 'function' ? guest.getURL() : ''
+    let matchedPartition = inferPartitionFromGuest(guest, sessionToPartition)
 
-    if (pendingAttachments.length > 0) {
-      const idx = guestUrl
-        ? pendingAttachments.findIndex((item) => item.src === guestUrl)
-        : 0
-      const resolvedIdx = idx >= 0 ? idx : 0
-      matchedPartition = pendingAttachments.splice(resolvedIdx, 1)[0]?.partition
+    if (matchedPartition) {
+      const idx = pendingAttachments.findIndex((item) => item.partition === matchedPartition)
+      if (idx >= 0) {
+        pendingAttachments.splice(idx, 1)
+      }
+    } else if (pendingAttachments.length > 0) {
+      if (guestUrl) {
+        const idx = pendingAttachments.findIndex((item) => item.src === guestUrl)
+        if (idx >= 0) {
+          matchedPartition = pendingAttachments.splice(idx, 1)[0]?.partition
+        }
+      } else if (pendingAttachments.length === 1) {
+        // Only pop FIFO when unambiguous (single pending attach); ambiguous multi-attach stays fail-closed
+        matchedPartition = pendingAttachments.shift()?.partition
+      }
     }
 
-    attachGuestWebContentsGuard(guestContents as GuestWebContentsLike, {
+    attachGuestWebContentsGuard(guest, {
       ...options,
       partition: matchedPartition
     })

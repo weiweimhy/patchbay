@@ -16,6 +16,7 @@ import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   enforceWebviewAttachPolicy,
   installPluginSecurityGuard,
+  type GuestSessionLike,
   type GuestWebContentsLike,
   type HostWebContentsLike,
   type PreventableEventLike,
@@ -41,7 +42,7 @@ function createPreventableEvent(): PreventableEventLike & { defaultPrevented: bo
   return evt
 }
 
-function createMockGuest(initialGuestUrl = '') {
+function createMockGuest(initialGuestUrl = '', session?: GuestSessionLike) {
   let currentUrl = initialGuestUrl
   let windowOpenHandler:
     | ((details: { url: string }) => { action: 'deny' | 'allow' })
@@ -50,6 +51,7 @@ function createMockGuest(initialGuestUrl = '') {
 
   const guest: GuestWebContentsLike = {
     getURL: () => currentUrl,
+    session,
     setWindowOpenHandler(handler) {
       windowOpenHandler = handler
     },
@@ -74,6 +76,23 @@ function createMockGuest(initialGuestUrl = '') {
       const evt = createPreventableEvent()
       for (const fn of guestListeners.get('will-navigate') ?? []) {
         fn(evt, url)
+      }
+      return evt
+    },
+    emitGuestWillRedirect(url: string) {
+      const evt = createPreventableEvent()
+      evt.url = url
+      for (const fn of guestListeners.get('will-redirect') ?? []) {
+        fn(evt, url)
+      }
+      return evt
+    },
+    emitGuestWillFrameNavigate(url: string) {
+      const evt = createPreventableEvent()
+      evt.url = url
+      // Electron's will-frame-navigate emits a single details object with url + preventDefault()
+      for (const fn of guestListeners.get('will-frame-navigate') ?? []) {
+        fn(evt)
       }
       return evt
     },
@@ -557,5 +576,244 @@ describe('P2.3a PluginService, Allowlist Validation, Hibernation & Electron Sand
     }
     expect(registerIpcSrc).toContain("method === 'pickPluginHtmlFile'")
     expect(transportSrc).toContain('pickPluginHtmlFile =')
+  })
+
+  it('blocks will-redirect, will-frame-navigate, loopback escalation, missing partition, disabled plugins, and sensitive permissions (RV-002, RV-035)', () => {
+    const dataRoot = makeTempDir('patchbay-r1f1-plug-data-')
+    const pluginDirA = makeTempDir('patchbay-r1f1-plug-a-')
+    const pluginDirB = makeTempDir('patchbay-r1f1-plug-b-')
+    const entryA = path.join(pluginDirA, 'index.html')
+    const entryB = path.join(pluginDirB, 'index.html')
+    const siblingB = path.join(pluginDirB, 'page2.html')
+    fs.writeFileSync(entryA, '<!doctype html><h1>A</h1>', 'utf8')
+    fs.writeFileSync(entryB, '<!doctype html><h1>B</h1>', 'utf8')
+    fs.writeFileSync(siblingB, '<!doctype html><h1>B2</h1>', 'utf8')
+
+    const db = new PatchbayDatabase(createPatchbayPaths(dataRoot), true)
+    const service = new PluginService(new PatchbayRepository(db.db))
+
+    const httpsPlugin = service.createGlobalPlugin({
+      name: 'HTTPS 插件',
+      entryUrlOrPath: 'https://panel.example.com/app'
+    })
+    const localhostPlugin = service.createGlobalPlugin({
+      name: '本地开发插件',
+      entryUrlOrPath: 'http://localhost:5173/dev'
+    })
+    const localPluginA = service.createGlobalPlugin({
+      name: '本地插件 A',
+      entryUrlOrPath: entryA
+    })
+    const localPluginB = service.createGlobalPlugin({
+      name: '本地插件 B',
+      entryUrlOrPath: entryB
+    })
+
+    const httpsPartition = buildPluginPartition(httpsPlugin.id)
+    const localhostPartition = buildPluginPartition(localhostPlugin.id)
+    const localPartitionA = buildPluginPartition(localPluginA.id)
+    const localPartitionB = buildPluginPartition(localPluginB.id)
+
+    // 1. RV-035 direct PluginService.authorizeGuestNavigation fail-closed & loopback isolation checks
+    expect(
+      service.authorizeGuestNavigation('', pathToFileURL(entryA).toString(), undefined).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation('', 'https://panel.example.com/app', '').allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        'https://panel.example.com/app',
+        'http://127.0.0.1:39281/',
+        httpsPartition
+      ).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        'https://panel.example.com/app',
+        'http://localhost:39281/api/health',
+        httpsPartition
+      ).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        pathToFileURL(entryA).toString(),
+        'http://127.0.0.1:39281/',
+        localPartitionA
+      ).allowed
+    ).toBe(false)
+    // http-localhost plugin can navigate within its exact registered origin only
+    expect(
+      service.authorizeGuestNavigation(
+        'http://localhost:5173/dev',
+        'http://localhost:5173/settings',
+        localhostPartition
+      ).allowed
+    ).toBe(true)
+    expect(
+      service.authorizeGuestNavigation(
+        'http://localhost:5173/dev',
+        'http://127.0.0.1:39281/',
+        localhostPartition
+      ).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        'http://localhost:5173/dev',
+        'http://localhost:8080/other',
+        localhostPartition
+      ).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        'http://localhost:5173/dev',
+        'https://evil.example.com/',
+        localhostPartition
+      ).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        'http://localhost:5173/dev',
+        pathToFileURL(entryA).toString(),
+        localhostPartition
+      ).allowed
+    ).toBe(false)
+
+    // Disabling a running plugin immediately blocks further navigation
+    service.updateGlobalPlugin(httpsPlugin.id, { enabled: false })
+    expect(
+      service.authorizeGuestNavigation(
+        'https://panel.example.com/app',
+        'https://panel.example.com/next',
+        httpsPartition
+      ).allowed
+    ).toBe(false)
+    service.updateGlobalPlugin(httpsPlugin.id, { enabled: true })
+
+    // 2. RV-002 Electron guard: will-redirect, will-frame-navigate, deterministic session binding & permission denial
+    const sessionsByPartition = new Map<
+      string,
+      GuestSessionLike & {
+        requestHandler:
+          | ((wc: unknown, perm: string, cb: (granted: boolean) => void) => void)
+          | null
+        checkHandler:
+          | ((wc: unknown, perm: string, origin: string) => boolean)
+          | null
+      }
+    >()
+    const getOrCreateSession = (partition: string) => {
+      let existing = sessionsByPartition.get(partition)
+      if (!existing) {
+        existing = {
+          requestHandler: null,
+          checkHandler: null,
+          setPermissionRequestHandler(handler) {
+            existing!.requestHandler = handler
+          },
+          setPermissionCheckHandler(handler) {
+            existing!.checkHandler = handler
+          }
+        }
+        sessionsByPartition.set(partition, existing)
+      }
+      return existing
+    }
+
+    const blockedEvents: Array<{ kind: string; url: string; reason: string }> = []
+    const mockHost = createMockHost()
+    const dispose = installPluginSecurityGuard(mockHost.host, {
+      authorizeAttachment: (p, s) => service.authorizeWebviewAttachment(p, s),
+      authorizeNavigation: (cur, target, p) => service.authorizeGuestNavigation(cur, target, p),
+      resolvePartitionSession: (p) => getOrCreateSession(p),
+      onBlocked: (detail) => blockedEvents.push(detail)
+    })
+
+    // Simulate cancelled attach for localPluginA (never fires did-attach) followed by localPluginB with empty initial guestURL
+    const attachA = createPreventableEvent()
+    mockHost.emitWillAttach(attachA, {}, { partition: localPartitionA, src: pathToFileURL(entryA).toString() })
+    expect(attachA.defaultPrevented).toBe(false)
+
+    const attachB = createPreventableEvent()
+    mockHost.emitWillAttach(attachB, {}, { partition: localPartitionB, src: pathToFileURL(entryB).toString() })
+    expect(attachB.defaultPrevented).toBe(false)
+
+    // Guest B attaches with empty URL ('') but bound to session B -> must resolve to localPartitionB, NOT localPartitionA
+    const sessionB = getOrCreateSession(localPartitionB)
+    const guestB = createMockGuest('', sessionB)
+    mockHost.emitDidAttach(guestB.guest)
+
+    expect(guestB.emitGuestWillNavigate(pathToFileURL(siblingB).toString()).defaultPrevented).toBe(false)
+    expect(guestB.emitGuestWillNavigate(pathToFileURL(entryA).toString()).defaultPrevented).toBe(true)
+
+    // Permission handlers on sessionB must deny sensitive requests
+    expect(sessionB.requestHandler).toBeTypeOf('function')
+    expect(sessionB.checkHandler).toBeTypeOf('function')
+    let granted: boolean | null = null
+    sessionB.requestHandler!({}, 'media', (res) => {
+      granted = res
+    })
+    expect(granted).toBe(false)
+    expect(sessionB.checkHandler!({}, 'geolocation', 'file://')).toBe(false)
+
+    // HTTPS plugin redirect & iframe navigation blocking
+    const attachHttps = createPreventableEvent()
+    mockHost.emitWillAttach(
+      attachHttps,
+      {},
+      { partition: httpsPartition, src: 'https://panel.example.com/app' }
+    )
+    expect(attachHttps.defaultPrevented).toBe(false)
+    const httpsGuest = createMockGuest('https://panel.example.com/app', getOrCreateSession(httpsPartition))
+    mockHost.emitDidAttach(httpsGuest.guest)
+
+    // HTTP 302 redirect to metadata service or loopback gateway is blocked
+    expect(
+      httpsGuest.emitGuestWillRedirect('http://169.254.169.254/latest/meta-data/').defaultPrevented
+    ).toBe(true)
+    expect(
+      httpsGuest.emitGuestWillRedirect('http://127.0.0.1:39281/').defaultPrevented
+    ).toBe(true)
+    expect(
+      httpsGuest.emitGuestWillRedirect('https://panel.example.com/v2').defaultPrevented
+    ).toBe(false)
+
+    // Subframe (iframe) navigation to disallowed targets is blocked
+    expect(
+      httpsGuest.emitGuestWillFrameNavigate('http://127.0.0.1:39281/').defaultPrevented
+    ).toBe(true)
+    expect(
+      httpsGuest.emitGuestWillFrameNavigate(pathToFileURL(entryA).toString()).defaultPrevented
+    ).toBe(true)
+    expect(
+      httpsGuest.emitGuestWillFrameNavigate('https://panel.example.com/embed').defaultPrevented
+    ).toBe(false)
+
+    // Ambiguous pending queue without session & with empty URL stays fail-closed
+    const mockHostNoSession = createMockHost()
+    const disposeNoSession = installPluginSecurityGuard(mockHostNoSession.host, {
+      authorizeAttachment: (p, s) => service.authorizeWebviewAttachment(p, s),
+      authorizeNavigation: (cur, target, p) => service.authorizeGuestNavigation(cur, target, p)
+    })
+    mockHostNoSession.emitWillAttach(
+      createPreventableEvent(),
+      {},
+      { partition: localPartitionA, src: pathToFileURL(entryA).toString() }
+    )
+    mockHostNoSession.emitWillAttach(
+      createPreventableEvent(),
+      {},
+      { partition: localPartitionB, src: pathToFileURL(entryB).toString() }
+    )
+    const ambiguousGuest = createMockGuest('')
+    mockHostNoSession.emitDidAttach(ambiguousGuest.guest)
+    expect(
+      ambiguousGuest.emitGuestWillNavigate(pathToFileURL(entryA).toString()).defaultPrevented
+    ).toBe(true)
+
+    expect(blockedEvents.some((b) => b.kind === 'permission')).toBe(true)
+    disposeNoSession()
+    dispose()
+    db.close()
   })
 })

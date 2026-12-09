@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_EXTERNAL_IDE, SettingsStore } from '@core/config/SettingsStore'
 import {
   ExternalIdeService,
@@ -296,6 +296,38 @@ describe('P2.5 ExternalIdeService: Presets, Safe Argv Expansion & Launch Guards'
     const res = await service.testLaunch({ preset: 'vscode', executablePath: fakeExe })
     expect(res.launched).toBe(false)
     expect(res.message).toContain('EACCES denied')
+  })
+
+  it('keeps an error fallback listener after the 400ms timeout so delayed spawn errors never crash the main process (RV-045)', async () => {
+    vi.useFakeTimers()
+    try {
+      const dataRoot = makeTempDir('patchbay-ide-delayed-err-data-')
+      const fakeIdeDir = makeTempDir('patchbay-ide-delayed-err-bin-')
+      const fakeExe = path.join(fakeIdeDir, 'Code.exe')
+      fs.writeFileSync(fakeExe, '', 'utf8')
+
+      const emitter = new EventEmitter()
+      const settings = new SettingsStore(createPatchbayPaths(dataRoot))
+      settings.init()
+      const service = new ExternalIdeService(settings, {
+        platform: 'win32',
+        spawnProcess: () => ({
+          unref: () => undefined,
+          once: emitter.once.bind(emitter),
+          removeListener: emitter.removeListener.bind(emitter)
+        })
+      })
+
+      const launchPromise = service.testLaunch({ preset: 'vscode', executablePath: fakeExe })
+      await vi.advanceTimersByTimeAsync(450)
+      const res = await launchPromise
+      expect(res.launched).toBe(true)
+
+      // Delayed spawn failure after 400ms must NOT throw Unhandled 'error' event
+      expect(() => emitter.emit('error', new Error('delayed EBUSY'))).not.toThrow()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('merges externalIde settings backward-compatibly and integrates with PatchbayCore with zero repo pollution', async () => {

@@ -37,15 +37,22 @@ function getDefaultPtySpawn(): typeof pty.spawn {
   return cachedDefaultPtySpawn
 }
 
+export const DEFAULT_MAX_TERMINALS_PER_PROJECT = 8
+export const DEFAULT_MAX_TERMINALS_TOTAL = 24
+
 export interface TerminalManagerOptions {
   spawnPty?: typeof pty.spawn
   killProcessTree?: typeof terminateProcessTree
   killProcessTreeSync?: typeof terminateProcessTreeSync
+  maxPerProject?: number
+  maxTotal?: number
 }
 
 interface TerminalInstance {
   info: TerminalTabInfo
   proc: pty.IPty
+  dataDisposable?: pty.IDisposable
+  exitDisposable?: pty.IDisposable
 }
 
 const POWERSHELL_UTF8_INIT =
@@ -176,6 +183,7 @@ export class TerminalManager {
 
   private readonly pendingKills = new Set<Promise<void>>()
   private readonly closing = new Set<TerminalInstance>()
+  private disposed = false
 
   constructor(private readonly options: TerminalManagerOptions = {}) {}
 
@@ -199,9 +207,27 @@ export class TerminalManager {
     title?: string,
     shellPreset: TerminalShellPreset = 'auto'
   ): TerminalTabInfo {
+    if (this.disposed) {
+      throw new Error('终端管理器已关闭，无法创建新终端。')
+    }
+    const maxPerProject = Math.max(
+      1,
+      Math.floor(this.options.maxPerProject ?? DEFAULT_MAX_TERMINALS_PER_PROJECT)
+    )
+    const maxTotal = Math.max(
+      1,
+      Math.floor(this.options.maxTotal ?? DEFAULT_MAX_TERMINALS_TOTAL)
+    )
+    const existingCount = this.listByProject(projectId).length
+    if (existingCount >= maxPerProject) {
+      throw new Error(`当前项目终端数量已达上限（最多 ${maxPerProject} 个）。`)
+    }
+    if (this.instances.size >= maxTotal) {
+      throw new Error(`并发终端数量已达上限（最多 ${maxTotal} 个）。`)
+    }
+
     const terminalId = crypto.randomUUID()
     const { shell, args } = resolveDefaultShell(process.platform, shellPreset)
-    const existingCount = this.listByProject(projectId).length
     const tabTitle = title?.trim() || `终端 ${existingCount + 1}`
 
     const proc = (this.options.spawnPty ?? getDefaultPtySpawn())(shell, args, {
@@ -225,15 +251,19 @@ export class TerminalManager {
     const inst: TerminalInstance = { info, proc }
     this.instances.set(terminalId, inst)
 
-    proc.onData((data) => {
+    inst.dataDisposable = proc.onData((data) => {
+      if (!inst.info.alive) return
       this.emit({ terminalId, projectId, type: 'data', data })
     })
 
-    proc.onExit(({ exitCode }) => {
+    inst.exitDisposable = proc.onExit(({ exitCode }) => {
       this.closing.delete(inst)
       inst.info.alive = false
+      if (this.instances.get(terminalId) === inst) {
+        this.instances.delete(terminalId)
+      }
+      this.disposeInstanceListeners(inst)
       this.emit({ terminalId, projectId, type: 'exit', exitCode })
-      this.instances.delete(terminalId)
     })
 
     return { ...info }
@@ -242,7 +272,11 @@ export class TerminalManager {
   write(terminalId: string, data: string): void {
     const inst = this.instances.get(terminalId)
     if (!inst || !inst.info.alive) return
-    inst.proc.write(data)
+    try {
+      inst.proc.write(data)
+    } catch {
+      // ConPTY may close concurrently before onExit fires
+    }
   }
 
   resize(terminalId: string, cols: number, rows: number): void {
@@ -262,9 +296,17 @@ export class TerminalManager {
     if (!inst) return
     inst.info.alive = false
     this.instances.delete(terminalId)
+    // Silence trailing data chunks immediately; exitDisposable stays armed until onExit fires
+    this.disposeDataListener(inst)
     this.closing.add(inst)
     // ConPTY publishes the real shell PID after the first data-pipe connection.
-    const kill = (this.options.killProcessTree ?? terminateProcessTree)(inst.proc.pid, () => inst.proc.kill())
+    const kill = (this.options.killProcessTree ?? terminateProcessTree)(inst.proc.pid, () => {
+      try {
+        inst.proc.kill()
+      } catch {
+        // ignore kill fallback errors
+      }
+    })
     this.pendingKills.add(kill)
     const done = (): void => {
       this.pendingKills.delete(kill)
@@ -274,6 +316,7 @@ export class TerminalManager {
   }
 
   disposeAll(): void {
+    this.disposed = true
     const ids = [...this.instances.keys()]
     for (const id of ids) {
       this.close(id)
@@ -286,19 +329,50 @@ export class TerminalManager {
   }
 
   disposeAllSync(): void {
+    this.disposed = true
     const remaining = [...this.instances.values(), ...this.closing]
     this.instances.clear()
     this.closing.clear()
     const kill = this.options.killProcessTreeSync ?? terminateProcessTreeSync
     for (const inst of remaining) {
       inst.info.alive = false
-      kill(inst.proc.pid, () => inst.proc.kill())
+      this.disposeInstanceListeners(inst)
+      kill(inst.proc.pid, () => {
+        try {
+          inst.proc.kill()
+        } catch {
+          // ignore kill fallback errors
+        }
+      })
     }
   }
 
+  private disposeDataListener(inst: TerminalInstance): void {
+    try {
+      inst.dataDisposable?.dispose()
+    } catch {
+      // ignore disposable cleanup error
+    }
+    inst.dataDisposable = undefined
+  }
+
+  private disposeInstanceListeners(inst: TerminalInstance): void {
+    this.disposeDataListener(inst)
+    try {
+      inst.exitDisposable?.dispose()
+    } catch {
+      // ignore disposable cleanup error
+    }
+    inst.exitDisposable = undefined
+  }
+
   private emit(event: TerminalEvent): void {
-    for (const listener of this.listeners) {
-      listener(event)
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event)
+      } catch {
+        // Isolate subscriber exceptions so remaining listeners and lifecycle cleanup never break
+      }
     }
   }
 }

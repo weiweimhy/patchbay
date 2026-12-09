@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerSaveBlocker, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerSaveBlocker, session, shell, Tray } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
 import type { OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
@@ -22,6 +22,11 @@ import {
   WINDOWS_APP_USER_MODEL_ID
 } from './lifecycle/WindowsAppIdentity'
 import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
+import {
+  installMainProcessErrorGuards,
+  installProductionRendererCsp,
+  isSafeWindowOpenUrl
+} from './security/mainSecurityHelpers'
 import { WindowRegistry } from './windows/WindowRegistry'
 
 // Bind desktop brand identity & Windows AUMID before window/notification creation
@@ -177,6 +182,7 @@ function attachWindowSecurity(win: BrowserWindow): () => void {
       core
         ? core.plugins.authorizeGuestNavigation(currentUrl, targetUrl, partition)
         : { allowed: false, reason: 'PatchbayCore 尚未初始化。' },
+    resolvePartitionSession: (partition) => session.fromPartition(partition),
     onExternalLink: (url) => {
       void shell.openExternal(url)
     }
@@ -184,13 +190,14 @@ function attachWindowSecurity(win: BrowserWindow): () => void {
 
   // Prevent accidental external navigation on Markdown / file links
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(?:https?:\/\/|mailto:)/i.test(url) && !/[\u0000-\u001f\u007f]/.test(url)) {
-      void shell.openExternal(url)
+    const safeUrl = isSafeWindowOpenUrl(url)
+    if (safeUrl) {
+      void shell.openExternal(safeUrl)
     }
     return { action: 'deny' }
   })
 
-  win.webContents.on('will-navigate', (event, url) => {
+  const preventUnauthorizedHostNavigation = (event: Electron.Event, url: string): void => {
     const devUrl = process.env['ELECTRON_RENDERER_URL']
     if (devUrl) {
       try {
@@ -200,7 +207,10 @@ function attachWindowSecurity(win: BrowserWindow): () => void {
       }
     }
     event.preventDefault()
-  })
+  }
+
+  win.webContents.on('will-navigate', preventUnauthorizedHostNavigation)
+  win.webContents.on('will-redirect', preventUnauthorizedHostNavigation)
 
   // Keep DevTools accessible in dev mode after removing Electron's default Windows/Linux menu accelerators
   if (process.platform !== 'darwin' && !app.isPackaged) {
@@ -259,7 +269,7 @@ function buildWindowChromeOptions(opts: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webviewTag: opts.webviewTag
     }
   }
@@ -490,6 +500,12 @@ const shutdownCoordinator = new ShutdownCoordinator({
   timeoutMs: 5000
 })
 
+const mainProcessErrorGuard = installMainProcessErrorGuards({
+  cleanupSync: () => shutdownCoordinator.handleProcessExit(),
+  exitProcess: (code) => app.exit(code),
+  showErrorBox: (title, content) => dialog.showErrorBox(title, content)
+})
+
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 
 if (!hasSingleInstanceLock) {
@@ -499,8 +515,14 @@ if (!hasSingleInstanceLock) {
     showMainWindow()
   })
 
-  app.whenReady().then(() => {
-    core = new PatchbayCore({
+  app.whenReady()
+    .then(() => {
+      installProductionRendererCsp(
+        session.defaultSession,
+        Boolean(process.env['ELECTRON_RENDERER_URL'])
+      )
+
+      core = new PatchbayCore({
       gatewayStaticDir: path.join(__dirname, '../renderer'),
       appVersion: app.getVersion()
     })
@@ -689,6 +711,9 @@ if (!hasSingleInstanceLock) {
       showMainWindow()
     })
   })
+    .catch((err) => {
+      mainProcessErrorGuard.handleStartupFailure(err)
+    })
 }
 
 app.on('before-quit', (event) => {

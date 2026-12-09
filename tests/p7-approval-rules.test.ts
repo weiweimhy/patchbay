@@ -255,6 +255,63 @@ describe('P7.5 ApprovalRuleEngine: unbypassable hard guard & matching boundaries
         []
       )
     ).toMatchObject({ autoAllow: false, blockedByHardGuard: false })
+
+    // RV-003: Single '&' command chaining (Windows cmd / POSIX / PowerShell) must NOT match prefix whitelist
+    expect(
+      evaluateApproval(
+        {
+          kind: 'command',
+          summary: 'npm test & whoami',
+          rawPayload: { command: 'npm test & whoami' }
+        },
+        evilRules,
+        []
+      )
+    ).toMatchObject({ autoAllow: false, blockedByHardGuard: false })
+    expect(
+      evaluateApproval(
+        {
+          kind: 'command',
+          summary: 'npm test & node -e "console.log(1)"',
+          rawPayload: { command: 'npm test & node -e "console.log(1)"' }
+        },
+        evilRules,
+        []
+      )
+    ).toMatchObject({ autoAllow: false, blockedByHardGuard: false })
+    expect(isDangerousRulePattern('command', 'npm test & echo ok').dangerous).toBe(true)
+
+    // RV-003: git global --flag=value and quoted short-flag options must NOT bypass hard guards
+    const gitWhitelist: ApprovalRule[] = [
+      makeRule({ id: 'r-git', kind: 'command', pattern: 'git', matchType: 'prefix' })
+    ]
+    const bypassedGitCommands = [
+      'git --git-dir=.git push',
+      'git --git-dir=".git dir" push origin main',
+      'git --work-tree=. reset --hard',
+      'git --work-tree="C:\\my repo" reset --hard HEAD~1',
+      'git --git-dir=.git clean -fd',
+      'git -C "C:\\my repo" push --force',
+      'git -c user.name="John Doe" push origin main',
+      'git --no-pager --bare --git-dir=.git push'
+    ]
+    for (const cmd of bypassedGitCommands) {
+      expect(
+        evaluateApproval({ kind: 'command', summary: cmd, rawPayload: { command: cmd } }, gitWhitelist, []),
+        `Expected git hard guard block for: ${cmd}`
+      ).toMatchObject({ autoAllow: false, blockedByHardGuard: true })
+    }
+
+    // Benign multi-flag git command still matches whitelist and completes quickly (no ReDoS)
+    const benignMultiFlagGit =
+      'git --no-pager --bare --no-replace-objects --literal-pathspecs --git-dir=.git -C "C:\\my repo" status'
+    expect(
+      evaluateApproval(
+        { kind: 'command', summary: benignMultiFlagGit, rawPayload: { command: benignMultiFlagGit } },
+        gitWhitelist,
+        []
+      )
+    ).toMatchObject({ autoAllow: true, blockedByHardGuard: false })
   })
 
   it('enforces remote/forceApproval locks, session-over-project precedence, and strict prefix/exact boundaries', () => {

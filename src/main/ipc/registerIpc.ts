@@ -15,6 +15,7 @@ import {
   type IpcInvokeResponse
 } from '@shared/ipc'
 import type { PatchbayCore } from '@core/services/PatchbayCore'
+import { normalizeSafeExternalHttpUrl } from '../security/mainSecurityHelpers'
 import type {
   DiffReviewDispatchInput,
   DiffReviewDispatchResult,
@@ -148,11 +149,36 @@ export interface RegisterIpcWindowSource {
   getPrimaryActiveSessionId?(): string | null
 }
 
+export const MAX_REMOTE_SOCKETS = 16
+export const REMOTE_PAIR_TIMEOUT_MS = 15_000
+
+export interface RemoteSocketLike {
+  readonly readyState: number
+  on(event: 'open', listener: () => void): unknown
+  on(event: 'message', listener: (data: Buffer | string | ArrayBuffer | Buffer[]) => void): unknown
+  on(event: 'error', listener: (err: unknown) => void): unknown
+  on(event: 'close', listener: (code: number, reason: Buffer | string) => void): unknown
+  send(data: string): void
+  close(): void
+  terminate(): void
+}
+
+interface ManagedRemoteSocket {
+  socket: RemoteSocketLike
+  owner: Electron.WebContents
+  detachLifecycle: () => void
+}
+
 export interface RegisterIpcOptions {
   openDetachedWindow?: (
     input: OpenDetachedWindowInput
   ) => Promise<OpenDetachedWindowResult> | OpenDetachedWindowResult
   focusPrimaryWindow?: () => void
+  fetchImpl?: typeof fetch
+  createWebSocket?: (url: URL, options: { followRedirects: false }) => RemoteSocketLike
+  openExternal?: (url: string) => Promise<void>
+  pairTimeoutMs?: number
+  maxRemoteSockets?: number
 }
 
 export function registerIpcBridge(
@@ -160,9 +186,33 @@ export function registerIpcBridge(
   windowSource: (() => BrowserWindow | null) | RegisterIpcWindowSource,
   options: RegisterIpcOptions = {}
 ): () => void {
-  const sockets = new Map<string, WebSocket>()
+  const fetchImpl = options.fetchImpl ?? fetch
+  const createWebSocket =
+    options.createWebSocket ?? ((url, opts) => new WebSocket(url, opts) as unknown as RemoteSocketLike)
+  const openExternal = options.openExternal ?? ((url) => shell.openExternal(url))
+  const pairTimeoutMs =
+    typeof options.pairTimeoutMs === 'number' && options.pairTimeoutMs > 0
+      ? options.pairTimeoutMs
+      : REMOTE_PAIR_TIMEOUT_MS
+  const maxRemoteSockets =
+    typeof options.maxRemoteSockets === 'number' && options.maxRemoteSockets > 0
+      ? options.maxRemoteSockets
+      : MAX_REMOTE_SOCKETS
+
+  const sockets = new Map<string, ManagedRemoteSocket>()
   const closeSockets = () => {
-    for (const socket of sockets.values()) socket.terminate()
+    for (const entry of [...sockets.values()]) {
+      try {
+        entry.detachLifecycle()
+      } catch {
+        // ignore lifecycle listener teardown errors
+      }
+      try {
+        entry.socket.terminate()
+      } catch {
+        // ignore socket terminate errors
+      }
+    }
     sockets.clear()
   }
 
@@ -257,56 +307,130 @@ export function registerIpcBridge(
 
         if (method === 'remoteHostPair') {
           const [baseUrl, code, deviceName] = args.map(String)
-          const response = await fetch(normalizeGatewayBaseUrl(baseUrl) + '/api/pair/exchange', {
-            method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code, deviceName, deviceKind: 'remote-desktop' })
-          })
-          return { ok: true, data: { status: response.status, body: response.ok ? await response.json() : null } }
+          let response: Response
+          try {
+            response = await fetchImpl(normalizeGatewayBaseUrl(baseUrl) + '/api/pair/exchange', {
+              method: 'POST',
+              redirect: 'error',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ code, deviceName, deviceKind: 'remote-desktop' }),
+              signal: AbortSignal.timeout(pairTimeoutMs)
+            })
+          } catch (err) {
+            if (err instanceof Error && err.name === 'TimeoutError') {
+              throw new Error(`连接远端网关配对超时（${Math.round(pairTimeoutMs / 1000)} 秒），请检查地址与网络状态`)
+            }
+            throw err
+          }
+          let body: unknown = null
+          try {
+            body = await response.json()
+          } catch {
+            body = null
+          }
+          return { ok: true, data: { status: response.status, body } }
         }
         if (method === 'remoteSocketOpen') {
-          const [id, rawUrl] = args.map(String)
+          const id = typeof args[0] === 'string' ? args[0].trim() : ''
+          const rawUrl = String(args[1] ?? '')
+          if (!id) throw new Error('无效的网关 WebSocket 连接 ID')
+          if (sockets.size >= maxRemoteSockets) {
+            throw new Error(`远端 WebSocket 连接数已达上限（最多 ${maxRemoteSockets} 路）`)
+          }
           const url = new URL(rawUrl)
           requireSecureGateway(url)
-          if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search ||
-              url.hash || !url.pathname.endsWith('/ws') || sockets.has(id)) throw new Error('无效的网关 WebSocket 连接')
-          const frame = evt.senderFrame
-          const notify = (event: RemoteSocketEvent) => {
-            if (!win.isDestroyed() && frame === win.webContents.mainFrame) frame.send(REMOTE_SOCKET_EVENT, event)
+          if (
+            !['ws:', 'wss:'].includes(url.protocol) ||
+            url.username ||
+            url.password ||
+            url.search ||
+            url.hash ||
+            !url.pathname.endsWith('/ws') ||
+            sockets.has(id)
+          ) {
+            throw new Error('无效的网关 WebSocket 连接')
           }
-          const socket = new WebSocket(url, { followRedirects: false })
-          sockets.set(id, socket)
-          const cleanup = () => {
-            if (sockets.get(id) === socket) {
-              sockets.delete(id)
-              socket.terminate()
+          const owner = evt.sender
+          const frame = evt.senderFrame
+          const isOwnerAlive = (): boolean => {
+            try {
+              return !win.isDestroyed() && !win.webContents.isDestroyed() && !owner.isDestroyed()
+            } catch {
+              return false
             }
           }
-          const onNavigate = (_navEvt: Electron.Event, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+          const notify = (event: RemoteSocketEvent): void => {
+            try {
+              if (!isOwnerAlive()) return
+              if (frame !== win.webContents.mainFrame) return
+              frame.send(REMOTE_SOCKET_EVENT, event)
+            } catch {
+              // Ignore delivery errors when window/webContents is tearing down
+            }
+          }
+          let lifecycleDetached = false
+          const detachLifecycle = (): void => {
+            if (lifecycleDetached) return
+            lifecycleDetached = true
+            try {
+              if (!owner.isDestroyed()) {
+                owner.removeListener('destroyed', cleanup)
+                owner.removeListener('did-start-navigation', onNavigate)
+                owner.removeListener('render-process-gone', cleanup)
+              }
+            } catch {
+              // Ignore listener cleanup errors on destroyed WebContents
+            }
+          }
+          const socket = createWebSocket(url, { followRedirects: false })
+          const cleanup = (): void => {
+            detachLifecycle()
+            if (sockets.get(id)?.socket === socket) {
+              sockets.delete(id)
+            }
+            try {
+              socket.terminate()
+            } catch {
+              // ignore terminate errors
+            }
+          }
+          const onNavigate = (
+            _navEvt: Electron.Event,
+            _url: string,
+            isInPlace: boolean,
+            isMainFrame: boolean
+          ): void => {
             if (isMainFrame && !isInPlace) cleanup()
           }
-          evt.sender.once('destroyed', cleanup)
-          evt.sender.on('did-start-navigation', onNavigate)
-          evt.sender.once('render-process-gone', cleanup)
-          const detachLifecycle = () => {
-            evt.sender.removeListener('destroyed', cleanup)
-            evt.sender.removeListener('did-start-navigation', onNavigate)
-            evt.sender.removeListener('render-process-gone', cleanup)
-          }
+          sockets.set(id, { socket, owner, detachLifecycle })
+          owner.once('destroyed', cleanup)
+          owner.on('did-start-navigation', onNavigate)
+          owner.once('render-process-gone', cleanup)
           socket.on('open', () => notify({ id, type: 'open' }))
-          socket.on('message', data => notify({ id, type: 'message', data: data.toString() }))
+          socket.on('message', (data) => notify({ id, type: 'message', data: data.toString() }))
           socket.on('error', () => notify({ id, type: 'error' }))
           socket.on('close', (code, reason) => {
-            sockets.delete(id)
+            if (sockets.get(id)?.socket === socket) {
+              sockets.delete(id)
+            }
             detachLifecycle()
             notify({ id, type: 'close', code, reason: reason.toString() })
           })
           return { ok: true }
         }
         if (method === 'remoteSocketSend' || method === 'remoteSocketClose') {
-          const socket = sockets.get(String(args[0]))
-          if (method === 'remoteSocketClose') socket?.close()
-          else if (socket?.readyState === WebSocket.OPEN) socket.send(String(args[1]))
-          else throw new Error('远端连接已关闭')
+          const id = String(args[0] ?? '')
+          const entry = sockets.get(id)
+          if (entry && entry.owner !== evt.sender) {
+            throw new Error('无权操作其他窗口的远端连接')
+          }
+          if (method === 'remoteSocketClose') {
+            entry?.socket.close()
+          } else if (entry && entry.socket.readyState === WebSocket.OPEN) {
+            entry.socket.send(String(args[1] ?? ''))
+          } else {
+            throw new Error('远端连接已关闭')
+          }
           return { ok: true }
         }
 
@@ -671,9 +795,9 @@ export function registerIpcBridge(
         }
 
         if (method === 'openExternalUrl') {
-          const url = String(args[0] ?? '')
-          if (/^https?:\/\//i.test(url)) {
-            await shell.openExternal(url)
+          const safeUrl = normalizeSafeExternalHttpUrl(String(args[0] ?? ''))
+          if (safeUrl) {
+            await openExternal(safeUrl)
           }
           return { ok: true, data: null }
         }

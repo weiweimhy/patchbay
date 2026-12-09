@@ -62,6 +62,13 @@ interface HardGuardRule {
   reason: string
 }
 
+// Git global options supporting short flags (-C "path with spaces", -c key="val"),
+// long flags with =value (--git-dir=.git, --work-tree="C:\repo"), and standalone flags (--no-pager)
+// without exponential backtracking when multiple flags precede a benign subcommand.
+const GIT_EQ_VALUE = `(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^\\s;&|"'\\r\\n]+)`
+const GIT_SPACE_VALUE = `(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^-\\s;&|"'\\r\\n]+(?:=(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^\\s;&|"'\\r\\n]*))?)`
+const GIT_GLOBAL_OPTS = `(?:\\s+(?:-[A-Za-z](?:\\s+${GIT_SPACE_VALUE})?|--[\\w-]+(?:=${GIT_EQ_VALUE}|\\s+${GIT_SPACE_VALUE})?))*`
+
 /**
  * Unbypassable hard-guard patterns for destructive commands, irreversible VCS/remote writes,
  * piped remote script execution, privilege escalation, path traversal, and credential paths.
@@ -88,16 +95,18 @@ const DANGEROUS_COMMAND_RULES: readonly HardGuardRule[] = [
     reason: '高危硬拦截：检测到磁盘格式化或底层覆写命令'
   },
   {
-    pattern: /\bgit(?:\.exe)?\b(?:\s+(?:-[A-Za-z]|--[\w-]+)(?:\s+\S+)?)*\s+push\b/i,
+    pattern: new RegExp(`\\bgit(?:\\.exe)?\\b${GIT_GLOBAL_OPTS}\\s+push\\b`, 'i'),
     reason: '高危硬拦截：检测到 Git 远程推送命令 (git push)'
   },
   {
-    pattern: /\bgit(?:\.exe)?\b(?:\s+(?:-[A-Za-z]|--[\w-]+)(?:\s+\S+)?)*\s+reset\b[^\n;&|]*--hard\b/i,
+    pattern: new RegExp(`\\bgit(?:\\.exe)?\\b${GIT_GLOBAL_OPTS}\\s+reset\\b[^\\n;&|]*--hard\\b`, 'i'),
     reason: '高危硬拦截：检测到 Git 不可逆重置命令 (git reset --hard)'
   },
   {
-    pattern:
-      /\bgit(?:\.exe)?\b(?:\s+(?:-[A-Za-z]|--[\w-]+)(?:\s+\S+)?)*\s+clean\b[^\n;&|]*(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b/i,
+    pattern: new RegExp(
+      `\\bgit(?:\\.exe)?\\b${GIT_GLOBAL_OPTS}\\s+clean\\b[^\\n;&|]*(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\\b`,
+      'i'
+    ),
     reason: '高危硬拦截：检测到 Git 不可逆清理命令 (git clean -f)'
   },
   {
@@ -151,7 +160,7 @@ const SENSITIVE_PATH_RULES: readonly HardGuardRule[] = [
   }
 ]
 
-const SHELL_CHAIN_OR_REDIR_RE = /(?:&&|\|\||[;|`<>]|\$\(|\r|\n)/
+const SHELL_CHAIN_OR_REDIR_RE = /(?:&&|\|\||[;&|`<>]|\$\(|\r|\n)/
 
 const BARE_SHELL_INTERPRETERS = new Set([
   'sh',

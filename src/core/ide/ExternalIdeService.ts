@@ -583,11 +583,18 @@ export class ExternalIdeService {
 
       return await new Promise<OpenInExternalIdeResult>((resolve) => {
         let settled = false
-        const finish = (result: OpenInExternalIdeResult) => {
+        const swallowDelayedError = (): void => {
+          // Keep a fallback error listener after timeout settlement so delayed spawn errors
+          // never turn into an uncaught "Unhandled 'error' event" in the main process.
+        }
+        const finish = (result: OpenInExternalIdeResult, preserveErrorFallback = false) => {
           if (settled) return
           settled = true
           clearTimeout(timer)
           child.removeListener?.('spawn', onSpawn)
+          if (preserveErrorFallback) {
+            child.once!('error', swallowDelayedError)
+          }
           child.removeListener?.('error', onError)
           resolve(result)
         }
@@ -614,12 +621,15 @@ export class ExternalIdeService {
 
         const timer = setTimeout(() => {
           child.unref?.()
-          finish({
-            launched: true,
-            executablePath,
-            args,
-            message: successMessage
-          })
+          finish(
+            {
+              launched: true,
+              executablePath,
+              args,
+              message: successMessage
+            },
+            true
+          )
         }, 400)
 
         child.once!('spawn', onSpawn)
