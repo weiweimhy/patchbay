@@ -634,15 +634,18 @@ export function createChatStore(deps: ChatStoreDeps) {
           sessionId,
           state
         )
+        const isLiveStreamingTurn =
+          status === 'running' ||
+          status === 'waiting-approval' ||
+          (status === 'waiting-input' && Boolean(state.streamingBySession[sessionId]?.questionRequestId))
         return {
-          sendingBySession: { ...state.sendingBySession, [sessionId]: status === 'running' || status === 'waiting-approval' },
+          sendingBySession: { ...state.sendingBySession, [sessionId]: isLiveStreamingTurn },
           compactingBySession: { ...state.compactingBySession, [sessionId]: false },
           turnStartedAtBySession: {
             ...state.turnStartedAtBySession,
-            [sessionId]:
-              status === 'running' || status === 'waiting-approval'
-                ? state.turnStartedAtBySession[sessionId] ?? Date.now()
-                : undefined
+            [sessionId]: isLiveStreamingTurn
+              ? state.turnStartedAtBySession[sessionId] ?? Date.now()
+              : undefined
           },
           lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
           messagesBySession: nextMessagesBySession,
@@ -947,7 +950,13 @@ export function createChatStore(deps: ChatStoreDeps) {
                 }
               }
             }
-          case 'questions.updated':
+          case 'questions.updated': {
+            const shouldRefreshWorkspace =
+              Boolean(event.requestId) ||
+              (event.questions.length === 0 && Boolean(currentStream.questionRequestId))
+            if (shouldRefreshWorkspace) {
+              void refreshWorkspace()
+            }
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -960,6 +969,7 @@ export function createChatStore(deps: ChatStoreDeps) {
                 }
               }
             }
+          }
           case 'tool.call': {
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             const nextTools = [...currentStream.toolCalls]
@@ -1373,6 +1383,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
         })
+        void refreshWorkspace()
         return true
       } catch {
         return false

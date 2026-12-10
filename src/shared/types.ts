@@ -21,6 +21,7 @@ export type SessionStatus =
   | 'idle'
   | 'running'
   | 'waiting-approval'
+  | 'waiting-input'
   | 'completed-unread'
   | 'error'
 

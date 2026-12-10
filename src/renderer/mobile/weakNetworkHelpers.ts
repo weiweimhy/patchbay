@@ -467,11 +467,12 @@ export function getBoardSessions(
 ): Session[] {
   const priority = (s: Session): number => {
     if (s.status === 'waiting-approval' || (approvalsBySession?.[s.id]?.length ?? 0) > 0) return 0
-    if (s.status === 'running') return 1
-    if (s.status === 'error') return 2
-    if (s.unread || s.status === 'completed-unread') return 3
-    if (s.pinned) return 4
-    return 5
+    if (s.status === 'waiting-input') return 1
+    if (s.status === 'running') return 2
+    if (s.status === 'error') return 3
+    if (s.unread || s.status === 'completed-unread') return 4
+    if (s.pinned) return 5
+    return 6
   }
   return sessions
     .filter((s) => !s.archivedAt)

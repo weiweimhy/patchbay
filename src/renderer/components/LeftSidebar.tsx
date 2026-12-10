@@ -18,6 +18,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  HelpCircle,
   History,
   Layers,
   Loader2,
@@ -55,6 +56,7 @@ import {
   RECOMMENDED_SESSION_TAGS
 } from '@shared/sessionTags'
 import { isSideChatSession } from '../utils/chatSelectionHelpers'
+import { findActivePendingQuestions } from '../utils/agentQuestionHelpers'
 import { copyToClipboard } from '../utils/clipboard'
 import {
   canAcceptDrop,
@@ -188,6 +190,8 @@ export const LeftSidebar: React.FC = () => {
   } = useWorkspaceStore()
   const caps = useRemoteCapabilities()
   const sendingBySession = useChatStore((s) => s.sendingBySession)
+  const messagesBySession = useChatStore((s) => s.messagesBySession)
+  const streamingBySession = useChatStore((s) => s.streamingBySession)
   const openMenu = useContextMenuStore((s) => s.openMenu)
   const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
 
@@ -413,16 +417,38 @@ export const LeftSidebar: React.FC = () => {
     tagFilterOpen
   })
 
+  const pendingQuestionBySession = useMemo(() => {
+    const map: Record<string, boolean> = {}
+    for (const [sid, stream] of Object.entries(streamingBySession)) {
+      if (stream?.questionRequestId && (stream.questions?.length ?? 0) > 0) {
+        map[sid] = true
+      }
+    }
+    for (const [sid, msgs] of Object.entries(messagesBySession)) {
+      if (map[sid] || !msgs || msgs.length === 0) continue
+      const isSending = Boolean(sendingBySession[sid])
+      const hasStreaming = Boolean(streamingBySession[sid])
+      if (findActivePendingQuestions(msgs, { isSending, hasStreaming })) {
+        map[sid] = true
+      }
+    }
+    return map
+  }, [messagesBySession, streamingBySession, sendingBySession])
+
   const effectiveSessions = useMemo(
     () =>
       sessions
         .filter((s) => !isSideChatSession(s))
         .map((s) => {
-          const eff = resolveEffectiveSessionStatus(s, sendingBySession)
+          const eff = resolveEffectiveSessionStatus(
+            s,
+            sendingBySession,
+            pendingQuestionBySession
+          )
           if (eff.status === s.status && eff.unread === s.unread) return s
           return { ...s, status: eff.status, unread: eff.unread }
         }),
-    [sessions, sendingBySession]
+    [sessions, sendingBySession, pendingQuestionBySession]
   )
 
   useEffect(() => {
@@ -2651,6 +2677,8 @@ export const LeftSidebar: React.FC = () => {
     <span className={`status-indicator is-${dotClass}`} title={label} aria-label={label}>
       {dotClass === 'running' ? (
         <Loader2 size={13} strokeWidth={2.4} className="spin status-running-spinner" aria-hidden="true" />
+      ) : dotClass === 'waiting-input' ? (
+        <HelpCircle size={13} strokeWidth={2.3} className="status-waiting-input-icon" aria-hidden="true" />
       ) : (
         <span className={`status-dot ${dotClass}`} aria-hidden="true" />
       )}
@@ -2659,7 +2687,11 @@ export const LeftSidebar: React.FC = () => {
 
   const renderCollapsedStatusBadges = (counts: BoardStatusCounts) => {
     const hasAlert =
-      counts.waitingApproval > 0 || counts.running > 0 || counts.unread > 0 || counts.error > 0
+      counts.waitingApproval > 0 ||
+      counts.waitingInput > 0 ||
+      counts.running > 0 ||
+      counts.unread > 0 ||
+      counts.error > 0
     if (!hasAlert) return null
     const summaryTip = formatCollapsedStatusSummaryTooltip(counts)
     return (
@@ -2668,6 +2700,12 @@ export const LeftSidebar: React.FC = () => {
           <span className="sidebar-mini-status-pill is-warn">
             <span className="sidebar-mini-dot" aria-hidden="true" />
             {counts.waitingApproval}
+          </span>
+        )}
+        {counts.waitingInput > 0 && (
+          <span className="sidebar-mini-status-pill is-waiting-input">
+            <HelpCircle size={9} strokeWidth={2.5} aria-hidden="true" />
+            {counts.waitingInput}
           </span>
         )}
         {counts.running > 0 && (

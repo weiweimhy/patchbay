@@ -973,23 +973,51 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
       questions: [{ id: 'q1', question: '选择方案？', options: ['A', 'B'] }]
     })
 
-    // Resolve approval while question is STILL unanswered
+    // Resolve approval while question is STILL unanswered -> transitions to waiting-input
     await core.respondApproval({ sessionId: session.id, requestId: 'apr-24', decision: 'allow' })
+    expect(core.getWorkspace().sessions.find((s) => s.id === session.id)?.status).toBe('waiting-input')
 
     // Even after 120s of waiting for the user to answer the question, watchdog must NOT fire turn.stalled
     vi.advanceTimersByTime(120_000)
     expect(events.filter((e) => e.event.type === 'turn.stalled')).toHaveLength(0)
 
-    // Once user answers the question, watchdog resumes and fires after 30s of silence
+    // Once user answers the question, status returns to running and watchdog resumes
     await core.respondUserInput({
       sessionId: session.id,
       requestId: 'q-24',
       answers: { q1: ['A'] }
     })
+    expect(core.getWorkspace().sessions.find((s) => s.id === session.id)?.status).toBe('running')
     vi.advanceTimersByTime(30_000)
     expect(events.filter((e) => e.event.type === 'turn.stalled')).toHaveLength(1)
 
     releaseTurn()
+  })
+
+  it('marks session as waiting-input on turn.completed with pending ask_question and preserves status after markRead', async () => {
+    const agyMock = createScriptedAdapter('agy')
+    agyMock.adapter.sendPrompt = async (params, callbacks) => {
+      callbacks.onEvent(params.sessionId, {
+        type: 'questions.updated',
+        questions: [{ id: 'q1', question: '显示范围是？', options: ['(Recommended) 全部', '仅本人'] }]
+      })
+      callbacks.onEvent(params.sessionId, {
+        type: 'turn.completed',
+        turnId: 'turn-ask-1',
+        stopReason: 'end_turn'
+      })
+    }
+    const core = makeCore({ adapters: { agy: agyMock.adapter } })
+    const project = core.createProject({ name: 'AskProj', rootPath: makeTempDir('patchbay-ask-status-') })
+    const session = core.createSession({ projectId: project.id, engine: 'agy', title: 'AGY 提问会话' })
+
+    await core.sendPrompt({ sessionId: session.id, text: '帮我确认一下' })
+    expect(core.getWorkspace().sessions.find((s) => s.id === session.id)?.status).toBe('waiting-input')
+
+    // Marking read clears unread flag without downgrading waiting-input to idle
+    core.updateSession(session.id, { unread: false })
+    expect(core.getWorkspace().sessions.find((s) => s.id === session.id)?.status).toBe('waiting-input')
+    expect(core.getWorkspace().sessions.find((s) => s.id === session.id)?.unread).toBe(false)
   })
 
   it('RV-028: PatchbayCore.executePrompt uniformly & idempotently injects pinnedSkill across remote, switch-engine, and desktop paths', async () => {

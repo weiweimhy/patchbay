@@ -33,6 +33,9 @@ export function resolveSessionStatusVisual(
   if (session.status === 'waiting-approval') {
     return { dotClass: 'waiting-approval', label: '等待审批' }
   }
+  if (session.status === 'waiting-input') {
+    return { dotClass: 'waiting-input', label: '等待确认' }
+  }
   if (session.status === 'running') {
     return { dotClass: 'running', label: '运行中' }
   }
@@ -64,9 +67,16 @@ export interface SessionRowStatusMeta {
  */
 export function resolveEffectiveSessionStatus(
   session: Pick<Session, 'id' | 'status' | 'unread'>,
-  sendingBySession?: Readonly<Record<string, boolean>>
+  sendingBySession?: Readonly<Record<string, boolean>>,
+  pendingQuestionBySession?: Readonly<Record<string, boolean>>
 ): Pick<Session, 'status' | 'unread'> {
-  if (session.status !== 'waiting-approval' && sendingBySession?.[session.id]) {
+  if (session.status === 'waiting-approval') {
+    return { status: session.status, unread: session.unread }
+  }
+  if (pendingQuestionBySession?.[session.id] && session.status !== 'error') {
+    return { status: 'waiting-input', unread: session.unread }
+  }
+  if (session.status !== 'waiting-input' && sendingBySession?.[session.id]) {
     return { status: 'running', unread: false }
   }
   return { status: session.status, unread: session.unread }
@@ -89,6 +99,16 @@ export function resolveSessionRowStatusMeta(
         label: visual.label,
         isRunning: false,
         isUnread: false
+      }
+    case 'waiting-input':
+      return {
+        dotClass: 'waiting-input',
+        rowClass: 'is-waiting-input',
+        badgeText: '待确认',
+        badgeClass: 'is-waiting-input',
+        label: visual.label,
+        isRunning: false,
+        isUnread: Boolean(session.unread)
       }
     case 'running':
       return {
@@ -136,6 +156,7 @@ export function resolveSessionRowStatusMeta(
 export function formatCollapsedStatusSummaryTooltip(counts: BoardStatusCounts): string {
   const parts: string[] = []
   if (counts.waitingApproval > 0) parts.push(`${counts.waitingApproval} 个待审批`)
+  if (counts.waitingInput > 0) parts.push(`${counts.waitingInput} 个待确认`)
   if (counts.running > 0) parts.push(`${counts.running} 个运行中`)
   if (counts.unread > 0) parts.push(`${counts.unread} 个已完成未读`)
   if (counts.error > 0) parts.push(`${counts.error} 个运行报错`)
@@ -145,6 +166,7 @@ export function formatCollapsedStatusSummaryTooltip(counts: BoardStatusCounts): 
 export interface BoardStatusCounts {
   total: number
   waitingApproval: number
+  waitingInput: number
   running: number
   error: number
   unread: number
@@ -154,11 +176,13 @@ export function summarizeBoardStatusCounts(
   board: ReadonlyArray<Pick<Session, 'status' | 'unread'>>
 ): BoardStatusCounts {
   let waitingApproval = 0
+  let waitingInput = 0
   let running = 0
   let error = 0
   let unread = 0
   for (const s of board) {
     if (s.status === 'waiting-approval') waitingApproval++
+    else if (s.status === 'waiting-input') waitingInput++
     else if (s.status === 'running') running++
     else if (s.status === 'error') error++
     else if (s.status === 'completed-unread' || s.unread) unread++
@@ -166,6 +190,7 @@ export function summarizeBoardStatusCounts(
   return {
     total: board.length,
     waitingApproval,
+    waitingInput,
     running,
     error,
     unread
@@ -911,7 +936,11 @@ export function formatSnoozeRemaining(snoozedUntil: number, now = Date.now()): s
   return `${month}-${day} ${hh}:${mm}`
 }
 
-export type ActionableSessionReason = 'waiting-approval' | 'completed-unread' | 'error'
+export type ActionableSessionReason =
+  | 'waiting-approval'
+  | 'waiting-input'
+  | 'completed-unread'
+  | 'error'
 
 export interface NextActionableSessionCandidate {
   session: Session
@@ -921,7 +950,7 @@ export interface NextActionableSessionCandidate {
 
 /**
  * Deterministic Send & Move On candidate selection across projects:
- * 1) waiting-approval  2) completed-unread  3) error
+ * 1) waiting-approval  2) waiting-input  3) completed-unread  4) error
  * Excludes current session, archived sessions, internal side-chats, and snoozed sessions.
  */
 export function selectNextActionableSession(
@@ -930,6 +959,7 @@ export function selectNextActionableSession(
   opts?: {
     now?: number
     sendingBySession?: Readonly<Record<string, boolean>>
+    pendingQuestionBySession?: Readonly<Record<string, boolean>>
   }
 ): NextActionableSessionCandidate | null {
   const now = opts?.now ?? Date.now()
@@ -945,9 +975,15 @@ export function selectNextActionableSession(
     if (s.archivedAt !== null) continue
     if (isSideChatSession(s)) continue
     if (isSessionSnoozed(s, now)) continue
-    const eff = resolveEffectiveSessionStatus(s, opts?.sendingBySession)
+    const eff = resolveEffectiveSessionStatus(
+      s,
+      opts?.sendingBySession,
+      opts?.pendingQuestionBySession
+    )
     if (eff.status === 'waiting-approval') {
       candidates.push({ session: s, reason: 'waiting-approval', label: '待审批', priority: 0 })
+    } else if (eff.status === 'waiting-input') {
+      candidates.push({ session: s, reason: 'waiting-input', label: '待确认', priority: 1 })
     } else if (
       eff.status === 'completed-unread' ||
       (eff.unread && eff.status !== 'running' && eff.status !== 'error')
@@ -956,10 +992,10 @@ export function selectNextActionableSession(
         session: s,
         reason: 'completed-unread',
         label: '已完成未读',
-        priority: 1
+        priority: 2
       })
     } else if (eff.status === 'error') {
-      candidates.push({ session: s, reason: 'error', label: '报错待处理', priority: 2 })
+      candidates.push({ session: s, reason: 'error', label: '报错待处理', priority: 3 })
     }
   }
 
@@ -991,6 +1027,7 @@ export function selectCrossProjectBoardSessions(
         (s.pinned ||
           s.status === 'running' ||
           s.status === 'waiting-approval' ||
+          s.status === 'waiting-input' ||
           s.status === 'error' ||
           s.status === 'completed-unread' ||
           s.unread)
@@ -998,11 +1035,12 @@ export function selectCrossProjectBoardSessions(
     .sort((a, b) => {
       const priority = (s: Session): number => {
         if (s.status === 'waiting-approval') return 0
-        if (s.status === 'running') return 1
-        if (s.status === 'error') return 2
-        if (s.status === 'completed-unread' || s.unread) return 3
-        if (s.pinned) return 4
-        return 5
+        if (s.status === 'waiting-input') return 1
+        if (s.status === 'running') return 2
+        if (s.status === 'error') return 3
+        if (s.status === 'completed-unread' || s.unread) return 4
+        if (s.pinned) return 5
+        return 6
       }
       return priority(a) - priority(b) || b.lastActiveAt - a.lastActiveAt
     })

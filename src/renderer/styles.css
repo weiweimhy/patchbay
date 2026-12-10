@@ -691,6 +691,13 @@ input[type='checkbox'] {
   flex-shrink: 0;
 }
 
+.status-waiting-input-icon {
+  color: var(--tone-info-text);
+  filter: drop-shadow(0 0 4px rgba(79, 140, 255, 0.45));
+  flex-shrink: 0;
+  animation: pulse-dot 2.2s ease-in-out infinite;
+}
+
 .status-dot {
   width: 6px;
   height: 6px;
@@ -719,6 +726,14 @@ input[type='checkbox'] {
   background: var(--amber);
   box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.2);
   animation: pulse-dot 2s ease-in-out infinite;
+}
+
+.status-dot.waiting-input {
+  width: 6.5px;
+  height: 6.5px;
+  background: var(--tone-info-text);
+  box-shadow: 0 0 0 2.5px rgba(79, 140, 255, 0.22);
+  animation: pulse-dot 2.2s ease-in-out infinite;
 }
 
 .status-dot.completed-unread {
@@ -1818,6 +1833,12 @@ input[type='checkbox'] {
   background: var(--amber);
 }
 
+.sidebar-mini-status-pill.is-waiting-input {
+  background: var(--accent-soft);
+  border: 1px solid var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
 .sidebar-mini-status-pill.is-danger {
   background: var(--tone-danger-bg);
   border: 1px solid var(--tone-danger-border);
@@ -1879,6 +1900,7 @@ input[type='checkbox'] {
 }
 
 .board-item.is-waiting-approval::before,
+.board-item.is-waiting-input::before,
 .board-item.is-error::before {
   content: '';
   position: absolute;
@@ -1893,6 +1915,7 @@ input[type='checkbox'] {
 }
 
 .sidebar-session-row.is-waiting-approval::before,
+.sidebar-session-row.is-waiting-input::before,
 .sidebar-session-row.is-error::before {
   content: '';
   position: absolute;
@@ -1912,6 +1935,20 @@ input[type='checkbox'] {
   color: var(--text-0);
   --sidebar-row-bg: #151410;
   --sidebar-indicator-color: rgba(251, 191, 36, 0.85);
+}
+
+.board-item.is-waiting-input,
+.sidebar-session-row.is-waiting-input {
+  background: linear-gradient(90deg, rgba(79, 140, 255, 0.095) 0%, rgba(79, 140, 255, 0.02) 64%, transparent 100%);
+  color: var(--text-0);
+  --sidebar-row-bg: #12151d;
+  --sidebar-indicator-color: rgba(96, 165, 250, 0.85);
+}
+
+.board-item.is-waiting-input .board-session-title,
+.sidebar-session-row.is-waiting-input .sidebar-session-title {
+  color: var(--text-0);
+  font-weight: 560;
 }
 
 .board-item.is-error,
@@ -2013,6 +2050,12 @@ input[type='checkbox'] {
   background: rgba(251, 191, 36, 0.12);
   border: 1px solid rgba(251, 191, 36, 0.28);
   color: var(--tone-warn-text);
+}
+
+.sidebar-status-tag.is-waiting-input {
+  background: var(--accent-soft);
+  border: 1px solid var(--tone-info-border);
+  color: var(--tone-info-text);
 }
 
 .sidebar-status-tag.is-error {
@@ -18768,7 +18811,9 @@ button.statusbar-unread-btn:hover:not(:disabled) {
 @media (prefers-reduced-motion: reduce) {
   .status-dot.running,
   .status-dot.completed-unread,
-  .status-dot.waiting-approval {
+  .status-dot.waiting-approval,
+  .status-dot.waiting-input,
+  .status-waiting-input-icon {
     animation: none;
   }
 }

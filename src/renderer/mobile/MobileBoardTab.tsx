@@ -19,6 +19,7 @@ const STATUS_LABEL: Record<Session['status'], string> = {
   idle: '空闲',
   running: '运行中',
   'waiting-approval': '等审批',
+  'waiting-input': '待确认',
   'completed-unread': '已完成未读',
   error: '报错'
 }

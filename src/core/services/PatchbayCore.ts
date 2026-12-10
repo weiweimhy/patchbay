@@ -695,6 +695,28 @@ export class PatchbayCore {
     const now = this.nowFn()
     const projectsById = new Map(this.repo.listProjects().map((p) => [p.id, p]))
     for (const session of this.repo.listSessions()) {
+      if (session.status === 'waiting-input') {
+        const msgs = this.messageStore.readMessages(session.id)
+        let hasPersistedPendingQuestions = false
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const msg = msgs[i]!
+          if (msg.role === 'system' || msg.role === 'checkpoint') continue
+          hasPersistedPendingQuestions =
+            msg.role === 'assistant' && Boolean(msg.questions && msg.questions.length > 0)
+          break
+        }
+        if (!hasPersistedPendingQuestions) {
+          const reconciled = this.repo.updateSession(session.id, { status: 'idle' })
+          try {
+            if (this.messageStore.readMeta(session.id)) {
+              this.messageStore.writeMeta(reconciled)
+            }
+          } catch {
+            // Ignore meta write failures during cold-start reconciliation
+          }
+        }
+        continue
+      }
       if (session.status !== 'running' && session.status !== 'waiting-approval') continue
       const previousStatus = session.status
       const reconciled = this.repo.updateSession(session.id, { status: 'idle' })
@@ -2279,8 +2301,11 @@ export class PatchbayCore {
       return
     }
     if (map?.size === 0) {
-      this.repo.updateSession(input.sessionId, { status: 'running' })
-      if (!this.pendingUserInputsBySession.has(input.sessionId)) {
+      const hasPendingUserInput = this.pendingUserInputsBySession.has(input.sessionId)
+      this.repo.updateSession(input.sessionId, {
+        status: hasPendingUserInput ? 'waiting-input' : 'running'
+      })
+      if (!hasPendingUserInput) {
         this.turnWatchdog.resumeFromApproval(input.sessionId, '审批已处理，等待继续响应')
       }
     }
@@ -2312,6 +2337,9 @@ export class PatchbayCore {
       this.pendingUserInputsBySession.delete(input.sessionId)
       const pendingApprovals = this.approvalsBySession.get(input.sessionId)
       if (!pendingApprovals || pendingApprovals.size === 0) {
+        if (this.activeTurns.has(input.sessionId) && this.repo.getSession(input.sessionId)) {
+          this.repo.updateSession(input.sessionId, { status: 'running' })
+        }
         this.turnWatchdog.resumeFromApproval(input.sessionId, '已提交问题回答，等待继续响应')
       }
     }
@@ -3947,9 +3975,17 @@ export class PatchbayCore {
         if (event.requestId && event.questions.length > 0) {
           this.pendingUserInputsBySession.set(sessionId, event.requestId)
           this.turnWatchdog.pauseForApproval(sessionId, '等待确认问题')
+          const pendingApprovals = this.approvalsBySession.get(sessionId)
+          if ((!pendingApprovals || pendingApprovals.size === 0) && this.repo.getSession(sessionId)) {
+            this.repo.updateSession(sessionId, { status: 'waiting-input' })
+            this.clearSessionSnoozeIfActive(sessionId, true)
+          }
         } else if (event.questions.length === 0 && this.pendingUserInputsBySession.delete(sessionId)) {
           const pendingApprovals = this.approvalsBySession.get(sessionId)
           if (!pendingApprovals || pendingApprovals.size === 0) {
+            if (this.activeTurns.has(sessionId) && this.repo.getSession(sessionId)) {
+              this.repo.updateSession(sessionId, { status: 'running' })
+            }
             this.turnWatchdog.resumeFromApproval(sessionId, '问答已结束，等待继续响应')
           }
         }
@@ -4150,10 +4186,13 @@ export class PatchbayCore {
         const map = this.approvalsBySession.get(sessionId)
         const wasPending = map?.delete(event.requestId) ?? false
         if (wasPending && map && map.size === 0 && this.activeTurns.has(sessionId)) {
+          const hasPendingUserInput = this.pendingUserInputsBySession.has(sessionId)
           if (this.repo.getSession(sessionId)) {
-            this.repo.updateSession(sessionId, { status: 'running' })
+            this.repo.updateSession(sessionId, {
+              status: hasPendingUserInput ? 'waiting-input' : 'running'
+            })
           }
-          if (!this.pendingUserInputsBySession.has(sessionId)) {
+          if (!hasPendingUserInput) {
             this.turnWatchdog.resumeFromApproval(
               sessionId,
               event.resolvedBy === 'server'
@@ -4199,6 +4238,7 @@ export class PatchbayCore {
         })
         const session = this.repo.getSession(sessionId)
         const usage = event.usage ?? turn?.latestUsage
+        const hasPendingQuestions = !isFailedOrCancelled && Boolean(turn && turn.questions.length > 0)
         this.finalizeTurnOnce(project, sessionId, turn, event.stopReason, event.turnId, event.usage)
 
         if (session) {
@@ -4207,7 +4247,11 @@ export class PatchbayCore {
           }
 
           const updated = this.repo.updateSession(session.id, {
-            status: isFailedOrCancelled ? 'error' : 'completed-unread',
+            status: isFailedOrCancelled
+              ? 'error'
+              : hasPendingQuestions
+                ? 'waiting-input'
+                : 'completed-unread',
             unread: !isFailedOrCancelled,
             lastActiveAt: Date.now()
           })

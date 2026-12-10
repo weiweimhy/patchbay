@@ -263,14 +263,16 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       const counts = summarizeBoardStatusCounts([
         { status: 'waiting-approval', unread: false },
         { status: 'waiting-approval', unread: true },
+        { status: 'waiting-input', unread: false },
         { status: 'error', unread: false },
         { status: 'running', unread: false },
         { status: 'idle', unread: true },
         { status: 'idle', unread: false }
       ])
       expect(counts).toEqual({
-        total: 6,
+        total: 7,
         waitingApproval: 2,
+        waitingInput: 1,
         running: 1,
         error: 1,
         unread: 1
@@ -289,6 +291,35 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
         )
       ).toEqual({ status: 'waiting-approval', unread: false })
 
+      expect(resolveSessionRowStatusMeta({ status: 'waiting-input', unread: false })).toMatchObject({
+        dotClass: 'waiting-input',
+        rowClass: 'is-waiting-input',
+        badgeText: '待确认',
+        badgeClass: 'is-waiting-input',
+        label: '等待确认',
+        isRunning: false,
+        isUnread: false
+      })
+      expect(
+        resolveEffectiveSessionStatus(
+          { id: 's-q', status: 'idle', unread: false },
+          {},
+          { 's-q': true }
+        )
+      ).toEqual({ status: 'waiting-input', unread: false })
+      expect(
+        resolveEffectiveSessionStatus(
+          { id: 's-q2', status: 'waiting-approval', unread: false },
+          { 's-q2': true },
+          { 's-q2': true }
+        )
+      ).toEqual({ status: 'waiting-approval', unread: false })
+      expect(
+        resolveEffectiveSessionStatus(
+          { id: 's-q3', status: 'waiting-input', unread: false },
+          { 's-q3': true }
+        )
+      ).toEqual({ status: 'waiting-input', unread: false })
       expect(resolveSessionRowStatusMeta({ status: 'running', unread: false })).toMatchObject({
         dotClass: 'running',
         rowClass: 'is-running',
@@ -319,13 +350,14 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
 
       expect(
         formatCollapsedStatusSummaryTooltip({
-          total: 5,
+          total: 6,
           waitingApproval: 1,
+          waitingInput: 1,
           running: 2,
           unread: 1,
           error: 1
         })
-      ).toBe('1 个待审批 · 2 个运行中 · 1 个已完成未读 · 1 个运行报错')
+      ).toBe('1 个待审批 · 1 个待确认 · 2 个运行中 · 1 个已完成未读 · 1 个运行报错')
     })
   })
 

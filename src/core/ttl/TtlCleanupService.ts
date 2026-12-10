@@ -176,7 +176,8 @@ export class TtlCleanupService {
         session &&
           (options?.activeSessionIds?.has(session.id) ||
             session.status === 'running' ||
-            session.status === 'waiting-approval')
+            session.status === 'waiting-approval' ||
+            session.status === 'waiting-input')
       )
 
     let removedFiles = 0
