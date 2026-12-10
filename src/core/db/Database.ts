@@ -394,8 +394,11 @@ export class PatchbayDatabase {
     }
     this.db = new Database(inMemory ? ':memory:' : paths.dbPath)
     this.db.pragma('foreign_keys = ON')
+    this.db.pragma('temp_store = MEMORY')
     if (!inMemory) {
       this.db.pragma('journal_mode = WAL')
+      this.db.pragma('synchronous = NORMAL')
+      this.db.pragma('busy_timeout = 5000')
     }
     this.migrate()
   }

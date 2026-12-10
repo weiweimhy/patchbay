@@ -9,6 +9,13 @@ export interface ResolvedExecutable {
 }
 
 const resolvedCache = new Map<string, string>()
+const missingCache = new Map<string, number>()
+const MISSING_CACHE_TTL_MS = 30_000
+
+export function clearResolvedExecutableCache(): void {
+  resolvedCache.clear()
+  missingCache.clear()
+}
 
 /**
  * Resolve bare CLI executable names strictly outside the user's project cwd (from Windows SystemRoot)
@@ -35,9 +42,14 @@ export function resolveTrustedExecutable(command: string): ResolvedExecutable {
     throw new Error(`Unsafe executable name: ${trimmed}`)
   }
 
-  const cached = resolvedCache.get(trimmed.toLowerCase())
+  const cacheKey = trimmed.toLowerCase()
+  const cached = resolvedCache.get(cacheKey)
   if (cached && fs.existsSync(cached)) {
     return buildSpawnSpec(cached)
+  }
+  const missingUntil = missingCache.get(cacheKey)
+  if (missingUntil !== undefined && Date.now() < missingUntil) {
+    throw new Error(`未在系统 PATH 中找到可信可执行文件：${trimmed}`)
   }
 
   const safeCwd = process.env.SystemRoot || 'C:\\Windows'
@@ -59,7 +71,8 @@ export function resolveTrustedExecutable(command: string): ResolvedExecutable {
       candidates[0]
 
     if (preferred) {
-      resolvedCache.set(trimmed.toLowerCase(), preferred)
+      missingCache.delete(cacheKey)
+      resolvedCache.set(cacheKey, preferred)
       return buildSpawnSpec(preferred)
     }
   } catch (err) {
@@ -67,6 +80,7 @@ export function resolveTrustedExecutable(command: string): ResolvedExecutable {
     // Not found in PATH
   }
 
+  missingCache.set(cacheKey, Date.now() + MISSING_CACHE_TTL_MS)
   throw new Error(`未在系统 PATH 中找到可信可执行文件：${trimmed}`)
 }
 

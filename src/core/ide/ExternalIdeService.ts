@@ -252,6 +252,8 @@ export class ExternalIdeService {
   private readonly readdirSync: (dirPath: string) => string[]
   private readonly whereLookup: (command: string) => string[]
   private readonly spawnProcess: IdeSpawnFn
+  private presetCache: { expiresAt: number; items: ExternalIdePresetInfo[] } | null = null
+  private static readonly PRESET_CACHE_TTL_MS = 30_000
 
   constructor(
     private readonly settings: SettingsStore,
@@ -275,8 +277,19 @@ export class ExternalIdeService {
     this.spawnProcess = deps?.spawnProcess ?? defaultSpawnProcess
   }
 
-  listPresets(): ExternalIdePresetInfo[] {
-    return EXTERNAL_IDE_PRESETS.map((preset) => {
+  clearPresetCache(): void {
+    this.presetCache = null
+  }
+
+  listPresets(forceRefresh = false): ExternalIdePresetInfo[] {
+    const now = Date.now()
+    if (!forceRefresh && this.presetCache && now < this.presetCache.expiresAt) {
+      return this.presetCache.items.map((item) => ({
+        ...item,
+        defaultArgsTemplate: [...item.defaultArgsTemplate]
+      }))
+    }
+    const items = EXTERNAL_IDE_PRESETS.map((preset) => {
       const detectedPath = preset.id === 'custom' ? null : this.detectPresetPath(preset.id)
       return {
         id: preset.id,
@@ -286,6 +299,14 @@ export class ExternalIdeService {
         available: Boolean(detectedPath)
       }
     })
+    this.presetCache = {
+      expiresAt: now + ExternalIdeService.PRESET_CACHE_TTL_MS,
+      items
+    }
+    return items.map((item) => ({
+      ...item,
+      defaultArgsTemplate: [...item.defaultArgsTemplate]
+    }))
   }
 
   detectPresetPath(presetId: ExternalIdePresetId): string | null {

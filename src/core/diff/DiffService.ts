@@ -737,12 +737,13 @@ export class DiffService {
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.baselineContent.includes('\n') ? detectLineEnding(before.view.baselineContent) : before.view.lineEnding
+      before.view.baselineContent.includes('\n') ? detectLineEnding(before.view.baselineContent) : before.view.lineEnding,
+      before.view.hunks
     )
-    const remaining = computeDiffHunks(nextBaseline, before.view.diskContent)
-    const status = remaining.length === 0 ? 'accepted' : 'modified'
+    const noRemainingDiff = nextBaseline === before.view.diskContent
+    const status = noRemainingDiff ? 'accepted' : 'modified'
     let afterBaselineBytes: Buffer | null
-    if (remaining.length === 0 && !before.diskExists) {
+    if (noRemainingDiff && !before.diskExists) {
       this.baselines.writeBaselineBytes(sessionId, normalized, null, 'accepted')
       afterBaselineBytes = null
     } else {
@@ -799,7 +800,8 @@ export class DiffService {
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.lineEnding
+      before.view.lineEnding,
+      before.view.hunks
     )
 
     const absPath = resolveSafeProjectPath(projectRoot, normalized)
@@ -821,8 +823,7 @@ export class DiffService {
       fs.writeFileSync(absPath, nextBytes)
       this.baselines.recordObservedDiskContent(sessionId, normalized, nextBytes)
       afterBytes = nextBytes
-      const remaining = computeDiffHunks(before.view.baselineContent, nextDisk)
-      if (remaining.length === 0) {
+      if (nextDisk === before.view.baselineContent) {
         this.baselines.writeBaselineBytes(
           sessionId,
           normalized,
@@ -1102,7 +1103,8 @@ export class DiffService {
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.lineEnding
+      before.view.lineEnding,
+      before.view.hunks
     )
     const nextBytes = Buffer.from(
       withOriginalBom(nextDisk, before.diskBytes ?? before.baselineBytes),
