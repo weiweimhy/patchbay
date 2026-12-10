@@ -179,9 +179,9 @@ describe('P7.5 ApprovalRuleEngine: unbypassable hard guard & matching boundaries
       'backend/.env.local',
       '../outside.ts',
       'src/../../secret.txt',
-      'C:\\Users\\mhy\\.ssh\\config',
-      'C:\\Users\\mhy\\.ssh\\id_rsa',
-      'C:\\Users\\mhy\\.codex\\auth.json',
+      'C:\\Users\\alice\\.ssh\\config',
+      'C:\\Users\\alice\\.ssh\\id_rsa',
+      'C:\\Users\\alice\\.codex\\auth.json',
       'oauth_creds.json',
       'cookies.txt'
     ]

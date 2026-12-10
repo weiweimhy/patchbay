@@ -507,15 +507,11 @@ describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
   })
 
   describe('P6.7 structural & narrow-width CSS regressions', () => {
-    const vcsPanelSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/VcsPanel.tsx'),
-      'utf8'
-    )
-    const terminalPanelSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/TerminalPanel.tsx'),
-      'utf8'
-    )
-    const stylesCss = fs.readFileSync(path.resolve(__dirname, '../src/renderer/styles.css'), 'utf8')
+    const readNormalized = (relPath: string): string =>
+      fs.readFileSync(path.resolve(__dirname, relPath), 'utf8').replace(/\r\n/g, '\n')
+    const vcsPanelSrc = readNormalized('../src/renderer/components/VcsPanel.tsx')
+    const terminalPanelSrc = readNormalized('../src/renderer/components/TerminalPanel.tsx')
+    const stylesCss = readNormalized('../src/renderer/styles.css')
 
     it('enforces P6.7 VCS invariants: no history auto-lock effect, SVN confirmAction, exact path match & narrow Blame CSS', () => {
       expect(vcsPanelSrc).not.toContain('if (state?.vcsFileHistory)')

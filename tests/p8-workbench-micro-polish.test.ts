@@ -247,9 +247,9 @@ describe('P8.5 Workbench Micro-Polish', () => {
       // Inside Windows project root (case-insensitive drive match, backslash normalization)
       expect(
         formatLocalFileReference(
-          'e:\\apps\\patchbay\\logs\\server-dump.log',
+          'd:\\repos\\patchbay\\logs\\server-dump.log',
           'server-dump.log',
-          'E:\\apps\\patchbay'
+          'D:\\repos\\patchbay'
         )
       ).toEqual({
         referenceText: '@logs/server-dump.log',
@@ -260,12 +260,12 @@ describe('P8.5 Workbench Micro-Polish', () => {
       // Sibling folder prefix must NOT falsely match project root
       expect(
         formatLocalFileReference(
-          'E:\\apps\\patchbay-backup\\big.csv',
+          'D:\\repos\\patchbay-backup\\big.csv',
           'big.csv',
-          'E:\\apps\\patchbay'
+          'D:\\repos\\patchbay'
         )
       ).toEqual({
-        referenceText: '[Attached file: big.csv at E:\\apps\\patchbay-backup\\big.csv]',
+        referenceText: '[Attached file: big.csv at D:\\repos\\patchbay-backup\\big.csv]',
         relPath: null,
         isInsideProject: false
       })
@@ -273,12 +273,12 @@ describe('P8.5 Workbench Micro-Polish', () => {
       // Path containing spaces falls back to bracketed portable reference so @-parser never splits it
       expect(
         formatLocalFileReference(
-          'E:\\apps\\patchbay\\docs\\my spec file.pdf',
+          'D:\\repos\\patchbay\\docs\\my spec file.pdf',
           'my spec file.pdf',
-          'E:\\apps\\patchbay'
+          'D:\\repos\\patchbay'
         )
       ).toEqual({
-        referenceText: '[Attached file: my spec file.pdf at E:\\apps\\patchbay\\docs\\my spec file.pdf]',
+        referenceText: '[Attached file: my spec file.pdf at D:\\repos\\patchbay\\docs\\my spec file.pdf]',
         relPath: 'docs/my spec file.pdf',
         isInsideProject: true
       })
@@ -304,19 +304,19 @@ describe('P8.5 Workbench Micro-Polish', () => {
         name: 'shot.png',
         type: 'image/png',
         size: 1024 * 1024,
-        localPath: 'E:\\apps\\patchbay\\shot.png'
+        localPath: 'D:\\repos\\patchbay\\shot.png'
       }
       const hugePng: LocalMockFile = {
         name: 'huge.png',
         type: 'image/png',
         size: MAX_IMAGE_ATTACHMENT_BYTES + 1,
-        localPath: 'E:\\apps\\patchbay\\huge.png'
+        localPath: 'D:\\repos\\patchbay\\huge.png'
       }
       const hugeLogInside: LocalMockFile = {
         name: 'trace.log',
         type: 'text/plain',
         size: 65 * 1024 * 1024,
-        localPath: 'E:\\apps\\patchbay\\logs\\trace.log'
+        localPath: 'D:\\repos\\patchbay\\logs\\trace.log'
       }
       const externalCsv: LocalMockFile = {
         name: 'metrics.csv',
@@ -333,7 +333,7 @@ describe('P8.5 Workbench Micro-Polish', () => {
       const result = partitionComposerIncomingFiles(
         [normalPng, hugePng, hugeLogInside, externalCsv, webOnlyPdf],
         {
-          projectRootPath: 'E:\\apps\\patchbay',
+          projectRootPath: 'D:\\repos\\patchbay',
           getPathForFile: (f) => f.localPath ?? ''
         }
       )

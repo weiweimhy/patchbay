@@ -29,7 +29,7 @@ import {
 import { runUndoDiscardBackups } from '@renderer/utils/vcsUiHelpers'
 
 function readRepoFile(relPath: string): string {
-  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8')
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8').replace(/\r\n/g, '\n')
 }
 
 function createMemoryStorage(): DiffCommentsStorageLike & { store: Map<string, string> } {

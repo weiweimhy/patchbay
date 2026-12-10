@@ -38,6 +38,7 @@ function makeTempDir(prefix: string): string {
 function initGitRepo(): string {
   const repoDir = makeTempDir('patchbay-diff-git-')
   execFileSync('git', ['init'], { cwd: repoDir })
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: repoDir })
   execFileSync('git', ['config', 'user.email', 'test@patchbay.local'], { cwd: repoDir })
   execFileSync('git', ['config', 'user.name', 'Patchbay Test'], { cwd: repoDir })
   return repoDir
@@ -327,19 +328,19 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
     // AGY tool calls
     expect(
       classifyAgyToolCall({
-        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
-        rawInput: { Path: 'E:\\apps\\patchbay\\src\\renderer\\styles.css', StartLine: 1, EndLine: 80 }
+        title: 'File /D:/repos/patchbay/src/renderer/styles.css',
+        rawInput: { Path: 'D:\\repos\\patchbay\\src\\renderer\\styles.css', StartLine: 1, EndLine: 80 }
       })
     ).toEqual({ kind: 'none' })
     expect(
       classifyAgyToolCall({
-        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
-        rawInput: { Path: 'E:\\apps\\patchbay\\src\\renderer\\styles.css', Target: 'a', Replacement: 'b' }
+        title: 'File /D:/repos/patchbay/src/renderer/styles.css',
+        rawInput: { Path: 'D:\\repos\\patchbay\\src\\renderer\\styles.css', Target: 'a', Replacement: 'b' }
       })
-    ).toEqual({ kind: 'paths', paths: ['E:/apps/patchbay/src/renderer/styles.css'] })
+    ).toEqual({ kind: 'paths', paths: ['D:/repos/patchbay/src/renderer/styles.css'] })
     expect(
       classifyAgyToolCall(
-        { title: 'File /E:/apps/patchbay/src/renderer/styles.css', status: 'completed' },
+        { title: 'File /D:/repos/patchbay/src/renderer/styles.css', status: 'completed' },
         { hasExisting: true }
       )
     ).toBeNull()
@@ -520,9 +521,9 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
         sessionUpdate: 'tool_call',
         toolCallId: 'call-ro',
         kind: 'read',
-        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
+        title: 'File /D:/repos/patchbay/src/renderer/styles.css',
         status: 'in_progress',
-        rawInput: { Path: 'E:\\apps\\patchbay\\src\\renderer\\styles.css', StartLine: 1, EndLine: 50 }
+        rawInput: { Path: 'D:\\repos\\patchbay\\src\\renderer\\styles.css', StartLine: 1, EndLine: 50 }
       }
     })
     // Completion update omits kind & rawInput, only sends title + status + rawOutput
@@ -530,7 +531,7 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
       update: {
         sessionUpdate: 'tool_call_update',
         toolCallId: 'call-ro',
-        title: 'File /E:/apps/patchbay/src/renderer/styles.css',
+        title: 'File /D:/repos/patchbay/src/renderer/styles.css',
         status: 'completed',
         rawOutput: 'body {}'
       }

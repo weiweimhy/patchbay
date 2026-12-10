@@ -243,15 +243,14 @@ describe('P6.5 PromptComposer, SwitchEngineModal & HandoffDrawer integrity', () 
 
   describe('P6.5 component & style structural guards', () => {
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
-    const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
-    const modelPickerSrc = fs.readFileSync(
-      path.join(rendererRoot, 'components/ModelPickerPopover.tsx'),
-      'utf8'
-    )
-    const switchSrc = fs.readFileSync(path.join(rendererRoot, 'components/SwitchEngineModal.tsx'), 'utf8')
-    const drawerSrc = fs.readFileSync(path.join(rendererRoot, 'components/HandoffDrawer.tsx'), 'utf8')
-    const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-    const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+    const readRenderer = (relPath: string): string =>
+      fs.readFileSync(path.join(rendererRoot, relPath), 'utf8').replace(/\r\n/g, '\n')
+    const composerSrc = readRenderer('components/PromptComposer.tsx')
+    const modelPickerSrc = readRenderer('components/ModelPickerPopover.tsx')
+    const switchSrc = readRenderer('components/SwitchEngineModal.tsx')
+    const drawerSrc = readRenderer('components/HandoffDrawer.tsx')
+    const chatPaneSrc = readRenderer('components/ChatPane.tsx')
+    const stylesSrc = readRenderer('styles.css')
 
     it('wires modalEscapeStack, IME guard, atRequestSeqRef, and viewport max-height in PromptComposer', () => {
       expect(composerSrc).toContain('pushModalEscape')

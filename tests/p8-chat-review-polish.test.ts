@@ -54,6 +54,7 @@ function makeTempDir(prefix: string): string {
 function initGitRepo(): string {
   const dir = makeTempDir('patchbay-p86a-git-')
   execFileSync('git', ['init'], { cwd: dir })
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: dir })
   execFileSync('git', ['config', 'user.email', 'test@patchbay.dev'], { cwd: dir })
   execFileSync('git', ['config', 'user.name', 'Patchbay Test'], { cwd: dir })
   return dir

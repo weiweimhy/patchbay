@@ -48,7 +48,7 @@ import {
 } from '@renderer/utils/sideChatStore'
 
 function readRepoFile(relPath: string): string {
-  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8')
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8').replace(/\r\n/g, '\n')
 }
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
@@ -377,9 +377,9 @@ describe('R1.F2b: RV-060 safeMarkdown strict protocol allowlist', () => {
       'http://localhost:3000/test',
       'mailto:dev@example.com',
       '#section-2',
-      'file:///E:/apps/patchbay/README.md',
+      'file:///D:/repos/patchbay/README.md',
       'file://localhost/C:/Users/demo/a.ts',
-      'E:\\apps\\patchbay\\README.md',
+      'D:\\repos\\patchbay\\README.md',
       'C:/Users/demo/中文 文件.ts#L10-L20',
       'src/renderer/components/ChatPane.tsx#L12',
       'src/main/index.ts:42',

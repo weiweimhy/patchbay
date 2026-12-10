@@ -839,6 +839,7 @@ describe('R1.F1d Git & SVN Provider Boundary Fixes (RV-040, RV-041)', () => {
     const subDir = path.join(repoRoot, 'packages', 'app')
     fs.mkdirSync(subDir, { recursive: true })
     execFileSync('git', ['init'], { cwd: repoRoot, stdio: 'ignore' })
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: repoRoot })
     execFileSync('git', ['config', 'user.email', 'test@patchbay.local'], { cwd: repoRoot })
     execFileSync('git', ['config', 'user.name', 'Patchbay Test'], { cwd: repoRoot })
 

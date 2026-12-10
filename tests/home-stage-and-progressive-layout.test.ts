@@ -175,7 +175,7 @@ describe('Homepage P0+P1+P2: Progressive Disclosure, Recent Projects & Quick Lau
         id: 'p1',
         groupId: null,
         name: 'patchbay',
-        rootPath: 'E:\\apps\\patchbay',
+        rootPath: 'D:\\repos\\patchbay',
         vcsType: 'git',
         sortOrder: 0,
         defaultEngine: 'agy',
@@ -185,14 +185,14 @@ describe('Homepage P0+P1+P2: Progressive Disclosure, Recent Projects & Quick Lau
       }
     ]
     const recent: RecentProjectEntry[] = [
-      { name: 'patchbay', rootPath: 'e:\\apps\\patchbay\\', vcsType: 'git', lastOpenedAt: 500 },
-      { name: 'alpha', rootPath: 'E:\\work\\alpha', vcsType: 'git', lastOpenedAt: 400 },
-      { name: 'beta', rootPath: 'E:\\work\\beta', vcsType: 'svn', lastOpenedAt: 300 }
+      { name: 'patchbay', rootPath: 'd:\\repos\\patchbay\\', vcsType: 'git', lastOpenedAt: 500 },
+      { name: 'alpha', rootPath: 'D:\\work\\alpha', vcsType: 'git', lastOpenedAt: 400 },
+      { name: 'beta', rootPath: 'D:\\work\\beta', vcsType: 'svn', lastOpenedAt: 300 }
     ]
     const display = selectDisplayRecentProjects(recent, active, 5)
     expect(display.map((d) => d.name)).toEqual(['alpha', 'beta'])
 
-    expect(formatShortPath('E:\\apps\\patchbay', 44)).toBe('E:\\apps\\patchbay')
+    expect(formatShortPath('D:\\repos\\patchbay', 44)).toBe('D:\\repos\\patchbay')
     const shortened = formatShortPath('C:\\Users\\developer\\Documents\\workspaces\\super-long-project-name', 36)
     expect(shortened.length).toBeLessThanOrEqual(36)
     expect(shortened).toContain('…')

@@ -308,13 +308,13 @@ describe('P8.1 Codex server requests: permissions, command kinds, network, serve
       itemId: 'item-perm-1',
       environmentId: null,
       startedAtMs: Date.now(),
-      cwd: 'E:\\apps\\patchbay',
+      cwd: 'D:\\repos\\patchbay',
       reason: '需要下载构建依赖',
       permissions: {
         network: { enabled: true },
         fileSystem: {
           read: ['C:\\shared\\cache'],
-          write: ['E:\\apps\\patchbay\\out']
+          write: ['D:\\repos\\patchbay\\out']
         }
       }
     }
@@ -343,7 +343,7 @@ describe('P8.1 Codex server requests: permissions, command kinds, network, serve
         network: { enabled: true },
         fileSystem: {
           read: ['C:\\shared\\cache'],
-          write: ['E:\\apps\\patchbay\\out']
+          write: ['D:\\repos\\patchbay\\out']
         }
       },
       scope: 'turn'
@@ -390,7 +390,7 @@ describe('P8.1 Codex server requests: permissions, command kinds, network, serve
         network: { enabled: true },
         fileSystem: {
           read: ['C:\\shared\\cache'],
-          write: ['E:\\apps\\patchbay\\out']
+          write: ['D:\\repos\\patchbay\\out']
         }
       },
       scope: 'turn'

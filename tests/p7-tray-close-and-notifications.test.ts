@@ -825,7 +825,7 @@ describe('Windows toast identity & session-level focus tracking', () => {
         platform: 'win32',
         appDataDir: tmpDir,
         readShortcutLink: () => ({
-          target: 'E:\\apps\\patchbay\\node_modules\\electron\\dist\\electron.exe',
+          target: 'D:\\repos\\patchbay\\node_modules\\electron\\dist\\electron.exe',
           appUserModelId: WINDOWS_APP_USER_MODEL_ID
         })
       })
@@ -864,7 +864,7 @@ describe('Windows toast identity & session-level focus tracking', () => {
         platform: 'win32',
         appDataDir: tmpDir,
         readShortcutLink: () => ({
-          target: 'E:\\apps\\patchbay\\node_modules\\electron\\dist\\electron.exe',
+          target: 'D:\\repos\\patchbay\\node_modules\\electron\\dist\\electron.exe',
           appUserModelId: WINDOWS_APP_USER_MODEL_ID
         })
       })

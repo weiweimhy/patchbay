@@ -855,7 +855,7 @@ describe('P9.5 Patchbay Doctor zero-credential diagnostics & remote host-only gu
       sanitizeDoctorText('path C:\\Users\\Bob Jones\\bin\\git.exe and /Users/Jane Doe/Library/Logs')
     ).toBe('path C:\\Users\\<user>\\bin\\git.exe and /Users/<user>/Library/Logs')
 
-    expect(sanitizeDoctorText('home C:\\Users\\mhy failed on /tmp/foo')).toBe(
+    expect(sanitizeDoctorText('home C:\\Users\\dev failed on /tmp/foo')).toBe(
       'home C:\\Users\\<user> failed on /tmp/foo'
     )
   })

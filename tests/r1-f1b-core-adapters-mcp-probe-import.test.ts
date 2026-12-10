@@ -1116,11 +1116,11 @@ describe('R1.F1b RV-026: CliHistoryImportService nested tag stripping & O(N) JSO
   it('strips nested dirty XML blocks and Antigravity tags without leaking trailing system rules', () => {
     const dirty = [
       '<user_rules>',
-      '<RULE[E:\\apps\\patchbay\\AGENTS.md]>',
+      '<RULE[D:\\repos\\patchbay\\AGENTS.md]>',
       '# Secret Project Rules',
       '<instructions scope="global">Inner instruction block</instructions>',
       'TRAILING_SECRET_RULE_MUST_NOT_LEAK',
-      '</RULE[E:\\apps\\patchbay\\AGENTS.md]>',
+      '</RULE[D:\\repos\\patchbay\\AGENTS.md]>',
       '</user_rules>',
       '<USER_SETTINGS_CHANGE>Model changed to Neon</USER_SETTINGS_CHANGE>',
       '<SYSTEM_MESSAGE>Internal wakeup notice</SYSTEM_MESSAGE>',
