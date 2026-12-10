@@ -92,6 +92,106 @@ describe('AgyAcpAdapter ask_question parsing', () => {
     }
   })
 
+  it('ignores prior-turn ask_question completion updates across turns and after reconnect, while accepting new ask_question calls', () => {
+    const adapter = new AgyAcpAdapter()
+    const events: UnifiedEvent[] = []
+    const runtime: {
+      sessionId: string
+      lastQuestionsSignature?: string
+      seenQuestionToolCallIds?: Set<string>
+      activeTurnQuestionToolCallIds?: Set<string>
+      callbacks: { onEvent: (_sid: string, event: UnifiedEvent) => void }
+    } = {
+      sessionId: 's-q-multi-turn',
+      callbacks: {
+        onEvent: (_sid: string, event: UnifiedEvent) => events.push(event)
+      }
+    }
+
+    const handleSessionUpdate = (
+      adapter as unknown as {
+        handleSessionUpdate: (rt: unknown, rawParams: unknown) => void
+      }
+    ).handleSessionUpdate.bind(adapter)
+
+    // Turn 1: model asks questions
+    handleSessionUpdate(runtime, {
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_aq_turn1',
+        title: 'Run ask_question',
+        status: 'in_progress',
+        rawInput: { questions: SAMPLE_AGY_QUESTIONS }
+      }
+    })
+    expect(events).toHaveLength(1)
+    expect(events[0]!.type).toBe('questions.updated')
+
+    // Simulate start of Turn 2 (sendPrompt resets per-turn state but preserves seenQuestionToolCallIds)
+    runtime.lastQuestionsSignature = undefined
+    runtime.activeTurnQuestionToolCallIds?.clear()
+
+    // Turn 2: agy acp settles prior turn's ask_question with status=completed and original rawInput
+    handleSessionUpdate(runtime, {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_aq_turn1',
+        title: 'Run ask_question',
+        status: 'completed',
+        rawInput: { questions: SAMPLE_AGY_QUESTIONS },
+        rawOutput: { answers: {} }
+      }
+    })
+    // Also ensure a title-less follow-up update for the same toolCallId does not leak as a generic tool.call
+    handleSessionUpdate(runtime, {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_aq_turn1',
+        status: 'completed'
+      }
+    })
+    expect(events).toHaveLength(1)
+
+    // Turn 2: if the model genuinely asks a NEW question with a new toolCallId, it MUST still be emitted
+    handleSessionUpdate(runtime, {
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_aq_turn2',
+        title: 'Run ask_question',
+        status: 'in_progress',
+        rawInput: {
+          questions: [
+            {
+              question: '第二轮的新确认问题？',
+              options: ['(Recommended) 方案 X', '方案 Y']
+            }
+          ]
+        }
+      }
+    })
+    expect(events).toHaveLength(2)
+    expect(events[1]!.type).toBe('questions.updated')
+
+    // Reconnect scenario (fresh runtime after session/load): terminal update for an untracked prior call is ignored
+    const reconnectedEvents: UnifiedEvent[] = []
+    const reconnectedRuntime = {
+      sessionId: 's-q-reconnected',
+      callbacks: {
+        onEvent: (_sid: string, event: UnifiedEvent) => reconnectedEvents.push(event)
+      }
+    }
+    handleSessionUpdate(reconnectedRuntime, {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_aq_before_restart',
+        title: 'Run ask_question',
+        status: 'completed',
+        rawInput: { questions: SAMPLE_AGY_QUESTIONS }
+      }
+    })
+    expect(reconnectedEvents).toHaveLength(0)
+  })
+
   it('reports friendly watchdog and streaming phase labels for questions.updated', () => {
     expect(
       formatWatchdogActivityLabel({

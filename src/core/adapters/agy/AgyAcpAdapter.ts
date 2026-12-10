@@ -80,6 +80,8 @@ interface AgySessionRuntime {
   lastStepsSignature?: string
   lastFocusText?: string
   lastQuestionsSignature?: string
+  seenQuestionToolCallIds?: Set<string>
+  activeTurnQuestionToolCallIds?: Set<string>
   toolMutations?: Map<string, ToolMutationScope>
   toolAutoReviews?: Map<string, ToolAutoReviewInfo>
   callbacks: AgentAdapterCallbacks
@@ -1658,6 +1660,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     runtime.lastStepsSignature = undefined
     runtime.lastFocusText = undefined
     runtime.lastQuestionsSignature = undefined
+    runtime.activeTurnQuestionToolCallIds?.clear()
     runtime.toolMutations?.clear()
     runtime.toolAutoReviews?.clear()
     runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
@@ -2399,7 +2402,47 @@ export class AgyAcpAdapter implements IAgentAdapter {
           }
           break
         }
-        if (isAgyQuestionToolUpdate(update)) {
+        const rawToolCallId =
+          typeof update.toolCallId === 'string' && update.toolCallId.trim()
+            ? update.toolCallId.trim()
+            : typeof update.id === 'string' && update.id.trim()
+              ? update.id.trim()
+              : null
+        if (
+          isAgyQuestionToolUpdate(update) ||
+          (rawToolCallId !== null && runtime.seenQuestionToolCallIds?.has(rawToolCallId))
+        ) {
+          const seenIds = (runtime.seenQuestionToolCallIds ??= new Set<string>())
+          const activeTurnIds = (runtime.activeTurnQuestionToolCallIds ??= new Set<string>())
+          const statusLower =
+            typeof update.status === 'string' ? update.status.trim().toLowerCase() : ''
+          const isTerminalStatus =
+            statusLower === 'completed' ||
+            statusLower === 'done' ||
+            statusLower === 'failed' ||
+            statusLower === 'error' ||
+            statusLower === 'cancelled' ||
+            statusLower === 'canceled'
+          const hasRawOutput = update.rawOutput !== undefined && update.rawOutput !== null
+
+          // Ignore late settlement updates for a previous turn's ask_question tool call:
+          // agy acp resolves the pending ask_question at the start of the next turn with
+          // status='completed' (and/or rawOutput) while still carrying the original rawInput.
+          const isStalePriorTurnId =
+            rawToolCallId !== null && seenIds.has(rawToolCallId) && !activeTurnIds.has(rawToolCallId)
+          const isUntrackedTerminalUpdate =
+            (isTerminalStatus || hasRawOutput) &&
+            (rawToolCallId === null || !activeTurnIds.has(rawToolCallId))
+
+          if (isStalePriorTurnId || isUntrackedTerminalUpdate) {
+            if (rawToolCallId) seenIds.add(rawToolCallId)
+            break
+          }
+
+          if (rawToolCallId) {
+            activeTurnIds.add(rawToolCallId)
+            seenIds.add(rawToolCallId)
+          }
           const questions = extractAgyQuestionsUpdate(update)
           if (questions) {
             this.emitQuestionsIfChanged(runtime, questions)
