@@ -195,6 +195,7 @@ export type UnifiedEvent =
       stalledSince: number
       silentMs: number
       lastActivityLabel?: string
+      activeToolCount?: number
     }
   | {
       type: 'checkpoint.created'

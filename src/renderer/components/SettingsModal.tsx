@@ -2935,7 +2935,7 @@ export const SettingsModal: React.FC = () => {
                     <div>
                       <h3 className="settings-section-title">Thinking 假死看门狗</h3>
                       <p className="settings-section-desc">
-                        监控运行中回合的流式输出、思考与工具心跳；审批等待期间自动暂停计时，超时无新事件时在中栏弹出非阻塞告警条并提供继续等待、强制中止或一键恢复。
+                        监控运行中回合的流式输出、思考与工具心跳；审批等待期间自动暂停计时，有工具正在执行时自动放宽静默阈值（至少 5 分钟），超时无新事件时在中栏弹出非阻塞告警条并提供继续等待、强制中止或一键恢复。
                       </p>
                     </div>
                   </div>

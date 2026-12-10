@@ -116,6 +116,7 @@ export interface StreamingTurnState {
 export interface TurnStallInfo {
   stalledSince: number
   lastActivityLabel: string | null
+  activeToolCount?: number
 }
 
 export interface ChatState {
@@ -577,7 +578,8 @@ export function createChatStore(deps: ChatStoreDeps) {
               runtime.stalledSince != null
                 ? {
                     stalledSince: runtime.stalledSince,
-                    lastActivityLabel: runtime.lastActivityLabel ?? null
+                    lastActivityLabel: runtime.lastActivityLabel ?? null,
+                    activeToolCount: runtime.activeToolCount ?? 0
                   }
                 : null
           },
@@ -663,7 +665,8 @@ export function createChatStore(deps: ChatStoreDeps) {
               (status === 'running' || status === 'waiting-approval') && runtime.stalledSince != null
                 ? {
                     stalledSince: runtime.stalledSince,
-                    lastActivityLabel: runtime.lastActivityLabel ?? null
+                    lastActivityLabel: runtime.lastActivityLabel ?? null,
+                    activeToolCount: runtime.activeToolCount ?? 0
                   }
                 : null
           },
@@ -1016,7 +1019,8 @@ export function createChatStore(deps: ChatStoreDeps) {
                 ...state.stalledBySession,
                 [sessionId]: {
                   stalledSince: event.stalledSince,
-                  lastActivityLabel: event.lastActivityLabel ?? null
+                  lastActivityLabel: event.lastActivityLabel ?? null,
+                  activeToolCount: event.activeToolCount ?? 0
                 }
               }
             }

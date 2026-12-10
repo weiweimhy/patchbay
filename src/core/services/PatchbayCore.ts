@@ -157,7 +157,7 @@ import { CodexQuotaService } from './CodexQuotaService'
 import { ComposerCatalogService } from './ComposerCatalogService'
 import { normalizePinnedSkillBinding, SessionMessageStore } from './SessionMessageStore'
 import { SessionSearchService } from './SessionSearchService'
-import { formatWatchdogActivityLabel, TurnWatchdog } from './TurnWatchdog'
+import { TurnWatchdog } from './TurnWatchdog'
 
 export interface PatchbayCoreOptions {
   gatewayStaticDir?: string | null
@@ -537,7 +537,8 @@ export class PatchbayCore {
           type: 'turn.stalled',
           stalledSince: payload.stalledSince,
           silentMs: payload.silentMs,
-          lastActivityLabel: payload.lastActivityLabel
+          lastActivityLabel: payload.lastActivityLabel,
+          activeToolCount: payload.activeToolCount
         })
       }
     })
@@ -1454,6 +1455,7 @@ export class PatchbayCore {
       pendingApprovals: approvals ? [...approvals.values()] : [],
       stalledSince: watchdogState?.stalledSince ?? null,
       lastActivityLabel: watchdogState?.lastActivityLabel ?? null,
+      activeToolCount: watchdogState?.activeToolCount ?? 0,
       supportsSteer: session ? Boolean(this.adapters[session.engine]?.supportsSteer) : false,
       thoughtLevel: meta?.thoughtLevel ?? null,
       serviceTier: normalizeSessionServiceTier(meta?.serviceTier),
@@ -3843,10 +3845,7 @@ export class PatchbayCore {
 
     if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(project.id) || !this.repo.getSession(sessionId)) return
     if (event.type === 'turn.completed' && (!turn || turn.aborted)) return
-    const watchdogLabel = formatWatchdogActivityLabel(event)
-    if (watchdogLabel) {
-      this.turnWatchdog.recordActivity(sessionId, watchdogLabel)
-    }
+    this.turnWatchdog.recordEvent(sessionId, event)
     switch (event.type) {
       case 'turn.started': {
         this.recoverableErrorsBySession.delete(sessionId)

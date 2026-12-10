@@ -20,6 +20,7 @@ import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   formatWatchdogActivityLabel,
   TurnWatchdog,
+  WATCHDOG_ACTIVE_TOOL_MIN_THRESHOLD_SECONDS,
   type TurnStallPayload
 } from '@core/services/TurnWatchdog'
 import { createChatStore } from '@renderer/utils/chatStoreFactory'
@@ -241,6 +242,251 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
     watchdog.endTurn('s1')
     expect(watchdog.getTrackedCount()).toBe(0)
     watchdog.dispose()
+  })
+
+  it('relaxes silence threshold during active running tools and prevents usage.updated from masking activity labels', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_500_000)
+
+    const stalls: TurnStallPayload[] = []
+    const watchdog = new TurnWatchdog({
+      getConfig: () => ({ enabled: true, stallThresholdSeconds: 90 }),
+      onStall: (payload) => stalls.push(payload),
+      checkIntervalMs: 1000
+    })
+
+    watchdog.startTurn('s-tool', '正在启动回合')
+
+    // Start a long-running background build command (reproduces real `npm run dist:win` + 7za silent window)
+    watchdog.recordEvent('s-tool', {
+      type: 'tool.call',
+      callId: 'call-build',
+      name: 'Build Windows NSIS and portable installers',
+      argsPreview: 'npm run dist:win',
+      status: 'running'
+    })
+    // Model emits progress text and usage telemetry, then waits silently for the background tool
+    vi.advanceTimersByTime(10_000)
+    watchdog.recordEvent('s-tool', {
+      type: 'text.delta',
+      text: '正在执行完整 Windows 安装包构建...'
+    })
+    watchdog.recordEvent('s-tool', {
+      type: 'usage.updated',
+      usage: {
+        engine: 'agy',
+        inputTokens: 2589,
+        outputTokens: 69,
+        cachedReadTokens: 19884,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 22542
+      }
+    })
+
+    // Effective state must reflect the running tool, NOT "更新上下文用量"
+    expect(watchdog.getState('s-tool')).toMatchObject({
+      activeToolCount: 1,
+      lastActivityLabel: '执行工具 Build Windows NSIS and portable installers',
+      stalledSince: null
+    })
+
+    // 215s of silence (well past 90s default threshold) must NOT false-positive while tool is running
+    vi.advanceTimersByTime(215_000)
+    expect(stalls).toHaveLength(0)
+
+    // Still under 300s active-tool threshold at 299s -> no stall yet
+    vi.advanceTimersByTime(84_000)
+    expect(stalls).toHaveLength(0)
+
+    // Crossing active-tool threshold (300s) emits a single stall with activeToolCount & tool label
+    vi.advanceTimersByTime(1_000)
+    expect(stalls).toHaveLength(1)
+    expect(stalls[0]).toMatchObject({
+      sessionId: 's-tool',
+      activeToolCount: 1,
+      lastActivityLabel: '执行工具 Build Windows NSIS and portable installers',
+      silentMs: WATCHDOG_ACTIVE_TOOL_MIN_THRESHOLD_SECONDS * 1000
+    })
+
+    // Second concurrent tool refreshes activity and formats multi-tool label cleanly
+    watchdog.recordEvent('s-tool', {
+      type: 'tool.call',
+      callId: 'call-checksum',
+      name: 'Generate SHA256SUMS',
+      argsPreview: 'npm run checksums:win',
+      status: 'running'
+    })
+    expect(watchdog.getState('s-tool')).toMatchObject({
+      activeToolCount: 2,
+      lastActivityLabel: '执行工具 Generate SHA256SUMS 等 2 项',
+      stalledSince: null
+    })
+
+    // Once all tools complete, normal 90s threshold applies again and usage.updated preserves real label
+    watchdog.recordEvent('s-tool', {
+      type: 'tool.call',
+      callId: 'call-build',
+      name: 'Build Windows NSIS and portable installers',
+      argsPreview: 'npm run dist:win',
+      status: 'done'
+    })
+    watchdog.recordEvent('s-tool', {
+      type: 'tool.call',
+      callId: 'call-checksum',
+      name: 'Generate SHA256SUMS',
+      argsPreview: 'npm run checksums:win',
+      status: 'done'
+    })
+    expect(watchdog.getState('s-tool')?.activeToolCount).toBe(0)
+
+    vi.advanceTimersByTime(20_000)
+    watchdog.recordEvent('s-tool', {
+      type: 'thinking.delta',
+      text: 'summarizing artifacts'
+    })
+    watchdog.recordEvent('s-tool', {
+      type: 'usage.updated',
+      usage: {
+        engine: 'agy',
+        inputTokens: 4000,
+        outputTokens: 120,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 4120
+      }
+    })
+    expect(watchdog.getState('s-tool')?.lastActivityLabel).toBe('正在思考')
+
+    vi.advanceTimersByTime(89_000)
+    expect(stalls).toHaveLength(1)
+    vi.advanceTimersByTime(1_000)
+    expect(stalls).toHaveLength(2)
+    expect(stalls[1]).toMatchObject({
+      sessionId: 's-tool',
+      activeToolCount: 0,
+      lastActivityLabel: '正在思考',
+      silentMs: 90_000
+    })
+
+    watchdog.endTurn('s-tool')
+    watchdog.dispose()
+  })
+
+  it('does not false-positive in PatchbayCore + chatStoreFactory when a background tool runs silently past stallThresholdSeconds', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_500_000)
+
+    const dataRoot = makeTempDir('patchbay-p73-tool-data-')
+    const projectDir = makeTempDir('patchbay-p73-tool-repo-')
+
+    let releaseTurn!: () => void
+    let markReady!: () => void
+    const ready = new Promise<void>((resolve) => {
+      markReady = resolve
+    })
+    let captureCallbacks!: AgentAdapterCallbacks
+    const toolAdapter = createScriptedAdapter('agy', async (params, callbacks) => {
+      captureCallbacks = callbacks
+      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't-pack' })
+      callbacks.onEvent(params.sessionId, {
+        type: 'tool.call',
+        callId: 'pack-1',
+        name: 'npm run dist:win',
+        argsPreview: 'npm run dist:win',
+        status: 'running'
+      })
+      callbacks.onEvent(params.sessionId, { type: 'text.delta', text: '正在构建安装包...' })
+      callbacks.onEvent(params.sessionId, {
+        type: 'usage.updated',
+        usage: {
+          engine: 'agy',
+          inputTokens: 1200,
+          outputTokens: 50,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 1250
+        }
+      })
+      markReady()
+      await new Promise<void>((resolve) => {
+        releaseTurn = resolve
+      })
+    })
+    const codexMock = createScriptedAdapter('codex', async () => {})
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: toolAdapter.adapter, codex: codexMock.adapter }
+    })
+    activeCores.push(core)
+    core.updateSettings({ watchdog: { enabled: true, stallThresholdSeconds: 90 } })
+
+    const project = core.createProject({ name: 'WatchdogToolProj', rootPath: projectDir })
+    const session = core.createSession({ projectId: project.id, title: '打包防误报测试', engine: 'agy' })
+
+    const envelopes: EventEnvelope[] = []
+    const chatStore = createChatStore({
+      transport: {
+        getSessionMessages: async (sid) => core.getSessionMessages(sid),
+        getSessionRuntime: async (sid) => core.getSessionRuntime(sid),
+        getSessionUsageSummary: async (sid) => core.getSessionUsageSummary(sid),
+        sendPrompt: async (input) => core.startPromptAsync(input),
+        setSessionMode: async (sid, mode) => core.setSessionMode(sid, mode),
+        respondApproval: async (input) => core.respondApproval(input),
+        abortTurn: async (sid) => core.abortTurn(sid),
+        resetTurnWatchdog: async (sid) => core.resetTurnWatchdog(sid),
+        resumeSession: async (sid) => core.resumeSession(sid),
+        triggerCompact: async (sid, reason) => core.triggerCompact(sid, reason)
+      },
+      refreshWorkspace: async () => {}
+    })
+
+    core.subscribeSessionEvents((env) => {
+      envelopes.push(env)
+      chatStore.getState().handleEnvelope(env)
+    })
+
+    await core.startPromptAsync({ sessionId: session.id, text: '重新打一个安装包' })
+    await ready
+
+    // 180s silent build -> no stall banner
+    vi.advanceTimersByTime(180_000)
+    expect(envelopes.filter((e) => e.event.type === 'turn.stalled')).toHaveLength(0)
+    expect(chatStore.getState().stalledBySession[session.id] ?? null).toBeNull()
+    expect(core.getSessionRuntime(session.id).activeToolCount).toBe(1)
+
+    // Cross 300s active-tool grace threshold -> emits non-blocking stall with activeToolCount: 1
+    vi.advanceTimersByTime(120_000)
+    expect(envelopes.filter((e) => e.event.type === 'turn.stalled')).toHaveLength(1)
+    expect(chatStore.getState().stalledBySession[session.id]).toMatchObject({
+      activeToolCount: 1,
+      lastActivityLabel: '执行工具 npm run dist:win'
+    })
+
+    // Tool finishes -> clears stall and restores normal 90s watchdog window
+    captureCallbacks.onEvent(session.id, {
+      type: 'tool.call',
+      callId: 'pack-1',
+      name: 'npm run dist:win',
+      argsPreview: 'npm run dist:win',
+      status: 'done',
+      outputPreview: 'done'
+    })
+    expect(chatStore.getState().stalledBySession[session.id]).toBeNull()
+    expect(core.getSessionRuntime(session.id).activeToolCount).toBe(0)
+
+    vi.advanceTimersByTime(90_000)
+    expect(envelopes.filter((e) => e.event.type === 'turn.stalled')).toHaveLength(2)
+    expect(chatStore.getState().stalledBySession[session.id]).toMatchObject({
+      activeToolCount: 0,
+      lastActivityLabel: '工具完成 npm run dist:win'
+    })
+
+    releaseTurn()
   })
 
   it('integrates with PatchbayCore & chatStoreFactory, including abort + resume on a hung turn', async () => {

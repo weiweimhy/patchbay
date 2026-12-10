@@ -13,6 +13,7 @@ export interface TurnWatchdogState {
   lastActivityLabel: string
   pausedForApproval: boolean
   stalledSince: number | null
+  activeToolCount: number
 }
 
 export interface TurnStallPayload {
@@ -21,6 +22,7 @@ export interface TurnStallPayload {
   silentMs: number
   lastActivityAt: number
   lastActivityLabel: string
+  activeToolCount: number
 }
 
 export interface TurnWatchdogOptions {
@@ -37,10 +39,22 @@ interface WatchdogEntry {
   pausedForApproval: boolean
   stalledSince: number | null
   stallNotified: boolean
+  activeTools: Map<string, string>
 }
 
 const DEFAULT_CHECK_INTERVAL_MS = 1000
 const MAX_TOOL_LABEL_CHARS = 48
+export const WATCHDOG_ACTIVE_TOOL_MIN_THRESHOLD_SECONDS = 300
+export const WATCHDOG_ACTIVE_TOOL_MAX_THRESHOLD_SECONDS = 900
+export const WATCHDOG_ACTIVE_TOOL_MULTIPLIER = 3
+
+function formatShortToolName(name: string): string {
+  const cleanName = name.replace(/\s+/g, ' ').trim()
+  if (!cleanName) return '工具'
+  return cleanName.length > MAX_TOOL_LABEL_CHARS
+    ? `${cleanName.slice(0, MAX_TOOL_LABEL_CHARS - 1)}…`
+    : cleanName
+}
 
 export function formatWatchdogActivityLabel(event: UnifiedEvent): string | null {
   switch (event.type) {
@@ -78,11 +92,7 @@ export function formatWatchdogActivityLabel(event: UnifiedEvent): string | null 
         : '等待确认问题'
     }
     case 'tool.call': {
-      const cleanName = event.name.replace(/\s+/g, ' ').trim()
-      const shortName =
-        cleanName.length > MAX_TOOL_LABEL_CHARS
-          ? `${cleanName.slice(0, MAX_TOOL_LABEL_CHARS - 1)}…`
-          : cleanName || '工具'
+      const shortName = formatShortToolName(event.name)
       return event.status === 'running' ? `执行工具 ${shortName}` : `工具完成 ${shortName}`
     }
     case 'usage.updated':
@@ -94,8 +104,10 @@ export function formatWatchdogActivityLabel(event: UnifiedEvent): string | null 
 
 /**
  * Pure Node.js streaming heartbeat watchdog for active agent turns.
- * - Tracks per-session `lastActivityAt`, `lastActivityLabel`, and `pausedForApproval`.
+ * - Tracks per-session `lastActivityAt`, `lastActivityLabel`, `pausedForApproval`, and active running tools.
  * - Pauses silently during pending approvals and resumes cleanly once approvals clear.
+ * - Automatically relaxes silence threshold while tool calls are actively running so long silent
+ *   commands (builds/packaging/tests) do not trigger false-positive stall banners.
  * - Fires a non-fatal `onStall` callback at most once per silent period until new activity,
  *   manual timer reset, or turn completion/abort.
  */
@@ -118,9 +130,37 @@ export class TurnWatchdog {
       lastActivityLabel: label,
       pausedForApproval: false,
       stalledSince: null,
-      stallNotified: false
+      stallNotified: false,
+      activeTools: new Map()
     })
     this.ensureTimer()
+  }
+
+  recordEvent(sessionId: string, event: UnifiedEvent): boolean {
+    const entry = this.entries.get(sessionId)
+    if (!entry) return false
+    if (event.type === 'tool.call') {
+      const callId = typeof event.callId === 'string' && event.callId.trim() ? event.callId.trim() : null
+      const shortName = formatShortToolName(event.name)
+      if (event.status === 'running') {
+        if (callId) {
+          entry.activeTools.delete(callId)
+          entry.activeTools.set(callId, shortName)
+        }
+      } else if (callId) {
+        entry.activeTools.delete(callId)
+      }
+      return this.recordActivity(sessionId, formatWatchdogActivityLabel(event) ?? undefined)
+    }
+    if (event.type === 'usage.updated') {
+      // Usage telemetry proves the underlying stream is alive, but should not overwrite a
+      // meaningful activity label (such as an active tool call or streaming response).
+      const fallbackLabel = entry.lastActivityLabel.trim() ? undefined : '更新上下文用量'
+      return this.recordActivity(sessionId, fallbackLabel)
+    }
+    const label = formatWatchdogActivityLabel(event)
+    if (!label) return false
+    return this.recordActivity(sessionId, label)
   }
 
   recordActivity(sessionId: string, label?: string): boolean {
@@ -188,9 +228,10 @@ export class TurnWatchdog {
       sessionId,
       startedAt: entry.startedAt,
       lastActivityAt: entry.lastActivityAt,
-      lastActivityLabel: entry.lastActivityLabel,
+      lastActivityLabel: this.resolveEffectiveActivityLabel(entry),
       pausedForApproval: entry.pausedForApproval,
-      stalledSince: entry.stalledSince
+      stalledSince: entry.stalledSince,
+      activeToolCount: entry.activeTools.size
     }
   }
 
@@ -207,13 +248,13 @@ export class TurnWatchdog {
     if (!cfg.enabled) {
       return
     }
-    const thresholdMs = cfg.stallThresholdSeconds * 1000
     const currentTs = this.now()
 
     for (const [sessionId, entry] of this.entries.entries()) {
       if (entry.pausedForApproval || entry.stallNotified) {
         continue
       }
+      const thresholdMs = this.resolveThresholdMs(cfg, entry)
       const silentMs = Math.max(0, currentTs - entry.lastActivityAt)
       if (silentMs >= thresholdMs) {
         entry.stalledSince = entry.lastActivityAt
@@ -223,7 +264,8 @@ export class TurnWatchdog {
           stalledSince: entry.stalledSince,
           silentMs,
           lastActivityAt: entry.lastActivityAt,
-          lastActivityLabel: entry.lastActivityLabel
+          lastActivityLabel: this.resolveEffectiveActivityLabel(entry),
+          activeToolCount: entry.activeTools.size
         })
       }
     }
@@ -232,6 +274,34 @@ export class TurnWatchdog {
   dispose(): void {
     this.entries.clear()
     this.stopTimer()
+  }
+
+  private resolveThresholdMs(cfg: TurnWatchdogSettings, entry: WatchdogEntry): number {
+    if (entry.activeTools.size === 0) {
+      return cfg.stallThresholdSeconds * 1000
+    }
+    const scaledSeconds = Math.max(
+      cfg.stallThresholdSeconds * WATCHDOG_ACTIVE_TOOL_MULTIPLIER,
+      WATCHDOG_ACTIVE_TOOL_MIN_THRESHOLD_SECONDS
+    )
+    const boundedSeconds = Math.min(
+      Math.max(cfg.stallThresholdSeconds, WATCHDOG_ACTIVE_TOOL_MAX_THRESHOLD_SECONDS),
+      scaledSeconds
+    )
+    return boundedSeconds * 1000
+  }
+
+  private resolveEffectiveActivityLabel(entry: WatchdogEntry): string {
+    if (entry.activeTools.size === 0 || entry.pausedForApproval) {
+      return entry.lastActivityLabel
+    }
+    let latestToolName = '工具'
+    for (const name of entry.activeTools.values()) {
+      latestToolName = name
+    }
+    return entry.activeTools.size > 1
+      ? `执行工具 ${latestToolName} 等 ${entry.activeTools.size} 项`
+      : `执行工具 ${latestToolName}`
   }
 
   private resolveConfig(): TurnWatchdogSettings {

@@ -804,6 +804,7 @@ export interface SessionRuntimeState {
   historyCorruption?: SessionHistoryCorruption | null
   stalledSince?: number | null
   lastActivityLabel?: string | null
+  activeToolCount?: number
   /** True when the session's underlying adapter supports non-destructive mid-turn steering. */
   supportsSteer?: boolean
   /** Persisted per-session thought level stored in private sessions/<id>/meta.json. */

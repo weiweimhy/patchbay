@@ -7712,21 +7712,31 @@ export const ChatPane: React.FC = () => {
                   )}
 
                   {/* Inline Antigravity-style Watchdog Stall Card (P7.3) */}
-                  {showWatchdogBanner && activeStall && (
+                  {showWatchdogBanner && activeStall && (() => {
+                    const runningToolCount = Math.max(
+                      activeStall.activeToolCount ?? 0,
+                      streaming?.toolCalls.filter((t) => t.status === 'running').length ?? 0
+                    )
+                    const isToolRunningStall = runningToolCount > 0
+                    return (
                     <div className="chat-watchdog-banner" role="status">
                       <div className="chat-watchdog-main">
                         <span className="chat-watchdog-title">
                           <Clock size={13} style={{ flexShrink: 0 }} />
-                          <strong>疑似响应假死</strong>
+                          <strong>{isToolRunningStall ? '后台工具执行耗时较长' : '疑似响应假死'}</strong>
                           <TurnElapsedBadge
                             startedAt={activeStall.stalledSince}
                             sessionKey={activeSessionId ? `stall:${activeSessionId}` : null}
                           />
                         </span>
                         <span className="chat-watchdog-desc">
-                          {activeStall.lastActivityLabel
-                            ? `最后活动「${activeStall.lastActivityLabel}」后长时间无新流式心跳（非阻塞提示，底层可能仍在重试或等待响应）`
-                            : '长时间未收到新的流式输出、思考或工具心跳（非阻塞提示，底层可能仍在重试或等待响应）'}
+                          {isToolRunningStall
+                            ? activeStall.lastActivityLabel
+                              ? `当前「${activeStall.lastActivityLabel}」长时间无新输出（非阻塞提示，编译/打包等长命令可能仍在后台执行）`
+                              : `当前有 ${runningToolCount} 个工具长时间无新输出（非阻塞提示，编译/打包等长命令可能仍在后台执行）`
+                            : activeStall.lastActivityLabel
+                              ? `最后活动「${activeStall.lastActivityLabel}」后长时间无新流式心跳（非阻塞提示，底层可能仍在重试或等待响应）`
+                              : '长时间未收到新的流式输出、思考或工具心跳（非阻塞提示，底层可能仍在重试或等待响应）'}
                         </span>
                       </div>
                       <div className="chat-watchdog-actions">
@@ -7794,7 +7804,8 @@ export const ChatPane: React.FC = () => {
                         </button>
                       </div>
                     </div>
-                  )}
+                    )
+                  })()}
 
                   {/* Recoverable Crash / Error Card */}
                   {visibleErrorText && (
