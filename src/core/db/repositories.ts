@@ -241,16 +241,21 @@ export class PatchbayRepository {
   createProjectGroup(input: { name: string; color?: string }): ProjectGroup {
     const id = crypto.randomUUID()
     const now = Date.now()
-    const maxOrder =
-      (this.db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM project_groups').get() as {
-        m: number
-      }).m ?? -1
-    this.db
-      .prepare(
-        `INSERT INTO project_groups (id, name, color, sort_order, collapsed, created_at)
-         VALUES (?, ?, ?, ?, 0, ?)`
-      )
-      .run(id, input.name.trim(), input.color ?? '#3b82f6', maxOrder + 1, now)
+    const tx = this.db.transaction(() => {
+      const row = this.db
+        .prepare('SELECT MIN(sort_order) as m FROM project_groups')
+        .get() as { m: number | null }
+      if (row.m !== null && row.m <= 0) {
+        this.db.prepare('UPDATE project_groups SET sort_order = sort_order + ?').run(1 - row.m)
+      }
+      this.db
+        .prepare(
+          `INSERT INTO project_groups (id, name, color, sort_order, collapsed, created_at)
+           VALUES (?, ?, ?, 0, 0, ?)`
+        )
+        .run(id, input.name.trim(), input.color ?? '#3b82f6', now)
+    })
+    tx()
     return this.getProjectGroup(id)!
   }
 
@@ -424,18 +429,23 @@ export class PatchbayRepository {
   createSessionGroup(input: { projectId: string; name: string }): SessionGroup {
     const id = crypto.randomUUID()
     const now = Date.now()
-    const maxOrder =
-      (this.db
+    const tx = this.db.transaction(() => {
+      const row = this.db
+        .prepare('SELECT MIN(sort_order) as m FROM session_groups WHERE project_id = ?')
+        .get(input.projectId) as { m: number | null }
+      if (row.m !== null && row.m <= 0) {
+        this.db
+          .prepare('UPDATE session_groups SET sort_order = sort_order + ? WHERE project_id = ?')
+          .run(1 - row.m, input.projectId)
+      }
+      this.db
         .prepare(
-          'SELECT COALESCE(MAX(sort_order), -1) as m FROM session_groups WHERE project_id = ?'
+          `INSERT INTO session_groups (id, project_id, name, sort_order, collapsed, created_at)
+           VALUES (?, ?, ?, 0, 0, ?)`
         )
-        .get(input.projectId) as { m: number }).m ?? -1
-    this.db
-      .prepare(
-        `INSERT INTO session_groups (id, project_id, name, sort_order, collapsed, created_at)
-         VALUES (?, ?, ?, ?, 0, ?)`
-      )
-      .run(id, input.projectId, input.name.trim(), maxOrder + 1, now)
+        .run(id, input.projectId, input.name.trim(), now)
+    })
+    tx()
     return this.getSessionGroup(id)!
   }
 
@@ -517,39 +527,45 @@ export class PatchbayRepository {
   }): Session {
     const id = input.id?.trim() || crypto.randomUUID()
     const now = Date.now()
-    const maxOrder =
-      (this.db
-        .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM sessions WHERE project_id = ?')
-        .get(input.projectId) as { m: number }).m ?? -1
-    if (input.groupId) {
-      const grp = this.getSessionGroup(input.groupId)
-      if (!grp || grp.projectId !== input.projectId) {
-        throw new Error('Session group does not belong to the target project')
+    const tx = this.db.transaction(() => {
+      if (input.groupId) {
+        const grp = this.getSessionGroup(input.groupId)
+        if (!grp || grp.projectId !== input.projectId) {
+          throw new Error('Session group does not belong to the target project')
+        }
       }
-    }
-    this.db
-      .prepare(
-        `INSERT INTO sessions (
-          id, project_id, group_id, title, engine, external_session_id,
-          model, mode, status, unread, pinned, never_expire, sort_order,
-          tags_json, last_active_at, archived_at, created_at,
-          parent_session_id, handoff_path
-        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, ?, '[]', ?, NULL, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.projectId,
-        input.groupId ?? null,
-        input.title?.trim() || '新会话',
-        input.engine,
-        input.model ?? null,
-        input.mode ?? 'approve-edits',
-        maxOrder + 1,
-        now,
-        now,
-        input.parentSessionId ?? null,
-        input.handoffPath ?? null
-      )
+      const row = this.db
+        .prepare('SELECT MIN(sort_order) as m FROM sessions WHERE project_id = ?')
+        .get(input.projectId) as { m: number | null }
+      if (row.m !== null && row.m <= 0) {
+        this.db
+          .prepare('UPDATE sessions SET sort_order = sort_order + ? WHERE project_id = ?')
+          .run(1 - row.m, input.projectId)
+      }
+      this.db
+        .prepare(
+          `INSERT INTO sessions (
+            id, project_id, group_id, title, engine, external_session_id,
+            model, mode, status, unread, pinned, never_expire, sort_order,
+            tags_json, last_active_at, archived_at, created_at,
+            parent_session_id, handoff_path
+          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, 0, '[]', ?, NULL, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.projectId,
+          input.groupId ?? null,
+          input.title?.trim() || '新会话',
+          input.engine,
+          input.model ?? null,
+          input.mode ?? 'approve-edits',
+          now,
+          now,
+          input.parentSessionId ?? null,
+          input.handoffPath ?? null
+        )
+    })
+    tx()
     return this.getSession(id)!
   }
 

@@ -120,4 +120,107 @@ describe('P0.3 Storage, SQLite 7-Table Schema & Settings', () => {
     // Invariant #1: ZERO files created inside user project directory
     expect(fs.readdirSync(userProjectDir)).toEqual([])
   })
+
+  it('prepends newly created project groups, session groups, and sessions to the top', () => {
+    const dataRoot = makeTempDir('patchbay-prepend-')
+    const projDirA = makeTempDir('patchbay-proj-a-')
+    const projDirB = makeTempDir('patchbay-proj-b-')
+    const db = new PatchbayDatabase(createPatchbayPaths(dataRoot))
+    const repo = new PatchbayRepository(db.db)
+
+    try {
+      // 1. Project groups prepend
+      const pg1 = repo.createProjectGroup({ name: '组1' })
+      const pg2 = repo.createProjectGroup({ name: '组2' })
+      const pg3 = repo.createProjectGroup({ name: '组3' })
+      expect(repo.listProjectGroups().map((g) => [g.id, g.sortOrder])).toEqual([
+        [pg3.id, 0],
+        [pg2.id, 1],
+        [pg1.id, 2]
+      ])
+
+      // Reorder then create another project group -> still prepends to top
+      repo.reorderProjectGroups([pg1.id, pg2.id, pg3.id])
+      const pg4 = repo.createProjectGroup({ name: '组4' })
+      expect(repo.listProjectGroups().map((g) => [g.id, g.sortOrder])).toEqual([
+        [pg4.id, 0],
+        [pg1.id, 1],
+        [pg2.id, 2],
+        [pg3.id, 3]
+      ])
+
+      const projA = repo.createProject({ name: '项目A', rootPath: projDirA, vcsType: 'git' })
+      const projB = repo.createProject({ name: '项目B', rootPath: projDirB, vcsType: 'git' })
+
+      // 2. Session groups prepend per project without affecting other projects
+      const sgA1 = repo.createSessionGroup({ projectId: projA.id, name: 'A-组1' })
+      const sgA2 = repo.createSessionGroup({ projectId: projA.id, name: 'A-组2' })
+      const sgB1 = repo.createSessionGroup({ projectId: projB.id, name: 'B-组1' })
+      const sgA3 = repo.createSessionGroup({ projectId: projA.id, name: 'A-组3' })
+
+      expect(repo.listSessionGroups(projA.id).map((g) => [g.id, g.sortOrder])).toEqual([
+        [sgA3.id, 0],
+        [sgA2.id, 1],
+        [sgA1.id, 2]
+      ])
+      expect(repo.listSessionGroups(projB.id).map((g) => [g.id, g.sortOrder])).toEqual([
+        [sgB1.id, 0]
+      ])
+
+      // 3. Sessions prepend (both ungrouped and inside a session group), isolated by project
+      const sA1 = repo.createSession({ projectId: projA.id, title: 'A-未分组1', engine: 'agy' })
+      const sA2 = repo.createSession({ projectId: projA.id, title: 'A-未分组2', engine: 'agy' })
+      const sAG1 = repo.createSession({
+        projectId: projA.id,
+        groupId: sgA1.id,
+        title: 'A-组内1',
+        engine: 'codex'
+      })
+      const sAG2 = repo.createSession({
+        projectId: projA.id,
+        groupId: sgA1.id,
+        title: 'A-组内2',
+        engine: 'codex'
+      })
+      const sB1 = repo.createSession({ projectId: projB.id, title: 'B-未分组1', engine: 'agy' })
+
+      const listedA = repo.listSessions(projA.id)
+      expect(listedA.filter((s) => s.groupId === null).map((s) => s.id)).toEqual([sA2.id, sA1.id])
+      expect(listedA.filter((s) => s.groupId === sgA1.id).map((s) => s.id)).toEqual([
+        sAG2.id,
+        sAG1.id
+      ])
+      expect(listedA.map((s) => [s.id, s.sortOrder])).toEqual([
+        [sAG2.id, 0],
+        [sAG1.id, 1],
+        [sA2.id, 2],
+        [sA1.id, 3]
+      ])
+      expect(repo.listSessions(projB.id).map((s) => [s.id, s.sortOrder])).toEqual([[sB1.id, 0]])
+
+      // Invalid cross-project groupId throws without shifting existing session sort_order
+      expect(() =>
+        repo.createSession({
+          projectId: projA.id,
+          groupId: sgB1.id,
+          title: '非法跨项目',
+          engine: 'agy'
+        })
+      ).toThrow(/does not belong/)
+      expect(repo.listSessions(projA.id).map((s) => [s.id, s.sortOrder])).toEqual([
+        [sAG2.id, 0],
+        [sAG1.id, 1],
+        [sA2.id, 2],
+        [sA1.id, 3]
+      ])
+
+      // 4. Negative legacy sort_order is normalized cleanly so new items still stay at 0 (top)
+      repo.updateSession(sA1.id, { sortOrder: -5 })
+      const sA3 = repo.createSession({ projectId: projA.id, title: 'A-最新', engine: 'agy' })
+      expect(repo.listSessions(projA.id)[0]).toMatchObject({ id: sA3.id, sortOrder: 0 })
+      expect(repo.listSessions(projA.id).every((s) => s.sortOrder >= 0)).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
 })
