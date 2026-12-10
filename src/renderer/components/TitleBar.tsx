@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { ArrowUpLeft, PanelLeft, PanelRight, Plug, Search, ShieldAlert } from 'lucide-react'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
@@ -26,7 +27,16 @@ import {
 
 export const TitleBar: React.FC = () => {
   const { projects, sessions, selectedProjectId, activeSessionId, selectSession, settings } =
-    useWorkspaceStore()
+    useWorkspaceStore(
+      useShallow((s) => ({
+        projects: s.projects,
+        sessions: s.sessions,
+        selectedProjectId: s.selectedProjectId,
+        activeSessionId: s.activeSessionId,
+        selectSession: s.selectSession,
+        settings: s.settings
+      }))
+    )
   const shortcuts = useMemo(
     () =>
       settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
@@ -41,7 +51,17 @@ export const TitleBar: React.FC = () => {
     toggleLeftCollapsed,
     toggleRightCollapsed,
     setRemotePluginDockExpanded
-  } = useLayoutStore()
+  } = useLayoutStore(
+    useShallow((s) => ({
+      leftCollapsed: s.leftCollapsed,
+      rightCollapsed: s.rightCollapsed,
+      zeroProjectRightExpanded: s.zeroProjectRightExpanded,
+      remotePluginDockExpanded: s.remotePluginDockExpanded,
+      toggleLeftCollapsed: s.toggleLeftCollapsed,
+      toggleRightCollapsed: s.toggleRightCollapsed,
+      setRemotePluginDockExpanded: s.setRemotePluginDockExpanded
+    }))
+  )
   const hasProjects = projects.length > 0
   const effectiveRightCollapsed = resolveEffectiveRightCollapsed(
     hasProjects,

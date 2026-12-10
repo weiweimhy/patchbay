@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -608,21 +609,35 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   activateNonce = 0
 }) => {
   const caps = useRemoteCapabilities()
-  const { openMenu } = useContextMenuStore()
+  const openMenu = useContextMenuStore((s) => s.openMenu)
   const {
-    byProject,
+    terminals,
+    activeTerminalId,
+    terminalExitCodes,
+    terminalTitleOverrides,
     ensureTerminal,
     createTerminal,
     restartTerminal,
     setActiveTerminal,
     setTerminalTitleOverride,
     closeTerminal
-  } = useWorkbenchStore()
-  const state = byProject[projectId]
-  const terminals = state?.terminals ?? EMPTY_TERMINALS
-  const activeTerminalId = state?.activeTerminalId ?? null
-  const terminalExitCodes = state?.terminalExitCodes ?? EMPTY_EXIT_CODES
-  const terminalTitleOverrides = state?.terminalTitleOverrides ?? EMPTY_TITLE_OVERRIDES
+  } = useWorkbenchStore(
+    useShallow((s) => {
+      const state = s.byProject[projectId]
+      return {
+        terminals: state?.terminals ?? EMPTY_TERMINALS,
+        activeTerminalId: state?.activeTerminalId ?? null,
+        terminalExitCodes: state?.terminalExitCodes ?? EMPTY_EXIT_CODES,
+        terminalTitleOverrides: state?.terminalTitleOverrides ?? EMPTY_TITLE_OVERRIDES,
+        ensureTerminal: s.ensureTerminal,
+        createTerminal: s.createTerminal,
+        restartTerminal: s.restartTerminal,
+        setActiveTerminal: s.setActiveTerminal,
+        setTerminalTitleOverride: s.setTerminalTitleOverride,
+        closeTerminal: s.closeTerminal
+      }
+    })
+  )
   const activeTerminal = terminals.find((t) => t.terminalId === activeTerminalId) ?? null
 
   const settingsTerminalFontSize = useWorkspaceStore((s) => s.settings?.workbench?.terminalFontSize)
@@ -890,7 +905,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   // Prune buffers and cached OSC titles for terminals no longer tracked across any project
   useEffect(() => {
     const known = new Set<string>()
-    for (const projState of Object.values(byProject)) {
+    for (const projState of Object.values(useWorkbenchStore.getState().byProject)) {
       for (const t of projState.terminals) {
         known.add(t.terminalId)
       }
@@ -912,7 +927,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       }
       return changed ? next : prev
     })
-  }, [byProject, terminals])
+  }, [terminals])
 
   const handleOscTitleChange = useCallback(
     (terminalId: string, display: string, full: string) => {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { AlertTriangle, Loader2, RotateCcw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
@@ -195,7 +196,26 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     ensureRightVisible,
     setResizing,
     setRemotePluginDockExpanded
-  } = useLayoutStore()
+  } = useLayoutStore(
+    useShallow((s) => ({
+      leftWidth: s.leftWidth,
+      rightWidth: s.rightWidth,
+      leftCollapsed: s.leftCollapsed,
+      rightCollapsed: s.rightCollapsed,
+      zeroProjectRightExpanded: s.zeroProjectRightExpanded,
+      isResizing: s.isResizing,
+      remotePluginDockExpanded: s.remotePluginDockExpanded,
+      setLeftWidth: s.setLeftWidth,
+      setRightWidth: s.setRightWidth,
+      resetLeftWidth: s.resetLeftWidth,
+      resetRightWidth: s.resetRightWidth,
+      toggleLeftCollapsed: s.toggleLeftCollapsed,
+      toggleRightCollapsed: s.toggleRightCollapsed,
+      ensureRightVisible: s.ensureRightVisible,
+      setResizing: s.setResizing,
+      setRemotePluginDockExpanded: s.setRemotePluginDockExpanded
+    }))
+  )
 
   const effectiveRightCollapsed = resolveEffectiveRightCollapsed(
     hasProjects,

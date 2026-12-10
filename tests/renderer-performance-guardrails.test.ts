@@ -1,7 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EventEnvelope } from '@shared/events'
+import { PatchbayDatabase } from '../src/core/db/Database'
+import { applyHunkToBaseline, computeDiffHunks, revertHunkOnDisk } from '../src/core/diff/hunkPatch'
+import { ExternalIdeService } from '../src/core/ide/ExternalIdeService'
+import { createPatchbayPaths } from '../src/core/paths'
 import { createChatStore } from '../src/renderer/utils/chatStoreFactory'
 import { SessionEventBatcher } from '../src/renderer/utils/sessionEventBatcher'
 import { startRendererPerformanceGuards } from '../src/renderer/utils/rendererDiagnostics'
@@ -73,6 +78,116 @@ describe('Renderer performance architecture guardrails', () => {
     expect(spinnerBlockMatch?.[0]).not.toMatch(/drop-shadow/)
     expect(css).toContain('body.app-window-hidden *')
     expect(css).toContain('animation-play-state: paused !important;')
+  })
+
+  it('forbids selector-less workspace/workbench/layout store subscriptions in shell, workbench & modals', () => {
+    const guardedStoreFiles = [
+      'src/renderer/App.tsx',
+      'src/renderer/components/TitleBar.tsx',
+      'src/renderer/components/StatusBar.tsx',
+      'src/renderer/components/RightWorkbench.tsx',
+      'src/renderer/components/TerminalPanel.tsx',
+      'src/renderer/components/VcsPanel.tsx',
+      'src/renderer/components/SettingsModal.tsx',
+      'src/renderer/components/OnboardingWizardModal.tsx',
+      'src/renderer/components/UsageReportModal.tsx',
+      'src/renderer/components/CliHistoryImportModal.tsx'
+    ]
+    for (const relPath of guardedStoreFiles) {
+      const source = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8')
+      expect(source, `${relPath} must not call useWorkspaceStore() without a selector`).not.toMatch(
+        /\buseWorkspaceStore\(\s*\)/
+      )
+      expect(source, `${relPath} must not call useWorkbenchStore() without a selector`).not.toMatch(
+        /\buseWorkbenchStore\(\s*\)/
+      )
+      expect(source, `${relPath} must not call useLayoutStore() without a selector`).not.toMatch(
+        /\buseLayoutStore\(\s*\)/
+      )
+    }
+  })
+
+  it('keeps global modals gated behind an open check before mounting heavy content', () => {
+    const modalGuards: Array<[string, RegExp]> = [
+      ['src/renderer/components/SettingsModal.tsx', /if\s*\(!settingsOpen\)\s*return null/],
+      ['src/renderer/components/OnboardingWizardModal.tsx', /if\s*\(!onboardingOpen\)\s*return null/],
+      ['src/renderer/components/UsageReportModal.tsx', /if\s*\(!usageReportOpen\)\s*return null/],
+      ['src/renderer/components/CliHistoryImportModal.tsx', /if\s*\(!cliHistoryImportOpen\)\s*return null/]
+    ]
+    for (const [relPath, pattern] of modalGuards) {
+      const source = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8')
+      expect(source, `${relPath} must early-return null when closed`).toMatch(pattern)
+    }
+  })
+
+  it('keeps liveSpeedBySession out of ChatPane root and throttles SideChatDrawer streaming', () => {
+    const chatPane = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/components/ChatPane.tsx'),
+      'utf8'
+    )
+    expect(chatPane).not.toMatch(/s\.liveSpeedBySession\b/)
+
+    const sideChat = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/components/SideChatDrawer.tsx'),
+      'utf8'
+    )
+    expect(sideChat).toContain('useThrottledSideStreamingText')
+    expect(sideChat).toContain('const SideChatMessageRow')
+  })
+})
+
+describe('Core runtime performance optimizations', () => {
+  it('configures SQLite WAL + synchronous=NORMAL + temp_store=MEMORY + busy_timeout', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-db-perf-'))
+    const paths = createPatchbayPaths(tmpDir)
+    const dbWrap = new PatchbayDatabase(paths, false)
+    try {
+      expect(String(dbWrap.db.pragma('journal_mode', { simple: true })).toLowerCase()).toBe('wal')
+      // synchronous=NORMAL is 1 in SQLite
+      expect(dbWrap.db.pragma('synchronous', { simple: true })).toBe(1)
+      // temp_store=MEMORY is 2 in SQLite
+      expect(dbWrap.db.pragma('temp_store', { simple: true })).toBe(2)
+      expect(dbWrap.db.pragma('busy_timeout', { simple: true })).toBe(5000)
+    } finally {
+      dbWrap.db.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses precomputed hunks in applyHunkToBaseline and revertHunkOnDisk identically', () => {
+    const baseline = 'line1\nline2\nline3\nline4\nline5\n'
+    const disk = 'line1\nline2-mod\nline3\nline4-mod\nline5\n'
+    const hunks = computeDiffHunks(baseline, disk)
+    expect(hunks).toHaveLength(2)
+
+    expect(applyHunkToBaseline(baseline, disk, 0, 'LF', hunks)).toBe(
+      applyHunkToBaseline(baseline, disk, 0, 'LF')
+    )
+    expect(revertHunkOnDisk(baseline, disk, 1, 'LF', hunks)).toBe(
+      revertHunkOnDisk(baseline, disk, 1, 'LF')
+    )
+  })
+
+  it('caches ExternalIdeService.listPresets within TTL and supports forceRefresh', () => {
+    const whereLookup = vi.fn(() => [])
+    const service = new ExternalIdeService({} as any, {
+      platform: 'win32',
+      env: {},
+      existsSync: () => false,
+      statSync: () => ({ isFile: () => false, isDirectory: () => false }),
+      readdirSync: () => [],
+      whereLookup
+    })
+
+    service.listPresets()
+    const firstCallCount = whereLookup.mock.calls.length
+    expect(firstCallCount).toBeGreaterThan(0)
+
+    service.listPresets()
+    expect(whereLookup.mock.calls.length).toBe(firstCallCount)
+
+    service.listPresets(true)
+    expect(whereLookup.mock.calls.length).toBe(firstCallCount * 2)
   })
 })
 

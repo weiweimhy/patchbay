@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Check, Copy, FolderPlus, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
@@ -28,7 +29,7 @@ interface SvnProbeFeedback {
   message: string
 }
 
-export const OnboardingWizardModal: React.FC = () => {
+const OnboardingWizardModalContent: React.FC = () => {
   const {
     settings,
     probe,
@@ -39,7 +40,19 @@ export const OnboardingWizardModal: React.FC = () => {
     updateSettings,
     refreshProbe,
     addProjectViaDialog
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      settings: s.settings,
+      probe: s.probe,
+      projects: s.projects,
+      onboardingOpen: s.onboardingOpen,
+      setOnboardingOpen: s.setOnboardingOpen,
+      setSettingsOpen: s.setSettingsOpen,
+      updateSettings: s.updateSettings,
+      refreshProbe: s.refreshProbe,
+      addProjectViaDialog: s.addProjectViaDialog
+    }))
+  )
   const openConnectView = useRemoteHostStore((s) => s.openConnectView)
   const isLocalElectron = hasLocalIpcBridge()
 
@@ -813,4 +826,10 @@ export const OnboardingWizardModal: React.FC = () => {
       </div>
     </ModalShell>
   )
+}
+
+export const OnboardingWizardModal: React.FC = () => {
+  const onboardingOpen = useWorkspaceStore((s) => s.onboardingOpen)
+  if (!onboardingOpen) return null
+  return <OnboardingWizardModalContent />
 }

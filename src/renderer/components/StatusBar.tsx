@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { BarChart3, Bell, BellOff, Loader2, Monitor, Radio, Settings } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
+import { BarChart3, Bell, BellOff, Monitor, Radio, Settings } from 'lucide-react'
 import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
@@ -18,7 +19,17 @@ export const StatusBar: React.FC = () => {
     setSettingsOpen,
     openSettingsTab,
     updateSettings
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      sessions: s.sessions,
+      activeSessionId: s.activeSessionId,
+      settings: s.settings,
+      selectSession: s.selectSession,
+      setSettingsOpen: s.setSettingsOpen,
+      openSettingsTab: s.openSettingsTab,
+      updateSettings: s.updateSettings
+    }))
+  )
   const [togglingDnd, setTogglingDnd] = useState(false)
 
   const caps = useRemoteCapabilities()
@@ -52,16 +63,6 @@ export const StatusBar: React.FC = () => {
     return 'error'
   }, [caps.isRemote, connectionState?.status])
 
-  const runningSessions = useMemo(
-    () =>
-      sessions.filter((s) => {
-        if (s.archivedAt || isSideChatSession(s)) return false
-        const eff = resolveEffectiveSessionStatus(s, sendingBySession)
-        return resolveSessionStatusVisual(eff).dotClass === 'running'
-      }),
-    [sessions, sendingBySession]
-  )
-
   const unreadSessions = useMemo(
     () =>
       sessions.filter((s) => {
@@ -71,11 +72,6 @@ export const StatusBar: React.FC = () => {
       }),
     [sessions, sendingBySession]
   )
-
-  const nextRunningSession = useMemo(() => {
-    if (runningSessions.length === 0) return null
-    return runningSessions.find((s) => s.id !== activeSessionId) ?? runningSessions[0] ?? null
-  }, [runningSessions, activeSessionId])
 
   const nextUnreadSession = useMemo(() => {
     if (unreadSessions.length === 0) return null
@@ -156,19 +152,6 @@ export const StatusBar: React.FC = () => {
             <Radio size={11} strokeWidth={2} />
             <span className="ellipsis">{activeRemoteLabel}</span>
           </span>
-        )}
-
-        {runningSessions.length > 0 && nextRunningSession && (
-          <button
-            type="button"
-            className="statusbar-item statusbar-running-btn"
-            title={`当前有 ${runningSessions.length} 个会话正在执行（点击跳转：${nextRunningSession.title}）`}
-            aria-label={`当前有 ${runningSessions.length} 个会话运行中`}
-            onClick={() => void selectSession(nextRunningSession.id)}
-          >
-            <Loader2 size={11} strokeWidth={2.4} className="spin" aria-hidden="true" />
-            <span>{runningSessions.length} 运行中</span>
-          </button>
         )}
 
         {unreadSessions.length > 0 && nextUnreadSession && (

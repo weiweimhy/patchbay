@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { BarChart3, RefreshCw, X } from 'lucide-react'
 import type { EngineId, RateLimitWindow } from '@shared/events'
 import type {
@@ -104,7 +105,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   onClose,
   firstFilterBtnRef
 }) => {
-  const { projects, sessions } = useWorkspaceStore()
+  const { projects, sessions } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions
+    }))
+  )
   const caps = useRemoteCapabilities()
   const hostSessionKey = useRemoteHostStore((s) => `${s.mode}:${s.activeProfileId ?? 'local'}`)
 
@@ -1504,23 +1510,29 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   )
 }
 
-export const UsageReportModal: React.FC = () => {
-  const { usageReportOpen, setUsageReportOpen } = useWorkspaceStore()
+const UsageReportModalContent: React.FC = () => {
+  const setUsageReportOpen = useWorkspaceStore((s) => s.setUsageReportOpen)
   const firstFilterBtnRef = useRef<HTMLButtonElement | null>(null)
 
   return (
     <ModalShell
-      open={usageReportOpen}
+      open
       onClose={() => setUsageReportOpen(false)}
       ariaLabel="多维 Token 账本与配额观测报表"
       cardClassName="usage-modal-card"
       initialFocusRef={firstFilterBtnRef}
     >
       <UsageAnalyticsContent
-        active={usageReportOpen}
+        active
         onClose={() => setUsageReportOpen(false)}
         firstFilterBtnRef={firstFilterBtnRef}
       />
     </ModalShell>
   )
+}
+
+export const UsageReportModal: React.FC = () => {
+  const usageReportOpen = useWorkspaceStore((s) => s.usageReportOpen)
+  if (!usageReportOpen) return null
+  return <UsageReportModalContent />
 }

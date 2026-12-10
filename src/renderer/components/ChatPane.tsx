@@ -1993,7 +1993,6 @@ export const ChatPane: React.FC = () => {
     activeApprovalsFromStore,
     sendingBySession,
     turnStartedAt,
-    liveSpeed,
     lastCompletedSpeed,
     isResuming,
     compactingBySession,
@@ -2031,7 +2030,6 @@ export const ChatPane: React.FC = () => {
       activeApprovalsFromStore: activeSessionId ? s.approvalsBySession[activeSessionId] : undefined,
       sendingBySession: s.sendingBySession,
       turnStartedAt: activeSessionId ? s.turnStartedAtBySession[activeSessionId] : undefined,
-      liveSpeed: activeSessionId ? s.liveSpeedBySession[activeSessionId] : undefined,
       lastCompletedSpeed: activeSessionId ? s.lastTurnSpeedBySession[activeSessionId] ?? null : null,
       isResuming: activeSessionId ? Boolean(s.resumingBySession[activeSessionId]) : false,
       compactingBySession: s.compactingBySession,
@@ -3369,6 +3367,7 @@ export const ChatPane: React.FC = () => {
   }, [streamTurnKey, defaultExpandThinking, defaultExpandTools])
 
   const throttledStreamingText = useThrottledStreamingText(streaming?.text ?? '')
+  const throttledStreamingThinking = useThrottledStreamingText(streaming?.thinking ?? '')
   const streamingReplyPreview = useMemo(() => {
     if (!streaming) return ''
     if (throttledStreamingText) {
@@ -4116,8 +4115,8 @@ export const ChatPane: React.FC = () => {
     messageRange.totalHeight,
     bottomSpacerHeight,
     isSending,
-    streaming?.text.length,
-    streaming?.thinking.length,
+    throttledStreamingText.length,
+    throttledStreamingThinking.length,
     streaming?.toolCalls.length,
     streamingToolSignature,
     streamingStepsSignature,
@@ -6972,12 +6971,11 @@ export const ChatPane: React.FC = () => {
   const composerTokenSpeedSource = useMemo(
     () => ({
       turnStartedAt,
-      liveSpeed,
       hasRunningToolCall,
       lastCompletedSpeed,
       messages
     }),
-    [turnStartedAt, liveSpeed, hasRunningToolCall, lastCompletedSpeed, messages]
+    [turnStartedAt, hasRunningToolCall, lastCompletedSpeed, messages]
   )
 
   const composerHostContext = useMemo(() => {

@@ -2109,13 +2109,18 @@ input[type='checkbox'] {
 }
 
 .sidebar-tree-scroll {
-  padding: 8px 8px 12px;
+  padding: 4px 8px 12px;
 }
 
 .sidebar-tree-header {
-  padding: 0 4px;
+  position: relative;
+  z-index: 3;
+  padding: 6px 12px 2px;
+  margin-bottom: 0;
   gap: 6px;
   min-width: 0;
+  min-height: 30px;
+  flex-shrink: 0;
 }
 
 .sidebar-tree-label {
@@ -2126,10 +2131,61 @@ input[type='checkbox'] {
   white-space: nowrap;
 }
 
+.sidebar-tree-header-right {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 22px;
+  flex-shrink: 0;
+}
+
 .sidebar-tree-header-badges {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease;
+}
+
+.sidebar-tree-header-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.sidebar-tree-header:hover .sidebar-tree-header-actions,
+.sidebar-tree-header:focus-within .sidebar-tree-header-actions,
+.sidebar-tree-header.is-menu-open .sidebar-tree-header-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sidebar-tree-header:hover .sidebar-tree-header-badges,
+.sidebar-tree-header:focus-within .sidebar-tree-header-badges,
+.sidebar-tree-header.is-menu-open .sidebar-tree-header-badges {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar-header-group-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.sidebar-inline-form-wrap {
+  padding: 4px 10px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -2595,16 +2651,6 @@ input[type='checkbox'] {
   background: var(--accent-soft);
 }
 
-.sidebar-footer {
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-0);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
 .sidebar-footer-form {
   display: flex;
   gap: 5px;
@@ -2617,37 +2663,29 @@ input[type='checkbox'] {
   font-size: 12px;
 }
 
-.sidebar-footer-buttons {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-
-.sidebar-footer-buttons button {
-  white-space: nowrap;
+.sidebar-split-add {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
   flex-shrink: 0;
 }
 
 .sidebar-add-project-btn {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.sidebar-split-add {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: stretch;
+  height: 22px;
+  padding: 0 6px;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sidebar-split-add .sidebar-add-project-btn {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
   border-right: none;
-  background: transparent;
+  background: var(--bg-1);
   color: var(--text-1);
   border-color: var(--border);
 }
@@ -2659,11 +2697,12 @@ input[type='checkbox'] {
 }
 
 .sidebar-add-caret-btn {
-  width: 26px;
+  width: 18px;
+  height: 22px;
   padding: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  background: transparent;
+  background: var(--bg-1);
   color: var(--text-2);
   border-color: var(--border);
 }
@@ -2677,9 +2716,9 @@ input[type='checkbox'] {
 
 .sidebar-add-popover {
   position: absolute;
-  left: 0;
+  top: calc(100% + 4px);
   right: 0;
-  bottom: calc(100% + 6px);
+  min-width: 172px;
   z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
@@ -19010,17 +19049,6 @@ button.statusbar-item:disabled {
 
 .statusbar-dot.tone-error {
   background: #f87171;
-}
-
-.statusbar-running-btn {
-  background: rgba(79, 140, 255, 0.08);
-  color: #93c5fd;
-  font-weight: 500;
-}
-
-button.statusbar-running-btn:hover:not(:disabled) {
-  background: rgba(79, 140, 255, 0.16);
-  color: #dbeafe;
 }
 
 .statusbar-unread-btn {

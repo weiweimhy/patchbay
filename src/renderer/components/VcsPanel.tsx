@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   Copy,
@@ -816,13 +817,39 @@ const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
   )
 }
 
+const EMPTY_STRING_LIST: string[] = []
+const EMPTY_COMMIT_DIFF_CACHE: Record<string, VcsFileDiff[]> = {}
+const EMPTY_VCS_STATUS: VcsFileStatus[] = []
+const EMPTY_VCS_LOG: VcsCommit[] = []
+const EMPTY_DISCARD_BACKUPS: never[] = []
+const VCS_AUTO_REFRESH_TTL_MS = 15_000
+const lastVcsAutoRefreshAtByProject = new Map<string, number>()
+
 export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
-  const { activeSessionId, sessions } = useWorkspaceStore()
+  const projectScopedSessionId = useWorkspaceStore(
+    (s) => s.sessions.find((item) => item.id === s.activeSessionId && item.projectId === projectId)?.id ?? null
+  )
   const caps = useRemoteCapabilities()
-  const projectScopedSessionId =
-    sessions.find((s) => s.id === activeSessionId && s.projectId === projectId)?.id ?? null
   const {
-    byProject,
+    vcsBranch,
+    subTab,
+    selectedFiles,
+    statusFilter,
+    logSearch,
+    commitMessage,
+    selectedCommitRev,
+    undoBarDismissed,
+    commitDiffCache,
+    vcsKind,
+    statusItems,
+    logItems,
+    vcsLogHasMore,
+    vcsError,
+    fileHistory,
+    fileHistoryLoading,
+    fileHistoryError,
+    fileHistoryTargetPath,
+    lastDiscardBackups,
     refreshVcs,
     loadMoreVcsLog,
     openDiffTab,
@@ -838,18 +865,47 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     cacheVcsCommitDiff,
     touchVcsCommitDiffCache,
     setLastDiscardBackups
-  } = useWorkbenchStore()
-
-  const state = byProject[projectId]
-  const vcsBranch = state?.vcsBranch ?? null
-  const subTab = state?.vcsSubTab ?? 'status'
-  const selectedFiles = state?.vcsSelectedFiles ?? []
-  const statusFilter = state?.vcsStatusFilter ?? ''
-  const logSearch = state?.vcsLogSearch ?? ''
-  const commitMessage = state?.vcsCommitMessage ?? ''
-  const selectedCommitRev = state?.vcsSelectedCommitRev ?? null
-  const undoBarDismissed = state?.vcsUndoBarDismissed ?? false
-  const commitDiffCache = state?.vcsCommitDiffCache ?? {}
+  } = useWorkbenchStore(
+    useShallow((s) => {
+      const state = s.byProject[projectId]
+      return {
+        vcsBranch: state?.vcsBranch ?? null,
+        subTab: state?.vcsSubTab ?? ('status' as const),
+        selectedFiles: state?.vcsSelectedFiles ?? EMPTY_STRING_LIST,
+        statusFilter: state?.vcsStatusFilter ?? '',
+        logSearch: state?.vcsLogSearch ?? '',
+        commitMessage: state?.vcsCommitMessage ?? '',
+        selectedCommitRev: state?.vcsSelectedCommitRev ?? null,
+        undoBarDismissed: state?.vcsUndoBarDismissed ?? false,
+        commitDiffCache: state?.vcsCommitDiffCache ?? EMPTY_COMMIT_DIFF_CACHE,
+        vcsKind: (state?.vcsKind ?? 'none') as VcsKind,
+        statusItems: state?.vcsStatus ?? EMPTY_VCS_STATUS,
+        logItems: state?.vcsLog ?? EMPTY_VCS_LOG,
+        vcsLogHasMore: state?.vcsLogHasMore ?? false,
+        vcsError: state?.vcsError ?? null,
+        fileHistory: state?.vcsFileHistory ?? null,
+        fileHistoryLoading: state?.vcsFileHistoryLoading ?? false,
+        fileHistoryError: state?.vcsFileHistoryError ?? null,
+        fileHistoryTargetPath: state?.vcsFileHistoryTargetPath ?? null,
+        lastDiscardBackups: state?.lastDiscardBackups ?? EMPTY_DISCARD_BACKUPS,
+        refreshVcs: s.refreshVcs,
+        loadMoreVcsLog: s.loadMoreVcsLog,
+        openDiffTab: s.openDiffTab,
+        openCommitFileDiffTab: s.openCommitFileDiffTab,
+        loadFileHistoryAndBlame: s.loadFileHistoryAndBlame,
+        setVcsSubTab: s.setVcsSubTab,
+        setVcsSelectedFiles: s.setVcsSelectedFiles,
+        setVcsCommitMessage: s.setVcsCommitMessage,
+        setVcsStatusFilter: s.setVcsStatusFilter,
+        setVcsLogSearch: s.setVcsLogSearch,
+        setVcsSelectedCommitRev: s.setVcsSelectedCommitRev,
+        setVcsUndoBarDismissed: s.setVcsUndoBarDismissed,
+        cacheVcsCommitDiff: s.cacheVcsCommitDiff,
+        touchVcsCommitDiffCache: s.touchVcsCommitDiffCache,
+        setLastDiscardBackups: s.setLastDiscardBackups
+      }
+    })
+  )
 
   const [loadingCommitRev, setLoadingCommitRev] = useState<string | null>(null)
   const [commitDiffError, setCommitDiffError] = useState<string | null>(null)
@@ -912,6 +968,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     setRefreshing(true)
     try {
       await refreshVcs(projectId)
+      lastVcsAutoRefreshAtByProject.set(projectId, Date.now())
     } finally {
       if (mountedRef.current) {
         setRefreshing(false)
@@ -920,19 +977,13 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   }, [projectId, refreshVcs])
 
   useEffect(() => {
+    const lastRefreshedAt = lastVcsAutoRefreshAtByProject.get(projectId) ?? 0
+    const hasLoadedVcsState = Boolean(useWorkbenchStore.getState().byProject[projectId]?.vcsKind)
+    if (hasLoadedVcsState && Date.now() - lastRefreshedAt < VCS_AUTO_REFRESH_TTL_MS) {
+      return
+    }
     void runRefreshVcs()
-  }, [runRefreshVcs])
-
-  const vcsKind: VcsKind = state?.vcsKind ?? 'none'
-  const statusItems = state?.vcsStatus ?? []
-  const logItems = state?.vcsLog ?? []
-  const vcsLogHasMore = state?.vcsLogHasMore ?? false
-  const vcsError = state?.vcsError ?? null
-  const fileHistory = state?.vcsFileHistory ?? null
-  const fileHistoryLoading = state?.vcsFileHistoryLoading ?? false
-  const fileHistoryError = state?.vcsFileHistoryError ?? null
-  const fileHistoryTargetPath = state?.vcsFileHistoryTargetPath ?? null
-  const lastDiscardBackups = state?.lastDiscardBackups ?? []
+  }, [projectId, runRefreshVcs])
 
   const testStatusCount = useMemo(() => countTestFiles(statusItems), [statusItems])
   const paginatedStatus = useMemo(

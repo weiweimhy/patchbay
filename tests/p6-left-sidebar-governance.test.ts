@@ -627,20 +627,29 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
       expect(css).toContain('.left-sidebar .sidebar-session-row.is-batch-selected')
     })
 
-    it('docks active/PIN board below tree and batch dock and above sidebar footer', () => {
+    it('docks active/PIN board at bottom below tree and batch dock, with hover-reveal add project in workspace header', () => {
       const tsx = fs.readFileSync(
         path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
         'utf8'
       )
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/styles.css'),
+        'utf8'
+      )
+      const headerIdx = tsx.indexOf('sidebar-tree-header')
+      const splitAddIdx = tsx.indexOf('className="sidebar-split-add"')
       const treeIdx = tsx.indexOf('className="scroll-area sidebar-tree-scroll"')
       const batchIdx = tsx.indexOf('className="sidebar-batch-dock"')
       const boardIdx = tsx.indexOf('className="sidebar-board-header"')
-      const footerIdx = tsx.indexOf('className="sidebar-footer"')
-      expect(treeIdx).toBeGreaterThan(-1)
+      expect(headerIdx).toBeGreaterThan(-1)
+      expect(splitAddIdx).toBeGreaterThan(headerIdx)
+      expect(treeIdx).toBeGreaterThan(splitAddIdx)
       expect(batchIdx).toBeGreaterThan(treeIdx)
       expect(boardIdx).toBeGreaterThan(batchIdx)
-      expect(footerIdx).toBeGreaterThan(boardIdx)
+      expect(tsx).not.toContain('className="sidebar-footer"')
       expect(tsx).toContain('const isBoardCompact = boardCollapsed || isBoardEmpty')
+      expect(css).toMatch(/\.sidebar-tree-header-actions\s*\{[\s\S]*opacity:\s*0;/)
+      expect(css).toMatch(/\.sidebar-tree-header:hover\s+\.sidebar-tree-header-actions/)
     })
   })
 

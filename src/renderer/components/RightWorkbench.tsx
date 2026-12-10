@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   ChevronDown,
@@ -1929,7 +1930,16 @@ export interface RightWorkbenchProps {
 
 export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow = false }) => {
   const { projects, sessions, selectedProjectId, activeSessionId, settings, updateSettings } =
-    useWorkspaceStore()
+    useWorkspaceStore(
+      useShallow((s) => ({
+        projects: s.projects,
+        sessions: s.sessions,
+        selectedProjectId: s.selectedProjectId,
+        activeSessionId: s.activeSessionId,
+        settings: s.settings,
+        updateSettings: s.updateSettings
+      }))
+    )
   const rightCollapsed = useLayoutStore((s) => s.rightCollapsed)
   const zeroProjectRightExpanded = useLayoutStore((s) => s.zeroProjectRightExpanded)
   const isWorkbenchVisible =
@@ -1940,11 +1950,16 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
     [settings?.shortcuts]
   )
-  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const { openMenu, launchExternalIde } = useContextMenuStore(
+    useShallow((s) => ({
+      openMenu: s.openMenu,
+      launchExternalIde: s.launchExternalIde
+    }))
+  )
   const caps = useRemoteCapabilities()
   const isLocalElectron = hasLocalIpcBridge()
   const {
-    byProject,
+    selectedProjectState,
     sessionDiffsBySession,
     editorLineWrap,
     diffCollapseUnchanged,
@@ -1977,7 +1992,43 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     refreshVcsStatusSilently,
     setVcsSubTab,
     loadFileHistoryAndBlame
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      selectedProjectState: selectedProjectId ? s.byProject[selectedProjectId] : undefined,
+      sessionDiffsBySession: s.sessionDiffsBySession,
+      editorLineWrap: s.editorLineWrap,
+      diffCollapseUnchanged: s.diffCollapseUnchanged,
+      toggleEditorLineWrap: s.toggleEditorLineWrap,
+      toggleDiffCollapseUnchanged: s.toggleDiffCollapseUnchanged,
+      refreshSessionDiffs: s.refreshSessionDiffs,
+      ensureProject: s.ensureProject,
+      setActiveTab: s.setActiveTab,
+      closeTab: s.closeTab,
+      closeOtherTabs: s.closeOtherTabs,
+      closeTabsToRight: s.closeTabsToRight,
+      closeAllClosableTabs: s.closeAllClosableTabs,
+      setTabScroll: s.setTabScroll,
+      markTabJumpConsumed: s.markTabJumpConsumed,
+      loadDirectory: s.loadDirectory,
+      refreshDirectoryTree: s.refreshDirectoryTree,
+      toggleDirectory: s.toggleDirectory,
+      collapseDirectory: s.collapseDirectory,
+      collapseAllDirectories: s.collapseAllDirectories,
+      revealFileInTree: s.revealFileInTree,
+      clearRevealRequest: s.clearRevealRequest,
+      openFilePreview: s.openFilePreview,
+      refreshFilePreview: s.refreshFilePreview,
+      rehydratePreviewTab: s.rehydratePreviewTab,
+      openDiffTab: s.openDiffTab,
+      refreshDiffTab: s.refreshDiffTab,
+      rehydrateDiffTab: s.rehydrateDiffTab,
+      updateDiffView: s.updateDiffView,
+      refreshVcs: s.refreshVcs,
+      refreshVcsStatusSilently: s.refreshVcsStatusSilently,
+      setVcsSubTab: s.setVcsSubTab,
+      loadFileHistoryAndBlame: s.loadFileHistoryAndBlame
+    }))
+  )
 
   const [rehydrateError, setRehydrateError] = useState<string | null>(null)
   const [rehydrateNonce, setRehydrateNonce] = useState(0)
@@ -2063,7 +2114,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     [selectedProjectSessionIdsKey]
   )
 
-  const projectState = selectedProject ? byProject[selectedProject.id] : undefined
+  const projectState = selectedProject ? selectedProjectState : undefined
   const tabs = projectState?.tabs ?? []
   const activeTabId = projectState?.activeTabId ?? 'builtin:files'
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { useChatStore } from '../stores/chatStore'
 import {
   AlertTriangle,
   Archive,
@@ -230,7 +232,11 @@ export interface ComposerTokenSpeedSource {
   messages: ChatMessage[]
 }
 
+const EMPTY_COMPOSER_TABS: never[] = []
+const EMPTY_COMPOSER_VCS_STATUS: never[] = []
+
 const ComposerTokenSpeedCap: React.FC<{
+  sessionId: string
   engine: EngineId
   isSending: boolean
   source?: ComposerTokenSpeedSource | null
@@ -241,6 +247,7 @@ const ComposerTokenSpeedCap: React.FC<{
   onOpenGlobalUsage?: () => void
 }> = React.memo(
   ({
+    sessionId,
     engine,
     isSending,
     source,
@@ -250,6 +257,8 @@ const ComposerTokenSpeedCap: React.FC<{
     onToggleSpeedPopover,
     onOpenGlobalUsage
   }) => {
+    const storeLiveSpeed = useChatStore((s) => (isSending ? s.liveSpeedBySession[sessionId] : undefined))
+    const resolvedLiveSpeed = source?.liveSpeed ?? storeLiveSpeed
     const [nowTick, setNowTick] = useState(() => Date.now())
 
     useEffect(() => {
@@ -269,7 +278,7 @@ const ComposerTokenSpeedCap: React.FC<{
         computeComposerTokenSpeed({
           isSending,
           turnStartedAt: source?.turnStartedAt,
-          live: source?.liveSpeed,
+          live: resolvedLiveSpeed,
           hasRunningToolCall: source?.hasRunningToolCall,
           lastCompleted: source?.lastCompletedSpeed,
           messages: source?.messages ?? [],
@@ -278,7 +287,7 @@ const ComposerTokenSpeedCap: React.FC<{
       [
         isSending,
         source?.turnStartedAt,
-        source?.liveSpeed,
+        resolvedLiveSpeed,
         source?.hasRunningToolCall,
         source?.lastCompletedSpeed,
         source?.messages,
@@ -941,21 +950,29 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     refresh: refreshComposerCatalog
   } = useComposerCatalog(session.engine, projectId)
 
-  const projectWorkbench = useWorkbenchStore((s) => (projectId ? s.byProject[projectId] : undefined))
+  const { projectTabs, vcsFiles, projectVcsBranch } = useWorkbenchStore(
+    useShallow((s) => {
+      const proj = projectId ? s.byProject[projectId] : undefined
+      return {
+        projectTabs: proj?.tabs ?? EMPTY_COMPOSER_TABS,
+        vcsFiles: proj?.vcsStatus ?? EMPTY_COMPOSER_VCS_STATUS,
+        projectVcsBranch: proj?.vcsBranch ?? null
+      }
+    })
+  )
   const openTabPaths = useMemo(() => {
-    if (!projectWorkbench?.tabs) return []
+    if (projectTabs.length === 0) return []
     const seen = new Set<string>()
     const out: string[] = []
-    for (const tab of projectWorkbench.tabs) {
+    for (const tab of projectTabs) {
       if ((tab.kind === 'preview' || tab.kind === 'diff') && tab.relPath && !seen.has(tab.relPath)) {
         seen.add(tab.relPath)
         out.push(tab.relPath)
       }
     }
     return out
-  }, [projectWorkbench?.tabs])
-  const vcsFiles = projectWorkbench?.vcsStatus ?? []
-  const resolvedVcsBranch = vcsBranch ?? projectWorkbench?.vcsBranch ?? null
+  }, [projectTabs])
+  const resolvedVcsBranch = vcsBranch ?? projectVcsBranch ?? null
 
   useEffect(() => {
     if (session.mode !== 'read-only') {
@@ -3077,6 +3094,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             >
               {showTokenSpeedCap ? (
                 <ComposerTokenSpeedCap
+                  sessionId={session.id}
                   engine={session.engine}
                   isSending={isSending}
                   source={tokenSpeedSource}

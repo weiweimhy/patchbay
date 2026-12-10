@@ -61,6 +61,174 @@ import { AgentStepsCard } from './AgentStepsCard'
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 const EMPTY_APPROVALS: PendingApproval[] = []
+const SIDE_STREAMING_THROTTLE_MS = 80
+
+function useThrottledSideStreamingText(text: string, intervalMs = SIDE_STREAMING_THROTTLE_MS): string {
+  const [rendered, setRendered] = useState(text)
+  const lastUpdatedAtRef = useRef(0)
+  const timerRef = useRef<number | null>(null)
+  const latestTextRef = useRef(text)
+  latestTextRef.current = text
+
+  useEffect(() => {
+    if (!text) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      lastUpdatedAtRef.current = 0
+      setRendered('')
+      return
+    }
+
+    const now = Date.now()
+    const elapsed = now - lastUpdatedAtRef.current
+    if (lastUpdatedAtRef.current === 0 || elapsed >= intervalMs) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      lastUpdatedAtRef.current = now
+      setRendered(text)
+      return
+    }
+
+    if (timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        lastUpdatedAtRef.current = Date.now()
+        setRendered(latestTextRef.current)
+      }, Math.max(0, intervalMs - elapsed))
+    }
+  }, [text, intervalMs])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+  }, [])
+
+  return rendered
+}
+
+interface SideChatMessageRowProps {
+  msg: ChatMessage
+  engine: Session['engine']
+  thinkOpen: boolean
+  toolsOpen: boolean
+  isCopied: boolean
+  onToggleThinking: (msgId: string) => void
+  onToggleTools: (msgId: string) => void
+  onCopy: (msg: ChatMessage) => void
+  onQuoteToMain: (msg: ChatMessage) => void
+}
+
+const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
+  ({
+    msg,
+    engine,
+    thinkOpen,
+    toolsOpen,
+    isCopied,
+    onToggleThinking,
+    onToggleTools,
+    onCopy,
+    onQuoteToMain
+  }) => {
+    const html = useMemo(() => renderSafeMarkdownHtml(msg.content), [msg.content])
+
+    if (msg.role === 'user') {
+      return (
+        <div className="side-msg-row user">
+          <div className="side-msg-bubble-user">
+            <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className="side-msg-row assistant">
+        <div className="side-msg-assistant-head">
+          <span className={`msg-avatar ${engine}`}>
+            <Bot size={11} />
+          </span>
+          <strong>{engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
+        </div>
+
+        {msg.thinking && (
+          <div className={`side-fold${thinkOpen ? ' is-open' : ''}`}>
+            <button
+              type="button"
+              className="side-fold-trigger"
+              onClick={() => onToggleThinking(msg.id)}
+            >
+              <ChevronRight size={11} className={`fold-chevron${thinkOpen ? ' open' : ''}`} />
+              <Brain size={11} />
+              <span>思考过程</span>
+            </button>
+            {thinkOpen && <pre className="side-fold-pre">{msg.thinking}</pre>}
+          </div>
+        )}
+
+        {msg.toolCalls && msg.toolCalls.length > 0 && (
+          <div className={`side-fold${toolsOpen ? ' is-open' : ''}`}>
+            <button
+              type="button"
+              className="side-fold-trigger"
+              onClick={() => onToggleTools(msg.id)}
+            >
+              <ChevronRight size={11} className={`fold-chevron${toolsOpen ? ' open' : ''}`} />
+              <Wrench size={11} />
+              <span>{msg.toolCalls.length} 次工具调用</span>
+            </button>
+            {toolsOpen && (
+              <div className="side-fold-tools">
+                {msg.toolCalls.map((tc) => (
+                  <div key={tc.callId} className="side-tool-row">
+                    <span className={`side-tool-status is-${tc.status}`} />
+                    <span className="ellipsis">{tc.name}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {msg.steps && msg.steps.length > 0 && (
+          <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
+        )}
+
+        <div className="md-body side-md-body" dangerouslySetInnerHTML={{ __html: html }} />
+
+        <div className="side-msg-footer">
+          <button
+            type="button"
+            className={`side-msg-action-btn${isCopied ? ' is-copied' : ''}`}
+            title={isCopied ? '已复制' : '复制回复'}
+            onClick={() => onCopy(msg)}
+          >
+            {isCopied ? <Check size={12} /> : <Copy size={12} />}
+            <span>{isCopied ? '已复制' : '复制'}</span>
+          </button>
+          <button
+            type="button"
+            className="side-msg-action-btn"
+            title="将此回复引用回主对话输入框"
+            onClick={() => onQuoteToMain(msg)}
+          >
+            <CornerDownRight size={12} />
+            <span>引用回主对话</span>
+          </button>
+        </div>
+      </div>
+    )
+  }
+)
+SideChatMessageRow.displayName = 'SideChatMessageRow'
 
 export interface SideChatDrawerProps {
   mainSession: Session
@@ -640,6 +808,23 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
     [onAddQuoteToMainChat]
   )
 
+  const handleToggleThinking = useCallback((msgId: string) => {
+    setExpandedThinkingIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }))
+  }, [])
+
+  const handleToggleTools = useCallback((msgId: string) => {
+    setExpandedToolsIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }))
+  }, [])
+
+  const throttledStreamingText = useThrottledSideStreamingText(streaming?.text ?? '')
+  const streamingMarkdownHtml = useMemo(
+    () =>
+      throttledStreamingText
+        ? renderSafeMarkdownHtml(throttledStreamingText, { streaming: true })
+        : '',
+    [throttledStreamingText]
+  )
+
   const handleQuoteThreadSummaryToMain = useCallback(() => {
     if (!threadSummaryQuote) return
     onAddQuoteToMainChat(threadSummaryQuote)
@@ -812,109 +997,20 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           </div>
         ) : (
           <div className="side-chat-thread">
-            {sideMessages.map((msg) => {
-              const html = renderSafeMarkdownHtml(msg.content)
-              if (msg.role === 'user') {
-                return (
-                  <div key={msg.id} className="side-msg-row user">
-                    <div className="side-msg-bubble-user">
-                      <div
-                        className="md-body"
-                        dangerouslySetInnerHTML={{ __html: html }}
-                      />
-                    </div>
-                  </div>
-                )
-              }
-
-              const thinkOpen = Boolean(expandedThinkingIds[msg.id])
-              const toolsOpen = Boolean(expandedToolsIds[msg.id])
-              const isCopied = copiedMsgId === msg.id
-
-              return (
-                <div key={msg.id} className="side-msg-row assistant">
-                  <div className="side-msg-assistant-head">
-                    <span className={`msg-avatar ${mainSession.engine}`}>
-                      <Bot size={11} />
-                    </span>
-                    <strong>{mainSession.engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
-                  </div>
-
-                  {msg.thinking && (
-                    <div className={`side-fold${thinkOpen ? ' is-open' : ''}`}>
-                      <button
-                        type="button"
-                        className="side-fold-trigger"
-                        onClick={() =>
-                          setExpandedThinkingIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                        }
-                      >
-                        <ChevronRight size={11} className={`fold-chevron${thinkOpen ? ' open' : ''}`} />
-                        <Brain size={11} />
-                        <span>思考过程</span>
-                      </button>
-                      {thinkOpen && <pre className="side-fold-pre">{msg.thinking}</pre>}
-                    </div>
-                  )}
-
-                  {msg.toolCalls && msg.toolCalls.length > 0 && (
-                    <div className={`side-fold${toolsOpen ? ' is-open' : ''}`}>
-                      <button
-                        type="button"
-                        className="side-fold-trigger"
-                        onClick={() =>
-                          setExpandedToolsIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                        }
-                      >
-                        <ChevronRight size={11} className={`fold-chevron${toolsOpen ? ' open' : ''}`} />
-                        <Wrench size={11} />
-                        <span>{msg.toolCalls.length} 次工具调用</span>
-                      </button>
-                      {toolsOpen && (
-                        <div className="side-fold-tools">
-                          {msg.toolCalls.map((tc) => (
-                            <div key={tc.callId} className="side-tool-row">
-                              <span className={`side-tool-status is-${tc.status}`} />
-                              <span className="ellipsis">{tc.name}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {msg.steps && msg.steps.length > 0 && (
-                    <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
-                  )}
-
-                  <div
-                    className="md-body side-md-body"
-                    dangerouslySetInnerHTML={{ __html: html }}
-                  />
-
-                  <div className="side-msg-footer">
-                    <button
-                      type="button"
-                      className={`side-msg-action-btn${isCopied ? ' is-copied' : ''}`}
-                      title={isCopied ? '已复制' : '复制回复'}
-                      onClick={() => void handleCopyMessage(msg)}
-                    >
-                      {isCopied ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{isCopied ? '已复制' : '复制'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="side-msg-action-btn"
-                      title="将此回复引用回主对话输入框"
-                      onClick={() => handleQuoteReplyToMain(msg)}
-                    >
-                      <CornerDownRight size={12} />
-                      <span>引用回主对话</span>
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
+            {sideMessages.map((msg) => (
+              <SideChatMessageRow
+                key={msg.id}
+                msg={msg}
+                engine={mainSession.engine}
+                thinkOpen={Boolean(expandedThinkingIds[msg.id])}
+                toolsOpen={Boolean(expandedToolsIds[msg.id])}
+                isCopied={copiedMsgId === msg.id}
+                onToggleThinking={handleToggleThinking}
+                onToggleTools={handleToggleTools}
+                onCopy={(target) => void handleCopyMessage(target)}
+                onQuoteToMain={handleQuoteReplyToMain}
+              />
+            ))}
 
             {/* Live Streaming Turn inside Side Chat */}
             {(streaming || isSending || creatingSession) && (
@@ -939,12 +1035,10 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
                     isStreaming
                   />
                 )}
-                {streaming?.text && (
+                {streamingMarkdownHtml && (
                   <div
                     className="md-body side-md-body"
-                    dangerouslySetInnerHTML={{
-                      __html: renderSafeMarkdownHtml(streaming.text, { streaming: true })
-                    }}
+                    dangerouslySetInnerHTML={{ __html: streamingMarkdownHtml }}
                   />
                 )}
               </div>

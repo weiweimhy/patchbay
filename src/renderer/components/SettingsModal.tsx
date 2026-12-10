@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   Archive,
@@ -187,7 +188,7 @@ function applyAppearancePreviewToDom(appearance: {
   root.style.setProperty('--code-font-size', `${appearance.codeFontSize}px`)
 }
 
-export const SettingsModal: React.FC = () => {
+const SettingsModalContent: React.FC = () => {
   const {
     projects,
     selectedProjectId,
@@ -207,7 +208,28 @@ export const SettingsModal: React.FC = () => {
     refreshProbe,
     refreshWorkspace,
     selectSession
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      selectedProjectId: s.selectedProjectId,
+      settings: s.settings,
+      probe: s.probe,
+      sessions: s.sessions,
+      settingsOpen: s.settingsOpen,
+      settingsTab: s.settingsTab,
+      settingsFocusProjectId: s.settingsFocusProjectId,
+      setSettingsOpen: s.setSettingsOpen,
+      setSettingsTab: s.setSettingsTab,
+      clearSettingsFocusProjectId: s.clearSettingsFocusProjectId,
+      setOnboardingOpen: s.setOnboardingOpen,
+      setCliHistoryImportOpen: s.setCliHistoryImportOpen,
+      updateSettings: s.updateSettings,
+      updateProject: s.updateProject,
+      refreshProbe: s.refreshProbe,
+      refreshWorkspace: s.refreshWorkspace,
+      selectSession: s.selectSession
+    }))
+  )
   const modelsBySession = useChatStore((s) => s.modelsBySession)
   const modelsByEngine = useChatStore((s) => s.modelsByEngine)
   const loadEngineModels = useChatStore((s) => s.loadEngineModels)
@@ -4539,4 +4561,10 @@ export const SettingsModal: React.FC = () => {
       </div>
     </ModalShell>
   )
+}
+
+export const SettingsModal: React.FC = () => {
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen)
+  if (!settingsOpen) return null
+  return <SettingsModalContent />
 }

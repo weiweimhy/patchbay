@@ -707,7 +707,7 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
         path.resolve(__dirname, '../src/renderer/components/StatusBar.tsx'),
         'utf8'
       )
-      expect(statusBarSrc).toContain('statusbar-running-btn')
+      expect(statusBarSrc).not.toContain('statusbar-running-btn')
       expect(statusBarSrc).toContain('statusbar-unread-btn')
     })
   })

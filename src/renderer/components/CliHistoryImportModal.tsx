@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   Archive,
@@ -103,7 +104,7 @@ function formatSourceFormatLabel(format: CliHistoryCandidate['sourceFormat']): s
   }
 }
 
-export const CliHistoryImportModal: React.FC = () => {
+const CliHistoryImportModalContent: React.FC = () => {
   const {
     cliHistoryImportOpen,
     setCliHistoryImportOpen,
@@ -112,7 +113,17 @@ export const CliHistoryImportModal: React.FC = () => {
     refreshWorkspace,
     selectSession,
     setShowArchived
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      cliHistoryImportOpen: s.cliHistoryImportOpen,
+      setCliHistoryImportOpen: s.setCliHistoryImportOpen,
+      projects: s.projects,
+      selectedProjectId: s.selectedProjectId,
+      refreshWorkspace: s.refreshWorkspace,
+      selectSession: s.selectSession,
+      setShowArchived: s.setShowArchived
+    }))
+  )
   const caps = useRemoteCapabilities()
   const isRemoteRestricted = !caps.canModifyHostSettings
 
@@ -813,4 +824,10 @@ export const CliHistoryImportModal: React.FC = () => {
       </div>
     </ModalShell>
   )
+}
+
+export const CliHistoryImportModal: React.FC = () => {
+  const cliHistoryImportOpen = useWorkspaceStore((s) => s.cliHistoryImportOpen)
+  if (!cliHistoryImportOpen) return null
+  return <CliHistoryImportModalContent />
 }
