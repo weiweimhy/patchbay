@@ -12828,6 +12828,7 @@ input[type='checkbox'] {
     flex-shrink: 0;
   }
 
+  .composer-skill-trigger:not(.has-pinned-skill) .composer-skill-label,
   .composer-collab-trigger:not(.is-active) .composer-collab-label,
   .composer-compact-label {
     display: none;
@@ -22844,6 +22845,151 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   border-color: rgba(20, 184, 166, 0.55);
   background: rgba(20, 184, 166, 0.18);
   color: #5eead4;
+}
+
+.composer-picker-footer-hint {
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.composer-skill-trigger {
+  flex-shrink: 0;
+  max-width: 156px;
+  gap: 5px;
+  color: var(--text-2);
+}
+
+.composer-skill-trigger:hover:not(:disabled),
+.composer-skill-trigger.open {
+  color: var(--text-0);
+}
+
+.composer-skill-trigger.has-pinned-skill {
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #99f6e4;
+}
+
+.composer-skill-trigger.has-pinned-skill:hover:not(:disabled),
+.composer-skill-trigger.has-pinned-skill.open {
+  background: rgba(20, 184, 166, 0.22);
+  border-color: rgba(45, 212, 191, 0.68);
+  color: #ccfbf1;
+}
+
+.composer-skill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skills-popover {
+  left: 0;
+  width: min(368px, 100%);
+  gap: 6px;
+}
+
+.composer-skills-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 0;
+}
+
+.composer-skills-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer-skills-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.composer-skills-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.composer-skills-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.composer-skills-search-clear:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-0);
+}
+
+.composer-skills-list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.composer-skill-option {
+  align-items: flex-start;
+  padding: 7px 8px;
+}
+
+.composer-skill-option.is-selected {
+  background: rgba(20, 184, 166, 0.14);
+}
+
+.composer-skill-option-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2);
+}
+
+.composer-skill-option-icon.is-pinned {
+  background: rgba(20, 184, 166, 0.18);
+  color: #5eead4;
+}
+
+.composer-skill-option-title {
+  gap: 6px;
+}
+
+.composer-skill-option-title > .ellipsis {
+  min-width: 0;
+}
+
+.composer-skill-option-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .composer-collab-trigger.has-pinned-skill:not(.is-active) {

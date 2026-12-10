@@ -5,7 +5,6 @@ import {
   ArrowLeftRight,
   ArrowUp,
   BarChart3,
-  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -28,7 +27,6 @@ import {
   MessagesSquare,
   Minimize2,
   Monitor,
-  Network,
   Paperclip,
   Pencil,
   Pin,
@@ -36,15 +34,13 @@ import {
   Plus,
   Radio,
   RefreshCw,
-  SearchCheck,
+  Search,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Target,
   Trash2,
   Upload,
-  Users,
   X,
   Zap
 } from 'lucide-react'
@@ -80,11 +76,7 @@ import {
 } from '../utils/chatSelectionHelpers'
 import {
   buildPinnedSkillBinding,
-  formatPinnedSkillCommand,
-  getCollaborationModesForEngine,
-  resolveCollaborationMode,
-  SINGLE_AGENT_MODE,
-  type CollaborationModeIcon
+  formatPinnedSkillCommand
 } from '../utils/collaborationModes'
 import {
   computeSessionContextBreakdown,
@@ -817,8 +809,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   isSending,
   isCompacting = false,
   canExport = true,
-  collaborationModeId = SINGLE_AGENT_MODE.id,
-  onCollaborationModeChange,
   pinnedSkill = null,
   onPinnedSkillChange,
   canUseAutoMode,
@@ -905,8 +895,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
   const [lightboxCopied, setLightboxCopied] = useState(false)
   const [openPopover, setOpenPopover] = useState<
-    'plus' | 'engine' | 'model' | 'collab' | 'mode' | 'context' | 'speed' | 'send' | null
+    'plus' | 'engine' | 'model' | 'skills' | 'mode' | 'context' | 'speed' | 'send' | null
   >(null)
+  const [skillQuery, setSkillQuery] = useState('')
+  const skillSearchRef = useRef<HTMLInputElement>(null)
   const [modeHighlightIdx, setModeHighlightIdx] = useState(0)
   const [queueCollapsed, setQueueCollapsed] = useState(false)
   const [editingQueueItemId, setEditingQueueItemId] = useState<string | null>(null)
@@ -921,7 +913,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const speedPopoverOpen = openPopover === 'speed'
   const enginePopoverOpen = openPopover === 'engine'
   const modelPopoverOpen = openPopover === 'model'
-  const collabPopoverOpen = openPopover === 'collab'
+  const skillPopoverOpen = openPopover === 'skills'
   const modePopoverOpen = openPopover === 'mode'
   const sendPopoverOpen = openPopover === 'send'
 
@@ -1187,31 +1179,44 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setOpenPopover('model')
   }
 
-  const collaborationModes = useMemo(
-    () => getCollaborationModesForEngine(session.engine),
-    [session.engine]
-  )
-  const activeCollaborationMode = useMemo(
-    () => resolveCollaborationMode(session.engine, collaborationModeId),
-    [session.engine, collaborationModeId]
-  )
-  const isCollaborationModeActive = activeCollaborationMode.id !== SINGLE_AGENT_MODE.id
-
-  const toggleCollabPopover = () => {
+  const toggleSkillPopover = () => {
     setActiveToken(null)
-    setOpenPopover((cur) => (cur === 'collab' ? null : 'collab'))
-  }
-
-  const selectCollaborationMode = (modeId: string) => {
-    setOpenPopover(null)
-    onCollaborationModeChange?.(modeId)
-    window.requestAnimationFrame(() => textareaRef.current?.focus())
+    if (skillPopoverOpen) {
+      setOpenPopover(null)
+      return
+    }
+    setSkillQuery('')
+    setOpenPopover('skills')
+    window.requestAnimationFrame(() => skillSearchRef.current?.focus())
   }
 
   const pinnedSkillCommand = useMemo(
     () => (pinnedSkill ? formatPinnedSkillCommand(session.engine, pinnedSkill.name) : ''),
     [pinnedSkill, session.engine]
   )
+
+  const filteredCatalogSkills = useMemo(() => {
+    const allSkills = composerCatalog?.skills ?? []
+    const needle = skillQuery.trim().toLowerCase()
+    const matched = needle
+      ? allSkills.filter((skill) => {
+          const cmd = formatPinnedSkillCommand(session.engine, skill.name).toLowerCase()
+          return (
+            skill.name.toLowerCase().includes(needle) ||
+            (skill.label ?? '').toLowerCase().includes(needle) ||
+            (skill.description ?? '').toLowerCase().includes(needle) ||
+            cmd.includes(needle)
+          )
+        })
+      : allSkills
+    if (!pinnedSkill) return matched
+    const pinnedNameLower = pinnedSkill.name.toLowerCase()
+    return [...matched].sort((a, b) => {
+      const aPinned = a.name.toLowerCase() === pinnedNameLower ? 0 : 1
+      const bPinned = b.name.toLowerCase() === pinnedNameLower ? 0 : 1
+      return aPinned - bPinned
+    })
+  }, [composerCatalog?.skills, skillQuery, session.engine, pinnedSkill])
 
   const handleTogglePinSkillFromCatalog = useCallback(
     (skill: ComposerCommandEntry) => {
@@ -1276,25 +1281,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     },
     [onPinnedSkillChange, activeToken, pinnedSkill, value, onChange, composerCatalog?.skills]
   )
-
-  const renderCollabIcon = (icon: CollaborationModeIcon, size = 13) => {
-    switch (icon) {
-      case 'single':
-        return <Bot size={size} />
-      case 'swarm':
-        return <Network size={size} />
-      case 'plan':
-        return <ListChecks size={size} />
-      case 'goal':
-        return <Target size={size} />
-      case 'boost':
-        return <Sparkles size={size} />
-      case 'teamwork':
-        return <Users size={size} />
-      case 'review':
-        return <SearchCheck size={size} />
-    }
-  }
 
   const toggleModePopover = () => {
     setActiveToken(null)
@@ -2754,126 +2740,146 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           />
         )}
 
-        {/* Engine-Native Collaboration Mode Popover (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
-        {collabPopoverOpen && (
+        {/* Always-on Skill Selector Popover (dedicated, searchable, compact) */}
+        {skillPopoverOpen && onPinnedSkillChange && (
           <div
-            className="composer-picker-popover composer-collab-popover"
-            role="listbox"
-            aria-label="切换引擎原生协作模式"
+            className="composer-picker-popover composer-skills-popover"
+            role="dialog"
+            aria-label="选择会话常驻技能"
           >
-            <div className="composer-picker-section-title">
-              {session.engine === 'agy' ? 'Antigravity 原生模式' : 'Codex 原生模式'}
-            </div>
-            <div className="composer-picker-list">
-              {collaborationModes.map((item) => {
-                const selected = activeCollaborationMode.id === item.id
-                return (
+            <div className="composer-skills-head">
+              <div className="composer-skills-head-title">
+                <span className="composer-picker-section-title" style={{ padding: 0 }}>
+                  常驻技能
+                </span>
+                <span className="composer-skills-count">
+                  {(composerCatalog?.skills ?? []).length}
+                </span>
+              </div>
+              <div className="composer-skills-head-actions">
+                {pinnedSkill && (
                   <button
-                    key={item.id}
                     type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={`composer-picker-option composer-collab-option${
-                      selected ? ' is-selected' : ''
-                    }`}
-                    onClick={() => selectCollaborationMode(item.id)}
+                    className="composer-collab-skill-clear-btn"
+                    onClick={() => {
+                      void onPinnedSkillChange(null)
+                      setOpenPopover(null)
+                      window.requestAnimationFrame(() => textareaRef.current?.focus())
+                    }}
                   >
-                    <span className={`composer-collab-option-icon icon-${item.icon}`}>
-                      {renderCollabIcon(item.icon, 13)}
-                    </span>
-                    <div className="composer-picker-option-main">
-                      <div className="composer-picker-option-title">
-                        <span>{item.title}</span>
-                        {item.badge && (
-                          <span className="composer-picker-secondary-badge">{item.badge}</span>
-                        )}
-                      </div>
-                      <div className="composer-picker-option-desc">{item.description}</div>
-                    </div>
-                    {selected && <Check size={13} className="composer-picker-check" />}
+                    解除常驻
                   </button>
-                )
-              })}
-            </div>
-            <div className="composer-picker-footer-hint">
-              复用当前对话上下文与主输入框 · 本轮发送后自动回落至单 Agent
+                )}
+                <button
+                  type="button"
+                  className="composer-popup-refresh-btn"
+                  title="重新扫描本地 Skills"
+                  disabled={catalogLoading}
+                  onClick={() => refreshComposerCatalog()}
+                >
+                  <RefreshCw size={11} className={catalogLoading ? 'spin' : ''} />
+                </button>
+              </div>
             </div>
 
-            {onPinnedSkillChange && (
-              <div className="composer-collab-skills-section">
-                <div className="composer-collab-skills-head">
-                  <span className="composer-picker-section-title" style={{ padding: 0 }}>
-                    常驻技能模式（Always-on Skill）
-                  </span>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    {pinnedSkill && (
-                      <button
-                        type="button"
-                        className="composer-collab-skill-clear-btn"
-                        onClick={() => {
-                          void onPinnedSkillChange(null)
-                          setOpenPopover(null)
-                          window.requestAnimationFrame(() => textareaRef.current?.focus())
-                        }}
-                      >
-                        解除常驻
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="composer-popup-refresh-btn"
-                      title="重新扫描本地 Skills"
-                      disabled={catalogLoading}
-                      onClick={() => refreshComposerCatalog()}
-                    >
-                      <RefreshCw size={11} className={catalogLoading ? 'spin' : ''} />
-                    </button>
-                  </div>
-                </div>
-                {(composerCatalog?.skills ?? []).length === 0 ? (
-                  <div className="composer-collab-skills-empty">
-                    未扫描到可用技能（也可在输入框键入 {session.engine === 'codex' ? '$' : '/'} 选择技能后点图钉固定）
-                  </div>
-                ) : (
-                  <div className="composer-picker-list composer-collab-skills-list">
-                    {(composerCatalog?.skills ?? []).map((skill) => {
-                      const isPinned = Boolean(
-                        pinnedSkill &&
-                          pinnedSkill.name.toLowerCase() === skill.name.toLowerCase()
-                      )
-                      const cmdText = formatPinnedSkillCommand(session.engine, skill.name)
-                      return (
-                        <button
-                          key={skill.id}
-                          type="button"
-                          role="option"
-                          aria-selected={isPinned}
-                          className={`composer-picker-option composer-collab-option${
-                            isPinned ? ' is-selected' : ''
-                          }`}
-                          onClick={() => handleTogglePinSkillFromCatalog(skill)}
-                        >
-                          <span className="composer-collab-option-icon icon-pinned-skill">
-                            <Pin size={12} />
-                          </span>
-                          <div className="composer-picker-option-main">
-                            <div className="composer-picker-option-title">
-                              <span>{skill.label || skill.name}</span>
-                              <span className="composer-picker-secondary-badge">{cmdText}</span>
-                            </div>
-                            <div className="composer-picker-option-desc">{skill.description}</div>
-                          </div>
-                          {isPinned && <Check size={13} className="composer-picker-check" />}
-                        </button>
-                      )
-                    })}
-                  </div>
+            {(composerCatalog?.skills ?? []).length > 0 && (
+              <div className="composer-picker-search">
+                <Search size={12} style={{ color: 'var(--text-2)', flexShrink: 0 }} />
+                <input
+                  ref={skillSearchRef}
+                  type="text"
+                  value={skillQuery}
+                  placeholder="搜索技能名称、命令或用途…"
+                  aria-label="搜索常驻技能"
+                  onChange={(e) => setSkillQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation()
+                      setOpenPopover(null)
+                      window.requestAnimationFrame(() => textareaRef.current?.focus())
+                    }
+                  }}
+                />
+                {skillQuery && (
+                  <button
+                    type="button"
+                    className="composer-skills-search-clear"
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                    onClick={() => {
+                      setSkillQuery('')
+                      skillSearchRef.current?.focus()
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
                 )}
-                <div className="composer-picker-footer-hint">
-                  持久绑定当前会话且不受发送复位 · 严格服从只读/审批权限锁
-                </div>
               </div>
             )}
+
+            {(composerCatalog?.skills ?? []).length === 0 ? (
+              <div className="composer-collab-skills-empty">
+                未扫描到可用技能（也可在输入框键入 {session.engine === 'codex' ? '$' : '/'} 选择技能后点图钉固定）
+              </div>
+            ) : filteredCatalogSkills.length === 0 ? (
+              <div className="composer-collab-skills-empty">
+                未找到匹配「{skillQuery.trim()}」的技能
+              </div>
+            ) : (
+              <div
+                className="composer-picker-list composer-skills-list"
+                role="listbox"
+                aria-label="常驻技能列表"
+              >
+                {filteredCatalogSkills.map((skill) => {
+                  const isPinned = Boolean(
+                    pinnedSkill &&
+                      pinnedSkill.name.toLowerCase() === skill.name.toLowerCase()
+                  )
+                  const cmdText = formatPinnedSkillCommand(session.engine, skill.name)
+                  return (
+                    <button
+                      key={skill.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isPinned}
+                      title={
+                        skill.description
+                          ? `${skill.label || skill.name} (${cmdText})\n${skill.description}`
+                          : `${skill.label || skill.name} (${cmdText})`
+                      }
+                      className={`composer-picker-option composer-skill-option${
+                        isPinned ? ' is-selected' : ''
+                      }`}
+                      onClick={() => handleTogglePinSkillFromCatalog(skill)}
+                    >
+                      <span
+                        className={`composer-skill-option-icon${isPinned ? ' is-pinned' : ''}`}
+                        aria-hidden="true"
+                      >
+                        <Pin size={12} />
+                      </span>
+                      <div className="composer-picker-option-main">
+                        <div className="composer-picker-option-title composer-skill-option-title">
+                          <span className="ellipsis">{skill.label || skill.name}</span>
+                          <span className="composer-picker-secondary-badge">{cmdText}</span>
+                        </div>
+                        {skill.description && (
+                          <div className="composer-picker-option-desc composer-skill-option-desc">
+                            {skill.description}
+                          </div>
+                        )}
+                      </div>
+                      {isPinned && <Check size={13} className="composer-picker-check" />}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="composer-picker-footer-hint">
+              持久绑定当前会话 · 严格服从只读/审批权限锁 · 单轮模式请直接输入 /
+            </div>
           </div>
         )}
 
@@ -3675,7 +3681,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 <strong>编辑重发</strong>
                 <span className="composer-edit-resend-strip-desc ellipsis">
                   {isSending
-                    ? '当前回合进行中，请先停止或等待完成后再确认重发'
+                    ? '正在停止当前思考，完成后即可确认重发'
                     : editResendState.followingCount > 0
                       ? `发送后将清除该消息及后续 ${editResendState.followingCount} 条聊天记录并重新生成`
                       : '发送后将替换该历史消息并重新生成'}
@@ -3735,34 +3741,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <span>解除</span>
                 </button>
               )}
-            </div>
-          )}
-
-          {/* Active Native Collaboration Mode Strip (1-line lightweight banner) */}
-          {isCollaborationModeActive && (
-            <div className="composer-collab-strip" role="status">
-              <div className="composer-collab-strip-main">
-                <span className={`composer-collab-strip-icon icon-${activeCollaborationMode.icon}`}>
-                  {renderCollabIcon(activeCollaborationMode.icon, 12)}
-                </span>
-                <strong>{activeCollaborationMode.title}</strong>
-                {activeCollaborationMode.badge && (
-                  <code className="composer-collab-strip-cmd">{activeCollaborationMode.badge}</code>
-                )}
-                <span className="composer-collab-strip-desc ellipsis">
-                  {activeCollaborationMode.description}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="composer-collab-strip-clear"
-                title="退出协作模式，恢复单 Agent"
-                aria-label="退出协作模式"
-                onClick={() => selectCollaborationMode(SINGLE_AGENT_MODE.id)}
-              >
-                <X size={11} />
-                <span>退出</span>
-              </button>
             </div>
           )}
 
@@ -4034,9 +4012,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     : '正在生成中，可提前起草下一条指令…'
                 : quotes.length > 0
                   ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
-                  : isCollaborationModeActive && activeCollaborationMode.command
-                    ? `${activeCollaborationMode.title} (${activeCollaborationMode.command})：输入目标任务，自动附带指令发送…`
-                    : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
+                  : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
             }
             value={value}
             onChange={handleTextChange}
@@ -4232,46 +4208,28 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   )
                 })()}
 
-              {/* Engine-Native Collaboration Mode & Always-on Skill Selector */}
-              <button
-                type="button"
-                className={`composer-picker-trigger composer-collab-trigger${
-                  isCollaborationModeActive ? ' is-active' : ''
-                }${pinnedSkill ? ' has-pinned-skill' : ''}${collabPopoverOpen ? ' open' : ''}`}
-                aria-haspopup="listbox"
-                aria-expanded={collabPopoverOpen}
-                title={[
-                  isCollaborationModeActive
-                    ? `协作模式：${activeCollaborationMode.title}（${activeCollaborationMode.command}）`
-                    : `协作模式：${activeCollaborationMode.title}`,
-                  pinnedSkill ? `常驻技能：${pinnedSkillCommand}` : null,
-                  '点击切换原生模式或设置常驻技能'
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                onClick={toggleCollabPopover}
-              >
-                {pinnedSkill && !isCollaborationModeActive ? (
-                  <Pin size={12} />
-                ) : (
-                  renderCollabIcon(activeCollaborationMode.icon, 13)
-                )}
-                <span className="composer-collab-label">
-                  {isCollaborationModeActive
-                    ? activeCollaborationMode.label
-                    : pinnedSkill
-                      ? pinnedSkillCommand
-                      : activeCollaborationMode.label}
-                </span>
-                {pinnedSkill && isCollaborationModeActive && (
-                  <span className="composer-collab-pin-dot" aria-hidden="true" />
-                )}
-                <ChevronDown
-                  size={11}
-                  className={`composer-picker-chevron${collabPopoverOpen ? ' open' : ''}`}
-                  aria-hidden="true"
-                />
-              </button>
+              {/* Lightweight Always-on Skill Selector (single-turn modes live under / completion) */}
+              {onPinnedSkillChange && (
+                <button
+                  type="button"
+                  className={`composer-picker-trigger composer-skill-trigger${
+                    pinnedSkill ? ' has-pinned-skill' : ''
+                  }${skillPopoverOpen ? ' open' : ''}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={skillPopoverOpen}
+                  title={
+                    pinnedSkill
+                      ? `常驻技能：${pinnedSkillCommand} · 点击切换或解除`
+                      : '设置当前会话常驻技能（单轮模式请直接输入 /）'
+                  }
+                  onClick={toggleSkillPopover}
+                >
+                  <Pin size={12} aria-hidden="true" />
+                  <span className="composer-skill-label">
+                    {pinnedSkill ? pinnedSkill.label || pinnedSkill.name : '技能'}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="composer-toolbar-right">

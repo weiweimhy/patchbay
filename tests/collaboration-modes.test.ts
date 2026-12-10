@@ -65,11 +65,12 @@ describe('Engine-native collaboration modes & workflow removal', () => {
       path.join(repoRoot, 'src/renderer/components/ChatPane.tsx'),
       'utf8'
     )
-    expect(composerSrc).toContain('composer-collab-trigger')
-    expect(composerSrc).toContain('composer-collab-strip')
+    expect(composerSrc).toContain('composer-skill-trigger')
+    expect(composerSrc).toContain('composer-skills-popover')
+    expect(composerSrc).not.toContain('composer-collab-trigger')
+    expect(composerSrc).not.toContain('className="composer-collab-strip"')
     expect(composerSrc).not.toContain('onToggleWorkflow')
-    expect(homeSrc).toContain('composer-collab-trigger')
-    expect(homeSrc).toContain('applyCollaborationModeToPrompt')
+    expect(homeSrc).not.toContain('composer-collab-trigger')
     expect(chatPaneSrc).toContain('useHandoffStore')
     expect(chatPaneSrc).toContain('applyCollaborationModeToPrompt')
     expect(chatPaneSrc).not.toContain('WorkflowCanvas')

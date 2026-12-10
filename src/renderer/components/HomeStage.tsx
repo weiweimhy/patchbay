@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
-  Bot,
   Check,
   ChevronDown,
   Code2,
@@ -15,17 +14,12 @@ import {
   GitBranch,
   Hand,
   History,
-  ListChecks,
   Loader2,
-  Network,
   Plus,
   Radio,
-  SearchCheck,
   Shield,
   SlidersHorizontal,
   Sparkles,
-  Target,
-  Users,
   Wrench,
   X,
   Zap
@@ -40,13 +34,6 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { getLocalPathForFile, hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { useComposerCatalog } from '../hooks/useComposerCatalog'
-import {
-  applyCollaborationModeToPrompt,
-  getCollaborationModesForEngine,
-  resolveCollaborationMode,
-  SINGLE_AGENT_MODE,
-  type CollaborationModeIcon
-} from '../utils/collaborationModes'
 import {
   buildAtMentionItems,
   buildSkillPaletteItems,
@@ -225,8 +212,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const [modeTouched, setModeTouched] = useState(false)
   const [modelTouched, setModelTouched] = useState(false)
   const [quickLaunching, setQuickLaunching] = useState(false)
-  const [quickCollabModeId, setQuickCollabModeId] = useState<string>(SINGLE_AGENT_MODE.id)
-  const [openPopover, setOpenPopover] = useState<'plus' | 'collab' | 'mode' | 'model' | 'project' | null>(null)
+  const [openPopover, setOpenPopover] = useState<'plus' | 'mode' | 'model' | 'project' | null>(null)
   const [pendingImages, setPendingImages] = useState<PendingQuickImage[]>([])
   const [imageDropActive, setImageDropActive] = useState(false)
   const [atToken, setAtToken] = useState<ComposerActiveToken | null>(null)
@@ -300,7 +286,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       setAtToken(null)
       setAtMatches([])
       setOpenPopover(null)
-      setQuickCollabModeId(SINGLE_AGENT_MODE.id)
       setQuickEngine(initialPrefs.engine)
       setQuickMode(initialPrefs.mode)
       return
@@ -831,10 +816,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       setQuickPrompt('')
       setPendingImages([])
       setAtToken(null)
-      const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
-      const basePrompt = text || '请查看附带的图片并给出分析。'
-      const promptToSend = applyCollaborationModeToPrompt(basePrompt, activeQuickCollab)
-      setQuickCollabModeId(SINGLE_AGENT_MODE.id)
+      const promptToSend = text || '请查看附带的图片并给出分析。'
       const ok = await sendPrompt({
         sessionId: created.id,
         text: promptToSend,
@@ -1440,72 +1422,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
             </div>
           )}
 
-          {/* Engine-Native Collaboration Mode Popover (Single Agent / Swarm / Plan / Goal / Boost / Review) */}
-          {openPopover === 'collab' && (() => {
-            const quickCollabOptions = getCollaborationModesForEngine(quickEngine)
-            const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
-            const renderIcon = (icon: CollaborationModeIcon, size = 13) => {
-              switch (icon) {
-                case 'single': return <Bot size={size} />
-                case 'swarm': return <Network size={size} />
-                case 'plan': return <ListChecks size={size} />
-                case 'goal': return <Target size={size} />
-                case 'boost': return <Sparkles size={size} />
-                case 'teamwork': return <Users size={size} />
-                case 'review': return <SearchCheck size={size} />
-              }
-            }
-            return (
-              <div
-                className="composer-picker-popover composer-collab-popover"
-                role="listbox"
-                aria-label="选择新对话协作模式"
-              >
-                <div className="composer-picker-section-title">
-                  {quickEngine === 'agy' ? 'Antigravity 原生模式' : 'Codex 原生模式'}
-                </div>
-                <div className="composer-picker-list">
-                  {quickCollabOptions.map((item) => {
-                    const selected = activeQuickCollab.id === item.id
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        className={`composer-picker-option composer-collab-option${
-                          selected ? ' is-selected' : ''
-                        }`}
-                        onClick={() => {
-                          setQuickCollabModeId(item.id)
-                          setOpenPopover(null)
-                          window.requestAnimationFrame(() => quickTextareaRef.current?.focus())
-                        }}
-                      >
-                        <span className={`composer-collab-option-icon icon-${item.icon}`}>
-                          {renderIcon(item.icon, 13)}
-                        </span>
-                        <div className="composer-picker-option-main">
-                          <div className="composer-picker-option-title">
-                            <span>{item.title}</span>
-                            {item.badge && (
-                              <span className="composer-picker-secondary-badge">{item.badge}</span>
-                            )}
-                          </div>
-                          <div className="composer-picker-option-desc">{item.description}</div>
-                        </div>
-                        {selected && <Check size={13} className="composer-picker-check" />}
-                      </button>
-                    )
-                  })}
-                </div>
-                <div className="composer-picker-footer-hint">
-                  首轮发送自动附带对应指令 · 复用主输入框直接发起
-                </div>
-              </div>
-            )
-          })()}
-
           {/* Upgraded Full-Power Quick Launcher Card */}
           <div
             className={`composer-card quick-launcher-card ${imageDropActive ? 'is-dragging' : ''}`}
@@ -1525,45 +1441,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               addQuickImageFiles(Array.from(e.dataTransfer.files))
             }}
           >
-            {/* Active Native Collaboration Mode Strip (1-line lightweight banner) */}
-            {(() => {
-              const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
-              if (activeQuickCollab.id === SINGLE_AGENT_MODE.id) return null
-              const iconNode =
-                activeQuickCollab.icon === 'swarm' ? <Network size={12} /> :
-                activeQuickCollab.icon === 'plan' ? <ListChecks size={12} /> :
-                activeQuickCollab.icon === 'goal' ? <Target size={12} /> :
-                activeQuickCollab.icon === 'boost' ? <Sparkles size={12} /> :
-                activeQuickCollab.icon === 'teamwork' ? <Users size={12} /> :
-                <SearchCheck size={12} />
-              return (
-                <div className="composer-collab-strip" role="status">
-                  <div className="composer-collab-strip-main">
-                    <span className={`composer-collab-strip-icon icon-${activeQuickCollab.icon}`}>
-                      {iconNode}
-                    </span>
-                    <strong>{activeQuickCollab.title}</strong>
-                    {activeQuickCollab.badge && (
-                      <code className="composer-collab-strip-cmd">{activeQuickCollab.badge}</code>
-                    )}
-                    <span className="composer-collab-strip-desc ellipsis">
-                      {activeQuickCollab.description}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="composer-collab-strip-clear"
-                    title="退出协作模式，恢复单 Agent"
-                    aria-label="退出协作模式"
-                    onClick={() => setQuickCollabModeId(SINGLE_AGENT_MODE.id)}
-                  >
-                    <X size={11} />
-                    <span>退出</span>
-                  </button>
-                </div>
-              )
-            })()}
-
             {/* Referenced @file chips & pending image thumbnails */}
             {(referencedFiles.length > 0 || pendingImages.length > 0) && (
               <div className="quick-context-strip">
@@ -1798,42 +1675,6 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                     className={`composer-picker-chevron${openPopover === 'model' ? ' open' : ''}`}
                   />
                 </button>
-
-                {(() => {
-                  const activeQuickCollab = resolveCollaborationMode(quickEngine, quickCollabModeId)
-                  const isActive = activeQuickCollab.id !== SINGLE_AGENT_MODE.id
-                  const iconNode =
-                    activeQuickCollab.icon === 'single' ? <Bot size={13} /> :
-                    activeQuickCollab.icon === 'swarm' ? <Network size={13} /> :
-                    activeQuickCollab.icon === 'plan' ? <ListChecks size={13} /> :
-                    activeQuickCollab.icon === 'goal' ? <Target size={13} /> :
-                    activeQuickCollab.icon === 'boost' ? <Sparkles size={13} /> :
-                    activeQuickCollab.icon === 'teamwork' ? <Users size={13} /> :
-                    <SearchCheck size={13} />
-                  return (
-                    <button
-                      type="button"
-                      className={`composer-picker-trigger composer-collab-trigger${
-                        isActive ? ' is-active' : ''
-                      }${openPopover === 'collab' ? ' open' : ''}`}
-                      aria-haspopup="listbox"
-                      aria-expanded={openPopover === 'collab'}
-                      title={
-                        isActive
-                          ? `协作模式：${activeQuickCollab.title}（${activeQuickCollab.command}）· 点击切换或退出`
-                          : `协作模式：${activeQuickCollab.title} · 点击切换蜂群、规划等原生模式`
-                      }
-                      onClick={() => setOpenPopover((cur) => (cur === 'collab' ? null : 'collab'))}
-                    >
-                      {iconNode}
-                      <span className="composer-collab-label">{activeQuickCollab.label}</span>
-                      <ChevronDown
-                        size={11}
-                        className={`composer-picker-chevron${openPopover === 'collab' ? ' open' : ''}`}
-                      />
-                    </button>
-                  )
-                })()}
               </div>
 
               <div className="composer-toolbar-right">
