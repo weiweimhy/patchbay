@@ -3672,199 +3672,6 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* Cross-Project Flat Active / Pinned Board (hidden during zero-data cold start) */}
-      {(crossProjectBoard.length > 0 || (projects.length > 0 && sessions.length > 0)) && (
-      <div className={`sidebar-board ${boardCollapsed ? 'is-collapsed' : ''}`}>
-        <button
-          type="button"
-          className="sidebar-board-header"
-          aria-expanded={!boardCollapsed}
-          onClick={toggleBoardCollapsed}
-        >
-          <span className="sidebar-board-title">
-            {boardCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-            <Pin size={11} />
-            <span className="ellipsis">活跃 / PIN 看板</span>
-          </span>
-          <span className="sidebar-board-badges">
-            {boardCounts.waitingApproval > 0 && (
-              <span className="sidebar-alert-pill is-warn" title="等待审批的会话数">
-                {boardCounts.waitingApproval} 审批
-              </span>
-            )}
-            {boardCounts.error > 0 && (
-              <span className="sidebar-alert-pill is-danger" title="运行报错的会话数">
-                {boardCounts.error} 报错
-              </span>
-            )}
-            {boardCollapsed && boardCounts.running > 0 && (
-              <span className="sidebar-alert-pill is-running" title="运行中的会话数">
-                <Loader2 size={10} strokeWidth={2.5} className="spin" aria-hidden="true" />
-                {boardCounts.running} 运行
-              </span>
-            )}
-            {boardCollapsed && boardCounts.unread > 0 && (
-              <span className="sidebar-alert-pill is-unread" title="已完成未读的会话数">
-                <span className="sidebar-alert-pill-dot" aria-hidden="true" />
-                {boardCounts.unread} 未读
-              </span>
-            )}
-            <span className="badge sidebar-count-badge">{crossProjectBoard.length}</span>
-          </span>
-        </button>
-
-        {!boardCollapsed &&
-          (crossProjectBoard.length === 0 ? (
-            <div className="sidebar-board-empty">暂无运行中 / 待审批 / Pin 会话</div>
-          ) : (
-            crossProjectBoard.map((s) => {
-              const proj = projectById.get(s.projectId)
-              const statusVisual = resolveSessionStatusVisual(s)
-              const statusMeta = resolveSessionRowStatusMeta(s)
-              const isRenamingBoard =
-                inlineEdit?.kind === 'session' &&
-                inlineEdit.id === s.id &&
-                inlineEdit.source === 'board'
-              const isEditingBoardTags =
-                inlineEdit?.kind === 'session-tags' &&
-                inlineEdit.id === s.id &&
-                inlineEdit.source === 'board'
-              const isBoardChecked = selectedSessionIds.includes(s.id)
-              return (
-                <React.Fragment key={s.id}>
-                  <div
-                    className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${
-                      isBoardChecked ? 'is-batch-selected' : ''
-                    } ${statusMeta.rowClass}`}
-                    aria-selected={batchMode ? isBoardChecked : undefined}
-                    tabIndex={isRenamingBoard ? -1 : 0}
-                    data-sidebar-nav-row={isRenamingBoard ? undefined : '1'}
-                    data-nav-key={`sess:board:${s.id}`}
-                    onClick={(e) => {
-                      if (isRenamingBoard) return
-                      handleSessionInteraction(s, 'board', {
-                        ctrlOrMeta: e.ctrlKey || e.metaKey,
-                        shift: e.shiftKey
-                      })
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      e.stopPropagation()
-                      openSessionContextMenu(s, 'board', e.clientX, e.clientY)
-                    }}
-                    onKeyDown={(e) =>
-                      handleNavRowKeyDown(e, {
-                        onActivate: () => {
-                          if (batchMode) {
-                            handleSessionInteraction(s, 'board', {
-                              ctrlOrMeta: true,
-                              shift: false
-                            })
-                          } else {
-                            setSelectionAnchorId(s.id)
-                            revealSessionInTree(s, { focusRow: true })
-                            void selectSession(s.id).catch((err) =>
-                              reportActionError('切换会话失败', err)
-                            )
-                          }
-                        },
-                        onToggleSelect: () =>
-                          handleSessionInteraction(s, 'board', { ctrlOrMeta: true, shift: false }),
-                        onShiftMove: (delta) => handleShiftArrowSession(s, 'board', delta),
-                        onRename: () =>
-                          startInlineEdit({ kind: 'session', id: s.id, source: 'board' }, s.title),
-                        onContextMenuAt: (x, y) => openSessionContextMenu(s, 'board', x, y),
-                        onDelete: caps.canDeleteResources
-                          ? () => {
-                              if (
-                                batchMode &&
-                                visibleSelectedSet.has(s.id) &&
-                                visibleSelectedIds.length > 0
-                              ) {
-                                void handleConfirmBatchDelete()
-                              } else {
-                                void handleConfirmDeleteSession(s)
-                              }
-                            }
-                          : undefined
-                      })
-                    }
-                  >
-                    {batchMode && (
-                      <input
-                        type="checkbox"
-                        className="sidebar-session-checkbox"
-                        tabIndex={-1}
-                        checked={isBoardChecked}
-                        onChange={() => {}}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleSessionInteraction(s, 'board', {
-                            ctrlOrMeta: e.ctrlKey || e.metaKey,
-                            shift: e.shiftKey,
-                            fromCheckbox: true
-                          })
-                        }}
-                      />
-                    )}
-                    {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
-                    <span className="board-proj-pill" title={proj?.rootPath}>
-                      {proj?.name ?? '项目'}
-                    </span>
-                    {isRenamingBoard ? (
-                      renderInlineRenameInput('重命名看板会话')
-                    ) : (
-                      <span
-                        className="ellipsis board-session-title"
-                        title={formatSidebarSessionTooltip(
-                          s,
-                          s.engine === 'agy' ? 'AGY' : 'CDX'
-                        )}
-                      >
-                        {s.title}
-                      </span>
-                    )}
-                    {!isRenamingBoard && statusMeta.badgeText && (
-                      <span
-                        className={`sidebar-status-tag ${statusMeta.badgeClass}`}
-                        title={statusMeta.label}
-                      >
-                        {statusMeta.badgeText}
-                      </span>
-                    )}
-                    {!isRenamingBoard && s.pinned && (
-                      <span className="row-pin-indicator" title="已固定到看板">
-                        <Pin size={11} fill="currentColor" />
-                      </span>
-                    )}
-                    {!isRenamingBoard && s.pinned && (
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className="icon-btn icon-btn-sm is-pinned-action"
-                          title="取消置顶（移出看板）"
-                          aria-label="取消置顶"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void updateSession(s.id, { pinned: false }).catch((err) =>
-                              reportActionError('取消置顶失败', err)
-                            )
-                          }}
-                        >
-                          <PinOff size={12} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  {isEditingBoardTags && renderInlineTagEditor(s)}
-                </React.Fragment>
-              )
-            })
-          ))}
-      </div>
-      )}
-
       {/* Fixed Custom Order Project Tree (Single-Layer Project Groups) */}
       <div
         className="scroll-area sidebar-tree-scroll"
@@ -4744,6 +4551,217 @@ export const LeftSidebar: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Bottom-Docked Cross-Project Active / Pinned Board (placed below batch dock & above footer to prevent top layout shift) */}
+      {(crossProjectBoard.length > 0 || (projects.length > 0 && sessions.length > 0)) && (() => {
+        const isBoardEmpty = crossProjectBoard.length === 0
+        const isBoardCompact = boardCollapsed || isBoardEmpty
+        return (
+          <div
+            className={`sidebar-board ${isBoardCompact ? 'is-collapsed' : ''} ${
+              isBoardEmpty ? 'is-empty' : ''
+            }`}
+          >
+            <button
+              type="button"
+              className="sidebar-board-header"
+              aria-expanded={!isBoardCompact}
+              disabled={isBoardEmpty}
+              title={
+                isBoardEmpty
+                  ? '暂无运行中 / 待审批 / Pin 会话'
+                  : boardCollapsed
+                    ? '展开活跃 / PIN 看板'
+                    : '折叠活跃 / PIN 看板'
+              }
+              onClick={toggleBoardCollapsed}
+            >
+              <span className="sidebar-board-title">
+                {isBoardCompact ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                <Pin size={11} />
+                <span className="ellipsis">活跃 / PIN 看板</span>
+              </span>
+              <span className="sidebar-board-badges">
+                {boardCounts.waitingApproval > 0 && (
+                  <span className="sidebar-alert-pill is-warn" title="等待审批的会话数">
+                    {boardCounts.waitingApproval} 审批
+                  </span>
+                )}
+                {boardCounts.error > 0 && (
+                  <span className="sidebar-alert-pill is-danger" title="运行报错的会话数">
+                    {boardCounts.error} 报错
+                  </span>
+                )}
+                {boardCollapsed && boardCounts.running > 0 && (
+                  <span className="sidebar-alert-pill is-running" title="运行中的会话数">
+                    <Loader2 size={10} strokeWidth={2.5} className="spin" aria-hidden="true" />
+                    {boardCounts.running} 运行
+                  </span>
+                )}
+                {boardCollapsed && boardCounts.unread > 0 && (
+                  <span className="sidebar-alert-pill is-unread" title="已完成未读的会话数">
+                    <span className="sidebar-alert-pill-dot" aria-hidden="true" />
+                    {boardCounts.unread} 未读
+                  </span>
+                )}
+                <span className="badge sidebar-count-badge">{crossProjectBoard.length}</span>
+              </span>
+            </button>
+
+            {!isBoardCompact &&
+              crossProjectBoard.map((s) => {
+                const proj = projectById.get(s.projectId)
+                const statusVisual = resolveSessionStatusVisual(s)
+                const statusMeta = resolveSessionRowStatusMeta(s)
+                const isRenamingBoard =
+                  inlineEdit?.kind === 'session' &&
+                  inlineEdit.id === s.id &&
+                  inlineEdit.source === 'board'
+                const isEditingBoardTags =
+                  inlineEdit?.kind === 'session-tags' &&
+                  inlineEdit.id === s.id &&
+                  inlineEdit.source === 'board'
+                const isBoardChecked = selectedSessionIds.includes(s.id)
+                return (
+                  <React.Fragment key={s.id}>
+                    <div
+                      className={`board-item ${s.id === activeSessionId ? 'active' : ''} ${
+                        isBoardChecked ? 'is-batch-selected' : ''
+                      } ${statusMeta.rowClass}`}
+                      aria-selected={batchMode ? isBoardChecked : undefined}
+                      tabIndex={isRenamingBoard ? -1 : 0}
+                      data-sidebar-nav-row={isRenamingBoard ? undefined : '1'}
+                      data-nav-key={`sess:board:${s.id}`}
+                      onClick={(e) => {
+                        if (isRenamingBoard) return
+                        handleSessionInteraction(s, 'board', {
+                          ctrlOrMeta: e.ctrlKey || e.metaKey,
+                          shift: e.shiftKey
+                        })
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        openSessionContextMenu(s, 'board', e.clientX, e.clientY)
+                      }}
+                      onKeyDown={(e) =>
+                        handleNavRowKeyDown(e, {
+                          onActivate: () => {
+                            if (batchMode) {
+                              handleSessionInteraction(s, 'board', {
+                                ctrlOrMeta: true,
+                                shift: false
+                              })
+                            } else {
+                              setSelectionAnchorId(s.id)
+                              revealSessionInTree(s, { focusRow: true })
+                              void selectSession(s.id).catch((err) =>
+                                reportActionError('切换会话失败', err)
+                              )
+                            }
+                          },
+                          onToggleSelect: () =>
+                            handleSessionInteraction(s, 'board', {
+                              ctrlOrMeta: true,
+                              shift: false
+                            }),
+                          onShiftMove: (delta) => handleShiftArrowSession(s, 'board', delta),
+                          onRename: () =>
+                            startInlineEdit(
+                              { kind: 'session', id: s.id, source: 'board' },
+                              s.title
+                            ),
+                          onContextMenuAt: (x, y) => openSessionContextMenu(s, 'board', x, y),
+                          onDelete: caps.canDeleteResources
+                            ? () => {
+                                if (
+                                  batchMode &&
+                                  visibleSelectedSet.has(s.id) &&
+                                  visibleSelectedIds.length > 0
+                                ) {
+                                  void handleConfirmBatchDelete()
+                                } else {
+                                  void handleConfirmDeleteSession(s)
+                                }
+                              }
+                            : undefined
+                        })
+                      }
+                    >
+                      {batchMode && (
+                        <input
+                          type="checkbox"
+                          className="sidebar-session-checkbox"
+                          tabIndex={-1}
+                          checked={isBoardChecked}
+                          onChange={() => {}}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleSessionInteraction(s, 'board', {
+                              ctrlOrMeta: e.ctrlKey || e.metaKey,
+                              shift: e.shiftKey,
+                              fromCheckbox: true
+                            })
+                          }}
+                        />
+                      )}
+                      {renderStatusIndicator(statusVisual.dotClass, statusVisual.label)}
+                      <span className="board-proj-pill" title={proj?.rootPath}>
+                        {proj?.name ?? '项目'}
+                      </span>
+                      {isRenamingBoard ? (
+                        renderInlineRenameInput('重命名看板会话')
+                      ) : (
+                        <span
+                          className="ellipsis board-session-title"
+                          title={formatSidebarSessionTooltip(
+                            s,
+                            s.engine === 'agy' ? 'AGY' : 'CDX'
+                          )}
+                        >
+                          {s.title}
+                        </span>
+                      )}
+                      {!isRenamingBoard && statusMeta.badgeText && (
+                        <span
+                          className={`sidebar-status-tag ${statusMeta.badgeClass}`}
+                          title={statusMeta.label}
+                        >
+                          {statusMeta.badgeText}
+                        </span>
+                      )}
+                      {!isRenamingBoard && s.pinned && (
+                        <span className="row-pin-indicator" title="已固定到看板">
+                          <Pin size={11} fill="currentColor" />
+                        </span>
+                      )}
+                      {!isRenamingBoard && s.pinned && (
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            className="icon-btn icon-btn-sm is-pinned-action"
+                            title="取消置顶（移出看板）"
+                            aria-label="取消置顶"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void updateSession(s.id, { pinned: false }).catch((err) =>
+                                reportActionError('取消置顶失败', err)
+                              )
+                            }}
+                          >
+                            <PinOff size={12} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {isEditingBoardTags && renderInlineTagEditor(s)}
+                  </React.Fragment>
+                )
+              })}
+          </div>
+        )
+      })()}
 
       {/* Footer actions */}
       <div className="sidebar-footer">

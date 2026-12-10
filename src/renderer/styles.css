@@ -1651,7 +1651,8 @@ input[type='checkbox'] {
 
 .sidebar-board {
   padding: 0 10px 8px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-0);
   max-height: 196px;
   overflow-y: auto;
   flex-shrink: 0;
@@ -1668,7 +1669,7 @@ input[type='checkbox'] {
   top: 0;
   z-index: 2;
   width: 100%;
-  padding: 8px 2px 6px;
+  padding: 7px 2px 6px;
   margin-bottom: 2px;
   border: none;
   background: var(--bg-0);
@@ -1683,8 +1684,13 @@ input[type='checkbox'] {
 }
 
 .sidebar-board.is-collapsed .sidebar-board-header {
-  padding-bottom: 8px;
+  padding: 7px 2px;
   margin-bottom: 0;
+}
+
+.sidebar-board.is-empty .sidebar-board-header:disabled {
+  opacity: 0.85;
+  cursor: default;
 }
 
 .sidebar-board-header:hover:not(:disabled) {
