@@ -1174,3 +1174,74 @@ export interface SessionMessageSearchResult {
   skippedCorruptSessions: number
   durationMs: number
 }
+
+// ---------------- Subagent Activity Inspector ----------------
+
+export type SubagentStatus = 'starting' | 'running' | 'completed' | 'error' | 'interrupted'
+
+export interface SubagentToolEntry {
+  callId: string
+  name: string
+  argsPreview: string
+  outputPreview?: string
+  status: 'running' | 'done' | 'error'
+}
+
+export interface SubagentUsageSummary {
+  inputTokens: number
+  cachedReadTokens: number
+  outputTokens: number
+  totalTokens: number
+}
+
+export type SubagentTimelineKind =
+  | 'task'
+  | 'step'
+  | 'message'
+  | 'report'
+  | 'system'
+  | 'error'
+
+export interface SubagentTimelineEntry {
+  id: string
+  stepIndex: number
+  kind: SubagentTimelineKind
+  timestamp: number
+  status?: 'running' | 'done' | 'error'
+  title?: string
+  model?: string
+  thinking?: string
+  text?: string
+  toolCalls?: SubagentToolEntry[]
+  tokens?: SubagentUsageSummary
+}
+
+export interface SubagentWorkItem {
+  id: string
+  callId?: string
+  engine: EngineId
+  role: string
+  typeName?: string
+  model?: string
+  workspace?: string
+  promptPreview?: string
+  prompt?: string
+  status: SubagentStatus
+  startedAt: number
+  updatedAt: number
+  completedAt?: number | null
+  currentActivity?: string
+  stepCount: number
+  toolCallCount: number
+  usage?: SubagentUsageSummary
+  finalReport?: string
+  entries: SubagentTimelineEntry[]
+  truncatedEntries?: boolean
+}
+
+export interface SessionSubagentsSnapshot {
+  sessionId: string
+  engine: EngineId
+  subagents: SubagentWorkItem[]
+  updatedAt: number
+}

@@ -386,6 +386,8 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     )
   getSessionLineage = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionLineage']>>('getSessionLineage', sessionId)
+  getSessionSubagents = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getSessionSubagents']>>('getSessionSubagents', sessionId)
 
   listGlobalPlugins = () =>
     invoke<ReturnType<IPatchbayTransport['listGlobalPlugins']>>('listGlobalPlugins')

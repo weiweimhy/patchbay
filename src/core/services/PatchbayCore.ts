@@ -93,10 +93,12 @@ import type {
   SessionRecoverableError,
   SessionRuntimeInfo,
   SessionRuntimeState,
+  SessionSubagentsSnapshot,
   SessionUsageSummary,
   StagedAttachment,
   SteerTurnInput,
   SteerTurnResult,
+  SubagentWorkItem,
   SwitchSessionEngineInput,
   SwitchSessionEngineResult,
   TerminalTabInfo,
@@ -158,6 +160,7 @@ import { ComposerCatalogService } from './ComposerCatalogService'
 import { normalizePinnedSkillBinding, SessionMessageStore } from './SessionMessageStore'
 import { SessionSearchService } from './SessionSearchService'
 import { TurnWatchdog } from './TurnWatchdog'
+import { SubagentInspectorService } from './SubagentInspectorService'
 
 export interface PatchbayCoreOptions {
   gatewayStaticDir?: string | null
@@ -176,6 +179,7 @@ export interface PatchbayCoreOptions {
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
+  subagentInspectorService?: SubagentInspectorService
 }
 
 const COLD_START_INTERRUPTED_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -344,6 +348,7 @@ export class PatchbayCore {
   public readonly backup: DataBackupService
   public readonly cliHistoryImport: CliHistoryImportService
   public readonly hostMcp: PatchbayHostMcpServer
+  public readonly subagentInspector: SubagentInspectorService
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
@@ -449,6 +454,7 @@ export class PatchbayCore {
     this.ttl = new TtlCleanupService(this.paths, this.repo)
     this.messageStore = new SessionMessageStore(this.paths)
     this.sessionSearch = new SessionSearchService(this.paths, this.repo)
+    this.subagentInspector = options?.subagentInspectorService ?? new SubagentInspectorService({ now: options?.now })
     this.events = new EventRingBuffer(500)
     this.handoffs = new HandoffStore(this.paths)
     this.handoffPack = new HandoffPackService({
@@ -3465,6 +3471,63 @@ export class PatchbayCore {
 
   getSessionLineage(sessionId: string): SessionLineage {
     return this.handoffPack.getSessionLineage(sessionId)
+  }
+
+  async getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot> {
+    const session = this.repo.getSession(sessionId)
+    if (!session) {
+      return {
+        sessionId,
+        engine: 'agy',
+        subagents: [],
+        updatedAt: Date.now()
+      }
+    }
+
+    const sessionToolCalls: Array<import('@shared/types').ChatToolCallItem & { createdAt?: number }> = []
+    const seenCallIds = new Set<string>()
+
+    try {
+      const persisted = this.messageStore.readMessages(sessionId)
+      for (const msg of persisted) {
+        if (!msg.toolCalls || msg.toolCalls.length === 0) continue
+        for (const tc of msg.toolCalls) {
+          if (seenCallIds.has(tc.callId)) continue
+          seenCallIds.add(tc.callId)
+          sessionToolCalls.push({ ...tc, createdAt: msg.createdAt })
+        }
+      }
+    } catch {
+      // Fall back to active turn tool calls if persisted messages are unreadable
+    }
+
+    const activeTurn = this.activeTurns.get(sessionId)
+    if (activeTurn && activeTurn.toolCalls.length > 0) {
+      for (const tc of activeTurn.toolCalls) {
+        const existingIdx = sessionToolCalls.findIndex((item) => item.callId === tc.callId)
+        if (existingIdx >= 0) {
+          sessionToolCalls[existingIdx] = { ...tc, createdAt: activeTurn.startedAt }
+        } else {
+          seenCallIds.add(tc.callId)
+          sessionToolCalls.push({ ...tc, createdAt: activeTurn.startedAt })
+        }
+      }
+    }
+
+    const codexAdapter = this.adapters.codex as {
+      getTrackedSubagents?: (id: string) => SubagentWorkItem[]
+    }
+    const liveCodexSubagents =
+      session.engine === 'codex' ? codexAdapter.getTrackedSubagents?.(sessionId) : undefined
+
+    return this.subagentInspector.inspectSessionSubagents({
+      sessionId,
+      engine: session.engine,
+      externalSessionId: session.externalSessionId,
+      isSessionRunning: Boolean(activeTurn) || session.status === 'running',
+      sessionToolCalls,
+      liveCodexSubagents
+    })
   }
 
   // ---------------- Global Plugins (P2.3a) ----------------

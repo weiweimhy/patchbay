@@ -11,7 +11,7 @@ const readOnly = new Set([
   'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
   'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats',
-  'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage',
+  'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage', 'getSessionSubagents',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
 ])

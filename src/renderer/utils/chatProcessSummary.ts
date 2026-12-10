@@ -93,7 +93,7 @@ function tryParseArgsObject(argsPreview: string): Record<string, unknown> | null
 
   const fallback: Record<string, unknown> = {}
   const stringFieldPattern =
-    /"(toolSummary|CommandLine|command|cmd|Path|path|file_path|filePath|TargetFile|Query|query|pattern|Pattern)"\s*:\s*"((?:\\.|[^"\\])*)"/g
+    /"(toolSummary|CommandLine|command|cmd|Path|path|file_path|filePath|TargetFile|Query|query|pattern|Pattern|Role|TypeName|Model|tool|agentPath|kind)"\s*:\s*"((?:\\.|[^"\\])*)"/g
   let match: RegExpExecArray | null
   while ((match = stringFieldPattern.exec(trimmed)) !== null) {
     try {
@@ -149,6 +149,66 @@ export function summarizeToolCall(tc: ChatToolCallItem): ToolCallSummary {
 
   let title = rawName
   let detail: string | null = null
+
+  const lowerName = rawName.toLowerCase()
+  if (
+    lowerName === 'invoke_subagent' ||
+    lowerName === 'run invoke_subagent' ||
+    lowerName.endsWith(' invoke_subagent')
+  ) {
+    title = '启动子 Agent'
+    const role = parsedArgs ? readStringField(parsedArgs, ['Role', 'role']) : null
+    const typeName = parsedArgs ? readStringField(parsedArgs, ['TypeName', 'typeName']) : null
+    const model = parsedArgs ? readStringField(parsedArgs, ['Model', 'model']) : null
+    const parts: string[] = []
+    if (role) parts.push(role)
+    if (typeName && typeName !== role) parts.push(typeName)
+    if (model && model !== 'inherit') parts.push(model)
+    detail = parts.length > 0 ? parts.join(' · ') : null
+    return {
+      title,
+      detail: detail ? truncateText(detail, DEFAULT_DETAIL_CHARS) : null,
+      hasPayload,
+      outputLineCount
+    }
+  }
+
+  if (lowerName.startsWith('collabagenttoolcall')) {
+    const collabTool =
+      rawName.includes(':')
+        ? rawName.slice(rawName.indexOf(':') + 1).trim()
+        : parsedArgs
+          ? readStringField(parsedArgs, ['tool'])
+          : null
+    title = collabTool === 'spawnAgent' ? '启动子 Agent' : '子 Agent 协作'
+    const model = parsedArgs ? readStringField(parsedArgs, ['model']) : null
+    const prompt = parsedArgs ? readStringField(parsedArgs, ['prompt']) : null
+    const parts: string[] = []
+    if (collabTool && collabTool !== 'spawnAgent') parts.push(collabTool)
+    if (model) parts.push(model)
+    if (prompt) parts.push(collapseWhitespace(prompt))
+    detail = parts.length > 0 ? parts.join(' · ') : null
+    return {
+      title,
+      detail: detail ? truncateText(detail, DEFAULT_DETAIL_CHARS) : null,
+      hasPayload,
+      outputLineCount
+    }
+  }
+
+  if (lowerName === 'subagentactivity') {
+    title = '子 Agent 动态'
+    const kind = parsedArgs ? readStringField(parsedArgs, ['kind']) : null
+    const agentPath = parsedArgs ? readStringField(parsedArgs, ['agentPath']) : null
+    const parts = [kind, agentPath].filter((v): v is string => Boolean(v))
+    detail = parts.length > 0 ? parts.join(' · ') : null
+    return {
+      title,
+      detail: detail ? truncateText(detail, DEFAULT_DETAIL_CHARS) : null,
+      hasPayload,
+      outputLineCount
+    }
+  }
 
   // Handle "File /D:/.../SettingsModal.tsx" style names emitted by ACP/CLI adapters
   const filePrefixMatch = rawName.match(/^File\s+(.+)$/i)

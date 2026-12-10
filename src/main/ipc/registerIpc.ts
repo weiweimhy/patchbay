@@ -117,6 +117,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'switchSessionEngine',
   'forkSessionFromMessage',
   'getSessionLineage',
+  'getSessionSubagents',
   'listGlobalPlugins',
   'createGlobalPlugin',
   'updateGlobalPlugin',

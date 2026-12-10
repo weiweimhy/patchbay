@@ -73,6 +73,7 @@ import type {
   SessionMessageSearchResult,
   SessionRuntimeInfo,
   SessionRuntimeState,
+  SessionSubagentsSnapshot,
   SessionUsageSummary,
   StagedAttachment,
   SteerTurnInput,
@@ -378,6 +379,7 @@ export interface IPatchbayTransport {
   switchSessionEngine(input: SwitchSessionEngineInput): Promise<SwitchSessionEngineResult>
   forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult>
   getSessionLineage(sessionId: string): Promise<SessionLineage>
+  getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot>
 
   // Global Plugin Dock (P2.3a / P2.3b)
   listGlobalPlugins(): Promise<GlobalPlugin[]>

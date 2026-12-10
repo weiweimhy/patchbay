@@ -574,6 +574,28 @@ const THOUGHT_CONFIG_KEYS = new Set([
   'thinkingbudget'
 ])
 
+function extractAgyToolCallContentText(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length === 0) return undefined
+  const parts: string[] = []
+  for (const item of content) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim()
+      if (trimmed) parts.push(trimmed)
+      continue
+    }
+    const rec = asRecord(item)
+    if (typeof rec.text === 'string' && rec.text.trim()) {
+      parts.push(rec.text.trim())
+      continue
+    }
+    const nested = asRecord(rec.content)
+    if (typeof nested.text === 'string' && nested.text.trim()) {
+      parts.push(nested.text.trim())
+    }
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined
+}
+
 function collectConfigOptionValues(rawOptions: unknown, out: string[]): void {
   if (!Array.isArray(rawOptions)) return
   for (const item of rawOptions) {
@@ -2519,12 +2541,15 @@ export class AgyAcpAdapter implements IAgentAdapter {
             : typeof update.rawInput === 'string'
               ? update.rawInput
               : JSON.stringify(update.rawInput) ?? ''
-        const output =
+        const rawOutputText =
           update.rawOutput == null
             ? undefined
             : typeof update.rawOutput === 'string'
               ? update.rawOutput
               : JSON.stringify(update.rawOutput)
+        const contentOutputText =
+          rawOutputText === undefined ? extractAgyToolCallContentText(update.content) : undefined
+        const output = rawOutputText ?? contentOutputText
         const mutationCache = (runtime.toolMutations ??= new Map<string, ToolMutationScope>())
         const prevMutation = mutationCache.get(callId)
         const nextMutation = classifyAgyToolCall(update, { hasExisting: prevMutation !== undefined })

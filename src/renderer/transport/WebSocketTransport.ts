@@ -1589,6 +1589,11 @@ export class WebSocketTransport implements IPatchbayTransport {
       'getSessionLineage',
       sessionId
     )
+  getSessionSubagents = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionSubagents']>>>(
+      'getSessionSubagents',
+      sessionId
+    )
 
   listGlobalPlugins = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listGlobalPlugins']>>>('listGlobalPlugins')
