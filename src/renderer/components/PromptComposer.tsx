@@ -12,7 +12,6 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
-  CornerDownLeft,
   CornerDownRight,
   CornerUpLeft,
   Download,
@@ -68,7 +67,6 @@ import type {
   SessionUsageSummary,
   StagedAttachment
 } from '@shared/types'
-import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -888,9 +886,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(readSendOnEnterPref)
   const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>(readRunningSendModePref)
   const settingsSendOnEnter = useWorkspaceStore((s) => s.settings?.chatBehavior?.sendOnEnter)
-  const settingsChatBehavior = useWorkspaceStore((s) => s.settings?.chatBehavior)
-  const updateSettings = useWorkspaceStore((s) => s.updateSettings)
-  const caps = useRemoteCapabilities()
 
   useEffect(() => {
     if (typeof settingsSendOnEnter !== 'boolean') return
@@ -1699,26 +1694,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     : canUseSteerAction
       ? 'steer'
       : 'enqueue'
-
-  const toggleSendOnEnter = () => {
-    setSendOnEnter((prev) => {
-      const next = !prev
-      try {
-        window.localStorage.setItem(SEND_KEY_PREF_STORAGE, next ? '1' : '0')
-      } catch {
-        // ignore storage errors
-      }
-      if (caps.canModifyHostSettings && settingsChatBehavior) {
-        void updateSettings({
-          chatBehavior: {
-            ...settingsChatBehavior,
-            sendOnEnter: next
-          }
-        }).catch(() => {})
-      }
-      return next
-    })
-  }
 
   const dispatchSteerOrSlashQueue = useCallback(() => {
     if (parseQueuedSlashCommand(value) && canUseEnqueueAction) {
@@ -4393,20 +4368,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   <span>暂存</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                className="composer-hint-btn"
-                title={
-                  sendOnEnter
-                    ? 'Enter 发送 · Shift+Enter 换行（点击切换为 Ctrl+Enter 发送）'
-                    : 'Ctrl+Enter 发送 · Enter 换行（点击切换为 Enter 发送）'
-                }
-                onClick={toggleSendOnEnter}
-              >
-                <CornerDownLeft size={11} />
-                <span>{sendOnEnter ? 'Enter' : 'Ctrl+↵'}</span>
-              </button>
 
               {isSending ? (
                 <div className="composer-running-actions">
