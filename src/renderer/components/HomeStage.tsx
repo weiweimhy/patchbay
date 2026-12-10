@@ -66,6 +66,7 @@ import {
   formatHandoffBytes,
   MAX_IMAGE_ATTACHMENT_BYTES,
   removeReferencedFileFromText,
+  removeSlashTokenFromText,
   validateImageAttachments
 } from '../utils/composerHelpers'
 import { primeSessionAttachmentPreview } from '../utils/attachmentPreviewCache'
@@ -689,9 +690,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
         })
         return
       }
-      const before = quickPrompt.slice(0, atToken.start)
-      const after = quickPrompt.slice(atToken.end).replace(/^[ \t]/, '')
-      const cleaned = `${before}${after}`.replace(/^[ \t]+/, '')
+      const cleaned =
+        atToken.kind === '/'
+          ? removeSlashTokenFromText(quickPrompt, atToken.start, atToken.end)
+          : quickPrompt
       setAtToken(null)
       switch (item.workbenchCommandId) {
         case 'readonly':

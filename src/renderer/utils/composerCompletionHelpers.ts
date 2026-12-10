@@ -40,14 +40,12 @@ export function detectComposerToken(text: string, caret: number): ComposerActive
     return { kind: '$', start, end: safeCaret, query }
   }
 
-  // 3. /slash command when there is no preceding non-whitespace text before this token
+  // 3. /slash command anywhere after whitespace or start
   const slashMatch = before.match(/(?:^|\s)\/([^\s/]*)$/)
   if (slashMatch) {
     const query = slashMatch[1] ?? ''
     const start = safeCaret - query.length - 1
-    if (text.slice(0, start).trim().length === 0) {
-      return { kind: '/', start, end: safeCaret, query }
-    }
+    return { kind: '/', start, end: safeCaret, query }
   }
 
   return null
@@ -63,37 +61,11 @@ export function prepareTriggerInsertion(
   trigger: ComposerTriggerKind
 ): { nextText: string; nextCaret: number; token: ComposerActiveToken } {
   const safeCaret = Math.max(0, Math.min(caret, text.length))
-
-  if (trigger === '/') {
-    // Slash commands only trigger at the start of the prompt; preserve any existing draft after it
-    const trimmedLeading = text.replace(/^[ \t]+/, '')
-    if (!trimmedLeading) {
-      return {
-        nextText: '/',
-        nextCaret: 1,
-        token: { kind: '/', start: 0, end: 1, query: '' }
-      }
-    }
-    if (trimmedLeading.startsWith('/')) {
-      const firstSpace = trimmedLeading.search(/\s/)
-      const end = firstSpace >= 0 ? firstSpace : trimmedLeading.length
-      return {
-        nextText: trimmedLeading,
-        nextCaret: end,
-        token: { kind: '/', start: 0, end, query: trimmedLeading.slice(1, end) }
-      }
-    }
-    const nextText = `/ ${trimmedLeading}`
-    return {
-      nextText,
-      nextCaret: 1,
-      token: { kind: '/', start: 0, end: 1, query: '' }
-    }
-  }
-
   const needsSpaceBefore = safeCaret > 0 && !/\s/.test(text[safeCaret - 1] ?? '')
+  const needsSpaceAfter = safeCaret < text.length && !/\s/.test(text[safeCaret] ?? '')
   const snippet = needsSpaceBefore ? ` ${trigger}` : trigger
-  const nextText = text.slice(0, safeCaret) + snippet + text.slice(safeCaret)
+  const suffix = needsSpaceAfter ? ' ' : ''
+  const nextText = text.slice(0, safeCaret) + snippet + suffix + text.slice(safeCaret)
   const nextCaret = safeCaret + snippet.length
   return {
     nextText,

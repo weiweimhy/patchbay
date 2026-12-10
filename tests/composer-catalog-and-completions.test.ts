@@ -146,39 +146,77 @@ description: >-
 })
 
 describe('composerCompletionHelpers', () => {
-  it('detects @, /, and $ tokens cleanly without false positives on mid-line slashes', () => {
+  it('detects @, /, and $ tokens at start or after whitespace without false positives when attached to text', () => {
+    expect(detectComposerToken('@src/comp', 9)).toEqual({
+      kind: '@',
+      start: 0,
+      end: 9,
+      query: 'src/comp'
+    })
     expect(detectComposerToken('check @src/comp', 15)).toEqual({
       kind: '@',
       start: 6,
       end: 15,
       query: 'src/comp'
     })
+    // Attached @ (e.g. email or no preceding space) must not trigger
+    expect(detectComposerToken('user@example.com', 16)).toBeNull()
+    expect(detectComposerToken('请查看@file', 8)).toBeNull()
+
     expect(detectComposerToken('use $code-rev', 13)).toEqual({
       kind: '$',
       start: 4,
       end: 13,
       query: 'code-rev'
     })
+
+    // Slash at start, after space, and after newline
     expect(detectComposerToken('/plan', 5)).toEqual({
       kind: '/',
       start: 0,
       end: 5,
       query: 'plan'
     })
-    // URLs / paths after other text must not trigger `/`
+    expect(detectComposerToken('请帮我用 /plan 规划', 10)).toEqual({
+      kind: '/',
+      start: 5,
+      end: 10,
+      query: 'plan'
+    })
+    expect(detectComposerToken('第一行\n/compact', 12)).toEqual({
+      kind: '/',
+      start: 4,
+      end: 12,
+      query: 'compact'
+    })
+    // Attached / (URLs, paths, no preceding space) must not trigger
     expect(detectComposerToken('see https://example.com/foo', 27)).toBeNull()
+    expect(detectComposerToken('check src/app', 13)).toBeNull()
+    expect(detectComposerToken('请帮我/plan', 8)).toBeNull()
+    // Multi-segment absolute paths stop triggering once a second `/` is typed
+    expect(detectComposerToken('open /usr/bin', 13)).toBeNull()
   })
 
-  it('prepareTriggerInsertion preserves existing draft when opening / menu', () => {
-    const res = prepareTriggerInsertion('refactor composer', 17, '/')
-    expect(res.nextText).toBe('/ refactor composer')
-    expect(res.nextCaret).toBe(1)
-    expect(res.token).toEqual({ kind: '/', start: 0, end: 1, query: '' })
+  it('prepareTriggerInsertion inserts /, @, $ at caret with spacing when needed', () => {
+    const resAtEnd = prepareTriggerInsertion('refactor composer', 17, '/')
+    expect(resAtEnd.nextText).toBe('refactor composer /')
+    expect(resAtEnd.nextCaret).toBe(19)
+    expect(resAtEnd.token).toEqual({ kind: '/', start: 18, end: 19, query: '' })
+
+    const resAtStart = prepareTriggerInsertion('refactor composer', 0, '/')
+    expect(resAtStart.nextText).toBe('/ refactor composer')
+    expect(resAtStart.nextCaret).toBe(1)
+    expect(resAtStart.token).toEqual({ kind: '/', start: 0, end: 1, query: '' })
 
     const atRes = prepareTriggerInsertion('inspect', 7, '@')
     expect(atRes.nextText).toBe('inspect @')
     expect(atRes.nextCaret).toBe(9)
     expect(atRes.token).toEqual({ kind: '@', start: 8, end: 9, query: '' })
+
+    const midRes = prepareTriggerInsertion('ab', 1, '@')
+    expect(midRes.nextText).toBe('a @ b')
+    expect(midRes.nextCaret).toBe(3)
+    expect(midRes.token).toEqual({ kind: '@', start: 2, end: 3, query: '' })
   })
 
   it('builds rich categorized @ mentions with VCS batch, open tabs, rules, folders, and skills', () => {
