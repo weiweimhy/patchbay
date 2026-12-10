@@ -231,14 +231,44 @@ export function sortProjectsByOrder<T extends Pick<Project, 'sortOrder' | 'creat
   return [...projects].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
 }
 
+export interface SessionGroupArchiveEligibility {
+  unarchivedCount: number
+  archivedCount: number
+  canArchive: boolean
+}
+
+export function getSessionGroupArchiveEligibility(
+  groupId: string,
+  sessions: ReadonlyArray<Pick<Session, 'groupId' | 'archivedAt'>>
+): SessionGroupArchiveEligibility {
+  let unarchivedCount = 0
+  let archivedCount = 0
+  for (const s of sessions) {
+    if (s.groupId !== groupId) continue
+    if (s.archivedAt === null) unarchivedCount += 1
+    else archivedCount += 1
+  }
+  return {
+    unarchivedCount,
+    archivedCount,
+    canArchive: unarchivedCount === 0
+  }
+}
+
 export function sortSessionGroupsByOrder<
-  T extends Pick<SessionGroup, 'sortOrder' | 'createdAt'> & { id?: string }
+  T extends Pick<SessionGroup, 'sortOrder' | 'createdAt'> & {
+    id?: string
+    archivedAt?: number | null
+  }
 >(
   sessionGroups: ReadonlyArray<T>,
   pinnedGroupIds?: ReadonlySet<string> | ReadonlyArray<string> | null
 ): T[] {
   const pinnedSet = toPinnedGroupIdSet(pinnedGroupIds)
   return [...sessionGroups].sort((a, b) => {
+    const aArchived = a.archivedAt != null ? 1 : 0
+    const bArchived = b.archivedAt != null ? 1 : 0
+    if (aArchived !== bArchived) return aArchived - bArchived
     if (pinnedSet && a.id && b.id) {
       const aPinned = pinnedSet.has(a.id) ? 0 : 1
       const bPinned = pinnedSet.has(b.id) ? 0 : 1
@@ -268,7 +298,9 @@ export interface BatchMoveTargetGroupsResult {
  * - Single-project selection strictly lists that project's session groups sorted by sortOrder.
  */
 export function resolveBatchMoveTargetGroups(
-  selectedSessions: ReadonlyArray<Pick<Session, 'id' | 'projectId'>>,
+  selectedSessions: ReadonlyArray<
+    Pick<Session, 'id' | 'projectId'> & { archivedAt?: number | null }
+  >,
   sessionGroups: ReadonlyArray<SessionGroup>
 ): BatchMoveTargetGroupsResult {
   if (selectedSessions.length === 0) {
@@ -282,14 +314,20 @@ export function resolveBatchMoveTargetGroups(
   }
 
   const projectIds = new Set<string>()
+  let hasUnarchived = false
   for (const s of selectedSessions) {
     projectIds.add(s.projectId)
+    if (s.archivedAt == null) {
+      hasUnarchived = true
+    }
   }
 
   if (projectIds.size === 1) {
     const projectId = [...projectIds][0]
     const groups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === projectId)
+      sessionGroups.filter(
+        (g) => g.projectId === projectId && (!hasUnarchived || g.archivedAt === null)
+      )
     )
     return {
       isSingleProject: true,
@@ -533,7 +571,11 @@ export function computeProjectGroupReorderIds(
 }
 
 export function computeSessionGroupReorderIds(
-  sessionGroups: ReadonlyArray<Pick<SessionGroup, 'id' | 'projectId' | 'sortOrder' | 'createdAt'>>,
+  sessionGroups: ReadonlyArray<
+    Pick<SessionGroup, 'id' | 'projectId' | 'sortOrder' | 'createdAt'> & {
+      archivedAt?: number | null
+    }
+  >,
   projectId: string,
   draggedId: string,
   anchorGroupId: string,
@@ -545,14 +587,16 @@ export function computeSessionGroupReorderIds(
     sessionGroups.filter((g) => g.projectId === projectId),
     pinnedGroupIds
   )
-  const dragged = scoped.find((g) => g.id === draggedId)
+  const activeGroups = scoped.filter((g) => g.archivedAt == null)
+  const archivedGroups = scoped.filter((g) => g.archivedAt != null)
+  const dragged = activeGroups.find((g) => g.id === draggedId)
   if (!dragged) return null
-  const remaining = scoped.filter((g) => g.id !== draggedId)
+  const remaining = activeGroups.filter((g) => g.id !== draggedId)
   const anchorIdx = remaining.findIndex((g) => g.id === anchorGroupId)
   if (anchorIdx < 0) return null
   const insertIdx = position === 'after' ? anchorIdx + 1 : anchorIdx
   remaining.splice(insertIdx, 0, dragged)
-  return remaining.map((g) => g.id)
+  return [...remaining, ...archivedGroups].map((g) => g.id)
 }
 
 export function computeMoveGroupByOffset<
@@ -1166,7 +1210,9 @@ export function computeRevealSessionPlan(input: {
   session: Pick<Session, 'id' | 'projectId' | 'groupId' | 'archivedAt'>
   projects: ReadonlyArray<Pick<Project, 'id' | 'groupId'>>
   projectGroups: ReadonlyArray<Pick<ProjectGroup, 'id' | 'collapsed'>>
-  sessionGroups: ReadonlyArray<Pick<SessionGroup, 'id' | 'collapsed'>>
+  sessionGroups: ReadonlyArray<
+    Pick<SessionGroup, 'id' | 'collapsed'> & { archivedAt?: number | null }
+  >
   collapsedProjectIds: ReadonlySet<string>
   filterActive: boolean
   filterCollapsedOverrideIds: ReadonlySet<string>
@@ -1177,8 +1223,10 @@ export function computeRevealSessionPlan(input: {
   const project = input.projects.find((p) => p.id === session.projectId) ?? null
   const pgId = project?.groupId ?? null
   const sgId = session.groupId
+  const sessionGroup = sgId ? input.sessionGroups.find((g) => g.id === sgId) ?? null : null
 
-  const shouldEnableShowArchived = session.archivedAt !== null && !input.showArchived
+  const shouldEnableShowArchived =
+    (session.archivedAt !== null || sessionGroup?.archivedAt != null) && !input.showArchived
   const shouldClearFilter = input.filterActive && !input.isSessionInFilteredTree
   const filterOverrideKeysToClear: string[] = []
 
@@ -1210,7 +1258,6 @@ export function computeRevealSessionPlan(input: {
   }
 
   const projectGroup = pgId ? input.projectGroups.find((g) => g.id === pgId) ?? null : null
-  const sessionGroup = sgId ? input.sessionGroups.find((g) => g.id === sgId) ?? null : null
 
   return {
     projectGroupIdToExpand: projectGroup?.collapsed ? projectGroup.id : null,

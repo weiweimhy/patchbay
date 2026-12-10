@@ -7,10 +7,12 @@ import {
   computeActiveSidebarPath,
   computeProjectReorderItems,
   computeRevealSessionPlan,
+  computeSessionGroupReorderIds,
   computeSessionReorderItems,
   computeSidebarFilterVisibility,
   formatCollapsedStatusSummaryTooltip,
   formatSidebarSessionTooltip,
+  getSessionGroupArchiveEligibility,
   makeFilterCollapseKey,
   parseSessionTagsInput,
   resolveBatchMoveTargetGroups,
@@ -20,6 +22,7 @@ import {
   resolveSidebarTagStripMode,
   resolveVisibleTagStrip,
   sortProjectGroupsByOrder,
+  sortSessionGroupsByOrder,
   summarizeBoardStatusCounts
 } from '@renderer/utils/leftSidebarHelpers'
 import { SIDE_CHAT_SESSION_TAG } from '@renderer/utils/chatSelectionHelpers'
@@ -57,6 +60,7 @@ function makeSessionGroup(
     name: overrides.id,
     sortOrder: 0,
     collapsed: false,
+    archivedAt: null,
     createdAt: 100,
     ...overrides
   }
@@ -673,6 +677,88 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
       )
       expect(statusBarSrc).toContain('statusbar-running-btn')
       expect(statusBarSrc).toContain('statusbar-unread-btn')
+    })
+  })
+
+  describe('session group archive helpers', () => {
+    it('evaluates session group archive eligibility accurately', () => {
+      const sessions = [
+        makeSession({ id: 's1', projectId: 'p1', groupId: 'sg1', archivedAt: 1000 }),
+        makeSession({ id: 's2', projectId: 'p1', groupId: 'sg1', archivedAt: null }),
+        makeSession({ id: 's3', projectId: 'p1', groupId: 'sg2', archivedAt: 2000 })
+      ]
+
+      expect(getSessionGroupArchiveEligibility('sg1', sessions)).toEqual({
+        unarchivedCount: 1,
+        archivedCount: 1,
+        canArchive: false
+      })
+      expect(getSessionGroupArchiveEligibility('sg2', sessions)).toEqual({
+        unarchivedCount: 0,
+        archivedCount: 1,
+        canArchive: true
+      })
+      expect(getSessionGroupArchiveEligibility('sg-empty', sessions)).toEqual({
+        unarchivedCount: 0,
+        archivedCount: 0,
+        canArchive: true
+      })
+    })
+
+    it('sorts active session groups ahead of archived groups and excludes archived groups from drag reorder', () => {
+      const groups = [
+        makeSessionGroup({ id: 'sg-arch', projectId: 'p1', sortOrder: 0, archivedAt: 5000 }),
+        makeSessionGroup({ id: 'sg-b', projectId: 'p1', sortOrder: 2, archivedAt: null }),
+        makeSessionGroup({ id: 'sg-a', projectId: 'p1', sortOrder: 1, archivedAt: null })
+      ]
+
+      expect(sortSessionGroupsByOrder(groups, ['sg-arch']).map((g) => g.id)).toEqual([
+        'sg-a',
+        'sg-b',
+        'sg-arch'
+      ])
+
+      expect(computeSessionGroupReorderIds(groups, 'p1', 'sg-arch', 'sg-a', 'before')).toBeNull()
+      expect(computeSessionGroupReorderIds(groups, 'p1', 'sg-a', 'sg-arch', 'before')).toBeNull()
+      expect(computeSessionGroupReorderIds(groups, 'p1', 'sg-b', 'sg-a', 'before')).toEqual([
+        'sg-b',
+        'sg-a',
+        'sg-arch'
+      ])
+    })
+
+    it('excludes archived session groups as batch move targets when active sessions are selected', () => {
+      const groups = [
+        makeSessionGroup({ id: 'sg-active', projectId: 'p1', sortOrder: 0, archivedAt: null }),
+        makeSessionGroup({ id: 'sg-archived', projectId: 'p1', sortOrder: 1, archivedAt: 1000 })
+      ]
+      const activeSelected = [makeSession({ id: 's1', projectId: 'p1', archivedAt: null })]
+      const archivedOnlySelected = [makeSession({ id: 's2', projectId: 'p1', archivedAt: 2000 })]
+
+      expect(resolveBatchMoveTargetGroups(activeSelected, groups).groups.map((g) => g.id)).toEqual([
+        'sg-active'
+      ])
+      expect(
+        resolveBatchMoveTargetGroups(archivedOnlySelected, groups).groups.map((g) => g.id)
+      ).toEqual(['sg-active', 'sg-archived'])
+    })
+
+    it('requests showArchived when revealing a session in an archived session group', () => {
+      const plan = computeRevealSessionPlan({
+        session: makeSession({ id: 's1', projectId: 'p1', groupId: 'sg-arch', archivedAt: 1000 }),
+        projects: [makeProject({ id: 'p1' })],
+        projectGroups: [],
+        sessionGroups: [
+          makeSessionGroup({ id: 'sg-arch', projectId: 'p1', collapsed: true, archivedAt: 2000 })
+        ],
+        collapsedProjectIds: new Set(),
+        filterActive: false,
+        filterCollapsedOverrideIds: new Set(),
+        isSessionInFilteredTree: false,
+        showArchived: false
+      })
+      expect(plan.shouldEnableShowArchived).toBe(true)
+      expect(plan.sessionGroupIdToExpand).toBe('sg-arch')
     })
   })
 })

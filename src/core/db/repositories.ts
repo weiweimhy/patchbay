@@ -44,6 +44,7 @@ interface SessionGroupRow {
   name: string
   sort_order: number
   collapsed: number
+  archived_at: number | null
   created_at: number
 }
 
@@ -148,6 +149,7 @@ function mapSessionGroup(row: SessionGroupRow): SessionGroup {
     name: row.name,
     sortOrder: row.sort_order,
     collapsed: Boolean(row.collapsed),
+    archivedAt: row.archived_at ?? null,
     createdAt: row.created_at
   }
 }
@@ -440,8 +442,8 @@ export class PatchbayRepository {
       }
       this.db
         .prepare(
-          `INSERT INTO session_groups (id, project_id, name, sort_order, collapsed, created_at)
-           VALUES (?, ?, ?, 0, 0, ?)`
+          `INSERT INTO session_groups (id, project_id, name, sort_order, collapsed, archived_at, created_at)
+           VALUES (?, ?, ?, 0, 0, NULL, ?)`
         )
         .run(id, input.projectId, input.name.trim(), now)
     })
@@ -451,22 +453,41 @@ export class PatchbayRepository {
 
   updateSessionGroup(
     id: string,
-    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>>
   ): SessionGroup {
-    const existing = this.getSessionGroup(id)
-    if (!existing) throw new Error(`SessionGroup not found: ${id}`)
-    this.db
-      .prepare(
-        `UPDATE session_groups
-         SET name = ?, sort_order = ?, collapsed = ?
-         WHERE id = ?`
-      )
-      .run(
-        patch.name !== undefined ? patch.name.trim() : existing.name,
-        patch.sortOrder ?? existing.sortOrder,
-        patch.collapsed !== undefined ? (patch.collapsed ? 1 : 0) : existing.collapsed ? 1 : 0,
-        id
-      )
+    const tx = this.db.transaction(() => {
+      const existing = this.getSessionGroup(id)
+      if (!existing) throw new Error(`SessionGroup not found: ${id}`)
+      const nextArchivedAt =
+        patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt
+      if (nextArchivedAt !== null) {
+        if (typeof nextArchivedAt !== 'number' || !Number.isFinite(nextArchivedAt)) {
+          throw new Error('无效的分组归档时间戳')
+        }
+        const row = this.db
+          .prepare('SELECT COUNT(*) as c FROM sessions WHERE group_id = ? AND archived_at IS NULL')
+          .get(id) as { c: number }
+        if (row.c > 0) {
+          throw new Error(
+            `无法归档分组：组内仍有 ${row.c} 个未归档会话，请先归档全部会话。`
+          )
+        }
+      }
+      this.db
+        .prepare(
+          `UPDATE session_groups
+           SET name = ?, sort_order = ?, collapsed = ?, archived_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          patch.name !== undefined ? patch.name.trim() : existing.name,
+          patch.sortOrder ?? existing.sortOrder,
+          patch.collapsed !== undefined ? (patch.collapsed ? 1 : 0) : existing.collapsed ? 1 : 0,
+          nextArchivedAt,
+          id
+        )
+    })
+    tx()
     return this.getSessionGroup(id)!
   }
 
@@ -533,6 +554,9 @@ export class PatchbayRepository {
         if (!grp || grp.projectId !== input.projectId) {
           throw new Error('Session group does not belong to the target project')
         }
+        if (grp.archivedAt !== null) {
+          throw new Error('已归档分组不能直接新建会话，请先恢复该分组。')
+        }
       }
       const row = this.db
         .prepare('SELECT MIN(sort_order) as m FROM sessions WHERE project_id = ?')
@@ -590,54 +614,69 @@ export class PatchbayRepository {
       >
     > & { engine?: never; parentSessionId?: never; handoffPath?: never }
   ): Session {
-    const existing = this.getSession(id)
-    if (!existing) throw new Error(`Session not found: ${id}`)
-    const rawPatch = patch as Record<string, unknown>
-    if ('engine' in rawPatch && rawPatch.engine !== undefined) {
-      throw new Error(
-        `会话引擎已锁定（${existing.engine}），禁止直接改写 engine 字段；请使用「切换引擎继续」创建关联续接会话。`
-      )
-    }
-    const nextGroupId = patch.groupId !== undefined ? patch.groupId : existing.groupId
-    if (nextGroupId) {
-      const grp = this.getSessionGroup(nextGroupId)
-      if (!grp || grp.projectId !== existing.projectId) {
-        throw new Error('Session group does not belong to the session project')
+    const tx = this.db.transaction(() => {
+      const existing = this.getSession(id)
+      if (!existing) throw new Error(`Session not found: ${id}`)
+      const rawPatch = patch as Record<string, unknown>
+      if ('engine' in rawPatch && rawPatch.engine !== undefined) {
+        throw new Error(
+          `会话引擎已锁定（${existing.engine}），禁止直接改写 engine 字段；请使用「切换引擎继续」创建关联续接会话。`
+        )
       }
-    }
-    const nextTags = patch.tags !== undefined ? [...new Set(patch.tags.map((t) => t.trim()).filter(Boolean))] : existing.tags
-    this.db
-      .prepare(
-        `UPDATE sessions
-         SET title = ?, group_id = ?, external_session_id = ?, model = ?, mode = ?,
-             status = ?, unread = ?, pinned = ?, never_expire = ?, sort_order = ?,
-             tags_json = ?, last_active_at = ?, archived_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        patch.title !== undefined ? patch.title.trim() || existing.title : existing.title,
-        nextGroupId,
-        patch.externalSessionId !== undefined
-          ? patch.externalSessionId
-          : existing.externalSessionId,
-        patch.model !== undefined ? patch.model : existing.model,
-        patch.mode ?? existing.mode,
-        patch.status ?? existing.status,
-        patch.unread !== undefined ? (patch.unread ? 1 : 0) : existing.unread ? 1 : 0,
-        patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned ? 1 : 0,
-        patch.neverExpire !== undefined
-          ? patch.neverExpire
-            ? 1
-            : 0
-          : existing.neverExpire
-            ? 1
-            : 0,
-        patch.sortOrder ?? existing.sortOrder,
-        JSON.stringify(nextTags),
-        patch.lastActiveAt ?? existing.lastActiveAt,
-        patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt,
-        id
-      )
+      const nextGroupId = patch.groupId !== undefined ? patch.groupId : existing.groupId
+      if (nextGroupId) {
+        const grp = this.getSessionGroup(nextGroupId)
+        if (!grp || grp.projectId !== existing.projectId) {
+          throw new Error('Session group does not belong to the session project')
+        }
+      }
+      const nextTags =
+        patch.tags !== undefined
+          ? [...new Set(patch.tags.map((t) => t.trim()).filter(Boolean))]
+          : existing.tags
+      const nextArchivedAt =
+        patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt
+      this.db
+        .prepare(
+          `UPDATE sessions
+           SET title = ?, group_id = ?, external_session_id = ?, model = ?, mode = ?,
+               status = ?, unread = ?, pinned = ?, never_expire = ?, sort_order = ?,
+               tags_json = ?, last_active_at = ?, archived_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          patch.title !== undefined ? patch.title.trim() || existing.title : existing.title,
+          nextGroupId,
+          patch.externalSessionId !== undefined
+            ? patch.externalSessionId
+            : existing.externalSessionId,
+          patch.model !== undefined ? patch.model : existing.model,
+          patch.mode ?? existing.mode,
+          patch.status ?? existing.status,
+          patch.unread !== undefined ? (patch.unread ? 1 : 0) : existing.unread ? 1 : 0,
+          patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned ? 1 : 0,
+          patch.neverExpire !== undefined
+            ? patch.neverExpire
+              ? 1
+              : 0
+            : existing.neverExpire
+              ? 1
+              : 0,
+          patch.sortOrder ?? existing.sortOrder,
+          JSON.stringify(nextTags),
+          patch.lastActiveAt ?? existing.lastActiveAt,
+          nextArchivedAt,
+          id
+        )
+      if (nextArchivedAt === null && nextGroupId !== null) {
+        this.db
+          .prepare(
+            'UPDATE session_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL'
+          )
+          .run(nextGroupId)
+      }
+    })
+    tx()
     return this.getSession(id)!
   }
 
@@ -672,7 +711,12 @@ export class PatchbayRepository {
           if (item.groupId) {
             const session = this.getSession(item.id)
             const grp = this.getSessionGroup(item.groupId)
-            if (!session || !grp || grp.projectId !== session.projectId) {
+            if (
+              !session ||
+              !grp ||
+              grp.projectId !== session.projectId ||
+              (session.archivedAt === null && grp.archivedAt !== null)
+            ) {
               continue
             }
           }

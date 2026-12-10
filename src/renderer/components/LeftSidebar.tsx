@@ -73,6 +73,7 @@ import {
   formatCollapsedStatusSummaryTooltip,
   formatSidebarSessionTooltip,
   formatSnoozeRemaining,
+  getSessionGroupArchiveEligibility,
   isSessionSnoozed,
   makeFilterCollapseKey,
   matchesSidebarSessionFilter,
@@ -504,12 +505,17 @@ export const LeftSidebar: React.FC = () => {
     )
   }, [snoozedSessions, activeTagFilter, searchQuery, projectById])
 
+  const visibleSessionGroups = useMemo(
+    () => (showArchived ? sessionGroups : sessionGroups.filter((g) => g.archivedAt === null)),
+    [sessionGroups, showArchived]
+  )
+
   const filterVisibility = useMemo(
     () =>
       computeSidebarFilterVisibility({
         projectGroups: sortedProjectGroups,
         projects,
-        sessionGroups,
+        sessionGroups: visibleSessionGroups,
         filteredSessions,
         searchQuery,
         activeTagFilter,
@@ -518,7 +524,7 @@ export const LeftSidebar: React.FC = () => {
     [
       sortedProjectGroups,
       projects,
-      sessionGroups,
+      visibleSessionGroups,
       filteredSessions,
       searchQuery,
       activeTagFilter,
@@ -547,7 +553,7 @@ export const LeftSidebar: React.FC = () => {
       computeOrderedVisibleTreeSessionIds({
         projectGroups: sortedProjectGroups,
         projects,
-        sessionGroups,
+        sessionGroups: visibleSessionGroups,
         filteredSessions,
         collapsedProjectIds,
         filterVisibility,
@@ -558,7 +564,7 @@ export const LeftSidebar: React.FC = () => {
     [
       sortedProjectGroups,
       projects,
-      sessionGroups,
+      visibleSessionGroups,
       filteredSessions,
       collapsedProjectIds,
       filterVisibility,
@@ -1039,13 +1045,47 @@ export const LeftSidebar: React.FC = () => {
       sessionGroups.filter((g) => g.projectId === projectId),
       pinnedSessionGroupIdSet
     )
-    const orderedIds = computeMoveGroupByOffset(scoped, groupId, delta, pinnedSessionGroupIdSet)
-    if (!orderedIds) return
+    const activeGroups = scoped.filter((g) => g.archivedAt === null)
+    const archivedGroups = scoped.filter((g) => g.archivedAt !== null)
+    const movedActiveIds = computeMoveGroupByOffset(
+      activeGroups,
+      groupId,
+      delta,
+      pinnedSessionGroupIdSet
+    )
+    if (!movedActiveIds) return
+    const orderedIds = [...movedActiveIds, ...archivedGroups.map((g) => g.id)]
     try {
       setLocalError(null)
       await reorderSessionGroups(projectId, orderedIds)
     } catch (err) {
       reportActionError('移动对话分组顺序失败', err)
+    }
+  }
+
+  const handleToggleArchiveSessionGroup = async (sg: SessionGroup) => {
+    const isCurrentlyArchived = sg.archivedAt !== null
+    if (!isCurrentlyArchived) {
+      const eligibility = getSessionGroupArchiveEligibility(sg.id, sessions)
+      if (!eligibility.canArchive) {
+        pushToast({
+          tone: 'error',
+          message: `无法归档分组「${sg.name}」：组内仍有 ${eligibility.unarchivedCount} 个未归档会话，请先全部归档`
+        })
+        return
+      }
+    }
+    try {
+      setLocalError(null)
+      await updateSessionGroup(sg.id, { archivedAt: isCurrentlyArchived ? null : Date.now() })
+      pushToast({
+        tone: 'info',
+        message: isCurrentlyArchived
+          ? `已恢复归档分组「${sg.name}」`
+          : `已归档分组「${sg.name}」`
+      })
+    } catch (err) {
+      reportActionError(isCurrentlyArchived ? '恢复归档分组失败' : '归档分组失败', err)
     }
   }
 
@@ -1325,11 +1365,23 @@ export const LeftSidebar: React.FC = () => {
       archive: '批量归档失败',
       unarchive: '批量恢复归档失败'
     }
+    const restoredArchivedGroupCount =
+      action === 'unarchive'
+        ? new Set(
+            selectedVisibleSessions
+              .filter((s) => s.archivedAt !== null && s.groupId !== null)
+              .map((s) => s.groupId!)
+              .filter((gid) => sessionGroups.some((g) => g.id === gid && g.archivedAt !== null))
+          ).size
+        : 0
     const successMessages: Record<typeof action, string> = {
       pin: `已置顶 ${count} 个会话`,
       unpin: `已取消置顶 ${count} 个会话`,
       archive: `已归档 ${count} 个会话`,
-      unarchive: `已恢复归档 ${count} 个会话`
+      unarchive:
+        restoredArchivedGroupCount > 0
+          ? `已恢复归档 ${count} 个会话，并自动恢复 ${restoredArchivedGroupCount} 个所属分组`
+          : `已恢复归档 ${count} 个会话`
     }
     try {
       setLocalError(null)
@@ -1828,15 +1880,17 @@ export const LeftSidebar: React.FC = () => {
 
   const openSessionGroupContextMenu = (sg: SessionGroup, x: number, y: number) => {
     const parentProject = projectById.get(sg.projectId)
+    const isArchived = sg.archivedAt !== null
     const isPinned = pinnedSessionGroupIdSet.has(sg.id)
-    const sameProjectGroups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === sg.projectId),
+    const archiveEligibility = getSessionGroupArchiveEligibility(sg.id, sessions)
+    const sameProjectActiveGroups = sortSessionGroupsByOrder(
+      sessionGroups.filter((g) => g.projectId === sg.projectId && g.archivedAt === null),
       pinnedSessionGroupIdSet
     )
-    const sectionGroups = sameProjectGroups.filter(
+    const sectionGroups = sameProjectActiveGroups.filter(
       (g) => pinnedSessionGroupIdSet.has(g.id) === isPinned
     )
-    const sgIndex = sectionGroups.findIndex((g) => g.id === sg.id)
+    const sgIndex = isArchived ? -1 : sectionGroups.findIndex((g) => g.id === sg.id)
     const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
     const items: ContextMenuItem[] = [
       ...(parentProject
@@ -1845,6 +1899,8 @@ export const LeftSidebar: React.FC = () => {
               id: 'sg-new-session',
               label: '在此组新建会话',
               icon: <Plus size={13} />,
+              disabled: isArchived,
+              disabledReason: isArchived ? '已归档分组不可新建会话，请先恢复归档' : undefined,
               onSelect: () => void handleQuickCreateSession(parentProject, sg.id)
             }
           ]
@@ -1860,8 +1916,10 @@ export const LeftSidebar: React.FC = () => {
         id: 'sg-pin',
         label: isPinned ? '取消置顶' : '置顶分组',
         icon: isPinned ? <PinOff size={13} /> : <Pin size={13} />,
-        disabled: !caps.canModifyHostSettings,
-        disabledReason: caps.hostSettingsReason ?? undefined,
+        disabled: isArchived || !caps.canModifyHostSettings,
+        disabledReason: isArchived
+          ? '已归档分组不可置顶，请先恢复归档'
+          : caps.hostSettingsReason ?? undefined,
         onSelect: () => void handleTogglePinSessionGroup(sg)
       },
       {
@@ -1875,15 +1933,29 @@ export const LeftSidebar: React.FC = () => {
         label: '上移分组',
         icon: <ArrowUp size={13} />,
         dividerBefore: true,
-        disabled: sgIndex <= 0,
+        disabled: isArchived || sgIndex <= 0,
+        disabledReason: isArchived ? '已归档分组不可调整排序' : undefined,
         onSelect: () => void handleMoveSessionGroupByOffset(sg.projectId, sg.id, -1)
       },
       {
         id: 'sg-move-down',
         label: '下移分组',
         icon: <ArrowDown size={13} />,
-        disabled: sgIndex < 0 || sgIndex >= sectionGroups.length - 1,
+        disabled: isArchived || sgIndex < 0 || sgIndex >= sectionGroups.length - 1,
+        disabledReason: isArchived ? '已归档分组不可调整排序' : undefined,
         onSelect: () => void handleMoveSessionGroupByOffset(sg.projectId, sg.id, 1)
+      },
+      {
+        id: 'sg-archive',
+        label: isArchived ? '恢复归档分组' : '归档分组',
+        icon: isArchived ? <ArchiveRestore size={13} /> : <Archive size={13} />,
+        dividerBefore: true,
+        disabled: !isArchived && !archiveEligibility.canArchive,
+        disabledReason:
+          !isArchived && !archiveEligibility.canArchive
+            ? `组内仍有 ${archiveEligibility.unarchivedCount} 个未归档会话，需先全部归档`
+            : undefined,
+        onSelect: () => void handleToggleArchiveSessionGroup(sg)
       },
       {
         id: 'sg-delete',
@@ -2126,7 +2198,11 @@ export const LeftSidebar: React.FC = () => {
       return
     }
     const sameProjectGroups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === session.projectId),
+      sessionGroups.filter(
+        (g) =>
+          g.projectId === session.projectId &&
+          (session.archivedAt !== null || g.archivedAt === null)
+      ),
       pinnedSessionGroupIdSet
     )
     const sessionIsSnoozed = isSessionSnoozed(session, snoozeNow)
@@ -2154,6 +2230,7 @@ export const LeftSidebar: React.FC = () => {
       ...sameProjectGroups.map((sg, idx) => ({
         id: `sess-move-${sg.id}`,
         label: sg.name,
+        hint: sg.archivedAt !== null ? '已归档' : undefined,
         checked: session.groupId === sg.id,
         dividerBefore: idx === 0,
         onSelect: async () => {
@@ -2286,14 +2363,23 @@ export const LeftSidebar: React.FC = () => {
         icon: session.archivedAt ? <ArchiveRestore size={13} /> : <Archive size={13} />,
         dividerBefore: true,
         onSelect: async () => {
+          const isRestoring = session.archivedAt !== null
+          const archivedParentGroup =
+            isRestoring && session.groupId
+              ? sessionGroups.find((g) => g.id === session.groupId && g.archivedAt !== null) ?? null
+              : null
           try {
             setLocalError(null)
             await updateSession(session.id, {
-              archivedAt: session.archivedAt ? null : Date.now()
+              archivedAt: isRestoring ? null : Date.now()
             })
             pushToast({
               tone: 'info',
-              message: session.archivedAt ? '已恢复归档会话' : '已归档会话'
+              message: archivedParentGroup
+                ? `已恢复归档会话，并自动恢复所属分组「${archivedParentGroup.name}」`
+                : isRestoring
+                  ? '已恢复归档会话'
+                  : '已归档会话'
             })
           } catch (err) {
             reportActionError('更新归档状态失败', err)
@@ -2843,7 +2929,7 @@ export const LeftSidebar: React.FC = () => {
     const canDragProject = !isRenamingProject && !batchMode && !isProjectFormOpen
     const projectExpanded = isProjectExpanded(project.id)
     const projSessionGroups = sortSessionGroupsByOrder(
-      sessionGroups.filter((g) => g.projectId === project.id),
+      visibleSessionGroups.filter((g) => g.projectId === project.id),
       pinnedSessionGroupIdSet
     )
     const visibleProjSessionGroups = filterVisibility.filterActive
@@ -3083,7 +3169,8 @@ export const LeftSidebar: React.FC = () => {
               const groupStatusCounts = summarizeBoardStatusCounts(groupSessions)
               const isExpanded = filterVisibility.effectiveSessionGroupExpanded.get(sg.id) ?? !sg.collapsed
               const isRenamingSg = inlineEdit?.kind === 'session-group' && inlineEdit.id === sg.id
-              const canDragSg = !isRenamingSg && !batchMode
+              const isArchivedSg = sg.archivedAt !== null
+              const canDragSg = !isRenamingSg && !batchMode && !isArchivedSg
               const sgDropCls = dropClassFor('session-group', sg.id)
               const isActiveSessionGroupBranch = activeSidebarPath.activeSessionGroupId === sg.id
 
@@ -3095,6 +3182,7 @@ export const LeftSidebar: React.FC = () => {
                   } ${sgDropCls === 'drop-into' ? 'drop-into' : ''}`}
                   onDragOver={(e) => {
                     if (
+                      !isArchivedSg &&
                       dragPayload?.kind === 'session' &&
                       canAcceptDrop(dragPayload, {
                         targetKind: 'session-group',
@@ -3114,6 +3202,7 @@ export const LeftSidebar: React.FC = () => {
                   onDragLeave={(e) => clearDropIfLeaving(e, 'session-group', sg.id)}
                   onDrop={(e) => {
                     if (
+                      !isArchivedSg &&
                       dragPayload?.kind === 'session' &&
                       canAcceptDrop(dragPayload, {
                         targetKind: 'session-group',
@@ -3128,7 +3217,7 @@ export const LeftSidebar: React.FC = () => {
                   }}
                 >
                   <div
-                    className={`tree-row sidebar-group-row ${
+                    className={`tree-row sidebar-group-row ${isArchivedSg ? 'is-archived' : ''} ${
                       sgDropCls === 'drop-before' || sgDropCls === 'drop-after' ? sgDropCls : ''
                     }`}
                     tabIndex={isRenamingSg ? -1 : 0}
@@ -3144,6 +3233,7 @@ export const LeftSidebar: React.FC = () => {
                     onDragEnd={clearDragState}
                     onDragOver={(e) => {
                       if (
+                        !isArchivedSg &&
                         dragPayload?.kind === 'session-group' &&
                         canAcceptDrop(dragPayload, {
                           targetKind: 'session-group',
@@ -3168,6 +3258,7 @@ export const LeftSidebar: React.FC = () => {
                     }}
                     onDrop={(e) => {
                       if (
+                        !isArchivedSg &&
                         dragPayload?.kind === 'session-group' &&
                         canAcceptDrop(dragPayload, {
                           targetKind: 'session-group',
@@ -3215,7 +3306,16 @@ export const LeftSidebar: React.FC = () => {
                     ) : (
                       <span className="ellipsis sidebar-group-name">{sg.name}</span>
                     )}
-                    {!isRenamingSg && pinnedSessionGroupIdSet.has(sg.id) && (
+                    {!isRenamingSg && isArchivedSg && (
+                      <span
+                        className="sidebar-group-archived-indicator"
+                        title="已归档分组"
+                        aria-label="已归档分组"
+                      >
+                        <Archive size={11} />
+                      </span>
+                    )}
+                    {!isRenamingSg && !isArchivedSg && pinnedSessionGroupIdSet.has(sg.id) && (
                       <span
                         className="row-pin-indicator sidebar-group-pin-indicator"
                         title="已置顶对话分组"
@@ -3227,19 +3327,35 @@ export const LeftSidebar: React.FC = () => {
                     {!isRenamingSg && <span className="badge sidebar-count-badge">{groupSessions.length}</span>}
                     {!isRenamingSg && (
                       <div className="row-actions">
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className="icon-btn icon-btn-sm"
-                          aria-label="在此组新建会话"
-                          title="在此组新建会话（一键开始，使用项目默认模型与模式）"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleQuickCreateSession(project, sg.id)
-                          }}
-                        >
-                          <Plus size={12} />
-                        </button>
+                        {isArchivedSg ? (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            className="icon-btn icon-btn-sm"
+                            aria-label="恢复归档分组"
+                            title="恢复归档分组"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleToggleArchiveSessionGroup(sg)
+                            }}
+                          >
+                            <ArchiveRestore size={12} />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            className="icon-btn icon-btn-sm"
+                            aria-label="在此组新建会话"
+                            title="在此组新建会话（一键开始，使用项目默认模型与模式）"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleQuickCreateSession(project, sg.id)
+                            }}
+                          >
+                            <Plus size={12} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           tabIndex={-1}
@@ -3412,8 +3528,8 @@ export const LeftSidebar: React.FC = () => {
             <button
               type="button"
               className={`icon-btn ${showArchived ? 'is-active' : ''}`}
-              title={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
-              aria-label={showArchived ? '隐藏已归档会话' : '显示已归档会话'}
+              title={showArchived ? '隐藏已归档会话与分组' : '显示已归档会话与分组'}
+              aria-label={showArchived ? '隐藏已归档会话与分组' : '显示已归档会话与分组'}
               aria-pressed={showArchived}
               onClick={() => setShowArchived(!showArchived)}
             >

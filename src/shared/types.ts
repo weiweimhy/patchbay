@@ -52,6 +52,7 @@ export interface SessionGroup {
   name: string
   sortOrder: number
   collapsed: boolean
+  archivedAt: number | null
   createdAt: number
 }
 

@@ -1101,9 +1101,16 @@ export class PatchbayCore {
 
   updateSessionGroup(
     id: string,
-    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>>
   ): SessionGroup {
-    return this.repo.updateSessionGroup(id, patch)
+    const updated = this.repo.updateSessionGroup(id, patch)
+    if (updated.archivedAt !== null) {
+      const pinned = this.settings.get().pinnedSessionGroupIds ?? []
+      if (pinned.includes(id)) {
+        this.updateSettings({ pinnedSessionGroupIds: pinned.filter((gid) => gid !== id) })
+      }
+    }
+    return updated
   }
 
   deleteSessionGroup(id: string): void {

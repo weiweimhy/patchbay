@@ -60,6 +60,7 @@ const sessionPatch = new Set([
   'snoozedUntil',
   'pinnedSkill'
 ])
+const sessionGroupPatch = new Set(['name', 'sortOrder', 'collapsed', 'archivedAt'])
 const reasoningSummaryLevels = new Set<unknown>(['auto', 'concise', 'detailed', 'none'])
 const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
 const modes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
@@ -309,6 +310,33 @@ export class RemotePolicyGuard {
       case 'setSessionMode':
         if (!modes.has(args[1]) || (config.forceApprovalForRemote && args[1] === 'auto')) return deny('L1')
         break
+      case 'updateSessionGroup': {
+        if (typeof args[0] !== 'string' || !args[0].trim()) return deny('L1')
+        const patch = args[1]
+        if (!record(patch) || Object.keys(patch).some((key) => !sessionGroupPatch.has(key))) {
+          return deny('L1')
+        }
+        if (patch.name !== undefined && typeof patch.name !== 'string') return deny('L1')
+        if (
+          patch.sortOrder !== undefined &&
+          (typeof patch.sortOrder !== 'number' || !Number.isFinite(patch.sortOrder))
+        ) {
+          return deny('L1')
+        }
+        if (patch.collapsed !== undefined && typeof patch.collapsed !== 'boolean') {
+          return deny('L1')
+        }
+        if (
+          patch.archivedAt !== undefined &&
+          patch.archivedAt !== null &&
+          (typeof patch.archivedAt !== 'number' ||
+            !Number.isFinite(patch.archivedAt) ||
+            patch.archivedAt <= 0)
+        ) {
+          return deny('L1')
+        }
+        break
+      }
       case 'updateSession': {
         const patch = args[1]
         if (!record(patch) || Object.keys(patch).some(key => !sessionPatch.has(key))) return deny('L1')

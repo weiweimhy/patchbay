@@ -149,7 +149,7 @@ export interface IPatchbayTransport {
   createSessionGroup(input: { projectId: string; name: string }): Promise<SessionGroup>
   updateSessionGroup(
     id: string,
-    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed'>>
+    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>>
   ): Promise<SessionGroup>
   deleteSessionGroup(id: string): Promise<void>
   reorderSessionGroups(projectId: string, orderedIds: string[]): Promise<void>

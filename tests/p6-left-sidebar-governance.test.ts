@@ -70,6 +70,7 @@ function makeSessionGroup(
     name: overrides.id,
     sortOrder: 0,
     collapsed: false,
+    archivedAt: null,
     createdAt: 100,
     ...overrides
   }

@@ -2216,6 +2216,17 @@ input[type='checkbox'] {
   color: var(--text-2);
 }
 
+.sidebar-group-row.is-archived {
+  opacity: 0.65;
+}
+
+.sidebar-group-archived-indicator {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
 .sidebar-group-name {
   font-weight: 550;
 }

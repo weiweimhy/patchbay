@@ -882,11 +882,14 @@ export class PatchbayHostMcpServer {
     if (typeof args.groupId === 'string' && args.groupId.trim()) {
       const requestedGroupId = args.groupId.trim()
       const ws = this.core.getWorkspace()
-      const exists = ws.sessionGroups.some(
+      const targetGroup = ws.sessionGroups.find(
         (g) => g.id === requestedGroupId && g.projectId === targetProject.id
       )
-      if (!exists) {
+      if (!targetGroup) {
         throw new Error(`Session group not found in project: ${requestedGroupId}`)
+      }
+      if (targetGroup.archivedAt !== null) {
+        throw new Error(`Session group is archived and cannot accept new sessions: ${requestedGroupId}`)
       }
       groupId = requestedGroupId
     }

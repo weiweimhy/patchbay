@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { PatchbayDatabase } from '@core/db/Database'
 import { PatchbayRepository } from '@core/db/repositories'
+import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
 import { createPatchbayPaths } from '@core/paths'
 
 const tempDirs: string[] = []
@@ -219,6 +221,171 @@ describe('P0.3 Storage, SQLite 7-Table Schema & Settings', () => {
       const sA3 = repo.createSession({ projectId: projA.id, title: 'A-最新', engine: 'agy' })
       expect(repo.listSessions(projA.id)[0]).toMatchObject({ id: sA3.id, sortOrder: 0 })
       expect(repo.listSessions(projA.id).every((s) => s.sortOrder >= 0)).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('enforces session group archive invariants, auto-restores group on session restore, and migrates legacy DBs', () => {
+    const dataRoot = makeTempDir('patchbay-sg-archive-')
+    const projDir = makeTempDir('patchbay-sg-proj-')
+    const paths = createPatchbayPaths(dataRoot)
+    paths.ensureBaseDirs()
+
+    // 1. Seed a legacy SQLite DB without session_groups.archived_at and verify migration adds it
+    const legacyRaw = new Database(paths.dbPath)
+    legacyRaw.exec(`
+      CREATE TABLE project_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#64748b',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        collapsed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NULL,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL UNIQUE,
+        vcs_type TEXT NOT NULL DEFAULT 'none',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        default_engine TEXT NOT NULL DEFAULT 'agy',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE session_groups (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        collapsed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+    `)
+    legacyRaw
+      .prepare(
+        `INSERT INTO projects (id, name, root_path, vcs_type, sort_order, default_engine, created_at)
+         VALUES ('p-legacy', 'Legacy', ?, 'git', 0, 'agy', 100)`
+      )
+      .run(projDir)
+    legacyRaw
+      .prepare(
+        `INSERT INTO session_groups (id, project_id, name, sort_order, collapsed, created_at)
+         VALUES ('sg-legacy', 'p-legacy', 'OldGroup', 0, 0, 100)`
+      )
+      .run()
+    legacyRaw.close()
+
+    const db = new PatchbayDatabase(paths)
+    const repo = new PatchbayRepository(db.db)
+
+    try {
+      const migratedGroup = repo.getSessionGroup('sg-legacy')
+      expect(migratedGroup).toMatchObject({ id: 'sg-legacy', archivedAt: null })
+
+      const s1 = repo.createSession({
+        projectId: 'p-legacy',
+        groupId: 'sg-legacy',
+        title: 'S1',
+        engine: 'agy'
+      })
+      const s2 = repo.createSession({
+        projectId: 'p-legacy',
+        groupId: 'sg-legacy',
+        title: 'S2',
+        engine: 'codex'
+      })
+
+      // 2. Cannot archive session group while any member session is still active
+      expect(() => repo.updateSessionGroup('sg-legacy', { archivedAt: 1000 })).toThrow(
+        /仍有 2 个未归档会话/
+      )
+      expect(repo.getSessionGroup('sg-legacy')?.archivedAt).toBeNull()
+
+      // Archiving only one session is still not enough
+      repo.updateSession(s1.id, { archivedAt: 1000 })
+      expect(() => repo.updateSessionGroup('sg-legacy', { archivedAt: 2000 })).toThrow(
+        /仍有 1 个未归档会话/
+      )
+
+      // 3. Once all member sessions are archived, archiving the group succeeds
+      repo.updateSession(s2.id, { archivedAt: 1500 })
+      const archivedGroup = repo.updateSessionGroup('sg-legacy', { archivedAt: 2000 })
+      expect(archivedGroup.archivedAt).toBe(2000)
+
+      // Empty group can also be archived directly
+      const emptyGroup = repo.createSessionGroup({ projectId: 'p-legacy', name: 'Empty' })
+      expect(repo.updateSessionGroup(emptyGroup.id, { archivedAt: 2500 }).archivedAt).toBe(2500)
+
+      // Cannot create a new active session directly inside an archived group
+      expect(() =>
+        repo.createSession({
+          projectId: 'p-legacy',
+          groupId: 'sg-legacy',
+          title: 'Blocked',
+          engine: 'agy'
+        })
+      ).toThrow(/已归档分组不能直接新建会话/)
+
+      // ReorderSessions ignores moving an active session into an archived group
+      const activeUngrouped = repo.createSession({
+        projectId: 'p-legacy',
+        title: 'UngroupedActive',
+        engine: 'agy'
+      })
+      repo.reorderSessions([{ id: activeUngrouped.id, groupId: 'sg-legacy', sortOrder: 0 }])
+      expect(repo.getSession(activeUngrouped.id)?.groupId).toBeNull()
+      expect(repo.getSessionGroup('sg-legacy')?.archivedAt).toBe(2000)
+
+      // 4. Restoring a single session inside an archived group auto-restores the group
+      repo.updateSession(s1.id, { archivedAt: null })
+      expect(repo.getSession(s1.id)?.archivedAt).toBeNull()
+      expect(repo.getSession(s2.id)?.archivedAt).toBe(1500)
+      expect(repo.getSessionGroup('sg-legacy')?.archivedAt).toBeNull()
+
+      // 5. Batch unarchive also auto-restores the parent archived group
+      repo.updateSession(s1.id, { archivedAt: 3000 })
+      repo.updateSessionGroup('sg-legacy', { archivedAt: 3500 })
+      expect(repo.getSessionGroup('sg-legacy')?.archivedAt).toBe(3500)
+      repo.batchSessions({ action: 'unarchive', sessionIds: [s2.id] })
+      expect(repo.getSession(s2.id)?.archivedAt).toBeNull()
+      expect(repo.getSession(s1.id)?.archivedAt).toBe(3000)
+      expect(repo.getSessionGroup('sg-legacy')?.archivedAt).toBeNull()
+
+      // 6. Moving an active session into an archived group via updateSession auto-restores the group
+      repo.updateSession(activeUngrouped.id, { groupId: emptyGroup.id })
+      expect(repo.getSession(activeUngrouped.id)?.groupId).toBe(emptyGroup.id)
+      expect(repo.getSessionGroup(emptyGroup.id)?.archivedAt).toBeNull()
+
+      // 7. RemotePolicyGuard validates updateSessionGroup archivedAt patches
+      const guard = new RemotePolicyGuard(paths)
+      const cfg = {
+        enabled: true,
+        host: '127.0.0.1' as const,
+        port: 18443,
+        publicBaseUrl: null,
+        forceApprovalForRemote: true,
+        allowRemoteDiscard: false,
+        allowRemoteTerminal: false,
+        allowRemoteExternalIde: false,
+        maxActiveConnections: 4
+      }
+      expect(
+        guard.evaluateRpc('updateSessionGroup', ['sg-legacy', { archivedAt: 4000 }], cfg, 'mobile-pwa')
+          .allowed
+      ).toBe(true)
+      expect(
+        guard.evaluateRpc('updateSessionGroup', ['sg-legacy', { archivedAt: null }], cfg, 'mobile-pwa')
+          .allowed
+      ).toBe(true)
+      expect(
+        guard.evaluateRpc('updateSessionGroup', ['sg-legacy', { archivedAt: -1 }], cfg, 'mobile-pwa')
+          .allowed
+      ).toBe(false)
+      expect(
+        guard.evaluateRpc('updateSessionGroup', ['sg-legacy', { unknownField: 1 }], cfg, 'mobile-pwa')
+          .allowed
+      ).toBe(false)
     } finally {
       db.close()
     }

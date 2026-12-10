@@ -295,6 +295,7 @@ CREATE TABLE IF NOT EXISTS session_groups (
   name TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0,
   collapsed INTEGER NOT NULL DEFAULT 0,
+  archived_at INTEGER NULL,
   created_at INTEGER NOT NULL,
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -500,6 +501,7 @@ export class PatchbayDatabase {
   private migrate(): void {
     this.db.exec(SCHEMA_SQL)
     this.migrateProjectsDefaultColumns()
+    this.migrateSessionGroupsArchivedColumn()
     this.migrateSessionsLineageColumns()
     this.migrateAgyUsageInputTokens()
   }
@@ -531,6 +533,17 @@ export class PatchbayDatabase {
     }
     if (!columnNames.has('default_mode')) {
       this.db.exec('ALTER TABLE projects ADD COLUMN default_mode TEXT NULL')
+    }
+  }
+
+  private migrateSessionGroupsArchivedColumn(): void {
+    const columns = this.db.prepare('PRAGMA table_info(session_groups)').all() as Array<{
+      name: string
+    }>
+    const columnNames = new Set(columns.map((col) => col.name))
+
+    if (!columnNames.has('archived_at')) {
+      this.db.exec('ALTER TABLE session_groups ADD COLUMN archived_at INTEGER NULL')
     }
   }
 

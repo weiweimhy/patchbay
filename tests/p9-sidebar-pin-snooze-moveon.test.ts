@@ -140,9 +140,9 @@ describe('P9.2b Sidebar Group Pin, Session Snooze & Send-and-Move-On', () => {
       ])
 
       const sessionGroups: SessionGroup[] = [
-        { id: 'sg-1', projectId: 'p1', name: 'S1', sortOrder: 0, collapsed: false, createdAt: 1 },
-        { id: 'sg-2', projectId: 'p1', name: 'S2', sortOrder: 1, collapsed: false, createdAt: 2 },
-        { id: 'sg-3', projectId: 'p1', name: 'S3', sortOrder: 2, collapsed: false, createdAt: 3 }
+        { id: 'sg-1', projectId: 'p1', name: 'S1', sortOrder: 0, collapsed: false, archivedAt: null, createdAt: 1 },
+        { id: 'sg-2', projectId: 'p1', name: 'S2', sortOrder: 1, collapsed: false, archivedAt: null, createdAt: 2 },
+        { id: 'sg-3', projectId: 'p1', name: 'S3', sortOrder: 2, collapsed: false, archivedAt: null, createdAt: 3 }
       ]
       expect(sortSessionGroupsByOrder(sessionGroups, ['sg-3']).map((g) => g.id)).toEqual([
         'sg-3',
@@ -187,6 +187,11 @@ describe('P9.2b Sidebar Group Pin, Session Snooze & Send-and-Move-On', () => {
       const afterDelete = freshStore.reload()
       expect(afterDelete.pinnedProjectGroupIds).toEqual([])
       expect(afterDelete.pinnedSessionGroupIds).toEqual([sg1.id])
+
+      // Archiving a pinned session group automatically removes it from pinnedSessionGroupIds
+      core.updateSessionGroup(sg1.id, { archivedAt: Date.now() })
+      const afterArchive = freshStore.reload()
+      expect(afterArchive.pinnedSessionGroupIds).toEqual([])
     })
   })
 
