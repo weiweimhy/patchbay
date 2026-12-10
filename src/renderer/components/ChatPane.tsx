@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   ArrowDown,
@@ -181,7 +182,8 @@ import {
 } from '../utils/followUpQueueStore'
 import {
   MAX_STASH_ITEMS_PER_SESSION,
-  usePromptStashStore
+  usePromptStashStore,
+  type PromptStashItem
 } from '../utils/promptStashStore'
 import {
   applyCollaborationModeToPrompt,
@@ -1926,6 +1928,11 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
   }
 )
 
+const EMPTY_CHAT_MESSAGES: ChatMessage[] = []
+const EMPTY_PENDING_APPROVALS: PendingApproval[] = []
+const EMPTY_QUEUED_ITEMS: QueuedPromptItem[] = []
+const EMPTY_STASHED_ITEMS: PromptStashItem[] = []
+
 export const ChatPane: React.FC = () => {
   const {
     projects,
@@ -1933,7 +1940,7 @@ export const ChatPane: React.FC = () => {
     activeSessionId,
     selectedProjectId,
     settings,
-    loading: workspaceLoading,
+    workspaceLoading,
     selectProject,
     selectSession,
     createSession,
@@ -1941,30 +1948,58 @@ export const ChatPane: React.FC = () => {
     refreshWorkspace,
     updateSession,
     openSettingsTab
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      activeSessionId: s.activeSessionId,
+      selectedProjectId: s.selectedProjectId,
+      settings: s.settings,
+      workspaceLoading: s.loading,
+      selectProject: s.selectProject,
+      selectSession: s.selectSession,
+      createSession: s.createSession,
+      switchEmptySessionEngine: s.switchEmptySessionEngine,
+      refreshWorkspace: s.refreshWorkspace,
+      updateSession: s.updateSession,
+      openSettingsTab: s.openSettingsTab
+    }))
+  )
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId]
+  )
+  const activeProject = useMemo(
+    () =>
+      projects.find((p) => p.id === (activeSession?.projectId ?? selectedProjectId)) ?? null,
+    [projects, activeSession, selectedProjectId]
+  )
+  const activeProjectId = activeProject?.id ?? null
+
   const {
-    messagesBySession,
-    streamingBySession,
-    usageSummaryBySession,
-    liveUsageBySession,
+    activeMessagesFromStore,
+    streaming,
+    usageSummary,
+    liveUsage,
     modelsBySession,
     modelsByEngine,
     modelsLoadingByEngine,
-    rateLimitBySession,
-    approvalsBySession,
+    activeSessionRateLimit,
+    activeApprovalsFromStore,
     sendingBySession,
-    turnStartedAtBySession,
-    liveSpeedBySession,
-    lastTurnSpeedBySession,
-    resumingBySession,
+    turnStartedAt,
+    liveSpeed,
+    lastCompletedSpeed,
+    isResuming,
     compactingBySession,
-    compactedContextStaleBySession,
-    errorBySession,
-    recoverableErrorBySession,
-    stalledBySession,
-    supportsSteerBySession,
-    serviceTierBySession,
-    reasoningSummaryBySession,
+    isContextCompactedStale,
+    sessionError,
+    recoverableError,
+    activeStall,
+    activeSessionSupportsSteerRaw,
+    activeServiceTier,
+    activeReasoningSummary,
     setSessionCodexPrefs,
     loadSession,
     loadEngineModels,
@@ -1979,38 +2014,88 @@ export const ChatPane: React.FC = () => {
     resumeSession,
     triggerCompact,
     setMessageFeedback
-  } = useChatStore()
+  } = useChatStore(
+    useShallow((s) => ({
+      activeMessagesFromStore: activeSessionId ? s.messagesBySession[activeSessionId] : undefined,
+      streaming: activeSessionId ? s.streamingBySession[activeSessionId] : undefined,
+      usageSummary: activeSessionId ? s.usageSummaryBySession[activeSessionId] : undefined,
+      liveUsage: activeSessionId ? s.liveUsageBySession[activeSessionId] : undefined,
+      modelsBySession: s.modelsBySession,
+      modelsByEngine: s.modelsByEngine,
+      modelsLoadingByEngine: s.modelsLoadingByEngine,
+      activeSessionRateLimit: activeSessionId ? s.rateLimitBySession[activeSessionId] : undefined,
+      activeApprovalsFromStore: activeSessionId ? s.approvalsBySession[activeSessionId] : undefined,
+      sendingBySession: s.sendingBySession,
+      turnStartedAt: activeSessionId ? s.turnStartedAtBySession[activeSessionId] : undefined,
+      liveSpeed: activeSessionId ? s.liveSpeedBySession[activeSessionId] : undefined,
+      lastCompletedSpeed: activeSessionId ? s.lastTurnSpeedBySession[activeSessionId] ?? null : null,
+      isResuming: activeSessionId ? Boolean(s.resumingBySession[activeSessionId]) : false,
+      compactingBySession: s.compactingBySession,
+      isContextCompactedStale: activeSessionId
+        ? Boolean(s.compactedContextStaleBySession[activeSessionId])
+        : false,
+      sessionError: activeSessionId ? s.errorBySession[activeSessionId] ?? null : null,
+      recoverableError: activeSessionId ? s.recoverableErrorBySession[activeSessionId] ?? null : null,
+      activeStall: activeSessionId ? s.stalledBySession[activeSessionId] ?? null : null,
+      activeSessionSupportsSteerRaw: activeSessionId
+        ? s.supportsSteerBySession[activeSessionId]
+        : undefined,
+      activeServiceTier: activeSessionId ? s.serviceTierBySession[activeSessionId] ?? null : null,
+      activeReasoningSummary: activeSessionId
+        ? s.reasoningSummaryBySession[activeSessionId] ?? null
+        : null,
+      setSessionCodexPrefs: s.setSessionCodexPrefs,
+      loadSession: s.loadSession,
+      loadEngineModels: s.loadEngineModels,
+      sendPrompt: s.sendPrompt,
+      steerTurn: s.steerTurn,
+      setMode: s.setMode,
+      respondApproval: s.respondApproval,
+      respondUserInput: s.respondUserInput,
+      abortTurn: s.abortTurn,
+      forceStopSession: s.forceStopSession,
+      dismissStall: s.dismissStall,
+      resumeSession: s.resumeSession,
+      triggerCompact: s.triggerCompact,
+      setMessageFeedback: s.setMessageFeedback
+    }))
+  )
+
   const {
     openFilePreview,
     openDiffTab,
-    setActiveTab: setWorkbenchActiveTab,
-    refreshSessionDiffs
-  } = useWorkbenchStore()
-  const workbenchByProject = useWorkbenchStore((s) => s.byProject)
-  const sessionDiffsBySession = useWorkbenchStore((s) => s.sessionDiffsBySession)
+    setWorkbenchActiveTab,
+    refreshSessionDiffs,
+    activeProjectVcsDirtyCount,
+    activeProjectVcsBranch,
+    activeSessionDiffs
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      openFilePreview: s.openFilePreview,
+      openDiffTab: s.openDiffTab,
+      setWorkbenchActiveTab: s.setActiveTab,
+      refreshSessionDiffs: s.refreshSessionDiffs,
+      activeProjectVcsDirtyCount: activeProjectId
+        ? s.byProject[activeProjectId]?.vcsStatus?.length ?? 0
+        : 0,
+      activeProjectVcsBranch: activeProjectId
+        ? s.byProject[activeProjectId]?.vcsBranch ?? null
+        : null,
+      activeSessionDiffs: activeSessionId ? s.sessionDiffsBySession[activeSessionId] : undefined
+    }))
+  )
   const ensureRightVisible = useLayoutStore((s) => s.ensureRightVisible)
-  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const openMenu = useContextMenuStore((s) => s.openMenu)
+  const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
   const caps = useRemoteCapabilities()
   const remoteProfiles = useRemoteHostStore((s) => s.profiles)
   const activeRemoteProfileId = useRemoteHostStore((s) => s.activeProfileId)
   const remoteConnectionState = useRemoteHostStore((s) => s.connectionState)
   const openRemoteConnectView = useRemoteHostStore((s) => s.openConnectView)
   const isLocalElectron = hasLocalIpcBridge()
-  const {
-    loadSessionHandoffs,
-    openHandoffDrawer,
-    closeHandoffDrawer
-  } = useHandoffStore()
-
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId]
-  )
-  const activeProject = useMemo(
-    () =>
-      projects.find((p) => p.id === (activeSession?.projectId ?? selectedProjectId)) ?? null,
-    [projects, activeSession, selectedProjectId]
-  )
+  const loadSessionHandoffs = useHandoffStore((s) => s.loadSessionHandoffs)
+  const openHandoffDrawer = useHandoffStore((s) => s.openHandoffDrawer)
+  const closeHandoffDrawer = useHandoffStore((s) => s.closeHandoffDrawer)
 
   const [tagsOpen, setTagsOpen] = useState(false)
   const [tagDraft, setTagDraft] = useState('')
@@ -2140,11 +2225,12 @@ export const ChatPane: React.FC = () => {
   const boundSideSessionId = sideChatThread?.sideSessionId ?? null
   const boundSideBaseCount = sideChatThread?.baseMessageCount ?? 0
   const sideChatIsSending = boundSideSessionId ? Boolean(sendingBySession[boundSideSessionId]) : false
-  const sideChatMsgCount = useMemo(() => {
-    if (!boundSideSessionId) return 0
-    const all = messagesBySession[boundSideSessionId] ?? []
-    return Math.max(0, all.length - boundSideBaseCount)
-  }, [boundSideSessionId, boundSideBaseCount, messagesBySession])
+  const boundSideMessageLength = useChatStore((s) =>
+    boundSideSessionId ? s.messagesBySession[boundSideSessionId]?.length ?? 0 : 0
+  )
+  const sideChatMsgCount = boundSideSessionId
+    ? Math.max(0, boundSideMessageLength - boundSideBaseCount)
+    : 0
 
   const hiddenSideChatSessionIds = useMemo(() => {
     const ids = new Set<string>()
@@ -2527,10 +2613,7 @@ export const ChatPane: React.FC = () => {
     [showChatNotice]
   )
 
-  const messages = useMemo(
-    () => (activeSessionId ? messagesBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, messagesBySession]
-  )
+  const messages = activeMessagesFromStore ?? EMPTY_CHAT_MESSAGES
   const turnOutlineItems = useMemo(() => buildTurnOutline(messages), [messages])
   const seededPromptHistory = useMemo(
     () => messages.filter((m) => m.role === 'user').map((m) => m.content),
@@ -2757,30 +2840,25 @@ export const ChatPane: React.FC = () => {
   }, [activeSessionId, activeEditResend, activeEditResendResolvedMessageId, activeEditResendStats])
 
   // Per-session Follow-up Queue & Prompt Stash state (P7.2 + P9.3)
-  const queuedItemsBySession = useFollowUpQueueStore((s) => s.itemsBySession)
-  const queuePausedBySession = useFollowUpQueueStore((s) => s.pausedBySession)
-  const stashedItemsBySession = usePromptStashStore((s) => s.itemsBySession)
-  const activeQueuedItems = useMemo(
-    () => (activeSessionId ? queuedItemsBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, queuedItemsBySession]
+  const activeQueuedItemsFromStore = useFollowUpQueueStore((s) =>
+    activeSessionId ? s.itemsBySession[activeSessionId] : undefined
   )
-  const activeStashedItems = useMemo(
-    () => (activeSessionId ? stashedItemsBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, stashedItemsBySession]
+  const activeQueuePaused = useFollowUpQueueStore((s) =>
+    activeSessionId ? s.pausedBySession[activeSessionId] ?? null : null
   )
-  const activeQueuePaused = activeSessionId ? queuePausedBySession[activeSessionId] ?? null : null
+  const activeStashedItemsFromStore = usePromptStashStore((s) =>
+    activeSessionId ? s.itemsBySession[activeSessionId] : undefined
+  )
+  const activeQueuedItems = activeQueuedItemsFromStore ?? EMPTY_QUEUED_ITEMS
+  const activeStashedItems = activeStashedItemsFromStore ?? EMPTY_STASHED_ITEMS
   const [interruptingQueueItemId, setInterruptingQueueItemId] = useState<string | null>(null)
   const [steeringInFlight, setSteeringInFlight] = useState(false)
   const [steeringQueueItemId, setSteeringQueueItemId] = useState<string | null>(null)
   const [compactAndSendingSessionId, setCompactAndSendingSessionId] = useState<string | null>(null)
   const compactAndSendingRef = useRef(false)
   const activeSessionSupportsSteer = activeSession
-    ? (supportsSteerBySession[activeSession.id] ?? activeSession.engine === 'codex')
+    ? (activeSessionSupportsSteerRaw ?? activeSession.engine === 'codex')
     : false
-  const activeServiceTier = activeSession ? (serviceTierBySession[activeSession.id] ?? null) : null
-  const activeReasoningSummary = activeSession
-    ? (reasoningSummaryBySession[activeSession.id] ?? null)
-    : null
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   activeSessionIdRef.current = activeSessionId
   const capsRef = useRef(caps)
@@ -3081,7 +3159,6 @@ export const ChatPane: React.FC = () => {
     }
   }, [activeSessionId, lineageSignature])
 
-  const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
   const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
   const [pendingNextTurnModelBySession, setPendingNextTurnModelBySession] = useState<
     Record<string, PendingNextTurnModelState>
@@ -3107,11 +3184,6 @@ export const ChatPane: React.FC = () => {
   const activeModelPendingNextTurn = Boolean(
     activeSessionId && isSending && pendingNextTurnModelBySession[activeSessionId]
   )
-  const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined
-  const liveSpeed = activeSessionId ? liveSpeedBySession[activeSessionId] : undefined
-  const lastCompletedSpeed = activeSessionId
-    ? lastTurnSpeedBySession[activeSessionId] ?? null
-    : null
   const hasRunningToolCall = Boolean(streaming?.toolCalls.some((t) => t.status === 'running'))
   const defaultExpandThinking = settings?.chatBehavior?.defaultExpandThinking === true
   const defaultExpandTools = settings?.chatBehavior?.defaultExpandTools === true
@@ -3343,8 +3415,6 @@ export const ChatPane: React.FC = () => {
     return streaming.steps.map((s) => `${s.status}:${s.title}`).join('|')
   }, [streaming])
 
-  const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
-  const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
   const availableModels = useMemo(() => {
     if (!activeSessionId) return []
     const direct = modelsBySession[activeSessionId]
@@ -3382,10 +3452,7 @@ export const ChatPane: React.FC = () => {
     const targetEngine: EngineId = activeSession.engine === 'agy' ? 'codex' : 'agy'
     return collectKnownModelsForEngine(targetEngine, sessions, modelsBySession, modelsByEngine)
   }, [activeSession, sessions, modelsBySession, modelsByEngine])
-  const approvals = useMemo(
-    () => (activeSessionId ? approvalsBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, approvalsBySession]
-  )
+  const approvals = activeApprovalsFromStore ?? EMPTY_PENDING_APPROVALS
   const activeStreamingQuestionRequest = useMemo(
     () =>
       streaming?.questionRequestId && streamingParsedQuestions.length > 0
@@ -3459,14 +3526,7 @@ export const ChatPane: React.FC = () => {
     },
     [activeSession, isSending, pushHistory, sendPrompt]
   )
-  const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
   const isCompacting = activeSessionId ? Boolean(compactingBySession[activeSessionId]) : false
-  const isContextCompactedStale = activeSessionId
-    ? Boolean(compactedContextStaleBySession[activeSessionId])
-    : false
-  const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
-  const recoverableError = activeSessionId ? recoverableErrorBySession[activeSessionId] ?? null : null
-  const activeStall = activeSessionId ? stalledBySession[activeSessionId] ?? null : null
   const showWatchdogBanner = Boolean(activeStall && isSending && approvals.length === 0)
   const canResumeSession = resolveCanResumeSession(activeSession?.status, recoverableError)
   const displayErrorText =
@@ -4562,7 +4622,6 @@ export const ChatPane: React.FC = () => {
     messages.length
   ])
 
-  const activeSessionDiffs = activeSessionId ? sessionDiffsBySession[activeSessionId] : undefined
   const pendingDiffsSummary = useMemo(
     () => summarizePendingSessionDiffs(activeSessionDiffs),
     [activeSessionDiffs]
@@ -6767,13 +6826,6 @@ export const ChatPane: React.FC = () => {
     [activeSessionId, setMessageFeedback]
   )
 
-  const activeProjectVcsDirtyCount = activeProject
-    ? workbenchByProject[activeProject.id]?.vcsStatus?.length ?? 0
-    : 0
-  const activeProjectVcsBranch = activeProject
-    ? workbenchByProject[activeProject.id]?.vcsBranch ?? null
-    : null
-
   const hasConversation = Boolean(
     activeSession &&
       (messages.length > 0 ||
@@ -6788,7 +6840,6 @@ export const ChatPane: React.FC = () => {
   >({})
   const sessionRateLimitUpdatedAtRef = useRef<Record<string, { value: RateLimitInfo | undefined; at: number }>>({})
 
-  const activeSessionRateLimit = activeSession ? rateLimitBySession[activeSession.id] : undefined
   if (activeSession) {
     const prevEntry = sessionRateLimitUpdatedAtRef.current[activeSession.id]
     if (!prevEntry || prevEntry.value !== activeSessionRateLimit) {
@@ -6825,14 +6876,14 @@ export const ChatPane: React.FC = () => {
 
   const activeRateLimit = useMemo(() => {
     if (!activeSession) return null
-    const sessionRl = rateLimitBySession[activeSession.id]
+    const sessionRl = activeSessionRateLimit
     const sessionAt = sessionRateLimitUpdatedAtRef.current[activeSession.id]?.at ?? 0
     const engineEntry = engineRateLimitByEngine[activeSession.engine]
     if (sessionRl && engineEntry?.rateLimit) {
       return engineEntry.updatedAt > sessionAt ? engineEntry.rateLimit : sessionRl
     }
     return sessionRl ?? engineEntry?.rateLimit ?? null
-  }, [activeSession, rateLimitBySession, engineRateLimitByEngine])
+  }, [activeSession, activeSessionRateLimit, engineRateLimitByEngine])
 
   const composerTokenSpeedSource = useMemo(
     () => ({

@@ -24,6 +24,7 @@ import type {
   SteerTurnResult
 } from '@shared/types'
 import { clampRendererToolText, TOOL_OUTPUT_HARD_CAP_CHARS } from './outputTrim'
+import { findActivePendingQuestions } from './agentQuestionHelpers'
 import {
   appendStreamTokenDelta,
   applyReportedUsageToLiveSpeed,
@@ -38,6 +39,47 @@ import {
 function resolveEnvelopeTimestamp(ts: unknown): number {
   return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : Date.now()
 }
+
+function computeSessionPendingQuestion(
+  messages: ChatMessage[] | undefined,
+  stream: StreamingTurnState | undefined,
+  isSending: boolean
+): boolean {
+  if (stream?.questionRequestId && (stream.questions?.length ?? 0) > 0) {
+    return true
+  }
+  if (!messages || messages.length === 0) return false
+  return Boolean(
+    findActivePendingQuestions(messages, {
+      isSending,
+      hasStreaming: Boolean(stream)
+    })
+  )
+}
+
+function updatePendingQuestionMap(
+  prev: Record<string, boolean>,
+  sessionId: string,
+  nextValue: boolean
+): Record<string, boolean> {
+  const prevValue = Boolean(prev[sessionId])
+  if (prevValue === nextValue) return prev
+  if (!nextValue) {
+    if (!(sessionId in prev)) return prev
+    const next = { ...prev }
+    delete next[sessionId]
+    return next
+  }
+  return { ...prev, [sessionId]: true }
+}
+
+const PENDING_QUESTION_AFFECTING_EVENTS = new Set<EventEnvelope['event']['type']>([
+  'questions.updated',
+  'turn.started',
+  'turn.steered',
+  'turn.completed',
+  'error'
+])
 
 const MAX_STREAMING_WARNINGS = 100
 const MAX_TOOL_ARGS_CHARS = 4096
@@ -129,6 +171,7 @@ export interface ChatState {
   modelsLoadingByEngine: Partial<Record<EngineId, boolean>>
   rateLimitBySession: Record<string, RateLimitInfo | undefined>
   approvalsBySession: Record<string, PendingApproval[]>
+  pendingQuestionBySession: Record<string, boolean>
   lastSeqBySession: Record<string, number>
   sendingBySession: Record<string, boolean>
   turnStartedAtBySession: Record<string, number | undefined>
@@ -312,6 +355,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     modelsLoadingByEngine: {},
     rateLimitBySession: {},
     approvalsBySession: {},
+    pendingQuestionBySession: {},
     lastSeqBySession: {},
     sendingBySession: {},
     turnStartedAtBySession: {},
@@ -372,6 +416,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         modelsBySession: removeSessionKeys(state.modelsBySession, toRemove),
         rateLimitBySession: removeSessionKeys(state.rateLimitBySession, toRemove),
         approvalsBySession: removeSessionKeys(state.approvalsBySession, toRemove),
+        pendingQuestionBySession: removeSessionKeys(state.pendingQuestionBySession, toRemove),
         lastSeqBySession: removeSessionKeys(state.lastSeqBySession, toRemove),
         sendingBySession: removeSessionKeys(state.sendingBySession, toRemove),
         turnStartedAtBySession: removeSessionKeys(state.turnStartedAtBySession, toRemove),
@@ -408,6 +453,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       collect(state.modelsBySession)
       collect(state.rateLimitBySession)
       collect(state.approvalsBySession)
+      collect(state.pendingQuestionBySession)
       collect(state.lastSeqBySession)
       collect(state.sendingBySession)
       collect(state.turnStartedAtBySession)
@@ -455,6 +501,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         modelsLoadingByEngine: {},
         rateLimitBySession: {},
         approvalsBySession: {},
+        pendingQuestionBySession: {},
         lastSeqBySession: {},
         sendingBySession: {},
         turnStartedAtBySession: {},
@@ -561,8 +608,18 @@ export function createChatStore(deps: ChatStoreDeps) {
           : !localSendErrorBySession.has(sessionId) && state.errorBySession[sessionId] != null
             ? { ...state.errorBySession, [sessionId]: null }
             : state.errorBySession
+        const nextPendingQuestionBySession = updatePendingQuestionMap(
+          state.pendingQuestionBySession,
+          sessionId,
+          computeSessionPendingQuestion(
+            nextMessagesBySession[sessionId],
+            state.streamingBySession[sessionId],
+            Boolean(state.sendingBySession[sessionId])
+          )
+        )
         return {
           messagesBySession: nextMessagesBySession,
+          pendingQuestionBySession: nextPendingQuestionBySession,
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
           approvalsBySession: approvalsStale
@@ -639,8 +696,14 @@ export function createChatStore(deps: ChatStoreDeps) {
           status === 'running' ||
           status === 'waiting-approval' ||
           (status === 'waiting-input' && Boolean(state.streamingBySession[sessionId]?.questionRequestId))
+        const nextPendingQuestionBySession = updatePendingQuestionMap(
+          state.pendingQuestionBySession,
+          sessionId,
+          computeSessionPendingQuestion(nextMessagesBySession[sessionId], undefined, isLiveStreamingTurn)
+        )
         return {
           sendingBySession: { ...state.sendingBySession, [sessionId]: isLiveStreamingTurn },
+          pendingQuestionBySession: nextPendingQuestionBySession,
           compactingBySession: { ...state.compactingBySession, [sessionId]: false },
           turnStartedAtBySession: {
             ...state.turnStartedAtBySession,
@@ -1214,12 +1277,34 @@ export function createChatStore(deps: ChatStoreDeps) {
       set((initialState) => {
         let state = initialState
         let changed = false
+        let pendingQuestionDirtySessions: Set<string> | null = null
         for (const envelope of envelopes) {
           const prevSeq = state.lastSeqBySession[envelope.sessionId] ?? 0
           if (envelope.seq <= prevSeq) continue
           const patch = computeEnvelopePatch(state, envelope)
           state = { ...state, ...patch }
           changed = true
+          if (PENDING_QUESTION_AFFECTING_EVENTS.has(envelope.event.type)) {
+            if (!pendingQuestionDirtySessions) pendingQuestionDirtySessions = new Set()
+            pendingQuestionDirtySessions.add(envelope.sessionId)
+          }
+        }
+        if (pendingQuestionDirtySessions) {
+          let nextPending = state.pendingQuestionBySession
+          for (const sid of pendingQuestionDirtySessions) {
+            nextPending = updatePendingQuestionMap(
+              nextPending,
+              sid,
+              computeSessionPendingQuestion(
+                state.messagesBySession[sid],
+                state.streamingBySession[sid],
+                Boolean(state.sendingBySession[sid])
+              )
+            )
+          }
+          if (nextPending !== state.pendingQuestionBySession) {
+            state = { ...state, pendingQuestionBySession: nextPending }
+          }
         }
         return changed ? state : initialState
       })
@@ -1270,15 +1355,25 @@ export function createChatStore(deps: ChatStoreDeps) {
             baseMessages = currentMessages.slice(0, -2)
           }
         }
+        const nextMessagesForSession = [...baseMessages, optimisticMsg]
+        const nextStreamForSession = rewindFromMessageId
+          ? undefined
+          : state.streamingBySession[input.sessionId]
+        const nextPendingQuestionBySession = updatePendingQuestionMap(
+          state.pendingQuestionBySession,
+          input.sessionId,
+          computeSessionPendingQuestion(nextMessagesForSession, nextStreamForSession, true)
+        )
         return {
           messagesBySession: touchMessageLru(
             {
               ...state.messagesBySession,
-              [input.sessionId]: [...baseMessages, optimisticMsg]
+              [input.sessionId]: nextMessagesForSession
             },
             input.sessionId,
             state
           ),
+          pendingQuestionBySession: nextPendingQuestionBySession,
           sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
           turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: sentAt },
           liveSpeedBySession: {
@@ -1392,15 +1487,26 @@ export function createChatStore(deps: ChatStoreDeps) {
         set((state) => {
           const cur = state.streamingBySession[sessionId]
           if (!cur || cur.questionRequestId !== requestId) return state
+          const nextStream: StreamingTurnState = {
+            ...cur,
+            questions: [],
+            questionRequestId: undefined
+          }
+          const nextPendingQuestionBySession = updatePendingQuestionMap(
+            state.pendingQuestionBySession,
+            sessionId,
+            computeSessionPendingQuestion(
+              state.messagesBySession[sessionId],
+              nextStream,
+              Boolean(state.sendingBySession[sessionId])
+            )
+          )
           return {
             streamingBySession: {
               ...state.streamingBySession,
-              [sessionId]: {
-                ...cur,
-                questions: [],
-                questionRequestId: undefined
-              }
-            }
+              [sessionId]: nextStream
+            },
+            pendingQuestionBySession: nextPendingQuestionBySession
           }
         })
         void refreshWorkspace()
@@ -1421,7 +1527,12 @@ export function createChatStore(deps: ChatStoreDeps) {
         streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
         liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
         stalledBySession: { ...state.stalledBySession, [sessionId]: null },
-        approvalsBySession: { ...state.approvalsBySession, [sessionId]: [] }
+        approvalsBySession: { ...state.approvalsBySession, [sessionId]: [] },
+        pendingQuestionBySession: updatePendingQuestionMap(
+          state.pendingQuestionBySession,
+          sessionId,
+          computeSessionPendingQuestion(state.messagesBySession[sessionId], undefined, false)
+        )
       }))
       await refreshWorkspace()
     },
@@ -1443,7 +1554,12 @@ export function createChatStore(deps: ChatStoreDeps) {
         liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined },
         stalledBySession: { ...state.stalledBySession, [sessionId]: null },
         approvalsBySession: { ...state.approvalsBySession, [sessionId]: [] },
-        recoverableErrorBySession: { ...state.recoverableErrorBySession, [sessionId]: null }
+        recoverableErrorBySession: { ...state.recoverableErrorBySession, [sessionId]: null },
+        pendingQuestionBySession: updatePendingQuestionMap(
+          state.pendingQuestionBySession,
+          sessionId,
+          computeSessionPendingQuestion(state.messagesBySession[sessionId], undefined, false)
+        )
       }))
       await refreshWorkspace()
     },

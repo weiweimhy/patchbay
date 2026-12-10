@@ -250,7 +250,10 @@ const ComposerTokenSpeedCap: React.FC<{
     useEffect(() => {
       if (!isSending) return
       setNowTick(Date.now())
-      const timer = window.setInterval(() => setNowTick(Date.now()), 250)
+      const timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return
+        setNowTick(Date.now())
+      }, 250)
       return () => window.clearInterval(timer)
     }, [isSending])
 

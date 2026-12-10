@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertCircle,
   Archive,
@@ -56,7 +57,6 @@ import {
   RECOMMENDED_SESSION_TAGS
 } from '@shared/sessionTags'
 import { isSideChatSession } from '../utils/chatSelectionHelpers'
-import { findActivePendingQuestions } from '../utils/agentQuestionHelpers'
 import { copyToClipboard } from '../utils/clipboard'
 import {
   canAcceptDrop,
@@ -154,7 +154,7 @@ export const LeftSidebar: React.FC = () => {
     selectedSessionIds,
     settings,
     loading,
-    error: workspaceError,
+    workspaceError,
     refreshWorkspace,
     selectProject,
     selectSession,
@@ -187,11 +187,59 @@ export const LeftSidebar: React.FC = () => {
     runBatchTags,
     deleteSession,
     updateSettings
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projectGroups: s.projectGroups,
+      projects: s.projects,
+      sessionGroups: s.sessionGroups,
+      sessions: s.sessions,
+      selectedProjectId: s.selectedProjectId,
+      activeSessionId: s.activeSessionId,
+      searchQuery: s.searchQuery,
+      activeTagFilter: s.activeTagFilter,
+      showArchived: s.showArchived,
+      batchMode: s.batchMode,
+      selectedSessionIds: s.selectedSessionIds,
+      settings: s.settings,
+      loading: s.loading,
+      workspaceError: s.error,
+      refreshWorkspace: s.refreshWorkspace,
+      selectProject: s.selectProject,
+      selectSession: s.selectSession,
+      setSearchQuery: s.setSearchQuery,
+      setActiveTagFilter: s.setActiveTagFilter,
+      setShowArchived: s.setShowArchived,
+      setBatchMode: s.setBatchMode,
+      setBatchSelection: s.setBatchSelection,
+      setCliHistoryImportOpen: s.setCliHistoryImportOpen,
+      openProjectDefaultsSettings: s.openProjectDefaultsSettings,
+      setSelectedSessionIds: s.setSelectedSessionIds,
+      clearSessionSelection: s.clearSessionSelection,
+      createProjectGroup: s.createProjectGroup,
+      updateProjectGroup: s.updateProjectGroup,
+      deleteProjectGroup: s.deleteProjectGroup,
+      reorderProjectGroups: s.reorderProjectGroups,
+      addProjectViaDialog: s.addProjectViaDialog,
+      addProject: s.addProject,
+      updateProject: s.updateProject,
+      deleteProject: s.deleteProject,
+      reorderProjects: s.reorderProjects,
+      createSessionGroup: s.createSessionGroup,
+      updateSessionGroup: s.updateSessionGroup,
+      deleteSessionGroup: s.deleteSessionGroup,
+      reorderSessionGroups: s.reorderSessionGroups,
+      createSession: s.createSession,
+      updateSession: s.updateSession,
+      reorderSessions: s.reorderSessions,
+      runBatchAction: s.runBatchAction,
+      runBatchTags: s.runBatchTags,
+      deleteSession: s.deleteSession,
+      updateSettings: s.updateSettings
+    }))
+  )
   const caps = useRemoteCapabilities()
   const sendingBySession = useChatStore((s) => s.sendingBySession)
-  const messagesBySession = useChatStore((s) => s.messagesBySession)
-  const streamingBySession = useChatStore((s) => s.streamingBySession)
+  const pendingQuestionBySession = useChatStore((s) => s.pendingQuestionBySession)
   const openMenu = useContextMenuStore((s) => s.openMenu)
   const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
 
@@ -416,24 +464,6 @@ export const LeftSidebar: React.FC = () => {
     activeTagFilter,
     tagFilterOpen
   })
-
-  const pendingQuestionBySession = useMemo(() => {
-    const map: Record<string, boolean> = {}
-    for (const [sid, stream] of Object.entries(streamingBySession)) {
-      if (stream?.questionRequestId && (stream.questions?.length ?? 0) > 0) {
-        map[sid] = true
-      }
-    }
-    for (const [sid, msgs] of Object.entries(messagesBySession)) {
-      if (map[sid] || !msgs || msgs.length === 0) continue
-      const isSending = Boolean(sendingBySession[sid])
-      const hasStreaming = Boolean(streamingBySession[sid])
-      if (findActivePendingQuestions(msgs, { isSending, hasStreaming })) {
-        map[sid] = true
-      }
-    }
-    return map
-  }, [messagesBySession, streamingBySession, sendingBySession])
 
   const effectiveSessions = useMemo(
     () =>

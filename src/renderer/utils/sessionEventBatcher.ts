@@ -24,27 +24,53 @@ export interface SessionEventBatcherOptions {
   activeFallbackMs?: number
 }
 
-function isCoalesceableDelta(envelope: EventEnvelope): boolean {
-  return envelope.event.type === 'text.delta' || envelope.event.type === 'thinking.delta'
+function isBatchableEvent(envelope: EventEnvelope): boolean {
+  const t = envelope.event.type
+  return (
+    t === 'text.delta' ||
+    t === 'thinking.delta' ||
+    t === 'tool.call' ||
+    t === 'usage.updated' ||
+    t === 'focus.updated' ||
+    t === 'steps.updated'
+  )
 }
 
 function pushCoalescedDelta(bucket: EventEnvelope[], incoming: EventEnvelope): void {
   const prev = bucket[bucket.length - 1]
-  if (
-    prev &&
-    prev.sessionId === incoming.sessionId &&
-    prev.event.type === incoming.event.type &&
-    (prev.event.type === 'text.delta' || prev.event.type === 'thinking.delta') &&
-    (incoming.event.type === 'text.delta' || incoming.event.type === 'thinking.delta')
-  ) {
-    bucket[bucket.length - 1] = {
-      ...incoming,
-      event: {
-        type: incoming.event.type,
-        text: prev.event.text + incoming.event.text
+  if (prev && prev.sessionId === incoming.sessionId) {
+    if (
+      prev.event.type === incoming.event.type &&
+      (prev.event.type === 'text.delta' || prev.event.type === 'thinking.delta') &&
+      (incoming.event.type === 'text.delta' || incoming.event.type === 'thinking.delta')
+    ) {
+      bucket[bucket.length - 1] = {
+        ...incoming,
+        event: {
+          type: incoming.event.type,
+          text: prev.event.text + incoming.event.text
+        }
       }
+      return
     }
-    return
+    if (
+      prev.event.type === incoming.event.type &&
+      (prev.event.type === 'usage.updated' ||
+        prev.event.type === 'focus.updated' ||
+        prev.event.type === 'steps.updated')
+    ) {
+      bucket[bucket.length - 1] = incoming
+      return
+    }
+    if (
+      prev.event.type === 'tool.call' &&
+      incoming.event.type === 'tool.call' &&
+      prev.event.callId === incoming.event.callId &&
+      prev.event.status === 'running'
+    ) {
+      bucket[bucket.length - 1] = incoming
+      return
+    }
   }
   bucket.push(incoming)
 }
@@ -75,7 +101,7 @@ export class SessionEventBatcher {
   enqueue(envelope: EventEnvelope): void {
     if (this.disposed) return
 
-    if (!isCoalesceableDelta(envelope)) {
+    if (!isBatchableEvent(envelope)) {
       const prior = this.takePendingForSession(envelope.sessionId)
       if (prior.length > 0) {
         prior.push(envelope)

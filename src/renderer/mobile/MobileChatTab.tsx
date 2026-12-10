@@ -1,6 +1,7 @@
 import { useSessionComposer } from '../hooks/useSessionComposer'
 import { handleMarkdownLink } from '../hooks/markdownLink'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowDown,
   Check,
@@ -412,6 +413,9 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
 
 MobileMessageCard.displayName = 'MobileMessageCard'
 
+const EMPTY_MOBILE_MESSAGES: ChatMessage[] = []
+const EMPTY_MOBILE_APPROVALS: PendingApproval[] = []
+
 export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   policy = null,
   readOnlyDegraded = false,
@@ -419,17 +423,25 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   onOpenChanges,
   onComposerFocusChange
 }) => {
-  const { projects, sessions, activeSessionId, refreshWorkspace, selectSession } = useWorkspaceStore()
+  const { projects, sessions, activeSessionId, refreshWorkspace, selectSession } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      activeSessionId: s.activeSessionId,
+      refreshWorkspace: s.refreshWorkspace,
+      selectSession: s.selectSession
+    }))
+  )
   const {
-    messagesBySession,
-    streamingBySession,
-    usageSummaryBySession,
-    liveUsageBySession,
-    approvalsBySession,
-    sendingBySession,
-    resumingBySession,
-    errorBySession,
-    recoverableErrorBySession,
+    activeMessagesFromStore,
+    streaming,
+    usageSummary,
+    liveUsage,
+    activeApprovalsFromStore,
+    isSendingInStore,
+    isResuming,
+    sessionError,
+    recoverableError,
     loadSession,
     sendPrompt,
     setMode,
@@ -438,7 +450,27 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     forceStopSession,
     resumeSession,
     setMessageFeedback
-  } = useChatStore()
+  } = useChatStore(
+    useShallow((s) => ({
+      activeMessagesFromStore: activeSessionId ? s.messagesBySession[activeSessionId] : undefined,
+      streaming: activeSessionId ? s.streamingBySession[activeSessionId] : undefined,
+      usageSummary: activeSessionId ? s.usageSummaryBySession[activeSessionId] : undefined,
+      liveUsage: activeSessionId ? s.liveUsageBySession[activeSessionId] : undefined,
+      activeApprovalsFromStore: activeSessionId ? s.approvalsBySession[activeSessionId] : undefined,
+      isSendingInStore: activeSessionId ? Boolean(s.sendingBySession[activeSessionId]) : false,
+      isResuming: activeSessionId ? Boolean(s.resumingBySession[activeSessionId]) : false,
+      sessionError: activeSessionId ? s.errorBySession[activeSessionId] ?? null : null,
+      recoverableError: activeSessionId ? s.recoverableErrorBySession[activeSessionId] ?? null : null,
+      loadSession: s.loadSession,
+      sendPrompt: s.sendPrompt,
+      setMode: s.setMode,
+      respondApproval: s.respondApproval,
+      abortTurn: s.abortTurn,
+      forceStopSession: s.forceStopSession,
+      resumeSession: s.resumeSession,
+      setMessageFeedback: s.setMessageFeedback
+    }))
+  )
 
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null)
   const [relativeNow, setRelativeNow] = useState<number>(() => Date.now())
@@ -616,13 +648,10 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     }
   }, [onComposerFocusChange])
 
-  const messages = activeSessionId ? (messagesBySession[activeSessionId] ?? []) : []
-  const streaming = activeSessionId ? streamingBySession[activeSessionId] : undefined
-  const approvals: PendingApproval[] = activeSessionId
-    ? (approvalsBySession[activeSessionId] ?? [])
-    : []
+  const messages = activeMessagesFromStore ?? EMPTY_MOBILE_MESSAGES
+  const approvals: PendingApproval[] = activeApprovalsFromStore ?? EMPTY_MOBILE_APPROVALS
   const isSending = activeSessionId
-    ? Boolean(sendingBySession[activeSessionId] || activeSession?.status === 'running')
+    ? Boolean(isSendingInStore || activeSession?.status === 'running')
     : false
   const canStopTurn = activeSessionId
     ? Boolean(
@@ -631,11 +660,6 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           approvals.length > 0
       )
     : false
-  const isResuming = activeSessionId ? Boolean(resumingBySession[activeSessionId]) : false
-  const sessionError = activeSessionId ? errorBySession[activeSessionId] : null
-  const recoverableError = activeSessionId ? recoverableErrorBySession[activeSessionId] : null
-  const usageSummary = activeSessionId ? usageSummaryBySession[activeSessionId] : undefined
-  const liveUsage = activeSessionId ? liveUsageBySession[activeSessionId] : undefined
 
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
   const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null

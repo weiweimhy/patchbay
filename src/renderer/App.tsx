@@ -48,6 +48,7 @@ import { useHandoffStore } from './stores/handoffStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
 import { useSideChatStore } from './utils/sideChatStore'
 import { SessionEventBatcher } from './utils/sessionEventBatcher'
+import { startRendererPerformanceGuards } from './utils/rendererDiagnostics'
 import {
   getActiveTransport,
   hasLocalIpcBridge,
@@ -141,6 +142,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const appSettings = useWorkspaceStore((s) => s.settings)
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
   const [recoveringInterrupted, setRecoveringInterrupted] = useState(false)
+
+  // Pause infinite CSS animations when hidden & report renderer long tasks
+  useEffect(() => startRendererPerformanceGuards(), [])
 
   // Apply appearance & workbench preferences from persisted settings globally
   useEffect(() => {

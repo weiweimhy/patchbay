@@ -23,7 +23,7 @@ import {
   XCircle
 } from 'lucide-react'
 import type { UnifiedMode } from '@shared/events'
-import type { ChatMessage, Project, Session } from '@shared/types'
+import type { ChatMessage, PendingApproval, Project, Session } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -59,6 +59,9 @@ import {
 } from '../utils/sideChatStore'
 import { AgentStepsCard } from './AgentStepsCard'
 
+const EMPTY_MESSAGES: ChatMessage[] = []
+const EMPTY_APPROVALS: PendingApproval[] = []
+
 export interface SideChatDrawerProps {
   mainSession: Session
   mainProject: Project | null
@@ -93,15 +96,9 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const selectProject = useWorkspaceStore((s) => s.selectProject)
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace)
   const selectSession = useWorkspaceStore((s) => s.selectSession)
-  const sessionDiffsBySession = useWorkbenchStore((s) => s.sessionDiffsBySession)
   const refreshSessionDiffs = useWorkbenchStore((s) => s.refreshSessionDiffs)
   const openDiffTab = useWorkbenchStore((s) => s.openDiffTab)
 
-  const messagesBySession = useChatStore((s) => s.messagesBySession)
-  const streamingBySession = useChatStore((s) => s.streamingBySession)
-  const sendingBySession = useChatStore((s) => s.sendingBySession)
-  const approvalsBySession = useChatStore((s) => s.approvalsBySession)
-  const errorBySession = useChatStore((s) => s.errorBySession)
   const loadSession = useChatStore((s) => s.loadSession)
   const sendPrompt = useChatStore((s) => s.sendPrompt)
   const abortTurn = useChatStore((s) => s.abortTurn)
@@ -110,18 +107,38 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
 
   const isOpen = Boolean(thread?.open)
   const sideSessionId = thread?.sideSessionId ?? null
+  const activeSideId = isOpen ? sideSessionId : null
   const baseMessageCount = thread?.baseMessageCount ?? 0
   const quotes = thread?.quotes ?? []
   const draft = thread?.draft ?? ''
   const mode: UnifiedMode = thread?.mode ?? 'read-only'
   const focusSignal = thread?.focusSignal ?? 0
 
+  const rawSideMessagesFromStore = useChatStore((s) =>
+    activeSideId ? s.messagesBySession[activeSideId] : undefined
+  )
+  const streaming = useChatStore((s) =>
+    activeSideId ? s.streamingBySession[activeSideId] : undefined
+  )
+  const isSending = useChatStore((s) =>
+    activeSideId ? Boolean(s.sendingBySession[activeSideId]) : false
+  )
+  const approvalsFromStore = useChatStore((s) =>
+    activeSideId ? s.approvalsBySession[activeSideId] : undefined
+  )
+  const errorText = useChatStore((s) =>
+    activeSideId ? s.errorBySession[activeSideId] ?? null : null
+  )
+  const sideSessionDiffs = useWorkbenchStore((s) =>
+    activeSideId ? s.sessionDiffsBySession[activeSideId] : undefined
+  )
+
   const sideSession = useMemo(
     () => (sideSessionId ? sessions.find((s) => s.id === sideSessionId) ?? null : null),
     [sessions, sideSessionId]
   )
 
-  const rawSideMessages = sideSessionId ? messagesBySession[sideSessionId] ?? [] : []
+  const rawSideMessages = rawSideMessagesFromStore ?? EMPTY_MESSAGES
   const sideMessages = useMemo(
     () => (baseMessageCount > 0 ? rawSideMessages.slice(baseMessageCount) : rawSideMessages),
     [rawSideMessages, baseMessageCount]
@@ -131,15 +148,11 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
     [sideMessages]
   )
   const pendingAutoPrompt = thread?.pendingAutoPrompt ?? null
-  const streaming = sideSessionId ? streamingBySession[sideSessionId] : undefined
-  const isSending = sideSessionId ? Boolean(sendingBySession[sideSessionId]) : false
-  const approvals = sideSessionId ? approvalsBySession[sideSessionId] ?? [] : []
-  const errorText = sideSessionId ? errorBySession[sideSessionId] ?? null : null
+  const approvals = approvalsFromStore ?? EMPTY_APPROVALS
 
   const [creatingSession, setCreatingSession] = useState(false)
   const [openingSideReview, setOpeningSideReview] = useState(false)
 
-  const sideSessionDiffs = sideSessionId ? sessionDiffsBySession[sideSessionId] : undefined
   const sidePendingDiffs = useMemo(
     () => summarizePendingSessionDiffs(sideSessionDiffs),
     [sideSessionDiffs]

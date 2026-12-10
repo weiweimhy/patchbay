@@ -687,13 +687,11 @@ input[type='checkbox'] {
 
 .status-running-spinner {
   color: #60a5fa;
-  filter: drop-shadow(0 0 4px rgba(79, 140, 255, 0.55));
   flex-shrink: 0;
 }
 
 .status-waiting-input-icon {
   color: var(--tone-info-text);
-  filter: drop-shadow(0 0 4px rgba(79, 140, 255, 0.45));
   flex-shrink: 0;
   animation: pulse-dot 2.2s ease-in-out infinite;
 }
@@ -717,9 +715,8 @@ input[type='checkbox'] {
   width: 7px;
   height: 7px;
   background: #60a5fa;
-  box-shadow: 0 0 0 2.5px rgba(79, 140, 255, 0.28), 0 0 8px rgba(79, 140, 255, 0.48);
-  animation: pulse-ring-running 1.8s ease-in-out infinite;
-  will-change: transform, opacity;
+  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.24);
+  animation: pulse-ring-running 2s ease-in-out infinite;
 }
 
 .status-dot.running::after {
@@ -727,10 +724,9 @@ input[type='checkbox'] {
   position: absolute;
   inset: -3px;
   border-radius: 999px;
-  border: 1.5px solid rgba(96, 165, 250, 0.65);
+  border: 1.5px solid rgba(96, 165, 250, 0.55);
   pointer-events: none;
-  animation: pulse-ring-halo 1.8s ease-in-out infinite;
-  will-change: transform, opacity;
+  animation: pulse-ring-halo 2s ease-in-out infinite;
 }
 
 .status-dot.waiting-approval {
@@ -23744,4 +23740,24 @@ button.mobile-force-stop-btn.is-armed:hover:not(:disabled) {
   background: var(--red);
   border-color: var(--red);
   color: #ffffff;
+}
+
+/* Pause infinite decorative animations when window is hidden/minimized */
+body.app-window-hidden *,
+body.app-window-hidden *::before,
+body.app-window-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-dot.running,
+  .status-dot.running::after,
+  .status-dot.waiting-approval,
+  .status-dot.waiting-input,
+  .status-waiting-input-icon,
+  .spin,
+  .composer-speed-ring.is-spinning,
+  .composer-speed-sparkbars.is-waiting-first .composer-speed-sparkbar.is-active {
+    animation: none !important;
+  }
 }
