@@ -55,6 +55,26 @@ describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS harde
     expect(longHtml).toContain(`展开全部代码（共 ${longLineCount} 行）`)
     expect(longHtml).toContain('data-copy-code="1"')
   })
+
+  it('requires double tilde (~~) for strikethrough so Unity/Lua Assets/Lua~/ paths and numeric ranges are preserved', () => {
+    const trace = [
+      'stack traceback:',
+      "Assets/Lua~/Canvases/Views/ViewMain.lua:121: in field 'Ctor'",
+      "Assets/Lua~/Utils/Class.lua:106: in function 'Instantiate'",
+      'Assets/Lua~/CanvasViewTree.lua:56: in function <Assets/Lua~/CanvasViewTree.lua:55>',
+      '耗时 ~100ms ~ 200ms，影响 1~3 个文件，查看 ~/notes 和 ~~已废弃项~~'
+    ].join('\n')
+
+    const html = renderSafeMarkdownHtml(trace, { highlightPromptTokens: true })
+    expect(html).toContain('Assets/Lua~/Canvases/Views/ViewMain.lua:121')
+    expect(html).toContain('Assets/Lua~/Utils/Class.lua:106')
+    expect(html).toContain('Assets/Lua~/CanvasViewTree.lua:56')
+    expect(html).toContain('~100ms ~ 200ms')
+    expect(html).toContain('1~3 个文件')
+    expect(html).toContain('~/notes')
+    expect(html).toContain('<del>已废弃项</del>')
+    expect(html.match(/<del>/g)).toHaveLength(1)
+  })
 })
 
 describe('P5.4 ChatPane: virtual list upward-scroll anchor compensation & gap invariance', () => {

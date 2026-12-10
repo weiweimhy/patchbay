@@ -809,6 +809,6 @@ describe('R1.F2b: Component regression guards (RV-062, RV-063, RV-064, RV-065, R
     expect(plusMenuSrc).toContain("target.tagName === 'TEXTAREA'")
     expect(plusMenuSrc).toContain('if (e.isComposing || e.keyCode === 229) return')
     expect(composerSrc).toContain("targetEl.tagName === 'TEXTAREA'")
-    expect(composerSrc).toContain('onFocus={() => {\n              if (openPopover) setOpenPopover(null)\n            }}')
+    expect(composerSrc).toMatch(/onFocus=\{\(\) => \{\s+if \(openPopover\) setOpenPopover\(null\)\s+\}\}/)
   })
 })

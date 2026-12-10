@@ -1,5 +1,6 @@
 import { Marked, Renderer, type Token, type Tokens } from 'marked'
 import { classifyMarkdownHref } from './markdownLinkHelpers'
+import { tokenizePromptText } from './promptTokenHighlight'
 
 export const CODE_BLOCK_COLLAPSE_LINES = 24
 
@@ -39,6 +40,11 @@ export interface RenderSafeMarkdownOptions {
    * this markdown document (`true` = expanded, `false` = collapsed).
    */
   expandedCodeBlocks?: ReadonlyMap<number, boolean> | Readonly<Record<number, boolean>>
+  /**
+   * When true (used for user prompt bubbles), renders `/skill`, `/command`, `$skill`,
+   * `@file`, and `@folder/` tokens as Antigravity-style inline pill badges.
+   */
+  highlightPromptTokens?: boolean
 }
 
 interface MarkdownRenderContext {
@@ -46,6 +52,7 @@ interface MarkdownRenderContext {
   unclosedCodeIndex: number | null
   expandedCodeBlocks?: ReadonlyMap<number, boolean> | Readonly<Record<number, boolean>>
   inLinkDepth: number
+  highlightPromptTokens: boolean
 }
 
 let activeRenderContext: MarkdownRenderContext | null = null
@@ -829,13 +836,93 @@ function parseGfmAlertBlockquote(token: Tokens.Blockquote): ParsedGfmAlert | nul
   }
 }
 
+const PROMPT_TOKEN_ICONS = {
+  skill:
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.1 9.45 6.05 13.4 7.5 9.45 8.95 8 12.9 6.55 8.95 2.6 7.5 6.55 6.05 8 2.1Z"/></svg>',
+  command:
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 5.25 7 8l-2.75 2.75"/><path d="M8.5 10.75h3.25"/></svg>',
+  folder:
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.9l1.35 1.5h4.75a1.3 1.3 0 0 1 1.3 1.3v5.9a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3V4.3Z"/></svg>'
+}
+
+function renderHighlightedPromptText(rawText: string): string {
+  if (!rawText || (!rawText.includes('/') && !rawText.includes('@') && !rawText.includes('$'))) {
+    return rawText
+  }
+  const segments = tokenizePromptText(rawText)
+  if (!segments.some((seg) => seg.kind !== 'text')) {
+    return rawText
+  }
+  return segments
+    .map((seg) => {
+      if (seg.kind === 'text') return seg.text
+      const safeLabel = escapeHtml(seg.text)
+      if (seg.kind === 'file' && seg.target && isSafeHref(seg.target)) {
+        const fileMeta = resolveMarkdownFileLinkMeta(seg.target)
+        const kind = fileMeta?.kind ?? 'file'
+        const iconHtml = fileMeta?.iconHtml ?? FILE_ICON_SVGS.file
+        const safeHref = escapeHtml(seg.target)
+        return (
+          `<a href="${safeHref}" class="md-file-link md-prompt-token md-prompt-token-file md-file-kind-${kind}" data-prompt-token="file" data-file-kind="${kind}">` +
+          `<span class="md-file-icon" aria-hidden="true">${iconHtml}</span>` +
+          `<span class="md-file-label">${safeLabel}</span>` +
+          `</a>`
+        )
+      }
+      if (seg.kind === 'folder') {
+        return (
+          `<span class="md-prompt-token md-prompt-token-folder" data-prompt-token="folder">` +
+          `<span class="md-prompt-token-icon" aria-hidden="true">${PROMPT_TOKEN_ICONS.folder}</span>` +
+          `<span class="md-prompt-token-label">${safeLabel}</span>` +
+          `</span>`
+        )
+      }
+      const iconSvg = seg.kind === 'command' ? PROMPT_TOKEN_ICONS.command : PROMPT_TOKEN_ICONS.skill
+      return (
+        `<span class="md-prompt-token md-prompt-token-${seg.kind}" data-prompt-token="${seg.kind}">` +
+        `<span class="md-prompt-token-icon" aria-hidden="true">${iconSvg}</span>` +
+        `<span class="md-prompt-token-label">${safeLabel}</span>` +
+        `</span>`
+      )
+    })
+    .join('')
+}
+
+// Require double tilde (~~...~~) for GFM strikethrough so single tildes in
+// Unity hidden folders (Assets/Lua~/...), home paths (~/...), and numeric
+// ranges (1~3, ~100ms) are never swallowed and misrendered as <del>.
+const DOUBLE_TILDE_DEL_RE = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/
+
 const safeMarked = new Marked({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    del(src: string): Tokens.Del | undefined {
+      const cap = DOUBLE_TILDE_DEL_RE.exec(src)
+      if (cap) {
+        return {
+          type: 'del',
+          raw: cap[0],
+          text: cap[2]!,
+          tokens: this.lexer.inlineTokens(cap[2]!)
+        }
+      }
+      return undefined
+    }
+  },
   renderer: {
     // Completely disable raw HTML injection to prevent persistent XSS from LLM outputs
     html(token: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(token.text)
+    },
+    text(token: Tokens.Text | Tokens.Escape): string {
+      if ('tokens' in token && token.tokens) {
+        return this.parser.parseInline(token.tokens)
+      }
+      if (activeRenderContext?.highlightPromptTokens && (activeRenderContext.inLinkDepth ?? 0) === 0) {
+        return renderHighlightedPromptText(token.text)
+      }
+      return token.text
     },
     blockquote(token: Tokens.Blockquote): string {
       const alert = parseGfmAlertBlockquote(token)
@@ -958,11 +1045,13 @@ export function renderSafeMarkdownHtml(
 ): string {
   const normalizedMd = normalizeOrderedListMarkdown(md)
   const needsTokensInspection = Boolean(opts?.streaming && hasUnclosedTrailingFence(normalizedMd))
+  const highlightPromptTokens = Boolean(opts?.highlightPromptTokens)
   if (!needsTokensInspection && !opts?.expandedCodeBlocks) {
     activeRenderContext = {
       codeIndex: 0,
       unclosedCodeIndex: null,
-      inLinkDepth: 0
+      inLinkDepth: 0,
+      highlightPromptTokens
     }
     try {
       return safeMarked.parse(normalizedMd) as string
@@ -977,7 +1066,8 @@ export function renderSafeMarkdownHtml(
     codeIndex: 0,
     unclosedCodeIndex: needsTokensInspection && totalCodeBlocks > 0 ? totalCodeBlocks - 1 : null,
     expandedCodeBlocks: opts?.expandedCodeBlocks,
-    inLinkDepth: 0
+    inLinkDepth: 0,
+    highlightPromptTokens
   }
   try {
     return safeMarked.parser(tokens)

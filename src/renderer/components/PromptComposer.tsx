@@ -93,6 +93,7 @@ import {
   type ComposerTriggerKind,
   type SlashPaletteItem
 } from '../utils/composerCompletionHelpers'
+import { tokenizePromptText } from '../utils/promptTokenHighlight'
 import {
   appendFileReferencesToDraft,
   extractReferencedFiles,
@@ -864,9 +865,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 }) => {
   const shellRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const backdropRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const popupItemRefs = useRef<Array<HTMLDivElement | null>>([])
   const composingRef = useRef(false)
+  const [isComposing, setIsComposing] = useState(false)
   const queueEditComposingRef = useRef(false)
   const atRequestSeqRef = useRef(0)
   const historyIdxRef = useRef<number>(-1)
@@ -963,6 +966,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   )
   const modeMeta = useMemo(() => getComposerModeMeta(session.mode), [session.mode])
 
+  const syncBackdropScroll = useCallback(() => {
+    const el = textareaRef.current
+    const backdrop = backdropRef.current
+    if (!el || !backdrop) return
+    backdrop.scrollTop = el.scrollTop
+    backdrop.scrollLeft = el.scrollLeft
+  }, [])
+
   // Auto-resize textarea smoothly (Cursor / Codex / Antigravity feel)
   const syncTextareaHeight = useCallback(() => {
     const el = textareaRef.current
@@ -970,7 +981,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     el.style.height = 'auto'
     const nextHeight = Math.min(240, Math.max(46, el.scrollHeight))
     el.style.height = `${nextHeight}px`
-  }, [])
+    syncBackdropScroll()
+  }, [syncBackdropScroll])
 
   useEffect(() => {
     syncTextareaHeight()
@@ -1520,6 +1532,34 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         : 0
 
   const referencedFiles = useMemo(() => extractReferencedFiles(value), [value])
+
+  const promptTokenOptions = useMemo(() => {
+    const knownSkillNames = new Set<string>()
+    const knownCommandNames = new Set<string>()
+    for (const skill of composerCatalog?.skills ?? []) {
+      knownSkillNames.add(skill.name.toLowerCase())
+    }
+    for (const cmd of composerCatalog?.commands ?? []) {
+      if (cmd.category === 'workflow') {
+        knownSkillNames.add(cmd.name.toLowerCase())
+      } else {
+        knownCommandNames.add(cmd.name.toLowerCase())
+      }
+    }
+    for (const wb of slashCommands) {
+      knownCommandNames.add(wb.command.replace(/^\/+/, '').toLowerCase())
+    }
+    return { knownSkillNames, knownCommandNames }
+  }, [composerCatalog?.skills, composerCatalog?.commands, slashCommands])
+
+  const promptSegments = useMemo(
+    () => tokenizePromptText(value, promptTokenOptions),
+    [value, promptTokenOptions]
+  )
+  const hasInlineHighlights = useMemo(
+    () => promptSegments.some((seg) => seg.kind !== 'text'),
+    [promptSegments]
+  )
 
   const updateCaretToken = useCallback(
     (nextText: string, caretPos: number) => {
@@ -3994,64 +4034,95 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </div>
           )}
 
-          {/* Auto-growing Borderless Textarea */}
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            className="composer-textarea"
-            placeholder={
-              isSending
-                ? effectiveRunningMode === 'steer' && canUseSteerAction
-                  ? canUseEnqueueAction
-                    ? '正在生成中，输入补充指令注入当前回合（Alt+Enter 加入队列，Shift+Enter 换行）…'
-                    : '正在生成中，输入补充指令注入当前回合（Shift+Enter 换行）…'
-                  : canUseEnqueueAction
-                    ? canUseSteerAction
-                      ? '正在生成中，输入追问加入待发队列（Alt+Enter 补充当前轮，Shift+Enter 换行）…'
-                      : '正在生成中，可继续输入追问并加入待发队列（Shift+Enter 换行）…'
-                    : '正在生成中，可提前起草下一条指令…'
-                : quotes.length > 0
-                  ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
-                  : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
-            }
-            value={value}
-            onChange={handleTextChange}
-            onPaste={onPaste}
-            onFocus={() => {
-              if (openPopover) setOpenPopover(null)
-            }}
-            onClick={(e) => {
-              if (openPopover) setOpenPopover(null)
-              browsingHistoryUneditedRef.current = false
-              updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
-            }}
-            onKeyUp={(e) => {
-              if (composingRef.current) return
-              if (
-                e.key === 'ArrowLeft' ||
-                e.key === 'ArrowRight' ||
-                e.key === 'Home' ||
-                e.key === 'End' ||
-                (!activeToken && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))
-              ) {
-                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
-                  browsingHistoryUneditedRef.current = false
-                }
-                updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
+          {/* Auto-growing Borderless Textarea with Antigravity-style inline token highlight overlay */}
+          <div
+            className={`composer-editor-shell${hasInlineHighlights ? ' has-inline-highlights' : ''}${
+              isComposing ? ' is-composing' : ''
+            }`}
+          >
+            {hasInlineHighlights && (
+              <div
+                ref={backdropRef}
+                className="composer-textarea-backdrop"
+                aria-hidden="true"
+              >
+                {promptSegments.map((seg) =>
+                  seg.kind === 'text' ? (
+                    <React.Fragment key={seg.start}>{seg.text}</React.Fragment>
+                  ) : (
+                    <span
+                      key={seg.start}
+                      className={`composer-inline-token composer-inline-token-${seg.kind}`}
+                    >
+                      {seg.text}
+                    </span>
+                  )
+                )}
+                {value.endsWith('\n') ? '\u200b' : null}
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              className="composer-textarea"
+              placeholder={
+                isSending
+                  ? effectiveRunningMode === 'steer' && canUseSteerAction
+                    ? canUseEnqueueAction
+                      ? '正在生成中，输入补充指令注入当前回合（Alt+Enter 加入队列，Shift+Enter 换行）…'
+                      : '正在生成中，输入补充指令注入当前回合（Shift+Enter 换行）…'
+                    : canUseEnqueueAction
+                      ? canUseSteerAction
+                        ? '正在生成中，输入追问加入待发队列（Alt+Enter 补充当前轮，Shift+Enter 换行）…'
+                        : '正在生成中，可继续输入追问并加入待发队列（Shift+Enter 换行）…'
+                      : '正在生成中，可提前起草下一条指令…'
+                  : quotes.length > 0
+                    ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
+                    : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
               }
-            }}
-            onBlur={() => {
-              composingRef.current = false
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true
-            }}
-            onCompositionEnd={(e) => {
-              composingRef.current = false
-              updateCaretToken(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)
-            }}
-            onKeyDown={handleKeyDown}
-          />
+              value={value}
+              onChange={handleTextChange}
+              onPaste={onPaste}
+              onScroll={syncBackdropScroll}
+              onFocus={() => {
+                if (openPopover) setOpenPopover(null)
+              }}
+              onClick={(e) => {
+                if (openPopover) setOpenPopover(null)
+                browsingHistoryUneditedRef.current = false
+                updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
+              }}
+              onKeyUp={(e) => {
+                if (composingRef.current) return
+                if (
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight' ||
+                  e.key === 'Home' ||
+                  e.key === 'End' ||
+                  (!activeToken && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))
+                ) {
+                  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                    browsingHistoryUneditedRef.current = false
+                  }
+                  updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
+                }
+              }}
+              onBlur={() => {
+                composingRef.current = false
+                setIsComposing(false)
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true
+                setIsComposing(true)
+              }}
+              onCompositionEnd={(e) => {
+                composingRef.current = false
+                setIsComposing(false)
+                updateCaretToken(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)
+              }}
+              onKeyDown={handleKeyDown}
+            />
+          </div>
 
           {/* Hidden File Picker for Images & Local Files (non-image files auto-degrade to path references) */}
           <input

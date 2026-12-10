@@ -1519,12 +1519,12 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     const renderedHtml = useMemo(
       () =>
         displayContent
-          ? renderMarkdownHtml(
-              displayContent,
-              expandedCodeBlocks ? { expandedCodeBlocks } : undefined
-            )
+          ? renderMarkdownHtml(displayContent, {
+              ...(expandedCodeBlocks ? { expandedCodeBlocks } : {}),
+              ...(msg.role === 'user' ? { highlightPromptTokens: true } : {})
+            })
           : '',
-      [displayContent, expandedCodeBlocks]
+      [displayContent, expandedCodeBlocks, msg.role]
     )
 
     const searchRowClass = `${isSearchMatch ? ' is-search-match' : ''}${
