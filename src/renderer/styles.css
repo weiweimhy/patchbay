@@ -15464,6 +15464,27 @@ input[type='checkbox'] {
   cursor: not-allowed;
 }
 
+.composer-btw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--tone-info-bg);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.composer-btw-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: #fff;
+  transform: scale(1.04);
+}
+
 .composer-queue-bar {
   margin: 0;
   border-radius: 0;

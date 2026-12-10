@@ -144,6 +144,7 @@ import {
   type QueuedPromptItem,
   type QueuePauseState
 } from '../utils/followUpQueueStore'
+import { parseBtwCommand } from '../utils/sideChatStore'
 import {
   buildSpeedChartSeries,
   computeComposerTokenSpeed,
@@ -173,6 +174,10 @@ export interface SlashCommandItem {
   description: string
   keywords: string[]
   disabled?: boolean
+  action?: 'execute' | 'insert'
+  insertText?: string
+  badge?: string
+  badgeTone?: 'info' | 'success' | 'neutral'
 }
 
 function splitRelPath(relPath: string): { fileName: string; dir: string } {
@@ -722,6 +727,7 @@ export interface PromptComposerProps {
   canUseTurboMode?: boolean
   turboModeReason?: string | null
   onSend: () => void | Promise<void>
+  onBtwSubmit?: () => void | Promise<void>
   onSendAndMoveOn?: () => void | Promise<void>
   onCompactAndSend?: () => void | Promise<void>
   isCompactAndSending?: boolean
@@ -820,6 +826,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   canUseTurboMode = canUseAutoMode,
   turboModeReason = null,
   onSend,
+  onBtwSubmit,
   onSendAndMoveOn,
   onCompactAndSend,
   isCompactAndSending = false,
@@ -1329,6 +1336,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
       {
+        id: 'btw',
+        command: '/btw',
+        label: '右侧侧聊插问',
+        description: '在右侧侧聊窗口直接旁路提问，不打断主线且不走插队',
+        keywords: ['btw', '插问', '顺便', '旁路', '侧聊', 'side'],
+        action: 'insert',
+        insertText: '/btw ',
+        badge: '侧聊',
+        badgeTone: 'info'
+      },
+      {
         id: 'compact',
         command: '/compact',
         label: isCompacting ? '正在压缩上下文…' : '压缩上下文',
@@ -1717,6 +1735,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const canUseSteerAction = Boolean(supportsSteer && onSteer && !editResendState)
   const canUseEnqueueAction = Boolean(onEnqueue && !editResendState)
+  const isBtwDraft = useMemo(() => Boolean(parseBtwCommand(value)), [value])
+  const canSubmitBtw = Boolean(isBtwDraft && onBtwSubmit && !editResendState)
   const canSwitchRunningMode = canUseSteerAction && canUseEnqueueAction
   const effectiveRunningMode: RunningSendMode = canSwitchRunningMode
     ? runningSendMode
@@ -1847,6 +1867,21 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       sendOnEnter
     })
     if (enterAction !== 'none') {
+      // `/btw` always dispatches directly to the right-side SideChat drawer —
+      // never enters steer (interject) or follow-up queue mode, even while running/compacting.
+      if (
+        canSubmitBtw &&
+        (enterAction === 'plain-submit' ||
+          enterAction === 'modifier-submit' ||
+          enterAction === 'alt-running-mode')
+      ) {
+        e.preventDefault()
+        setOpenPopover(null)
+        setActiveToken(null)
+        void onBtwSubmit?.()
+        return
+      }
+
       const hasQueueContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
       const preferSteerWhileRunning = effectiveRunningMode === 'steer' && canUseSteerAction
 
@@ -4403,6 +4438,27 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
               {isSending ? (
                 <div className="composer-running-actions">
+                  {canSubmitBtw ? (
+                    <button
+                      type="button"
+                      className="composer-send-btn composer-btw-btn"
+                      title={
+                        sendOnEnter
+                          ? '在右侧侧聊窗口直接回复 (/btw) (Enter) · 不打断主线且不走插队'
+                          : '在右侧侧聊窗口直接回复 (/btw) (Ctrl+Enter) · 不打断主线且不走插队'
+                      }
+                      aria-label="在右侧侧聊窗口回复"
+                      data-testid="composer-btw-btn"
+                      onClick={() => {
+                        setOpenPopover(null)
+                        setActiveToken(null)
+                        void onBtwSubmit?.()
+                      }}
+                    >
+                      <MessagesSquare size={14} />
+                    </button>
+                  ) : (
+                    <>
                   {canSwitchRunningMode && !isCompacting && (
                     <div
                       className="composer-running-mode-switch"
@@ -4495,6 +4551,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       <ListPlus size={14} />
                     </button>
                   )}
+                    </>
+                  )}
                   <button
                     type="button"
                     className={`composer-send-btn stop${aborting ? ' is-aborting' : ''}`}
@@ -4510,6 +4568,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     )}
                   </button>
                 </div>
+              ) : canSubmitBtw ? (
+                <button
+                  type="button"
+                  className="composer-send-btn composer-btw-btn"
+                  title={
+                    sendOnEnter
+                      ? '在右侧侧聊窗口直接回复 (/btw) (Enter) · 不打断主线且不走插队'
+                      : '在右侧侧聊窗口直接回复 (/btw) (Ctrl+Enter) · 不打断主线且不走插队'
+                  }
+                  aria-label="在右侧侧聊窗口回复"
+                  data-testid="composer-btw-btn"
+                  onClick={() => {
+                    setOpenPopover(null)
+                    setActiveToken(null)
+                    void onBtwSubmit?.()
+                  }}
+                >
+                  <MessagesSquare size={14} />
+                </button>
               ) : isCompacting && !editResendState && (canUseSteerAction || canUseEnqueueAction) ? (
                 <button
                   type="button"

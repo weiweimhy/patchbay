@@ -36,6 +36,100 @@ export interface SideChatPendingAutoPrompt {
   mode: UnifiedMode
 }
 
+export interface ParsedBtwCommand {
+  /** Prompt body with leading `/btw` token stripped. Empty string for bare `/btw`. */
+  question: string
+}
+
+/**
+ * Parses a `/btw` side-question command from the main composer.
+ * Matches `/btw` alone or `/btw <question>` (case-insensitive, supports newline after `/btw`).
+ * Does NOT match longer command names like `/btw2` or `/btw-foo`.
+ */
+export function parseBtwCommand(raw: string): ParsedBtwCommand | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const match = /^\/btw(?:(?:\s+)([\s\S]*))?$/i.exec(trimmed)
+  if (!match) return null
+  return {
+    question: (match[1] ?? '').trim()
+  }
+}
+
+export interface MainSessionLiveStatusInput {
+  focus?: string
+  text?: string
+  thinking?: string
+  toolCalls?: ReadonlyArray<{
+    name: string
+    status?: string
+    argsPreview?: string
+  }>
+  steps?: ReadonlyArray<{
+    title: string
+    status: string
+  }>
+}
+
+/**
+ * Builds a compact snapshot quote of an actively running main turn so a `/btw`
+ * side-chat question (e.g. `/btw 现在状态`) can see live in-flight progress that
+ * has not yet been persisted to `messages.json`.
+ */
+export function buildMainSessionLiveStatusQuote(
+  streaming: MainSessionLiveStatusInput | null | undefined,
+  opts?: { isSending?: boolean; isCompacting?: boolean }
+): ChatQuoteItem | null {
+  const lines: string[] = []
+  if (opts?.isCompacting) {
+    lines.push('阶段：正在压缩主会话上下文')
+  } else if (streaming?.focus?.trim()) {
+    lines.push(`阶段：${compactSummarySegment(streaming.focus.trim(), 140)}`)
+  } else if (opts?.isSending) {
+    lines.push('阶段：主会话正在生成中')
+  }
+
+  if (streaming?.steps && streaming.steps.length > 0) {
+    const activeSteps = streaming.steps
+      .filter((s) => s.status === 'in_progress' || s.status === 'pending')
+      .slice(0, 3)
+      .map((s) => `[${s.status}] ${compactSummarySegment(s.title, 80)}`)
+    if (activeSteps.length > 0) {
+      lines.push(`当前计划步骤：${activeSteps.join('；')}`)
+    }
+  }
+
+  if (streaming?.toolCalls && streaming.toolCalls.length > 0) {
+    const recentTools = streaming.toolCalls.slice(-3).map((tc) => {
+      const status = tc.status ? `(${tc.status})` : ''
+      const summary = tc.argsPreview?.trim()
+        ? ` ${compactSummarySegment(tc.argsPreview.trim().replace(/\s+/g, ' '), 90)}`
+        : ''
+      return `${tc.name}${status}${summary}`
+    })
+    lines.push(`最近工具调用（共 ${streaming.toolCalls.length} 步）：${recentTools.join(' | ')}`)
+  }
+
+  const partialText = streaming?.text?.trim()
+  if (partialText) {
+    const tail =
+      partialText.length > 360 ? `…${partialText.slice(-360).trimStart()}` : partialText
+    lines.push(`主会话已输出片段：${tail}`)
+  } else if (streaming?.thinking?.trim()) {
+    const thinkingTail =
+      streaming.thinking.trim().length > 220
+        ? `…${streaming.thinking.trim().slice(-220).trimStart()}`
+        : streaming.thinking.trim()
+    lines.push(`主会话当前思考片段：${thinkingTail}`)
+  }
+
+  if (lines.length === 0) return null
+  return createChatQuoteItem({
+    text: `【主会话实时运行状态快照（尚未落盘）】\n${lines.join('\n')}`,
+    role: 'checkpoint'
+  })
+}
+
 export interface SideChatThreadState {
   open: boolean
   sideSessionId: string | null
@@ -56,6 +150,10 @@ export interface SideChatStoreState {
   openWithReadOnlyAnalysis(
     mainSessionId: string,
     input: { prompt: string; quote?: ChatQuoteItem | null }
+  ): void
+  openWithBtw(
+    mainSessionId: string,
+    input: { question: string; quotes?: ChatQuoteItem[] }
   ): void
   consumePendingAutoPrompt(mainSessionId: string): SideChatPendingAutoPrompt | null
   openEmpty(mainSessionId: string): void
@@ -380,6 +478,39 @@ export function createSideChatStore(options?: {
               text: input.prompt.trim(),
               mode: 'read-only'
             },
+            focusSignal: cur.focusSignal + 1
+          }
+        }
+        persistThreads(nextByMain)
+        return { byMainSession: nextByMain }
+      })
+    },
+
+    openWithBtw(mainSessionId, input) {
+      if (!mainSessionId) return
+      const trimmedQuestion = input.question.trim()
+      const incomingQuotes = (input.quotes ?? []).filter(Boolean)
+      set((state) => {
+        const cur = state.byMainSession[mainSessionId] ?? createEmptyThreadState()
+        let nextQuotes = cur.quotes
+        for (const q of incomingQuotes) {
+          nextQuotes = upsertQuoteList(nextQuotes, q, MAX_QUOTES_PER_COMPOSER)
+        }
+        const effectiveMode: UnifiedMode = cur.sideSessionId ? cur.mode : 'read-only'
+        const hasAutoPrompt = trimmedQuestion.length > 0 || incomingQuotes.length > 0
+        const nextByMain: Record<string, SideChatThreadState> = {
+          ...state.byMainSession,
+          [mainSessionId]: {
+            ...cur,
+            open: true,
+            mode: effectiveMode,
+            quotes: nextQuotes,
+            pendingAutoPrompt: hasAutoPrompt
+              ? {
+                  text: trimmedQuestion || '请结合以上引用回答',
+                  mode: effectiveMode
+                }
+              : cur.pendingAutoPrompt,
             focusSignal: cur.focusSignal + 1
           }
         }

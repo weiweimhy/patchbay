@@ -213,7 +213,11 @@ import {
   type ChatQuoteRole,
   type ToolbarPosition
 } from '../utils/chatSelectionHelpers'
-import { useSideChatStore } from '../utils/sideChatStore'
+import {
+  buildMainSessionLiveStatusQuote,
+  parseBtwCommand,
+  useSideChatStore
+} from '../utils/sideChatStore'
 import {
   appendReviewMarkdownToDraft,
   diffReviewCommentsStore,
@@ -5427,10 +5431,72 @@ export const ChatPane: React.FC = () => {
     return true
   }
 
+  const handleBtwSubmit = useCallback(
+    (opts?: {
+      sessionOverride?: NonNullable<typeof activeSession>
+      rawTextOverride?: string
+      quotesOverride?: ChatQuoteItem[]
+    }): boolean => {
+      const targetSession = opts?.sessionOverride ?? activeSession
+      if (!targetSession) return false
+      const sessionId = targetSession.id
+      if (editResendBySessionRef.current[sessionId]) return false
+      const submittedRaw = opts?.rawTextOverride ?? promptTextRef.current
+      const parsed = parseBtwCommand(submittedRaw)
+      if (!parsed) return false
+
+      const submittedQuotes = [
+        ...(opts?.quotesOverride ?? quotesBySessionRef.current[sessionId] ?? [])
+      ]
+      const chatState = useChatStore.getState()
+      const targetIsSending = Boolean(chatState.sendingBySession[sessionId])
+      const targetIsCompacting = Boolean(chatState.compactingBySession[sessionId])
+      const targetStreaming = chatState.streamingBySession[sessionId]
+      const mergedQuotes = [...submittedQuotes]
+      if (parsed.question && (targetIsSending || targetIsCompacting || targetStreaming)) {
+        const liveStatusQuote = buildMainSessionLiveStatusQuote(targetStreaming, {
+          isSending: targetIsSending,
+          isCompacting: targetIsCompacting
+        })
+        if (liveStatusQuote) {
+          mergedQuotes.push(liveStatusQuote)
+        }
+      }
+
+      pushHistory(submittedRaw.trim(), sessionId)
+      setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
+      if (submittedQuotes.length > 0) {
+        setQuotesBySession((prev) => {
+          if (!prev[sessionId]?.length) return prev
+          const next = { ...prev }
+          delete next[sessionId]
+          return next
+        })
+      }
+      if (attachmentsRef.current.length > 0 && activeSessionIdRef.current === sessionId) {
+        pushToast({
+          id: `btw-attachments-kept-${sessionId}`,
+          tone: 'info',
+          message: '侧聊暂不支持图片附件，已保留在主输入框',
+          durationMs: 2600
+        })
+      }
+
+      useSideChatStore.getState().openWithBtw(sessionId, {
+        question: parsed.question,
+        quotes: mergedQuotes
+      })
+      return true
+    },
+    [activeSession, pushHistory, setPromptText]
+  )
+
   const handleSend = () => {
+    if (handleBtwSubmit()) return
     void executeSend(false)
   }
   const handleSendAndMoveOn = () => {
+    if (handleBtwSubmit()) return
     void executeSend(true)
   }
 
@@ -5525,6 +5591,14 @@ export const ChatPane: React.FC = () => {
     const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
     if (!rawTrimmed && currentAttachments.length === 0 && submittedQuotes.length === 0) return
+    if (parseBtwCommand(submittedRaw)) {
+      handleBtwSubmit({
+        sessionOverride: activeSession,
+        rawTextOverride: submittedRaw,
+        quotesOverride: submittedQuotes
+      })
+      return
+    }
 
     const composedRaw =
       submittedQuotes.length > 0
@@ -5707,6 +5781,7 @@ export const ChatPane: React.FC = () => {
     steerTurn,
     sendPrompt,
     pushHistory,
+    handleBtwSubmit,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     setPromptText,
@@ -5819,6 +5894,14 @@ export const ChatPane: React.FC = () => {
     const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
     if (!rawTrimmed && currentAttachments.length === 0 && submittedQuotes.length === 0) return
+    if (parseBtwCommand(submittedRaw)) {
+      handleBtwSubmit({
+        sessionOverride: activeSession,
+        rawTextOverride: submittedRaw,
+        quotesOverride: submittedQuotes
+      })
+      return
+    }
     const composedRaw =
       submittedQuotes.length > 0
         ? composePromptWithQuotes(submittedQuotes, submittedRaw)
@@ -5875,6 +5958,7 @@ export const ChatPane: React.FC = () => {
     stagingCount,
     promptText,
     attachments,
+    handleBtwSubmit,
     setPromptText,
     setAttachments
   ])
@@ -8421,6 +8505,9 @@ export const ChatPane: React.FC = () => {
         canUseTurboMode={caps.canUseTurboMode}
         turboModeReason={caps.turboModeReason}
         onSend={handleSend}
+        onBtwSubmit={() => {
+          handleBtwSubmit()
+        }}
         onSendAndMoveOn={handleSendAndMoveOn}
         onCompactAndSend={handleCompactAndSend}
         isCompactAndSending={compactAndSendingSessionId === activeSession.id}

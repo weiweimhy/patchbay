@@ -22,10 +22,13 @@ import {
   selectCrossProjectBoardSessions
 } from '../src/renderer/utils/leftSidebarHelpers'
 import {
+  buildMainSessionLiveStatusQuote,
   createSideChatStore,
+  parseBtwCommand,
   SIDE_CHAT_MAX_WIDTH,
   SIDE_CHAT_MIN_WIDTH
 } from '../src/renderer/utils/sideChatStore'
+import { buildSlashPaletteItems } from '../src/renderer/utils/composerCompletionHelpers'
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -245,5 +248,108 @@ describe('sideChatStore', () => {
     expect(thread?.open).toBe(true)
     expect(thread?.quotes).toHaveLength(0)
     expect(thread?.draft).toBe('')
+  })
+
+  it('parses /btw commands cleanly and opens side-chat drawer with auto-prompt without queueing', () => {
+    expect(parseBtwCommand('/btw 现在状态')).toEqual({ question: '现在状态' })
+    expect(parseBtwCommand('  /BTW\n第一行\n第二行  ')).toEqual({
+      question: '第一行\n第二行'
+    })
+    expect(parseBtwCommand('/btw')).toEqual({ question: '' })
+    expect(parseBtwCommand('/btw   ')).toEqual({ question: '' })
+    expect(parseBtwCommand('/btw2 测试')).toBeNull()
+    expect(parseBtwCommand('顺便 /btw 问一下')).toBeNull()
+    expect(parseBtwCommand('')).toBeNull()
+
+    const store = createSideChatStore({ persist: false })
+
+    // Bare /btw opens the right-side drawer without dispatching an empty prompt
+    store.getState().openWithBtw('main-1', { question: '' })
+    let thread = store.getState().byMainSession['main-1']
+    expect(thread?.open).toBe(true)
+    expect(thread?.pendingAutoPrompt).toBeNull()
+
+    // `/btw 现在状态` with live status quote sets pendingAutoPrompt in read-only mode
+    const liveQuote = buildMainSessionLiveStatusQuote(
+      {
+        focus: '正在读取任务日志',
+        toolCalls: [
+          { name: 'read_file', status: 'running', argsPreview: 'tasks/task-11.log' }
+        ],
+        text: '已经检查到第一步'
+      },
+      { isSending: true }
+    )
+    expect(liveQuote).not.toBeNull()
+    expect(liveQuote?.text).toContain('主会话实时运行状态快照')
+    expect(liveQuote?.text).toContain('read_file(running)')
+
+    store.getState().openWithBtw('main-1', {
+      question: '现在状态',
+      quotes: liveQuote ? [liveQuote] : []
+    })
+    thread = store.getState().byMainSession['main-1']
+    expect(thread?.open).toBe(true)
+    expect(thread?.mode).toBe('read-only')
+    expect(thread?.quotes).toHaveLength(1)
+    expect(thread?.pendingAutoPrompt).toEqual({
+      text: '现在状态',
+      mode: 'read-only'
+    })
+
+    // Existing side session preserves its user-chosen mode on subsequent /btw
+    store.getState().bindSideSession('main-1', 'side-1', 3, 'approve-edits')
+    store.getState().consumePendingAutoPrompt('main-1')
+    store.getState().openWithBtw('main-1', { question: '再确认一下' })
+    thread = store.getState().byMainSession['main-1']
+    expect(thread?.pendingAutoPrompt).toEqual({
+      text: '再确认一下',
+      mode: 'approve-edits'
+    })
+  })
+
+  it('registers /btw as an insertable cross-engine workbench slash command and deduplicates agy:btw', () => {
+    const items = buildSlashPaletteItems({
+      query: 'btw',
+      engine: 'agy',
+      workbenchCommands: [
+        {
+          id: 'btw',
+          command: '/btw',
+          label: '右侧侧聊插问',
+          description: '在右侧侧聊窗口直接旁路提问，不打断主线且不走插队',
+          keywords: ['btw', '插问', '侧聊'],
+          action: 'insert',
+          insertText: '/btw ',
+          badge: '侧聊',
+          badgeTone: 'info'
+        }
+      ],
+      catalog: {
+        engine: 'agy',
+        commands: [
+          {
+            id: 'agy:btw',
+            name: 'btw',
+            label: '临时插问',
+            description: 'duplicate engine entry',
+            category: 'engine',
+            source: 'agy-builtin',
+            insertPrefix: '/'
+          }
+        ],
+        skills: [],
+        rules: [],
+        fetchedAt: Date.now()
+      }
+    })
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({
+      id: 'wb:btw',
+      command: '/btw',
+      action: 'insert',
+      insertText: '/btw ',
+      badge: '侧聊'
+    })
   })
 })

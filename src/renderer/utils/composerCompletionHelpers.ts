@@ -403,6 +403,10 @@ export interface WorkbenchSlashCommandDef {
   description: string
   keywords: string[]
   disabled?: boolean
+  action?: 'execute' | 'insert'
+  insertText?: string
+  badge?: string
+  badgeTone?: SlashPaletteItem['badgeTone']
 }
 
 export interface SlashPaletteItem {
@@ -457,6 +461,7 @@ export function buildSlashPaletteItems(input: {
     const score = scoreTextMatch(q, bareName, `${cmd.label} ${cmd.description}`, cmd.keywords)
     if (q && score === 0) continue
     buckets.workbench.bestScore = Math.max(buckets.workbench.bestScore, score)
+    const cmdAction = cmd.action ?? 'execute'
     buckets.workbench.items.push({
       score,
       item: {
@@ -466,10 +471,11 @@ export function buildSlashPaletteItems(input: {
         description: cmd.description,
         sectionId: 'workbench',
         sectionLabel: '工作台命令',
-        action: 'execute',
-        workbenchCommandId: cmd.id,
-        badge: '执行',
-        badgeTone: 'neutral',
+        action: cmdAction,
+        insertText: cmdAction === 'insert' ? (cmd.insertText ?? `${cmd.command} `) : undefined,
+        workbenchCommandId: cmdAction === 'insert' ? undefined : cmd.id,
+        badge: cmd.badge ?? (cmdAction === 'insert' ? '侧聊' : '执行'),
+        badgeTone: cmd.badgeTone ?? (cmdAction === 'insert' ? 'info' : 'neutral'),
         disabled: cmd.disabled
       }
     })

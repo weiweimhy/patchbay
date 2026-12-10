@@ -381,7 +381,8 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
 
       const effectiveMode: UnifiedMode = opts?.forceMode ?? mode
       const rawUserText = overrideText !== undefined ? overrideText : draft
-      const currentQuotes = [...quotes]
+      const latestQuotes = useSideChatStore.getState().byMainSession[targetMainSessionId]?.quotes ?? quotes
+      const currentQuotes = [...latestQuotes]
       const composedPrompt = composePromptWithQuotes(currentQuotes, rawUserText)
       if (!composedPrompt.trim()) return
 
