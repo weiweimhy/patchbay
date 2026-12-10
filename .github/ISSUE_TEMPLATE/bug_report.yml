@@ -1,0 +1,40 @@
+name: Bug 反馈（Bug Report）
+description: 反馈程序缺陷、双引擎协议异常、Diff/VCS 问题或打包运行故障
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先在设置页打开 **Patchbay Doctor** 导出脱敏环境自检信息，并**切勿粘贴任何 API Key、Token、Cookie 或私密源码**。
+  - type: input
+    id: version
+    attributes:
+      label: Patchbay 版本与安装方式
+      placeholder: 例如：v0.1.0（NSIS 安装版 / Portable 便携版 / npm run dev）
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 操作系统与工具链版本
+      placeholder: 例如：Windows 11 x64 | agy 1.5.26 | codex 0.175.0 | git 2.47 | svn（可选）
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 请描述期望行为、实际行为以及最小复现步骤
+      placeholder: |
+        1. 打开项目……
+        2. 触发……
+        3. 预期……，实际……
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断信息 / 错误截图（可选）
+      description: 可粘贴 Patchbay Doctor 脱敏输出或控制台报错摘要
+      render: text

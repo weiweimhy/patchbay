@@ -2,23 +2,32 @@
 
 **Patchbay** 是一个面向多项目重度开发者的开源**跨 Agent 编排与审阅桌面工作台**（Windows x64 优先，MIT 开源协议）。
 
-它不试图重造全功能 IDE / LSP / 调试器，而是把本机已有的 CLI Coding Agent（Google Antigravity `agy`、OpenAI `codex`）插在同一块“跳线盘”上，补齐官方客户端在**多项目并发总控、全文内联逐块 Diff、Git/SVN 双版本控制与历史追溯、Token/Context 精准观测与常驻插件栏**上的核心短板。
+它不试图重造全功能 IDE / LSP / 调试器，而是把本机已有的 CLI Coding Agent（Google Antigravity `agy`、OpenAI `codex`）插在同一块“跳线盘”上，补齐官方客户端在**多项目并发总控、全文内联逐块 Diff 与批注闭环、Git/SVN 双版本控制与历史追溯、Token/Context 与配额精准观测、长程运行守护及常驻插件栏**上的核心短板。
 
-> 当前版本：**`v0.1.0`**（P0–P3 工程闭环与打包治理已就绪；路线图见 [docs/Roadmap.md](docs/Roadmap.md)）。
+> 当前版本：**`v0.1.0`**（已完成 `P0`–`P9` 全功能建设与 `R` 阶段两轮全仓代码审查收敛，路线图见 [docs/Roadmap.md](docs/Roadmap.md)）。
 
 ## 核心特性
 
-- **跨 Agent 统一驱动、编排与切引擎交接**：通过原生结构化协议同时驱动 `agy acp` 与 `codex app-server` / `codex exec --json`，支持固定引擎会话、声明式跨 Agent 流水线（如 `agy` 实现 → `codex` 只读独立复核）、双向切引擎自动生成交接包，以及 CLI 崩溃检测与一键 `resume` 续接。
-- **全文内联逐块 Diff 与 Baseline 快照引擎**：基于 CodeMirror 6 `unifiedMergeView`，每改动文件独立 Tab、全文展示且改动内联在原行下方，支持在「本会话 Agent 改动（Session Baseline）」与「VCS `HEAD`/`BASE`」间切换、**整文件或逐块（Hunk）接受 / 回撤**与 Undo 撤销栈。
-- **Git & SVN 双版本控制与历史追溯**：统一抽象支持 Git（强制关闭中文路径八进制转义）与 SVN（全程 `--xml` UTF-8 解析，支持自定义 `svn.exe` 路径与缺失优雅降级），内置改动列表、二次确认安全 Discard（先备份至私有 `trash/`）、Commit Log、单文件 History 与 Blame。
-- **四区并行信息架构与零污染隔离**：
-  - **左栏**：单层项目分组 + 单层对话分组（固定自定义拖拽排序不跳动），顶部跨项目活跃/Pinned 看板强制携带 **`[项目徽标]` + 引擎图标 + 状态灯**，支持标签筛选与批量整理；
-  - **中栏**：实时 Context 进度条、三档权限/只读模式锁（核心层纵深拦截）、中文路径 Markdown 链接站内精准定位与一键导出干净 GFM Markdown；
-  - **右栏**：与会话彻底解耦（无会话时亦可独立使用文件树、只读预览、Diff Tabs、VCS 与持久化 PowerShell 终端）；
+- **双引擎原生协议深度驱动、编排与切引擎交接**：
+  - 同时驱动 `agy acp` 与 `codex app-server` / `codex exec --json`，支持固定引擎会话、声明式跨 Agent 流水线（如 `agy` 实现 → `codex` 只读独立复核）、双向切引擎自动生成交接包、原生异步会话分叉（`fork`）与父子溯源；
+  - 支持运行中 `steer` 追问分段、追问队列（单条可切模型/保附件/斜杠分流）、Prompt 暂存箱（Stash）、侧聊整段回引、Always-on Skill 常驻模式、一键「压缩并发送」与 CLI 崩溃后 `resume` 续接。
+- **全文内联逐块 Diff、批注闭环与多窗独立审阅**：
+  - 基于 CodeMirror 6 `unifiedMergeView`，每改动文件独立 Tab、全文展示且改动内联在原行下方，支持在「本会话 Agent 改动（Session Baseline）」与「VCS `HEAD`/`BASE`」间切换、**整文件或逐块（Hunk）接受 / 回撤**与 Undo 撤销栈；
+  - 支持 Diff 行内审阅批注并聚合回发 Agent（含独立弹出审阅窗跨窗同步）、5MB 有界图片与 SVG 双态 Diff 对比、变更列表隐藏测试文件筛选与 200 行分页容错。
+- **Git & SVN 双版本控制与历史追溯**：
+  - 统一抽象支持 Git（强制关闭中文路径八进制转义、防 `gc` 锁仓与大小写改名回撤护栏）与 SVN（全程 `--xml` UTF-8 解析，支持自定义 `svn.exe` 路径与缺失优雅降级）；
+  - 内置改动列表、二次确认安全 Discard（先备份至私有 `trash/`）、Commit Log、单文件 History、Blame 及 GB18030/CSV/Markdown 只读预览。
+- **四区并行信息架构与零业务仓污染**：
+  - **左栏**：单层项目分组（支持置顶）+ 单层对话分组（固定自定义拖拽排序不跳动）、顶部跨项目活跃/Pinned 看板（强制携带 **`[项目徽标]` + 引擎图标 + 状态灯**）、会话 Snooze 自动唤醒、`Ctrl+Shift+Enter` Send & Move On、Tag 筛选与 `Ctrl+Shift+F` 跨会话全局全文搜索；
+  - **中栏**：实时 Context 进度条与单轮/累计拆解浮层、三档权限/只读模式锁（核心层纵深拦截 + 项目审批白名单与高危命令硬护栏）、中文路径 Markdown 链接站内精准定位与一键导出干净 GFM Markdown；
+  - **右栏**：与会话彻底解耦（无会话时亦可独立使用文件树、只读预览、Diff Tabs、VCS 与持久化 PowerShell 终端，支持多窗口打开项目或独立审阅窗）；
   - **最右栏（Global Plugin Dock）**：跨项目永久常驻的硬沙箱 `<webview>` 插件栏（支持拖拽排序与自动休眠）；
   - **零业务仓污染**：所有快照、交接包、软删回收区与 SQLite 账本统一隔离在 `%APPDATA%\patchbay\`。
-- **Token 账本、双阈值自动压缩与外部 IDE 定位**：`usage_records` 永久落库 SQLite 并提供多维可视化报表与 CSV/JSON 导出；支持绝对 Token 上限（默认 `512k`）+ 上下文窗口比例（默认 `70%`）双阈值自动压缩为 Markdown Checkpoint 及分级 TTL 缓存清理；全工作台右键一键直达 VS Code / Antigravity IDE / Rider / 自定义 IDE 的 `file:line:col`。
-- **轻量性能治理**：长对话流、文件树与 Commit Log 采用零依赖虚拟滚动，CM6 Diff Tab 懒挂载 LRU 回收，退出时经 Windows 进程树清理兜底杜绝孤儿进程。
+- **长程运行守护、配额观测与数据维护**：
+  - 支持运行中关窗保护与系统托盘最小化、失焦 OS 原生通知、看门狗卡死检测、Workflow 预算熔断、免会话双引擎配额查询与 `≤ 20%` 低水位预警；
+  - `usage_records` 永久落库 SQLite 并提供多维可视化报表与 CSV/JSON 导出，配套双阈值自动上下文压缩、分级 TTL 清理、`.patchbay-backup.json.gz` 备份/安全还原、本机 CLI 历史扫描导入、零凭证 Patchbay Doctor 自检面板及全工作台外部 IDE（VS Code / Antigravity IDE / Rider / 自定义）`file:line:col` 直达。
+- **远端安全网关与移动端 PWA（Beta）**：
+  - 支持本地安全网关、配对码鉴权、设备吊销、远端只读/强审批/强杀 Force Stop、防休眠守护（`PowerAwakeGuard`）与轻量移动端 PWA 伴侣页（通过私网/隧道按需接入）。
 
 ## 四区界面架构
 
@@ -39,12 +48,12 @@
 
 | 工具 | 必须性 | 说明 |
 |---|---|---|
-| **Antigravity CLI (`agy`)** | 推荐（与 `codex` 至少安装其一） | 需完成登录并加入 `PATH`；已实测 `agy 1.5.21+`（`agy acp`） |
-| **OpenAI Codex CLI (`codex`)** | 推荐（与 `agy` 至少安装其一） | 需完成认证并加入 `PATH`；已实测 `codex-cli 0.172.0+`（`codex app-server` / `exec --json`） |
+| **Antigravity CLI (`agy`)** | 推荐（与 `codex` 至少安装其一） | 需完成登录并加入 `PATH`；已实测 `agy 1.5.21`–`1.5.26+`（`agy acp`） |
+| **OpenAI Codex CLI (`codex`)** | 推荐（与 `agy` 至少安装其一） | 需完成认证并加入 `PATH`；已实测 `codex-cli 0.172.0`–`0.175.0+`（`codex app-server` / `exec --json`） |
 | **Git (`git`)** | 可选 | 用于 Git 仓库状态、Log、History 与 Blame |
 | **Subversion (`svn.exe`)** | 可选 | Windows 默认不在 `PATH`，可在首启向导或设置页指定路径（如 TortoiseSVN CLI），未安装时自动降级 |
 
-首次启动应用时将弹出**环境首启向导**，自动探测以上工具就绪状态并引导完成默认引擎、SVN 路径与外部 IDE 快捷配置。
+首次启动应用时将弹出**环境首启向导**，自动探测以上工具就绪状态并引导完成默认引擎、SVN 路径与外部 IDE 快捷配置；后续也可在设置页随时打开 **Patchbay Doctor** 执行一键脱敏环境自检。
 
 ## 安装与校验（Release 产物）
 
@@ -60,7 +69,9 @@ Get-FileHash -Algorithm SHA256 .\Patchbay-0.1.0-win-x64-setup.exe
 Get-Content .\SHA256SUMS.txt
 ```
 
-> **Windows SmartScreen 说明**：`v0.1.0` 开源首版尚未配备商业代码签名证书。首次运行安装程序或便携版时，Windows SmartScreen 可能会提示「Windows 已保护你的电脑」；核对 `SHA256SUMS.txt` 一致后点击「更多信息 → 仍要运行」即可。
+> **平台与已知说明**：
+> - **Windows SmartScreen 说明**：`v0.1.0` 开源首版尚未配备商业代码签名证书。首次运行安装程序或便携版时，Windows SmartScreen 可能会提示「Windows 已保护你的电脑」；核对 `SHA256SUMS.txt` 一致后点击「更多信息 → 仍要运行」即可。
+> - **目标平台**：当前首版以 **Windows 10/11 x64** 为主目标平台并经完整打包验证；远程安全网关与移动端 PWA 标注为 **Beta**。
 
 ## 源码开发与本地打包
 
@@ -94,7 +105,7 @@ npm run checksums:win
 
 ## 技术栈
 
-- **桌面壳与核心层**：Electron 45 + TypeScript + Node.js（`src/core/` 严守零 `electron` 依赖，面向未来远程传输解耦）
+- **桌面壳与核心层**：Electron 45 + TypeScript + Node.js（`src/core/` 严守零 `electron` 依赖，面向远程传输解耦）
 - **渲染层与 Diff**：React 19 + Vite + Zustand + CodeMirror 6 (`@codemirror/merge` `unifiedMergeView`) + xterm.js
 - **存储与终端**：`better-sqlite3`（N-API 预编译）+ `@lydell/node-pty`（ConPTY）
 
@@ -103,12 +114,12 @@ npm run checksums:win
 | 文档 | 说明 |
 |---|---|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南、开发规范、提交格式与核心架构红线 |
-| [SECURITY.md](SECURITY.md) | 安全边界、沙箱策略与漏洞上报流程 |
+| [SECURITY.md](SECURITY.md) | 安全边界、沙箱策略与漏洞私密上报流程 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [AGENTS.md](AGENTS.md) | 面向 AI 协作的项目基座、系统不变量与实测避坑指南 |
 | [docs/Roadmap.md](docs/Roadmap.md) | 统筹薄索引与活跃阶段推进队列（归档/实机核验/痛点对照/远期 Backlog 细分于 `docs/roadmap/`） |
 | [docs/architecture.md](docs/architecture.md) | 全局架构契约（四区布局、Adapter、Diff 状态机、VCS、缓存/TTL、SQLite Schema） |
-| [docs/specs/](docs/specs/01-背景与需求边界.md) | 立项需求边界、CLI 协议 PoC 与各阶段施工图 |
+| [docs/specs/](docs/specs/01-背景与需求边界.md) | 立项需求边界、CLI 协议 PoC 与各阶段施工图（`docs/handoff/` 与 `docs/reviews/` 为各阶段开发与全仓审查过程归档） |
 
 ## 许可证
 

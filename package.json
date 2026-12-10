@@ -5,6 +5,26 @@
   "author": "Patchbay Contributors",
   "license": "MIT",
   "description": "Cross-agent orchestration and full-file inline Diff review desktop workbench",
+  "homepage": "https://github.com/weiweimhy/patchbay#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weiweimhy/patchbay.git"
+  },
+  "bugs": {
+    "url": "https://github.com/weiweimhy/patchbay/issues"
+  },
+  "keywords": [
+    "electron",
+    "desktop",
+    "ai-agent",
+    "codex",
+    "antigravity",
+    "diff",
+    "code-review",
+    "git",
+    "svn",
+    "workbench"
+  ],
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

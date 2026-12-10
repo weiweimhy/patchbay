@@ -10,6 +10,10 @@ on:
         description: "Create a draft GitHub Release after packaging (tag push always creates draft)"
         type: boolean
         default: false
+      release_tag:
+        description: "Optional tag name when creating a draft release via workflow_dispatch (defaults to v<pkg.version>-draft-<sha>)"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -59,14 +63,37 @@ jobs:
             release/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Create Draft GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Create Draft GitHub Release (on tag push or manual opt-in)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_draft_release)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+            $tag = $env:INPUT_RELEASE_TAG.Trim()
+          } else {
+            $pkgVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $tag = "v$pkgVersion-draft-$shortSha"
+          }
+
           $files = @(Get-ChildItem -Path release -File | Where-Object { $_.Extension -eq '.exe' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object { $_.FullName })
+          $notes = @(
+            "Draft release for **Patchbay $tag** (Windows x64)."
+            ""
+            "### Artifacts & Verification"
+            "- Verify downloaded binaries against ``SHA256SUMS.txt`` before running (``Get-FileHash -Algorithm SHA256``)."
+            "- **Windows SmartScreen Notice**: $tag binaries are unsigned and may trigger Windows SmartScreen on first launch."
+            "- See ``CHANGELOG.md`` for the full list of changes before publishing this draft."
+          ) -join "`n"
+
           gh release create $tag @files `
             --draft `
+            --target $env:GITHUB_SHA `
             --title "Patchbay $tag" `
-            --notes "Draft release for Patchbay $tag. Verify binaries against SHA256SUMS.txt before publishing. Note: v0.1.0 binaries are unsigned and may trigger Windows SmartScreen on first launch."
+            --notes $notes

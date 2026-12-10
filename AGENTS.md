@@ -50,7 +50,7 @@
 | **只读顾问（按需）** | `codex`（Plus 配额，默认 `medium`；仅高危安全/协议复核按需用 `high`） | `read-only` | 仅交互主会话显式触发的高危 Review、重大契约第二意见与两轮止损盲测二诊；**不再默认外派写代码、批量单测或机械重构**（自动推进态遇未授权契约/Schema 变更或两轮止损直报 `blocked`） |
 
 - **主力直推原则**：默认以 `agy` 为主控并遵循全局直推策略，仓内 `src/core/` / `src/renderer/` / `src/main/` 实现、重构与批量单测均由 `agy`（含原生子 Agent）直接闭环，仅在高危变更复核或两轮止损时按需调用 Codex 只读协助；若直接以 Codex 启动交互会话，日常轻量修复由 Codex 直做，成块实现、大批量单测与长文按全局 `codex.md` 卸载给 `agy`。
-- **调用约定（仅按需触发时）**：经 `cross-agent-invoke`（`pwsh -NoProfile -File "$env:USERPROFILE\.agents\skills\cross-agent-invoke\scripts\Invoke-CrossAgent.ps1"`）显式传入 `-Target codex -Caller antigravity -WorkingDir . -Mode read-only -Effort medium -TimeoutSeconds 600 -PromptFile "$env:TEMP\patchbay-<stage>-codex.md" -AsJson`（高危安全/协议复核可按需切 `-Effort high`）；长任务单经 UTF-8 无 BOM 临时文件传入，收回后删除，严禁落盘至项目仓库。
+- **调用约定（仅按需触发时）**：若本机已安装 `cross-agent-invoke` 技能脚本，可经 `pwsh -NoProfile -File "$env:USERPROFILE\.agents\skills\cross-agent-invoke\scripts\Invoke-CrossAgent.ps1"` 显式传入 `-Target codex -Caller antigravity -WorkingDir . -Mode read-only -Effort medium -TimeoutSeconds 600 -PromptFile "$env:TEMP\patchbay-<stage>-codex.md" -AsJson`（高危安全/协议复核可按需切 `-Effort high`）；长任务单经 UTF-8 无 BOM 临时文件传入，收回后删除，严禁落盘至项目仓库。
 - **隔离与收口留痕**：跨 Agent 调用严禁触碰 `.env*`、`src/core/adapters/codex/generated/`、`docs/Roadmap.md` 与 `docs/handoff/`；外部不可用/限流/超时时直接由主脑兜底，禁重试或因此标 `blocked`。**仅当阶段实际触发跨 Agent 委派时**，在 `docs/handoff/<stage>.md` 的「实证验证记录」中追加 `- 协同执行记录：` 留痕。
 
 ## 6. 按需单跳路由表

@@ -2,9 +2,9 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [0.1.0] - 2026-12-04
+## [0.1.0] - 2026-12-10
 
-Patchbay 首个开源发布版本，完成跨 Agent 编排、全文内联逐块 Diff、Git/SVN 双版本控制、Token/Context 观测、性能治理与 Windows 打包交付闭环。
+Patchbay 首个开源版本（Windows x64 优先），完成从双引擎底座到审阅批注、运行守护、远程协同（Beta）与两轮全仓发布审查的完整闭环。
 
 ### Added
 
@@ -20,13 +20,33 @@ Patchbay 首个开源发布版本，完成跨 Agent 编排、全文内联逐块 
   - Git & SVN 统一 VCS 视图：Git 强制关闭路径八进制转义，SVN 统一 `--xml` UTF-8 解析与可配置 `svn.exe` 路径；内置改动列表、二次确认安全 Discard、Commit Log、单文件 History 与 Blame。
   - 双阈值自动上下文压缩（绝对 Token 上限 + 窗口比例上限，支持按引擎/模型覆盖）与分级 TTL 缓存清理（`Pinned`/`neverExpire` 豁免、`usage_records` 永久保留）。
 - **P2 跨 Agent 编排、全局插件与可观测报表**：
-  - 实现 `CodexExecAdapter`、`WorkflowTemplateLoader` 与 `WorkflowOrchestrator` 状态机，内置 2 套跨 Agent 模板（如 `agy` 实现 → `codex` 只读 Review）及中栏 `WorkflowCanvas` + 交接文档抽屉。
+  - 实现 `CodexExecAdapter`、`WorkflowTemplateLoader` 与 `WorkflowOrchestrator` 状态机，内置跨 Agent 模板（如 `agy` 实现 → `codex` 只读 Review）及中栏 `WorkflowCanvas` + 交接文档抽屉。
   - 支持会话引擎锁定、双向切引擎生成交接包续接（`HandoffPackService` + `SwitchEngineModal`）与父子会话溯源。
   - 新增最右侧永久常驻 `GlobalPluginDock` 与主进程 `PluginSecurityGuard` 硬沙箱隔离（支持拖拽排序、缩放与自动休眠）。
   - 新增多维 Token 账本聚合分析（`UsageAnalyticsService` + `UsageReportModal`）、配额快照与 CSV/JSON 导出。
   - 新增 `ExternalIdeService`（VS Code / Antigravity IDE / JetBrains Rider / 自定义 IDE 预设与无 Shell 安全参数数组唤起）并接入全工作台右键菜单。
-- **P3 性能治理、Windows 硬化与开源首版发布**：
+- **P3 性能治理、Windows 硬化与开源打包底座**：
   - 长对话流、文件树与 Commit Log 接入零依赖虚拟滚动，CM6 Diff Tab 支持激活态懒挂载与 LRU 回收，输出流与终端缓冲实施裁剪上限。
   - 新增 Agent CLI 崩溃检测、一键 `resume` 续接与 Windows 退出进程树防孤儿清理（`ShutdownCoordinator` + `taskkill /T /F /PID`）。
   - 全面硬化 Windows 边界：中文空格/长路径/跨盘符/盘符相对路径防护、CRLF/LF 与 UTF-8 BOM 保真、SVN 缺失降级、PowerShell 无 BOM UTF-8 初始化与核心层只读模式纵深防御。
-  - 新增 `electron-builder` Windows NSIS 安装包与 Portable 便携版打包配置（`npmRebuild: false`、`better-sqlite3` 与 `@lydell/node-pty` ASAR 解包适配）、应用图标、首启环境引导向导、GitHub Actions CI/Release 工作流、`SHA256SUMS.txt` 校验脚本与 MIT 开源治理文档。
+  - 新增 `electron-builder` Windows NSIS 安装包与 Portable 便携版打包配置、应用图标、首启环境引导向导、GitHub Actions CI/Release 工作流、`SHA256SUMS.txt` 校验脚本与 MIT 开源治理文档。
+- **P4 远程访问安全网关与移动端 PWA（Beta）**：
+  - 实现本地安全网关、配对码设备认证与吊销、远端策略门禁（`RemotePolicyGuard`）、WebSocket `seq` 断线追帧与多主机切换，配套轻量移动端 PWA 伴侣页与私网隧道指引。
+- **P5 & P6 全工作台体验精修与状态稳定性治理**：
+  - 统一深/浅色 Design Token 与交互原语（键盘快捷键、模态 Esc 栈、右键菜单与防裁切布局）；
+  - 强化会话内搜索、流式长代码渲染与回到底部吸底、右栏会话变更总览、文件内搜索/跳行与未改行折叠、窄宽 Blame 与终端查找/字号持久，修复多项跨面板异步竞态。
+- **P7 防事故守护、长程运行效率与多窗审阅闭环**：
+  - 新增运行中关窗保护弹窗、系统托盘最小化/恢复、窗口失焦 OS 原生通知与免打扰；
+  - 新增追问队列、看门狗卡死检测与 Workflow 预算熔断、长会话轮次大纲跳转、项目审批白名单与高危命令/敏感路径硬拦截；
+  - 新增 `.patchbay-backup.json.gz` 备份与安全还原、本机 `agy`/`codex` 历史扫描导入（自动清洗系统标签）、右键新窗口打开项目与独立弹出审阅窗。
+- **P8 双引擎协议深化、兼容加固与底层防坑**：
+  - 对齐 `codex-cli 0.175.0` 与 `agy 1.5.26` 协议能力：服务端权限/问答/网络审批、`serverRequest/resolved` 清理、免会话双引擎配额查询与 `≤ 20%` 低水位预警、原生 `session/fork` & `thread/fork`、Guardian 审批与速度档/思考档对齐；
+  - 强化 Steer 分段与压缩期排队、冷启动 24h 中断会话恢复横幅、过程折叠保 `Ctrl+F` 展开、终端 OSC 实时标题、设置页 `Ctrl+F`、只读 CSV 500 行分页、GB18030 解码、防 `git gc` 锁仓与 200 行变更分页容错。
+- **P9 审阅批注闭环、跨会话检索与效率守护**：
+  - 新增 CM6 Diff 行内审阅批注闭环（含独立审阅窗跨窗同步回发）、5MB 有界图片与 SVG 双态 Diff 对比、变更列表隐藏测试文件筛选；
+  - 新增零 Schema 内存 LRU 跨会话全文搜索（`Ctrl+Shift+F` 直跳轮次）、左栏分组置顶、会话 Snooze 自动唤醒与 `Ctrl+Shift+Enter` Send & Move On；
+  - 新增 Prompt 暂存箱 Stash、追问队列单条切模型/保附件/斜杠分流、一键「压缩并发送」、侧聊整段回引、Always-on Skill 常驻模式、Context 单轮/累计拆解浮层、远程防休眠守护（`PowerAwakeGuard`）、远端新设备安全告警与 Force Stop，以及零凭证 **Patchbay Doctor** 一键自检面板。
+
+### Security & Hardening
+
+- 完成发布前两轮全仓源码审计与独立对抗复审（阶段 `R`），清零全部 80 项阻断/高影响缺陷（`12 P0`、`57 P1-Core`、`11 P1-NonCore`）：涵盖主/辅窗 `sandbox: true` 与生产态 CSP、插件 `<webview>` 重定向与分区权限隔离、审批硬拦截防绕过、宿主 MCP 只读锁防提权、远端模式高水位校验、暂存还原 WAL 回滚防护、Stdio 有界读取与登出存储全清等。
