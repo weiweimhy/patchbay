@@ -3786,6 +3786,20 @@ export class PatchbayCore {
     if (this.disposePromise || this.dbClosed) throw new Error('工作台正在关闭。')
   }
 
+  getRuntimeDiagnostics(): {
+    agy: { liveSessions: number; activeTurns: number; liveClients: number }
+    codex: { liveSessions: number; activeTurns: number; liveClients: number }
+  } {
+    const empty = { liveSessions: 0, activeTurns: 0, liveClients: 0 }
+    const agyAdapter = this.adapters.agy as { getRuntimeStats?: () => typeof empty }
+    const codexAdapter = this.adapters.codex as { getRuntimeStats?: () => typeof empty }
+    return {
+      agy: typeof agyAdapter.getRuntimeStats === 'function' ? agyAdapter.getRuntimeStats() : empty,
+      codex:
+        typeof codexAdapter.getRuntimeStats === 'function' ? codexAdapter.getRuntimeStats() : empty
+    }
+  }
+
   dispose(): Promise<void> {
     if (!this.disposePromise) {
       this.disposePromise = Promise.resolve().then(async () => {

@@ -7,6 +7,7 @@ import type { OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/
 import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
+import { DiagnosticLogger } from './lifecycle/DiagnosticLogger'
 import { PowerAwakeGuard } from './lifecycle/PowerAwakeGuard'
 import { ShutdownCoordinator } from './lifecycle/ShutdownCoordinator'
 import {
@@ -50,6 +51,7 @@ let idleTtlTimer: NodeJS.Timeout | null = null
 let trayAndCloseGuard: TrayAndCloseGuard | null = null
 let powerAwakeGuard: PowerAwakeGuard | null = null
 let desktopNotificationService: DesktopNotificationService | null = null
+let diagnosticLogger: DiagnosticLogger | null = null
 let unsubMainSessionEvents: (() => void) | null = null
 let unsubMainSettingsChanged: (() => void) | null = null
 let unsubMainGatewayStatus: (() => void) | null = null
@@ -275,6 +277,34 @@ function buildWindowChromeOptions(opts: {
   }
 }
 
+function attachWindowDiagnostics(win: BrowserWindow, role: string): void {
+  let unresponsiveAt: number | null = null
+  win.on('unresponsive', () => {
+    unresponsiveAt = Date.now()
+    diagnosticLogger?.logWithSnapshot('WARN', 'window.unresponsive', {
+      windowId: win.id,
+      role
+    })
+  })
+  win.on('responsive', () => {
+    const durationMs = unresponsiveAt !== null ? Date.now() - unresponsiveAt : undefined
+    unresponsiveAt = null
+    diagnosticLogger?.logWithSnapshot('INFO', 'window.responsive', {
+      windowId: win.id,
+      role,
+      ...(durationMs !== undefined ? { durationMs } : {})
+    })
+  })
+  win.webContents.on('render-process-gone', (_event, details) => {
+    diagnosticLogger?.logWithSnapshot('ERROR', 'renderer.gone', {
+      windowId: win.id,
+      role,
+      reason: details.reason,
+      exitCode: details.exitCode
+    })
+  })
+}
+
 function createMainWindow(): void {
   const isWin = process.platform === 'win32'
   mainWindow = new BrowserWindow(
@@ -293,6 +323,7 @@ function createMainWindow(): void {
   }
 
   const disposeGuard = attachWindowSecurity(mainWindow)
+  attachWindowDiagnostics(mainWindow, 'primary')
   windowRegistry.registerPrimary(mainWindow, disposeGuard)
 
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -361,6 +392,7 @@ function openDetachedWindow(input: OpenDetachedWindowInput): OpenDetachedWindowR
   }
 
   const disposeGuard = attachWindowSecurity(secondaryWin)
+  attachWindowDiagnostics(secondaryWin, input.role)
   windowRegistry.registerSecondary(secondaryWin, {
     role: input.role,
     projectId: input.projectId,
@@ -426,6 +458,11 @@ function teardownDesktopLifecycle(): void {
       // ignore
     }
     powerAwakeGuard = null
+  }
+  if (diagnosticLogger) {
+    diagnosticLogger.info('app.shutdown')
+    diagnosticLogger.dispose()
+    diagnosticLogger = null
   }
   core?.setPowerAwakeStateProvider(null)
   if (desktopNotificationService) {
@@ -525,6 +562,27 @@ if (!hasSingleInstanceLock) {
       core = new PatchbayCore({
       gatewayStaticDir: path.join(__dirname, '../renderer'),
       appVersion: app.getVersion()
+    })
+
+    diagnosticLogger = new DiagnosticLogger({
+      logsDir: core.paths.logsDir,
+      getSnapshot: () => ({
+        windows: BrowserWindow.getAllWindows().length,
+        ...(core ? core.getRuntimeDiagnostics() : {})
+      })
+    })
+    diagnosticLogger.startEventLoopMonitor()
+    diagnosticLogger.logWithSnapshot('INFO', 'app.ready', {
+      version: app.getVersion(),
+      platform: process.platform
+    })
+    app.on('child-process-gone', (_event, details) => {
+      diagnosticLogger?.logWithSnapshot('ERROR', 'child-process.gone', {
+        type: details.type,
+        reason: details.reason,
+        exitCode: details.exitCode,
+        serviceName: details.serviceName ?? null
+      })
     })
     unregisterIpc = registerIpcBridge(core, windowRegistry, {
       openDetachedWindow,

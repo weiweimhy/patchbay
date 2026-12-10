@@ -164,6 +164,7 @@ export interface ChatState {
     runtime: SessionRuntimeState | null
   }): void
   handleEnvelope(envelope: EventEnvelope): void
+  handleEnvelopes(envelopes: readonly EventEnvelope[]): void
   sendPrompt(input: {
     sessionId: string
     text: string
@@ -705,11 +706,17 @@ export function createChatStore(deps: ChatStoreDeps) {
     },
 
     handleEnvelope(envelope) {
-      const { sessionId, seq, event } = envelope
-      const prevSeq = get().lastSeqBySession[sessionId] ?? 0
-      if (seq <= prevSeq) return
+      get().handleEnvelopes([envelope])
+    },
 
-      set((state) => {
+    handleEnvelopes(envelopes) {
+      if (!envelopes || envelopes.length === 0) return
+
+      const computeEnvelopePatch = (
+        state: ChatState,
+        envelope: EventEnvelope
+      ): Partial<ChatState> => {
+        const { sessionId, seq, event } = envelope
         const nextLastSeq = { ...state.lastSeqBySession, [sessionId]: seq }
         const clearStallIfNeeded =
           state.stalledBySession[sessionId] != null
@@ -1202,6 +1209,19 @@ export function createChatStore(deps: ChatStoreDeps) {
           default:
             return { lastSeqBySession: nextLastSeq }
         }
+      }
+
+      set((initialState) => {
+        let state = initialState
+        let changed = false
+        for (const envelope of envelopes) {
+          const prevSeq = state.lastSeqBySession[envelope.sessionId] ?? 0
+          if (envelope.seq <= prevSeq) continue
+          const patch = computeEnvelopePatch(state, envelope)
+          state = { ...state, ...patch }
+          changed = true
+        }
+        return changed ? state : initialState
       })
     },
 

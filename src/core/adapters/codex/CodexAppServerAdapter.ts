@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
   TOOL_ARGS_CORE_MAX_CHARS,
@@ -1038,8 +1039,48 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   private readonly modeUpdateSeq = new Map<string, number>()
   private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
+  private readonly idleReaper: IdleRuntimeReaper
 
-  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
+  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {
+    this.idleReaper = new IdleRuntimeReaper({
+      idleTtlMs: options.idleSessionTtlMs,
+      maxIdleSessions: options.maxIdleSessions,
+      sweepIntervalMs: options.idleSweepIntervalMs,
+      now: options.idleClock,
+      listSessionIds: () => this.sessions.keys(),
+      isProtected: (sessionId) => this.isSessionProtectedFromEviction(sessionId),
+      onEvict: (sessionId) => {
+        if (!this.isSessionProtectedFromEviction(sessionId)) {
+          void this.closeSession(sessionId).catch(() => {})
+        }
+      }
+    })
+  }
+
+  private isSessionProtectedFromEviction(sessionId: string): boolean {
+    if (this.ensuringSessions.has(sessionId) || this.startingClients.has(sessionId)) return true
+    const runtime = this.sessions.get(sessionId)
+    if (!runtime) return true
+    return (
+      runtime.activeTurnId !== null ||
+      runtime.pendingTurnResolve !== undefined ||
+      runtime.startingTurnPromise !== undefined ||
+      runtime.approvals.size > 0 ||
+      runtime.pendingUserInputs.size > 0
+    )
+  }
+
+  getRuntimeStats(): { liveSessions: number; activeTurns: number; liveClients: number } {
+    let activeTurns = 0
+    for (const rt of this.sessions.values()) {
+      if (rt.activeTurnId !== null || rt.pendingTurnResolve !== undefined) activeTurns += 1
+    }
+    return {
+      liveSessions: this.sessions.size,
+      activeTurns,
+      liveClients: this.clients.size
+    }
+  }
 
   private isStaleSession(sessionId: string, expectedGen: number): boolean {
     return this.disposed || (this.closedGenerations.get(sessionId) ?? 0) !== expectedGen
@@ -1062,6 +1103,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const existing = this.sessions.get(params.sessionId)
     if (existing && existing.client.isRunning()) {
       existing.callbacks = callbacks
+      this.idleReaper.touch(params.sessionId)
       return existing.threadId
     }
 
@@ -1297,6 +1339,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
+      this.idleReaper.touch(params.sessionId)
+      this.idleReaper.sweep()
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
@@ -1419,6 +1463,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       runtime.activeTurnId = null
       runtime.activeTurnForceApproval = false
       runtime.client.stopHeartbeat()
+      if (this.sessions.get(params.sessionId) === runtime) {
+        this.idleReaper.touch(params.sessionId)
+        this.idleReaper.sweep()
+      }
     }
   }
 
@@ -1827,6 +1875,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.activeTurnForceApproval = false
     this.clearTurnReviewState(runtime)
     if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
+    this.idleReaper.delete(runtime.sessionId)
     runtime.pendingTurnReject?.(new Error(message))
     runtime.pendingTurnResolve = undefined
     runtime.pendingTurnReject = undefined
@@ -1864,6 +1913,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   async disposeAll(): Promise<void> {
     this.disposed = true
+    this.idleReaper.stop()
     this.pendingModes.clear()
     this.modeUpdateSeq.clear()
     for (const sid of new Set([
@@ -1883,6 +1933,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   disposeAllSync(): void {
     this.disposed = true
+    this.idleReaper.stop()
     this.pendingModes.clear()
     this.modeUpdateSeq.clear()
     for (const sid of new Set([

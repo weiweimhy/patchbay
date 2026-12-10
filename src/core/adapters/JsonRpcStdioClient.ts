@@ -191,6 +191,14 @@ export interface StdioAdapterOptions {
   heartbeatTimeoutMs?: number
   heartbeatCheckIntervalMs?: number
   clientOptions?: JsonRpcStdioClientOptions
+  /** Idle timeout in ms before an inactive session subprocess is gracefully closed (default 10 min; <= 0 disables). */
+  idleSessionTtlMs?: number
+  /** Maximum number of idle session subprocesses kept warm in LRU order (default 3; < 0 disables). */
+  maxIdleSessions?: number
+  /** Sweep interval in ms for checking idle TTL expirations (default 60s). */
+  idleSweepIntervalMs?: number
+  /** Optional clock override for deterministic idle reaper tests. */
+  idleClock?: () => number
 }
 
 export interface JsonRpcStdioHandlers {

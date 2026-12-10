@@ -46,6 +46,8 @@ import { useRemoteCapabilities, useRemoteHostStore } from './stores/remoteHostSt
 import { useWorkbenchStore } from './stores/workbenchStore'
 import { useHandoffStore } from './stores/handoffStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
+import { useSideChatStore } from './utils/sideChatStore'
+import { SessionEventBatcher } from './utils/sessionEventBatcher'
 import {
   getActiveTransport,
   hasLocalIpcBridge,
@@ -159,8 +161,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       })
     }
   }, [appSettings])
-  const handleEnvelope = useChatStore((s) => s.handleEnvelope)
+  const handleEnvelopes = useChatStore((s) => s.handleEnvelopes)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
+  const sessionEventBatcherRef = useRef<SessionEventBatcher | null>(null)
 
   const remoteMode = useRemoteHostStore((s) => s.mode)
   const desktopConnectionState = useRemoteHostStore((s) => s.connectionState)
@@ -637,8 +640,24 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   }, [bootstrap, isSecondaryWindow, isDetachedWorkbench, launchParams])
 
   useEffect(() => {
+    const batcher = new SessionEventBatcher({
+      isSessionVisible: (sessionId) => {
+        const currentMainId = useWorkspaceStore.getState().activeSessionId
+        if (currentMainId === sessionId) return true
+        if (currentMainId) {
+          const side = useSideChatStore.getState().byMainSession[currentMainId]
+          if (side?.open && side.sideSessionId === sessionId) return true
+        }
+        return false
+      },
+      onFlush: (batch) => {
+        handleEnvelopes(batch)
+      }
+    })
+    sessionEventBatcherRef.current = batcher
+
     const unsubSession = transport.subscribeSessionEvents((env) => {
-      handleEnvelope(env)
+      batcher.enqueue(env)
     })
 
     let unsubSnapshot: (() => void) | null = null
@@ -647,6 +666,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       unsubSnapshot = null
       if (active instanceof WebSocketTransport) {
         unsubSnapshot = active.subscribeSnapshotSync((payload) => {
+          batcher.flushSession(payload.sessionId)
           applySnapshotSync(payload)
           void useHandoffStore.getState().loadSessionHandoffs(payload.sessionId).catch(() => {})
           void refreshWorkspace()
@@ -663,6 +683,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     }
     bindSnapshotSync(getActiveTransport())
     const unsubTransport = subscribeTransportChange(({ transport: next }) => {
+      batcher.flushAll()
       clearGlobalTerminalBuffers()
       bindSnapshotSync(next)
     })
@@ -671,14 +692,21 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       unsubSession()
       unsubSnapshot?.()
       unsubTransport()
+      batcher.dispose()
+      if (sessionEventBatcherRef.current === batcher) {
+        sessionEventBatcherRef.current = null
+      }
       if (mobileSyncTimerRef.current !== null) {
         window.clearTimeout(mobileSyncTimerRef.current)
         mobileSyncTimerRef.current = null
       }
     }
-  }, [applySnapshotSync, handleEnvelope, refreshWorkspace])
+  }, [applySnapshotSync, handleEnvelopes, refreshWorkspace])
 
   useEffect(() => {
+    if (activeSessionId) {
+      sessionEventBatcherRef.current?.flushSession(activeSessionId)
+    }
     if (!isLocalElectron) return
     reportLocalActiveSession(activeSessionId ?? null)
   }, [isLocalElectron, activeSessionId])
