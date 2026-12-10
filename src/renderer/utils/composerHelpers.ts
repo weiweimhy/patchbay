@@ -309,6 +309,44 @@ export interface EditResendTargetStats {
   followingCount: number
 }
 
+export interface EditResendOptimisticFallback {
+  content: string
+  userMessageOrdinal: number
+}
+
+/**
+ * Resolves the target user message ID for edit-resend, upgrading an optimistic
+ * user message ID to its persisted counterpart after abortTurn + loadSession.
+ */
+export function resolveEditResendTargetMessageId(
+  messages: readonly Pick<ChatMessage, 'id' | 'role' | 'content'>[],
+  messageId: string | null | undefined,
+  optimisticPrefix: string,
+  fallback?: EditResendOptimisticFallback | null
+): string | null {
+  if (!messageId) return null
+  const direct = messages.find((m) => m.id === messageId && m.role === 'user')
+  if (direct) return direct.id
+  if (!messageId.startsWith(optimisticPrefix) || !fallback) return null
+
+  const userMessages = messages.filter((m) => m.role === 'user')
+  const byOrdinal = userMessages[fallback.userMessageOrdinal]
+  if (
+    byOrdinal &&
+    !byOrdinal.id.startsWith(optimisticPrefix) &&
+    byOrdinal.content === fallback.content
+  ) {
+    return byOrdinal.id
+  }
+  for (let i = userMessages.length - 1; i >= 0; i--) {
+    const candidate = userMessages[i]!
+    if (!candidate.id.startsWith(optimisticPrefix) && candidate.content === fallback.content) {
+      return candidate.id
+    }
+  }
+  return null
+}
+
 /**
  * Calculates how many messages in the session history will be cleared when editing and
  * resending from the given user message ID.

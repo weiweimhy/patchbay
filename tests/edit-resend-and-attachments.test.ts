@@ -17,7 +17,8 @@ import { createChatStore, type ChatStoreDeps } from '../src/renderer/utils/chatS
 import {
   cloneReusedAttachments,
   countMessagesClearedByEditResend,
-  replaceSessionAttachmentsAndPreviews
+  replaceSessionAttachmentsAndPreviews,
+  resolveEditResendTargetMessageId
 } from '../src/renderer/utils/composerHelpers'
 
 const tempDirs: string[] = []
@@ -464,6 +465,43 @@ describe('composerHelpers attachment reuse & edit-resend stats', () => {
     })
     expect(countMessagesClearedByEditResend(list, 'a1')).toBeNull()
     expect(countMessagesClearedByEditResend(list, 'missing')).toBeNull()
+  })
+
+  it('resolves optimistic user message IDs to persisted IDs after abortTurn + loadSession', () => {
+    const persisted: Array<Pick<ChatMessage, 'id' | 'role' | 'content'>> = [
+      { id: 'u1', role: 'user', content: 'first prompt' },
+      { id: 'a1', role: 'assistant', content: 'first reply' },
+      { id: 'u2-real', role: 'user', content: 'second prompt' },
+      { id: 'a2-cancelled', role: 'assistant', content: 'partial reply' }
+    ]
+
+    expect(
+      resolveEditResendTargetMessageId(persisted, 'u1', 'optimistic-user-', {
+        content: 'first prompt',
+        userMessageOrdinal: 0
+      })
+    ).toBe('u1')
+
+    expect(
+      resolveEditResendTargetMessageId(persisted, 'optimistic-user-123', 'optimistic-user-', {
+        content: 'second prompt',
+        userMessageOrdinal: 1
+      })
+    ).toBe('u2-real')
+
+    expect(
+      resolveEditResendTargetMessageId(persisted, 'optimistic-user-123', 'optimistic-user-', {
+        content: 'second prompt',
+        userMessageOrdinal: 5
+      })
+    ).toBe('u2-real')
+
+    expect(
+      resolveEditResendTargetMessageId(persisted, 'optimistic-user-123', 'optimistic-user-', {
+        content: 'non-existent',
+        userMessageOrdinal: 1
+      })
+    ).toBeNull()
   })
 })
 

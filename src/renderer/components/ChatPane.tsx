@@ -164,9 +164,11 @@ import {
   computeNextTurnModelSwitchState,
   countMessagesClearedByEditResend,
   DEFAULT_SWITCH_CONTINUATION_PROMPT,
+  type EditResendOptimisticFallback,
   executeCompactAndSend,
   formatHandoffBytes,
   formatMidTurnModelSwitchToast,
+  resolveEditResendTargetMessageId,
   type PendingNextTurnModelState
 } from '../utils/composerHelpers'
 import {
@@ -2561,6 +2563,7 @@ export const ChatPane: React.FC = () => {
     snapshotDraft: string
     snapshotAttachments: StagedAttachment[]
     snapshotPreviewUrls: Record<string, string>
+    optimisticFallback?: EditResendOptimisticFallback
   }
 
   const [editResendBySession, setEditResendBySession] = useState<
@@ -2569,12 +2572,24 @@ export const ChatPane: React.FC = () => {
   const editResendBySessionRef = useRef(editResendBySession)
   editResendBySessionRef.current = editResendBySession
   const activeEditResend = activeSessionId ? editResendBySession[activeSessionId] ?? null : null
-  const activeEditResendStats = useMemo(
+  const activeEditResendResolvedMessageId = useMemo(
     () =>
       activeEditResend
-        ? countMessagesClearedByEditResend(messages, activeEditResend.messageId)
+        ? resolveEditResendTargetMessageId(
+            messages,
+            activeEditResend.messageId,
+            OPTIMISTIC_USER_PREFIX,
+            activeEditResend.optimisticFallback
+          )
         : null,
     [messages, activeEditResend]
+  )
+  const activeEditResendStats = useMemo(
+    () =>
+      activeEditResendResolvedMessageId
+        ? countMessagesClearedByEditResend(messages, activeEditResendResolvedMessageId)
+        : null,
+    [messages, activeEditResendResolvedMessageId]
   )
 
   const reviewCommentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
@@ -2716,15 +2731,30 @@ export const ChatPane: React.FC = () => {
 
   useEffect(() => {
     if (!activeSessionId || !activeEditResend) return
-    if (!activeEditResendStats) {
+    if (!activeEditResendResolvedMessageId || !activeEditResendStats) {
       setEditResendBySession((prev) => {
         if (!prev[activeSessionId]) return prev
         const next = { ...prev }
         delete next[activeSessionId]
         return next
       })
+      return
     }
-  }, [activeSessionId, activeEditResend, activeEditResendStats])
+    if (activeEditResendResolvedMessageId !== activeEditResend.messageId) {
+      setEditResendBySession((prev) => {
+        const current = prev[activeSessionId]
+        if (!current || current.messageId !== activeEditResend.messageId) return prev
+        return {
+          ...prev,
+          [activeSessionId]: {
+            ...current,
+            messageId: activeEditResendResolvedMessageId,
+            optimisticFallback: undefined
+          }
+        }
+      })
+    }
+  }, [activeSessionId, activeEditResend, activeEditResendResolvedMessageId, activeEditResendStats])
 
   // Per-session Follow-up Queue & Prompt Stash state (P7.2 + P9.3)
   const queuedItemsBySession = useFollowUpQueueStore((s) => s.itemsBySession)
@@ -5208,11 +5238,30 @@ export const ChatPane: React.FC = () => {
       opts?.collaborationModeOverride ??
       resolveCollaborationMode(targetSession.engine, collaborationModeBySession[sessionId])
     const prevEditResend = editResendBySessionRef.current[sessionId] ?? null
-    const targetMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
+    let targetMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
+    let resolvedRewindId = prevEditResend
+      ? resolveEditResendTargetMessageId(
+          targetMessages,
+          prevEditResend.messageId,
+          OPTIMISTIC_USER_PREFIX,
+          prevEditResend.optimisticFallback
+        )
+      : null
+    if (resolvedRewindId && resolvedRewindId.startsWith(OPTIMISTIC_USER_PREFIX)) {
+      await loadSession(sessionId).catch(() => undefined)
+      targetMessages = useChatStore.getState().messagesBySession[sessionId] ?? []
+      resolvedRewindId = prevEditResend
+        ? resolveEditResendTargetMessageId(
+            targetMessages,
+            prevEditResend.messageId,
+            OPTIMISTIC_USER_PREFIX,
+            prevEditResend.optimisticFallback
+          )
+        : null
+    }
     const rewindFromMessageId =
-      prevEditResend &&
-      countMessagesClearedByEditResend(targetMessages, prevEditResend.messageId) !== null
-        ? prevEditResend.messageId
+      resolvedRewindId && countMessagesClearedByEditResend(targetMessages, resolvedRewindId) !== null
+        ? resolvedRewindId
         : undefined
     const baseText =
       submittedQuotes.length > 0
@@ -6573,6 +6622,18 @@ export const ChatPane: React.FC = () => {
           }
         }
 
+        const sessionMessages = useChatStore.getState().messagesBySession[targetSessionId] ?? []
+        let optimisticFallback: EditResendOptimisticFallback | undefined
+        if (msg.id.startsWith(OPTIMISTIC_USER_PREFIX)) {
+          const userMessages = sessionMessages.filter((item) => item.role === 'user')
+          const ordinal = userMessages.findIndex((item) => item.id === msg.id)
+          optimisticFallback = {
+            content: msg.content,
+            userMessageOrdinal: ordinal >= 0 ? ordinal : Math.max(0, userMessages.length - 1)
+          }
+        }
+        const shouldAbortActiveTurn = Boolean(useChatStore.getState().sendingBySession[targetSessionId])
+
         setPromptText(nextText, targetSessionId)
         replaceAttachments(targetSessionId, keptAttachments, initialPreviews)
         setEditResendBySession((prev) => ({
@@ -6582,7 +6643,8 @@ export const ChatPane: React.FC = () => {
             previewText: nextText.trim().slice(0, 80),
             snapshotDraft,
             snapshotAttachments,
-            snapshotPreviewUrls
+            snapshotPreviewUrls,
+            optimisticFallback
           }
         }))
         setFocusSignal((n) => n + 1)
@@ -6617,14 +6679,34 @@ export const ChatPane: React.FC = () => {
             })
           }
         }
+
+        if (shouldAbortActiveTurn) {
+          drainControllerRef.current?.markManualAbort(targetSessionId)
+          try {
+            await abortTurn(targetSessionId)
+            if (msg.id.startsWith(OPTIMISTIC_USER_PREFIX)) {
+              await loadSession(targetSessionId).catch(() => undefined)
+            }
+          } catch (err) {
+            const errMsg = `中止当前回合失败：${err instanceof Error ? err.message : String(err)}`
+            if (activeSessionIdRef.current === targetSessionId) {
+              showChatNotice('error', errMsg)
+            } else {
+              pushToast({ tone: 'error', message: errMsg })
+            }
+          }
+        }
       })()
     },
     [
+      abortTurn,
       activeSessionId,
+      loadSession,
       removeAttachment,
       replaceAttachments,
       setAttachmentPreview,
-      setPromptText
+      setPromptText,
+      showChatNotice
     ]
   )
 
