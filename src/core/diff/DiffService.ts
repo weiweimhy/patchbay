@@ -737,7 +737,6 @@ export class DiffService {
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.baselineContent.includes('\n') ? detectLineEnding(before.view.baselineContent) : before.view.lineEnding,
       before.view.hunks
     )
     const noRemainingDiff = nextBaseline === before.view.diskContent
@@ -800,7 +799,6 @@ export class DiffService {
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.lineEnding,
       before.view.hunks
     )
 
@@ -1103,7 +1101,6 @@ export class DiffService {
       before.view.baselineContent,
       before.view.diskContent,
       hunkIndex,
-      before.view.lineEnding,
       before.view.hunks
     )
     const nextBytes = Buffer.from(

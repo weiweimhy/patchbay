@@ -1571,7 +1571,7 @@ export class PatchbayCore {
         reasoningSummary: savedReasoningSummary,
         externalSessionId: session.externalSessionId
       }
-      const externalSessionId = await adapter.ensureSession(start, this.createAdapterCallbacks(project, sessionId))
+      const externalSessionId = await adapter.ensureSession(start, this.createAdapterCallbacks(project))
       this.assertNotClosing()
       const latestError = this.recoverableErrorsBySession.get(sessionId)
       if (latestError && latestError !== previousError) throw new Error(latestError.message)
@@ -2188,7 +2188,7 @@ export class PatchbayCore {
       )
 
       const adapter = this.adapters[session.engine]
-      const callbacks = this.createAdapterCallbacks(project, session.id, turnBuffer)
+      const callbacks = this.createAdapterCallbacks(project, turnBuffer)
 
       // Apply session Always-on Skill uniformly and idempotently across all entry points (remote, switch-engine, host MCP, desktop)
       const pinnedSkill = this.getSessionPinnedSkill(session.id)
@@ -2863,7 +2863,7 @@ export class PatchbayCore {
       createdAt: checkpoint.createdAt
     })
 
-    const callbacks = this.createAdapterCallbacks(project, sessionId)
+    const callbacks = this.createAdapterCallbacks(project)
     try {
       if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId)) return
       const compactRes = await this.adapters[session.engine].compactSession(
@@ -3452,7 +3452,7 @@ export class PatchbayCore {
             isLatestMessage,
             lastTurnId: targetTurnId
           },
-          this.createAdapterCallbacks(project, newSessionId)
+          this.createAdapterCallbacks(project)
         )
         this.assertNotClosing()
         if (nativeFork?.externalSessionId) {
@@ -3942,7 +3942,7 @@ export class PatchbayCore {
 
   // ---------------- Internal Adapter Event Handling ----------------
 
-  private createAdapterCallbacks(project: Project, sessionId: string, owner?: ActiveTurnBuffer): AgentAdapterCallbacks {
+  private createAdapterCallbacks(project: Project, owner?: ActiveTurnBuffer): AgentAdapterCallbacks {
     return {
       onExternalSessionId: (sid, extId) => {
         if (!this.dbClosed && !owner?.aborted && !this.deletingSessions.has(sid) && this.repo.getSession(sid)) {

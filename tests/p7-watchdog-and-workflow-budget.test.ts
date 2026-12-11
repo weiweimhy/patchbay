@@ -36,7 +36,7 @@ import {
   isSettingsDraftDirty,
   validateWatchdogStallSeconds
 } from '@renderer/utils/settingsHelpers'
-import type { EngineId, EventEnvelope, UnifiedEvent, UnifiedUsage } from '@shared/events'
+import type { EngineId, EventEnvelope } from '@shared/events'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
@@ -57,20 +57,6 @@ afterEach(async () => {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
   }
 })
-
-function makeUsage(engine: EngineId, input: number, output: number): UnifiedUsage {
-  return {
-    engine,
-    inputTokens: input,
-    outputTokens: output,
-    cachedReadTokens: 0,
-    cachedWriteTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: input + output,
-    contextUsed: input + output,
-    contextWindow: 200_000
-  }
-}
 
 function createScriptedAdapter(
   engine: EngineId,

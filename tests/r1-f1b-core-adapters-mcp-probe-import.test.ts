@@ -60,7 +60,7 @@ class MockAgyPeer extends EventEmitter implements JsonRpcStdioChildProcess {
   pendingPromptId: string | number | null = null
 
   constructor(
-    private readonly opts: {
+    opts: {
       pid?: number
       sessionId?: string
       delayInitMs?: number
@@ -142,7 +142,7 @@ class MockCodexPeer extends EventEmitter implements JsonRpcStdioChildProcess {
   activeTurnId: string | null = null
 
   constructor(
-    private readonly opts: {
+    opts: {
       pid?: number
       threadId?: string
       delayInitMs?: number

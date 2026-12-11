@@ -1,13 +1,10 @@
-import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { JsonRpcStdioClient } from '@core/adapters/JsonRpcStdioClient'
 import {
-  clampBoundedText, fitToolPreview, MAX_TURN_WARNINGS, OutputRingBuffer,
+  clampBoundedText, fitToolPreview, OutputRingBuffer,
   TOOL_ARGS_CORE_MAX_CHARS, TOOL_OUTPUT_CORE_MAX_CHARS
 } from '@core/utils/OutputRingBuffer'
-import type { UnifiedEvent } from '@shared/events'
 import type { FileContentResult, FileDiffView, FileTreeEntry, VcsFileDiff } from '@shared/types'
 import {
   lruEvictOverflow, lruPut, lruRemove, lruTouch, makeCommitDiffViewKey, makeDiffViewKey

@@ -161,11 +161,11 @@ describe('Core runtime performance optimizations', () => {
     const hunks = computeDiffHunks(baseline, disk)
     expect(hunks).toHaveLength(2)
 
-    expect(applyHunkToBaseline(baseline, disk, 0, 'LF', hunks)).toBe(
-      applyHunkToBaseline(baseline, disk, 0, 'LF')
+    expect(applyHunkToBaseline(baseline, disk, 0, hunks)).toBe(
+      applyHunkToBaseline(baseline, disk, 0)
     )
-    expect(revertHunkOnDisk(baseline, disk, 1, 'LF', hunks)).toBe(
-      revertHunkOnDisk(baseline, disk, 1, 'LF')
+    expect(revertHunkOnDisk(baseline, disk, 1, hunks)).toBe(
+      revertHunkOnDisk(baseline, disk, 1)
     )
   })
 

@@ -178,7 +178,6 @@ export function applyHunkToBaseline(
   baselineText: string,
   diskText: string,
   hunkIndex: number,
-  lineEnding: 'CRLF' | 'LF',
   precomputedHunks?: DiffHunk[]
 ): string {
   const hunks = precomputedHunks ?? computeDiffHunks(baselineText, diskText)
@@ -197,7 +196,6 @@ export function revertHunkOnDisk(
   baselineText: string,
   diskText: string,
   hunkIndex: number,
-  lineEnding: 'CRLF' | 'LF',
   precomputedHunks?: DiffHunk[]
 ): string {
   const hunks = precomputedHunks ?? computeDiffHunks(baselineText, diskText)

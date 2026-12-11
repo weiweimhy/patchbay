@@ -19,8 +19,7 @@ import {
 } from '@renderer/utils/remoteHostHelpers'
 import {
   createRemoteHostStore,
-  type ManagedRemoteWsClient,
-  type RemoteHostStoreDeps
+  type ManagedRemoteWsClient
 } from '@renderer/utils/remoteHostStoreFactory'
 import { createPluginDockStore, type PluginDockTransport } from '@renderer/utils/pluginDockStoreFactory'
 import { resolveWorkbenchSubTabAction } from '@renderer/utils/workbenchShortcuts'

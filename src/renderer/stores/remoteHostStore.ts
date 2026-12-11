@@ -6,7 +6,7 @@ import {
   hasLocalIpcBridge,
   setActiveTransport
 } from '../transport/ElectronIpcTransport'
-import { WebSocketTransport, type WebSocketLike } from '../transport/WebSocketTransport'
+import { WebSocketTransport } from '../transport/WebSocketTransport'
 import {
   deriveRemoteCapabilities,
   exchangePairingCode,

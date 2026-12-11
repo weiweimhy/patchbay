@@ -15,7 +15,6 @@ import {
   Copy,
   CornerDownRight,
   CornerUpLeft,
-  Download,
   FileCode2,
   Flame,
   Folder,

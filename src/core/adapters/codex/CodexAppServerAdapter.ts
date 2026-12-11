@@ -10,7 +10,6 @@ import type {
   AgentStepItem,
   AgentStepStatus,
   ApprovalDiffPreview,
-  ModelOption,
   ReasoningSummaryLevel,
   ToolAutoReviewInfo,
   ToolMutationScope,

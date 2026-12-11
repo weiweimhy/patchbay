@@ -89,7 +89,7 @@ describe('P7.2 Follow-up Queue Store: isolation, CRUD, reordering, cap trimming 
       text: '第二步：补测',
       attachments: [makeAttachment('att-1', 'shot.png')]
     })
-    const a3 = store.getState().enqueue('s1', { text: '第三步：整理文档' })
+    store.getState().enqueue('s1', { text: '第三步：整理文档' })
     const b1 = store.getState().enqueue('s2', { text: '会话2独立追问' })
 
     expect(a1.item?.text).toBe('第一步：检查类型')

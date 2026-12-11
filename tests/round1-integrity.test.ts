@@ -44,8 +44,8 @@ describe('Round 1 integrity boundaries', () => {
   it('R1-03 changes only selected mixed-EOL lines', () => {
     const base = 'old\r\nkeep\nlast\r\n'
     const disk = 'new\nkeep\nchanged\r\n'
-    expect(applyHunkToBaseline(base, disk, 0, 'CRLF')).toBe('new\nkeep\nlast\r\n')
-    expect(revertHunkOnDisk(base, disk, 0, 'LF')).toBe('old\r\nkeep\nchanged\r\n')
+    expect(applyHunkToBaseline(base, disk, 0)).toBe('new\nkeep\nlast\r\n')
+    expect(revertHunkOnDisk(base, disk, 0)).toBe('old\r\nkeep\nchanged\r\n')
   })
   it('R1-10 refuses plaintext credentials outside loopback', () => {
     expect(() => normalizeGatewayBaseUrl('http://host.example')).toThrow(/HTTPS/i)

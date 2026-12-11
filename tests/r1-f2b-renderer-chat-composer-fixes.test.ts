@@ -32,10 +32,7 @@ import {
   createFollowUpQueueStore,
   FOLLOW_UP_QUEUE_STORAGE_KEY
 } from '@renderer/utils/followUpQueueStore'
-import {
-  createPromptStashStore,
-  PROMPT_STASH_STORAGE_KEY
-} from '@renderer/utils/promptStashStore'
+import { createPromptStashStore } from '@renderer/utils/promptStashStore'
 import {
   isSafeHref,
   renderSafeMarkdownHtml,

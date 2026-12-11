@@ -186,6 +186,40 @@ describe('P3.3.1 Windows Packaging, Native ASAR Unpack & Icon Contracts', () => 
     expect(icoBytes.readUInt16LE(2)).toBe(1) // ICO type
     expect(icoBytes.readUInt16LE(4)).toBeGreaterThanOrEqual(4) // multi-size icons
   })
+
+  it('keeps package.json runtime dependencies strictly limited to main/core external packages and enforces noUnused* tsconfigs', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>
+      devDependencies: Record<string, string>
+    }
+    expect(Object.keys(pkg.dependencies).sort()).toEqual([
+      '@lydell/node-pty',
+      'better-sqlite3',
+      'ws'
+    ])
+    for (const rendererPkg of [
+      'react',
+      'react-dom',
+      'zustand',
+      'lucide-react',
+      'marked',
+      'codemirror',
+      '@codemirror/merge',
+      '@xterm/xterm',
+      '@xterm/addon-fit'
+    ]) {
+      expect(pkg.dependencies[rendererPkg]).toBeUndefined()
+      expect(pkg.devDependencies[rendererPkg]).toBeTruthy()
+    }
+
+    for (const tsconfigName of ['tsconfig.node.json', 'tsconfig.web.json']) {
+      const tsconfig = JSON.parse(fs.readFileSync(path.join(repoRoot, tsconfigName), 'utf8')) as {
+        compilerOptions: { noUnusedLocals?: boolean; noUnusedParameters?: boolean }
+      }
+      expect(tsconfig.compilerOptions.noUnusedLocals).toBe(true)
+      expect(tsconfig.compilerOptions.noUnusedParameters).toBe(true)
+    }
+  })
 })
 
 describe('P3.3.3 & P3.3.4 CI Workflows & Open-Source Governance Docs', () => {

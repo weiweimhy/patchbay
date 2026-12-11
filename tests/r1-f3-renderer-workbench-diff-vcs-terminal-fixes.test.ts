@@ -428,7 +428,7 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
     expect(rwSrc).toContain('applyPreviewJumpAndPulseRef.current(editorView, { requestMeasure: true })')
     expect(rwSrc).toContain('if (!isSourceView) {\n      setFindOpen(false)')
-    expect(rwSrc).toContain('{ baseFileRelPath: file.relPath }')
+    expect(rwSrc).toMatch(/handleMarkdownLink\([\s\S]*?baseFileRelPath:\s*file\.relPath/)
     expect(rwSrc).toContain('无法打开文档链接：')
   })
 

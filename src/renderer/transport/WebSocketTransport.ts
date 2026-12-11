@@ -166,7 +166,7 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   private readonly visibilityHandler: (() => void) | null = null
 
-  constructor(private readonly options: WebSocketTransportOptions) {
+  constructor(options: WebSocketTransportOptions) {
     this.wsUrl = buildGatewayWsUrl(options.baseUrl)
     this.token = options.token
     this.clientKind = options.clientKind ?? 'remote-desktop'
