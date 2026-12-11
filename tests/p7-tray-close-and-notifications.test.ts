@@ -1003,7 +1003,7 @@ describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => 
       'utf8'
     )
     const settingsSrc = fs.readFileSync(
-      path.join(repoRoot, 'src/renderer/components/SettingsModal.tsx'),
+      path.join(repoRoot, 'src/renderer/components/settings/GeneralSettingsTab.tsx'),
       'utf8'
     )
     const appSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/App.tsx'), 'utf8')

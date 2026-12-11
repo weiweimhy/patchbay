@@ -25,7 +25,11 @@ import type {
   TtlPolicyConfig,
   UiDensity
 } from '@shared/types'
-import { formatArgsTemplateLines, parseArgsTemplateLines } from './externalIdeHelpers'
+import {
+  formatArgsTemplateLines,
+  parseArgsTemplateLines,
+  PRESET_DEFAULT_ARGS
+} from './externalIdeHelpers'
 import type { SettingsTabId } from './workspaceStoreFactory'
 
 export const MIN_AUTO_COMPACT_TOKENS = 1_000
@@ -1330,3 +1334,133 @@ export const PATCHBAY_SHORTCUTS: ReadonlyArray<ShortcutCheatsheetGroup> = [
     ]
   }
 ]
+
+export const DEFAULT_FALLBACK_DRAFT: SettingsDraftSnapshot = {
+  defaultEngine: 'agy',
+  defaultModel: '',
+  defaultMode: 'approve-edits',
+  svnPath: '',
+  idePreset: 'vscode',
+  ideExecutablePath: '',
+  ideArgsText: formatArgsTemplateLines(PRESET_DEFAULT_ARGS.vscode),
+  compactEnabled: true,
+  maxTokens: '512000',
+  contextRatio: '70',
+  overridesText: '{}',
+  closeBehavior: 'ask',
+  trayEnabled: true,
+  notifEnabled: true,
+  notifOnApproval: true,
+  notifOnCompleted: true,
+  notifOnError: true,
+  notifSoundEnabled: false,
+  notifDnd: false,
+  watchdogEnabled: true,
+  watchdogStallSeconds: '90',
+  confirmBeforeDeleteSession: true,
+  colorMode: 'dark',
+  accentTheme: 'cobalt',
+  uiDensity: 'comfortable',
+  chatFontSize: 14,
+  codeFontSize: 12.5,
+  sendOnEnter: true,
+  defaultExpandThinking: false,
+  defaultExpandTools: false,
+  autoTagNewSessions: true,
+  diffLineWrap: false,
+  diffCollapseUnchanged: false,
+  terminalShell: 'auto',
+  terminalFontSize: 12.5,
+  shortcuts: { ...DEFAULT_SHORTCUT_SETTINGS },
+  promptTemplates: [],
+  ttlTmpAndTrashDays: '7',
+  ttlAcceptedBaselinesDays: '7',
+  ttlPendingBaselinesDays: '14',
+  ttlCheckpointsAndHandoffDays: '60',
+  ttlMaxDiskGb: '2'
+}
+
+export function applySettingsDraftPatch(
+  draft: SettingsDraftSnapshot,
+  patch: Partial<SettingsDraftSnapshot>
+): SettingsDraftSnapshot {
+  return {
+    ...draft,
+    ...patch
+  }
+}
+
+export function resetSettingsDraftTabToDefaults(
+  draft: SettingsDraftSnapshot,
+  tab: SettingsTabId
+): SettingsDraftSnapshot {
+  switch (tab) {
+    case 'general':
+      return {
+        ...draft,
+        colorMode: 'dark',
+        accentTheme: 'cobalt',
+        uiDensity: 'comfortable',
+        chatFontSize: 14,
+        codeFontSize: 12.5,
+        sendOnEnter: true,
+        defaultExpandThinking: false,
+        defaultExpandTools: false,
+        autoTagNewSessions: true,
+        confirmBeforeDeleteSession: true,
+        closeBehavior: 'ask',
+        trayEnabled: true,
+        notifEnabled: true,
+        notifOnApproval: true,
+        notifOnCompleted: true,
+        notifOnError: true,
+        notifSoundEnabled: false,
+        notifDnd: false
+      }
+    case 'shortcuts':
+      return {
+        ...draft,
+        shortcuts: { ...DEFAULT_SHORTCUT_SETTINGS }
+      }
+    case 'agent':
+      return {
+        ...draft,
+        defaultEngine: 'agy',
+        defaultModel: '',
+        defaultMode: 'approve-edits',
+        watchdogEnabled: true,
+        watchdogStallSeconds: '90'
+      }
+    case 'workbench':
+      return {
+        ...draft,
+        diffLineWrap: false,
+        diffCollapseUnchanged: false,
+        terminalShell: 'auto',
+        terminalFontSize: 12.5,
+        svnPath: '',
+        idePreset: 'vscode',
+        ideExecutablePath: '',
+        ideArgsText: formatArgsTemplateLines(PRESET_DEFAULT_ARGS.vscode)
+      }
+    case 'context':
+      return {
+        ...draft,
+        compactEnabled: true,
+        maxTokens: '512000',
+        contextRatio: '70',
+        overridesText: '{}'
+      }
+    case 'cache':
+      return {
+        ...draft,
+        ttlTmpAndTrashDays: '7',
+        ttlAcceptedBaselinesDays: '7',
+        ttlPendingBaselinesDays: '14',
+        ttlCheckpointsAndHandoffDays: '60',
+        ttlMaxDiskGb: '2'
+      }
+    default:
+      return draft
+  }
+}

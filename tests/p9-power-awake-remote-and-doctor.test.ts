@@ -760,7 +760,7 @@ describe('P9.5 Patchbay Doctor zero-credential diagnostics & remote host-only gu
     expect(gatewayUiSrc).toContain('notifyOnNewDevice')
 
     const settingsModalSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/SettingsModal.tsx'),
+      path.resolve(__dirname, '../src/renderer/components/settings/WorkbenchSettingsTab.tsx'),
       'utf8'
     )
     expect(settingsModalSrc).toContain('data-settings-section="section-doctor"')

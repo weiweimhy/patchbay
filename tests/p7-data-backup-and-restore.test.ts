@@ -438,7 +438,7 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
     }
 
     const settingsSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/SettingsModal.tsx'),
+      path.resolve(__dirname, '../src/renderer/components/settings/CacheBackupSettingsTab.tsx'),
       'utf8'
     )
     expect(settingsSrc).toContain('数据备份与恢复')

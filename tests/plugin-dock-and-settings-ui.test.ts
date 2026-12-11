@@ -278,6 +278,22 @@ describe('P5.8a UI & CSS wiring invariants', () => {
     path.resolve(__dirname, '../src/renderer/components/SettingsModal.tsx'),
     'utf8'
   )
+  const settingsDraftSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/settings/SettingsDraftContext.tsx'),
+    'utf8'
+  )
+  const generalSettingsSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/settings/GeneralSettingsTab.tsx'),
+    'utf8'
+  )
+  const workbenchSettingsSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/settings/WorkbenchSettingsTab.tsx'),
+    'utf8'
+  )
+  const cacheBackupSettingsSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/settings/CacheBackupSettingsTab.tsx'),
+    'utf8'
+  )
   const gatewaySrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/RemoteGatewaySettings.tsx'),
     'utf8'
@@ -302,16 +318,16 @@ describe('P5.8a UI & CSS wiring invariants', () => {
 
   it('wires SettingsModal dirty protection, fieldset disabled, semantic IDE cards & cache result details', () => {
     expect(settingsSrc).toContain('<ModalShell')
-    expect(settingsSrc).toContain('confirmAction(')
-    expect(settingsSrc).toContain('disabled={isReadOnlyRemote}')
-    expect(settingsSrc).toContain('<fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>')
-    expect(settingsSrc).toContain('className={`ide-preset-chip')
-    expect(settingsSrc).toContain('lruEvictedBytes')
-    expect(settingsSrc).toContain('pendingBaselineWarnings')
-    expect(settingsSrc).toContain('usage_records')
-    expect(settingsSrc).toContain('type="number"')
-    expect(settingsSrc).toContain('清空走 PATH')
-    expect(settingsSrc).toContain('快速验证')
+    expect(settingsDraftSrc).toContain('confirmAction(')
+    expect(generalSettingsSrc).toContain('disabled={isReadOnlyRemote}')
+    expect(generalSettingsSrc).toContain('<fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>')
+    expect(workbenchSettingsSrc).toContain('className={`ide-preset-chip')
+    expect(cacheBackupSettingsSrc).toContain('lruEvictedBytes')
+    expect(cacheBackupSettingsSrc).toContain('pendingBaselineWarnings')
+    expect(cacheBackupSettingsSrc).toContain('usage_records')
+    expect(cacheBackupSettingsSrc).toContain('type="number"')
+    expect(workbenchSettingsSrc).toContain('清空走 PATH')
+    expect(workbenchSettingsSrc).toContain('快速验证')
   })
 
   it('wires RemoteGatewaySettings dangerous confirmations, pairing JSON copy, sticky notice & audit filters', () => {

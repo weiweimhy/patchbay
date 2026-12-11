@@ -996,7 +996,14 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
 describe('P7.3 UI & CSS wiring invariants', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
   const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-  const settingsSrc = fs.readFileSync(path.join(rendererRoot, 'components/SettingsModal.tsx'), 'utf8')
+  const agentSettingsSrc = fs.readFileSync(
+    path.join(rendererRoot, 'components/settings/AgentSettingsTab.tsx'),
+    'utf8'
+  )
+  const settingsDraftSrc = fs.readFileSync(
+    path.join(rendererRoot, 'components/settings/SettingsDraftContext.tsx'),
+    'utf8'
+  )
   const stylesSrc = readRendererStyles()
 
   it('wires inline Antigravity-style watchdog & retry cards inside chat-live-tail without setInterval in body', () => {
@@ -1022,9 +1029,9 @@ describe('P7.3 UI & CSS wiring invariants', () => {
     expect(chatBody).toContain('handleRetryLastUserMessage')
     expect(chatBody).toContain('上一条消息尚未收到回复')
 
-    expect(settingsSrc).toContain('Thinking 假死看门狗')
-    expect(settingsSrc).toContain('watchdogStallSeconds')
-    expect(settingsSrc).toContain('validateWatchdogStallSeconds')
+    expect(agentSettingsSrc).toContain('Thinking 假死看门狗')
+    expect(agentSettingsSrc).toContain('watchdogStallSeconds')
+    expect(settingsDraftSrc).toContain('validateWatchdogStallSeconds')
 
     expect(stylesSrc).toContain('.chat-watchdog-banner {')
     expect(stylesSrc).toContain('.chat-unanswered-card {')

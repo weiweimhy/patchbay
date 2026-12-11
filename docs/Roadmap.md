@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`阶段 G（全仓架构治理、性能优化与上帝文件拆分，7 / 19；已完成 G0、G1.1–G1.4、G2.1–G2.2，下一步推进 G2.3）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
-- **最新交接与治理基线**：[handoff/G2.2-plugin-dock-and-adapters-split.md](handoff/G2.2-plugin-dock-and-adapters-split.md) · [handoff/G2.1-right-workbench-split.md](handoff/G2.1-right-workbench-split.md) · [handoff/G1.4-lightweight-eslint-safety-net.md](handoff/G1.4-lightweight-eslint-safety-net.md) · [handoff/G1.3-shared-helpers-dedup.md](handoff/G1.3-shared-helpers-dedup.md) · [handoff/G1.2-lazy-chunks-and-zustand-selectors.md](handoff/G1.2-lazy-chunks-and-zustand-selectors.md) · [handoff/G1.1-deps-cleanup-and-unused-guard.md](handoff/G1.1-deps-cleanup-and-unused-guard.md) · [handoff/G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
-- **下一步直接执行**：推进 `G2.3`（Batch 2a：拆分 `SettingsModal.tsx` 至 `settings/`）→ `G.FINAL`（后续于 `G2.5` / `G3.4` / `G.FINAL` 停机抽检，且每阶段须同步跑 `npm run lint` 零 error）。
+- **当前阶段**：`阶段 G（全仓架构治理、性能优化与上帝文件拆分，8 / 19；已完成 G0、G1.1–G1.4、G2.1–G2.3，下一步推进 G2.4）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
+- **最新交接与治理基线**：[handoff/G2.3-settings-modal-split.md](handoff/G2.3-settings-modal-split.md) · [handoff/G2.2-plugin-dock-and-adapters-split.md](handoff/G2.2-plugin-dock-and-adapters-split.md) · [handoff/G2.1-right-workbench-split.md](handoff/G2.1-right-workbench-split.md) · [handoff/G1.4-lightweight-eslint-safety-net.md](handoff/G1.4-lightweight-eslint-safety-net.md) · [handoff/G1.3-shared-helpers-dedup.md](handoff/G1.3-shared-helpers-dedup.md) · [handoff/G1.2-lazy-chunks-and-zustand-selectors.md](handoff/G1.2-lazy-chunks-and-zustand-selectors.md) · [handoff/G1.1-deps-cleanup-and-unused-guard.md](handoff/G1.1-deps-cleanup-and-unused-guard.md) · [handoff/G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
+- **下一步直接执行**：推进 `G2.4`（Batch 2b：拆分 `LeftSidebar.tsx` 至 `sidebar/`）→ `G.FINAL`（后续于 `G2.5` / `G3.4` / `G.FINAL` 停机抽检，且每阶段须同步跑 `npm run lint` 零 error）。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -38,7 +38,7 @@
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 24 / 24 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
-| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 7 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
+| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 8 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
 
 ---
 
@@ -55,7 +55,7 @@
 - [x] **G1.4** [CHECKPOINT] 速赢 3b：按 `G0` 批准清单接入轻量 ESLint（`react-hooks/rules-of-hooks`、`react-hooks/exhaustive-deps`、`@typescript-eslint/no-floating-promises`），注册 `npm run lint` 并清零阻断报错，停机验收速赢成果 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G1.4-lightweight-eslint-safety-net.md](handoff/G1.4-lightweight-eslint-safety-net.md)
 - [x] **G2.1** Batch 1a：拆分 `RightWorkbench.tsx`（4,404 → ~1,300 行）至 `workbench/`（`VirtualizedFileTree`、`ReadOnlyCodePreview`、`WorkbenchTabBar`、`useWorkbenchSync`），保持与活跃会话解耦及入口兼容 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G2.1-right-workbench-split.md](handoff/G2.1-right-workbench-split.md)
 - [x] **G2.2** Batch 1b：拆分 `GlobalPluginDock.tsx`（迁出 `plugins/PluginWebviewSlot.tsx`）与双引擎 Adapter 纯映射/解析函数（`codex/codexEventMappers.ts`、`agy/agyPayloadParsers.ts`，不动协议类主干且严禁触碰 `codex/generated/`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G2.2-plugin-dock-and-adapters-split.md](handoff/G2.2-plugin-dock-and-adapters-split.md)
-- [ ] **G2.3** Batch 2a：拆分 `SettingsModal.tsx`（4,871 → ~500 行）至 `settings/`（引入 `SettingsDraftContext` 消除 90 个顶层 `useState` + 拆出 6 个 Tab 组件，保留 `Ctrl+F` 与脏保护并修 `L3969` `key={index}`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **G2.3** Batch 2a：拆分 `SettingsModal.tsx`（4,871 → ~500 行）至 `settings/`（引入 `SettingsDraftContext` 消除 90 个顶层 `useState` + 拆出 6 个 Tab 组件，保留 `Ctrl+F` 与脏保护并修 `L3969` `key={index}`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G2.3-settings-modal-split.md](handoff/G2.3-settings-modal-split.md)
 - [ ] **G2.4** Batch 2b：拆分 `LeftSidebar.tsx`（5,022 → ~800 行）至 `sidebar/`（`SidebarFilterBar`、`SessionRow` 含 `React.memo`、`ProjectNode`、`ProjectGroupSection`、`InlineRenameInput` + 拖拽/右键/批量 3 个 Hook） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **G2.5** [CHECKPOINT] Batch 2c：轻拆 `VcsPanel.tsx`（`vcs/VcsChangesSection`、`VcsHistorySection`）与 `CodeMirrorDiffView.tsx`（`diff/cmDiffWidgets`、`cmDiffAnnotations`、`DiffAnnotationPopover`、`DiffToolbarHeader`），停机抽检 Batch 1–2 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **G3.1** Batch 3a：拆分 `PromptComposer.tsx`（4,889 → ~1,000 行）至 `composer/`（`ComposerTokenSpeedCap`、`ComposerAttachmentBar`、`ComposerQueueStashBar`、`ComposerToolbar` + `useComposerCompletions`、`useComposerDraft`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

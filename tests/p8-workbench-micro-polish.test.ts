@@ -233,12 +233,20 @@ describe('P8.5 Workbench Micro-Polish', () => {
 
     it('wires Ctrl+F, layered Esc, right-pane filter banner, remote fieldset guard & dirty check in SettingsModal.tsx', () => {
       const src = fs.readFileSync(path.join(rendererRoot, 'components/SettingsModal.tsx'), 'utf8')
+      const draftCtxSrc = fs.readFileSync(
+        path.join(rendererRoot, 'components/settings/SettingsDraftContext.tsx'),
+        'utf8'
+      )
+      const generalTabSrc = fs.readFileSync(
+        path.join(rendererRoot, 'components/settings/GeneralSettingsTab.tsx'),
+        'utf8'
+      )
       expect(src).toContain('shouldFocusSettingsSearchShortcut(')
       expect(src).toContain('resolveSettingsSearchSectionState(')
       expect(src).toContain('getSettingsSectionClassName(')
       expect(src).toContain('settings-search-banner')
-      expect(src).toContain('disabled={isReadOnlyRemote}')
-      expect(src).toContain('hasAnyDirty && !isReadOnlyRemote')
+      expect(generalTabSrc).toContain('disabled={isReadOnlyRemote}')
+      expect(draftCtxSrc).toContain('hasAnyDirty && !isReadOnlyRemote')
     })
   })
 

@@ -833,7 +833,7 @@ describe('P7.5 UI & CSS wiring invariants', () => {
     'utf8'
   )
   const settingsSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/components/SettingsModal.tsx'),
+    path.resolve(__dirname, '../src/renderer/components/settings/AgentSettingsTab.tsx'),
     'utf8'
   )
   const stylesSrc = readRendererStyles()
