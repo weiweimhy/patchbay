@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
@@ -58,7 +59,20 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
     selectProject,
     createSession,
     refreshWorkspace
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      selectedProjectId: s.selectedProjectId,
+      activeSessionId: s.activeSessionId,
+      settings: s.settings,
+      loading: s.loading,
+      error: s.error,
+      selectProject: s.selectProject,
+      createSession: s.createSession,
+      refreshWorkspace: s.refreshWorkspace
+    }))
+  )
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
   const sendingBySession = useChatStore((s) => s.sendingBySession)
 

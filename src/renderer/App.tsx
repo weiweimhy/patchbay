@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { AlertTriangle, Loader2, RotateCcw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
@@ -6,23 +6,15 @@ import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
 import { resolveEffectiveColorMode } from './utils/settingsHelpers'
 import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
 import { ChatPane } from './components/ChatPane'
-import { CliHistoryImportModal } from './components/CliHistoryImportModal'
 import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
-import { DetachedWorkbenchShell } from './components/DetachedWorkbenchShell'
-import { GlobalSessionSearchModal } from './components/GlobalSessionSearchModal'
+import { LazyViewFallback } from './components/LazyViewFallback'
 import { LeftSidebar } from './components/LeftSidebar'
-import { OnboardingWizardModal } from './components/OnboardingWizardModal'
 import { RemoteHostConnectView, RemoteHostStatusBar } from './components/RemoteHostConnectView'
-import { RightWorkbench } from './components/RightWorkbench'
 import { RootErrorBoundary } from './components/RootErrorBoundary'
-import { SettingsModal } from './components/SettingsModal'
 import { StatusBar } from './components/StatusBar'
-import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './components/TerminalPanel'
 import { TitleBar } from './components/TitleBar'
 import { ToastHost } from './components/ToastHost'
-import { UsageReportModal } from './components/UsageReportModal'
-import { MobilePwaShell } from './mobile/MobilePwaShell'
 import type { StoredMobileCredential } from './mobile/mobileCredentials'
 import {
   detectInitialMobileLock,
@@ -31,6 +23,48 @@ import {
   type ViewportViewOverride
 } from './mobile/mobileViewport'
 import { RemotePairingGate } from './mobile/RemotePairingGate'
+import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './utils/terminalEventBus'
+
+const CliHistoryImportModal = lazy(() =>
+  import('./components/CliHistoryImportModal').then((m) => ({
+    default: m.CliHistoryImportModal
+  }))
+)
+const DetachedWorkbenchShell = lazy(() =>
+  import('./components/DetachedWorkbenchShell').then((m) => ({
+    default: m.DetachedWorkbenchShell
+  }))
+)
+const GlobalSessionSearchModal = lazy(() =>
+  import('./components/GlobalSessionSearchModal').then((m) => ({
+    default: m.GlobalSessionSearchModal
+  }))
+)
+const OnboardingWizardModal = lazy(() =>
+  import('./components/OnboardingWizardModal').then((m) => ({
+    default: m.OnboardingWizardModal
+  }))
+)
+const RightWorkbench = lazy(() =>
+  import('./components/RightWorkbench').then((m) => ({
+    default: m.RightWorkbench
+  }))
+)
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({
+    default: m.SettingsModal
+  }))
+)
+const UsageReportModal = lazy(() =>
+  import('./components/UsageReportModal').then((m) => ({
+    default: m.UsageReportModal
+  }))
+)
+const MobilePwaShell = lazy(() =>
+  import('./mobile/MobilePwaShell').then((m) => ({
+    default: m.MobilePwaShell
+  }))
+)
 import { useChatStore } from './stores/chatStore'
 import { useDialogStore } from './stores/dialogStore'
 import { pushToast } from './stores/toastStore'
@@ -142,6 +176,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId)
   const appSettings = useWorkspaceStore((s) => s.settings)
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
+  const onboardingOpen = useWorkspaceStore((s) => s.onboardingOpen)
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen)
+  const usageReportOpen = useWorkspaceStore((s) => s.usageReportOpen)
+  const cliHistoryImportOpen = useWorkspaceStore((s) => s.cliHistoryImportOpen)
+  const globalSearchOpen = useGlobalSearchStore((s) => s.open)
   const [recoveringInterrupted, setRecoveringInterrupted] = useState(false)
 
   // Pause infinite CSS animations when hidden & report renderer long tasks
@@ -238,6 +277,14 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     rightCollapsed,
     zeroProjectRightExpanded
   )
+  const [hasOpenedRightWorkbench, setHasOpenedRightWorkbench] = useState(
+    () => !effectiveRightCollapsed
+  )
+  useEffect(() => {
+    if (!effectiveRightCollapsed) {
+      setHasOpenedRightWorkbench(true)
+    }
+  }, [effectiveRightCollapsed])
 
   const [resizingPane, setResizingPane] = useState<'left' | 'right' | null>(null)
   const dragStateRef = useRef<{
@@ -865,7 +912,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   useEffect(() => {
     if (!shouldSubscribeTerminal) return
     return transport.subscribeTerminalEvents((evt) => {
-      dispatchGlobalTerminalEvent(evt)
+      dispatchGlobalTerminalEvent(evt, (projectId, terminalId, exitCode) => {
+        useWorkbenchStore.getState().markTerminalExited(projectId, terminalId, exitCode)
+      })
     })
   }, [shouldSubscribeTerminal])
 
@@ -949,18 +998,20 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     const canSwitchToDesktop = isLocalElectron || viewportWidth >= MOBILE_BREAKPOINT_PX
     return (
       <>
-        <MobilePwaShell
-          connectionState={effectiveConnectionState}
-          hostUrl={browserCredential?.baseUrl ?? effectiveConnectionState?.baseUrl ?? null}
-          deviceName={browserCredential?.deviceName ?? effectiveConnectionState?.deviceName ?? null}
-          isRemoteMode={!isLocalElectron}
-          canSwitchToDesktop={canSwitchToDesktop}
-          onSwitchToDesktop={() => setManualOverride('desktop')}
-          onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
-          onSignOut={onSignOut}
-          syncNotice={mobileSyncNotice}
-          onDismissSyncNotice={() => setMobileSyncNotice(null)}
-        />
+        <Suspense fallback={<LazyViewFallback variant="shell" label="正在加载移动工作台…" />}>
+          <MobilePwaShell
+            connectionState={effectiveConnectionState}
+            hostUrl={browserCredential?.baseUrl ?? effectiveConnectionState?.baseUrl ?? null}
+            deviceName={browserCredential?.deviceName ?? effectiveConnectionState?.deviceName ?? null}
+            isRemoteMode={!isLocalElectron}
+            canSwitchToDesktop={canSwitchToDesktop}
+            onSwitchToDesktop={() => setManualOverride('desktop')}
+            onRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
+            onSignOut={onSignOut}
+            syncNotice={mobileSyncNotice}
+            onDismissSyncNotice={() => setMobileSyncNotice(null)}
+          />
+        </Suspense>
         {sharedGlobalHosts}
       </>
     )
@@ -968,10 +1019,12 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
   if (isDetachedWorkbench) {
     return (
-      <DetachedWorkbenchShell
-        requestedProjectId={launchParams.projectId}
-        globalHosts={sharedGlobalHosts}
-      />
+      <Suspense fallback={<LazyViewFallback variant="shell" label="正在加载独立审阅窗…" />}>
+        <DetachedWorkbenchShell
+          requestedProjectId={launchParams.projectId}
+          globalHosts={sharedGlobalHosts}
+        />
+      </Suspense>
     )
   }
 
@@ -1088,15 +1141,39 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           />
         )}
         <div className="pane-slot pane-slot-right">
-          <RightWorkbench />
+          {hasOpenedRightWorkbench && (
+            <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载工作台…" />}>
+              <RightWorkbench />
+            </Suspense>
+          )}
         </div>
       </main>
       <StatusBar />
-      <OnboardingWizardModal />
-      <SettingsModal />
-      <UsageReportModal />
-      <CliHistoryImportModal />
-      <GlobalSessionSearchModal />
+      {onboardingOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载引导向导…" />}>
+          <OnboardingWizardModal />
+        </Suspense>
+      )}
+      {settingsOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载设置…" />}>
+          <SettingsModal />
+        </Suspense>
+      )}
+      {usageReportOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载用量报表…" />}>
+          <UsageReportModal />
+        </Suspense>
+      )}
+      {cliHistoryImportOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载历史导入…" />}>
+          <CliHistoryImportModal />
+        </Suspense>
+      )}
+      {globalSearchOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载全局搜索…" />}>
+          <GlobalSessionSearchModal />
+        </Suspense>
+      )}
       <SessionSubagentPoller />
       {isLocalElectron && <RemoteHostConnectView />}
       {sharedGlobalHosts}

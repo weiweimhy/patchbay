@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   FileDiff,
   LayoutDashboard,
@@ -65,7 +66,14 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   syncNotice,
   onDismissSyncNotice
 }) => {
-  const { projects, sessions, activeSessionId, selectSession } = useWorkspaceStore()
+  const { projects, sessions, activeSessionId, selectSession } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      activeSessionId: s.activeSessionId,
+      selectSession: s.selectSession
+    }))
+  )
   const approvalsBySession = useChatStore((s) => s.approvalsBySession)
 
   const [activeTab, setActiveTab] = useState<MobileTabId>('board')

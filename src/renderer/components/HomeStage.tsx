@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowUp,
   Check,
@@ -165,7 +166,22 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     openSettingsTab,
     setOnboardingOpen,
     setCliHistoryImportOpen
-  } = useWorkspaceStore()
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      settings: s.settings,
+      probe: s.probe,
+      selectProject: s.selectProject,
+      addProject: s.addProject,
+      addProjectViaDialog: s.addProjectViaDialog,
+      createSession: s.createSession,
+      updateSettings: s.updateSettings,
+      openSettingsTab: s.openSettingsTab,
+      setOnboardingOpen: s.setOnboardingOpen,
+      setCliHistoryImportOpen: s.setCliHistoryImportOpen
+    }))
+  )
   const modelsBySession = useChatStore((s) => s.modelsBySession)
   const modelsByEngine = useChatStore((s) => s.modelsByEngine)
   const modelsLoadingByEngine = useChatStore((s) => s.modelsLoadingByEngine)

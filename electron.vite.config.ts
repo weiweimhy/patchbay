@@ -2,6 +2,38 @@ import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
+export function resolveRendererManualChunk(id: string): string | undefined {
+  const normalized = id.replace(/\\/g, '/')
+  if (/\/node_modules\/(?:react|react-dom|scheduler|zustand)\//.test(normalized)) {
+    return 'vendor-react'
+  }
+  if (
+    /\/node_modules\/(?:@codemirror\/[^/]+|codemirror|@lezer\/[^/]+|crelt|style-mod|w3c-keyname)\//.test(
+      normalized
+    )
+  ) {
+    return 'vendor-codemirror'
+  }
+  if (/\/node_modules\/@xterm\/(?:xterm|addon-fit)\//.test(normalized)) {
+    return 'vendor-xterm'
+  }
+  return undefined
+}
+
+export function resolveRendererChunkFileName(chunkInfo: {
+  name: string
+  facadeModuleId?: string | null
+}): string {
+  const facade = chunkInfo.facadeModuleId?.replace(/\\/g, '/') ?? ''
+  if (
+    chunkInfo.name === 'MobilePwaShell' ||
+    /\/src\/renderer\/mobile\/MobilePwaShell\.tsx$/.test(facade)
+  ) {
+    return 'assets/mobile-shell-[hash].js'
+  }
+  return 'assets/[name]-[hash].js'
+}
+
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
@@ -32,6 +64,14 @@ export default defineConfig({
         '@renderer': resolve('src/renderer')
       }
     },
-    plugins: [react()]
+    plugins: [react()],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: resolveRendererManualChunk,
+          chunkFileNames: resolveRendererChunkFileName
+        }
+      }
+    }
   }
 })

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
 import type { TerminalEvent } from '@shared/events'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
@@ -30,15 +31,18 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
-import { getCurrentDomTheme, observeDomTheme } from '../utils/codeMirrorShared'
+import { getCurrentDomTheme, observeDomTheme } from '../utils/domTheme'
 import { copyToClipboard } from '../utils/clipboard'
 import { pushModalEscape } from '../utils/modalEscapeStack'
+import { TERMINAL_SCROLLBACK_LIMIT } from '../utils/outputTrim'
 import {
-  TERMINAL_BUFFER_MAX_BYTES,
-  TERMINAL_MAX_EXITED_BUFFERS,
-  TERMINAL_SCROLLBACK_LIMIT,
-  TerminalBufferRegistry
-} from '../utils/outputTrim'
+  clearGlobalTerminalBuffers,
+  clearTerminalReplayBuffer,
+  dispatchGlobalTerminalEvent,
+  getTerminalReplayBuffer,
+  liveTerminalListeners,
+  terminalBuffers
+} from '../utils/terminalEventBus'
 import {
   clampTerminalFontSize,
   loadPersistedTerminalFontSize,
@@ -140,47 +144,11 @@ const EMPTY_TERMINALS: TerminalTabInfo[] = []
 const EMPTY_EXIT_CODES: Record<string, number> = {}
 const EMPTY_TITLE_OVERRIDES: Record<string, string> = {}
 
-// Persistent bounded global terminal output buffer & subscribers so output survives tab/project switches without unbounded growth
-const terminalBuffers = new TerminalBufferRegistry({
-  maxBytesPerTerminal: TERMINAL_BUFFER_MAX_BYTES,
-  maxExitedTerminals: TERMINAL_MAX_EXITED_BUFFERS
-})
-const liveTerminalListeners = new Map<string, Set<(evt: TerminalEvent) => void>>()
-
-export function clearGlobalTerminalBuffers(): void {
-  terminalBuffers.clear()
-  liveTerminalListeners.clear()
-}
-
-export function clearTerminalReplayBuffer(terminalId: string): void {
-  terminalBuffers.clearContent(terminalId)
-}
-
-export function getTerminalReplayBuffer(terminalId: string): string {
-  return terminalBuffers.getReplay(terminalId)
-}
-
-export function dispatchGlobalTerminalEvent(evt: TerminalEvent): void {
-  if (evt.type === 'data' && evt.data) {
-    terminalBuffers.append(evt.terminalId, evt.data)
-  } else if (evt.type === 'exit') {
-    terminalBuffers.markExited(evt.terminalId, evt.exitCode)
-    useWorkbenchStore.getState().markTerminalExited(evt.projectId, evt.terminalId, evt.exitCode ?? null)
-  }
-  const subs = liveTerminalListeners.get(evt.terminalId)
-  if (subs) {
-    for (const fn of [...subs]) {
-      try {
-        fn(evt)
-      } catch {
-        // Isolate subscriber exceptions so other terminal hosts continue receiving data/exit
-      }
-    }
-  }
-  // If no UI listener is attached when a terminal exits naturally, remove empty listener bucket
-  if (evt.type === 'exit' && (!subs || subs.size === 0)) {
-    liveTerminalListeners.delete(evt.terminalId)
-  }
+export {
+  clearGlobalTerminalBuffers,
+  clearTerminalReplayBuffer,
+  dispatchGlobalTerminalEvent,
+  getTerminalReplayBuffer
 }
 
 function getBrowserStorage(): Storage | null {
@@ -217,7 +185,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
   onAdjustFontSize,
   onOscTitleChange
 }) => {
-  const { openMenu } = useContextMenuStore()
+  const openMenu = useContextMenuStore((s) => s.openMenu)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const xtermRef = useRef<Terminal | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)

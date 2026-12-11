@@ -8,14 +8,13 @@ import { markdown } from '@codemirror/lang-markdown'
 import { css } from '@codemirror/lang-css'
 import { html } from '@codemirror/lang-html'
 import { python } from '@codemirror/lang-python'
+import { getCurrentDomTheme, observeDomTheme } from './domTheme'
+import { stripBomAndNormalizeNewlines } from './workbenchHelpers'
+
+export { getCurrentDomTheme, observeDomTheme, stripBomAndNormalizeNewlines }
 
 export function normalizeDocNewlines(text: string): string {
   return text.replace(/\r\n?/g, '\n')
-}
-
-export function stripBomAndNormalizeNewlines(text: string): string {
-  const withoutBom = text.startsWith('\uFEFF') ? text.slice(1) : text
-  return withoutBom.replace(/\r\n?/g, '\n')
 }
 
 export interface TextSearchMatch {
@@ -194,51 +193,8 @@ const lightHighlightExtension: Extension = [
   })
 ]
 
-interface ThemeDocumentLike {
-  documentElement?: {
-    dataset?: Record<string, string | undefined>
-  }
-}
-
-interface ThemeMutationObserverLike {
-  observe(target: unknown, options: { attributes?: boolean; attributeFilter?: string[] }): void
-  disconnect(): void
-}
-
-interface ThemeGlobalLike {
-  document?: ThemeDocumentLike
-  MutationObserver?: new (callback: () => void) => ThemeMutationObserverLike
-}
-
-export function getCurrentDomTheme(): 'dark' | 'light' {
-  const doc = (globalThis as unknown as ThemeGlobalLike).document
-  return doc?.documentElement?.dataset?.theme === 'light' ? 'light' : 'dark'
-}
-
 export function editorColorThemeFor(theme: 'dark' | 'light'): Extension {
   return theme === 'light' ? lightHighlightExtension : oneDark
-}
-
-export function observeDomTheme(onChange: (theme: 'dark' | 'light') => void): () => void {
-  const g = globalThis as unknown as ThemeGlobalLike
-  const root = g.document?.documentElement
-  const ObserverCtor = g.MutationObserver
-  if (!root || typeof ObserverCtor !== 'function') {
-    return () => {}
-  }
-  let last = getCurrentDomTheme()
-  const observer = new ObserverCtor(() => {
-    const next = getCurrentDomTheme()
-    if (next !== last) {
-      last = next
-      onChange(next)
-    }
-  })
-  observer.observe(root, {
-    attributes: true,
-    attributeFilter: ['data-theme']
-  })
-  return () => observer.disconnect()
 }
 
 /**

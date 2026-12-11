@@ -404,7 +404,17 @@ describe('P5.7 VcsPanel & TerminalPanel UI Helpers and Keep-Alive Regressions', 
       expect(terminalPanelSrc).toContain("brightBlack: '#6e7685'")
       expect(terminalPanelSrc).toContain('clientWidth <= 32 || container.clientHeight <= 32')
       expect(terminalPanelSrc).toContain('openMenu({')
-      expect(terminalPanelSrc).toContain('markTerminalExited')
+
+      const appSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/App.tsx'),
+        'utf8'
+      )
+      const busSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/utils/terminalEventBus.ts'),
+        'utf8'
+      )
+      expect(busSrc).toContain('onTerminalExit?.(')
+      expect(appSrc).toContain('markTerminalExited')
     })
 
     it('wires VcsPanel ConfirmDialogHost, persistent Undo banner, commit loading/error states, and sticky Blame layout', () => {

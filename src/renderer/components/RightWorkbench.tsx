@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Activity,
@@ -121,13 +121,23 @@ import {
   useDiffReviewCommentsStore
 } from '../utils/diffReviewCommentsStore'
 import { resolveWorkbenchSubTabAction } from '../utils/workbenchShortcuts'
-import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 import { GlobalPluginDock } from './GlobalPluginDock'
-import { TerminalPanel } from './TerminalPanel'
+import { LazyViewFallback } from './LazyViewFallback'
 import { VcsPanel } from './VcsPanel'
 import { WorkbenchActivityView } from './WorkbenchActivityView'
 import { WorkbenchHubView } from './WorkbenchHubView'
+
+const CodeMirrorDiffView = lazy(() =>
+  import('./CodeMirrorDiffView').then((m) => ({
+    default: m.CodeMirrorDiffView
+  }))
+)
+const TerminalPanel = lazy(() =>
+  import('./TerminalPanel').then((m) => ({
+    default: m.TerminalPanel
+  }))
+)
 import { useVisibleBackgroundTasks } from '../hooks/useSessionActivity'
 import { isBackgroundTaskActive } from '../utils/backgroundTaskHelpers'
 import {
@@ -3867,44 +3877,46 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           return renderDiffRehydrateSkeleton(activeTab.relPath, rehydrateError)
         }
         return (
-          <CodeMirrorDiffView
-            key={`${selectedProject.id}:${activeTab.id}`}
-            projectId={selectedProject.id}
-            relPath={activeTab.relPath}
-            view={view}
-            readOnlyCommitDiff
-            isDetachedWindow={isDetachedWindow}
-            onOpenCommentFile={(nextRelPath) =>
-              safeOpenDiffTab(selectedProject.id, nextRelPath, {
-                sessionId: projectScopedSessionId,
-                source: projectScopedSessionId ? 'session' : 'vcs'
-              })
-            }
-            onDispatchReviewComments={handleDispatchReviewComments}
-            lineWrap={editorLineWrap}
-            onToggleLineWrap={toggleEditorLineWrap}
-            collapseUnchanged={diffCollapseUnchanged}
-            onToggleCollapseUnchanged={toggleDiffCollapseUnchanged}
-            initialScrollTop={scrollSnap?.scrollTop ?? 0}
-            initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
-            onScrollChange={(top, left) =>
-              setTabScroll(selectedProject.id, activeTab.id, top, left)
-            }
-            onOpenInExternalIde={(line) =>
-              void launchExternalIde({
-                projectId: selectedProject.id,
-                relPath: activeTab.relPath!,
-                line: line ?? 1,
-                column: 1
-              })
-            }
-            onRevealInTree={() => handleRevealFile(activeTab.relPath!)}
-            onHeaderContextMenu={(e, line) =>
-              openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1 })
-            }
-            allowExternalIde={caps.canOpenExternalIde}
-            externalIdeDisabledReason={caps.externalIdeReason}
-          />
+          <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载 Diff 视图…" />}>
+            <CodeMirrorDiffView
+              key={`${selectedProject.id}:${activeTab.id}`}
+              projectId={selectedProject.id}
+              relPath={activeTab.relPath}
+              view={view}
+              readOnlyCommitDiff
+              isDetachedWindow={isDetachedWindow}
+              onOpenCommentFile={(nextRelPath) =>
+                safeOpenDiffTab(selectedProject.id, nextRelPath, {
+                  sessionId: projectScopedSessionId,
+                  source: projectScopedSessionId ? 'session' : 'vcs'
+                })
+              }
+              onDispatchReviewComments={handleDispatchReviewComments}
+              lineWrap={editorLineWrap}
+              onToggleLineWrap={toggleEditorLineWrap}
+              collapseUnchanged={diffCollapseUnchanged}
+              onToggleCollapseUnchanged={toggleDiffCollapseUnchanged}
+              initialScrollTop={scrollSnap?.scrollTop ?? 0}
+              initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
+              onScrollChange={(top, left) =>
+                setTabScroll(selectedProject.id, activeTab.id, top, left)
+              }
+              onOpenInExternalIde={(line) =>
+                void launchExternalIde({
+                  projectId: selectedProject.id,
+                  relPath: activeTab.relPath!,
+                  line: line ?? 1,
+                  column: 1
+                })
+              }
+              onRevealInTree={() => handleRevealFile(activeTab.relPath!)}
+              onHeaderContextMenu={(e, line) =>
+                openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1 })
+              }
+              allowExternalIde={caps.canOpenExternalIde}
+              externalIdeDisabledReason={caps.externalIdeReason}
+            />
+          </Suspense>
         )
       }
 
@@ -3935,8 +3947,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         expectedDiskSha256: view.diskSha256
       }
       return (
-        <CodeMirrorDiffView
-          key={`${selectedProject.id}:${activeTab.id}`}
+        <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载 Diff 视图…" />}>
+          <CodeMirrorDiffView
+            key={`${selectedProject.id}:${activeTab.id}`}
           projectId={selectedProject.id}
           relPath={relPath}
           view={view}
@@ -4148,6 +4161,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           allowExternalIde={caps.canOpenExternalIde}
           externalIdeDisabledReason={caps.externalIdeReason}
         />
+        </Suspense>
       )
     }
 
@@ -4540,11 +4554,13 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               style={{ display: isTerminalVisible ? 'flex' : 'none' }}
               aria-hidden={!isTerminalVisible}
             >
-              <TerminalPanel
-                projectId={pid}
-                visible={isWorkbenchVisible && isTerminalVisible}
-                activateNonce={terminalActivateNonceByProject[pid] ?? 0}
-              />
+              <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载终端…" />}>
+                <TerminalPanel
+                  projectId={pid}
+                  visible={isWorkbenchVisible && isTerminalVisible}
+                  activateNonce={terminalActivateNonceByProject[pid] ?? 0}
+                />
+              </Suspense>
             </div>
           )
         })}

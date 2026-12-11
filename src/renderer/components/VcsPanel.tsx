@@ -107,7 +107,8 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
   onShowMoreItems,
   onExpandAllItems
 }) => {
-  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const openMenu = useContextMenuStore((s) => s.openMenu)
+  const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
   const { scrollRef, range, onScroll } = useFixedVirtualList({
     itemCount: rows.length,
     itemHeight: VCS_STATUS_ROW_HEIGHT,
@@ -376,7 +377,8 @@ const VirtualizedCommitLog: React.FC<VirtualizedCommitLogProps> = ({
   onRetryInspectCommit,
   onOpenCommitFileDiff
 }) => {
-  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const openMenu = useContextMenuStore((s) => s.openMenu)
+  const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const getItemKey = useCallback((index: number) => logItems[index]?.rev ?? String(index), [logItems])
   const estimateSize = useCallback(
@@ -698,7 +700,8 @@ const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
   onJumpToCommit,
   onOpenWorkingDiff
 }) => {
-  const { openMenu, launchExternalIde } = useContextMenuStore()
+  const openMenu = useContextMenuStore((s) => s.openMenu)
+  const launchExternalIde = useContextMenuStore((s) => s.launchExternalIde)
   const { scrollRef, range, onScroll } = useFixedVirtualList({
     itemCount: blame.length,
     itemHeight: VCS_BLAME_ROW_HEIGHT,

@@ -78,9 +78,10 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     expect(src).toContain('if (!searchOpen || !visible) return')
     expect(src).toContain('}, [searchOpen, visible])')
 
-    // Listener exception isolation with snapshot
-    expect(src).toContain('for (const fn of [...subs])')
-    expect(src).toContain('Isolate subscriber exceptions')
+    // Listener exception isolation with snapshot (extracted to terminalEventBus in G1.2)
+    const busSrc = readRepoFile('src/renderer/utils/terminalEventBus.ts')
+    expect(busSrc).toContain('for (const fn of [...subs])')
+    expect(busSrc).toContain('Isolate subscriber exceptions')
 
     // Disposed xterm guard + unhandled promise rejection guards
     expect(src).toContain('if (xtermRef.current !== term) return')

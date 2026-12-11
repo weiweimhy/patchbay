@@ -135,7 +135,8 @@ export interface RemoteGatewaySettingsProps {
 }
 
 export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ onDirtyChange }) => {
-  const { settings, updateSettings } = useWorkspaceStore()
+  const settings = useWorkspaceStore((s) => s.settings)
+  const updateSettings = useWorkspaceStore((s) => s.updateSettings)
   const isRemoteMode = useRemoteCapabilities().isRemote
 
   const currentCfg: RemoteGatewayConfig = settings?.remoteGateway ?? DEFAULT_GATEWAY_UI_CONFIG

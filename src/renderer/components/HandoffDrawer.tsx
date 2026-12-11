@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   Check,
@@ -50,7 +51,17 @@ export const HandoffDrawer: React.FC<HandoffDrawerProps> = ({
     handoffsBySession,
     openHandoffDrawer,
     closeHandoffDrawer
-  } = useHandoffStore()
+  } = useHandoffStore(
+    useShallow((s) => ({
+      drawerHandoff: s.drawerHandoff,
+      drawerTarget: s.drawerTarget,
+      drawerLoading: s.drawerLoading,
+      drawerError: s.drawerError,
+      handoffsBySession: s.handoffsBySession,
+      openHandoffDrawer: s.openHandoffDrawer,
+      closeHandoffDrawer: s.closeHandoffDrawer
+    }))
+  )
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
   const drawerRef = useRef<HTMLElement | null>(null)

@@ -7,8 +7,12 @@ import type {
   VcsFileDiff,
   VcsFileStatus
 } from '@shared/types'
-import { stripBomAndNormalizeNewlines } from './codeMirrorShared'
 import type { ConfirmActionOptions } from './uiPrimitiveStores'
+
+export function stripBomAndNormalizeNewlines(text: string): string {
+  const withoutBom = text.startsWith('\uFEFF') ? text.slice(1) : text
+  return withoutBom.replace(/\r\n?/g, '\n')
+}
 
 export type FileIconTone =
   | 'ts'

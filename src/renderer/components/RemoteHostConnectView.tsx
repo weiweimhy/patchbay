@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Check, Laptop, RefreshCw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { confirmAction } from '../stores/dialogStore'
@@ -49,7 +50,27 @@ export const RemoteHostConnectView: React.FC = () => {
     renameProfile,
     clearNotice,
     clearError
-  } = useRemoteHostStore()
+  } = useRemoteHostStore(
+    useShallow((s) => ({
+      mode: s.mode,
+      connectViewOpen: s.connectViewOpen,
+      profiles: s.profiles,
+      activeProfileId: s.activeProfileId,
+      connectionState: s.connectionState,
+      lastNotice: s.lastNotice,
+      busy: s.busy,
+      connectingProfileId: s.connectingProfileId,
+      error: s.error,
+      closeConnectView: s.closeConnectView,
+      pairAndConnect: s.pairAndConnect,
+      connectToProfile: s.connectToProfile,
+      switchToLocal: s.switchToLocal,
+      removeProfile: s.removeProfile,
+      renameProfile: s.renameProfile,
+      clearNotice: s.clearNotice,
+      clearError: s.clearError
+    }))
+  )
 
   const [aliasInput, setAliasInput] = useState('')
   const [baseUrlInput, setBaseUrlInput] = useState('')
@@ -598,7 +619,19 @@ export const RemoteHostStatusBar: React.FC<RemoteHostStatusBarProps> = ({
     retryReconnectNow,
     switchToLocal,
     clearSyncFeedback
-  } = useRemoteHostStore()
+  } = useRemoteHostStore(
+    useShallow((s) => ({
+      mode: s.mode,
+      profiles: s.profiles,
+      activeProfileId: s.activeProfileId,
+      busy: s.busy,
+      syncFeedback: s.syncFeedback,
+      openConnectView: s.openConnectView,
+      retryReconnectNow: s.retryReconnectNow,
+      switchToLocal: s.switchToLocal,
+      clearSyncFeedback: s.clearSyncFeedback
+    }))
+  )
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null
   const [nowTs, setNowTs] = useState(() => Date.now())

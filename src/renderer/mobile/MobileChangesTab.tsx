@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { WrapText } from 'lucide-react'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
 import type {
@@ -184,7 +185,15 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
   readOnlyDegraded = false
 }) => {
   const { projects, sessions, selectedProjectId, activeSessionId, selectProject } =
-    useWorkspaceStore()
+    useWorkspaceStore(
+      useShallow((s) => ({
+        projects: s.projects,
+        sessions: s.sessions,
+        selectedProjectId: s.selectedProjectId,
+        activeSessionId: s.activeSessionId,
+        selectProject: s.selectProject
+      }))
+    )
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,

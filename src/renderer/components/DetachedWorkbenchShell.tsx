@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { ArrowUpLeft, ChevronRight, GitBranch, MessageSquareText, Send, Sparkles } from 'lucide-react'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -11,7 +12,13 @@ import {
   useDiffReviewCommentsStore
 } from '../utils/diffReviewCommentsStore'
 import { detectTitleBarPlatformMode } from '../utils/layoutClamp'
-import { RightWorkbench } from './RightWorkbench'
+import { LazyViewFallback } from './LazyViewFallback'
+
+const RightWorkbench = lazy(() =>
+  import('./RightWorkbench').then((m) => ({
+    default: m.RightWorkbench
+  }))
+)
 
 export interface DetachedWorkbenchShellProps {
   requestedProjectId: string | null
@@ -27,7 +34,15 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
   requestedProjectId,
   globalHosts
 }) => {
-  const { projects, sessions, selectedProjectId, activeSessionId, loading } = useWorkspaceStore()
+  const { projects, sessions, selectedProjectId, activeSessionId, loading } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      selectedProjectId: s.selectedProjectId,
+      activeSessionId: s.activeSessionId,
+      loading: s.loading
+    }))
+  )
   const isLocalElectron = hasLocalIpcBridge()
 
   const platformHint = useMemo(
@@ -269,7 +284,9 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
             </div>
           </div>
         ) : (
-          <RightWorkbench isDetachedWindow />
+          <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载独立审阅工作台…" />}>
+            <RightWorkbench isDetachedWindow />
+          </Suspense>
         )}
       </main>
 
