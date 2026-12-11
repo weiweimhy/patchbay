@@ -6,6 +6,11 @@ import {
   sanitizeShortcutSettings,
   type ShortcutSettings
 } from '@shared/shortcuts'
+import {
+  arePromptTemplatesEqual,
+  sanitizePromptTemplates,
+  type PromptTemplate
+} from '@shared/promptTemplates'
 import type {
   AccentThemeId,
   AutoCompactOverride,
@@ -73,6 +78,7 @@ export interface SettingsDraftSnapshot {
   terminalShell: TerminalShellPreset
   terminalFontSize: number
   shortcuts: ShortcutSettings
+  promptTemplates: PromptTemplate[]
   ttlTmpAndTrashDays: string
   ttlAcceptedBaselinesDays: string
   ttlPendingBaselinesDays: string
@@ -223,6 +229,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     terminalShell: workbench?.terminalShell ?? 'auto',
     terminalFontSize: workbench?.terminalFontSize ?? 12.5,
     shortcuts: sanitizeShortcutSettings(settings.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS),
+    promptTemplates: sanitizePromptTemplates(settings.promptTemplates),
     ttlTmpAndTrashDays: String(ttl.tmpAndTrashDays),
     ttlAcceptedBaselinesDays: String(ttl.acceptedBaselinesDays),
     ttlPendingBaselinesDays: String(ttl.pendingBaselinesDays),
@@ -289,6 +296,7 @@ export function getDirtySettingsAreas(
     baseline.terminalShell !== current.terminalShell ||
     baseline.terminalFontSize !== current.terminalFontSize ||
     !areShortcutSettingsEqual(baseline.shortcuts, current.shortcuts) ||
+    !arePromptTemplatesEqual(baseline.promptTemplates, current.promptTemplates) ||
     baseline.ttlTmpAndTrashDays.trim() !== current.ttlTmpAndTrashDays.trim() ||
     baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
     baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
@@ -342,6 +350,10 @@ export function getDirtySettingsTabs(
 
   if (!areShortcutSettingsEqual(baseline.shortcuts, current.shortcuts)) {
     dirty.add('shortcuts')
+  }
+
+  if (!arePromptTemplatesEqual(baseline.promptTemplates, current.promptTemplates)) {
+    dirty.add('prompts')
   }
 
   if (
@@ -1033,6 +1045,31 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
       '左侧栏',
       '面板',
       '自定义'
+    ]
+  },
+  {
+    id: 'prompt-templates',
+    tab: 'prompts',
+    tabLabel: '快捷提示词',
+    sectionId: 'section-prompt-templates',
+    title: '全局快捷提示词模板（/短词自动填入）',
+    description: '配置常用提示词短词（如 /rvd、/push）与说明，在输入框输入 /短词 一键展开填入完整提示词',
+    keywords: [
+      'prompt',
+      'template',
+      'snippet',
+      'slash',
+      'quick',
+      'command',
+      'macro',
+      '提示词',
+      '模板',
+      '快捷',
+      '短词',
+      '短语',
+      '斜杠',
+      '自动填入',
+      '常用'
     ]
   },
   {

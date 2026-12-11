@@ -100,8 +100,8 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
         id: 'slash',
         group: 'context',
         icon: <Terminal size={14} />,
-        label: '斜杠命令与工作流',
-        description: `浏览 ${engine === 'agy' ? 'Antigravity' : 'Codex'} 原生命令与工作台指令`,
+        label: '快捷提示词与斜杠命令',
+        description: `插入全局快捷提示词模板、${engine === 'agy' ? 'Antigravity' : 'Codex'} 原生命令与工作台指令`,
         hint: '/',
         onSelect: () => {
           onClose()

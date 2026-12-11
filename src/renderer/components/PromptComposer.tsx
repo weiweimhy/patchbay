@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useChatStore } from '../stores/chatStore'
 import {
@@ -96,10 +96,12 @@ import {
   resolveEffectiveAutoCompactPolicy
 } from '../utils/contextBreakdownHelpers'
 import {
+  applyComposerTokenReplacement,
   buildAtMentionItems,
   buildSkillPaletteItems,
   buildSlashPaletteItems,
   detectComposerToken,
+  normalizeTextareaLineEndings,
   prepareTriggerInsertion,
   type AtMentionItem,
   type ComposerActiveToken,
@@ -894,8 +896,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onRemoveStashItem
 }) => {
   const shellRef = useRef<HTMLDivElement | null>(null)
+  const editorShellRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const backdropRef = useRef<HTMLDivElement | null>(null)
+  const pendingCaretRef = useRef<{ pos: number; focus: boolean; expectedValue: string } | null>(
+    null
+  )
+  const lastObservedEditorWidthRef = useRef<number>(-1)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const popupItemRefs = useRef<Array<HTMLDivElement | null>>([])
   const composingRef = useRef(false)
@@ -909,6 +916,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(readSendOnEnterPref)
   const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>(readRunningSendModePref)
   const settingsSendOnEnter = useWorkspaceStore((s) => s.settings?.chatBehavior?.sendOnEnter)
+  const promptTemplates = useWorkspaceStore((s) => s.settings?.promptTemplates)
+  const openSettingsTab = useWorkspaceStore((s) => s.openSettingsTab)
 
   useEffect(() => {
     if (typeof settingsSendOnEnter !== 'boolean') return
@@ -1008,6 +1017,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   )
   const modeMeta = useMemo(() => getComposerModeMeta(session.mode), [session.mode])
 
+  const syncBackdropMetrics = useCallback(() => {
+    const el = textareaRef.current
+    const backdrop = backdropRef.current
+    if (!el || !backdrop) return
+    const scrollbarWidth = Math.max(0, el.offsetWidth - el.clientWidth)
+    backdrop.style.right = `${scrollbarWidth}px`
+  }, [])
+
   const syncBackdropScroll = useCallback(() => {
     const el = textareaRef.current
     const backdrop = backdropRef.current
@@ -1016,22 +1033,70 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     backdrop.scrollLeft = el.scrollLeft
   }, [])
 
-  // Auto-resize textarea smoothly (Cursor / Codex / Antigravity feel)
-  const syncTextareaHeight = useCallback(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const nextHeight = Math.min(240, Math.max(46, el.scrollHeight))
-    el.style.height = `${nextHeight}px`
-    syncBackdropScroll()
-  }, [syncBackdropScroll])
+  // Auto-resize textarea smoothly while locking backdrop width/scroll to exact textarea metrics
+  const syncTextareaLayout = useCallback(
+    (preserveScroll = true) => {
+      const el = textareaRef.current
+      if (!el) return
+      const prevScrollTop = el.scrollTop
+      const prevScrollLeft = el.scrollLeft
+      el.style.height = 'auto'
+      const rawScrollHeight = el.scrollHeight
+      const paddedHeight = rawScrollHeight > 46 && rawScrollHeight < 240 ? rawScrollHeight + 1 : rawScrollHeight
+      const nextHeight = Math.min(240, Math.max(46, paddedHeight))
+      el.style.height = `${nextHeight}px`
+      if (preserveScroll) {
+        const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight)
+        el.scrollTop = Math.min(prevScrollTop, maxScrollTop)
+        el.scrollLeft = prevScrollLeft
+      }
+      syncBackdropMetrics()
+      syncBackdropScroll()
+    },
+    [syncBackdropMetrics, syncBackdropScroll]
+  )
+
+  const scheduleCaretRestore = useCallback(
+    (pos: number, expectedValue: string, focus = true) => {
+      const normalizedExpected = normalizeTextareaLineEndings(expectedValue)
+      const el = textareaRef.current
+      if (el && el.value === normalizedExpected) {
+        pendingCaretRef.current = null
+        syncTextareaLayout(false)
+        if (focus && document.activeElement !== el) {
+          el.focus()
+        }
+        const safePos = Math.max(0, Math.min(pos, el.value.length))
+        el.setSelectionRange(safePos, safePos)
+        syncBackdropMetrics()
+        syncBackdropScroll()
+        window.requestAnimationFrame(() => {
+          syncBackdropMetrics()
+          syncBackdropScroll()
+        })
+        return
+      }
+      pendingCaretRef.current = { pos, focus, expectedValue: normalizedExpected }
+    },
+    [syncTextareaLayout, syncBackdropMetrics, syncBackdropScroll]
+  )
 
   useEffect(() => {
-    syncTextareaHeight()
-  }, [value, syncTextareaHeight])
+    const editorShell = editorShellRef.current
+    if (!editorShell || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect.width ?? editorShell.clientWidth)
+      if (width === lastObservedEditorWidthRef.current) return
+      lastObservedEditorWidthRef.current = width
+      syncTextareaLayout(true)
+    })
+    observer.observe(editorShell)
+    return () => observer.disconnect()
+  }, [syncTextareaLayout])
 
   // Auto-focus composer on session switch or external focus signal (placing caret at end)
   useEffect(() => {
+    pendingCaretRef.current = null
     historyIdxRef.current = -1
     browsingHistoryUneditedRef.current = false
     setActiveToken(null)
@@ -1047,10 +1112,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       el.focus()
       const endPos = el.value.length
       el.setSelectionRange(endPos, endPos)
-      syncTextareaHeight()
+      syncTextareaLayout(false)
     })
     return () => window.cancelAnimationFrame(raf)
-  }, [session.id, focusSignal, syncTextareaHeight])
+  }, [session.id, focusSignal, syncTextareaLayout])
 
   // Reset inline queue editor / model picker if the edited item disappears (e.g. drained or removed)
   useEffect(() => {
@@ -1502,7 +1567,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         query: activeToken.query,
         engine: session.engine,
         workbenchCommands: slashCommands,
-        catalog: composerCatalog
+        catalog: composerCatalog,
+        promptTemplates
       })
     }
     if (activeToken?.kind === '$') {
@@ -1513,7 +1579,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       })
     }
     return []
-  }, [activeToken, session.engine, slashCommands, composerCatalog])
+  }, [activeToken, session.engine, slashCommands, composerCatalog, promptTemplates])
 
   const atMentionItems = useMemo<AtMentionItem[]>(() => {
     if (activeToken?.kind !== '@') return []
@@ -1602,17 +1668,53 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     for (const wb of slashCommands) {
       knownCommandNames.add(wb.command.replace(/^\/+/, '').toLowerCase())
     }
+    for (const tpl of promptTemplates ?? []) {
+      const bare = tpl.trigger.trim().replace(/^\/+/, '').toLowerCase()
+      if (bare) knownCommandNames.add(bare)
+    }
     return { knownSkillNames, knownCommandNames }
-  }, [composerCatalog?.skills, composerCatalog?.commands, slashCommands])
+  }, [composerCatalog?.skills, composerCatalog?.commands, slashCommands, promptTemplates])
 
+  const normalizedPromptValue = useMemo(() => normalizeTextareaLineEndings(value), [value])
   const promptSegments = useMemo(
-    () => tokenizePromptText(value, promptTokenOptions),
-    [value, promptTokenOptions]
+    () => tokenizePromptText(normalizedPromptValue, promptTokenOptions),
+    [normalizedPromptValue, promptTokenOptions]
   )
   const hasInlineHighlights = useMemo(
     () => promptSegments.some((seg) => seg.kind !== 'text'),
     [promptSegments]
   )
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    const pending = pendingCaretRef.current
+    if (pending && el.value === pending.expectedValue) {
+      pendingCaretRef.current = null
+      syncTextareaLayout(false)
+      if (pending.focus && document.activeElement !== el) {
+        el.focus()
+      }
+      const safePos = Math.max(0, Math.min(pending.pos, el.value.length))
+      el.setSelectionRange(safePos, safePos)
+      syncBackdropMetrics()
+      syncBackdropScroll()
+      const raf = window.requestAnimationFrame(() => {
+        syncBackdropMetrics()
+        syncBackdropScroll()
+      })
+      return () => window.cancelAnimationFrame(raf)
+    }
+    syncTextareaLayout(true)
+    return undefined
+  }, [
+    value,
+    hasInlineHighlights,
+    isComposing,
+    syncTextareaLayout,
+    syncBackdropMetrics,
+    syncBackdropScroll
+  ])
 
   const updateCaretToken = useCallback(
     (nextText: string, caretPos: number) => {
@@ -1636,6 +1738,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   )
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    pendingCaretRef.current = null
     const next = e.target.value
     historyIdxRef.current = -1
     browsingHistoryUneditedRef.current = false
@@ -1646,33 +1749,29 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const applyAtItemSelection = (item: AtMentionItem) => {
     if (!activeToken || activeToken.kind !== '@') return
-    const next = value.slice(0, activeToken.start) + item.insertText + value.slice(activeToken.end)
-    const nextCaret = activeToken.start + item.insertText.length
-    onChange(next)
+    const { nextText, nextCaret } = applyComposerTokenReplacement(
+      value,
+      activeToken,
+      item.insertText
+    )
+    scheduleCaretRestore(nextCaret, nextText, true)
+    onChange(nextText)
     setActiveToken(null)
     setAtLoading(false)
     setAtMatches([])
-    window.requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(nextCaret, nextCaret)
-    })
   }
 
   const applySlashPaletteSelection = (item: SlashPaletteItem) => {
     if (item.disabled || !activeToken) return
     if (item.action === 'insert' && item.insertText) {
-      const next = value.slice(0, activeToken.start) + item.insertText + value.slice(activeToken.end)
-      const nextCaret = activeToken.start + item.insertText.length
-      onChange(next)
+      const { nextText, nextCaret } = applyComposerTokenReplacement(
+        value,
+        activeToken,
+        item.insertText
+      )
+      scheduleCaretRestore(nextCaret, nextText, true)
+      onChange(nextText)
       setActiveToken(null)
-      window.requestAnimationFrame(() => {
-        const el = textareaRef.current
-        if (!el) return
-        el.focus()
-        el.setSelectionRange(nextCaret, nextCaret)
-      })
       return
     }
     const nextText =
@@ -1704,19 +1803,19 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
   const triggerTokenFromMenu = (trigger: ComposerTriggerKind) => {
     const el = textareaRef.current
-    const caret = el?.selectionStart ?? value.length
-    const { nextText, nextCaret, token } = prepareTriggerInsertion(value, caret, trigger)
+    const caret = el?.selectionStart ?? normalizedPromptValue.length
+    const { nextText, nextCaret, token } = prepareTriggerInsertion(
+      normalizedPromptValue,
+      caret,
+      trigger
+    )
+    scheduleCaretRestore(nextCaret, nextText, true)
     onChange(nextText)
     if (trigger === '@' && projectId) {
       setAtLoading(true)
       setAtMatches([])
     }
     setActiveToken(token)
-    window.requestAnimationFrame(() => {
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(nextCaret, nextCaret)
-    })
   }
 
   const handleInsertVcsChangesFromMenu = () => {
@@ -1725,17 +1824,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     const suffix = vcsFiles.length > 8 ? ` （共 ${vcsFiles.length} 个变更文件）` : ''
     const snippet = `${subset.join(' ')}${suffix} `
     const el = textareaRef.current
-    const caret = el?.selectionStart ?? value.length
-    const needsSpace = caret > 0 && !/\s/.test(value[caret - 1] ?? '')
+    const caret = el?.selectionStart ?? normalizedPromptValue.length
+    const needsSpace = caret > 0 && !/\s/.test(normalizedPromptValue[caret - 1] ?? '')
     const fullInsert = needsSpace ? ` ${snippet}` : snippet
-    const next = value.slice(0, caret) + fullInsert + value.slice(caret)
+    const next =
+      normalizedPromptValue.slice(0, caret) + fullInsert + normalizedPromptValue.slice(caret)
     const nextCaret = caret + fullInsert.length
+    scheduleCaretRestore(nextCaret, next, true)
     onChange(next)
-    window.requestAnimationFrame(() => {
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(nextCaret, nextCaret)
-    })
   }
 
   const handleTogglePlanModeFromMenu = () => {
@@ -1879,10 +1975,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         historyIdxRef.current = nav.nextHistoryIdx
         savedDraftBeforeHistoryRef.current = nav.nextSavedDraft
         browsingHistoryUneditedRef.current = nav.nextBrowsingUnedited
-        onChange(nav.nextValue)
-        window.requestAnimationFrame(() => {
-          el?.setSelectionRange(nav.nextCaret, nav.nextCaret)
-        })
+        const normalizedNext = normalizeTextareaLineEndings(nav.nextValue)
+        scheduleCaretRestore(nav.nextCaret, normalizedNext, false)
+        onChange(normalizedNext)
         return
       }
     }
@@ -2148,7 +2243,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       }
       if (partitioned.fileReferences.length > 0) {
         const refs = partitioned.fileReferences.map((item) => item.referenceText)
-        const nextDraft = appendFileReferencesToDraft(value, refs)
+        const nextDraft = appendFileReferencesToDraft(
+          normalizeTextareaLineEndings(value),
+          refs
+        )
+        scheduleCaretRestore(nextDraft.length, nextDraft, true)
         onChange(nextDraft)
         const names = partitioned.fileReferences
           .slice(0, 2)
@@ -2171,12 +2270,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             : `已转为路径引用：${names}${extra}`,
           durationMs: 3200
         })
-        window.requestAnimationFrame(() => {
-          const el = textareaRef.current
-          if (!el) return
-          el.focus()
-          el.setSelectionRange(nextDraft.length, nextDraft.length)
-        })
       }
       if (partitioned.unresolvedNonImages.length > 0) {
         pushToast({
@@ -2186,7 +2279,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         })
       }
     },
-    [project?.rootPath, onStageFiles, value, onChange]
+    [project?.rootPath, onStageFiles, value, onChange, scheduleCaretRestore]
   )
 
   const handleIncomingDraggedChatFile = useCallback(
@@ -2215,8 +2308,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       })
       if (!normalized) return
 
-      const currentDraft = latestValueRef.current
+      const currentDraft = normalizeTextareaLineEndings(latestValueRef.current)
       const nextDraft = appendFileReferencesToDraft(currentDraft, [normalized.referenceText])
+      scheduleCaretRestore(nextDraft.length, nextDraft, true)
       if (nextDraft !== currentDraft) {
         onChange(nextDraft)
         pushToast({
@@ -2233,34 +2327,24 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           durationMs: 2000
         })
       }
-      window.requestAnimationFrame(() => {
-        const el = textareaRef.current
-        if (!el) return
-        el.focus()
-        el.setSelectionRange(nextDraft.length, nextDraft.length)
-      })
     },
-    [project?.id, project?.rootPath, onChange]
+    [project?.id, project?.rootPath, onChange, scheduleCaretRestore]
   )
 
   const handleIncomingDraggedText = useCallback(
     (text: string) => {
       if (!text.trim()) return
       const el = textareaRef.current
-      const currentDraft = latestValueRef.current
-      const { nextDraft, nextCursor } = insertTextAtDraftSelection(currentDraft, text, {
+      const currentDraft = normalizeTextareaLineEndings(latestValueRef.current)
+      const normalizedText = normalizeTextareaLineEndings(text)
+      const { nextDraft, nextCursor } = insertTextAtDraftSelection(currentDraft, normalizedText, {
         start: el ? el.selectionStart : currentDraft.length,
         end: el ? el.selectionEnd : currentDraft.length
       })
+      scheduleCaretRestore(nextCursor, nextDraft, true)
       onChange(nextDraft)
-      window.requestAnimationFrame(() => {
-        const area = textareaRef.current
-        if (!area) return
-        area.focus()
-        area.setSelectionRange(nextCursor, nextCursor)
-      })
     },
-    [onChange]
+    [onChange, scheduleCaretRestore]
   )
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -3200,6 +3284,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             slashItems={slashPaletteItems}
             catalogLoading={catalogLoading}
             onRefreshCatalog={refreshComposerCatalog}
+            onManagePromptTemplates={() => {
+              setActiveToken(null)
+              openSettingsTab('prompts')
+            }}
             selectedIndex={selectedIndex}
             onSelectIndex={setSelectedIndex}
             onPickAtItem={applyAtItemSelection}
@@ -4234,6 +4322,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
           {/* Auto-growing Borderless Textarea with Antigravity-style inline token highlight overlay */}
           <div
+            ref={editorShellRef}
             className={`composer-editor-shell${hasInlineHighlights ? ' has-inline-highlights' : ''}${
               isComposing ? ' is-composing' : ''
             }`}
@@ -4256,7 +4345,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     </span>
                   )
                 )}
-                {value.endsWith('\n') ? '\u200b' : null}
+                {normalizedPromptValue.endsWith('\n') ? '\u200b' : null}
               </div>
             )}
             <textarea
@@ -4287,7 +4376,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               onDragEnd={() => {
                 isInternalTextareaDragRef.current = false
               }}
-              onScroll={syncBackdropScroll}
+              onScroll={() => {
+                syncBackdropMetrics()
+                syncBackdropScroll()
+              }}
+              onSelect={() => {
+                syncBackdropMetrics()
+                syncBackdropScroll()
+              }}
+              onFocusCapture={() => {
+                syncTextareaLayout(true)
+              }}
               onFocus={() => {
                 if (openPopover) setOpenPopover(null)
               }}
@@ -4295,8 +4394,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 if (openPopover) setOpenPopover(null)
                 browsingHistoryUneditedRef.current = false
                 updateCaretToken(value, e.currentTarget.selectionStart ?? value.length)
+                syncBackdropScroll()
               }}
               onKeyUp={(e) => {
+                syncBackdropScroll()
                 if (composingRef.current) return
                 if (
                   e.key === 'ArrowLeft' ||

@@ -6,6 +6,7 @@ import {
   Download,
   Eraser,
   FileCode2,
+  FileText,
   Flame,
   Folder,
   GitBranch,
@@ -49,6 +50,7 @@ function renderAtItemIcon(kind: AtMentionItem['kind']): React.ReactNode {
 }
 
 function renderSlashItemIcon(item: SlashPaletteItem): React.ReactNode {
+  if (item.sectionId === 'template') return <FileText size={13} />
   if (item.sectionId === 'skill') return <Sparkles size={13} />
   if (item.sectionId === 'workflow') return <GitFork size={13} />
   if (item.sectionId === 'engine') return <Terminal size={13} />
@@ -93,6 +95,7 @@ export interface ComposerCompletionPopupProps {
   slashItems: readonly SlashPaletteItem[]
   catalogLoading?: boolean
   onRefreshCatalog?: () => void
+  onManagePromptTemplates?: () => void
   selectedIndex: number
   onSelectIndex: (idx: number) => void
   onPickAtItem: (item: AtMentionItem) => void
@@ -111,6 +114,7 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
   slashItems,
   catalogLoading = false,
   onRefreshCatalog,
+  onManagePromptTemplates,
   selectedIndex,
   onSelectIndex,
   onPickAtItem,
@@ -214,9 +218,23 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
         <span className="composer-popup-header-title">
           {isSkillMode
             ? `调用技能 (${engineLabel}) · 共 ${slashItems.length} 项`
-            : `命令与技能 (${engineLabel}) · 共 ${slashItems.length} 项`}
+            : `模板、命令与技能 (${engineLabel}) · 共 ${slashItems.length} 项`}
         </span>
         <div className="composer-popup-header-right">
+          {!isSkillMode && onManagePromptTemplates && (
+            <button
+              type="button"
+              className="composer-popup-manage-btn"
+              title="配置全局快捷提示词模板（/短词自动填入）"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                onManagePromptTemplates()
+              }}
+            >
+              <FileText size={11} />
+              <span>管理模板</span>
+            </button>
+          )}
           {onRefreshCatalog && (
             <button
               type="button"
@@ -267,6 +285,7 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
                 className={`composer-popup-item${
                   idx === selectedIndex && !item.disabled ? ' selected' : ''
                 }${item.disabled ? ' is-disabled' : ''}`}
+                title={item.tooltip}
                 onMouseEnter={() => {
                   if (!item.disabled) onSelectIndex(idx)
                 }}

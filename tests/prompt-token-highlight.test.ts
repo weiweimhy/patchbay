@@ -1,4 +1,11 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import {
+  applyComposerTokenReplacement,
+  detectComposerToken,
+  normalizeTextareaLineEndings
+} from '../src/renderer/utils/composerCompletionHelpers'
 import {
   hasHighlightablePromptTokens,
   tokenizePromptText
@@ -80,5 +87,61 @@ describe('promptTokenHighlight', () => {
   it('does not highlight prompt tokens by default (assistant messages)', () => {
     const html = renderSafeMarkdownHtml('/git-workflow 分批提交并推送')
     expect(html).not.toContain('md-prompt-token')
+  })
+
+  it('computes exact caret positions when inserting /skill, @file, or CRLF templates anywhere in draft', () => {
+    // 1. Mid-draft slash skill insertion
+    const midDraft = '请用 /git 检查光标'
+    const slashToken = detectComposerToken(midDraft, 7)
+    expect(slashToken).toEqual({ kind: '/', start: 3, end: 7, query: 'git' })
+    const afterSkill = applyComposerTokenReplacement(midDraft, slashToken!, '/git-workflow ')
+    expect(afterSkill).toEqual({
+      nextText: '请用 /git-workflow  检查光标',
+      nextCaret: 3 + '/git-workflow '.length
+    })
+
+    // 2. Mid-draft @file insertion right after a skill
+    const fileDraft = '/code-review @Prompt 后继续检查'
+    const atToken = detectComposerToken(fileDraft, 20)
+    expect(atToken).toEqual({ kind: '@', start: 13, end: 20, query: 'Prompt' })
+    const afterFile = applyComposerTokenReplacement(
+      fileDraft,
+      atToken!,
+      '@src/renderer/components/PromptComposer.tsx '
+    )
+    expect(afterFile).toEqual({
+      nextText: '/code-review @src/renderer/components/PromptComposer.tsx  后继续检查',
+      nextCaret: 13 + '@src/renderer/components/PromptComposer.tsx '.length
+    })
+
+    // 3. CRLF template insertion normalizes line endings to match DOM <textarea> caret offsets
+    const crlfTemplate = '第一行\r\n第二行\r\n第三行 '
+    const normalizedTpl = normalizeTextareaLineEndings(crlfTemplate)
+    expect(normalizedTpl).toBe('第一行\n第二行\n第三行 ')
+    const afterTpl = applyComposerTokenReplacement('/tpl', { start: 0, end: 4 }, crlfTemplate)
+    expect(afterTpl).toEqual({
+      nextText: '第一行\n第二行\n第三行 ',
+      nextCaret: normalizedTpl.length
+    })
+  })
+
+  it('keeps composer backdrop free of independent scrollbars so caret stays aligned with highlights', () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/styles/04-composer-core.css'),
+      'utf8'
+    )
+    const backdropBlock = css.match(/\.composer-textarea-backdrop\s*\{[\s\S]*?\}/)?.[0] ?? ''
+    const textareaBlock = css.match(/\.composer-textarea\s*\{[\s\S]*?\}/)?.[0] ?? ''
+
+    expect(backdropBlock).toContain('overflow: hidden;')
+    expect(backdropBlock).not.toContain('scrollbar-color')
+    expect(backdropBlock).not.toContain('overflow-y: auto')
+    expect(backdropBlock).toContain('white-space: pre-wrap;')
+    expect(backdropBlock).toContain('overflow-wrap: break-word;')
+    expect(backdropBlock).toContain('tab-size: 8;')
+
+    expect(textareaBlock).toContain('white-space: pre-wrap;')
+    expect(textareaBlock).toContain('overflow-wrap: break-word;')
+    expect(textareaBlock).toContain('tab-size: 8;')
   })
 })

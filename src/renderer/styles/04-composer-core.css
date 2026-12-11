@@ -640,13 +640,13 @@
 
 .composer-textarea-backdrop {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 0;
   pointer-events: none;
   user-select: none;
-  width: 100%;
-  min-height: 46px;
-  max-height: 240px;
   padding: 12px 14px 6px;
   border: none;
   border-radius: 16px 16px 0 0;
@@ -657,58 +657,53 @@
   line-height: 1.58;
   letter-spacing: normal;
   word-spacing: normal;
+  tab-size: 8;
   color: var(--text-0);
   white-space: pre-wrap;
   word-wrap: break-word;
   overflow-wrap: break-word;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-color: transparent transparent;
+  word-break: normal;
+  /* Never allocate an independent scrollbar (syncs width via right=scrollbarWidth & scrollTop/Left in JS) */
+  overflow: hidden;
 }
 
-.composer-textarea-backdrop::-webkit-scrollbar-thumb {
-  background: transparent;
-}
-
-.composer-textarea-backdrop::-webkit-scrollbar-thumb:hover {
-  background: transparent;
-}
-
-/* Zero-layout-shift inline pills (box-shadow expands visually without shifting caret metrics) */
+/* Zero-layout-shift inline pills (tight box-shadow avoids colliding with adjacent tokens or caret) */
 .composer-inline-token {
-  border-radius: 4px;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .composer-inline-token-skill {
   color: var(--tone-purple-text);
   background: rgba(167, 139, 250, 0.18);
   box-shadow:
-    0 0 0 2px rgba(167, 139, 250, 0.18),
-    0 0 0 3px rgba(167, 139, 250, 0.34);
+    0 0 0 1px rgba(167, 139, 250, 0.2),
+    0 0 0 1.75px rgba(167, 139, 250, 0.34);
 }
 
 .composer-inline-token-command {
   color: var(--tone-info-text);
   background: rgba(79, 140, 255, 0.16);
   box-shadow:
-    0 0 0 2px rgba(79, 140, 255, 0.16),
-    0 0 0 3px rgba(79, 140, 255, 0.3);
+    0 0 0 1px rgba(79, 140, 255, 0.18),
+    0 0 0 1.75px rgba(79, 140, 255, 0.3);
 }
 
 .composer-inline-token-file {
   color: var(--tone-info-text);
   background: rgba(56, 189, 248, 0.15);
   box-shadow:
-    0 0 0 2px rgba(56, 189, 248, 0.15),
-    0 0 0 3px rgba(56, 189, 248, 0.3);
+    0 0 0 1px rgba(56, 189, 248, 0.17),
+    0 0 0 1.75px rgba(56, 189, 248, 0.3);
 }
 
 .composer-inline-token-folder {
   color: var(--tone-warn-text);
   background: rgba(251, 191, 36, 0.14);
   box-shadow:
-    0 0 0 2px rgba(251, 191, 36, 0.14),
-    0 0 0 3px rgba(251, 191, 36, 0.28);
+    0 0 0 1px rgba(251, 191, 36, 0.16),
+    0 0 0 1.75px rgba(251, 191, 36, 0.28);
 }
 
 .composer-textarea {
@@ -730,6 +725,11 @@
   line-height: 1.58;
   letter-spacing: normal;
   word-spacing: normal;
+  tab-size: 8;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
   color: var(--text-0);
   overflow-y: auto;
   overflow-x: hidden;
@@ -2202,6 +2202,27 @@
   color: var(--text-0);
 }
 
+.composer-popup-manage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(var(--ink-rgb), 0.04);
+  color: var(--text-1);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.composer-popup-manage-btn:hover {
+  background: rgba(var(--ink-rgb), 0.1);
+  border-color: var(--border-strong);
+  color: var(--text-0);
+}
+
 .composer-popup-section {
   padding: 6px 9px 3px;
   font-size: 10.5px;
@@ -2267,6 +2288,10 @@
 
 .composer-popup-accent-icon.section-workflow {
   color: #34d399;
+}
+
+.composer-popup-accent-icon.section-template {
+  color: #fbbf24;
 }
 
 .composer-popup-item-right {

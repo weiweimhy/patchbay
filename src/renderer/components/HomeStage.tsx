@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
   Check,
@@ -35,10 +35,12 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { getLocalPathForFile, hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { useComposerCatalog } from '../hooks/useComposerCatalog'
 import {
+  applyComposerTokenReplacement,
   buildAtMentionItems,
   buildSkillPaletteItems,
   buildSlashPaletteItems,
   detectComposerToken,
+  normalizeTextareaLineEndings,
   prepareTriggerInsertion,
   type AtMentionItem,
   type ComposerActiveToken,
@@ -160,6 +162,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     addProjectViaDialog,
     createSession,
     updateSettings,
+    openSettingsTab,
     setOnboardingOpen,
     setCliHistoryImportOpen
   } = useWorkspaceStore()
@@ -223,6 +226,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const quickCardRef = useRef<HTMLDivElement | null>(null)
   const projectSwitcherRef = useRef<HTMLDivElement | null>(null)
   const quickTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const quickPendingCaretRef = useRef<{ pos: number; expectedValue: string } | null>(null)
   const quickFileInputRef = useRef<HTMLInputElement | null>(null)
   const quickPopupItemRefs = useRef<Array<HTMLDivElement | null>>([])
   const quickComposingRef = useRef(false)
@@ -262,16 +266,53 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     }
   }, [quickMode])
 
-  const syncQuickTextareaHeight = useCallback(() => {
+  const syncQuickTextareaHeight = useCallback((preserveScroll = true) => {
     const el = quickTextareaRef.current
     if (!el) return
+    const prevScrollTop = el.scrollTop
+    const prevScrollLeft = el.scrollLeft
     el.style.height = 'auto'
-    const nextHeight = Math.min(240, Math.max(46, el.scrollHeight))
+    const rawScrollHeight = el.scrollHeight
+    const paddedHeight = rawScrollHeight > 46 && rawScrollHeight < 240 ? rawScrollHeight + 1 : rawScrollHeight
+    const nextHeight = Math.min(240, Math.max(46, paddedHeight))
     el.style.height = `${nextHeight}px`
+    if (preserveScroll) {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      el.scrollTop = Math.min(prevScrollTop, maxScrollTop)
+      el.scrollLeft = prevScrollLeft
+    }
   }, [])
 
-  useEffect(() => {
-    syncQuickTextareaHeight()
+  const scheduleQuickCaretRestore = useCallback(
+    (pos: number, expectedValue: string) => {
+      const normalizedExpected = normalizeTextareaLineEndings(expectedValue)
+      const ta = quickTextareaRef.current
+      if (ta && ta.value === normalizedExpected) {
+        quickPendingCaretRef.current = null
+        syncQuickTextareaHeight(false)
+        if (document.activeElement !== ta) ta.focus()
+        const safePos = Math.max(0, Math.min(pos, ta.value.length))
+        ta.setSelectionRange(safePos, safePos)
+        return
+      }
+      quickPendingCaretRef.current = { pos, expectedValue: normalizedExpected }
+    },
+    [syncQuickTextareaHeight]
+  )
+
+  useLayoutEffect(() => {
+    const ta = quickTextareaRef.current
+    if (!ta) return
+    const pending = quickPendingCaretRef.current
+    if (pending && ta.value === pending.expectedValue) {
+      quickPendingCaretRef.current = null
+      syncQuickTextareaHeight(false)
+      if (document.activeElement !== ta) ta.focus()
+      const safePos = Math.max(0, Math.min(pending.pos, ta.value.length))
+      ta.setSelectionRange(safePos, safePos)
+      return
+    }
+    syncQuickTextareaHeight(true)
   }, [quickPrompt, syncQuickTextareaHeight])
 
   // Sync async settings / probe / project defaults into Quick Launcher (fixes P0 bug!)
@@ -473,7 +514,8 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
             keywords: ['clear', '清空']
           }
         ],
-        catalog: quickCatalog
+        catalog: quickCatalog,
+        promptTemplates: settings?.promptTemplates
       })
     }
     if (atToken?.kind === '$') {
@@ -488,6 +530,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     atToken,
     quickEngine,
     quickCatalog,
+    settings?.promptTemplates,
     caps.canUseAutoMode,
     caps.autoModeReason,
     caps.canUseTurboMode,
@@ -640,39 +683,31 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const applyQuickAtItem = useCallback(
     (item: AtMentionItem) => {
       if (!atToken || atToken.kind !== '@') return
-      const before = quickPrompt.slice(0, atToken.start)
-      const after = quickPrompt.slice(atToken.end)
-      const next = `${before}${item.insertText}${after}`
-      const nextCaret = before.length + item.insertText.length
-      setQuickPrompt(next)
+      const { nextText, nextCaret } = applyComposerTokenReplacement(
+        quickPrompt,
+        atToken,
+        item.insertText
+      )
+      scheduleQuickCaretRestore(nextCaret, nextText)
+      setQuickPrompt(nextText)
       setAtToken(null)
       setAtMatches([])
-      window.requestAnimationFrame(() => {
-        const ta = quickTextareaRef.current
-        if (!ta) return
-        ta.focus()
-        ta.setSelectionRange(nextCaret, nextCaret)
-      })
     },
-    [atToken, quickPrompt]
+    [atToken, quickPrompt, scheduleQuickCaretRestore]
   )
 
   const applyQuickSlashItem = useCallback(
     (item: SlashPaletteItem) => {
       if (!atToken || item.disabled) return
       if (item.action === 'insert' && item.insertText) {
-        const before = quickPrompt.slice(0, atToken.start)
-        const after = quickPrompt.slice(atToken.end)
-        const next = `${before}${item.insertText}${after}`
-        const nextCaret = before.length + item.insertText.length
-        setQuickPrompt(next)
+        const { nextText, nextCaret } = applyComposerTokenReplacement(
+          quickPrompt,
+          atToken,
+          item.insertText
+        )
+        scheduleQuickCaretRestore(nextCaret, nextText)
+        setQuickPrompt(nextText)
         setAtToken(null)
-        window.requestAnimationFrame(() => {
-          const ta = quickTextareaRef.current
-          if (!ta) return
-          ta.focus()
-          ta.setSelectionRange(nextCaret, nextCaret)
-        })
         return
       }
       const cleaned =
@@ -718,23 +753,20 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       }
       window.requestAnimationFrame(() => quickTextareaRef.current?.focus())
     },
-    [atToken, quickPrompt, caps.canUseAutoMode, caps.canUseTurboMode]
+    [atToken, quickPrompt, caps.canUseAutoMode, caps.canUseTurboMode, scheduleQuickCaretRestore]
   )
 
   const triggerQuickTokenFromMenu = useCallback(
     (trigger: ComposerTriggerKind) => {
       const ta = quickTextareaRef.current
-      const caret = ta?.selectionStart ?? quickPrompt.length
-      const { nextText, nextCaret, token } = prepareTriggerInsertion(quickPrompt, caret, trigger)
+      const normalized = normalizeTextareaLineEndings(quickPrompt)
+      const caret = ta?.selectionStart ?? normalized.length
+      const { nextText, nextCaret, token } = prepareTriggerInsertion(normalized, caret, trigger)
+      scheduleQuickCaretRestore(nextCaret, nextText)
       setQuickPrompt(nextText)
       setAtToken(token)
-      window.requestAnimationFrame(() => {
-        if (!ta) return
-        ta.focus()
-        ta.setSelectionRange(nextCaret, nextCaret)
-      })
     },
-    [quickPrompt]
+    [quickPrompt, scheduleQuickCaretRestore]
   )
 
   const handleQuickInsertVcsChanges = useCallback(() => {
@@ -743,18 +775,15 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     const suffix = quickVcsFiles.length > 8 ? ` （共 ${quickVcsFiles.length} 个变更文件）` : ''
     const snippet = `${subset.join(' ')}${suffix} `
     const ta = quickTextareaRef.current
-    const caret = ta?.selectionStart ?? quickPrompt.length
-    const needsSpace = caret > 0 && !/\s/.test(quickPrompt[caret - 1] ?? '')
+    const normalized = normalizeTextareaLineEndings(quickPrompt)
+    const caret = ta?.selectionStart ?? normalized.length
+    const needsSpace = caret > 0 && !/\s/.test(normalized[caret - 1] ?? '')
     const fullInsert = needsSpace ? ` ${snippet}` : snippet
-    const next = quickPrompt.slice(0, caret) + fullInsert + quickPrompt.slice(caret)
+    const next = normalized.slice(0, caret) + fullInsert + normalized.slice(caret)
     const nextCaret = caret + fullInsert.length
+    scheduleQuickCaretRestore(nextCaret, next)
     setQuickPrompt(next)
-    window.requestAnimationFrame(() => {
-      if (!ta) return
-      ta.focus()
-      ta.setSelectionRange(nextCaret, nextCaret)
-    })
-  }, [quickPrompt, quickVcsFiles])
+  }, [quickPrompt, quickVcsFiles, scheduleQuickCaretRestore])
 
   const handleQuickTogglePlanMode = useCallback(() => {
     setModeTouched(true)
@@ -1333,6 +1362,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               slashItems={quickSlashItems}
               catalogLoading={quickCatalogLoading}
               onRefreshCatalog={refreshQuickCatalog}
+              onManagePromptTemplates={() => {
+                setAtToken(null)
+                openSettingsTab('prompts')
+              }}
               selectedIndex={atSelectedIdx}
               onSelectIndex={setAtSelectedIdx}
               onPickAtItem={applyQuickAtItem}
@@ -1483,6 +1516,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               value={quickPrompt}
               disabled={quickLaunching}
               onChange={(e) => {
+                quickPendingCaretRef.current = null
                 const nextVal = e.target.value
                 setQuickPrompt(nextVal)
                 setAtToken(detectComposerToken(nextVal, e.target.selectionStart ?? nextVal.length))

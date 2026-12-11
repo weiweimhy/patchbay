@@ -13,7 +13,10 @@ import type {
   UnifiedUsage
 } from './events'
 import type { RemoteGatewayConfig } from './gateway'
+import type { PromptTemplate } from './promptTemplates'
 import type { ShortcutSettings } from './shortcuts'
+
+export type { PromptTemplate } from './promptTemplates'
 
 export type VcsKind = 'git' | 'svn' | 'none'
 
@@ -547,6 +550,8 @@ export interface PatchbaySettings {
   chatBehavior?: ChatBehaviorSettings
   workbench?: WorkbenchPreferencesSettings
   shortcuts?: ShortcutSettings
+  /** Global user-configured prompt templates triggered via `/<trigger>` in composer. */
+  promptTemplates?: PromptTemplate[]
   /** Pinned single-layer project group IDs persisted in settings.json (zero DB schema change). */
   pinnedProjectGroupIds?: string[]
   /** Pinned single-layer session group IDs persisted in settings.json (zero DB schema change). */

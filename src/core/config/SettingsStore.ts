@@ -26,8 +26,9 @@ import type {
 import type { PatchbayPaths } from '../paths'
 import type { RemoteGatewayConfig } from '@shared/gateway'
 import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
+import { sanitizePromptTemplates } from '@shared/promptTemplates'
 
-export { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings }
+export { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings, sanitizePromptTemplates }
 
 export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   enabled: false,
@@ -260,6 +261,7 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   chatBehavior: DEFAULT_CHAT_BEHAVIOR_SETTINGS,
   workbench: DEFAULT_WORKBENCH_PREFERENCES,
   shortcuts: DEFAULT_SHORTCUT_SETTINGS,
+  promptTemplates: [],
   pinnedProjectGroupIds: [],
   pinnedSessionGroupIds: []
 }
@@ -603,6 +605,7 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     chatBehavior: sanitizeChatBehaviorSettings(input.chatBehavior),
     workbench: sanitizeWorkbenchPreferences(input.workbench),
     shortcuts: sanitizeShortcutSettings(input.shortcuts),
+    promptTemplates: sanitizePromptTemplates(input.promptTemplates),
     pinnedProjectGroupIds: sanitizePinnedGroupIds(input.pinnedProjectGroupIds),
     pinnedSessionGroupIds: sanitizePinnedGroupIds(input.pinnedSessionGroupIds)
   }
@@ -728,6 +731,10 @@ export class SettingsStore {
             ...patch.shortcuts
           }
         : current.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS,
+      promptTemplates:
+        patch.promptTemplates !== undefined
+          ? patch.promptTemplates
+          : current.promptTemplates ?? [],
       pinnedProjectGroupIds:
         patch.pinnedProjectGroupIds !== undefined
           ? patch.pinnedProjectGroupIds

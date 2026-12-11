@@ -1,4 +1,9 @@
 import type { EngineId } from '@shared/events'
+import {
+  buildPromptTemplatePreview,
+  normalizePromptTemplateTrigger,
+  type PromptTemplate
+} from '@shared/promptTemplates'
 import type {
   ComposerCatalogResult,
   ComposerCommandEntry,
@@ -52,6 +57,35 @@ export function detectComposerToken(text: string, caret: number): ComposerActive
 }
 
 /**
+ * Normalizes line endings to `\n` to match HTML `<textarea>` DOM value normalization,
+ * preventing off-by-one-per-line caret drift when inserting CRLF templates or drafts.
+ */
+export function normalizeTextareaLineEndings(text: string): string {
+  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
+}
+
+/**
+ * Replaces an active completion token (`@`, `/`, `$`) with `insertText` and returns the
+ * normalized next draft and exact DOM caret offset.
+ */
+export function applyComposerTokenReplacement(
+  text: string,
+  token: Pick<ComposerActiveToken, 'start' | 'end'>,
+  insertText: string
+): { nextText: string; nextCaret: number } {
+  const normalizedText = normalizeTextareaLineEndings(text)
+  const normalizedInsert = normalizeTextareaLineEndings(insertText)
+  const safeStart = Math.max(0, Math.min(token.start, normalizedText.length))
+  const safeEnd = Math.max(safeStart, Math.min(token.end, normalizedText.length))
+  const nextText =
+    normalizedText.slice(0, safeStart) + normalizedInsert + normalizedText.slice(safeEnd)
+  return {
+    nextText,
+    nextCaret: safeStart + normalizedInsert.length
+  }
+}
+
+/**
  * Computes the next textarea text, caret position, and active token when the user clicks
  * an action in the `+` menu (e.g. insert `@`, `/`, or `$`).
  */
@@ -60,12 +94,15 @@ export function prepareTriggerInsertion(
   caret: number,
   trigger: ComposerTriggerKind
 ): { nextText: string; nextCaret: number; token: ComposerActiveToken } {
-  const safeCaret = Math.max(0, Math.min(caret, text.length))
-  const needsSpaceBefore = safeCaret > 0 && !/\s/.test(text[safeCaret - 1] ?? '')
-  const needsSpaceAfter = safeCaret < text.length && !/\s/.test(text[safeCaret] ?? '')
+  const normalizedText = normalizeTextareaLineEndings(text)
+  const safeCaret = Math.max(0, Math.min(caret, normalizedText.length))
+  const needsSpaceBefore = safeCaret > 0 && !/\s/.test(normalizedText[safeCaret - 1] ?? '')
+  const needsSpaceAfter =
+    safeCaret < normalizedText.length && !/\s/.test(normalizedText[safeCaret] ?? '')
   const snippet = needsSpaceBefore ? ` ${trigger}` : trigger
   const suffix = needsSpaceAfter ? ' ' : ''
-  const nextText = text.slice(0, safeCaret) + snippet + suffix + text.slice(safeCaret)
+  const nextText =
+    normalizedText.slice(0, safeCaret) + snippet + suffix + normalizedText.slice(safeCaret)
   const nextCaret = safeCaret + snippet.length
   return {
     nextText,
@@ -414,19 +451,20 @@ export interface SlashPaletteItem {
   command: string
   label: string
   description: string
-  sectionId: 'engine' | 'workbench' | 'workflow' | 'skill'
+  sectionId: 'template' | 'engine' | 'workbench' | 'workflow' | 'skill'
   sectionLabel: string
   action: 'execute' | 'insert'
   workbenchCommandId?: string
   insertText?: string
   badge?: string
   badgeTone?: 'info' | 'warn' | 'success' | 'neutral'
+  tooltip?: string
   disabled?: boolean
 }
 
 /**
- * Builds the unified `/` palette combining engine-native commands (AGY / Codex),
- * Patchbay workbench commands, project workflows, and installed skills.
+ * Builds the unified `/` palette combining global user prompt templates, engine-native commands
+ * (AGY / Codex), Patchbay workbench commands, project workflows, and installed skills.
  * When querying, sections with stronger matches float to the top so Enter selects the best match.
  */
 export function buildSlashPaletteItems(input: {
@@ -434,6 +472,7 @@ export function buildSlashPaletteItems(input: {
   engine: EngineId
   workbenchCommands: readonly WorkbenchSlashCommandDef[]
   catalog: ComposerCatalogResult | null
+  promptTemplates?: readonly PromptTemplate[]
 }): SlashPaletteItem[] {
   const q = input.query.trim().toLowerCase()
   const engineSectionLabel = input.engine === 'agy' ? 'Antigravity 命令' : 'Codex 命令'
@@ -446,10 +485,50 @@ export function buildSlashPaletteItems(input: {
   }
 
   const buckets: Record<SlashPaletteItem['sectionId'], ScoredBucket> = {
-    engine: { sectionId: 'engine', defaultOrder: 0, bestScore: 0, items: [] },
-    workbench: { sectionId: 'workbench', defaultOrder: 1, bestScore: 0, items: [] },
-    workflow: { sectionId: 'workflow', defaultOrder: 2, bestScore: 0, items: [] },
-    skill: { sectionId: 'skill', defaultOrder: 3, bestScore: 0, items: [] }
+    template: { sectionId: 'template', defaultOrder: 0, bestScore: 0, items: [] },
+    engine: { sectionId: 'engine', defaultOrder: 1, bestScore: 0, items: [] },
+    workbench: { sectionId: 'workbench', defaultOrder: 2, bestScore: 0, items: [] },
+    workflow: { sectionId: 'workflow', defaultOrder: 3, bestScore: 0, items: [] },
+    skill: { sectionId: 'skill', defaultOrder: 4, bestScore: 0, items: [] }
+  }
+
+  // 0. Global user prompt templates (highest priority on exact trigger match; never shadowed by built-ins)
+  const seenTemplateTriggers = new Set<string>()
+  for (const tpl of input.promptTemplates ?? []) {
+    const trigger = normalizePromptTemplateTrigger(tpl.trigger)
+    if (!trigger || !tpl.content.trim() || seenTemplateTriggers.has(trigger)) continue
+    seenTemplateTriggers.add(trigger)
+    const desc = tpl.description.trim()
+    const preview = buildPromptTemplatePreview(tpl.content, 96)
+    const rawScore = scoreTextMatch(q, trigger, `${desc} ${preview}`, [
+      ...(desc ? [desc] : []),
+      'template',
+      'prompt',
+      'snippet',
+      '模板',
+      '提示词',
+      '快捷'
+    ])
+    if (q && rawScore === 0) continue
+    // Boost exact trigger match so user-defined templates always win Enter/Tab even if overlapping a built-in name
+    const score = q && trigger === q ? rawScore + 8 : rawScore
+    buckets.template.bestScore = Math.max(buckets.template.bestScore, score)
+    buckets.template.items.push({
+      score,
+      item: {
+        id: `tpl:${tpl.id}`,
+        command: `/${trigger}`,
+        label: desc || trigger,
+        description: preview,
+        sectionId: 'template',
+        sectionLabel: '快捷提示词',
+        action: 'insert',
+        insertText: tpl.content,
+        badge: '模板',
+        badgeTone: 'warn',
+        tooltip: tpl.content.length > 420 ? `${tpl.content.slice(0, 420)}…` : tpl.content
+      }
+    })
   }
 
   const seenCommandNames = new Set<string>()

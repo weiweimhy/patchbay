@@ -322,6 +322,10 @@ body.app-window-hidden *::after {
   color: #059669;
 }
 
+:root[data-theme='light'] .composer-popup-accent-icon.section-template {
+  color: #d97706;
+}
+
 :root[data-theme='light'] .gateway-qr-frame {
   border: 1px solid var(--border);
 }

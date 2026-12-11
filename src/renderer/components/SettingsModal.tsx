@@ -15,6 +15,7 @@ import {
   Copy,
   Database,
   Download,
+  FileText,
   Gauge,
   HardDrive,
   History,
@@ -68,6 +69,7 @@ import type {
   ExternalIdePresetId,
   ExternalIdePresetInfo,
   OpenInExternalIdeResult,
+  PromptTemplate,
   TerminalShellPreset,
   TtlCleanupResult,
   UiDensity
@@ -134,6 +136,7 @@ import {
 } from '../utils/vcsUiHelpers'
 import { formatTokenCompact } from '../utils/usageReportHelpers'
 import { ModalShell } from './ModalShell'
+import { PromptTemplatesSettingsSection } from './PromptTemplatesSettingsSection'
 import { RemoteGatewaySettings } from './RemoteGatewaySettings'
 import { UsageAnalyticsContent } from './UsageReportModal'
 
@@ -174,6 +177,7 @@ const SETTINGS_NAV: Array<{
 }> = [
   { id: 'general', label: '常规与外观', hint: '主题 · 字号 · 通知 · 对话', icon: Palette },
   { id: 'shortcuts', label: '快捷键', hint: '全局 · 面板 · 标签 · Diff · 终端', icon: Keyboard },
+  { id: 'prompts', label: '快捷提示词', hint: '全局 /短词 展开常用提示词', icon: FileText },
   { id: 'agent', label: 'Agent 与安全', hint: '默认引擎 · 看门狗 · 审批白名单', icon: Bot },
   { id: 'workbench', label: '审阅与终端', hint: 'Diff · Shell · 外部 IDE · CLI', icon: Terminal },
   { id: 'context', label: '上下文与压缩', hint: '双阈值自动压缩策略', icon: Gauge },
@@ -317,6 +321,21 @@ const SettingsModalContent: React.FC = () => {
   const [shortcuts, setShortcuts] = useState<ShortcutSettings>(() => ({
     ...DEFAULT_SHORTCUT_SETTINGS
   }))
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplate[]>([])
+  const [promptEditorDirty, setPromptEditorDirty] = useState(false)
+  const promptEditorFlushRef = useRef<
+    (() => { ok: true; templates: PromptTemplate[] } | { ok: false; error: string }) | null
+  >(null)
+  const registerPromptEditorFlush = useCallback(
+    (
+      fn:
+        | (() => { ok: true; templates: PromptTemplate[] } | { ok: false; error: string })
+        | null
+    ) => {
+      promptEditorFlushRef.current = fn
+    },
+    []
+  )
   const [recordingShortcutId, setRecordingShortcutId] = useState<ShortcutActionId | null>(null)
   const [recordingHint, setRecordingHint] = useState<string | null>(null)
   const [shortcutFilter, setShortcutFilter] = useState('')
@@ -474,6 +493,8 @@ const SettingsModalContent: React.FC = () => {
     setTerminalShell(draft.terminalShell)
     setTerminalFontSize(draft.terminalFontSize)
     setShortcuts({ ...draft.shortcuts })
+    setPromptTemplates(draft.promptTemplates.map((tpl) => ({ ...tpl })))
+    setPromptEditorDirty(false)
     setRecordingShortcutId(null)
     setRecordingHint(null)
     setSvnPath(draft.svnPath)
@@ -999,6 +1020,7 @@ const SettingsModalContent: React.FC = () => {
       terminalShell,
       terminalFontSize,
       shortcuts,
+      promptTemplates,
       ttlTmpAndTrashDays,
       ttlAcceptedBaselinesDays,
       ttlPendingBaselinesDays,
@@ -1042,6 +1064,7 @@ const SettingsModalContent: React.FC = () => {
       terminalShell,
       terminalFontSize,
       shortcuts,
+      promptTemplates,
       ttlTmpAndTrashDays,
       ttlAcceptedBaselinesDays,
       ttlPendingBaselinesDays,
@@ -1058,12 +1081,21 @@ const SettingsModalContent: React.FC = () => {
   const dirtyTabs = useMemo(() => {
     if (!baselineDraft || isReadOnlyRemote) return new Set<SettingsTabId>()
     const tabs = getDirtySettingsTabs(baselineDraft, currentDraft, remoteGatewayDirty)
+    if (promptEditorDirty) tabs.add('prompts')
     if (isProjectDefaultsDirty) tabs.add('agent')
     return tabs
-  }, [baselineDraft, currentDraft, remoteGatewayDirty, isProjectDefaultsDirty, isReadOnlyRemote])
+  }, [
+    baselineDraft,
+    currentDraft,
+    remoteGatewayDirty,
+    promptEditorDirty,
+    isProjectDefaultsDirty,
+    isReadOnlyRemote
+  ])
 
   const hasAnyDirty =
-    isDirty || (!isReadOnlyRemote && (remoteGatewayDirty || isProjectDefaultsDirty))
+    isDirty ||
+    (!isReadOnlyRemote && (remoteGatewayDirty || isProjectDefaultsDirty || promptEditorDirty))
 
   const maxTokensCheck = useMemo(() => validateAutoCompactMaxTokens(maxTokens), [maxTokens])
   const contextRatioCheck = useMemo(() => validateAutoCompactRatioPct(contextRatio), [contextRatio])
@@ -1445,11 +1477,13 @@ const SettingsModalContent: React.FC = () => {
   const showSaveFooter =
     settingsTab === 'general' ||
     settingsTab === 'shortcuts' ||
+    settingsTab === 'prompts' ||
     settingsTab === 'agent' ||
     settingsTab === 'workbench' ||
     settingsTab === 'context' ||
     settingsTab === 'cache' ||
-    isDirty
+    isDirty ||
+    promptEditorDirty
 
   const idePresetCards = FALLBACK_IDE_PRESETS.map((fallback) => {
     const detected = idePresets.find((p) => p.id === fallback.id)
@@ -1479,6 +1513,25 @@ const SettingsModalContent: React.FC = () => {
         setRemoteGatewayDirty(false)
       } finally {
         navConfirmInFlightRef.current = false
+      }
+    }
+    if (settingsTab === 'prompts' && promptEditorDirty && !isReadOnlyRemote) {
+      const flushRes = promptEditorFlushRef.current?.()
+      if (flushRes && !flushRes.ok) {
+        navConfirmInFlightRef.current = true
+        try {
+          const discard = await confirmAction({
+            title: '放弃正在编辑的快捷提示词？',
+            message: `${flushRes.error}。若现在切换分类，正在编辑的模板表单内容将被丢弃。`,
+            confirmLabel: '放弃并切换',
+            cancelLabel: '继续编辑',
+            tone: 'danger'
+          })
+          if (!discard || !mountedRef.current) return
+          setPromptEditorDirty(false)
+        } finally {
+          navConfirmInFlightRef.current = false
+        }
       }
     }
     setSaveMessage(null)
@@ -1707,6 +1760,17 @@ const SettingsModalContent: React.FC = () => {
       return
     }
 
+    let templatesToSave = promptTemplates
+    if (promptEditorFlushRef.current) {
+      const flushRes = promptEditorFlushRef.current()
+      if (!flushRes.ok) {
+        setError(flushRes.error)
+        setSettingsTab('prompts')
+        return
+      }
+      templatesToSave = flushRes.templates
+    }
+
     const dirtyAreas = baselineDraft
       ? getDirtySettingsAreas(baselineDraft, currentDraft)
       : { defaultsChanged: true, svnChanged: true, ideChanged: true, contextChanged: true }
@@ -1740,6 +1804,7 @@ const SettingsModalContent: React.FC = () => {
           terminalFontSize
         },
         shortcuts,
+        promptTemplates: templatesToSave,
         desktop: {
           closeBehavior,
           trayEnabled,
@@ -2885,6 +2950,18 @@ const SettingsModalContent: React.FC = () => {
                   )}
                 </div>
               </div>
+            )}
+
+            {/* Tab: Global Prompt Templates */}
+            {settingsTab === 'prompts' && (
+              <PromptTemplatesSettingsSection
+                templates={promptTemplates}
+                onChange={setPromptTemplates}
+                readOnly={isReadOnlyRemote}
+                sectionClassName={sectionClass('section-prompt-templates')}
+                onRegisterFlush={registerPromptEditorFlush}
+                onEditorDirtyChange={setPromptEditorDirty}
+              />
             )}
 
             {/* Tab 2: Agent Defaults, Project Defaults, Watchdog & Approval Whitelist */}
