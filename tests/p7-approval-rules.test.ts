@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import {
   ApprovalAuditLogger,
   deriveQuickApprovalRuleDraft,
@@ -828,10 +829,7 @@ describe('P7.5 SettingsStore, PatchbayCore auto-allow/audit & RemotePolicyGuard'
 })
 
 describe('P7.5 UI & CSS wiring invariants', () => {
-  const chatPaneSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
-    'utf8'
-  )
+  const chatPaneSrc = readChatPaneSource()
   const settingsSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/settings/AgentSettingsTab.tsx'),
     'utf8'

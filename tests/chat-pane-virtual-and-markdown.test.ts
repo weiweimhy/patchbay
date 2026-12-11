@@ -15,6 +15,7 @@ import {
 } from '@renderer/utils/chatPaneHelpers'
 import { CODE_BLOCK_COLLAPSE_LINES, renderSafeMarkdownHtml } from '@renderer/utils/safeMarkdown'
 import { computeScrollTopCompensation, computeVariableVirtualRange } from '@renderer/utils/virtualList'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS hardening', () => {
@@ -326,10 +327,11 @@ describe('P5.4 ChatPane: approval risk grading, payload formatting & UI helpers'
 })
 
 describe('P5.4 ChatPane: structural regressions for performance, safety & layout', () => {
-  const chatPaneSrc = fs.readFileSync(
+  const chatPaneEntrySrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
     'utf8'
   )
+  const chatPaneSrc = readChatPaneSource()
   const virtualHookSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/hooks/useVirtualList.ts'),
     'utf8'
@@ -338,7 +340,7 @@ describe('P5.4 ChatPane: structural regressions for performance, safety & layout
 
   it('isolates TurnElapsedBadge timer, caches ResizeObserver refs & streaming HTML, and eliminates double virtual gap', () => {
     expect(chatPaneSrc).toContain('const TurnElapsedBadge:')
-    const chatPaneBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))
+    const chatPaneBody = chatPaneEntrySrc.slice(chatPaneEntrySrc.indexOf('export const ChatPane:'))
     expect(chatPaneBody).not.toContain('setInterval')
     expect(chatPaneBody).toContain('<TurnElapsedBadge')
     expect(chatPaneBody).toContain('streamingRenderedHtml')

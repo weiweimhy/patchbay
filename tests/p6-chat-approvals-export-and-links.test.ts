@@ -1,7 +1,5 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import {
   computeSafeFence,
   formatSessionMarkdown,
@@ -484,10 +482,7 @@ describe('P6.4 helpers: canResumeSession fatal check, approval pruning, error to
 })
 
 describe('P6.4 structural regressions: ApprovalRowCard, safe deny-all, degraded auto mode & wiring', () => {
-  const chatPaneSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
-    'utf8'
-  )
+  const chatPaneSrc = readChatPaneSource()
   const composerSrc = readPromptComposerSource()
   const stylesSrc = readRendererStyles()
 

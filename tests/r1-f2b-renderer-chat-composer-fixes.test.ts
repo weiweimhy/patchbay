@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import type { ChatMessage, PendingApproval, Session, SessionRuntimeState } from '@shared/types'
 import {
   clearSessionAttachmentPreviewCache,
@@ -768,7 +768,7 @@ describe('R1.F2b: Component regression guards (RV-062, RV-063, RV-064, RV-065, R
   it('RV-064, RV-065, RV-066, RV-067, RV-070: SideChatDrawer, SwitchEngineModal, ChatPane & remoteHostStore wiring guards', () => {
     const sideDrawerSrc = readRepoFile('src/renderer/components/SideChatDrawer.tsx')
     const switchModalSrc = readRepoFile('src/renderer/components/SwitchEngineModal.tsx')
-    const chatPaneSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
+    const chatPaneSrc = readChatPaneSource()
     const remoteHostStoreSrc = readRepoFile('src/renderer/stores/remoteHostStore.ts')
 
     // RV-064 SideChatDrawer epoch & lock + keyed mount

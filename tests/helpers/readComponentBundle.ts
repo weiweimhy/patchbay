@@ -29,3 +29,10 @@ export function readPromptComposerSource(): string {
     'src/renderer/components/composer'
   )
 }
+
+export function readChatPaneSource(): string {
+  return readComponentBundle(
+    'src/renderer/components/ChatPane.tsx',
+    'src/renderer/components/chat'
+  )
+}

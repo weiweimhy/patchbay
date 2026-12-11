@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import type { EventEnvelope, UnifiedEvent } from '@shared/events'
 import {
   AgyAcpAdapter,
@@ -867,10 +868,7 @@ describe('P8.3 Agy ACP Deep Protocol, Host MCP Timeout & Shared Approval / Nativ
     ])
 
     // Structural check on shared ApprovalRowCard & ToolCallItemView UI
-    const chatPaneSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
-      'utf8'
-    )
+    const chatPaneSrc = readChatPaneSource()
     const stylesSrc = readRendererStyles()
     expect(chatPaneSrc).toContain('approval-escalation-reason')
     expect(chatPaneSrc).toContain('approval-diff-box')
