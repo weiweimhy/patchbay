@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`待启动阶段 G（全仓架构治理、性能优化与上帝文件拆分，共 19 个垂直切片；前置 G0 [PLAN] [CHECKPOINT]）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
-- **最新交接与治理基线**：[handoff/R.FINAL-release-readiness-freeze.md](handoff/R.FINAL-release-readiness-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
-- **下一步直接执行**：启动 `G0 [PLAN] [CHECKPOINT]` 冻结阶段 G 授权边界（`H3` 轻量 ESLint `devDependencies`、`M4` SQLite `usage_records` 索引、`H2` 依赖归位与 `H1` 分包策略），人工拍板后按 `G1.1` → `G.FINAL` 分批自动推进（中途于 `G1.4` / `G2.5` / `G3.4` / `G.FINAL` 停机抽检）。
+- **当前阶段**：`阶段 G（全仓架构治理、性能优化与上帝文件拆分，1 / 19；G0 [PLAN] [CHECKPOINT] 已冻结待人工拍板）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
+- **最新交接与治理基线**：[handoff/G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
+- **下一步直接执行**：人工审阅 [handoff/G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md) 并拍板 4 项冻结决策（`H3` 轻量 ESLint `devDependencies`、`M4` SQLite `usage_records` 索引、`H2` 19 包依赖归位与 `H1` Vite 分包策略）后，直接推进 `G1.1` → `G.FINAL`（中途于 `G1.4` / `G2.5` / `G3.4` / `G.FINAL` 停机抽检）。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -38,7 +38,7 @@
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 24 / 24 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
-| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 0 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
+| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 1 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
 
 ---
 
@@ -48,7 +48,7 @@
 
 ### G：全仓架构治理、性能优化与上帝文件拆分 *(前置 `G0 [PLAN]` 冻结 ESLint 依赖与 `usage_records` 索引授权；严守 `codex/generated/` 只读与 `src/core/` 零 `electron`)*
 
-- [ ] **G0** [PLAN] [CHECKPOINT] 冻结阶段 G 授权边界与技术契约（核定 H3 轻量 ESLint `devDependencies` 清单与规则集、M4 `usage_records(created_at DESC)` 无损索引迁移、H2 19 个纯前端依赖归位与 H1 Vite 分包方案） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck`
+- [x] **G0** [PLAN] [CHECKPOINT] 冻结阶段 G 授权边界与技术契约（核定 H3 轻量 ESLint `devDependencies` 清单与规则集、M4 `usage_records(created_at DESC)` 无损索引迁移、H2 19 个纯前端依赖归位与 H1 Vite 分包方案） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck` | Handoff: [G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md)
 - [ ] **G1.1** 速赢 1：将 `package.json` 中 19 个纯前端包移至 `devDependencies`（瘦身 `app.asar` ~45 MB），清理全仓 20 处死变量/死参数/死导入并在双 tsconfig 开启 `noUnusedLocals`/`noUnusedParameters`，实测 `pack:dir` 产物 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **G1.2** 速赢 2：为低频重弹窗、`MobilePwaShell`、`DetachedWorkbenchShell`、`CodeMirrorDiffView`、`TerminalPanel` 接入 `React.lazy` + Vite `manualChunks` 打破 5.48 MB 单体 JS；改造 13 处 Zustand 无 selector 全量订阅 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **G1.3** 速赢 3a：跨文件重复工具函数收口（双端配对码 6 函数统一至 `src/shared/pairing.ts` 与 `pairingClient.ts`，新建 `runtimeGuards.ts`、`browserStorage.ts` 与统一 `hasBlockingModalOpen()` 并清理双份 helper） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
