@@ -3,20 +3,20 @@
 > 本文档作为项目路线图唯一入口与 `roadmap-runner` 自动调度清单，遵循三层文档解耦规范：
 > - 全局契约：[architecture.md](architecture.md)
 > - 默认验证命令：`npm run typecheck && npm run test:run`
-> - 模块施工图：[docs/specs/](specs/01-背景与需求边界.md) · 阶段交接：[docs/handoff/](handoff/P9.5-review-annotations-search-and-p9-closure.md) · 审查台账：[docs/reviews/release-review-ledger.md](reviews/release-review-ledger.md)
+> - 模块施工图：[docs/specs/](specs/01-背景与需求边界.md) · 阶段交接：[docs/handoff/](handoff/R.FINAL-release-readiness-freeze.md) · 治理分析：[代码体检与优化清单](reviews/代码体检与优化清单.md) · [上帝文件分析与拆分方案](reviews/上帝文件分析与拆分方案.md)
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`阶段 R 已完成收口停机（R.FINAL [CHECKPOINT] 已冻结定稿，自动队列全部清零）`（Round 1–2 共闭环 80 项阻断/高影响缺陷：`12/12 P0`、`57/57 P1-Core`、`11/11 P1-NonCore`，剩余 15 项 `P2` 均已登记已知局限；`R.FINAL` 全量终验与 `pack:dir` 100% 全绿，报告已冻结为 `READY_FOR_RELEASE`）
-- **最新交接与增量基线**：[handoff/R.FINAL-release-readiness-freeze.md](handoff/R.FINAL-release-readiness-freeze.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [reviews/release-review-ledger.md](reviews/release-review-ledger.md)。
-- **下一步直接执行**：人工审阅 [reviews/release-readiness-report.md](reviews/release-readiness-report.md) 并按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 完成 `M-R.FINAL` 最终实机签收（运行 `npm run dist:win` 与 `npm run checksums:win` 并在干净 Windows 环境抽检安装包与双引擎主链路），确认无误后打 Tag 正式发版。
+- **当前阶段**：`待启动阶段 G（全仓架构治理、性能优化与上帝文件拆分，共 19 个垂直切片；前置 G0 [PLAN] [CHECKPOINT]）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
+- **最新交接与治理基线**：[handoff/R.FINAL-release-readiness-freeze.md](handoff/R.FINAL-release-readiness-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
+- **下一步直接执行**：启动 `G0 [PLAN] [CHECKPOINT]` 冻结阶段 G 授权边界（`H3` 轻量 ESLint `devDependencies`、`M4` SQLite `usage_records` 索引、`H2` 依赖归位与 `H1` 分包策略），人工拍板后按 `G1.1` → `G.FINAL` 分批自动推进（中途于 `G1.4` / `G2.5` / `G3.4` / `G.FINAL` 停机抽检）。
 
 ## 细分专题索引（`docs/roadmap/`）
 
 | 细分文档 | 职责与内容 |
 |---|---|
-| [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）与 `P0`–`P7` 共 60 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
-| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测完成 10 项，待核验 6 项；独立于自动队列） |
+| [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）、`P0`–`P9` 与 `R` 共 97 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
+| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测完成 10 项，待核验 8 项；独立于自动队列） |
 | [03-核心痛点与任务对照.md](roadmap/03-核心痛点与任务对照.md) | 立项 15 项核心痛点与各里程碑/施工图模块落点对照矩阵 |
 | [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) | `v0.2.0` / `P10` 候选方向（Worktree 托管、多目录项目、FTS5 等，不进入当前自动队列） |
 
@@ -38,58 +38,35 @@
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 24 / 24 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
+| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 0 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
 
 ---
 
 ## 二、活跃可执行阶段队列（`roadmap-runner` 兼容格式）
 
-> 已闭环的立项与 `P0`–`P7`（60 项 `- [x]`）已完整迁移至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)；以下仅保留待自动推进的活跃队列，细化任务与验收口径统一见同行 `Spec:` 施工图。
+> 已闭环的立项、`P0`–`P9` 与 `R`（共 97 项 `- [x]`）已完整迁移至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)；以下仅保留待自动推进的活跃队列，细化任务、明确不拆清单与验收口径统一见同行 `Spec:` 施工图。
 
-### P8：双引擎（Agy & Codex）协议深化、兼容加固与底层防坑 *(零新依赖 / 零 Schema 变更 / 严守 `codex/generated/` 只读)*
+### G：全仓架构治理、性能优化与上帝文件拆分 *(前置 `G0 [PLAN]` 冻结 ESLint 依赖与 `usage_records` 索引授权；严守 `codex/generated/` 只读与 `src/core/` 零 `electron`)*
 
-- [x] **P8.1** Codex `0.175` 兼容加固与服务端交互补全（去 `-c` 迁移 `config` 注入、权限/问答/网络审批、`serverRequest/resolved` 清理与 `CodexErrorInfo`/`model/rerouted` 映射） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.1-codex-0175-compat-and-requests.md)
-- [x] **P8.2** 双引擎免会话配额直连、`agy` 错误分类与 `≤ 20%` 低水位预警（`AgyQuotaService` + Codex `account/rateLimits/read` 多组限额、`rate-limit-5h`/`-32002` 分类与胶囊/报表接入） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.2-dual-quota-and-agy-errors.md)
-- [x] **P8.3** `agy acp` 协议深挖与双引擎共享审批/异步分叉底座（`autoReview`/多 Hunk 预览、按模型思考档持久化、宿主 MCP 超时告警、原生 `session/fork` 与共享审批 UI） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.3-agy-acp-deep-protocol-and-shared-approvals.md)
-- [x] **P8.4** Codex 协议深化与双引擎审阅/分叉/速度档对齐（Guardian `autoApprovalReview` 与 `fileChange/patchUpdated` 防御解析、原生 `thread/fork` 含 `lastTurnId`、`serviceTiers` 与 `reasoningSummary`） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.4-codex-deep-protocol-and-tiers.md)
-- [x] **P8.5** 工作台高频微调（终端 OSC 实时标题、设置页 `Ctrl+F` 聚焦高亮、超大非图片文件降级路径引用、运行中切模型提示、只读 CSV 表格 500 行分页与 Markdown 视图偏好记忆） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.5-workbench-micro-polish.md)
-- [x] **P8.6a** 对话流审阅体验四项打磨（Steer 分段与压缩期排队、冷启动 24h 中断会话恢复横幅、已完成/失败回合过程折叠保 `Ctrl+F` 展开、中止回合异步基线保 Diff 加固） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.6a-chat-review-polish.md)
-- [x] **P8.6b** [CHECKPOINT] Git/Windows 底层防坑、200 行变更分页、单坏文件容错与 P8 回归收口（防 `gc` 锁仓、GB18030 解码、大小写改名回撤护栏、`SessionMessageStore` 降级与原子写） | Spec: [12-P8-双引擎协议深化与工作台微调施工图.md](specs/12-P8-双引擎协议深化与工作台微调施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P8.6b-dual-engine-protocol-and-p8-closure.md)
-
-### P9：审阅批注闭环、跨会话全局检索与工作台效率守护 *(零新依赖 / 零 Schema 变更)*
-
-- [x] **P9.1** CM6 Diff 行内审阅批注闭环（含独立审阅窗跨窗同步回发）、5MB 有界图片与 SVG 双态 Diff 对比及变更列表测试文件筛选 | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.1-diff-review-comments-and-image-diff.md)
-- [x] **P9.2a** 跨会话全局全文搜索与最近搜索历史弹窗（零 Schema 内存 LRU 有界 `SessionSearchService`、排除侧聊碎片、`Ctrl+Shift+F` 直跳轮次） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.2a-global-session-search.md)
-- [x] **P9.2b** 左栏总控流增强：单层分组置顶、会话 Snooze 自动唤醒与 `Ctrl+Shift+Enter` Send & Move On | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.2b-sidebar-pin-snooze-and-move-on.md)
-- [x] **P9.3** 输入编排深化与剪贴板加固（Prompt 暂存箱 Stash、追问队列单条切模型/保附件/斜杠分流、一键「压缩并发送」、图文混贴与 Markdown 表格复制加固） | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.3-composer-stash-queue-and-clipboard.md)
-- [x] **P9.4** 侧聊整段回引（复用 `ChatQuoteItem`）、Always-on Skill 常驻模式（兼容 `/` 与 `$`）与既有 Context 浮层单轮/累计拆解联动 | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.4-sidechat-always-on-skill-and-context.md)
-- [x] **P9.5** [CHECKPOINT] 远程防休眠守护（`PowerAwakeGuard`）、远端新设备安全告警与强杀 Force Stop、零凭证 Patchbay Doctor 自检面板及 P9 回归收口 | Spec: [13-P9-审阅批注闭环与工作台效率升级施工图.md](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/P9.5-review-annotations-search-and-p9-closure.md)
-
-### R：发布前全量代码审查、缺陷修复与收敛闭环 *(8 维度全仓审计 P0–P9，未达标自动循环，上限 4 轮)*
-
-- [x] **R1.1** Round 1 全仓审查 1/7：只读审计 `src/shared/`、`src/main/`、`src/preload/`、打包配置、CI 与 `scripts/` 并写入台账 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.1-shared-main-preload-build-audit.md)
-- [x] **R1.2** Round 1 全仓审查 2/7：只读审计 `src/core/` 引擎协议适配（不含 `codex/generated/`）、会话编排、SQLite 持久化与备份/导入模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.2-core-adapters-orchestration-db-audit.md)
-- [x] **R1.3** Round 1 全仓审查 3/7：只读审计 `src/core/` Diff/VCS、远端安全网关、审批规则与插件/文件/终端/压缩导出模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.3-core-diff-vcs-gateway-plugins-audit.md)
-- [x] **R1.4** Round 1 全仓审查 4/7：只读审计 `src/renderer/` 壳层、IPC/WS 传输、Zustand Stores、Hooks、左栏与全局交互原语 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.4-renderer-shell-transport-stores-sidebar-audit.md)
-- [x] **R1.5** Round 1 全仓审查 5/7：只读审计 `src/renderer/` 对话中栏、输入编排、追问队列、Workflow、切引擎、流式渲染与 Markdown 链接模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.5-renderer-chat-composer-streaming-audit.md)
-- [x] **R1.6** Round 1 全仓审查 6/7：只读审计 `src/renderer/` 右侧独立工作台、CM6 内联 Diff、VCS 与持久化终端模块 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.6-renderer-workbench-diff-vcs-terminal-audit.md)
-- [x] **R1.7** Round 1 全仓审查 7/7：只读审计 `src/renderer/` 设置/插件/报表/导入/远端弹窗、移动端 PWA、CSS 冲突与 `tests/` 覆盖盲区 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck` | [交接](handoff/R1.7-renderer-modals-mobile-css-tests-audit.md)
-- [x] **R1.8** Round 1 台账去重定级、执行 `npm run pack:dir` 校验原生模块完整性并核对后续修复队列 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run build` | [交接](handoff/R1.8-ledger-triage-pack-dir-and-fix-plan.md)
-- [x] **R1.F1** Round 1 缺陷修复 1a（Main/Shared/Plugin/IDE/Terminal 10 项：`RV-001`–`RV-007`、`RV-035`、`RV-042`、`RV-045`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1-main-shared-plugin-ide-terminal-fixes.md)
-- [x] **R1.F1b** Round 1 缺陷修复 1b（Core 双引擎适配/Stdio/MCP/探测与导入 9 项：`RV-012`–`RV-015`、`RV-019`、`RV-020`、`RV-025`–`RV-027`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1b-core-adapters-mcp-probe-import-fixes.md)
-- [x] **R1.F1c** Round 1 缺陷修复 1c（Core `PatchbayCore`/看门狗/备份还原/TTL 10 项：`RV-011`、`RV-016`–`RV-018`、`RV-021`–`RV-024`、`RV-028`、`RV-043`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1c-core-lifecycle-watchdog-backup-ttl-fixes.md)
-- [x] **R1.F1d** Round 1 缺陷修复 1d（Core 远端网关/Diff/VCS/附件路径与安全测试守卫 10 项：`RV-033`、`RV-034`、`RV-036`–`RV-041`、`RV-044`、`RV-090`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F1d-core-gateway-diff-vcs-and-security-tests.md)
-- [x] **R1.F2** Round 1 缺陷修复 2a（Renderer 壳层/传输/Store/快捷键 6 项核心 `RV-048`–`RV-053` 与顺手 `RV-054`–`RV-055`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F2-renderer-shell-transport-stores-shortcuts-fixes.md)
-- [x] **R1.F2b** Round 1 缺陷修复 2b（Renderer 对话中栏/输入编排/队列/侧聊 10 项核心 `RV-058`–`RV-067` 与顺手 `RV-068`–`RV-071`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F2b-renderer-chat-composer-queue-sidechat-fixes.md)
-- [x] **R1.F3** Round 1 缺陷修复 3a（Renderer 右栏工作台/CM6 Diff/VCS/终端 7 项核心 `RV-074`–`RV-080` 与顺手 `RV-081`–`RV-082`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F3-renderer-workbench-diff-vcs-terminal-fixes.md)
-- [x] **R1.F3b** Round 1 缺陷修复 3b（Renderer 弹窗/插件/远端/移动端/CSS 6 项核心 `RV-084`–`RV-089` 与顺手 `RV-091`–`RV-093`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.F3b-renderer-modals-mobile-css-fixes.md)
-- [x] **R1.V1** Round 1 独立复审 1/2：对抗式复核 Main/Shared/Core/工程层全部 `fixed-pending-verify` 修复与调用方回归 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run` | [交接](handoff/R1.V1-backend-security-core-verification.md)
-- [x] **R1.V2** Round 1 独立复审 2/2：对抗式复核 Renderer/移动端/样式层全部 `fixed-pending-verify` 修复与跨面板回归 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run` | [交接](handoff/R1.V2-renderer-mobile-css-verification.md)
-- [x] **R1.G** Round 1 发布门禁总评与自动循环调度：核算 5 大发布标准与 `pack:dir`，达标放行 `R.FINAL`，未达标在 `R.FINAL` 前动态追加下一轮循环（上限 4 轮） | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R1.G-round1-gate-and-round2-dispatch.md)
-- [x] **R2.F1** Round 2 定向修复（Core/Main/工程层）：清零台账剩余 open 的 P0 与 P1-Core 缺陷（`RV-011`、`RV-012`、`RV-033`、`RV-022`、`RV-095`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R2.F1-core-security-restore-fixes.md)
-- [x] **R2.F2** Round 2 定向修复（Renderer/移动端/样式层）：清零台账剩余 open 的 P1-Core 缺陷（`RV-088`）并补回归单测 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R2.F2-renderer-mobile-storage-key-fix.md)
-- [x] **R2.V1** Round 2 独立对抗复审：核验全部 `fixed-pending-verify` 修复提交、关联调用方与回归测试并排查新引入隐患 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run` | [交接](handoff/R2.V1-round2-adversarial-verification.md)
-- [x] **R2.G** Round 2 发布门禁总评与循环调度：核算 5 大发布标准与 `pack:dir`，达标放行至 `R.FINAL`，未达标则追加下一轮（满 4 轮熔断阻塞） | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R2.G-round2-gate-ready-for-release.md)
-- [x] **R.FINAL** [CHECKPOINT] 发布就绪收口：冻结 `docs/reviews/release-readiness-report.md`、执行全量构建与 `pack:dir` 终验并停机等待最终发版签收 | Spec: [11-发布前全量代码审查与收敛施工图.md](specs/11-发布前全量代码审查与收敛施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | [交接](handoff/R.FINAL-release-readiness-freeze.md)
+- [ ] **G0** [PLAN] [CHECKPOINT] 冻结阶段 G 授权边界与技术契约（核定 H3 轻量 ESLint `devDependencies` 清单与规则集、M4 `usage_records(created_at DESC)` 无损索引迁移、H2 19 个纯前端依赖归位与 H1 Vite 分包方案） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck`
+- [ ] **G1.1** 速赢 1：将 `package.json` 中 19 个纯前端包移至 `devDependencies`（瘦身 `app.asar` ~45 MB），清理全仓 20 处死变量/死参数/死导入并在双 tsconfig 开启 `noUnusedLocals`/`noUnusedParameters`，实测 `pack:dir` 产物 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G1.2** 速赢 2：为低频重弹窗、`MobilePwaShell`、`DetachedWorkbenchShell`、`CodeMirrorDiffView`、`TerminalPanel` 接入 `React.lazy` + Vite `manualChunks` 打破 5.48 MB 单体 JS；改造 13 处 Zustand 无 selector 全量订阅 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G1.3** 速赢 3a：跨文件重复工具函数收口（双端配对码 6 函数统一至 `src/shared/pairing.ts` 与 `pairingClient.ts`，新建 `runtimeGuards.ts`、`browserStorage.ts` 与统一 `hasBlockingModalOpen()` 并清理双份 helper） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G1.4** [CHECKPOINT] 速赢 3b：按 `G0` 批准清单接入轻量 ESLint（`react-hooks/rules-of-hooks`、`react-hooks/exhaustive-deps`、`@typescript-eslint/no-floating-promises`），注册 `npm run lint` 并清零阻断报错，停机验收速赢成果 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G2.1** Batch 1a：拆分 `RightWorkbench.tsx`（4,404 → ~1,300 行）至 `workbench/`（`VirtualizedFileTree`、`ReadOnlyCodePreview`、`WorkbenchTabBar`、`useWorkbenchSync`），保持与活跃会话解耦及入口兼容 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G2.2** Batch 1b：拆分 `GlobalPluginDock.tsx`（迁出 `plugins/PluginWebviewSlot.tsx`）与双引擎 Adapter 纯映射/解析函数（`codex/codexEventMappers.ts`、`agy/agyPayloadParsers.ts`，不动协议类主干且严禁触碰 `codex/generated/`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G2.3** Batch 2a：拆分 `SettingsModal.tsx`（4,871 → ~500 行）至 `settings/`（引入 `SettingsDraftContext` 消除 90 个顶层 `useState` + 拆出 6 个 Tab 组件，保留 `Ctrl+F` 与脏保护并修 `L3969` `key={index}`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G2.4** Batch 2b：拆分 `LeftSidebar.tsx`（5,022 → ~800 行）至 `sidebar/`（`SidebarFilterBar`、`SessionRow` 含 `React.memo`、`ProjectNode`、`ProjectGroupSection`、`InlineRenameInput` + 拖拽/右键/批量 3 个 Hook） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G2.5** [CHECKPOINT] Batch 2c：轻拆 `VcsPanel.tsx`（`vcs/VcsChangesSection`、`VcsHistorySection`）与 `CodeMirrorDiffView.tsx`（`diff/cmDiffWidgets`、`cmDiffAnnotations`、`DiffAnnotationPopover`、`DiffToolbarHeader`），停机抽检 Batch 1–2 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G3.1** Batch 3a：拆分 `PromptComposer.tsx`（4,889 → ~1,000 行）至 `composer/`（`ComposerTokenSpeedCap`、`ComposerAttachmentBar`、`ComposerQueueStashBar`、`ComposerToolbar` + `useComposerCompletions`、`useComposerDraft`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G3.2** Batch 3b（ChatPane Phase A）：零行为改写搬移 `ChatPane.tsx` 前 2,017 行内联子组件至 `chat/`（`ApprovalRowCard`、`ToolCallItemView`、`ToolCallsFold`、`ThinkingFold`、`MessageAttachmentsGallery`、`ChatMessageCard` 并修 `L1888` `key={index}`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G3.3** Batch 3c（ChatPane Phase B）：拆离 `ChatPane.tsx` 6 个独立 UI 区块至 `chat/`（`ChatHeaderBar`、`ChatEmptyState`、`ChatSearchBar`、`ChatApprovalBanner`、`ChatSubagentPanel`、`ChatImageLightbox` 并修 `L8207` `key={index}`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G3.4** [CHECKPOINT] Batch 3d（ChatPane Phase C）：收敛 `ChatPane.tsx` 336 个 Hooks 为 5 个领域 Hook（`useChatScrollAndVirtualizer`、`useChatStreamingRender`、`useChatApprovalFlow`、`useChatMessageActions`、`useChatShortcuts`），主壳收敛至 ~1,200 行并停机抽检 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G4.1** Batch 4a：`PatchbayCore.ts` 内部协作者抽离 1/2——拆出 `TurnExecutionService.ts` 与 `ApprovalPolicyService.ts`（134 个 `public` 方法签名、单调 `seq` 与零 `electron` 依赖零变动） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G4.2** Batch 4b：`PatchbayCore.ts` 内部协作者抽离 2/2——拆出 `SessionLifecycleService.ts` 与 `SessionDiffCoordinator.ts`，`PatchbayCore.ts` 收敛至 ~1,400 行薄门面 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G5.1** 主进程热路径同步 IO 异步化（M3）：将 `FileTreeService`、`DataBackupService`、`CliHistoryImportService`、`TtlCleanupService` 遍历/归档/清理路径及 4 处 `execFileSync` 异步化（保护 `DiffService` 短原子事务边界） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G5.2** SQLite 索引与代码卫生收口（M4 + L1 + L2）：按 `G0` 授权追加 `idx_usage_records_created_at` 并用 `EXPLAIN QUERY PLAN` 验证；核心非预期持久化/回调异常接入节流 `DiagnosticLogger`；清理剩余移动端 `key={index}` 与核心边界 `as unknown as` | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [ ] **G.FINAL** [CHECKPOINT] 阶段 G 终验与治理收口：实测全仓文件行数、分包体积、`pack:dir` 降幅与静态防线，冻结 `docs/reviews/governance-closure-report.md` 并停机等待最终验收签收（详见 `M-G.1`/`M-G.2`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 
 ---
 

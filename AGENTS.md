@@ -73,5 +73,6 @@
 | 规划或执行 P8 双引擎协议深化、兼容加固与底层防坑 | [docs/specs/12-P8-双引擎协议深化与工作台微调施工图.md](docs/specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | 规划或执行 P9 审阅批注闭环、跨会话检索与效率守护 | [docs/specs/13-P9-审阅批注闭环与工作台效率升级施工图.md](docs/specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | 执行发布前全量代码审查、台账修复与收敛闭环（阶段 R） | [docs/specs/11-发布前全量代码审查与收敛施工图.md](docs/specs/11-发布前全量代码审查与收敛施工图.md) |
+| 规划或执行阶段 G 全仓架构治理、性能优化与上帝文件拆分 | [docs/specs/14-G-架构治理与性能重构施工图.md](docs/specs/14-G-架构治理与性能重构施工图.md) · [代码体检与优化清单](docs/reviews/代码体检与优化清单.md) · [上帝文件分析与拆分方案](docs/reviews/上帝文件分析与拆分方案.md) |
 | 查看当前发布审查缺陷台账与收敛进度 | [docs/reviews/release-review-ledger.md](docs/reviews/release-review-ledger.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/P7.8-multi-window-and-p7-closure.md](docs/handoff/P7.8-multi-window-and-p7-closure.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/R.FINAL-release-readiness-freeze.md](docs/handoff/R.FINAL-release-readiness-freeze.md) |
