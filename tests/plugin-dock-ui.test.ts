@@ -386,6 +386,14 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
       path.resolve(__dirname, '../src/renderer/components/GlobalPluginDock.tsx'),
       'utf8'
     )
+    const slotSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/plugins/PluginWebviewSlot.tsx'),
+      'utf8'
+    )
+    const manageModalSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/plugins/PluginManageModal.tsx'),
+      'utf8'
+    )
     const storeSource = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/stores/pluginDockStore.ts'),
       'utf8'
@@ -399,6 +407,8 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
       src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
 
     const dockCode = stripComments(dockSource)
+    const slotCode = stripComments(slotSource)
+    const manageModalCode = stripComments(manageModalSource)
     const storeCode = stripComments(storeSource)
     const factoryCode = stripComments(factorySource)
 
@@ -424,18 +434,23 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
     ]
     for (const token of forbiddenTokens) {
       expect(dockCode, `GlobalPluginDock.tsx must not reference ${token}`).not.toContain(token)
+      expect(slotCode, `PluginWebviewSlot.tsx must not reference ${token}`).not.toContain(token)
+      expect(manageModalCode, `PluginManageModal.tsx must not reference ${token}`).not.toContain(token)
       expect(storeCode, `pluginDockStore.ts must not reference ${token}`).not.toContain(token)
       expect(factoryCode, `pluginDockStoreFactory.ts must not reference ${token}`).not.toContain(
         token
       )
     }
 
-    // Security invariant: GlobalPluginDock <webview> passes partition & safe webpreferences, never preload/enabled nodeIntegration
-    expect(dockCode).toContain('partition={state.partition}')
-    expect(dockCode).toContain('src={state.resolvedEntryUrl}')
-    expect(dockCode).toContain(
+    // Security invariant: PluginWebviewSlot <webview> passes partition & safe webpreferences, never preload/enabled nodeIntegration
+    expect(slotCode).toContain('partition={state.partition}')
+    expect(slotCode).toContain('src={state.resolvedEntryUrl}')
+    expect(slotCode).toContain(
       'webpreferences="contextIsolation=yes,sandbox=yes,nodeIntegration=no,webSecurity=yes"'
     )
+    expect(slotCode).not.toMatch(/nodeIntegration\s*=\s*(yes|true|1)/i)
+    expect(slotCode).not.toMatch(/\bpreload\s*=/i)
+    expect(slotCode).not.toMatch(/\ballowpopups\b/i)
     expect(dockCode).not.toMatch(/nodeIntegration\s*=\s*(yes|true|1)/i)
     expect(dockCode).not.toMatch(/\bpreload\s*=/i)
     expect(dockCode).not.toMatch(/\ballowpopups\b/i)

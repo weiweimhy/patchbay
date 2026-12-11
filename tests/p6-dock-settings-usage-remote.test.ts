@@ -403,7 +403,7 @@ describe('P6.8 GlobalPluginDock, Settings, Gateway, Usage & RemoteHost Hardening
 
     it('wires semantic initialFocusRef across all 5 modals and prevents focus landing on close X', () => {
       for (const file of [
-        'GlobalPluginDock.tsx',
+        'plugins/PluginManageModal.tsx',
         'SettingsModal.tsx',
         'OnboardingWizardModal.tsx',
         'RemoteHostConnectView.tsx',

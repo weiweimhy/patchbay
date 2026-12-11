@@ -88,13 +88,13 @@ describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fix
     })
 
     it('guards GlobalPluginDock manage modal actions with sync lock, error handling, and dirty check on wake', () => {
-      const dockSrc = readFile('src/renderer/components/GlobalPluginDock.tsx')
-      expect(dockSrc).toContain('actionInFlightRef')
-      expect(dockSrc).toContain('handleWakePlugin')
-      expect(dockSrc).toContain('handleRowAction')
-      expect(dockSrc).toContain('setIdleSaving')
+      const manageModalSrc = readFile('src/renderer/components/plugins/PluginManageModal.tsx')
+      expect(manageModalSrc).toContain('actionInFlightRef')
+      expect(manageModalSrc).toContain('handleWakePlugin')
+      expect(manageModalSrc).toContain('handleRowAction')
+      expect(manageModalSrc).toContain('setIdleSaving')
       // Wake button must go through handleWakePlugin (which checks isFormDirty) instead of raw onClose()
-      expect(dockSrc).toContain('onClick={() => void handleWakePlugin(plugin.id)}')
+      expect(manageModalSrc).toContain('onClick={() => void handleWakePlugin(plugin.id)}')
     })
   })
 

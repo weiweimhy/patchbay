@@ -266,6 +266,14 @@ describe('P5.8a UI & CSS wiring invariants', () => {
     path.resolve(__dirname, '../src/renderer/components/GlobalPluginDock.tsx'),
     'utf8'
   )
+  const pluginSlotSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/plugins/PluginWebviewSlot.tsx'),
+    'utf8'
+  )
+  const pluginManageSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/plugins/PluginManageModal.tsx'),
+    'utf8'
+  )
   const settingsSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/SettingsModal.tsx'),
     'utf8'
@@ -278,11 +286,11 @@ describe('P5.8a UI & CSS wiring invariants', () => {
 
   it('wires GlobalPluginDock status feedback, crash remount, ModalShell, confirmAction & anti-flash bg', () => {
     expect(dockSrc).toContain('const [webviewStatusById, setWebviewStatusById]')
-    expect(dockSrc).toContain('remountNonce')
-    expect(dockSrc).toContain("el.addEventListener('did-navigate'")
-    expect(dockSrc).toContain("el.addEventListener('did-navigate-in-page'")
-    expect(dockSrc).toContain('<ModalShell')
-    expect(dockSrc).toContain('confirmAction(')
+    expect(pluginSlotSrc).toContain('remountNonce')
+    expect(pluginSlotSrc).toContain("el.addEventListener('did-navigate'")
+    expect(pluginSlotSrc).toContain("el.addEventListener('did-navigate-in-page'")
+    expect(pluginManageSrc).toContain('<ModalShell')
+    expect(pluginManageSrc).toContain('confirmAction(')
     expect(dockSrc).toContain('plugin-unpinned-popover')
     expect(dockSrc).toContain('onDoubleClick={() => void setWidth(PLUGIN_DOCK_DEFAULT_WIDTH, true)}')
 
