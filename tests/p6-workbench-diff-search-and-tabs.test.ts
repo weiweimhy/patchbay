@@ -527,6 +527,14 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
       path.resolve('src/renderer/components/CodeMirrorDiffView.tsx'),
       'utf8'
     )
+    const diffWidgetsSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/diff/cmDiffWidgets.ts'),
+      'utf8'
+    )
+    const diffChromeSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/diff/DiffReviewChrome.tsx'),
+      'utf8'
+    )
     const findBarSrc = fs.readFileSync(
       path.resolve('src/renderer/components/CodeMirrorFindBar.tsx'),
       'utf8'
@@ -548,10 +556,10 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
       )
       // Binary diff skips CM6 mount and shows binary card + pure EOL/BOM banner + collapseUnchanged
       expect(diffViewSrc).toContain('const shouldSkipEditor = isContentOmitted || isBinary')
-      expect(diffViewSrc).toContain('仅换行符（CRLF ↔ LF）或 UTF-8 BOM 变更')
-      expect(diffViewSrc).toContain('collapseUnchanged: { margin: 3, minSize: 4 }')
+      expect(diffChromeSrc).toContain('仅换行符（CRLF ↔ LF）或 UTF-8 BOM 变更')
+      expect(diffWidgetsSrc).toContain('collapseUnchanged: { margin: 3, minSize: 4 }')
       expect(diffViewSrc).toContain('EditorView.lineWrapping')
-      expect(diffViewSrc).toContain("activeHunkIndex >= 0 ? activeHunkIndex + 1 : '—'")
+      expect(diffChromeSrc).toContain("activeHunkIndex >= 0 ? activeHunkIndex + 1 : '—'")
       // Truncated preview banner corrected
       expect(previewSrc).toContain('已截断至前部内容（当前显示 {file.lineCount} 行）')
       // Built-in top-level sections pinned separately from secondary Diff/Preview multi-tab bar

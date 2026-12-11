@@ -511,16 +511,19 @@ describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
     const readNormalized = (relPath: string): string =>
       fs.readFileSync(path.resolve(__dirname, relPath), 'utf8').replace(/\r\n/g, '\n')
     const vcsPanelSrc = readNormalized('../src/renderer/components/VcsPanel.tsx')
+    const vcsChangesSrc = readNormalized('../src/renderer/components/vcs/VcsChangesSection.tsx')
+    const vcsHistorySrc = readNormalized('../src/renderer/components/vcs/VcsHistorySection.tsx')
     const terminalPanelSrc = readNormalized('../src/renderer/components/TerminalPanel.tsx')
     const stylesCss = readRendererStyles()
 
     it('enforces P6.7 VCS invariants: no history auto-lock effect, SVN confirmAction, exact path match & narrow Blame CSS', () => {
       expect(vcsPanelSrc).not.toContain('if (state?.vcsFileHistory)')
+      expect(vcsHistorySrc).not.toContain('if (state?.vcsFileHistory)')
       expect(vcsPanelSrc).toContain('确认 SVN 提交至远程仓库')
       expect(vcsPanelSrc).toContain('findExactCommitDiffForPath(')
-      expect(vcsPanelSrc).toContain('isUncommittedBlameRev(')
-      expect(vcsPanelSrc).toContain('vcs-hidden-selected-banner')
-      expect(vcsPanelSrc).toContain('vcs-protected-icon')
+      expect(vcsHistorySrc).toContain('isUncommittedBlameRev(')
+      expect(vcsChangesSrc).toContain('vcs-hidden-selected-banner')
+      expect(vcsChangesSrc).toContain('vcs-protected-icon')
 
       expect(stylesCss).toContain('.vcs-blame-meta-sticky')
       expect(stylesCss).toContain('width: max-content;')

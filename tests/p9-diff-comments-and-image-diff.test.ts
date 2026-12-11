@@ -552,10 +552,20 @@ describe('P9.1 Bounded 5MB Image Diff & SVG Dual-Mode Security', () => {
       path.resolve(__dirname, '../src/renderer/components/CodeMirrorDiffView.tsx'),
       'utf8'
     )
+    const diffFallbackSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/diff/DiffFallbackSurfaces.tsx'),
+      'utf8'
+    )
+    const diffToolbarSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/diff/DiffToolbarHeader.tsx'),
+      'utf8'
+    )
     expect(diffViewSrc).not.toContain('dangerouslySetInnerHTML')
-    expect(diffViewSrc).toContain('view.imageDiff.beforeDataUrl')
-    expect(diffViewSrc).toContain('view.imageDiff.afterDataUrl')
-    expect(diffViewSrc).toContain('svg-diff-mode-switch')
+    expect(diffFallbackSrc).not.toContain('dangerouslySetInnerHTML')
+    expect(diffToolbarSrc).not.toContain('dangerouslySetInnerHTML')
+    expect(diffFallbackSrc).toContain('view.imageDiff.beforeDataUrl')
+    expect(diffFallbackSrc).toContain('view.imageDiff.afterDataUrl')
+    expect(diffToolbarSrc).toContain('svg-diff-mode-switch')
   })
 
   it('short-circuits oversized (>5MB) SVG files in DiffService.getFileDiff before reading disk bytes', async () => {

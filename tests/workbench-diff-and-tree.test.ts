@@ -526,6 +526,10 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       path.resolve('src/renderer/components/CodeMirrorDiffView.tsx'),
       'utf8'
     )
+    const diffChromeSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/diff/DiffReviewChrome.tsx'),
+      'utf8'
+    )
 
     it('preserves remote capability guards, read-only CM6 mode, and ConfirmDialogHost integration', () => {
       expect(rightWorkbenchSrc).toContain('useRemoteCapabilities()')
@@ -541,8 +545,8 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
 
       expect(diffViewSrc).toContain('if (!allowRevert) return')
       expect(diffViewSrc).toContain('if (!allowExternalIde) return')
-      expect(diffViewSrc).toContain('全部接受')
-      expect(diffViewSrc).toContain('全部回撤')
+      expect(diffChromeSrc).toContain('全部接受')
+      expect(diffChromeSrc).toContain('全部回撤')
       expect(diffViewSrc).toContain('confirmAction(')
       expect(diffViewSrc).toContain('originalDocChangeEffect')
       expect(diffViewSrc).toContain('view.contentOmitted')
@@ -551,6 +555,7 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       expect(diffViewSrc).toContain('EditorView.editable.of(false)')
       // Revert All modal must no longer be hand-rolled inline
       expect(diffViewSrc).not.toContain('confirmRevertAll')
+      expect(diffChromeSrc).not.toContain('confirmRevertAll')
     })
   })
 })

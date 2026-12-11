@@ -356,6 +356,10 @@ describe('P7.4 static wiring & zero-regression guards', () => {
     path.resolve(__dirname, '../src/renderer/components/CodeMirrorDiffView.tsx'),
     'utf8'
   )
+  const diffChromeSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/diff/DiffReviewChrome.tsx'),
+    'utf8'
+  )
   const stylesSrc = readRendererStyles()
 
   it('wires Antigravity-style TurnMinimapRail into ChatPane with hover preview, scroll tracking & zero setInterval in ChatPane body', () => {
@@ -380,10 +384,10 @@ describe('P7.4 static wiring & zero-regression guards', () => {
   it('wires external conflict strong revert guard & adopt-disk-as-baseline in CodeMirrorDiffView without breaking existing guards', () => {
     expect(diffViewSrc).toContain('buildDiffRevertAllConfirmOptions(')
     expect(diffViewSrc).toContain('buildAdoptDiskAsBaselineConfirmOptions(')
-    expect(diffViewSrc).toContain('canShowAdoptDiskBaselineAction(')
-    expect(diffViewSrc).toContain('采纳当前磁盘为新基线')
-    expect(diffViewSrc).toContain('全部接受')
-    expect(diffViewSrc).toContain('全部回撤')
+    expect(diffChromeSrc).toContain('canShowAdoptDiskBaselineAction(')
+    expect(diffChromeSrc).toContain('采纳当前磁盘为新基线')
+    expect(diffChromeSrc).toContain('全部接受')
+    expect(diffChromeSrc).toContain('全部回撤')
     expect(diffViewSrc).toContain('if (!allowRevert) return')
     expect(diffViewSrc).toContain('confirmAction(')
 

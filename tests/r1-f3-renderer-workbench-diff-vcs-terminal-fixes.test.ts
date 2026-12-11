@@ -112,17 +112,19 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
 
   it('RV-076: CodeMirrorDiffView 稳定批注逃逸栈/IME 防穿透、隐藏与弹窗态快捷键护栏、高危确认锁与零 updater 副作用', () => {
     const diffSrc = readRepoFile('src/renderer/components/CodeMirrorDiffView.tsx')
+    const diffAnnotationsSrc = readRepoFile('src/renderer/components/diff/cmDiffAnnotations.ts')
+    const diffPopoverSrc = readRepoFile('src/renderer/components/diff/DiffAnnotationPopover.tsx')
     const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
 
     // Stable boolean dependency for Escape stack & keydown, separate focus effect on target key
-    expect(diffSrc).toContain('const isCommentComposerOpen = Boolean(commentComposer)')
-    expect(diffSrc).toContain('}, [isCommentComposerOpen])')
-    expect(diffSrc).toContain('}, [isCommentComposerOpen, commentComposerTargetKey])')
+    expect(diffAnnotationsSrc).toContain('const isCommentComposerOpen = Boolean(commentComposer)')
+    expect(diffAnnotationsSrc).toContain('}, [isCommentComposerOpen])')
+    expect(diffAnnotationsSrc).toContain('}, [isCommentComposerOpen, commentComposerTargetKey])')
 
     // IME composing guard prevents Escape from clearing draft
-    expect(diffSrc).toContain('const commentComposingRef = useRef(false)')
-    expect(diffSrc).toContain('if (commentComposingRef.current) return')
-    expect(diffSrc).toContain('e.nativeEvent.stopPropagation?.()')
+    expect(diffAnnotationsSrc).toContain('const commentComposingRef = useRef(false)')
+    expect(diffAnnotationsSrc).toContain('if (commentComposingRef.current) return')
+    expect(diffPopoverSrc).toContain('e.nativeEvent.stopPropagation?.()')
 
     // Visibility & popover guards on global shortcuts
     expect(diffSrc).toContain('if (!isDiffRootVisible(rootRef.current)) return')
@@ -303,7 +305,7 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     const syncSrc = readRepoFile('src/renderer/components/workbench/useWorkbenchSync.ts')
     const appSrc = readRepoFile('src/renderer/App.tsx')
     const chatSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
-    const diffSrc = readRepoFile('src/renderer/components/CodeMirrorDiffView.tsx')
+    const diffAnnotationsSrc = readRepoFile('src/renderer/components/diff/cmDiffAnnotations.ts')
 
     expect(detachedSrc).toContain("if (mode === 'send') {")
     expect(detachedSrc).toContain('dispatchingCommentsRef.current')
@@ -313,8 +315,8 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     expect(appSrc).toContain("if (evt.mode === 'insert')")
     expect(appSrc).toContain('diff-review-dispatch-failed')
     expect(chatSrc).toContain('resolveComposerAction(action.nonce')
-    expect(diffSrc).toContain("title: '清空全部待发审阅批注'")
-    expect(diffSrc).toContain('clearingCommentsRef.current')
+    expect(diffAnnotationsSrc).toContain("title: '清空全部待发审阅批注'")
+    expect(diffAnnotationsSrc).toContain('clearingCommentsRef.current')
   })
 
   it('RV-078: RightWorkbench 稳定 validProjectSessionIds、消除 rehydrate 请求风暴并为实时 Diff 自动刷新补取消守卫', () => {
@@ -364,16 +366,18 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     expect(snapshots[snapshots.length - 1]?.map((b) => b.relPath)).toEqual(['fail-valid.ts'])
 
     const vcsSrc = readRepoFile('src/renderer/components/VcsPanel.tsx')
+    const vcsChangesSrc = readRepoFile('src/renderer/components/vcs/VcsChangesSection.tsx')
     const diffSrc = readRepoFile('src/renderer/components/CodeMirrorDiffView.tsx')
+    const diffChromeSrc = readRepoFile('src/renderer/components/diff/DiffReviewChrome.tsx')
 
     expect(vcsSrc).toContain('const writeActionInFlightRef = useRef(false)')
-    expect(vcsSrc).toContain('const commitComposingRef = useRef(false)')
-    expect(vcsSrc).toContain('e.keyCode === 229')
+    expect(vcsChangesSrc).toContain('const commitComposingRef = useRef(false)')
+    expect(vcsChangesSrc).toContain('e.keyCode === 229')
     expect(vcsSrc).toContain('disabled={busy || !caps.canDiscardOrRevert}')
     expect(vcsSrc).toContain('!caps.canDiscardOrRevert ||')
 
     expect(diffSrc).toContain('const undoBlockedByRemotePolicy = !allowRevert')
-    expect(diffSrc).toContain('disabled={busy || !view.canUndo || !allowRevert}')
+    expect(diffChromeSrc).toContain('disabled={busy || !view.canUndo || !allowRevert}')
     expect(diffSrc).toContain('if (!onUndo || !allowRevert) return')
   })
 
