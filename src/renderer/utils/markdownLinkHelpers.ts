@@ -17,6 +17,7 @@ export type MarkdownLinkResolution =
   | { kind: 'anchor'; target: string }
   | { kind: 'handoff'; target: string }
   | { kind: 'workspace'; target: string }
+  | { kind: 'external-file'; target: string }
 
 export type MarkdownLinkHandledKind = MarkdownLinkResolution['kind'] | null
 
@@ -35,10 +36,27 @@ export interface MarkdownLinkRouteDeps {
   openExternal: (url: string) => void
   resolveWorkspaceLink: (projectId: string, href: string) => Promise<WorkspaceLinkResolutionResult>
   openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>
+  openExternalFile?: (href: string) => void | Promise<void>
   resolveSessionHandoff?: (href: string) => string | null
   openSessionHandoff?: (fileName: string) => void | Promise<void>
   anchorContainer?: AnchorContainerLike | null
   baseFileRelPath?: string
+}
+
+/**
+ * Returns true when an href looks like an absolute local filesystem path,
+ * canonical local `file:///` URI, or `~/...` home-relative path (and is not a
+ * web URL, mailto, anchor, or UNC network path).
+ */
+export function isLikelyExternalLocalHref(href: string): boolean {
+  const trimmed = href.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false
+  if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(trimmed)) return false
+  if (/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(trimmed)) return true
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return true
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return true
+  if (trimmed.startsWith('/') && trimmed.length > 1) return true
+  return false
 }
 
 /**
@@ -269,13 +287,14 @@ export function resolveRelativeMarkdownHref(
   const explicitRelative =
     normalizedHref.startsWith('./') || normalizedHref.startsWith('../') || normalizedHref === '.' || normalizedHref === '..'
 
+  const isPosixAbsoluteBase = baseFileRelPath.replace(/\\/g, '/').startsWith('/')
   const baseSegments = baseFileRelPath
     .replace(/\\/g, '/')
     .replace(/^(?:\.\/|\/)+/, '')
     .split('/')
     .filter(Boolean)
   baseSegments.pop() // drop current filename to obtain parent directory
-  if (baseSegments.length === 0 && !explicitRelative) {
+  if (baseSegments.length === 0 && !explicitRelative && !isPosixAbsoluteBase) {
     return null
   }
 
@@ -292,8 +311,9 @@ export function resolveRelativeMarkdownHref(
     }
   }
   if (stack.length === 0 || stack.every((seg) => seg === '..')) return null
+  const joined = `${isPosixAbsoluteBase ? '/' : ''}${stack.join('/')}`
   return {
-    resolvedHref: `${stack.join('/')}${lineSuffix}${hashSuffix}`,
+    resolvedHref: `${joined}${lineSuffix}${hashSuffix}`,
     explicitRelative
   }
 }
@@ -320,8 +340,21 @@ export async function routeMarkdownHref(
     return 'handoff'
   }
 
-  if (!projectId) throw new Error('请先选择文件所属项目')
   const relCandidate = resolveRelativeMarkdownHref(classified.target, deps.baseFileRelPath)
+  if (!projectId) {
+    const externalCandidate =
+      relCandidate && isLikelyExternalLocalHref(relCandidate.resolvedHref)
+        ? relCandidate.resolvedHref
+        : isLikelyExternalLocalHref(classified.target)
+          ? classified.target
+          : null
+    if (externalCandidate && deps.openExternalFile) {
+      await deps.openExternalFile(externalCandidate)
+      return 'external-file'
+    }
+    throw new Error('请先选择文件所属项目')
+  }
+
   let resolved: WorkspaceLinkResolutionResult | null = null
   if (relCandidate) {
     try {
@@ -337,6 +370,16 @@ export async function routeMarkdownHref(
     resolved = await deps.resolveWorkspaceLink(projectId, classified.target)
   }
   if (!resolved || !resolved.isWorkspaceFile || !resolved.relPath) {
+    const externalCandidate =
+      relCandidate && isLikelyExternalLocalHref(relCandidate.resolvedHref)
+        ? relCandidate.resolvedHref
+        : isLikelyExternalLocalHref(classified.target)
+          ? classified.target
+          : null
+    if (externalCandidate && deps.openExternalFile) {
+      await deps.openExternalFile(externalCandidate)
+      return 'external-file'
+    }
     throw new Error('链接不是可打开的工作区文件')
   }
   await deps.openFile(resolved.relPath, {

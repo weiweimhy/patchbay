@@ -1206,6 +1206,7 @@
   padding: 0.03em 0.24em;
   margin: 0 -0.06em;
   border-radius: 4px;
+  -webkit-user-drag: element;
   transition: color 0.12s ease, background-color 0.12s ease;
 }
 
@@ -3133,6 +3134,17 @@
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-1);
   flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.side-chat-composer.is-dragging {
+  background: rgba(79, 140, 255, 0.08);
+  border-top-color: var(--accent);
+}
+
+.side-chat-composer.is-dragging .side-chat-input-box {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .side-chat-input-box {

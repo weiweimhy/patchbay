@@ -40,11 +40,13 @@ import type {
   EnvironmentProbeResult,
   ExternalIdeConfig,
   ExternalIdePresetInfo,
+  ExternalFileContentResult,
   FileContentResult,
   FileDiffSummary,
   FileDiffView,
   FileSearchMatch,
   FileTreeEntry,
+  OpenLocalPathResult,
   ForkSessionInput,
   ForkSessionResult,
   GlobalPlugin,
@@ -274,6 +276,13 @@ export interface IPatchbayTransport {
     endLine?: number
     externalUrl?: string
   }>
+  /** Host-only local desktop helper: reads a non-workspace local file for read-only preview. */
+  readExternalFile?(rawHref: string): Promise<ExternalFileContentResult>
+  /** Host-only local desktop helper: opens a local file/dir in OS default app or reveals it in file manager. */
+  openLocalPath?(
+    rawPath: string,
+    opts?: { revealInFolder?: boolean }
+  ): Promise<OpenLocalPathResult>
 
   // Full-File Inline Diff & Baseline Engine
   listSessionDiffs(sessionId: string): Promise<FileDiffSummary[]>

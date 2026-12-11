@@ -68,6 +68,7 @@ import type {
 import {
   collectSessionHandoffCandidates,
   handleMarkdownLink,
+  isLikelyExternalLocalHref,
   matchSessionHandoffHref
 } from '../hooks/markdownLink'
 import { useSessionComposer } from '../hooks/useSessionComposer'
@@ -83,6 +84,15 @@ import { useHandoffStore } from '../stores/handoffStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { getActiveTransport, subscribeTransportChange } from '../transport/transportRegistry'
+import {
+  extractDraggableChatTarget,
+  normalizeDraggedFileHrefToReference,
+  PATCHBAY_CHAT_FILE_MIME,
+  PATCHBAY_CHAT_TEXT_MIME,
+  serializeChatDraggedFilePayload,
+  serializeChatDraggedTextPayload
+} from '../utils/chatDragHelpers'
+import { appendFileReferencesToDraft } from '../utils/composerHelpers'
 import { OPTIMISTIC_USER_PREFIX } from '../utils/chatStoreFactory'
 import {
   copyImageToClipboard,
@@ -887,8 +897,11 @@ const ToolCallItemView: React.FC<{
           <button
             type="button"
             className="tool-call-open-file-btn"
-            title={`在右侧工作台打开预览：${fileTarget.rawPath}`}
-            aria-label={`打开工作区文件 ${extractFileBaseName(fileTarget.rawPath)}`}
+            draggable
+            data-drag-file-path={fileTarget.rawPath}
+            data-drag-file-label={extractFileBaseName(fileTarget.rawPath)}
+            title={`在右侧工作台打开预览（可拖拽至输入框）：${fileTarget.rawPath}`}
+            aria-label={`打开文件 ${extractFileBaseName(fileTarget.rawPath)}`}
             onClick={() =>
               onOpenWorkspacePath(fileTarget.rawPath, {
                 startLine: fileTarget.startLine,
@@ -1033,7 +1046,7 @@ const ThinkingFold: React.FC<ThinkingFoldProps> = memo(
           <ChevronRight size={12} className={`fold-chevron${isOpen ? ' open' : ''}`} />
           <Brain
             size={13}
-            style={{ color: isActivelyThinking ? '#c4b5fd' : 'var(--purple)', flexShrink: 0 }}
+            style={{ color: isActivelyThinking ? 'var(--tone-purple-text)' : 'var(--purple)', flexShrink: 0 }}
           />
           <span className="fold-title">{label}</span>
           {!isOpen && preview && <span className="fold-preview ellipsis">{preview}</span>}
@@ -2143,6 +2156,7 @@ export const ChatPane: React.FC = () => {
 
   const {
     openFilePreview,
+    openExternalFilePreview,
     openDiffTab,
     setWorkbenchActiveTab,
     refreshSessionDiffs,
@@ -2152,6 +2166,7 @@ export const ChatPane: React.FC = () => {
   } = useWorkbenchStore(
     useShallow((s) => ({
       openFilePreview: s.openFilePreview,
+      openExternalFilePreview: s.openExternalFilePreview,
       openDiffTab: s.openDiffTab,
       setWorkbenchActiveTab: s.setActiveTab,
       refreshSessionDiffs: s.refreshSessionDiffs,
@@ -5032,15 +5047,100 @@ export const ChatPane: React.FC = () => {
       })
   }, [activeProject, activeSession, pendingDiffsSummary.firstRelPath])
 
+  const openExternalFileTarget = useCallback(
+    async (rawHref: string, range?: { startLine?: number; endLine?: number }) => {
+      if (typeof transport.readExternalFile !== 'function') {
+        throw new Error('远端会话不支持打开宿主机工作区外文件')
+      }
+      if (!activeProject) {
+        if (typeof transport.openLocalPath === 'function') {
+          const res = await transport.openLocalPath(rawHref)
+          pushToast({
+            tone: 'info',
+            message:
+              res.mode === 'reveal'
+                ? `已在文件夹中定位：${res.absPath}`
+                : `已使用系统默认应用打开：${res.absPath}`,
+            durationMs: 2600
+          })
+          return
+        }
+        throw new Error('请先选择项目或使用桌面端打开本地文件')
+      }
+      try {
+        const content = await openExternalFilePreview(activeProject.id, rawHref, {
+          startLine: range?.startLine,
+          endLine: range?.endLine,
+          openTabWhenBinary: false
+        })
+        if (content.isBinary && typeof transport.openLocalPath === 'function') {
+          const res = await transport.openLocalPath(content.absPath)
+          pushToast({
+            tone: 'info',
+            message:
+              res.mode === 'reveal'
+                ? `已在文件夹中定位：${res.absPath}`
+                : `已使用系统默认应用打开：${res.absPath}`,
+            durationMs: 2600
+          })
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        if (/文件夹而非文件/.test(message) && typeof transport.openLocalPath === 'function') {
+          const res = await transport.openLocalPath(rawHref, { revealInFolder: true })
+          pushToast({
+            tone: 'info',
+            message: `已在文件夹中定位：${res.absPath}`,
+            durationMs: 2600
+          })
+          return
+        }
+        throw err
+      }
+    },
+    [activeProject, openExternalFilePreview]
+  )
+
+  const handleInsertFileRefToComposer = useCallback(
+    (rawHref: string, label?: string) => {
+      const normalized = normalizeDraggedFileHrefToReference(rawHref, {
+        projectRootPath: activeProject?.rootPath ?? null,
+        label
+      })
+      if (!normalized) return
+      setPromptText((prev) => appendFileReferencesToDraft(prev, [normalized.referenceText]))
+      setFocusSignal((n) => n + 1)
+      pushToast({
+        id: 'composer-file-path-ref',
+        tone: 'info',
+        message: `已添加到输入框：${normalized.displayName}`,
+        durationMs: 2400
+      })
+    },
+    [activeProject?.rootPath, setPromptText]
+  )
+
   const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
     async (rawPath, range) => {
       if (!activeProject) {
+        if (isLikelyExternalLocalHref(rawPath)) {
+          try {
+            await openExternalFileTarget(rawPath, range)
+          } catch (err) {
+            showChatNotice('error', err instanceof Error ? err.message : String(err))
+          }
+          return
+        }
         showChatNotice('error', '请先选择文件所属项目')
         return
       }
       try {
         const resolved = await transport.resolveWorkspaceLink(activeProject.id, rawPath)
         if (!resolved.isWorkspaceFile || !resolved.relPath) {
+          if (isLikelyExternalLocalHref(rawPath)) {
+            await openExternalFileTarget(rawPath, range)
+            return
+          }
           showChatNotice('error', `无法定位工作区文件：${rawPath}`)
           return
         }
@@ -5052,7 +5152,7 @@ export const ChatPane: React.FC = () => {
         showChatNotice('error', err instanceof Error ? err.message : String(err))
       }
     },
-    [activeProject, openFilePreview, showChatNotice]
+    [activeProject, openExternalFileTarget, openFilePreview, showChatNotice]
   )
 
   const handleToggleApprovalPayload = useCallback((requestId: string) => {
@@ -5298,19 +5398,96 @@ export const ChatPane: React.FC = () => {
         e,
         activeProject?.id,
         (rel, range) => openFilePreview(activeProject!.id, rel, range),
-        activeSessionId
-          ? {
-              resolveSessionHandoff: (rawHref) =>
-                matchSessionHandoffHref(rawHref, handoffCandidates)?.fileName ?? null,
-              openSessionHandoff: (fileName) => openHandoffDrawer(activeSessionId, fileName)
-            }
-          : undefined
+        {
+          openExternalFile: (rawHref) => openExternalFileTarget(rawHref),
+          ...(activeSessionId
+            ? {
+                resolveSessionHandoff: (rawHref: string) =>
+                  matchSessionHandoffHref(rawHref, handoffCandidates)?.fileName ?? null,
+                openSessionHandoff: (fileName: string) =>
+                  openHandoffDrawer(activeSessionId, fileName)
+              }
+            : {})
+        }
       )
-      if (handledKind === 'workspace' && opts?.closeHandoffOnWorkspace) {
+      if (
+        (handledKind === 'workspace' || handledKind === 'external-file') &&
+        opts?.closeHandoffOnWorkspace
+      ) {
         closeHandoffDrawer()
       }
     } catch (err) {
       showChatNotice('error', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleChatDragStart = (e: React.DragEvent<HTMLDivElement>) => {
+    const dt = e.dataTransfer
+    if (!dt) return
+    const targetEl = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement ?? null
+
+    // Check if the user is dragging a multi-span text selection (not just a single file link click-drag)
+    const selectedChat = captureChatSelection()
+    const draggableTarget = extractDraggableChatTarget(targetEl)
+    const isMultiSpanSelection = (() => {
+      if (!selectedChat) return false
+      if (!draggableTarget) return true
+      const anchorEl = targetEl?.closest('a[href], [data-drag-file-path]') ?? null
+      const sel = window.getSelection()
+      if (!anchorEl || !sel || sel.rangeCount === 0 || sel.isCollapsed) return false
+      const range = sel.getRangeAt(0)
+      const intersectsAnchor =
+        typeof range.intersectsNode === 'function' ? range.intersectsNode(anchorEl) : false
+      if (!intersectsAnchor) return false
+      const fullyInsideAnchor =
+        anchorEl.contains(range.startContainer) && anchorEl.contains(range.endContainer)
+      return !fullyInsideAnchor
+    })()
+
+    if (!isMultiSpanSelection && draggableTarget) {
+      if (draggableTarget.kind === 'file') {
+        const normalized = normalizeDraggedFileHrefToReference(draggableTarget.href, {
+          projectRootPath: activeProject?.rootPath ?? null,
+          label: draggableTarget.label
+        })
+        dt.effectAllowed = 'copy'
+        dt.setData(
+          PATCHBAY_CHAT_FILE_MIME,
+          serializeChatDraggedFilePayload({
+            href: draggableTarget.href,
+            label: draggableTarget.label,
+            projectId: activeProject?.id ?? null
+          })
+        )
+        dt.setData('text/plain', normalized?.referenceText ?? draggableTarget.href)
+        setSelectionToolbar(null)
+        return
+      }
+      if (draggableTarget.kind === 'url') {
+        dt.effectAllowed = 'copy'
+        dt.setData(
+          PATCHBAY_CHAT_TEXT_MIME,
+          serializeChatDraggedTextPayload({ text: draggableTarget.href })
+        )
+        dt.setData('text/plain', draggableTarget.href)
+        setSelectionToolbar(null)
+        return
+      }
+    }
+
+    if (selectedChat) {
+      dt.effectAllowed = 'copy'
+      dt.setData(
+        PATCHBAY_CHAT_TEXT_MIME,
+        serializeChatDraggedTextPayload({
+          text: selectedChat.text,
+          messageId: selectedChat.messageId,
+          role: selectedChat.role,
+          codeLang: selectedChat.codeLang
+        })
+      )
+      dt.setData('text/plain', selectedChat.text)
+      setSelectionToolbar(null)
     }
   }
 
@@ -5473,6 +5650,86 @@ export const ChatPane: React.FC = () => {
               ...selectionTailItems
             ]
           })
+          return
+        }
+
+        if (isLikelyExternalLocalHref(href)) {
+          const linkLabel =
+            target.querySelector('.md-file-label')?.textContent?.trim() ||
+            target.textContent?.trim() ||
+            undefined
+          const normalizedRef = normalizeDraggedFileHrefToReference(href, {
+            projectRootPath: activeProject.rootPath,
+            label: linkLabel
+          })
+          const copyablePath = href.replace(/^file:\/\/(?:localhost)?\/(?=[a-zA-Z]:\/)/i, '')
+          const canOpenLocal = typeof transport.openLocalPath === 'function'
+          openMenu({
+            x: clientX,
+            y: clientY,
+            title: normalizedRef?.displayName ?? href,
+            items: [
+              {
+                id: 'md-open-external-file-preview',
+                label: '在右侧工作台打开预览',
+                onSelect: () => {
+                  void openExternalFileTarget(href)
+                    .then(() => {
+                      if (opts?.closeHandoffOnWorkspace) closeHandoffDrawer()
+                    })
+                    .catch((err) => {
+                      showChatNotice('error', err instanceof Error ? err.message : String(err))
+                    })
+                }
+              },
+              {
+                id: 'md-add-external-file-to-composer',
+                label: '添加到聊天输入框',
+                onSelect: () => {
+                  handleInsertFileRefToComposer(href, linkLabel)
+                }
+              },
+              ...(canOpenLocal
+                ? [
+                    {
+                      id: 'md-open-external-file-os',
+                      label: '用系统默认应用打开',
+                      dividerBefore: true,
+                      onSelect: () => {
+                        void transport.openLocalPath?.(href).catch((err) => {
+                          showChatNotice('error', err instanceof Error ? err.message : String(err))
+                        })
+                      }
+                    },
+                    {
+                      id: 'md-reveal-external-file-os',
+                      label: '在文件夹中显示',
+                      onSelect: () => {
+                        void transport
+                          .openLocalPath?.(href, { revealInFolder: true })
+                          .catch((err) => {
+                            showChatNotice(
+                              'error',
+                              err instanceof Error ? err.message : String(err)
+                            )
+                          })
+                      }
+                    }
+                  ]
+                : []),
+              {
+                id: 'md-copy-external-file-path',
+                label: '复制文件路径',
+                dividerBefore: !canOpenLocal,
+                onSelect: () => {
+                  void copyToClipboard(copyablePath).then((ok) => {
+                    if (!ok) showChatNotice('error', '复制路径失败：剪贴板不可用')
+                  })
+                }
+              },
+              ...selectionTailItems
+            ]
+          })
         }
         return
       }
@@ -5532,6 +5789,13 @@ export const ChatPane: React.FC = () => {
                 .catch((err) => {
                   showChatNotice('error', err instanceof Error ? err.message : String(err))
                 })
+            }
+          },
+          {
+            id: 'md-add-workspace-file-to-composer',
+            label: '添加到聊天输入框',
+            onSelect: () => {
+              handleInsertFileRefToComposer(relPath)
             }
           },
           {
@@ -7880,7 +8144,10 @@ export const ChatPane: React.FC = () => {
                 )}
 
                 {lineage.handoffFileName && !messages.some((m) => m.role === 'user') && (
-                  <span className="badge" style={{ background: 'rgba(79, 140, 255, 0.16)', color: '#93c5fd' }}>
+                  <span
+                    className="badge"
+                    style={{ background: 'var(--tone-info-bg)', color: 'var(--tone-info-text)' }}
+                  >
                     首轮发送自动注入交接上下文
                   </span>
                 )}
@@ -8053,6 +8320,7 @@ export const ChatPane: React.FC = () => {
             syncSelectionToolbar()
           }}
           onClick={handleMarkdownClick}
+          onDragStart={handleChatDragStart}
           onCopy={handleChatCopy}
           onContextMenu={(e) => void handleMarkdownContextMenu(e)}
         >
@@ -8941,6 +9209,7 @@ export const ChatPane: React.FC = () => {
           mainMessages={messages}
           onAddQuoteToMainChat={handleAddQuoteToMainChat}
           onMarkdownLinkClick={handleMarkdownClick}
+          onMarkdownDragStart={handleChatDragStart}
           onMarkdownContextMenu={handleMarkdownContextMenu}
         />
 

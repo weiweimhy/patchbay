@@ -758,6 +758,7 @@ export interface PersistedWorkbenchTabMeta {
   kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'activity' | 'preview' | 'diff'
   title: string
   relPath?: string
+  isExternal?: boolean
   startLine?: number
   endLine?: number
   baselineSource?: DiffBaselineSource
@@ -824,6 +825,7 @@ export function serializeProjectWorkbenchMeta(input: {
       kind: tab.kind,
       title: tab.title,
       ...(tab.relPath ? { relPath: tab.relPath } : {}),
+      ...(tab.isExternal ? { isExternal: true } : {}),
       ...(tab.startLine !== undefined ? { startLine: tab.startLine } : {}),
       ...(tab.endLine !== undefined ? { endLine: tab.endLine } : {}),
       ...(tab.baselineSource ? { baselineSource: tab.baselineSource } : {}),

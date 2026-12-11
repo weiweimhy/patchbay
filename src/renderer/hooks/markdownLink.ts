@@ -3,6 +3,7 @@ import { transport } from '../transport/ElectronIpcTransport'
 import {
   classifyMarkdownHref,
   collectSessionHandoffCandidates,
+  isLikelyExternalLocalHref,
   matchSessionHandoffHref,
   routeMarkdownHref,
   scrollToMarkdownAnchor,
@@ -15,6 +16,7 @@ import {
 export {
   classifyMarkdownHref,
   collectSessionHandoffCandidates,
+  isLikelyExternalLocalHref,
   matchSessionHandoffHref,
   scrollToMarkdownAnchor,
   slugifyMarkdownHeading,
@@ -26,6 +28,7 @@ export {
 export interface HandleMarkdownLinkOptions {
   resolveSessionHandoff?: (href: string) => string | null
   openSessionHandoff?: (fileName: string) => void | Promise<void>
+  openExternalFile?: (href: string) => void | Promise<void>
   baseFileRelPath?: string
 }
 
@@ -52,6 +55,7 @@ export async function handleMarkdownLink(
     },
     resolveWorkspaceLink: (pid, rawHref) => transport.resolveWorkspaceLink(pid, rawHref),
     openFile,
+    openExternalFile: options?.openExternalFile,
     resolveSessionHandoff: options?.resolveSessionHandoff,
     openSessionHandoff: options?.openSessionHandoff,
     anchorContainer,

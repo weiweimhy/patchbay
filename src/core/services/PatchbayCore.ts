@@ -60,6 +60,7 @@ import type {
   EnvironmentProbeResult,
   ExternalIdeConfig,
   ExternalIdePresetInfo,
+  ExternalFileContentResult,
   FileContentResult,
   FileDiffSummary,
   FileDiffView,
@@ -2958,6 +2959,10 @@ export class PatchbayCore {
 
   resolveWorkspaceLink(projectId: string, rawHref: string) {
     return this.files.resolveLink(this.requireProject(projectId).rootPath, rawHref)
+  }
+
+  readExternalFile(rawHref: string): ExternalFileContentResult {
+    return this.files.readExternalFile(rawHref)
   }
 
   // ---------------- Full-File Inline Diff & Baseline ----------------

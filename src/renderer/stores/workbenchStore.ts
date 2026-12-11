@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   DiffBaselineSource,
+  ExternalFileContentResult,
   FileContentResult,
   FileDiffSummary,
   FileDiffView,
@@ -59,6 +60,7 @@ export interface WorkbenchTab {
   kind: WorkbenchTabKind
   title: string
   relPath?: string
+  isExternal?: boolean
   startLine?: number
   endLine?: number
   jumpNonce?: number
@@ -114,6 +116,7 @@ export interface ProjectWorkbenchState {
 export interface WorkbenchTransportDeps {
   listDirectory(projectId: string, relDir?: string): Promise<FileTreeEntry[]>
   readProjectFile(projectId: string, relPath: string): Promise<FileContentResult>
+  readExternalFile?(rawHref: string): Promise<ExternalFileContentResult>
   getFileDiff(
     projectId: string,
     relPath: string,
@@ -297,7 +300,16 @@ export interface WorkbenchStoreState {
     relPath: string,
     opts?: { startLine?: number; endLine?: number }
   ): Promise<void>
-  refreshFilePreview(projectId: string, relPath: string): Promise<void>
+  openExternalFilePreview(
+    projectId: string,
+    rawHref: string,
+    opts?: { startLine?: number; endLine?: number; openTabWhenBinary?: boolean }
+  ): Promise<ExternalFileContentResult>
+  refreshFilePreview(
+    projectId: string,
+    relPath: string,
+    opts?: { isExternal?: boolean }
+  ): Promise<void>
   rehydratePreviewTab(projectId: string, tabId: string): Promise<void>
   openDiffTab(
     projectId: string,
@@ -1075,9 +1087,84 @@ export function createWorkbenchStore(
         options?.onRevealWorkbench?.()
       },
 
-      async refreshFilePreview(projectId, relPath) {
+      async openExternalFilePreview(projectId, rawHref, opts) {
+        if (typeof deps.readExternalFile !== 'function') {
+          throw new Error('当前环境不支持读取工作区外本地文件')
+        }
         const gen = storeGeneration
-        const content = await deps.readProjectFile(projectId, relPath)
+        const openSeq = bumpDocOpenSeq(projectId)
+        const content = await deps.readExternalFile(rawHref)
+        if (gen !== storeGeneration || docOpenSeqByProject.get(projectId) !== openSeq) {
+          return content
+        }
+        if (content.isBinary && opts?.openTabWhenBinary === false) {
+          return content
+        }
+        const key = content.relPath
+        const tabId = `preview:ext:${key}`
+        const fileName = key.split('/').pop() || key
+        const startLine = opts?.startLine ?? content.startLine
+        const endLine = opts?.endLine ?? content.endLine
+        const hasLineTarget = startLine !== undefined && startLine > 0
+        const jumpNonce = hasLineTarget ? allocateNonce() : undefined
+        updateProjectState(projectId, (prev) => {
+          const exists = prev.tabs.some((t) => t.id === tabId)
+          const nextTab: WorkbenchTab = {
+            id: tabId,
+            kind: 'preview',
+            title: fileName,
+            relPath: key,
+            isExternal: true,
+            startLine: hasLineTarget ? startLine : undefined,
+            endLine: hasLineTarget ? endLine : undefined,
+            jumpNonce,
+            jumpConsumedNonce: undefined
+          }
+          const tabs = exists
+            ? prev.tabs.map((t) => (t.id === tabId ? nextTab : t))
+            : [...prev.tabs, nextTab]
+          const lru = lruPut<FileContentResult>(
+            prev.fileContentByPath,
+            prev.previewCacheOrder,
+            key,
+            content,
+            maxPreviewCache,
+            new Set([key])
+          )
+          const nextScroll = hasLineTarget ? { ...prev.tabScrollById } : prev.tabScrollById
+          if (hasLineTarget) {
+            delete nextScroll[tabId]
+          }
+          return {
+            ...prev,
+            tabs,
+            activeTabId: tabId,
+            lastActiveDocTabId: tabId,
+            tabScrollById: nextScroll,
+            fileContentByPath: lru.cache,
+            previewCacheOrder: lru.order
+          }
+        })
+        options?.onRevealWorkbench?.()
+        return content
+      },
+
+      async refreshFilePreview(projectId, relPath, opts) {
+        const gen = storeGeneration
+        const isExternal =
+          opts?.isExternal === true ||
+          Boolean(
+            get().byProject[projectId]?.tabs.some(
+              (t) => t.kind === 'preview' && t.relPath === relPath && t.isExternal
+            )
+          )
+        const content = isExternal
+          ? typeof deps.readExternalFile === 'function'
+            ? await deps.readExternalFile(relPath)
+            : (() => {
+                throw new Error('当前环境不支持读取工作区外本地文件')
+              })()
+          : await deps.readProjectFile(projectId, relPath)
         if (gen !== storeGeneration) return
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedPreviewPaths(prev)
@@ -1106,7 +1193,13 @@ export function createWorkbenchStore(
         if (state.fileContentByPath[tab.relPath]) return
 
         const relPath = tab.relPath
-        const content = await deps.readProjectFile(projectId, relPath)
+        const content = tab.isExternal
+          ? typeof deps.readExternalFile === 'function'
+            ? await deps.readExternalFile(relPath)
+            : (() => {
+                throw new Error('当前环境不支持读取工作区外本地文件')
+              })()
+          : await deps.readProjectFile(projectId, relPath)
         if (gen !== storeGeneration) return
         updateProjectState(projectId, (prev) => {
           if (!prev.tabs.some((t) => t.id === tabId)) return prev

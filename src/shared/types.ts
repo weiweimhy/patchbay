@@ -571,6 +571,19 @@ export interface FileContentResult {
   truncated: boolean
   lineCount: number
   mtimeMs: number
+  isExternal?: boolean
+}
+
+export interface ExternalFileContentResult extends FileContentResult {
+  isExternal: true
+  startLine?: number
+  endLine?: number
+}
+
+export interface OpenLocalPathResult {
+  opened: boolean
+  mode: 'open' | 'reveal'
+  absPath: string
 }
 
 export interface FileSearchMatch {

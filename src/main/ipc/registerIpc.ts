@@ -14,8 +14,12 @@ import {
   type IpcInvokePayload,
   type IpcInvokeResponse
 } from '@shared/ipc'
+import { parseExternalLocalFileHref } from '@core/files/FileTreeService'
 import type { PatchbayCore } from '@core/services/PatchbayCore'
-import { normalizeSafeExternalHttpUrl } from '../security/mainSecurityHelpers'
+import {
+  isBlockedLocalOpenExecutable,
+  normalizeSafeExternalHttpUrl
+} from '../security/mainSecurityHelpers'
 import type {
   DiffReviewDispatchInput,
   DiffReviewDispatchResult,
@@ -79,6 +83,7 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'readProjectFile',
   'searchProjectFiles',
   'resolveWorkspaceLink',
+  'readExternalFile',
   'listSessionDiffs',
   'getFileDiff',
   'captureBaseline',
@@ -178,6 +183,8 @@ export interface RegisterIpcOptions {
   fetchImpl?: typeof fetch
   createWebSocket?: (url: URL, options: { followRedirects: false }) => RemoteSocketLike
   openExternal?: (url: string) => Promise<void>
+  openPath?: (absPath: string) => Promise<string>
+  showItemInFolder?: (absPath: string) => void
   pairTimeoutMs?: number
   maxRemoteSockets?: number
 }
@@ -191,6 +198,8 @@ export function registerIpcBridge(
   const createWebSocket =
     options.createWebSocket ?? ((url, opts) => new WebSocket(url, opts) as unknown as RemoteSocketLike)
   const openExternal = options.openExternal ?? ((url) => shell.openExternal(url))
+  const openPath = options.openPath ?? ((absPath) => shell.openPath(absPath))
+  const showItemInFolder = options.showItemInFolder ?? ((absPath) => shell.showItemInFolder(absPath))
   const pairTimeoutMs =
     typeof options.pairTimeoutMs === 'number' && options.pairTimeoutMs > 0
       ? options.pairTimeoutMs
@@ -801,6 +810,31 @@ export function registerIpcBridge(
             await openExternal(safeUrl)
           }
           return { ok: true, data: null }
+        }
+
+        if (method === 'openLocalPath') {
+          const rawTarget = String(args[0] ?? '')
+          const opts = (args[1] ?? {}) as { revealInFolder?: boolean }
+          const parsed = parseExternalLocalFileHref(rawTarget)
+          if (!parsed) {
+            return { ok: false, error: `无效的本地路径：${rawTarget}` }
+          }
+          if (!fs.existsSync(parsed.absPath)) {
+            return { ok: false, error: `目标不存在：${parsed.absPath}` }
+          }
+          const stat = fs.statSync(parsed.absPath)
+          const mustReveal =
+            opts.revealInFolder === true ||
+            (!stat.isDirectory() && isBlockedLocalOpenExecutable(parsed.absPath))
+          if (mustReveal) {
+            showItemInFolder(parsed.absPath)
+            return { ok: true, data: { opened: true, mode: 'reveal', absPath: parsed.absPath } }
+          }
+          const errMsg = await openPath(parsed.absPath)
+          if (errMsg && errMsg.trim()) {
+            return { ok: false, error: `打开本地文件失败：${errMsg.trim()}` }
+          }
+          return { ok: true, data: { opened: true, mode: 'open', absPath: parsed.absPath } }
         }
 
         if (!ALLOWED_CORE_METHODS.has(method)) {

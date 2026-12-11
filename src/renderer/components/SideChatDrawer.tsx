@@ -34,6 +34,17 @@ import {
   LIVE_DIFF_REFRESH_DEBOUNCE_MS,
   summarizePendingSessionDiffs
 } from '../utils/chatPaneHelpers'
+import {
+  classifyComposerDragTransfer,
+  insertTextAtDraftSelection,
+  normalizeDraggedFileHrefToReference,
+  parseChatDraggedFilePayload,
+  parseChatDraggedTextPayload,
+  PATCHBAY_CHAT_FILE_MIME,
+  PATCHBAY_CHAT_TEXT_MIME,
+  shouldResolveDraggedFileInWorkspace
+} from '../utils/chatDragHelpers'
+import { appendFileReferencesToDraft } from '../utils/composerHelpers'
 import { copyToClipboard } from '../utils/clipboard'
 import {
   buildQuotePreview,
@@ -236,6 +247,7 @@ export interface SideChatDrawerProps {
   mainMessages: ChatMessage[]
   onAddQuoteToMainChat: (quote: ChatQuoteItem) => void
   onMarkdownLinkClick: (e: React.MouseEvent<HTMLDivElement>) => void
+  onMarkdownDragStart?: (e: React.DragEvent<HTMLDivElement>) => void
   onMarkdownContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void
 }
 
@@ -245,6 +257,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   mainMessages,
   onAddQuoteToMainChat,
   onMarkdownLinkClick,
+  onMarkdownDragStart,
   onMarkdownContextMenu
 }) => {
   const thread = useSideChatStore((s) => s.byMainSession[mainSession.id])
@@ -385,8 +398,12 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const [localError, setLocalError] = useState<string | null>(null)
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({})
   const [expandedToolsIds, setExpandedToolsIds] = useState<Record<string, boolean>>({})
+  const [composerDragOver, setComposerDragOver] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const isInternalTextareaDragRef = useRef(false)
+  const latestDraftRef = useRef(draft)
+  latestDraftRef.current = draft
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const composingRef = useRef(false)
   const dragRef = useRef<{ startX: number; startWidth: number; lastWidth: number } | null>(null)
@@ -967,6 +984,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       <div
         className="scroll-area side-chat-messages"
         onClick={onMarkdownLinkClick}
+        onDragStart={onMarkdownDragStart}
         onContextMenu={onMarkdownContextMenu}
       >
         {sideMessages.length === 0 && !streaming && !isSending && !creatingSession ? (
@@ -1142,7 +1160,92 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       )}
 
       {/* Side Chat Composer */}
-      <div className="side-chat-composer">
+      <div
+        className={`side-chat-composer${composerDragOver ? ' is-dragging' : ''}`}
+        onDragOver={(e) => {
+          if (isInternalTextareaDragRef.current) return
+          const mode = classifyComposerDragTransfer(e.dataTransfer.types, e.dataTransfer.items, {
+            allowPlainText: true
+          })
+          if (mode === 'chat-file' || mode === 'chat-text') {
+            e.preventDefault()
+            e.dataTransfer.dropEffect = 'copy'
+            if (!composerDragOver) setComposerDragOver(true)
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setComposerDragOver(false)
+          }
+        }}
+        onDrop={(e) => {
+          if (isInternalTextareaDragRef.current) {
+            isInternalTextareaDragRef.current = false
+            setComposerDragOver(false)
+            return
+          }
+          setComposerDragOver(false)
+          const dt = e.dataTransfer
+          const chatFileRaw = dt.getData(PATCHBAY_CHAT_FILE_MIME)
+          if (chatFileRaw) {
+            const parsed = parseChatDraggedFilePayload(chatFileRaw)
+            if (parsed) {
+              e.preventDefault()
+              void (async () => {
+                let targetHref = parsed.href
+                if (mainProject?.id && shouldResolveDraggedFileInWorkspace(parsed.href)) {
+                  try {
+                    const resolved = await transport.resolveWorkspaceLink(mainProject.id, parsed.href)
+                    if (resolved.isWorkspaceFile && resolved.relPath) {
+                      targetHref = resolved.relPath
+                    }
+                  } catch {
+                    // fallback to raw href
+                  }
+                }
+                const normalized = normalizeDraggedFileHrefToReference(targetHref, {
+                  projectRootPath: mainProject?.rootPath ?? null,
+                  label: parsed.label
+                })
+                if (!normalized) return
+                const nextDraft = appendFileReferencesToDraft(latestDraftRef.current, [
+                  normalized.referenceText
+                ])
+                setDraft(mainSession.id, nextDraft)
+                window.requestAnimationFrame(() => {
+                  const area = textareaRef.current
+                  if (!area) return
+                  area.focus()
+                  area.setSelectionRange(nextDraft.length, nextDraft.length)
+                })
+              })()
+              return
+            }
+          }
+          const chatTextRaw = dt.getData(PATCHBAY_CHAT_TEXT_MIME)
+          const textPayload = chatTextRaw ? parseChatDraggedTextPayload(chatTextRaw)?.text : null
+          const incomingText = textPayload || dt.getData('text/plain')
+          if (incomingText && incomingText.trim()) {
+            e.preventDefault()
+            const area = textareaRef.current
+            const { nextDraft, nextCursor } = insertTextAtDraftSelection(
+              latestDraftRef.current,
+              incomingText,
+              {
+                start: area ? area.selectionStart : latestDraftRef.current.length,
+                end: area ? area.selectionEnd : latestDraftRef.current.length
+              }
+            )
+            setDraft(mainSession.id, nextDraft)
+            window.requestAnimationFrame(() => {
+              const el = textareaRef.current
+              if (!el) return
+              el.focus()
+              el.setSelectionRange(nextCursor, nextCursor)
+            })
+          }
+        }}
+      >
         {quotes.length > 0 && (
           <div className="composer-quotes-bar is-compact" aria-label="侧边聊天引用内容">
             <div className="composer-quotes-header">
@@ -1193,6 +1296,12 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
             value={draft}
             disabled={creatingSession}
             onChange={(e) => setDraft(mainSession.id, e.target.value)}
+            onDragStart={() => {
+              isInternalTextareaDragRef.current = true
+            }}
+            onDragEnd={() => {
+              isInternalTextareaDragRef.current = false
+            }}
             onCompositionStart={() => {
               composingRef.current = true
             }}

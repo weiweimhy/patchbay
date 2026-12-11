@@ -72,6 +72,17 @@ import { getLocalPathForFile, transport } from '../transport/ElectronIpcTranspor
 import { useComposerCatalog } from '../hooks/useComposerCatalog'
 import { copyImageToClipboard } from '../utils/clipboard'
 import {
+  classifyComposerDragTransfer,
+  insertTextAtDraftSelection,
+  normalizeDraggedFileHrefToReference,
+  parseChatDraggedFilePayload,
+  parseChatDraggedTextPayload,
+  PATCHBAY_CHAT_FILE_MIME,
+  PATCHBAY_CHAT_TEXT_MIME,
+  shouldResolveDraggedFileInWorkspace,
+  type ComposerDragOverlayMode
+} from '../utils/chatDragHelpers'
+import {
   buildQuotePreview,
   formatQuoteRoleLabel,
   type ChatQuoteItem
@@ -912,7 +923,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [atMatches, setAtMatches] = useState<FileSearchMatch[]>([])
   const [atLoading, setAtLoading] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const [isDragging, setIsDragging] = useState(false)
+  const [dragOverlayMode, setDragOverlayMode] = useState<ComposerDragOverlayMode | null>(null)
+  const isDragging = dragOverlayMode !== null
+  const isInternalTextareaDragRef = useRef(false)
+  const latestValueRef = useRef(value)
+  latestValueRef.current = value
   const [aborting, setAborting] = useState(false)
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null)
   const [lightboxCopied, setLightboxCopied] = useState(false)
@@ -2102,15 +2117,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   }
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if ([...e.dataTransfer.items].some((item) => item.kind === 'file')) {
+    if (isInternalTextareaDragRef.current) return
+    const mode = classifyComposerDragTransfer(e.dataTransfer.types, e.dataTransfer.items, {
+      allowPlainText: true
+    })
+    if (mode) {
       e.preventDefault()
-      if (!isDragging) setIsDragging(true)
+      e.dataTransfer.dropEffect = 'copy'
+      if (dragOverlayMode !== mode) setDragOverlayMode(mode)
     }
   }
 
   const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      setIsDragging(false)
+      setDragOverlayMode(null)
     }
   }
 
@@ -2169,11 +2189,121 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     [project?.rootPath, onStageFiles, value, onChange]
   )
 
+  const handleIncomingDraggedChatFile = useCallback(
+    async (rawHref: string, label?: string) => {
+      let targetHref = rawHref
+      if (project?.id && shouldResolveDraggedFileInWorkspace(rawHref)) {
+        try {
+          const resolved = await transport.resolveWorkspaceLink(project.id, rawHref)
+          if (resolved.isWorkspaceFile && resolved.relPath) {
+            const lineSuffix =
+              resolved.startLine !== undefined
+                ? resolved.endLine !== undefined && resolved.endLine !== resolved.startLine
+                  ? `#L${resolved.startLine}-L${resolved.endLine}`
+                  : `#L${resolved.startLine}`
+                : ''
+            targetHref = `${resolved.relPath}${lineSuffix}`
+          }
+        } catch {
+          // Fall back to raw href when workspace link lookup fails
+        }
+      }
+
+      const normalized = normalizeDraggedFileHrefToReference(targetHref, {
+        projectRootPath: project?.rootPath ?? null,
+        label
+      })
+      if (!normalized) return
+
+      const currentDraft = latestValueRef.current
+      const nextDraft = appendFileReferencesToDraft(currentDraft, [normalized.referenceText])
+      if (nextDraft !== currentDraft) {
+        onChange(nextDraft)
+        pushToast({
+          id: 'composer-file-path-ref',
+          tone: 'info',
+          message: `已添加文件引用：${normalized.displayName}`,
+          durationMs: 2400
+        })
+      } else {
+        pushToast({
+          id: 'composer-file-path-ref',
+          tone: 'info',
+          message: `输入框已包含该文件引用：${normalized.displayName}`,
+          durationMs: 2000
+        })
+      }
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(nextDraft.length, nextDraft.length)
+      })
+    },
+    [project?.id, project?.rootPath, onChange]
+  )
+
+  const handleIncomingDraggedText = useCallback(
+    (text: string) => {
+      if (!text.trim()) return
+      const el = textareaRef.current
+      const currentDraft = latestValueRef.current
+      const { nextDraft, nextCursor } = insertTextAtDraftSelection(currentDraft, text, {
+        start: el ? el.selectionStart : currentDraft.length,
+        end: el ? el.selectionEnd : currentDraft.length
+      })
+      onChange(nextDraft)
+      window.requestAnimationFrame(() => {
+        const area = textareaRef.current
+        if (!area) return
+        area.focus()
+        area.setSelectionRange(nextCursor, nextCursor)
+      })
+    },
+    [onChange]
+  )
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    setIsDragging(false)
-    const allFiles = [...e.dataTransfer.files]
-    handleIncomingLocalFiles(allFiles)
+    if (isInternalTextareaDragRef.current) {
+      isInternalTextareaDragRef.current = false
+      setDragOverlayMode(null)
+      return
+    }
+    setDragOverlayMode(null)
+
+    const dt = e.dataTransfer
+    const chatFileRaw = dt.getData(PATCHBAY_CHAT_FILE_MIME)
+    if (chatFileRaw) {
+      const parsed = parseChatDraggedFilePayload(chatFileRaw)
+      if (parsed) {
+        e.preventDefault()
+        void handleIncomingDraggedChatFile(parsed.href, parsed.label)
+        return
+      }
+    }
+
+    const chatTextRaw = dt.getData(PATCHBAY_CHAT_TEXT_MIME)
+    if (chatTextRaw) {
+      const parsed = parseChatDraggedTextPayload(chatTextRaw)
+      if (parsed) {
+        e.preventDefault()
+        handleIncomingDraggedText(parsed.text)
+        return
+      }
+    }
+
+    const allFiles = [...dt.files]
+    if (allFiles.length > 0) {
+      e.preventDefault()
+      handleIncomingLocalFiles(allFiles)
+      return
+    }
+
+    const plainText = dt.getData('text/plain')
+    if (plainText) {
+      e.preventDefault()
+      handleIncomingDraggedText(plainText)
+    }
   }
 
   const previewableAttachments = useMemo(
@@ -3720,7 +3850,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           {isDragging && (
             <div className="composer-drop-overlay">
               <Upload size={16} />
-              <span>松开鼠标添加图片附件或本地文件（非图片自动转为路径引用）</span>
+              <span>
+                {dragOverlayMode === 'chat-file'
+                  ? '松开鼠标将文件引用添加到输入框'
+                  : dragOverlayMode === 'chat-text'
+                    ? '松开鼠标将内容添加到输入框'
+                    : '松开鼠标添加图片附件或本地文件（非图片自动转为路径引用）'}
+              </span>
             </div>
           )}
 
@@ -4145,6 +4281,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               value={value}
               onChange={handleTextChange}
               onPaste={onPaste}
+              onDragStart={() => {
+                isInternalTextareaDragRef.current = true
+              }}
+              onDragEnd={() => {
+                isInternalTextareaDragRef.current = false
+              }}
               onScroll={syncBackdropScroll}
               onFocus={() => {
                 if (openPopover) setOpenPopover(null)

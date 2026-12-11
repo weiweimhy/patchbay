@@ -211,6 +211,17 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       projectId,
       rawHref
     )
+  readExternalFile = (rawHref: string) =>
+    invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['readExternalFile']>>>>(
+      'readExternalFile',
+      rawHref
+    )
+  openLocalPath = (rawPath: string, opts?: { revealInFolder?: boolean }) =>
+    invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['openLocalPath']>>>>(
+      'openLocalPath',
+      rawPath,
+      opts
+    )
 
   listSessionDiffs = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['listSessionDiffs']>>('listSessionDiffs', sessionId)

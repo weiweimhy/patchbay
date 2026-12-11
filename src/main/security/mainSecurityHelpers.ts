@@ -91,6 +91,44 @@ export function installProductionRendererCsp(
   return true
 }
 
+const BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS = new Set([
+  '.exe',
+  '.msi',
+  '.msp',
+  '.com',
+  '.scr',
+  '.pif',
+  '.cpl',
+  '.hta',
+  '.lnk',
+  '.reg',
+  '.dll',
+  '.sys',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.psm1',
+  '.vbs',
+  '.vbe',
+  '.jse',
+  '.wsf',
+  '.wsh'
+])
+
+/**
+ * Prevents `shell.openPath` from directly executing binaries, installers, shortcuts,
+ * or OS script launchers when a user clicks a local file path. Callers fall back to
+ * `shell.showItemInFolder` for these extensions instead.
+ */
+export function isBlockedLocalOpenExecutable(absPath: string): boolean {
+  const cleaned = absPath.trim().replace(/[.\s]+$/g, '').toLowerCase()
+  const dotIdx = cleaned.lastIndexOf('.')
+  if (dotIdx <= 0) return false
+  const slashIdx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'))
+  if (dotIdx < slashIdx) return false
+  return BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS.has(cleaned.slice(dotIdx))
+}
+
 /**
  * Strict URL allowlist for IPC `openExternalUrl` (http/https only, no control chars, valid host).
  */

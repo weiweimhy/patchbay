@@ -87,7 +87,7 @@ import {
   LIVE_DIFF_REFRESH_DEBOUNCE_MS
 } from '../utils/chatPaneHelpers'
 import { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
-import { handleMarkdownLink } from '../hooks/markdownLink'
+import { handleMarkdownLink, isLikelyExternalLocalHref } from '../hooks/markdownLink'
 import { copyToClipboard } from '../utils/clipboard'
 import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
@@ -1064,6 +1064,8 @@ interface ReadOnlyCodePreviewProps {
   onOpenFileMenu: OpenFileMenuFn
   onOpenInIde: (line: number) => void
   onOpenLinkedFile: (relPath: string, range?: { startLine?: number; endLine?: number }) => void
+  onOpenExternalLinkedFile?: (rawHref: string) => Promise<void>
+  onOpenLocalPath?: (absPath: string, opts?: { revealInFolder?: boolean }) => void
   onRevealInTree: () => void
   canOpenExternalIde: boolean
   externalIdeReason: string | null
@@ -1089,6 +1091,8 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   onOpenFileMenu,
   onOpenInIde,
   onOpenLinkedFile,
+  onOpenExternalLinkedFile,
+  onOpenLocalPath,
   onRevealInTree,
   canOpenExternalIde,
   externalIdeReason,
@@ -1327,7 +1331,10 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           (relPath, range) => {
             onOpenLinkedFile(relPath, range)
           },
-          { baseFileRelPath: file.relPath }
+          {
+            baseFileRelPath: file.relPath,
+            ...(onOpenExternalLinkedFile ? { openExternalFile: onOpenExternalLinkedFile } : {})
+          }
         )
       } catch (err) {
         pushToast({
@@ -1337,7 +1344,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         })
       }
     },
-    [projectId, file.relPath, onOpenLinkedFile]
+    [projectId, file.relPath, onOpenLinkedFile, onOpenExternalLinkedFile]
   )
 
   const normalizedText = useMemo(() => normalizeDocNewlines(file.content), [file.content])
@@ -1615,14 +1622,25 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [findOpen, openFindBar, isSourceView])
 
+  const isExternalFile = Boolean(tab.isExternal || file.isExternal)
+  const displayPath = isExternalFile ? file.absPath || file.relPath : file.relPath
+
   const handleCopyRelPath = () => {
     void navigator.clipboard
-      .writeText(file.relPath)
+      .writeText(displayPath)
       .then(() => {
-        pushToast({ message: `已复制相对路径：${file.relPath}`, tone: 'success', durationMs: 2000 })
+        pushToast({
+          message: isExternalFile ? `已复制文件路径：${displayPath}` : `已复制相对路径：${displayPath}`,
+          tone: 'success',
+          durationMs: 2000
+        })
       })
       .catch(() => {
-        pushToast({ message: '复制相对路径失败', tone: 'error', durationMs: 2400 })
+        pushToast({
+          message: isExternalFile ? '复制文件路径失败' : '复制相对路径失败',
+          tone: 'error',
+          durationMs: 2400
+        })
       })
   }
 
@@ -1647,10 +1665,18 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     <div ref={rootRef} className="preview-pane-root" data-diff-view="1" tabIndex={-1}>
       <div
         className="workbench-subbar"
-        onContextMenu={(e) => onOpenFileMenu(e, file.relPath, { line: resolveIdeTargetLine() })}
+        onContextMenu={(e) => {
+          if (isExternalFile) return
+          onOpenFileMenu(e, file.relPath, { line: resolveIdeTargetLine() })
+        }}
       >
-        <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }} title={file.relPath}>
-          {file.relPath}{' '}
+        <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }} title={displayPath}>
+          {isExternalFile && (
+            <span className="badge" style={{ marginRight: 6, verticalAlign: 'middle' }}>
+              工作区外
+            </span>
+          )}
+          {displayPath}{' '}
           <span style={{ color: 'var(--text-2)' }}>
             ({file.lineCount} 行 · {file.lineEnding}
             {file.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding.toUpperCase()}` : ''})
@@ -1747,46 +1773,75 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           >
             <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
           </button>
+          {!isExternalFile && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="在文件树中定位此文件"
+              aria-label="在文件树中定位此文件"
+              onClick={onRevealInTree}
+            >
+              <FolderSearch size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn icon-btn-sm"
-            title="在文件树中定位此文件"
-            aria-label="在文件树中定位此文件"
-            onClick={onRevealInTree}
-          >
-            <FolderSearch size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            title="复制相对路径"
-            aria-label="复制相对路径"
+            title={isExternalFile ? '复制完整路径' : '复制相对路径'}
+            aria-label={isExternalFile ? '复制完整路径' : '复制相对路径'}
             onClick={handleCopyRelPath}
           >
             <Copy size={13} />
           </button>
-          <button
-            type="button"
-            className="ghost"
-            disabled={!canOpenExternalIde}
-            title={
-              canOpenExternalIde
-                ? `在外部 IDE 打开 ${file.relPath}`
-                : externalIdeReason ?? '远端策略已禁用外部 IDE'
-            }
-            onClick={() => onOpenInIde(resolveIdeTargetLine())}
-          >
-            <ExternalLink size={12} />
-            IDE
-          </button>
-          <button type="button" onClick={onOpenDiff}>
-            <FileDiff size={12} />
-            内联 Diff
-          </button>
-          <button type="button" onClick={onOpenBlame}>
-            <History size={12} />
-            历史
-          </button>
+          {isExternalFile ? (
+            onOpenLocalPath && file.absPath ? (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title="在系统文件夹中显示"
+                  aria-label="在系统文件夹中显示"
+                  onClick={() => onOpenLocalPath(file.absPath, { revealInFolder: true })}
+                >
+                  <FolderOpen size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  title={`使用系统默认应用打开 ${file.absPath}`}
+                  onClick={() => onOpenLocalPath(file.absPath)}
+                >
+                  <ExternalLink size={12} />
+                  打开
+                </button>
+              </>
+            ) : null
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ghost"
+                disabled={!canOpenExternalIde}
+                title={
+                  canOpenExternalIde
+                    ? `在外部 IDE 打开 ${file.relPath}`
+                    : externalIdeReason ?? '远端策略已禁用外部 IDE'
+                }
+                onClick={() => onOpenInIde(resolveIdeTargetLine())}
+              >
+                <ExternalLink size={12} />
+                IDE
+              </button>
+              <button type="button" onClick={onOpenDiff}>
+                <FileDiff size={12} />
+                内联 Diff
+              </button>
+              <button type="button" onClick={onOpenBlame}>
+                <History size={12} />
+                历史
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -2038,6 +2093,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     revealFileInTree,
     clearRevealRequest,
     openFilePreview,
+    openExternalFilePreview,
     refreshFilePreview,
     rehydratePreviewTab,
     openDiffTab,
@@ -2074,6 +2130,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       revealFileInTree: s.revealFileInTree,
       clearRevealRequest: s.clearRevealRequest,
       openFilePreview: s.openFilePreview,
+      openExternalFilePreview: s.openExternalFilePreview,
       refreshFilePreview: s.refreshFilePreview,
       rehydratePreviewTab: s.rehydratePreviewTab,
       openDiffTab: s.openDiffTab,
@@ -2374,6 +2431,61 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       })
     },
     [openFilePreview]
+  )
+
+  const handleOpenLocalPath = useCallback(
+    (absPath: string, opts?: { revealInFolder?: boolean }) => {
+      if (typeof transport.openLocalPath !== 'function') {
+        pushToast({
+          message: '当前环境不支持直接打开宿主机本地文件',
+          tone: 'warn',
+          durationMs: 3000
+        })
+        return
+      }
+      void transport
+        .openLocalPath(absPath, opts)
+        .then((res) => {
+          if (res.mode === 'reveal') {
+            pushToast({
+              message: `已在文件夹中定位：${res.absPath}`,
+              tone: 'info',
+              durationMs: 2400
+            })
+          }
+        })
+        .catch((err) => {
+          pushToast({
+            message: `打开本地文件失败：${err instanceof Error ? err.message : String(err)}`,
+            tone: 'error',
+            durationMs: 3400
+          })
+        })
+    },
+    []
+  )
+
+  const safeOpenExternalFilePreview = useCallback(
+    async (projectId: string, rawHref: string) => {
+      if (typeof transport.readExternalFile !== 'function') {
+        throw new Error('当前环境不支持打开工作区外本地文件')
+      }
+      const content = await openExternalFilePreview(projectId, rawHref, {
+        openTabWhenBinary: false
+      })
+      if (content.isBinary && typeof transport.openLocalPath === 'function') {
+        const res = await transport.openLocalPath(content.absPath)
+        pushToast({
+          message:
+            res.mode === 'reveal'
+              ? `已在文件夹中定位：${res.absPath}`
+              : `已使用系统默认应用打开：${res.absPath}`,
+          tone: 'info',
+          durationMs: 2600
+        })
+      }
+    },
+    [openExternalFilePreview]
   )
 
   const safeOpenDiffTab = useCallback(
@@ -3260,6 +3372,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       .resolveWorkspaceLink(selectedProject.id, rawPath)
       .then((resolved) => {
         if (!resolved?.relPath) {
+          if (isLikelyExternalLocalHref(rawPath) && typeof transport.readExternalFile === 'function') {
+            return safeOpenExternalFilePreview(selectedProject.id, rawPath)
+          }
           pushToast({
             message: `未能定位工作区文件：${rawPath}`,
             tone: 'warn',
@@ -3325,9 +3440,16 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       return
     }
     if (!selectedProject) return
-    void handleMarkdownLink(e, selectedProject.id, (relPath, range) => {
-      void safeOpenFilePreview(selectedProject.id, relPath, range)
-    }).catch((err) => {
+    void handleMarkdownLink(
+      e,
+      selectedProject.id,
+      (relPath, range) => {
+        void safeOpenFilePreview(selectedProject.id, relPath, range)
+      },
+      {
+        openExternalFile: (rawHref) => safeOpenExternalFilePreview(selectedProject.id, rawHref)
+      }
+    ).catch((err) => {
       pushToast({
         message: `无法打开链接：${err instanceof Error ? err.message : String(err)}`,
         tone: 'warn',
@@ -3646,10 +3768,31 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         )
       }
       if (file.isBinary) {
+        const canOpenNative = Boolean(file.absPath && typeof transport.openLocalPath === 'function')
         return (
           <div className="workbench-rehydrate-state">
             <div className="workbench-rehydrate-card">
-              <span>二进制文件（{file.relPath}），不支持文本预览。</span>
+              <span>二进制文件（{file.isExternal ? file.absPath : file.relPath}），不支持文本预览。</span>
+              {canOpenNative && (
+                <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => handleOpenLocalPath(file.absPath)}
+                  >
+                    <ExternalLink size={12} />
+                    用系统默认应用打开
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => handleOpenLocalPath(file.absPath, { revealInFolder: true })}
+                  >
+                    <FolderOpen size={12} />
+                    在文件夹中显示
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )
@@ -3663,7 +3806,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           tab={activeTab}
           lineWrap={editorLineWrap}
           onToggleLineWrap={toggleEditorLineWrap}
-          onRefresh={() => refreshFilePreview(selectedProject.id, file.relPath)}
+          onRefresh={() =>
+            refreshFilePreview(selectedProject.id, file.relPath, {
+              isExternal: Boolean(activeTab.isExternal || file.isExternal)
+            })
+          }
           initialScrollTop={scrollSnap?.scrollTop ?? 0}
           initialScrollLeft={scrollSnap?.scrollLeft ?? 0}
           onScrollChange={(top, left) => setTabScroll(selectedProject.id, activeTab.id, top, left)}
@@ -3680,6 +3827,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           }}
           onOpenLinkedFile={(relPath, range) =>
             safeOpenFilePreview(selectedProject.id, relPath, range)
+          }
+          onOpenExternalLinkedFile={(rawHref) =>
+            safeOpenExternalFilePreview(selectedProject.id, rawHref)
+          }
+          onOpenLocalPath={
+            typeof transport.openLocalPath === 'function' ? handleOpenLocalPath : undefined
           }
           onRevealInTree={() => handleRevealFile(file.relPath)}
           canOpenExternalIde={caps.canOpenExternalIde}

@@ -509,6 +509,10 @@ const INLINE_CODE_FILE_EXTENSIONS = new Set([
   'json',
   'jsonc',
   'json5',
+  'jsonl',
+  'ndjson',
+  'csv',
+  'tsv',
   'yaml',
   'yml',
   'toml',
@@ -525,6 +529,13 @@ const INLINE_CODE_FILE_EXTENSIONS = new Set([
   'mdx',
   'markdown',
   'txt',
+  'pdf',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
   // Scripts & Backend / Systems languages
   'ps1',
   'psm1',
@@ -739,16 +750,30 @@ export function resolveInlineCodeFileRef(
 ): { href: string; meta: MarkdownFileLinkMeta } | null {
   if (!rawCode) return null
   const trimmed = rawCode.trim()
-  if (!trimmed || trimmed.length > 220) return null
-  // Reject whitespace, control chars, quotes, brackets, CLI flags, or URI schemes
-  if (/[\s\u0000-\u001f\u007f"'`<>|*?()[\]{};,]/.test(trimmed)) return null
+  if (!trimmed || trimmed.length > 260) return null
+  const isLocalFileUrl = ALLOWED_LOCAL_FILE_URL_RE.test(trimmed)
+  const isWinDriveAbsPath = WINDOWS_DRIVE_HREF_RE.test(trimmed)
+  // Reject control chars, quotes, brackets, pipes, wildcards, or semicolons;
+  // allow spaces only inside explicit Windows absolute drive paths without CLI flags.
+  if (/[\u0000-\u001f\u007f"'`<>|*?()[\]{};,]/.test(trimmed)) return null
+  if (/\s/.test(trimmed)) {
+    if (!isWinDriveAbsPath || /\s-/.test(trimmed) || /\s{2,}/.test(trimmed)) {
+      return null
+    }
+  }
   if (trimmed.startsWith('-') || trimmed.startsWith('#') || trimmed.startsWith('..')) return null
-  if (/^(?:https?:|mailto:|file:|javascript:|vbscript:|data:|blob:|about:|chrome:)/i.test(trimmed)) {
+  if (
+    !isLocalFileUrl &&
+    /^(?:https?:|mailto:|file:|javascript:|vbscript:|data:|blob:|about:|chrome:)/i.test(trimmed)
+  ) {
     return null
   }
   if (/^(?:\/\/|\\\\)/.test(trimmed)) return null
 
-  const normalized = trimmed.replace(/\\/g, '/')
+  const normalized = (isLocalFileUrl
+    ? trimmed.replace(/^file:\/\/(?:localhost)?\//i, '')
+    : trimmed
+  ).replace(/\\/g, '/')
   // Strip optional line suffix (:12, :12-24, :12:4, #L12, #L12-L24)
   const withoutAnchor = normalized
     .replace(/#L?\d+(?:-L?\d+)?$/i, '')
@@ -762,7 +787,8 @@ export function resolveInlineCodeFileRef(
   if (!baseName) return null
   const lowerBase = baseName.toLowerCase()
 
-  const safeCandidateHref = !hasPathSep && trimmed.includes(':') ? `./${trimmed}` : trimmed
+  const safeCandidateHref =
+    !isLocalFileUrl && !hasPathSep && trimmed.includes(':') ? `./${trimmed}` : trimmed
 
   if (INLINE_CODE_DOTFILES.has(lowerBase) || EXTENSIONLESS_FILE_NAMES.has(lowerBase)) {
     if (!isSafeHref(safeCandidateHref)) return null
@@ -845,7 +871,27 @@ const PROMPT_TOKEN_ICONS = {
     '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.9l1.35 1.5h4.75a1.3 1.3 0 0 1 1.3 1.3v5.9a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3V4.3Z"/></svg>'
 }
 
-function renderHighlightedPromptText(rawText: string): string {
+const ATTACHED_FILE_TOKEN_RE = /\[Attached file:\s*([^\]]+?)\s+at\s+([^\]]+?)\]/g
+
+function renderSingleAttachedFileToken(full: string, rawName: string, rawAbs: string): string {
+  const absPath = rawAbs.trim()
+  const fileName = rawName.trim() || absPath.split(/[\\/]/).pop() || 'file'
+  if (!absPath || !isSafeHref(absPath)) return full
+  const fileMeta = resolveMarkdownFileLinkMeta(absPath)
+  const kind = fileMeta?.kind ?? 'file'
+  const iconHtml = fileMeta?.iconHtml ?? FILE_ICON_SVGS.file
+  const safeHref = escapeHtml(absPath)
+  const safeLabel = escapeHtml(fileName)
+  const safeTitle = escapeHtml(absPath)
+  return (
+    `<a href="${safeHref}" class="md-file-link md-prompt-token md-prompt-token-file md-file-kind-${kind}" data-prompt-token="file" data-file-kind="${kind}" title="${safeTitle}">` +
+    `<span class="md-file-icon" aria-hidden="true">${iconHtml}</span>` +
+    `<span class="md-file-label">${safeLabel}</span>` +
+    `</a>`
+  )
+}
+
+function renderPromptTokensOnly(rawText: string): string {
   if (!rawText || (!rawText.includes('/') && !rawText.includes('@') && !rawText.includes('$'))) {
     return rawText
   }
@@ -886,6 +932,31 @@ function renderHighlightedPromptText(rawText: string): string {
       )
     })
     .join('')
+}
+
+function renderHighlightedPromptText(rawText: string): string {
+  if (!rawText) return rawText
+  if (!rawText.includes('[Attached file:')) {
+    return renderPromptTokensOnly(rawText)
+  }
+  let out = ''
+  let cursor = 0
+  const re = new RegExp(ATTACHED_FILE_TOKEN_RE.source, 'g')
+  let match: RegExpExecArray | null
+  while ((match = re.exec(rawText)) !== null) {
+    if (match.index > cursor) {
+      out += renderPromptTokensOnly(rawText.slice(cursor, match.index))
+    }
+    out += renderSingleAttachedFileToken(match[0], match[1] ?? '', match[2] ?? '')
+    cursor = match.index + match[0].length
+  }
+  if (cursor === 0) {
+    return renderPromptTokensOnly(rawText)
+  }
+  if (cursor < rawText.length) {
+    out += renderPromptTokensOnly(rawText.slice(cursor))
+  }
+  return out
 }
 
 // Require double tilde (~~...~~) for GFM strikethrough so single tildes in

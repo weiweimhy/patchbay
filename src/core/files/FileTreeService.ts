@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type {
+  ExternalFileContentResult,
   FileContentResult,
   FileSearchMatch,
   FileTreeEntry,
@@ -556,6 +557,67 @@ function extractNormalizedLinkTarget(rawHref: string): ExtractedLinkTarget {
   return { kind: 'path', pathPart, startLine, endLine, isAbsoluteInput }
 }
 
+export interface ParsedExternalLocalFileTarget {
+  absPath: string
+  normalizedPath: string
+  startLine?: number
+  endLine?: number
+}
+
+/**
+ * Parses a local absolute path, `file:///` URI, or `~/...` path (with optional `#L10-L20` / `:10-20`
+ * line anchor) for host-only local desktop file preview/open.
+ * Strictly rejects UNC network paths, control chars, NUL bytes, non-file URI schemes, and Windows NTFS ADS.
+ */
+export function parseExternalLocalFileHref(
+  rawHref: string,
+  homeDir?: string | null
+): ParsedExternalLocalFileTarget | null {
+  const extracted = extractNormalizedLinkTarget(rawHref)
+  if (extracted.kind !== 'path') return null
+
+  let candidate = stripLocalNamespace(extracted.pathPart).trim()
+  if (!candidate || candidate.includes('\0')) return null
+
+  const normalizedSlashes = candidate.replace(/\\/g, '/')
+  // Reject UNC / network share prefixes (//server/share, \\server\share)
+  if (normalizedSlashes.startsWith('//')) return null
+
+  // Expand ~/... or ~\... to user home directory
+  if (normalizedSlashes === '~' || normalizedSlashes.startsWith('~/')) {
+    const resolvedHome = (homeDir ?? (() => {
+      try {
+        return os.homedir()
+      } catch {
+        return ''
+      }
+    })())?.trim()
+    if (!resolvedHome) return null
+    const tail = normalizedSlashes.slice(1).replace(/^\/+/, '')
+    candidate = tail ? path.join(resolvedHome, tail) : resolvedHome
+  } else {
+    const isWinDrive = /^[a-z]:\//i.test(normalizedSlashes)
+    const isPosixAbs = normalizedSlashes.startsWith('/')
+    if (!isWinDrive && !isPosixAbs) return null
+    if (process.platform !== 'win32' && isWinDrive) return null
+    candidate = normalizedSlashes
+  }
+
+  // Reject bare drive-relative forms (e.g. C:foo) and Windows NTFS Alternate Data Streams (e.g. file.txt::$DATA)
+  const checkAfterDrive = candidate.replace(/^[a-z]:/i, '')
+  if (checkAfterDrive.includes(':')) return null
+  if (/^[a-z]:(?![\\/])/i.test(candidate)) return null
+
+  const absPath = path.resolve(candidate)
+  const normalizedPath = absPath.replace(/\\/g, '/')
+  return {
+    absPath,
+    normalizedPath,
+    startLine: extracted.startLine,
+    endLine: extracted.endLine
+  }
+}
+
 export function parseWorkspaceLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
   const denied = { isWorkspaceFile: false }
   const extracted = extractNormalizedLinkTarget(rawHref)
@@ -724,6 +786,73 @@ export class FileTreeService {
       truncated,
       lineCount,
       mtimeMs: st.mtimeMs
+    }
+  }
+
+  readExternalFile(rawHref: string): ExternalFileContentResult {
+    const parsed = parseExternalLocalFileHref(rawHref)
+    if (!parsed) {
+      throw new Error(`无效的本地文件路径：${rawHref}`)
+    }
+    const { absPath, normalizedPath, startLine, endLine } = parsed
+    if (!fs.existsSync(absPath)) {
+      throw new Error(`文件不存在：${absPath}`)
+    }
+    const st = fs.statSync(absPath)
+    if (st.isDirectory()) {
+      throw new Error(`目标是文件夹而非文件：${absPath}`)
+    }
+    if (!st.isFile()) {
+      throw new Error(`目标不是可读取的普通文件：${absPath}`)
+    }
+
+    const truncated = st.size > MAX_PREVIEW_BYTES
+    const fd = fs.openSync(absPath, 'r')
+    let buf: Buffer
+    try {
+      const readLen = Math.min(st.size, MAX_PREVIEW_BYTES)
+      buf = Buffer.alloc(readLen)
+      if (readLen > 0) {
+        fs.readSync(fd, buf, 0, readLen, 0)
+      }
+    } finally {
+      fs.closeSync(fd)
+    }
+
+    const decoded = decodeTextBuffer(buf, truncated)
+    if (decoded.isBinary) {
+      return {
+        relPath: normalizedPath,
+        absPath,
+        content: '',
+        encoding: 'binary',
+        lineEnding: 'LF',
+        isBinary: true,
+        truncated,
+        lineCount: 0,
+        mtimeMs: st.mtimeMs,
+        isExternal: true,
+        startLine,
+        endLine
+      }
+    }
+
+    const content = decoded.content
+    const lineEnding = detectLineEnding(content)
+    const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
+    return {
+      relPath: normalizedPath,
+      absPath,
+      content,
+      encoding: decoded.encoding,
+      lineEnding,
+      isBinary: false,
+      truncated,
+      lineCount,
+      mtimeMs: st.mtimeMs,
+      isExternal: true,
+      startLine,
+      endLine
     }
   }
 
