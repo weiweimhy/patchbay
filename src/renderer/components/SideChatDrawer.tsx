@@ -290,7 +290,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const sideSessionId = thread?.sideSessionId ?? null
   const activeSideId = isOpen ? sideSessionId : null
   const baseMessageCount = thread?.baseMessageCount ?? 0
-  const quotes = thread?.quotes ?? []
+  const quotes = useMemo(() => thread?.quotes ?? [], [thread?.quotes])
   const draft = thread?.draft ?? ''
   const mode: UnifiedMode = thread?.mode ?? 'read-only'
   const focusSignal = thread?.focusSignal ?? 0

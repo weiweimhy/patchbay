@@ -127,7 +127,7 @@ describe('Windows project and link boundaries', () => {
     const [discard] = await vcs.safeRevertFiles(deep, [name])
     expect(path.basename(discard.trashPath!)).toMatch(/^.{1,80}\.md$/u)
     expect(fs.existsSync(file)).toBe(false)
-    vcs.restoreFromTrash(deep, name, discard.trashPath!)
+    await vcs.restoreFromTrash(deep, name, discard.trashPath!)
     expect(fs.readFileSync(file, 'utf8')).toBe('第二次\n')
   })
 })

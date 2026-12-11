@@ -976,7 +976,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         editorViewRef.current = null
       }
     }
-  }, [shouldSkipEditor])
+  }, [shouldSkipEditor, cancelPendingScrollRestore])
 
   // Dynamically reconfigure lineWrapping without remounting EditorView
   useEffect(() => {
@@ -1448,7 +1448,10 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     [rawShortcuts]
   )
 
-  const changedFiles = !readOnlyCommitDiff && sessionChangedFiles ? sessionChangedFiles : []
+  const changedFiles = useMemo(
+    () => (!readOnlyCommitDiff && sessionChangedFiles ? sessionChangedFiles : []),
+    [readOnlyCommitDiff, sessionChangedFiles]
+  )
   const menuTestFileCount = useMemo(() => countTestFiles(changedFiles), [changedFiles])
   const visibleChangedFiles = useMemo(
     () => filterOutTestFiles(changedFiles, hideTestFilesInMenu),

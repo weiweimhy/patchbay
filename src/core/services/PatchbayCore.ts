@@ -2238,7 +2238,7 @@ export class PatchbayCore {
       if (this.activeTurns.get(session.id) === turnBuffer) {
         this.activeTurns.delete(session.id)
         this.turnWatchdog.endTurn(session.id)
-        this.finalizeTurnBaselines(session.id, {
+        void this.finalizeTurnBaselines(session.id, {
           interrupted: true,
           turnToken: turnBuffer.baselineToken
         })
@@ -2256,7 +2256,7 @@ export class PatchbayCore {
         this.turnWatchdog.endTurn(session.id)
       }
       if (this.activeTurns.get(session.id) !== turnBuffer) {
-        this.finalizeTurnBaselines(session.id, {
+        void this.finalizeTurnBaselines(session.id, {
           interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted),
           turnToken: turnBuffer.baselineToken
         })
@@ -4314,7 +4314,7 @@ export class PatchbayCore {
           stopLower === 'cancelled' ||
           stopLower === 'canceled' ||
           stopLower === 'interrupted'
-        this.finalizeTurnBaselines(sessionId, {
+        void this.finalizeTurnBaselines(sessionId, {
           interrupted: isFailedOrCancelled,
           turnToken: turn?.baselineToken
         })
@@ -4383,7 +4383,7 @@ export class PatchbayCore {
           this.approvalsBySession.delete(sessionId)
           this.pendingUserInputsBySession.delete(sessionId)
           this.turnWatchdog.endTurn(sessionId)
-          this.finalizeTurnBaselines(sessionId, {
+          void this.finalizeTurnBaselines(sessionId, {
             interrupted: true,
             turnToken: turn?.baselineToken
           })

@@ -296,7 +296,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
     }
   }
 
-  it('allows immediate close without prompting when closeBehavior=ask and no active tasks exist', () => {
+  it('allows immediate close without prompting when closeBehavior=ask and no active tasks exist', async () => {
     const ctx = setupGuard({
       desktop: { closeBehavior: 'ask', trayEnabled: true },
       summary: { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 }
@@ -305,7 +305,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
     expect(ctx.guard.hasTray()).toBe(true)
 
     const evt = createCloseEvent()
-    ctx.guard.handleWindowClose(evt)
+    await ctx.guard.handleWindowClose(evt)
 
     expect(evt.defaultPrevented).toBe(false)
     expect(ctx.showClosePrompt).not.toHaveBeenCalled()
@@ -369,13 +369,13 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
     expect(ctx.guard.getIsQuitting()).toBe(false)
   })
 
-  it('hides directly to tray when closeBehavior=tray and trayEnabled=true, and quits directly when closeBehavior=quit', () => {
+  it('hides directly to tray when closeBehavior=tray and trayEnabled=true, and quits directly when closeBehavior=quit', async () => {
     const trayCtx = setupGuard({
       desktop: { closeBehavior: 'tray', trayEnabled: true },
       summary: { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 }
     })
     const evt1 = createCloseEvent()
-    trayCtx.guard.handleWindowClose(evt1)
+    await trayCtx.guard.handleWindowClose(evt1)
     expect(evt1.defaultPrevented).toBe(true)
     expect(trayCtx.hideMainWindow).toHaveBeenCalledTimes(1)
     expect(trayCtx.guard.hasTray()).toBe(true)
@@ -386,7 +386,7 @@ describe('P7.1 TrayAndCloseGuard: close protection, remember choice & system tra
     })
     quitCtx.guard.syncWithSettings()
     const evt2 = createCloseEvent()
-    quitCtx.guard.handleWindowClose(evt2)
+    await quitCtx.guard.handleWindowClose(evt2)
     expect(evt2.defaultPrevented).toBe(false)
     expect(quitCtx.showClosePrompt).not.toHaveBeenCalled()
     expect(quitCtx.guard.getIsQuitting()).toBe(true)

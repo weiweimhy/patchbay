@@ -142,7 +142,14 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
     onOpenImageLightbox
   }) => {
     const parsedQuestions = useMemo(
-      () => (msg.role === 'assistant' ? extractMessageQuestions(msg) : []),
+      () =>
+        msg.role === 'assistant'
+          ? extractMessageQuestions({
+              questions: msg.questions,
+              toolCalls: msg.toolCalls,
+              content: msg.content
+            })
+          : [],
       [msg.role, msg.questions, msg.toolCalls, msg.content]
     )
     const displayContent = useMemo(

@@ -299,14 +299,12 @@ function truncateStrict(text: string, maxChars: number): string {
 
 function sanitizeStrictInlineText(raw: unknown, maxChars = MAX_GUARDIAN_REASON_CHARS): string {
   if (typeof raw !== 'string') return ''
-  // eslint-disable-next-line no-control-regex
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
   return cleaned ? truncateStrict(cleaned, maxChars) : ''
 }
 
 function sanitizeStrictDiffText(raw: unknown, maxChars: number): string {
   if (typeof raw !== 'string') return ''
-  // eslint-disable-next-line no-control-regex
   const cleaned = raw.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '')
   if (!cleaned.trim()) return ''
   return truncateStrict(cleaned, maxChars)
@@ -676,7 +674,6 @@ function extractCodexPermissionApprovalPaths(params: Record<string, unknown>): {
 
 function sanitizeInlineText(raw: unknown, maxChars = 240): string {
   if (typeof raw !== 'string') return ''
-  // eslint-disable-next-line no-control-regex
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
   return cleaned ? clampBoundedText(cleaned, maxChars) : ''
 }

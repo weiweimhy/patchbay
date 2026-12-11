@@ -1596,7 +1596,14 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     }, [])
 
     const parsedQuestions = useMemo(
-      () => (msg.role === 'assistant' ? extractMessageQuestions(msg) : []),
+      () =>
+        msg.role === 'assistant'
+          ? extractMessageQuestions({
+              questions: msg.questions,
+              toolCalls: msg.toolCalls,
+              content: msg.content
+            })
+          : [],
       [msg.role, msg.questions, msg.toolCalls, msg.content]
     )
 
@@ -3281,7 +3288,10 @@ export const ChatPane: React.FC = () => {
     () => subagentToolCalls.filter((tc) => isSubagentSpawnToolCall(tc)).length,
     [subagentToolCalls]
   )
-  const subagentSnapshotItems = subagentPanelState?.snapshot?.subagents ?? []
+  const subagentSnapshotItems = useMemo(
+    () => subagentPanelState?.snapshot?.subagents ?? [],
+    [subagentPanelState?.snapshot?.subagents]
+  )
   const subagentRunningCount = useMemo(
     () =>
       subagentSnapshotItems.filter((item) => item.status === 'running' || item.status === 'starting')
@@ -6359,6 +6369,7 @@ export const ChatPane: React.FC = () => {
     handleBtwSubmit,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
+    restoreAttachments,
     setPromptText,
     setAttachments
   ])
@@ -7509,8 +7520,11 @@ export const ChatPane: React.FC = () => {
     }
   }
 
+  const quotaSessionId = activeSession?.id ?? null
+  const quotaSessionEngine = activeSession?.engine ?? null
+
   useEffect(() => {
-    if (!activeSession) return
+    if (!quotaSessionId || !quotaSessionEngine) return
     let cancelled = false
     void transport
       .getEngineQuotas()
@@ -7531,7 +7545,7 @@ export const ChatPane: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [activeSession?.id, activeSession?.engine, usageSummary?.turnCount, isSending, recoverableError?.occurredAt])
+  }, [quotaSessionId, quotaSessionEngine, usageSummary?.turnCount, isSending, recoverableError?.occurredAt])
 
   const activeRateLimit = useMemo(() => {
     if (!activeSession) return null

@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`阶段 G（全仓架构治理、性能优化与上帝文件拆分，4 / 19；已完成 G0、G1.1、G1.2、G1.3，下一步推进 G1.4）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
-- **最新交接与治理基线**：[handoff/G1.3-shared-helpers-dedup.md](handoff/G1.3-shared-helpers-dedup.md) · [handoff/G1.2-lazy-chunks-and-zustand-selectors.md](handoff/G1.2-lazy-chunks-and-zustand-selectors.md) · [handoff/G1.1-deps-cleanup-and-unused-guard.md](handoff/G1.1-deps-cleanup-and-unused-guard.md) · [handoff/G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
-- **下一步直接执行**：推进 `G1.4`（[CHECKPOINT] 接入轻量 ESLint 与 React Hooks 安全网，停机验收速赢成果）→ `G.FINAL`（中途于 `G1.4` / `G2.5` / `G3.4` / `G.FINAL` 停机抽检）。
+- **当前阶段**：`阶段 G（全仓架构治理、性能优化与上帝文件拆分，5 / 19；已完成 G0、G1.1–G1.4，处于 G1.4 [CHECKPOINT] 速赢停机抽检，下一步推进 G2.1）`（立项、`P0`–`P9` 与 `R` 发布审查共 97 项均已闭环并归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)）
+- **最新交接与治理基线**：[handoff/G1.4-lightweight-eslint-safety-net.md](handoff/G1.4-lightweight-eslint-safety-net.md) · [handoff/G1.3-shared-helpers-dedup.md](handoff/G1.3-shared-helpers-dedup.md) · [handoff/G1.2-lazy-chunks-and-zustand-selectors.md](handoff/G1.2-lazy-chunks-and-zustand-selectors.md) · [handoff/G1.1-deps-cleanup-and-unused-guard.md](handoff/G1.1-deps-cleanup-and-unused-guard.md) · [handoff/G0-governance-plan-freeze.md](handoff/G0-governance-plan-freeze.md) · [specs/14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) · [reviews/代码体检与优化清单.md](reviews/代码体检与优化清单.md) · [reviews/上帝文件分析与拆分方案.md](reviews/上帝文件分析与拆分方案.md)。
+- **下一步直接执行**：完成 `G1.4` 速赢抽检后推进 `G2.1`（Batch 1a：拆分 `RightWorkbench.tsx`）→ `G.FINAL`（后续于 `G2.5` / `G3.4` / `G.FINAL` 停机抽检，且每阶段须同步跑 `npm run lint` 零 error）。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -38,7 +38,7 @@
 | **P8** | 双引擎协议深化、兼容加固与底层防坑 | 7 / 7 | 已手测闭环（`M-P8.1`） | [12-P8双引擎协议深化与微调施工图](specs/12-P8-双引擎协议深化与工作台微调施工图.md) |
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 24 / 24 | 待 `M-R.FINAL` | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
-| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 4 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
+| **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 5 / 19 | 待 `M-G.1` / `M-G.2` | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) |
 
 ---
 
@@ -52,7 +52,7 @@
 - [x] **G1.1** 速赢 1：将 `package.json` 中 19 个纯前端包移至 `devDependencies`（瘦身 `app.asar` ~45 MB），清理全仓 20 处死变量/死参数/死导入并在双 tsconfig 开启 `noUnusedLocals`/`noUnusedParameters`，实测 `pack:dir` 产物 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G1.1-deps-cleanup-and-unused-guard.md](handoff/G1.1-deps-cleanup-and-unused-guard.md)
 - [x] **G1.2** 速赢 2：为低频重弹窗、`MobilePwaShell`、`DetachedWorkbenchShell`、`CodeMirrorDiffView`、`TerminalPanel` 接入 `React.lazy` + Vite `manualChunks` 打破 5.48 MB 单体 JS；改造 13 处 Zustand 无 selector 全量订阅 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G1.2-lazy-chunks-and-zustand-selectors.md](handoff/G1.2-lazy-chunks-and-zustand-selectors.md)
 - [x] **G1.3** 速赢 3a：跨文件重复工具函数收口（双端配对码 6 函数统一至 `src/shared/pairing.ts` 与 `pairingClient.ts`，新建 `runtimeGuards.ts`、`browserStorage.ts` 与统一 `hasBlockingModalOpen()` 并清理双份 helper） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G1.3-shared-helpers-dedup.md](handoff/G1.3-shared-helpers-dedup.md)
-- [ ] **G1.4** [CHECKPOINT] 速赢 3b：按 `G0` 批准清单接入轻量 ESLint（`react-hooks/rules-of-hooks`、`react-hooks/exhaustive-deps`、`@typescript-eslint/no-floating-promises`），注册 `npm run lint` 并清零阻断报错，停机验收速赢成果 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
+- [x] **G1.4** [CHECKPOINT] 速赢 3b：按 `G0` 批准清单接入轻量 ESLint（`react-hooks/rules-of-hooks`、`react-hooks/exhaustive-deps`、`@typescript-eslint/no-floating-promises`），注册 `npm run lint` 并清零阻断报错，停机验收速赢成果 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build` | Handoff: [G1.4-lightweight-eslint-safety-net.md](handoff/G1.4-lightweight-eslint-safety-net.md)
 - [ ] **G2.1** Batch 1a：拆分 `RightWorkbench.tsx`（4,404 → ~1,300 行）至 `workbench/`（`VirtualizedFileTree`、`ReadOnlyCodePreview`、`WorkbenchTabBar`、`useWorkbenchSync`），保持与活跃会话解耦及入口兼容 | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **G2.2** Batch 1b：拆分 `GlobalPluginDock.tsx`（迁出 `plugins/PluginWebviewSlot.tsx`）与双引擎 Adapter 纯映射/解析函数（`codex/codexEventMappers.ts`、`agy/agyPayloadParsers.ts`，不动协议类主干且严禁触碰 `codex/generated/`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`
 - [ ] **G2.3** Batch 2a：拆分 `SettingsModal.tsx`（4,871 → ~500 行）至 `settings/`（引入 `SettingsDraftContext` 消除 90 个顶层 `useState` + 拆出 6 个 Tab 组件，保留 `Ctrl+F` 与脏保护并修 `L3969` `key={index}`） | Spec: [14-G-架构治理与性能重构施工图.md](specs/14-G-架构治理与性能重构施工图.md) | 验收: `npm run typecheck && npm run test:run && npm run build`

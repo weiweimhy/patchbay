@@ -1,6 +1,5 @@
 const { app, BrowserWindow } = require('electron')
 const path = require('node:path')
-const fs = require('node:fs')
 const { once } = require('node:events')
 
 app.setPath('userData', path.join(__dirname, 'profile'))

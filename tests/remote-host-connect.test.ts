@@ -115,8 +115,9 @@ it('hides local banners even on failure and hides ordinary healthy remote connec
   expect(host.deriveHostConnectionBanner({ mode: 'local-ipc', connectionState: { ...connection, status: 'error' } }).visible).toBe(false)
   expect(banner('connected').visible).toBe(false)
 })
-it.each([['connecting', 'info'], ['authenticating', 'info'], ['error', 'danger'], ['disconnected', 'danger']] as const)
-  ('shows %s as %s', (status, tone) => expect(banner(status)).toMatchObject({ visible: true, tone }))
+it.each([['connecting', 'info'], ['authenticating', 'info'], ['error', 'danger'], ['disconnected', 'danger']] as const)('shows %s as %s', (status, tone) =>
+  expect(banner(status)).toMatchObject({ visible: true, tone })
+)
 it('distinguishes a retryable outage from revoked credentials', () => {
   expect(banner('reconnecting')).toMatchObject({ visible: true, tone: 'warn', retryInSeconds: 3,
     headline: expect.stringMatching(/第 3 次自动重试.*3s/), showReconnectNow: true, showSwitchLocal: true })

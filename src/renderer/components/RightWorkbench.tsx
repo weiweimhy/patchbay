@@ -1505,11 +1505,14 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     })
   }, [file.relPath, file.content])
 
+  const isSourceViewRef = useRef(isSourceView)
+  isSourceViewRef.current = isSourceView
+
   // Apply line highlight & one-shot jump with 1.2s pulse; consume jumpNonce INSIDE rAF after scrolling
   // and exclude tab.jumpConsumedNonce from deps so same-frame cleanup never cancels rAF or pulse.
   useEffect(() => {
     const editorView = editorViewRef.current
-    if (!editorView || !isSourceView) return
+    if (!editorView || !isSourceViewRef.current) return
     return applyPreviewJumpAndPulseRef.current(editorView)
   }, [tab.id, tab.startLine, tab.endLine, tab.jumpNonce])
 
@@ -2238,7 +2241,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   )
 
   const projectState = selectedProject ? selectedProjectState : undefined
-  const tabs = projectState?.tabs ?? []
+  const tabs = useMemo(() => projectState?.tabs ?? [], [projectState?.tabs])
   const activeTabId = projectState?.activeTabId ?? 'builtin:hub'
   const rawActiveTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
 
@@ -2826,34 +2829,42 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       activeTab.relPath &&
       projectState?.fileContentByPath[activeTab.relPath]
   )
+  const selectedProjectIdForTab = selectedProject?.id ?? null
+  const activeTabIdForRehydrate = activeTab?.id ?? null
+  const activeTabKind = activeTab?.kind
+  const activeTabRelPath = activeTab?.relPath
+  const activeTabCommitRev = activeTab?.commitRev
+  const activeTabBaselineSource = activeTab?.baselineSource
+  const activeTabBaselineSessionId = activeTab?.baselineSessionId
+
   const activeDiffTarget = useMemo(() => {
-    if (!selectedProject || !activeTab || activeTab.kind !== 'diff' || !activeTab.relPath) {
+    if (!selectedProjectIdForTab || !activeTabIdForRehydrate || activeTabKind !== 'diff' || !activeTabRelPath) {
       return null
     }
-    if (activeTab.commitRev) {
+    if (activeTabCommitRev) {
       return {
-        key: makeCommitDiffViewKey(activeTab.commitRev, activeTab.relPath),
+        key: makeCommitDiffViewKey(activeTabCommitRev, activeTabRelPath),
         downgradedToVcs: false
       }
     }
     const binding = resolveEffectiveDiffBinding({
-      baselineSource: activeTab.baselineSource,
-      baselineSessionId: activeTab.baselineSessionId,
+      baselineSource: activeTabBaselineSource,
+      baselineSessionId: activeTabBaselineSessionId,
       validSessionIds: validProjectSessionIds,
       fallbackSessionId: projectScopedSessionId
     })
     return {
-      key: makeDiffViewKey(activeTab.relPath, binding.effectiveSource, binding.effectiveSessionId),
+      key: makeDiffViewKey(activeTabRelPath, binding.effectiveSource, binding.effectiveSessionId),
       downgradedToVcs: binding.downgradedToVcs
     }
   }, [
-    selectedProject?.id,
-    activeTab?.id,
-    activeTab?.kind,
-    activeTab?.relPath,
-    activeTab?.commitRev,
-    activeTab?.baselineSource,
-    activeTab?.baselineSessionId,
+    selectedProjectIdForTab,
+    activeTabIdForRehydrate,
+    activeTabKind,
+    activeTabRelPath,
+    activeTabCommitRev,
+    activeTabBaselineSource,
+    activeTabBaselineSessionId,
     validProjectSessionIds,
     projectScopedSessionId
   ])
@@ -2863,8 +2874,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       !activeDiffTarget.downgradedToVcs
   )
   const rehydrateTargetKey =
-    selectedProject && activeTab
-      ? `${selectedProject.id}|${activeTab.id}|${activeTab.relPath ?? ''}|${activeTab.commitRev ?? ''}|${activeTab.baselineSource ?? ''}|${activeTab.baselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
+    selectedProjectIdForTab && activeTabIdForRehydrate
+      ? `${selectedProjectIdForTab}|${activeTabIdForRehydrate}|${activeTabRelPath ?? ''}|${activeTabCommitRev ?? ''}|${activeTabBaselineSource ?? ''}|${activeTabBaselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
       : ''
   const rehydrateAttemptKey = `${rehydrateTargetKey}|${rehydrateNonce}`
 
@@ -2875,9 +2886,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       failedRehydrateAttemptRef.current = null
       setRehydrateError(null)
     }
-    if (!selectedProject || !activeTab) return
+    if (!selectedProjectIdForTab || !activeTabIdForRehydrate) return
 
-    if (activeTab.kind === 'preview' && activeTab.relPath) {
+    if (activeTabKind === 'preview' && activeTabRelPath) {
       if (activePreviewReady) {
         failedRehydrateAttemptRef.current = null
         setRehydrateError(null)
@@ -2885,7 +2896,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
       if (failedRehydrateAttemptRef.current === rehydrateAttemptKey) return
       let cancelled = false
-      void rehydratePreviewTab(selectedProject.id, activeTab.id).catch((err) => {
+      void rehydratePreviewTab(selectedProjectIdForTab, activeTabIdForRehydrate).catch((err) => {
         if (!cancelled) {
           failedRehydrateAttemptRef.current = rehydrateAttemptKey
           setRehydrateError(err instanceof Error ? err.message : String(err))
@@ -2896,9 +2907,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
     }
 
-    if (activeTab.kind === 'diff' && activeTab.relPath && activeDiffTarget) {
+    if (activeTabKind === 'diff' && activeTabRelPath && activeDiffTarget) {
       if (activeDiffTarget.downgradedToVcs) {
-        const noticeKey = `${selectedProject.id}:${activeTab.id}:${activeTab.baselineSessionId ?? 'none'}`
+        const noticeKey = `${selectedProjectIdForTab}:${activeTabIdForRehydrate}:${activeTabBaselineSessionId ?? 'none'}`
         if (!notifiedDowngradeTabsRef.current.has(noticeKey)) {
           notifiedDowngradeTabsRef.current.add(noticeKey)
           pushToast({
@@ -2916,7 +2927,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
       if (failedRehydrateAttemptRef.current === rehydrateAttemptKey) return
       let cancelled = false
-      void rehydrateDiffTab(selectedProject.id, activeTab.id, projectScopedSessionId, {
+      void rehydrateDiffTab(selectedProjectIdForTab, activeTabIdForRehydrate, projectScopedSessionId, {
         validSessionIds: validProjectSessionIds
       }).catch((err) => {
         if (!cancelled) {
@@ -2929,11 +2940,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
     }
   }, [
-    selectedProject?.id,
-    activeTab?.id,
-    activeTab?.kind,
-    activeTab?.relPath,
-    activeTab?.baselineSessionId,
+    selectedProjectIdForTab,
+    activeTabIdForRehydrate,
+    activeTabKind,
+    activeTabRelPath,
+    activeTabBaselineSessionId,
     activePreviewReady,
     activeDiffReady,
     activeDiffTarget,

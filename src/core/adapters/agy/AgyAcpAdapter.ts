@@ -252,7 +252,6 @@ function truncateStrict(text: string, maxChars: number): string {
 
 function sanitizeBriefText(raw: string, maxChars: number): string {
   const cleaned = raw
-    // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
     .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{16,})\b/g, '[REDACTED]')
@@ -263,7 +262,6 @@ function sanitizeBriefText(raw: string, maxChars: number): string {
 
 function sanitizeMultilineText(raw: string, maxChars: number): string {
   const cleaned = raw
-    // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')

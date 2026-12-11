@@ -372,7 +372,9 @@ function createMainWindow(): void {
   }
 
   mainWindow.on('close', (event) => {
-    trayAndCloseGuard?.handleWindowClose(event)
+    void Promise.resolve(trayAndCloseGuard?.handleWindowClose(event)).catch((err) => {
+      console.error('[patchbay] window close handler failed:', err)
+    })
   })
 
   mainWindow.on('closed', () => {

@@ -571,16 +571,21 @@ const SettingsModalContent: React.FC = () => {
     })
   }, [settingsOpen, settingsFocusProjectId, projects, clearSettingsFocusProjectId])
 
+  const selectedProjectDefaultsId = selectedProjectForDefaults?.id ?? null
+  const selectedProjectDefaultsEngine = selectedProjectForDefaults?.defaultEngine
+  const selectedProjectDefaultsModel = selectedProjectForDefaults?.defaultModel ?? ''
+  const selectedProjectDefaultsMode = selectedProjectForDefaults?.defaultMode ?? 'inherit'
+
   useEffect(() => {
-    if (!selectedProjectForDefaults) return
-    setProjectDefaultEngine(selectedProjectForDefaults.defaultEngine)
-    setProjectDefaultModel(selectedProjectForDefaults.defaultModel ?? '')
-    setProjectDefaultMode(selectedProjectForDefaults.defaultMode ?? 'inherit')
+    if (!selectedProjectDefaultsId || !selectedProjectDefaultsEngine) return
+    setProjectDefaultEngine(selectedProjectDefaultsEngine)
+    setProjectDefaultModel(selectedProjectDefaultsModel)
+    setProjectDefaultMode(selectedProjectDefaultsMode)
   }, [
-    selectedProjectForDefaults?.id,
-    selectedProjectForDefaults?.defaultEngine,
-    selectedProjectForDefaults?.defaultModel,
-    selectedProjectForDefaults?.defaultMode
+    selectedProjectDefaultsId,
+    selectedProjectDefaultsEngine,
+    selectedProjectDefaultsModel,
+    selectedProjectDefaultsMode
   ])
 
   useEffect(() => {

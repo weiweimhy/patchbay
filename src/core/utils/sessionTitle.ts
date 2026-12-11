@@ -26,7 +26,7 @@ const LINE_PREFIX_RE = /^(?:\s*(?:#{1,6}\s+|>\s*|[-*+•]\s+|\d+[.)、]\s+)(?:\[
 const GREETING_PREFIX_RE = /^(?:你好|您好|哈喽|嗨|hi|hello|hey)(?:[，,！!。.\s]+|$)/i
 const POLITE_OPENER_RE =
   /^(?:请问(?:一下)?|麻烦(?:你)?(?:帮我|帮忙)?|请(?:你)?(?:帮我|帮忙)?|帮我|帮忙|能不能(?:帮我)?|可以(?:帮我)?|我想(?:让你?|请)?|我要|需要(?:你)?)[，,：:\s]*/
-const TRAILING_PUNCT_RE = /[，,、。.:：;；\-–—(\[【（\s]+$/
+const TRAILING_PUNCT_RE = /[，,、。.:：;；\-–—([【（\s]+$/
 const MEANINGFUL_CHAR_RE = /[\p{Script=Han}\p{Letter}\p{Number}]/gu
 
 export function isDefaultSessionTitle(title: string | null | undefined): boolean {

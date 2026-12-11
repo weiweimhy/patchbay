@@ -3,6 +3,8 @@ import path from 'node:path'
 import os from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EventEnvelope } from '@shared/events'
+import type { IPatchbayTransport } from '@shared/transport'
+import type { SettingsStore } from '../src/core/config/SettingsStore'
 import { PatchbayDatabase } from '../src/core/db/Database'
 import { applyHunkToBaseline, computeDiffHunks, revertHunkOnDisk } from '../src/core/diff/hunkPatch'
 import { ExternalIdeService } from '../src/core/ide/ExternalIdeService'
@@ -171,7 +173,7 @@ describe('Core runtime performance optimizations', () => {
 
   it('caches ExternalIdeService.listPresets within TTL and supports forceRefresh', () => {
     const whereLookup = vi.fn(() => [])
-    const service = new ExternalIdeService({} as any, {
+    const service = new ExternalIdeService({} as unknown as SettingsStore, {
       platform: 'win32',
       env: {},
       existsSync: () => false,
@@ -195,7 +197,7 @@ describe('Core runtime performance optimizations', () => {
 describe('chatStore incremental pendingQuestionBySession index', () => {
   it('keeps pendingQuestionBySession reference identical during high-frequency streaming deltas and tool calls', async () => {
     const store = createChatStore({
-      transport: createMockTransport() as any,
+      transport: createMockTransport() as unknown as IPatchbayTransport,
       refreshWorkspace: async () => undefined
     })
 
@@ -345,8 +347,9 @@ describe('startRendererPerformanceGuards', () => {
     const classSet = new Set<string>()
     let hidden = false
 
-    const prevDocument = (globalThis as any).document
-    ;(globalThis as any).document = {
+    const globalDocHost = globalThis as { document?: unknown }
+    const prevDocument = globalDocHost.document
+    globalDocHost.document = {
       get hidden() {
         return hidden
       },
@@ -381,7 +384,7 @@ describe('startRendererPerformanceGuards', () => {
       expect(classSet.has('app-window-hidden')).toBe(false)
       expect(listeners.size).toBe(0)
     } finally {
-      ;(globalThis as any).document = prevDocument
+      globalDocHost.document = prevDocument
     }
   })
 })

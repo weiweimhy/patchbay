@@ -291,7 +291,7 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     expect(fs.readFileSync(chineseAbs, 'utf8')).toBe('# 标题\n第一行内容\n')
 
     // Restore from trash/ Undo
-    vcs.restoreFromTrash(repoDir, chineseRel, discardRes[0]!.trashPath!)
+    await vcs.restoreFromTrash(repoDir, chineseRel, discardRes[0]!.trashPath!)
     expect(fs.readFileSync(chineseAbs, 'utf8')).toBe('# 被修改的标题\n临时内容\n')
 
     // R1-01: worktree and index contain independent edits; ABA on disk must not overwrite newer work.

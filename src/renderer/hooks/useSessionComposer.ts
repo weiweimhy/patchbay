@@ -368,7 +368,7 @@ export function useSessionComposer(
         }
       }
     },
-    [sessionId, onError, setAttachments, bumpStagingCount]
+    [sessionId, onError, bumpStagingCount]
   )
 
   const stageLocalFiles = useCallback(
@@ -468,9 +468,9 @@ export function useSessionComposer(
     [key]
   )
 
-  const localHistory = historyBySession[key] ?? []
+  const localHistory = historyBySession[key]
   const history = useMemo(
-    () => mergeSeededPromptHistory(seededHistory, localHistory, MAX_PROMPT_HISTORY),
+    () => mergeSeededPromptHistory(seededHistory, localHistory ?? [], MAX_PROMPT_HISTORY),
     [seededHistory, localHistory]
   )
 

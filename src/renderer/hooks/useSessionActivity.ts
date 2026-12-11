@@ -143,7 +143,9 @@ export const SessionSubagentPoller: React.FC = () => {
   )
 
   const snapshot = panelState?.snapshot ?? null
-  const snapshotSubagents = snapshot?.subagents ?? []
+  const hasSnapshotRef = useRef(Boolean(snapshot))
+  hasSnapshotRef.current = Boolean(snapshot)
+  const snapshotSubagents = useMemo(() => snapshot?.subagents ?? [], [snapshot?.subagents])
   const runningSubagentCount = useMemo(
     () =>
       snapshotSubagents.filter(
@@ -169,7 +171,7 @@ export const SessionSubagentPoller: React.FC = () => {
       hasRunningSubagent
     if (!needsSync) return
     void refreshSessionSubagents(activeSessionId, {
-      showLoading: isDetailSurfaceVisible && !snapshot
+      showLoading: isDetailSurfaceVisible && !hasSnapshotRef.current
     })
   }, [
     activeSessionId,

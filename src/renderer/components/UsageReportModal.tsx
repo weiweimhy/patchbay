@@ -49,6 +49,18 @@ import { UsageTrendLineChart } from './UsageTrendLineChart'
 
 type ReportTab = 'projects' | 'models' | 'sessions' | 'records'
 
+const EMPTY_USAGE_TOTALS: UsageReportResult['totals'] = {
+  turnCount: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cachedReadTokens: 0,
+  cachedWriteTokens: 0,
+  reasoningTokens: 0,
+  totalTokens: 0,
+  cacheHitRate: 0,
+  avgDurationMs: null
+}
+
 interface TableSortState {
   key: string
   dir: SortDirection
@@ -490,20 +502,10 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     Boolean(model) ||
     Boolean(sessionId)
 
-  const totals = report?.totals ?? {
-    turnCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cachedReadTokens: 0,
-    cachedWriteTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: 0,
-    cacheHitRate: 0,
-    avgDurationMs: null
-  }
+  const totals = report?.totals ?? EMPTY_USAGE_TOTALS
   const tokenSegments = useMemo(() => buildTokenBreakdownSegments(totals), [totals])
   const stackedSegments = useMemo(() => buildStackedBarSegments(tokenSegments), [tokenSegments])
-  const trend = report?.trend ?? []
+  const trend = useMemo(() => report?.trend ?? [], [report?.trend])
   const trendChart = useMemo(() => buildTrendChartModel(trend), [trend])
   const pagination = getPaginationInfo(page, pageSize, report?.totalRecordCount ?? 0)
 

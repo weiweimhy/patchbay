@@ -247,7 +247,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     }
     return out
   }, [activeProjectWorkbench?.tabs])
-  const quickVcsFiles = activeProjectWorkbench?.vcsStatus ?? []
+  const quickVcsFiles = useMemo(
+    () => activeProjectWorkbench?.vcsStatus ?? [],
+    [activeProjectWorkbench?.vcsStatus]
+  )
   const activeProjectVcsBranch = activeProjectWorkbench?.vcsBranch ?? null
 
   useEffect(() => {
