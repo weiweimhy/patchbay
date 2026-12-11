@@ -70,6 +70,7 @@ export const CacheBackupSettingsTab: React.FC = () => {
     setError,
     sectionClass,
     expandSectionSignal,
+    consumeExpandSectionSignal,
     registerTabRefreshers
   } = useSettingsDraft()
 
@@ -114,12 +115,13 @@ export const CacheBackupSettingsTab: React.FC = () => {
     }
   }, [])
 
-  // Expand Backup history when jumped via Settings Search
+  // Expand Backup history when jumped via Settings Search (consume once so collapsing stays respected)
   useEffect(() => {
     if (expandSectionSignal?.sectionId === 'section-data-backup') {
       setBackupHistoryExpanded(true)
+      consumeExpandSectionSignal('section-data-backup')
     }
-  }, [expandSectionSignal])
+  }, [expandSectionSignal, consumeExpandSectionSignal])
 
   // Invalidate in-flight requests and reset host-scoped cached results when switching host
   useEffect(() => {

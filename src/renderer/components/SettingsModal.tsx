@@ -56,6 +56,11 @@ const SETTINGS_NAV: Array<{
   { id: 'remote', label: '远程访问', hint: '本地安全网关与隧道', icon: Radio }
 ]
 
+interface ScrollSectionRequest {
+  sectionId: string
+  nonce: number
+}
+
 interface SettingsModalShellProps {
   searchQuery: string
   setSearchQuery: React.Dispatch<React.SetStateAction<string>>
@@ -63,7 +68,8 @@ interface SettingsModalShellProps {
   setHighlightedSectionId: React.Dispatch<React.SetStateAction<string | null>>
   searchResults: SettingsSearchEntry[]
   searchSectionState: ReturnType<typeof resolveSettingsSearchSectionState>
-  pendingScrollSectionRef: React.MutableRefObject<string | null>
+  scrollRequest: ScrollSectionRequest | null
+  clearScrollRequest: () => void
 }
 
 const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
@@ -73,7 +79,8 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
   setHighlightedSectionId,
   searchResults,
   searchSectionState,
-  pendingScrollSectionRef
+  scrollRequest,
+  clearScrollRequest
 }) => {
   const {
     settings,
@@ -92,7 +99,7 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
     recordingShortcutId,
     saving,
     sectionClass,
-    notifyExpandSection,
+    requestJumpToSection,
     handleRequestClose,
     handleSelectTab
   } = useSettingsDraft()
@@ -102,10 +109,15 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
   const activeNavRef = useRef<HTMLButtonElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
       if (highlightTimerRef.current) {
         clearTimeout(highlightTimerRef.current)
         highlightTimerRef.current = null
@@ -113,12 +125,16 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
     }
   }, [])
 
-  // Scroll to target section after jumping from Settings Search
+  // Scroll to target section after jumping from Settings Search or cross-tab section link
   useEffect(() => {
-    if (!settingsOpen || !pendingScrollSectionRef.current) return
-    const targetId = pendingScrollSectionRef.current
-    pendingScrollSectionRef.current = null
-    requestAnimationFrame(() => {
+    if (!settingsOpen || !scrollRequest) return
+    const targetId = scrollRequest.sectionId
+    clearScrollRequest()
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current)
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
       const container = scrollContainerRef.current
       if (!container) return
       const el = container.querySelector<HTMLElement>(`[data-settings-section="${targetId}"]`)
@@ -132,7 +148,7 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
         }, 1600)
       }
     })
-  }, [settingsOpen, settingsTab, pendingScrollSectionRef, setHighlightedSectionId])
+  }, [settingsOpen, settingsTab, scrollRequest, clearScrollRequest, setHighlightedSectionId])
 
   // Register non-empty settings search on LIFO modalEscapeStack so Esc clears search before closing modal
   const hasSearchQuery = searchQuery.length > 0
@@ -190,26 +206,7 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
   if (!settingsOpen || !settings) return null
 
   const handleJumpSearchResult = async (entry: SettingsSearchEntry) => {
-    notifyExpandSection(entry.sectionId)
-    pendingScrollSectionRef.current = entry.sectionId
-    if (entry.tab !== settingsTab) {
-      await handleSelectTab(entry.tab)
-    } else {
-      const container = scrollContainerRef.current
-      const el = container?.querySelector<HTMLElement>(
-        `[data-settings-section="${entry.sectionId}"]`
-      )
-      if (el) {
-        pendingScrollSectionRef.current = null
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        setHighlightedSectionId(entry.sectionId)
-        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
-        highlightTimerRef.current = setTimeout(() => {
-          highlightTimerRef.current = null
-          setHighlightedSectionId(null)
-        }, 1600)
-      }
-    }
+    await requestJumpToSection(entry.tab, entry.sectionId)
   }
 
   return (
@@ -473,7 +470,7 @@ const SettingsModalContent: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('')
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null)
-  const pendingScrollSectionRef = useRef<string | null>(null)
+  const [scrollRequest, setScrollRequest] = useState<ScrollSectionRequest | null>(null)
 
   const searchResults = useMemo(() => searchSettingsCatalog(searchQuery), [searchQuery])
   const searchSectionState = useMemo(
@@ -488,12 +485,17 @@ const SettingsModalContent: React.FC = () => {
   )
 
   const scheduleSectionScroll = useCallback((sectionId: string) => {
-    pendingScrollSectionRef.current = sectionId
+    setScrollRequest((prev) => ({ sectionId, nonce: (prev?.nonce ?? 0) + 1 }))
+  }, [])
+
+  const clearScrollRequest = useCallback(() => {
+    setScrollRequest(null)
   }, [])
 
   const resetSearch = useCallback(() => {
     setSearchQuery('')
     setHighlightedSectionId(null)
+    setScrollRequest(null)
   }, [])
 
   return (
@@ -509,7 +511,8 @@ const SettingsModalContent: React.FC = () => {
         setHighlightedSectionId={setHighlightedSectionId}
         searchResults={searchResults}
         searchSectionState={searchSectionState}
-        pendingScrollSectionRef={pendingScrollSectionRef}
+        scrollRequest={scrollRequest}
+        clearScrollRequest={clearScrollRequest}
       />
     </SettingsDraftProvider>
   )

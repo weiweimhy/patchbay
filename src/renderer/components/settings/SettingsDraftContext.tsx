@@ -177,6 +177,7 @@ export interface SettingsDraftContextValue {
   sectionClass: (sectionId: string) => string
   expandSectionSignal: ExpandSectionSignal | null
   notifyExpandSection: (sectionId: string) => void
+  consumeExpandSectionSignal: (sectionId: string) => void
   requestJumpToSection: (tab: SettingsTabId, sectionId: string) => Promise<void>
   registerTabRefreshers: (patch: SettingsTabRefreshers) => void
 
@@ -187,7 +188,7 @@ export interface SettingsDraftContextValue {
   handleResetCurrentTabDefaults: () => void
   handleSave: () => Promise<void>
   handleRequestClose: () => Promise<void>
-  handleSelectTab: (tab: SettingsTabId) => Promise<void>
+  handleSelectTab: (tab: SettingsTabId) => Promise<boolean>
   handleJumpPendingSession: (sessionId: string) => Promise<void>
   handleOpenOnboardingWizard: () => Promise<void>
   handleOpenCliHistoryImport: () => Promise<void>
@@ -615,6 +616,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     setDraft((prev) => resetSettingsDraftTabToDefaults(prev, settingsTab))
     if (settingsTab === 'shortcuts') {
       setRecordingShortcutId(null)
+      setResetRevision((v) => v + 1)
     } else if (settingsTab === 'context') {
       setOverrideRows([])
       setOverrideMode('visual')
@@ -853,8 +855,9 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
   ])
 
   const handleSelectTab = useCallback(
-    async (tab: SettingsTabId) => {
-      if (tab === settingsTab || navConfirmInFlightRef.current) return
+    async (tab: SettingsTabId): Promise<boolean> => {
+      if (tab === settingsTab) return true
+      if (navConfirmInFlightRef.current) return false
       if (settingsTab === 'remote' && remoteGatewayDirty && !isReadOnlyRemote) {
         navConfirmInFlightRef.current = true
         try {
@@ -865,7 +868,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
             cancelLabel: '留在远程访问',
             tone: 'danger'
           })
-          if (!discard || !mountedRef.current) return
+          if (!discard || !mountedRef.current) return false
           setRemoteGatewayDirty(false)
         } finally {
           navConfirmInFlightRef.current = false
@@ -883,7 +886,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
               cancelLabel: '继续编辑',
               tone: 'danger'
             })
-            if (!discard || !mountedRef.current) return
+            if (!discard || !mountedRef.current) return false
             setPromptEditorDirty(false)
           } finally {
             navConfirmInFlightRef.current = false
@@ -894,6 +897,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       setError(null)
       setRecordingShortcutId(null)
       setSettingsTab(tab)
+      return true
     },
     [settingsTab, remoteGatewayDirty, promptEditorDirty, isReadOnlyRemote, setSettingsTab]
   )
@@ -902,13 +906,18 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     setExpandSectionSignal((prev) => ({ sectionId, nonce: (prev?.nonce ?? 0) + 1 }))
   }, [])
 
+  const consumeExpandSectionSignal = useCallback((sectionId: string) => {
+    setExpandSectionSignal((prev) => (prev?.sectionId === sectionId ? null : prev))
+  }, [])
+
   const requestJumpToSection = useCallback(
     async (tab: SettingsTabId, sectionId: string) => {
+      if (tab !== settingsTab) {
+        const switched = await handleSelectTab(tab)
+        if (!switched) return
+      }
       notifyExpandSection(sectionId)
       onScheduleSectionScroll(sectionId)
-      if (tab !== settingsTab) {
-        await handleSelectTab(tab)
-      }
     },
     [notifyExpandSection, onScheduleSectionScroll, settingsTab, handleSelectTab]
   )
@@ -1071,6 +1080,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       sectionClass,
       expandSectionSignal,
       notifyExpandSection,
+      consumeExpandSectionSignal,
       requestJumpToSection,
       registerTabRefreshers,
       hydrateFromSettings,
@@ -1147,6 +1157,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       sectionClass,
       expandSectionSignal,
       notifyExpandSection,
+      consumeExpandSectionSignal,
       requestJumpToSection,
       registerTabRefreshers,
       hydrateFromSettings,

@@ -57,6 +57,7 @@ export const WorkbenchSettingsTab: React.FC = () => {
     refreshProbe,
     sectionClass,
     expandSectionSignal,
+    consumeExpandSectionSignal,
     requestJumpToSection,
     registerTabRefreshers,
     handleOpenCliHistoryImport,
@@ -120,12 +121,13 @@ export const WorkbenchSettingsTab: React.FC = () => {
     setSvnVerifyNotice(null)
   }, [resetRevision])
 
-  // Expand Doctor section when jumped via Settings Search
+  // Expand Doctor section when jumped via Settings Search (consume once so collapsing stays respected)
   useEffect(() => {
     if (expandSectionSignal?.sectionId === 'section-doctor') {
       setDoctorExpanded(true)
+      consumeExpandSectionSignal('section-doctor')
     }
-  }, [expandSectionSignal])
+  }, [expandSectionSignal, consumeExpandSectionSignal])
 
   // Invalidate in-flight probes/diagnostics when switching host
   useEffect(() => {

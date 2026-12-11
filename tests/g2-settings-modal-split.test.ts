@@ -153,8 +153,18 @@ describe('G2.3 SettingsModal split & SettingsDraftContext invariants', () => {
 
     const draftCtxSrc = fs.readFileSync(path.join(settingsDir, 'SettingsDraftContext.tsx'), 'utf8')
     expect((draftCtxSrc.match(/\buseState\b/g) ?? []).length).toBeLessThanOrEqual(15)
+    expect(draftCtxSrc).toContain('consumeExpandSectionSignal')
+    expect(draftCtxSrc).toMatch(/if \(settingsTab === 'shortcuts'\)[\s\S]{0,120}setResetRevision\(/)
+    expect(draftCtxSrc).toMatch(/const switched = await handleSelectTab\(tab\)\s*if \(!switched\) return/)
 
     const workbenchTabSrc = fs.readFileSync(path.join(settingsDir, 'WorkbenchSettingsTab.tsx'), 'utf8')
     expect(workbenchTabSrc).toContain('key={`${check.key}:${line}:${occ}`}')
+    expect(workbenchTabSrc).toContain("consumeExpandSectionSignal('section-doctor')")
+
+    const cacheBackupTabSrc = fs.readFileSync(
+      path.join(settingsDir, 'CacheBackupSettingsTab.tsx'),
+      'utf8'
+    )
+    expect(cacheBackupTabSrc).toContain("consumeExpandSectionSignal('section-data-backup')")
   })
 })
