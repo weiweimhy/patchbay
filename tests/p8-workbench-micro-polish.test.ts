@@ -563,8 +563,11 @@ describe('P8.5 Workbench Micro-Polish', () => {
       expect(loadMarkdownPreviewViewMode(storage)).toBe('rendered')
     })
 
-    it('wires read-only CSV table & safeMarkdown preview in RightWorkbench.tsx without introducing editing', () => {
-      const src = fs.readFileSync(path.join(rendererRoot, 'components/RightWorkbench.tsx'), 'utf8')
+    it('wires read-only CSV table & safeMarkdown preview in ReadOnlyCodePreview.tsx without introducing editing', () => {
+      const src = fs.readFileSync(
+        path.join(rendererRoot, 'components/workbench/ReadOnlyCodePreview.tsx'),
+        'utf8'
+      )
       expect(src).toContain('parseCsvPreview(')
       expect(src).toContain('CSV_PREVIEW_MAX_ROWS')
       expect(src).toContain('renderSafeMarkdownHtml(')

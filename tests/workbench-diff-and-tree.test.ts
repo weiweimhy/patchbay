@@ -514,6 +514,14 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       path.resolve('src/renderer/components/RightWorkbench.tsx'),
       'utf8'
     )
+    const previewSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/workbench/ReadOnlyCodePreview.tsx'),
+      'utf8'
+    )
+    const tabBarSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/workbench/WorkbenchTabBar.tsx'),
+      'utf8'
+    )
     const diffViewSrc = fs.readFileSync(
       path.resolve('src/renderer/components/CodeMirrorDiffView.tsx'),
       'utf8'
@@ -523,13 +531,13 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       expect(rightWorkbenchSrc).toContain('useRemoteCapabilities()')
       expect(rightWorkbenchSrc).toContain('allowRevert={caps.canDiscardOrRevert}')
       expect(rightWorkbenchSrc).toContain('allowExternalIde={caps.canOpenExternalIde}')
-      expect(rightWorkbenchSrc).toContain('EditorState.readOnly.of(true)')
-      expect(rightWorkbenchSrc).toContain('EditorView.editable.of(false)')
-      expect(rightWorkbenchSrc).toContain('file.truncated')
-      expect(rightWorkbenchSrc).toContain('onAuxClick')
-      expect(rightWorkbenchSrc).toContain('onWheel')
-      expect(rightWorkbenchSrc).toContain('closeOtherTabs')
-      expect(rightWorkbenchSrc).toContain('closeTabsToRight')
+      expect(previewSrc).toContain('EditorState.readOnly.of(true)')
+      expect(previewSrc).toContain('EditorView.editable.of(false)')
+      expect(previewSrc).toContain('file.truncated')
+      expect(tabBarSrc).toContain('onAuxClick')
+      expect(tabBarSrc).toContain('onWheel')
+      expect(tabBarSrc).toContain('closeOtherTabs')
+      expect(tabBarSrc).toContain('closeTabsToRight')
 
       expect(diffViewSrc).toContain('if (!allowRevert) return')
       expect(diffViewSrc).toContain('if (!allowExternalIde) return')

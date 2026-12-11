@@ -443,8 +443,8 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
         path.resolve(__dirname, '../src/renderer/components/VcsPanel.tsx'),
         'utf8'
       )
-      const workbenchSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/RightWorkbench.tsx'),
+      const fileTreeSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/renderer/components/workbench/VirtualizedFileTree.tsx'),
         'utf8'
       )
       expect(vcsPanelSrc).toContain('buildPaginatedVcsStatusRows')
@@ -452,9 +452,9 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
       expect(vcsPanelSrc).toContain('显示更多（剩余 {remainingItemCount} 项）')
       expect(vcsPanelSrc).toContain('展开全部')
 
-      expect(workbenchSrc).toContain('paginateChangeItems(filteredSessionDiffs, changedVisibleLimit)')
-      expect(workbenchSrc).toContain('buildExpandAllChangesConfirmCopy')
-      expect(workbenchSrc).toContain('显示更多（剩余 {paginatedSessionDiffs.remainingCount} 项）')
+      expect(fileTreeSrc).toContain('paginateChangeItems(filteredSessionDiffs, changedVisibleLimit)')
+      expect(fileTreeSrc).toContain('buildExpandAllChangesConfirmCopy')
+      expect(fileTreeSrc).toContain('显示更多（剩余 {paginatedSessionDiffs.remainingCount} 项）')
     })
   })
 

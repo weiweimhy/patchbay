@@ -515,6 +515,14 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
       path.resolve('src/renderer/components/RightWorkbench.tsx'),
       'utf8'
     )
+    const previewSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/workbench/ReadOnlyCodePreview.tsx'),
+      'utf8'
+    )
+    const tabBarSrc = fs.readFileSync(
+      path.resolve('src/renderer/components/workbench/WorkbenchTabBar.tsx'),
+      'utf8'
+    )
     const diffViewSrc = fs.readFileSync(
       path.resolve('src/renderer/components/CodeMirrorDiffView.tsx'),
       'utf8'
@@ -527,12 +535,12 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
 
     it('guards against jump-pulse cancellation, detached-DOM scroll wipe, binary CM6 mount, replace controls & dead CSS', () => {
       // ReadOnlyCodePreview jump effect must NOT depend on tab.jumpConsumedNonce
-      expect(rightWorkbenchSrc).toContain('[tab.id, tab.startLine, tab.endLine, tab.jumpNonce]')
-      expect(rightWorkbenchSrc).not.toContain(
+      expect(previewSrc).toContain('[tab.id, tab.startLine, tab.endLine, tab.jumpNonce]')
+      expect(previewSrc).not.toContain(
         '[tab.id, tab.startLine, tab.endLine, tab.jumpNonce, tab.jumpConsumedNonce'
       )
       // Unmount cleanup must flush latestScrollRef rather than scrollDom.scrollTop
-      expect(rightWorkbenchSrc).not.toContain(
+      expect(previewSrc).not.toContain(
         'onScrollChangeRef.current(scrollDom.scrollTop, scrollDom.scrollLeft)'
       )
       expect(diffViewSrc).not.toContain(
@@ -545,13 +553,13 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
       expect(diffViewSrc).toContain('EditorView.lineWrapping')
       expect(diffViewSrc).toContain("activeHunkIndex >= 0 ? activeHunkIndex + 1 : '—'")
       // Truncated preview banner corrected
-      expect(rightWorkbenchSrc).toContain('已截断至前部内容（当前显示 {file.lineCount} 行）')
+      expect(previewSrc).toContain('已截断至前部内容（当前显示 {file.lineCount} 行）')
       // Built-in top-level sections pinned separately from secondary Diff/Preview multi-tab bar
-      expect(rightWorkbenchSrc).toContain('tab-bar-pinned')
-      expect(rightWorkbenchSrc).toContain('tab-bar-scroll')
-      expect(rightWorkbenchSrc).toContain('tab-bar-overflow')
+      expect(tabBarSrc).toContain('tab-bar-pinned')
+      expect(tabBarSrc).toContain('tab-bar-scroll')
+      expect(tabBarSrc).toContain('tab-bar-overflow')
       expect(rightWorkbenchSrc).toContain('diff-workspace-pane')
-      expect(rightWorkbenchSrc).toContain('doc-tab-bar')
+      expect(tabBarSrc).toContain('doc-tab-bar')
       // Find bar is strictly read-only with zero replace/edit controls
       expect(findBarSrc).not.toMatch(/replace|替换/i)
       // Dead .code-line* / .code-lineno* rules removed from styles.css

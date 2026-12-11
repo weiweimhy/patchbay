@@ -452,6 +452,14 @@ describe('P7.8 RemotePolicyGuard & Full Multi-Window Wiring Regressions', () => 
     const appSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/App.tsx'), 'utf8')
     const leftSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/LeftSidebar.tsx'), 'utf8')
     const rightSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/RightWorkbench.tsx'), 'utf8')
+    const tabBarSrc = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/workbench/WorkbenchTabBar.tsx'),
+      'utf8'
+    )
+    const syncSrc = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/workbench/useWorkbenchSync.ts'),
+      'utf8'
+    )
     const detachedSrc = fs.readFileSync(
       path.join(repoRoot, 'src/renderer/components/DetachedWorkbenchShell.tsx'),
       'utf8'
@@ -482,8 +490,8 @@ describe('P7.8 RemotePolicyGuard & Full Multi-Window Wiring Regressions', () => 
     expect(leftSrc).toContain('在新窗口打开项目')
     expect(leftSrc).toContain("role: 'project'")
     expect(rightSrc).toContain('isDetachedWindow')
-    expect(rightSrc).toContain('在独立窗口弹出审阅')
-    expect(rightSrc).toContain("role: 'workbench'")
+    expect(tabBarSrc).toContain('在独立窗口弹出审阅')
+    expect(syncSrc).toContain("role: 'workbench'")
     expect(detachedSrc).toContain('独立审阅窗')
     expect(detachedSrc).toContain('返回主窗')
     expect(detachedSrc).toContain('<RightWorkbench isDetachedWindow />')

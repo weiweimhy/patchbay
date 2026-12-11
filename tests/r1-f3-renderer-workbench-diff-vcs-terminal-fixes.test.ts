@@ -300,14 +300,15 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     // Cross-window insert must NOT delete comments in detached window before primary writes draft
     const detachedSrc = readRepoFile('src/renderer/components/DetachedWorkbenchShell.tsx')
     const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
+    const syncSrc = readRepoFile('src/renderer/components/workbench/useWorkbenchSync.ts')
     const appSrc = readRepoFile('src/renderer/App.tsx')
     const chatSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
     const diffSrc = readRepoFile('src/renderer/components/CodeMirrorDiffView.tsx')
 
     expect(detachedSrc).toContain("if (mode === 'send') {")
     expect(detachedSrc).toContain('dispatchingCommentsRef.current')
-    expect(rwSrc).toContain("if (mode === 'send') {")
-    expect(rwSrc).toContain('dispatchComposerAction')
+    expect(syncSrc).toContain("if (mode === 'send') {")
+    expect(syncSrc).toContain('dispatchComposerAction')
     expect(rwSrc).toContain('disabled={dispatchingReviewComments}')
     expect(appSrc).toContain("if (evt.mode === 'insert')")
     expect(appSrc).toContain('diff-review-dispatch-failed')
@@ -318,15 +319,16 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
 
   it('RV-078: RightWorkbench 稳定 validProjectSessionIds、消除 rehydrate 请求风暴并为实时 Diff 自动刷新补取消守卫', () => {
     const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
+    const syncSrc = readRepoFile('src/renderer/components/workbench/useWorkbenchSync.ts')
 
     expect(rwSrc).toContain('const selectedProjectSessionIdsKey = selectedProject')
-    expect(rwSrc).toContain('const failedRehydrateAttemptRef = useRef<string | null>(null)')
-    expect(rwSrc).toContain('if (failedRehydrateAttemptRef.current === rehydrateAttemptKey) return')
+    expect(syncSrc).toContain('const failedRehydrateAttemptRef = useRef<string | null>(null)')
+    expect(syncSrc).toContain('if (failedRehydrateAttemptRef.current === rehydrateAttemptKey) return')
     // Must not depend on whole maps inside rehydrate effect
-    expect(rwSrc).not.toContain('projectState?.fileContentByPath,\n    projectState?.diffViewByKey,')
+    expect(syncSrc).not.toContain('projectState?.fileContentByPath,\n    projectState?.diffViewByKey,')
     // Auto-refresh effect must have cancelled guard & outer .catch
-    expect(rwSrc).toContain('let cancelled = false\n    let liveTimer:')
-    expect(rwSrc).toContain('if (cancelled) return\n      void refreshStoreSessionDiffs')
+    expect(syncSrc).toContain('let cancelled = false\n    let liveTimer:')
+    expect(syncSrc).toContain('if (cancelled) return\n      void refreshStoreSessionDiffs')
   })
 
   it('RV-079: runUndoDiscardBackups 跳过缺 trashPath 坏项继续还原有效备份，且 VCS/Diff Undo 均受远端策略门禁与并发/IME 保护', async () => {
@@ -426,22 +428,23 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     expect(triedHrefs).toEqual(['docs/specs/src/core/paths.ts#L5', 'src/core/paths.ts#L5'])
     expect(opened).toEqual([{ rel: 'src/core/paths.ts', startLine: 5 }])
 
-    const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
-    expect(rwSrc).toContain('applyPreviewJumpAndPulseRef.current(editorView, { requestMeasure: true })')
-    expect(rwSrc).toContain('if (!isSourceView) {\n      setFindOpen(false)')
-    expect(rwSrc).toMatch(/handleMarkdownLink\([\s\S]*?baseFileRelPath:\s*file\.relPath/)
-    expect(rwSrc).toContain('无法打开文档链接：')
+    const previewSrc = readRepoFile('src/renderer/components/workbench/ReadOnlyCodePreview.tsx')
+    expect(previewSrc).toContain('applyPreviewJumpAndPulseRef.current(editorView, { requestMeasure: true })')
+    expect(previewSrc).toContain('if (!isSourceView) {\n      setFindOpen(false)')
+    expect(previewSrc).toMatch(/handleMarkdownLink\([\s\S]*?baseFileRelPath:\s*file\.relPath/)
+    expect(previewSrc).toContain('无法打开文档链接：')
   })
 
   it('RV-082: RightWorkbench 与 VcsPanel 统一为打开预览/Diff 与刷新目录树补齐错误 Toast 捕获', () => {
-    const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
+    const fileTreeSrc = readRepoFile('src/renderer/components/workbench/VirtualizedFileTree.tsx')
+    const syncSrc = readRepoFile('src/renderer/components/workbench/useWorkbenchSync.ts')
     const vcsSrc = readRepoFile('src/renderer/components/VcsPanel.tsx')
 
-    expect(rwSrc).toContain('刷新文件树失败：')
-    expect(rwSrc).toContain('const safeOpenFilePreview = useCallback(')
-    expect(rwSrc).toContain('const safeOpenDiffTab = useCallback(')
-    expect(rwSrc).toContain('打开文件预览失败（')
-    expect(rwSrc).toContain('打开 Diff 失败（')
+    expect(fileTreeSrc).toContain('刷新文件树失败：')
+    expect(syncSrc).toContain('const safeOpenFilePreview = useCallback(')
+    expect(syncSrc).toContain('const safeOpenDiffTab = useCallback(')
+    expect(syncSrc).toContain('打开文件预览失败（')
+    expect(syncSrc).toContain('打开 Diff 失败（')
 
     expect(vcsSrc).toContain('const handleOpenWorkingDiff = useCallback(')
     expect(vcsSrc).toContain('onOpenDiff={handleOpenWorkingDiff}')
