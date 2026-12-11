@@ -1018,15 +1018,15 @@
 }
 
 .mobile-msg-card.user .md-body code {
-  background: rgba(9, 13, 22, 0.36);
-  border-color: rgba(162, 202, 255, 0.24);
-  color: #b4d4ff;
+  background: var(--user-bubble-code-bg);
+  border-color: var(--user-bubble-code-border);
+  color: var(--user-bubble-code-text);
 }
 
 .mobile-msg-card.user .md-body pre code {
   background: transparent;
   border: none;
-  color: #d5dce8;
+  color: var(--md-code-block-text);
 }
 
 .mobile-msg-card.streaming {

@@ -16,6 +16,7 @@ import {
   getToastRetentionPriority,
   MAX_TOAST_COUNT
 } from '@renderer/utils/uiPrimitiveStores'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 async function createMockWorkbench(onRevealWorkbench: () => void) {
   // Load the real Web TS store at runtime so tsconfig.node.json stays decoupled from DOM/IPC modules.
@@ -410,7 +411,7 @@ describe('P6.1 Desktop Shell, Global Primitives, Focus Stack & Cross-Panel Linka
       const toastSrc = read('src/renderer/components/ToastHost.tsx')
       const menuSrc = read('src/renderer/components/ContextMenuHost.tsx')
       const menuStoreSrc = read('src/renderer/stores/contextMenuStore.ts')
-      const stylesCss = read('src/renderer/styles.css')
+      const stylesCss = readRendererStyles()
 
       expect(modalSrc).toContain('createPortal')
       expect(modalSrc).toContain('focusResetKey')

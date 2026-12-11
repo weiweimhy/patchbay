@@ -242,7 +242,7 @@ function resolveWindowChromePalette(colorMode?: ColorMode): {
   const effectiveLight =
     colorMode === 'light' || (colorMode === 'system' && !nativeTheme.shouldUseDarkColors)
   return effectiveLight
-    ? { backgroundColor: '#f6f7f9', symbolColor: '#374151' }
+    ? { backgroundColor: '#f4f6f9', symbolColor: '#334155' }
     : { backgroundColor: '#0b0c0f', symbolColor: '#8e929b' }
 }
 

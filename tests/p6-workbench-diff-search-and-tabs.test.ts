@@ -33,6 +33,7 @@ import {
   type DiffUndoShortcutInput,
   type StorageLike
 } from '@renderer/utils/workbenchHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>()
@@ -522,7 +523,7 @@ describe('P6.6 RightWorkbench & CodeMirrorDiffView Efficiency & Defect Closure',
       path.resolve('src/renderer/components/CodeMirrorFindBar.tsx'),
       'utf8'
     )
-    const stylesCss = fs.readFileSync(path.resolve('src/renderer/styles.css'), 'utf8')
+    const stylesCss = readRendererStyles()
 
     it('guards against jump-pulse cancellation, detached-DOM scroll wipe, binary CM6 mount, replace controls & dead CSS', () => {
       // ReadOnlyCodePreview jump effect must NOT depend on tab.jumpConsumedNonce

@@ -37,6 +37,7 @@ import {
   validateWatchdogStallSeconds
 } from '@renderer/utils/settingsHelpers'
 import type { EngineId, EventEnvelope, UnifiedEvent, UnifiedUsage } from '@shared/events'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 const activeCores: PatchbayCore[] = []
@@ -1010,7 +1011,7 @@ describe('P7.3 UI & CSS wiring invariants', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
   const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
   const settingsSrc = fs.readFileSync(path.join(rendererRoot, 'components/SettingsModal.tsx'), 'utf8')
-  const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+  const stylesSrc = readRendererStyles()
 
   it('wires inline Antigravity-style watchdog & retry cards inside chat-live-tail without setInterval in body', () => {
     const chatBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))

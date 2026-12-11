@@ -17,6 +17,7 @@ import {
   type ImageFileLike
 } from '@renderer/utils/composerHelpers'
 import { normalizeOrderedListMarkdown, renderSafeMarkdownHtml } from '@renderer/utils/safeMarkdown'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
@@ -204,10 +205,7 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
         path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
         'utf8'
       )
-      const stylesSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/styles.css'),
-        'utf8'
-      )
+      const stylesSrc = readRendererStyles()
       expect(composerSrc).toContain('composer-attachment-remove')
       expect(stylesSrc).toMatch(
         /\.composer-attachment-chip\.is-thumb-only\s+\.composer-attachment-remove\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?top:\s*-\d+px;[\s\S]*?right:\s*-\d+px;/

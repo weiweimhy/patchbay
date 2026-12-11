@@ -18,6 +18,7 @@ import {
   buildDiffRevertAllConfirmOptions,
   canShowAdoptDiskBaselineAction
 } from '@renderer/utils/workbenchHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeMsg(
   partial: Partial<ChatMessage> & Pick<ChatMessage, 'id' | 'role' | 'content'>
@@ -355,10 +356,7 @@ describe('P7.4 static wiring & zero-regression guards', () => {
     path.resolve(__dirname, '../src/renderer/components/CodeMirrorDiffView.tsx'),
     'utf8'
   )
-  const stylesSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/styles.css'),
-    'utf8'
-  )
+  const stylesSrc = readRendererStyles()
 
   it('wires Antigravity-style TurnMinimapRail into ChatPane with hover preview, scroll tracking & zero setInterval in ChatPane body', () => {
     const chatPaneBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))

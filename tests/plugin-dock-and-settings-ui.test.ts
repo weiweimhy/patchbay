@@ -26,6 +26,7 @@ import {
 } from '@renderer/utils/settingsHelpers'
 import type { RemoteAuditEntry } from '@shared/gateway'
 import type { CacheStats, GlobalPlugin } from '@shared/types'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('P5.8a GlobalPluginDock helpers: instant URL validation, icon presets & rail indicators', () => {
   it('validates allowed plugin protocols and blocks unsafe URLs/paths immediately', () => {
@@ -273,7 +274,7 @@ describe('P5.8a UI & CSS wiring invariants', () => {
     path.resolve(__dirname, '../src/renderer/components/RemoteGatewaySettings.tsx'),
     'utf8'
   )
-  const stylesCss = fs.readFileSync(path.resolve(__dirname, '../src/renderer/styles.css'), 'utf8')
+  const stylesCss = readRendererStyles()
 
   it('wires GlobalPluginDock status feedback, crash remount, ModalShell, confirmAction & anti-flash bg', () => {
     expect(dockSrc).toContain('const [webviewStatusById, setWebviewStatusById]')

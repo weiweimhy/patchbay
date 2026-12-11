@@ -31,6 +31,7 @@ import {
   validateTtlDaysInput
 } from '@renderer/utils/settingsHelpers'
 import type { AccentThemeId, TerminalShellPreset, UiDensity } from '@shared/types'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 
@@ -354,7 +355,7 @@ describe('Settings overhaul: end-to-end renderer & CSS wiring invariants', () =>
     expect(settingsSrc).toContain('分级清理保留期与容量上限')
     expect(settingsSrc).toContain('restorePersistedAppearancePreview')
 
-    const css = readRenderer('styles.css')
+    const css = readRendererStyles()
     expect(css).toContain(":root[data-accent='emerald']")
     expect(css).toContain(":root[data-accent='violet']")
     expect(css).toContain(":root[data-accent='amber']")

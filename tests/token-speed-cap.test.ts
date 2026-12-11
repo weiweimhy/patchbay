@@ -22,6 +22,7 @@ import {
   recordApprovalSpeedEvent,
   recordToolCallSpeedEvent
 } from '@renderer/utils/tokenSpeedHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeChatDeps(overrides?: Partial<ChatStoreDeps['transport']>): ChatStoreDeps {
   return {
@@ -775,10 +776,7 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
       path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
       'utf8'
     )
-    const stylesSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/styles.css'),
-      'utf8'
-    )
+    const stylesSrc = readRendererStyles()
 
     const chartSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/components/TokenSpeedChart.tsx'),

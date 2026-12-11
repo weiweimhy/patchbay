@@ -40,6 +40,7 @@ import {
   createFollowUpQueueStore
 } from '@renderer/utils/followUpQueueStore'
 import { createWorkspaceStore } from '@renderer/utils/workspaceStoreFactory'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 const cores: PatchbayCore[] = []
@@ -971,7 +972,7 @@ describe('P8.6a Renderer wiring smoke check', () => {
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
     const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
     const stepsSrc = fs.readFileSync(path.join(rendererRoot, 'components/AgentStepsCard.tsx'), 'utf8')
-    const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+    const stylesSrc = readRendererStyles()
 
     expect(appSrc).toContain('cold-start-recovery-banner')
     expect(appSrc).toContain('一键恢复')

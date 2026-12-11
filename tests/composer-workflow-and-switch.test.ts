@@ -17,6 +17,7 @@ import {
   type PersistedDraftMap,
   type StorageLike
 } from '@renderer/utils/composerHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>()
@@ -190,7 +191,7 @@ describe('P5.5 PromptComposer, SwitchEngineModal & Single HandoffDrawer', () => 
       path.join(rendererRoot, 'components/PromptComposer.tsx'),
       'utf8'
     )
-    const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+    const stylesSrc = readRendererStyles()
 
     it('consolidates HandoffDrawer into a single component mounted in ChatPane', () => {
       expect(handoffDrawerSrc).toContain('export const HandoffDrawer:')

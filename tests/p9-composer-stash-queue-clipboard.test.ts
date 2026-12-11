@@ -31,6 +31,7 @@ import {
   MAX_STASH_ITEMS_PER_SESSION,
   PROMPT_STASH_STORAGE_KEY
 } from '@renderer/utils/promptStashStore'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>()
@@ -509,7 +510,7 @@ describe('P9.3 structural wiring & style guards', () => {
   const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
   const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
   const hookSrc = fs.readFileSync(path.join(rendererRoot, 'hooks/useSessionComposer.ts'), 'utf8')
-  const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+  const stylesSrc = readRendererStyles()
 
   it('wires Prompt Stash, Queue model/slash, Compact & Send, smart paste, and table copy across UI and styles', () => {
     expect(composerSrc).toContain('composer-stash-bar')

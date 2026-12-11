@@ -1,0 +1,327 @@
+/* ===== Dynamic Typography & Density Preferences ===== */
+.cm-editor .cm-scroller,
+.file-preview-code {
+  font-size: var(--code-font-size, 12.5px);
+}
+
+:root[data-density='compact'] .msg-card {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+:root[data-density='compact'] .session-item,
+:root[data-density='compact'] .project-row {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+:root[data-density='compact'] .settings-nav-item {
+  padding: 7px 9px;
+}
+
+/* Pause infinite decorative animations when window is hidden/minimized */
+body.app-window-hidden *,
+body.app-window-hidden *::before,
+body.app-window-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-dot.running,
+  .status-dot.running::after,
+  .status-dot.waiting-approval,
+  .status-dot.waiting-input,
+  .status-waiting-input-icon,
+  .spin,
+  .composer-speed-ring.is-spinning,
+  .composer-speed-sparkbars.is-waiting-first .composer-speed-sparkbar.is-active {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+   Light Theme Structural Refinements (Cascade-Safe Tail Overrides)
+   ============================================================================ */
+
+:root[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.17);
+}
+
+:root[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.3);
+}
+
+/* Clean, crisp elevated surfaces and soft shadows in Light Mode */
+:root[data-theme='light'] .composer-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+:root[data-theme='light'] .composer-frame.has-context-cap .composer-card:focus-within,
+:root[data-theme='light'] .composer-frame.has-queue .composer-card:focus-within,
+:root[data-theme='light'] .composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  box-shadow: var(--composer-shadow-focus);
+}
+
+:root[data-theme='light'] .composer-picker-popover,
+:root[data-theme='light'] .composer-plus-popover,
+:root[data-theme='light'] .model-picker-menu,
+:root[data-theme='light'] .model-picker-submenu,
+:root[data-theme='light'] .composer-popup,
+:root[data-theme='light'] .composer-context-popover,
+:root[data-theme='light'] .composer-speed-popover,
+:root[data-theme='light'] .composer-send-menu,
+:root[data-theme='light'] .activity-popover,
+:root[data-theme='light'] .turn-rail-preview-card,
+:root[data-theme='light'] .tab-bar-all-menu,
+:root[data-theme='light'] .diff-file-switcher-menu,
+:root[data-theme='light'] .workbench-hub-menu,
+:root[data-theme='light'] .context-menu {
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: var(--popover-shadow);
+}
+
+:root[data-theme='light'] .chat-selection-toolbar {
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+:root[data-theme='light'] .side-chat-drawer,
+:root[data-theme='light'] .wf-drawer {
+  box-shadow: -10px 0 32px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .diff-footer-bar {
+  box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.07);
+}
+
+:root[data-theme='light'] .cm-editor .cm-inline-hunk-capsule {
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
+}
+
+:root[data-theme='light'] .cm-editor .cm-inline-hunk-bar.is-active .cm-inline-hunk-capsule {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--accent) 14%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* Session changes strip crisp light card */
+:root[data-theme='light'] .session-changes-strip {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+:root[data-theme='light'] .session-changes-strip:hover,
+:root[data-theme='light'] .session-changes-strip.is-expanded {
+  background: #f1f5f9;
+}
+
+:root[data-theme='light'] .session-changes-review-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+  color: var(--text-0);
+}
+
+:root[data-theme='light'] .session-changes-review-btn:hover:not(:disabled) {
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
+/* Buttons & semantic danger/warning states */
+:root[data-theme='light'] button.danger {
+  background: var(--tone-danger-bg);
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
+}
+
+:root[data-theme='light'] button.danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.15);
+  border-color: rgba(220, 38, 38, 0.45);
+}
+
+:root[data-theme='light'] .composer-context-pill.warn {
+  background: var(--tone-warn-bg);
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
+}
+
+:root[data-theme='light'] .composer-context-pill.danger {
+  background: var(--tone-danger-bg);
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
+}
+
+:root[data-theme='light'] .composer-compact-quick-btn {
+  border-color: var(--tone-warn-border);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+}
+
+:root[data-theme='light'] .composer-compact-quick-btn:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.18);
+  color: var(--tone-warn-text-strong);
+}
+
+:root[data-theme='light'] .context-ring-track {
+  stroke: rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme='light'] .ctx-pop-track {
+  background: rgba(15, 23, 42, 0.09);
+}
+
+:root[data-theme='light'] .ctx-pop-threshold {
+  background: rgba(15, 23, 42, 0.42);
+}
+
+/* Badges & VCS / Engine pills */
+:root[data-theme='light'] .pill-vcs.git,
+:root[data-theme='light'] .badge.git {
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+}
+
+:root[data-theme='light'] .pill-vcs.svn,
+:root[data-theme='light'] .badge.svn {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
+}
+
+:root[data-theme='light'] .pill-engine.agy,
+:root[data-theme='light'] .badge.agy {
+  background: var(--tone-purple-bg);
+  color: var(--tone-purple-text);
+}
+
+:root[data-theme='light'] .pill-engine.codex,
+:root[data-theme='light'] .badge.codex {
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
+}
+
+:root[data-theme='light'] .badge.danger {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-text);
+}
+
+:root[data-theme='light'] .badge.warn {
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+}
+
+:root[data-theme='light'] .titlebar-pill-btn.remote-active,
+:root[data-theme='light'] .sidebar-alert-pill.is-unread,
+:root[data-theme='light'] .sidebar-mini-status-pill.is-unread,
+:root[data-theme='light'] .sidebar-status-tag.is-completed-unread {
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-border);
+  color: var(--tone-success-text);
+}
+
+:root[data-theme='light'] .sidebar-alert-pill.is-running,
+:root[data-theme='light'] .sidebar-mini-status-pill.is-running {
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
+:root[data-theme='light'] button.statusbar-unread-btn:hover:not(:disabled) {
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
+}
+
+:root[data-theme='light'] .statusbar-dnd-btn.is-dnd {
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+}
+
+:root[data-theme='light'] .statusbar-dnd-btn.is-dnd:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.2);
+  color: var(--tone-warn-text-strong);
+}
+
+/* Turn minimap rail dots legible on white canvas */
+:root[data-theme='light'] :where(.turn-rail-track:hover) .turn-rail-dot,
+:root[data-theme='light'] :where(.turn-rail-track:focus-within) .turn-rail-dot {
+  background: rgba(15, 23, 42, 0.28);
+}
+
+:root[data-theme='light'] .turn-rail-dot-btn.is-hovered .turn-rail-dot,
+:root[data-theme='light'] .turn-rail-dot-btn:hover .turn-rail-dot,
+:root[data-theme='light'] .turn-rail-dot-btn:focus-visible .turn-rail-dot {
+  background: rgba(15, 23, 42, 0.62);
+}
+
+:root[data-theme='light'] .turn-rail-dot-btn.is-active .turn-rail-dot {
+  background: color-mix(in srgb, var(--accent) 62%, transparent);
+}
+
+:root[data-theme='light'] .turn-rail-dot-btn.is-active.is-hovered .turn-rail-dot,
+:root[data-theme='light'] .turn-rail-dot-btn.is-active:hover .turn-rail-dot {
+  background: var(--accent);
+}
+
+:root[data-theme='light'] .turn-rail-dot-btn.is-streaming .turn-rail-dot {
+  background: color-mix(in srgb, var(--accent) 78%, rgba(15, 23, 42, 0.35));
+}
+
+/* CodeMirror Find readability in Light Mode (Diff line/chunk colors come from 00-tokens.css) */
+:root[data-theme='light'] .cm-editor .cm-ro-find-match {
+  background-color: rgba(217, 119, 6, 0.22);
+}
+
+:root[data-theme='light'] .cm-editor .cm-ro-find-match-active {
+  background-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--accent) 68%, transparent);
+}
+
+/* Markdown & file icons subtle polish on white canvas */
+:root[data-theme='light'] .md-code-block {
+  border-color: rgba(15, 23, 42, 0.11);
+}
+
+:root[data-theme='light'] .md-body blockquote:not(.md-alert) {
+  border-left-color: rgba(15, 23, 42, 0.22);
+  background: rgba(15, 23, 42, 0.03);
+}
+
+:root[data-theme='light'] .md-file-kind-js {
+  --md-file-icon-color: #ca8a04;
+}
+
+:root[data-theme='light'] .md-file-kind-json {
+  --md-file-icon-color: #b45309;
+}
+
+:root[data-theme='light'] .md-file-kind-shell {
+  --md-file-icon-color: #059669;
+}
+
+:root[data-theme='light'] .composer-popup-accent-icon.kind-folder {
+  color: #b45309;
+}
+
+:root[data-theme='light'] .composer-popup-accent-icon.kind-vcs-all,
+:root[data-theme='light'] .composer-popup-accent-icon.kind-vcs-file {
+  color: #d97706;
+}
+
+:root[data-theme='light'] .composer-popup-accent-icon.kind-rule {
+  color: #0284c7;
+}
+
+:root[data-theme='light'] .composer-popup-accent-icon.kind-skill,
+:root[data-theme='light'] .composer-popup-accent-icon.section-skill {
+  color: #7c3aed;
+}
+
+:root[data-theme='light'] .composer-popup-accent-icon.section-workflow {
+  color: #059669;
+}
+
+:root[data-theme='light'] .gateway-qr-frame {
+  border: 1px solid var(--border);
+}

@@ -36,6 +36,7 @@ import {
   type SidebarStorageLike
 } from '@renderer/utils/leftSidebarHelpers'
 import { createWorkspaceStore, type WorkspaceStoreDeps } from '@renderer/utils/workspaceStoreFactory'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeProjectGroup(overrides: Partial<ProjectGroup> & { id: string }): ProjectGroup {
   return {
@@ -608,10 +609,7 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
     })
 
     it('narrows :focus-within rules in styles.css and adds sticky board header + status stripes', () => {
-      const css = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/styles.css'),
-        'utf8'
-      )
+      const css = readRendererStyles()
       expect(css).not.toMatch(/^\.tree-row:focus-within \.row-actions/m)
       expect(css).not.toContain('.left-sidebar .tree-row:focus-within .row-actions')
       expect(css).not.toContain('.left-sidebar .board-item:focus-within .row-actions')
@@ -632,10 +630,7 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
         path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
         'utf8'
       )
-      const css = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/styles.css'),
-        'utf8'
-      )
+      const css = readRendererStyles()
       const headerIdx = tsx.indexOf('sidebar-tree-header')
       const splitAddIdx = tsx.indexOf('className="sidebar-split-add"')
       const treeIdx = tsx.indexOf('className="scroll-area sidebar-tree-scroll"')

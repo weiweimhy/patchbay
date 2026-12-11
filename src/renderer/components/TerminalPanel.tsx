@@ -104,32 +104,36 @@ const OBSIDIAN_XTERM_THEME = {
 } as const
 
 const LIGHT_XTERM_THEME = {
-  background: '#f8f9fb',
-  foreground: '#1f2937',
+  background: '#f4f6f9',
+  foreground: '#0f172a',
   cursor: '#2563eb',
   cursorAccent: '#ffffff',
   selectionBackground: 'rgba(37, 99, 235, 0.2)',
   selectionInactiveBackground: 'rgba(37, 99, 235, 0.12)',
-  black: '#1f2937',
-  red: '#dc2626',
-  green: '#059669',
-  yellow: '#b45309',
-  blue: '#2563eb',
-  magenta: '#7c3aed',
-  cyan: '#0891b2',
-  white: '#e5e7eb',
-  brightBlack: '#6b7280',
-  brightRed: '#ef4444',
-  brightGreen: '#10b981',
-  brightYellow: '#d97706',
-  brightBlue: '#3b82f6',
-  brightMagenta: '#8b5cf6',
-  brightCyan: '#06b6d4',
-  brightWhite: '#111827'
+  black: '#0f172a',
+  red: '#b91c1c',
+  green: '#047857',
+  yellow: '#a16207',
+  blue: '#1d4ed8',
+  magenta: '#6d28d9',
+  cyan: '#0e7490',
+  white: '#475569',
+  brightBlack: '#64748b',
+  brightRed: '#dc2626',
+  brightGreen: '#059669',
+  brightYellow: '#b45309',
+  brightBlue: '#2563eb',
+  brightMagenta: '#7c3aed',
+  brightCyan: '#0284c7',
+  brightWhite: '#0f172a'
 } as const
 
 function resolveXtermTheme(mode: 'dark' | 'light') {
   return mode === 'light' ? LIGHT_XTERM_THEME : OBSIDIAN_XTERM_THEME
+}
+
+function resolveXtermMinContrast(mode: 'dark' | 'light'): number {
+  return mode === 'light' ? 4.5 : 1
 }
 
 const EMPTY_TERMINALS: TerminalTabInfo[] = []
@@ -277,6 +281,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     if (!container) return
 
     const initialAlive = aliveRef.current
+    const initialThemeMode = getCurrentDomTheme()
     const term = new Terminal({
       cursorBlink: initialAlive,
       disableStdin: !initialAlive,
@@ -284,7 +289,8 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
       fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
       fontSize: initialFontSizeRef.current,
       lineHeight: 1.35,
-      theme: resolveXtermTheme(getCurrentDomTheme())
+      minimumContrastRatio: resolveXtermMinContrast(initialThemeMode),
+      theme: resolveXtermTheme(initialThemeMode)
     })
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
@@ -528,6 +534,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     ro.observe(container)
 
     const unobserveTheme = observeDomTheme((nextTheme) => {
+      term.options.minimumContrastRatio = resolveXtermMinContrast(nextTheme)
       term.options.theme = resolveXtermTheme(nextTheme)
     })
 

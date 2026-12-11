@@ -24,6 +24,7 @@ import {
   toggleSelectVcsPaths,
   type TerminalBufferLike
 } from '@renderer/utils/vcsUiHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function createMemoryStorage() {
   const map = new Map<string, string>()
@@ -511,7 +512,7 @@ describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
       fs.readFileSync(path.resolve(__dirname, relPath), 'utf8').replace(/\r\n/g, '\n')
     const vcsPanelSrc = readNormalized('../src/renderer/components/VcsPanel.tsx')
     const terminalPanelSrc = readNormalized('../src/renderer/components/TerminalPanel.tsx')
-    const stylesCss = readNormalized('../src/renderer/styles.css')
+    const stylesCss = readRendererStyles()
 
     it('enforces P6.7 VCS invariants: no history auto-lock effect, SVN confirmAction, exact path match & narrow Blame CSS', () => {
       expect(vcsPanelSrc).not.toContain('if (state?.vcsFileHistory)')

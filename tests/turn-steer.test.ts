@@ -22,6 +22,7 @@ import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { formatWatchdogActivityLabel } from '@core/services/TurnWatchdog'
 import { createChatStore } from '@renderer/utils/chatStoreFactory'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 const cores: PatchbayCore[] = []
@@ -457,7 +458,7 @@ describe('Mid-turn steering (Codex native turn/steer + capability-aware Patchbay
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
     const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-    const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+    const stylesSrc = readRendererStyles()
 
     expect(composerSrc).toContain('composer-running-mode-switch')
     expect(composerSrc).toContain('RUNNING_SEND_MODE_STORAGE')

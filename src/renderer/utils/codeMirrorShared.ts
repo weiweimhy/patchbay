@@ -180,9 +180,19 @@ export function languageExtensionFor(relPath: string): Extension {
   return []
 }
 
-const lightHighlightExtension: Extension = syntaxHighlighting(defaultHighlightStyle, {
-  fallback: true
-})
+const lightHighlightExtension: Extension = [
+  EditorView.theme(
+    {
+      '.cm-cursor, .cm-dropCursor': {
+        borderLeftColor: 'var(--text-0)'
+      }
+    },
+    { dark: false }
+  ),
+  syntaxHighlighting(defaultHighlightStyle, {
+    fallback: true
+  })
+]
 
 interface ThemeDocumentLike {
   documentElement?: {
@@ -333,6 +343,5 @@ export const obsidianEditorTheme: Extension = EditorView.theme(
       fontSize: '11px',
       cursor: 'pointer'
     }
-  },
-  { dark: true }
+  }
 )

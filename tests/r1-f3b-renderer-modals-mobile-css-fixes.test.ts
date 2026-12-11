@@ -28,6 +28,7 @@ import {
   createDiffReviewCommentsStore,
   DIFF_REVIEW_COMMENTS_STORAGE_KEY
 } from '../src/renderer/utils/diffReviewCommentsStore'
+import { listRendererStyleModules, readRendererStyles } from './helpers/readRendererStyles'
 
 const mobileViewport = await vi.importActual<{
   bindMobileVisualViewportHeight(
@@ -364,7 +365,7 @@ describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fix
 
   describe('RV-089 & RV-093: CSS variable completeness, z-index/specificity guards, visualViewport & PWA manifest', () => {
     it('has zero undefined CSS custom properties (without fallback) across styles.css and mobile.css', () => {
-      const stylesCss = readFile('src/renderer/styles.css')
+      const stylesCss = readRendererStyles()
       const mobileCss = readFile('src/renderer/mobile/mobile.css')
       const combined = `${stylesCss}\n${mobileCss}`
       const defined = new Set([...combined.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]))
@@ -379,8 +380,123 @@ describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fix
       expect([...undefinedVars]).toEqual([])
     })
 
+    it('keeps modular styles manifest ordered, orphan-free, and free of hardcoded dark-only surfaces/text', () => {
+      const modules = listRendererStyleModules()
+      expect(modules.length).toBeGreaterThanOrEqual(10)
+      expect(modules[0]?.file).toBe('00-tokens.css')
+      expect(modules[modules.length - 1]?.file).toBe('99-theme-light-and-overrides.css')
+
+      const diskFiles = fs
+        .readdirSync(path.resolve(__dirname, '../src/renderer/styles'))
+        .filter((f) => f.endsWith('.css'))
+        .sort()
+      const importedFiles = modules.map((m) => m.file).sort()
+      expect(importedFiles).toEqual(diskFiles)
+
+      const forbiddenDarkBgRe =
+        /(?:^|\s)(?:background(?:-color)?|--sidebar-row-bg|--wb-row-bg)\s*:\s*(?:#(?:0[0-9a-f]{5}|1[0-9a-f]{5}|2[0-4][0-9a-f]{4})\b|rgba\(\s*(?:[01]?\d|2[0-4])\s*,\s*(?:[01]?\d|2[0-9])\s*,\s*(?:[012]?\d|3[0-9])\s*,\s*0?\.[4-9])/i
+      const forbiddenLightTextRe =
+        /(?:^|\s)color\s*:\s*#(?:d1d5dc|ebedf2|c5cbd6|f4f6f9|f2f4f8|e4e7ee|d5dce8|eaedf2|cdd2dc|b7c0ce|e2e7f0|93c5fd|6ee7b7|fcd34d|fde68a|fca5a5|fecaca|c4b5fd|ddd6fe|fdba74)\b/i
+
+      const violations: string[] = []
+      for (const mod of modules) {
+        if (mod.file === '00-tokens.css' || mod.file === '99-theme-light-and-overrides.css') continue
+        const lines = mod.content.split(/\r?\n/)
+        lines.forEach((line, idx) => {
+          if (forbiddenDarkBgRe.test(line)) {
+            violations.push(`${mod.file}:${idx + 1} hardcoded dark background -> ${line.trim()}`)
+          }
+          if (forbiddenLightTextRe.test(line)) {
+            violations.push(`${mod.file}:${idx + 1} hardcoded light-only text -> ${line.trim()}`)
+          }
+        })
+      }
+      expect(violations).toEqual([])
+    })
+
+    it('enforces cross-module cascade order and light-mode token/override integrity', () => {
+      const stylesCss = readRendererStyles()
+      const modules = listRendererStyleModules()
+      const tokensCss = modules.find((m) => m.file === '00-tokens.css')?.content ?? ''
+      const tailCss = modules.find((m) => m.file === '99-theme-light-and-overrides.css')?.content ?? ''
+
+      // 1. Critical cross-module cascade invariants (base before modifier/variant)
+      const railHiddenIdx = stylesCss.indexOf('.plugin-dock.is-rail-hidden')
+      const embeddedDockIdx = stylesCss.indexOf('.plugin-dock.is-embedded {')
+      expect(railHiddenIdx).toBeGreaterThan(-1)
+      expect(embeddedDockIdx).toBeGreaterThan(railHiddenIdx)
+      expect(stylesCss).toContain('.plugin-dock.is-rail-hidden:not(.is-embedded)')
+
+      const modalCardIdx = stylesCss.indexOf('.modal-card {')
+      const confirmCardIdx = stylesCss.indexOf('.confirm-dialog-card {')
+      const settingsModalCardIdx = stylesCss.indexOf('.settings-modal-card {')
+      expect(modalCardIdx).toBeGreaterThan(-1)
+      expect(confirmCardIdx).toBeGreaterThan(modalCardIdx)
+      expect(settingsModalCardIdx).toBeGreaterThan(modalCardIdx)
+
+      const sendBtnIdx = stylesCss.indexOf('.composer-send-btn {')
+      const splitMainIdx = stylesCss.indexOf('.composer-send-btn.is-split-main {')
+      expect(sendBtnIdx).toBeGreaterThan(-1)
+      expect(splitMainIdx).toBeGreaterThan(sendBtnIdx)
+
+      // 2. Inverted send button & CodeMirror diff colors must use dual-theme tokens (no black-on-black or !important shadowing)
+      for (const token of [
+        '--send-btn-bg:',
+        '--send-btn-fg:',
+        '--send-btn-hover-bg:',
+        '--send-btn-divider:',
+        '--cm-active-line:',
+        '--cm-changed-line:',
+        '--cm-changed-text:',
+        '--cm-deleted-chunk:',
+        '--cm-deleted-del:'
+      ]) {
+        const occurrences = tokensCss.split(token).length - 1
+        expect(occurrences, `expected ${token} in both :root and :root[data-theme='light']`).toBeGreaterThanOrEqual(2)
+      }
+      expect(stylesCss).toMatch(/\.composer-send-btn\s*\{[\s\S]*background:\s*var\(--send-btn-bg\);[\s\S]*color:\s*var\(--send-btn-fg\);/)
+      expect(stylesCss).toMatch(/\.composer-send-split-caret\s*\{[\s\S]*background:\s*var\(--send-btn-bg\);[\s\S]*color:\s*var\(--send-btn-fg\);/)
+
+      // 3. Light-mode tail overrides must not be silently shadowed by earlier !important rules on the same selector/property
+      const baseWithoutTail = modules
+        .filter((m) => m.file !== '99-theme-light-and-overrides.css')
+        .map((m) => m.content)
+        .join('\n')
+      const importantBgSelectors = new Set<string>()
+      for (const m of baseWithoutTail.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+        const body = m[2]
+        if (/background(?:-color)?\s*:[^;]*!important/i.test(body)) {
+          for (const sel of m[1].split(',')) {
+            importantBgSelectors.add(sel.replace(/\s+/g, ' ').trim())
+          }
+        }
+      }
+      const shadowedOverrides: string[] = []
+      for (const m of tailCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+        const body = m[2]
+        if (!/background(?:-color)?\s*:/i.test(body) || /background(?:-color)?\s*:[^;]*!important/i.test(body)) {
+          continue
+        }
+        for (const rawSel of m[1].split(',')) {
+          const normalized = rawSel.replace(/\s+/g, ' ').trim()
+          const stripped = normalized.replace(/^:root\[data-theme=['"]light['"]\]\s+/, '')
+          if (importantBgSelectors.has(stripped)) {
+            shadowedOverrides.push(normalized)
+          }
+        }
+      }
+      expect(shadowedOverrides).toEqual([])
+
+      // 4. Light-mode file-kind overrides target class names shared by markdown links & session-changes-strip
+      expect(tailCss).toContain(":root[data-theme='light'] .md-file-kind-js")
+      expect(tailCss).toContain(":root[data-theme='light'] .md-file-kind-json")
+      expect(tailCss).toContain(":root[data-theme='light'] .md-file-kind-shell")
+      expect(tailCss).not.toContain(".session-changes-file-icon[data-file-kind=")
+      expect(tailCss).toContain(":root[data-theme='light'] .composer-frame.has-queue .composer-card:focus-within")
+    })
+
     it('fixes composer stacking context, model-picker-submenu z-index, force-stop armed specificity, and mobile PWA styles', () => {
-      const stylesCss = readFile('src/renderer/styles.css')
+      const stylesCss = readRendererStyles()
       const mobileCss = readFile('src/renderer/mobile/mobile.css')
 
       expect(stylesCss).toMatch(/\.composer-dock\s*\{[\s\S]*z-index:\s*calc\(var\(--z-popover\)\s*\+\s*2\);/)

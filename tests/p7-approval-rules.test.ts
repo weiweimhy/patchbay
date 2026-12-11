@@ -20,6 +20,7 @@ import type {
   IAgentAdapter
 } from '@core/adapters/types'
 import type { ApprovalRule } from '@shared/types'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 const cores: PatchbayCore[] = []
@@ -835,10 +836,7 @@ describe('P7.5 UI & CSS wiring invariants', () => {
     path.resolve(__dirname, '../src/renderer/components/SettingsModal.tsx'),
     'utf8'
   )
-  const stylesSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/styles.css'),
-    'utf8'
-  )
+  const stylesSrc = readRendererStyles()
 
   it('wires quick whitelist buttons only for non-high-risk local cards and SettingsModal rule manager', () => {
     expect(chatPaneSrc).toContain('deriveQuickApprovalRuleDraft(')

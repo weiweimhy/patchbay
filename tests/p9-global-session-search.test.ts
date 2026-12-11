@@ -29,6 +29,7 @@ import {
   type GlobalSearchStorageLike
 } from '@renderer/utils/globalSearchStore'
 import { resolveGlobalShortcut } from '@renderer/utils/layoutClamp'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 const dbs: PatchbayDatabase[] = []
@@ -508,7 +509,7 @@ describe('P9.2a Recent 10 History Store, Jump Resolution, Ctrl+Shift+F Shortcut 
 
   it('guards against double focus borders, blocked Esc close, and jump-to-turn snapping to bottom', () => {
     const root = path.resolve(__dirname, '..')
-    const stylesSrc = fs.readFileSync(path.join(root, 'src/renderer/styles.css'), 'utf8')
+    const stylesSrc = readRendererStyles()
     const modalSrc = fs.readFileSync(
       path.join(root, 'src/renderer/components/GlobalSessionSearchModal.tsx'),
       'utf8'

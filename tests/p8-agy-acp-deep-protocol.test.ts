@@ -24,6 +24,7 @@ import type { AgyQuotaService } from '@core/services/AgyQuotaService'
 import type { CodexQuotaService } from '@core/services/CodexQuotaService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { createChatStore, type ChatStoreDeps } from '@renderer/utils/chatStoreFactory'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 class FakeStdioChild extends EventEmitter implements JsonRpcStdioChildProcess {
   readonly pid = 51515
@@ -870,10 +871,7 @@ describe('P8.3 Agy ACP Deep Protocol, Host MCP Timeout & Shared Approval / Nativ
       path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
       'utf8'
     )
-    const stylesSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/styles.css'),
-      'utf8'
-    )
+    const stylesSrc = readRendererStyles()
     expect(chatPaneSrc).toContain('approval-escalation-reason')
     expect(chatPaneSrc).toContain('approval-diff-box')
     expect(chatPaneSrc).toContain('tool-call-autoreview-badge')

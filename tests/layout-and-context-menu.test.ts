@@ -20,6 +20,7 @@ import {
   RIGHT_SOFT_MIN_WIDTH
 } from '@renderer/utils/layoutClamp'
 import { PLUGIN_DOCK_RAIL_WIDTH } from '@renderer/utils/pluginDockHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', () => {
   describe('computeEffectivePaneWidths (anti-clipping 4-zone layout algorithm)', () => {
@@ -315,7 +316,7 @@ describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', (
       path.resolve(__dirname, '../src/renderer/components/ContextMenuHost.tsx'),
       'utf8'
     )
-    const stylesCss = fs.readFileSync(path.resolve(__dirname, '../src/renderer/styles.css'), 'utf8')
+    const stylesCss = readRendererStyles()
 
     it('renders TitleBar strictly above RemoteHostStatusBar and app-shell inside app-frame', () => {
       const frameIdx = appSrc.indexOf('<div className={`app-frame')

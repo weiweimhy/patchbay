@@ -15,6 +15,7 @@ import {
 } from '@renderer/utils/chatPaneHelpers'
 import { CODE_BLOCK_COLLAPSE_LINES, renderSafeMarkdownHtml } from '@renderer/utils/safeMarkdown'
 import { computeScrollTopCompensation, computeVariableVirtualRange } from '@renderer/utils/virtualList'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS hardening', () => {
   it('wraps GFM tables in .md-table-wrap and still neutralizes XSS inside cells', () => {
@@ -333,10 +334,7 @@ describe('P5.4 ChatPane: structural regressions for performance, safety & layout
     path.resolve(__dirname, '../src/renderer/hooks/useVirtualList.ts'),
     'utf8'
   )
-  const stylesSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/styles.css'),
-    'utf8'
-  )
+  const stylesSrc = readRendererStyles()
 
   it('isolates TurnElapsedBadge timer, caches ResizeObserver refs & streaming HTML, and eliminates double virtual gap', () => {
     expect(chatPaneSrc).toContain('const TurnElapsedBadge:')

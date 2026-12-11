@@ -13,6 +13,7 @@ import {
   readPersistedFollowUpQueues,
   type QueuedPromptItem
 } from '@renderer/utils/followUpQueueStore'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>()
@@ -457,7 +458,7 @@ describe('P7.2 structural wiring & style guards', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
   const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
   const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-  const stylesSrc = fs.readFileSync(path.join(rendererRoot, 'styles.css'), 'utf8')
+  const stylesSrc = readRendererStyles()
 
   it('wires collapsible follow-up queue bar, enqueue button, inline edit, reorder, and cut-in controls', () => {
     expect(composerSrc).toContain('composer-queue-bar')

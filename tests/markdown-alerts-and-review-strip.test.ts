@@ -14,6 +14,7 @@ import {
   resolveInlineCodeFileRef,
   resolveMarkdownFileLinkMeta
 } from '@renderer/utils/safeMarkdown'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('GFM Alerts semantic callout rendering', () => {
   it('renders all 5 GFM alert kinds with semantic classes and strips raw [!TYPE] markers', () => {
@@ -331,7 +332,7 @@ describe('Session pending changes summary & shared workbenchStore sync', () => {
       path.resolve('src/renderer/mobile/MobileChatTab.tsx'),
       'utf8'
     )
-    const cssSrc = fs.readFileSync(path.resolve('src/renderer/styles.css'), 'utf8')
+    const cssSrc = readRendererStyles()
 
     expect(chatSrc).toContain('session-changes-dock')
     expect(chatSrc).toContain('session-changes-file-icon')

@@ -22,6 +22,7 @@ import type { UnifiedEvent } from '@shared/events'
 import type { Session } from '@shared/types'
 import { resolveStreamingPhaseLabel, summarizeAgentSteps } from '@renderer/utils/chatProcessSummary'
 import { createChatStore } from '@renderer/utils/chatStoreFactory'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
 
@@ -396,7 +397,7 @@ describe('core persistence, watchdog, export, chat store & UI rendering for agen
       path.resolve('src/renderer/mobile/MobileChatTab.tsx'),
       'utf8'
     )
-    const cssSrc = fs.readFileSync(path.resolve('src/renderer/styles.css'), 'utf8')
+    const cssSrc = readRendererStyles()
 
     expect(cardSrc).toContain('agent-step-dots')
     expect(cardSrc).toContain('agent-steps-card')

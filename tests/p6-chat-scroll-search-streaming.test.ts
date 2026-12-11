@@ -19,6 +19,7 @@ import {
   hasUnclosedTrailingFence,
   renderSafeMarkdownHtml
 } from '@renderer/utils/safeMarkdown'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeSession(sessionId: string): Session {
   return {
@@ -511,10 +512,7 @@ describe('P6.3 structural wiring regressions', () => {
     path.resolve(__dirname, '../src/renderer/hooks/useVirtualList.ts'),
     'utf8'
   )
-  const stylesSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/styles.css'),
-    'utf8'
-  )
+  const stylesSrc = readRendererStyles()
 
   it('wires totalHeight sticky bottom, two-stage scrollToBottom, Ctrl+F search, throttled streaming, and Quick Launcher safeguards', () => {
     const chatPaneBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))

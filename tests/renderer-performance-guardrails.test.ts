@@ -10,6 +10,7 @@ import { createPatchbayPaths } from '../src/core/paths'
 import { createChatStore } from '../src/renderer/utils/chatStoreFactory'
 import { SessionEventBatcher } from '../src/renderer/utils/sessionEventBatcher'
 import { startRendererPerformanceGuards } from '../src/renderer/utils/rendererDiagnostics'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 const REPO_ROOT = path.resolve(__dirname, '..')
 
@@ -72,7 +73,7 @@ describe('Renderer performance architecture guardrails', () => {
   })
 
   it('keeps GPU-expensive drop-shadow off spinning status icons and pauses animations when hidden', () => {
-    const css = fs.readFileSync(path.join(REPO_ROOT, 'src/renderer/styles.css'), 'utf8')
+    const css = readRendererStyles()
     const spinnerBlockMatch = css.match(/\.status-running-spinner\s*\{[^}]*\}/)
     expect(spinnerBlockMatch).not.toBeNull()
     expect(spinnerBlockMatch?.[0]).not.toMatch(/drop-shadow/)

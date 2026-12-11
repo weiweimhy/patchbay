@@ -81,9 +81,9 @@ export class RootErrorBoundary extends React.Component<
           alignItems: 'center',
           justifyContent: 'center',
           padding: '24px',
-          background: 'var(--bg-canvas, #121417)',
-          color: 'var(--text-primary, #e6edf3)',
-          fontFamily: 'var(--font-sans, system-ui, -apple-system, sans-serif)'
+          background: 'var(--bg-0, #121417)',
+          color: 'var(--text-0, #e6edf3)',
+          fontFamily: 'var(--sans, system-ui, -apple-system, sans-serif)'
         }}
       >
         <div
@@ -91,10 +91,10 @@ export class RootErrorBoundary extends React.Component<
             width: '100%',
             maxWidth: '520px',
             borderRadius: '10px',
-            border: '1px solid var(--border-subtle, rgba(255,255,255,0.12))',
-            background: 'var(--bg-surface, #1a1e24)',
+            border: '1px solid var(--border, rgba(255,255,255,0.12))',
+            background: 'var(--bg-1, #1a1e24)',
             padding: '20px 22px',
-            boxShadow: '0 12px 32px rgba(0, 0, 0, 0.35)'
+            boxShadow: 'var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.35))'
           }}
         >
           <h2 style={{ margin: '0 0 8px', fontSize: '16px', fontWeight: 600 }}>
@@ -105,7 +105,7 @@ export class RootErrorBoundary extends React.Component<
               margin: '0 0 12px',
               fontSize: '13px',
               lineHeight: 1.5,
-              color: 'var(--text-secondary, #9da7b3)'
+              color: 'var(--text-1, #9da7b3)'
             }}
           >
             Patchbay 已拦截本次渲染异常以避免白屏。您的本地会话与数据库记录未受影响，可尝试恢复当前视图或重新加载工作台。
@@ -116,13 +116,13 @@ export class RootErrorBoundary extends React.Component<
               margin: '0 0 16px',
               padding: '10px 12px',
               borderRadius: '6px',
-              background: 'var(--bg-inset, rgba(0,0,0,0.32))',
+              background: 'var(--bg-2, rgba(0,0,0,0.32))',
               border: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
               fontSize: '12px',
               lineHeight: 1.45,
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
-              color: 'var(--accent-danger, #f87171)'
+              color: 'var(--tone-danger-text, #f87171)'
             }}
           >
             {formatErrorSummary(error)}

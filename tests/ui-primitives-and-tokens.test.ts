@@ -15,6 +15,7 @@ import {
   createToastStore,
   MAX_TOAST_COUNT
 } from '@renderer/utils/uiPrimitiveStores'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function findDuplicateTopLevelSelectors(css: string): Array<[string, number[]]> {
   const lines = css.split(/\r?\n/)
@@ -370,7 +371,6 @@ describe('P5.1 UI Primitives: dialogStore, toastStore, modalEscapeStack & Obsidi
   })
 
   describe('Obsidian CSS tokens, dead-class elimination, focus-visible & host wiring', () => {
-    const stylesPath = path.resolve(__dirname, '../src/renderer/styles.css')
     const mobileCssPath = path.resolve(__dirname, '../src/renderer/mobile/mobile.css')
     const appPath = path.resolve(__dirname, '../src/renderer/App.tsx')
     const modalShellPath = path.resolve(__dirname, '../src/renderer/components/ModalShell.tsx')
@@ -389,7 +389,7 @@ describe('P5.1 UI Primitives: dialogStore, toastStore, modalEscapeStack & Obsidi
     )
 
     it('defines unified Obsidian semantic & z-index tokens in styles.css :root', () => {
-      const css = fs.readFileSync(stylesPath, 'utf8')
+      const css = readRendererStyles()
       const requiredTokens = [
         '--surface-overlay:',
         '--surface-elevated:',
@@ -420,7 +420,7 @@ describe('P5.1 UI Primitives: dialogStore, toastStore, modalEscapeStack & Obsidi
     })
 
     it('eliminates the 5 dead CSS classes, merges all duplicate selectors, removes button:active shift, and adds :focus-visible', () => {
-      const css = fs.readFileSync(stylesPath, 'utf8')
+      const css = readRendererStyles()
       for (const dead of [
         '.sidebar-section',
         '.row-actions.always-visible',
@@ -437,7 +437,7 @@ describe('P5.1 UI Primitives: dialogStore, toastStore, modalEscapeStack & Obsidi
     })
 
     it('aligns P2-P4 styles.css and mobile.css to Obsidian tokens and moves .remote-desktop-strip out of mobile.css', () => {
-      const css = fs.readFileSync(stylesPath, 'utf8')
+      const css = readRendererStyles()
       const mobileCss = fs.readFileSync(mobileCssPath, 'utf8')
 
       const p2Start = css.indexOf('/* Cross-Agent Workflow Canvas')

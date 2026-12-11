@@ -22,6 +22,7 @@ import {
   partitionDiscardTargets,
   resolveTerminalKeyAction
 } from '@renderer/utils/vcsUiHelpers'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('P5.7 VcsPanel & TerminalPanel UI Helpers and Keep-Alive Regressions', () => {
   describe('Git 3-state status grouping, badges, rename formatting & filtering', () => {
@@ -391,7 +392,7 @@ describe('P5.7 VcsPanel & TerminalPanel UI Helpers and Keep-Alive Regressions', 
       path.resolve(__dirname, '../src/renderer/components/VcsPanel.tsx'),
       'utf8'
     )
-    const stylesCss = fs.readFileSync(path.resolve(__dirname, '../src/renderer/styles.css'), 'utf8')
+    const stylesCss = readRendererStyles()
 
     it('keeps TerminalPanel mounted in hidden containers inside RightWorkbench and wires xterm 16-color Obsidian palette', () => {
       expect(rightWorkbenchSrc).toContain('terminal-keepalive-slot')

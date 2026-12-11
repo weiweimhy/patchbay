@@ -31,6 +31,7 @@ import {
 } from '@renderer/utils/chatPaneHelpers'
 import { createChatStore, type ChatStoreDeps } from '@renderer/utils/chatStoreFactory'
 import { copyToClipboard } from '@renderer/utils/clipboard'
+import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeProject(): Project {
   return {
@@ -490,10 +491,7 @@ describe('P6.4 structural regressions: ApprovalRowCard, safe deny-all, degraded 
     path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
     'utf8'
   )
-  const stylesSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/styles.css'),
-    'utf8'
-  )
+  const stylesSrc = readRendererStyles()
 
   it('extracts memoized ApprovalRowCard, provides safe deny-all without allow-all, and wires P6.4 features', () => {
     expect(chatPaneSrc).toContain('const ApprovalRowCard:')
