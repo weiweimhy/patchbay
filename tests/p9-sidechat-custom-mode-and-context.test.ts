@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { AgentAdapterCallbacks, AgentPromptParams, IAgentAdapter } from '@core/adapters/types'
 import { DEFAULT_REMOTE_GATEWAY } from '@core/config/SettingsStore'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
@@ -465,7 +466,7 @@ describe('P9.4: side-chat thread summary quote, Always-on Skill & dual-dimension
     const repoRoot = path.resolve(__dirname, '..')
     const sideChatSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/SideChatDrawer.tsx'), 'utf8')
     const popupSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/ComposerCompletionPopup.tsx'), 'utf8')
-    const composerSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/PromptComposer.tsx'), 'utf8')
+    const composerSrc = readPromptComposerSource()
     const chatPaneSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/ChatPane.tsx'), 'utf8')
 
     expect(sideChatSrc).toContain('buildSideChatSummaryQuote')

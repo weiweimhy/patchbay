@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import { FileTreeService } from '@core/files/FileTreeService'
 import { createPatchbayPaths } from '@core/paths'
 import {
@@ -201,10 +202,7 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
     })
 
     it('renders staged image remove button positioned at the top-right corner of the thumbnail', () => {
-      const composerSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
-        'utf8'
-      )
+      const composerSrc = readPromptComposerSource()
       const stylesSrc = readRendererStyles()
       expect(composerSrc).toContain('composer-attachment-remove')
       expect(stylesSrc).toMatch(

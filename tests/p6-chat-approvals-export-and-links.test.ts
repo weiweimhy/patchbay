@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import {
   computeSafeFence,
   formatSessionMarkdown,
@@ -487,10 +488,7 @@ describe('P6.4 structural regressions: ApprovalRowCard, safe deny-all, degraded 
     path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
     'utf8'
   )
-  const composerSrc = fs.readFileSync(
-    path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
-    'utf8'
-  )
+  const composerSrc = readPromptComposerSource()
   const stylesSrc = readRendererStyles()
 
   it('extracts memoized ApprovalRowCard, provides safe deny-all without allow-all, and wires P6.4 features', () => {

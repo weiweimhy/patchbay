@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import { sanitizeSettingsForBackupArchive } from '@core/backup/DataBackupService'
 import {
   DEFAULT_APPEARANCE_SETTINGS,
@@ -333,7 +334,7 @@ describe('Settings overhaul: end-to-end renderer & CSS wiring invariants', () =>
     expect(appSrc).toContain("root.style.setProperty('--code-font-size'")
     expect(appSrc).toContain('setEditorPrefs({')
 
-    const composerSrc = readRenderer('components/PromptComposer.tsx')
+    const composerSrc = readPromptComposerSource()
     expect(composerSrc).toContain('settings?.chatBehavior?.sendOnEnter')
 
     const chatPaneSrc = readRenderer('components/ChatPane.tsx')

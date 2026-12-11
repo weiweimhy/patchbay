@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EventEnvelope } from '@shared/events'
 import type { ChatMessage, InterruptedSessionRecoveryItem, Session, SessionRuntimeState, SessionUsageSummary } from '@shared/types'
@@ -970,7 +971,7 @@ describe('P8.6a Renderer wiring smoke check', () => {
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
     const appSrc = fs.readFileSync(path.join(rendererRoot, 'App.tsx'), 'utf8')
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-    const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
+    const composerSrc = readPromptComposerSource()
     const stepsSrc = fs.readFileSync(path.join(rendererRoot, 'components/AgentStepsCard.tsx'), 'utf8')
     const stylesSrc = readRendererStyles()
 

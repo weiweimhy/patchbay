@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { ChatMessage } from '@shared/types'
 import { createChatStore, type ChatStoreDeps } from '@renderer/utils/chatStoreFactory'
 import {
@@ -768,10 +769,7 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
   })
 
   it('switches composer cap to token speed when session has conversation while preserving context cap for new sessions', () => {
-    const composerSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
-      'utf8'
-    )
+    const composerSrc = readPromptComposerSource()
     const chatPaneSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
       'utf8'

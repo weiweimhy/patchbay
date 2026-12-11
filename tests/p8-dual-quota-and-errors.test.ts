@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { EngineId, RateLimitInfo, UnifiedEvent } from '@shared/events'
 import {
   AgyAcpAdapter,
@@ -837,10 +838,7 @@ describe('P8.2 Dual-Engine Session-Free Quotas, Agy Error Classification & <=20%
     expect(groupLines[1]).toContain('已达消费限额')
 
     // Regression guard: ensure UI components use the unified threshold helper and dropped legacy <=15 / >=85 thresholds
-    const composerSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
-      'utf8'
-    )
+    const composerSrc = readPromptComposerSource()
     const usageModalSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/components/UsageReportModal.tsx'),
       'utf8'

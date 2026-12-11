@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import { AGY_BUILTIN_COMMANDS, CODEX_BUILTIN_COMMANDS } from '@core/services/ComposerCatalogService'
 import {
   applyCollaborationModeToPrompt,
@@ -53,10 +54,7 @@ describe('Engine-native collaboration modes & workflow removal', () => {
     expect(fs.existsSync(path.join(repoRoot, 'src/renderer/stores/workflowStore.ts'))).toBe(false)
     expect(fs.existsSync(path.join(repoRoot, 'src/renderer/stores/handoffStore.ts'))).toBe(true)
 
-    const composerSrc = fs.readFileSync(
-      path.join(repoRoot, 'src/renderer/components/PromptComposer.tsx'),
-      'utf8'
-    )
+    const composerSrc = readPromptComposerSource()
     const homeSrc = fs.readFileSync(
       path.join(repoRoot, 'src/renderer/components/HomeStage.tsx'),
       'utf8'

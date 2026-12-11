@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { AgentAdapterCallbacks, AgentPromptParams, IAgentAdapter } from '@core/adapters/types'
 import { DEFAULT_REMOTE_GATEWAY, SettingsStore, sanitizePinnedGroupIds } from '@core/config/SettingsStore'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
@@ -567,10 +568,7 @@ describe('P9.2b Sidebar Group Pin, Session Snooze & Send-and-Move-On', () => {
       ]
         .map((file) => fs.readFileSync(file, 'utf8'))
         .join('\n')
-      const composerSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
-        'utf8'
-      )
+      const composerSrc = readPromptComposerSource()
       const chatPaneSrc = fs.readFileSync(
         path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
         'utf8'

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { StagedAttachment } from '@shared/types'
 import {
   DEFAULT_SWITCH_CONTINUATION_PROMPT,
@@ -187,10 +188,7 @@ describe('P5.5 PromptComposer, SwitchEngineModal & Single HandoffDrawer', () => 
       path.join(rendererRoot, 'components/HandoffDrawer.tsx'),
       'utf8'
     )
-    const composerSrc = fs.readFileSync(
-      path.join(rendererRoot, 'components/PromptComposer.tsx'),
-      'utf8'
-    )
+    const composerSrc = readPromptComposerSource()
     const stylesSrc = readRendererStyles()
 
     it('consolidates HandoffDrawer into a single component mounted in ChatPane', () => {

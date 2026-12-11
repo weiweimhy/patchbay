@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 import type { StorageLike } from '@renderer/utils/composerHelpers'
@@ -456,7 +457,7 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
 
 describe('P7.2 structural wiring & style guards', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
-  const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
+  const composerSrc = readPromptComposerSource()
   const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
   const stylesSrc = readRendererStyles()
 
@@ -483,10 +484,12 @@ describe('P7.2 structural wiring & style guards', () => {
     expect(stylesSrc).toContain('.composer-context-cap + .composer-queue-bar')
 
     // Queue bar must live inside the unified composer-frame: context cap -> queue -> composer card
-    const frameIdx = composerSrc.indexOf('className={`composer-frame')
-    const capIdx = composerSrc.indexOf('className="composer-context-cap"')
-    const queueIdx = composerSrc.indexOf('className={`composer-queue-bar')
-    const cardIdx = composerSrc.indexOf('className={`composer-card')
+    const entrySrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
+    const frameIdx = entrySrc.indexOf('className={`composer-frame')
+    const capIdx = entrySrc.indexOf('className="composer-context-cap"')
+    const queueIdx = entrySrc.indexOf('<ComposerQueueBar')
+    const cardIdx = entrySrc.indexOf('className={`composer-card')
+    expect(composerSrc).toContain('className={`composer-queue-bar')
     expect(frameIdx).toBeGreaterThan(-1)
     expect(capIdx).toBeGreaterThan(frameIdx)
     expect(queueIdx).toBeGreaterThan(capIdx)

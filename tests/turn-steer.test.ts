@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 import { AgyAcpAdapter } from '@core/adapters/agy/AgyAcpAdapter'
@@ -456,7 +457,7 @@ describe('Mid-turn steering (Codex native turn/steer + capability-aware Patchbay
 
   it('wires mid-turn steer controls and timeline badge in renderer UI without breaking P7.2 queue guards', () => {
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
-    const composerSrc = fs.readFileSync(path.join(rendererRoot, 'components/PromptComposer.tsx'), 'utf8')
+    const composerSrc = readPromptComposerSource()
     const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
     const stylesSrc = readRendererStyles()
 

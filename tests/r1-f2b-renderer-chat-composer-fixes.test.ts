@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { ChatMessage, PendingApproval, Session, SessionRuntimeState } from '@shared/types'
 import {
   clearSessionAttachmentPreviewCache,
@@ -733,7 +734,7 @@ describe('R1.F2b: RV-067 chatStore eviction/LRU & attachmentPreviewCache byte ca
 
 describe('R1.F2b: Component regression guards (RV-062, RV-063, RV-064, RV-065, RV-066, RV-068, RV-069, RV-070)', () => {
   it('RV-062 & RV-069: PromptComposer & ChatPane enforce compactAndSend lock, Escape/modifier isolation, slash queue routing & effort model resolution', () => {
-    const composerSrc = readRepoFile('src/renderer/components/PromptComposer.tsx')
+    const composerSrc = readPromptComposerSource()
     const chatPaneSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
 
     // Compact-and-send guards in keyboard submit paths & executeSend
@@ -750,7 +751,9 @@ describe('R1.F2b: Component regression guards (RV-062, RV-063, RV-064, RV-065, R
 
     // Steer slash routing & resolveSelectedModelOption for <model>::<effort>
     expect(composerSrc).toContain('const dispatchSteerOrSlashQueue = useCallback')
-    expect(composerSrc).toContain('resolveSelectedModelOption(\n                      item.model ?? session.model,\n                      models\n                    )')
+    expect(composerSrc).toMatch(
+      /resolveSelectedModelOption\(\s*item\.model \?\? (?:session\.model|sessionModel),\s*models\s*\)/
+    )
   })
 
   it('RV-063: AgentQuestionDock preserves answers on collapse toggle, resets submitting in finally & guards IME keyCode 229', () => {
@@ -800,12 +803,14 @@ describe('R1.F2b: Component regression guards (RV-062, RV-063, RV-064, RV-065, R
   it('RV-068: ModelPickerPopover, ComposerPlusMenu & PromptComposer isolate Enter and editable focus', () => {
     const modelPickerSrc = readRepoFile('src/renderer/components/ModelPickerPopover.tsx')
     const plusMenuSrc = readRepoFile('src/renderer/components/ComposerPlusMenu.tsx')
-    const composerSrc = readRepoFile('src/renderer/components/PromptComposer.tsx')
+    const composerSrc = readPromptComposerSource()
 
     expect(modelPickerSrc).toContain('inAuxControl || !inMainSearchOrRow')
     expect(plusMenuSrc).toContain("target.tagName === 'TEXTAREA'")
     expect(plusMenuSrc).toContain('if (e.isComposing || e.keyCode === 229) return')
     expect(composerSrc).toContain("targetEl.tagName === 'TEXTAREA'")
-    expect(composerSrc).toMatch(/onFocus=\{\(\) => \{\s+if \(openPopover\) setOpenPopover\(null\)\s+\}\}/)
+    expect(composerSrc).toMatch(
+      /onFocus=\{\(\) => \{\s+if \((?:popovers\.)?openPopover\) (?:setOpenPopover\(null\)|popovers\.closePopovers\(\))\s+\}\}/
+    )
   })
 })

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import {
   appendFileReferencesToDraft,
   computeNextTurnModelSwitchState,
@@ -371,10 +372,7 @@ describe('P8.5 Workbench Micro-Polish', () => {
     })
 
     it('wires getLocalPathForFile & non-image picker/drop handling in PromptComposer & useSessionComposer', () => {
-      const composerSrc = fs.readFileSync(
-        path.join(rendererRoot, 'components/PromptComposer.tsx'),
-        'utf8'
-      )
+      const composerSrc = readPromptComposerSource()
       const hookSrc = fs.readFileSync(
         path.join(rendererRoot, 'hooks/useSessionComposer.ts'),
         'utf8'
@@ -461,10 +459,7 @@ describe('P8.5 Workbench Micro-Polish', () => {
 
     it('wires mid-turn Toast and toolbar next-turn badge in ChatPane & PromptComposer', () => {
       const chatSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
-      const composerSrc = fs.readFileSync(
-        path.join(rendererRoot, 'components/PromptComposer.tsx'),
-        'utf8'
-      )
+      const composerSrc = readPromptComposerSource()
       expect(chatSrc).toContain('computeNextTurnModelSwitchState(')
       expect(chatSrc).toContain('formatMidTurnModelSwitchToast(')
       expect(chatSrc).toContain('modelPendingNextTurn={activeModelPendingNextTurn}')

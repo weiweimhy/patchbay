@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { StagedAttachment } from '@shared/types'
 import {
   extractClipboardImageFiles,
@@ -246,7 +247,7 @@ describe('P6.5 PromptComposer, SwitchEngineModal & HandoffDrawer integrity', () 
     const rendererRoot = path.resolve(__dirname, '../src/renderer')
     const readRenderer = (relPath: string): string =>
       fs.readFileSync(path.join(rendererRoot, relPath), 'utf8').replace(/\r\n/g, '\n')
-    const composerSrc = readRenderer('components/PromptComposer.tsx')
+    const composerSrc = readPromptComposerSource()
     const modelPickerSrc = readRenderer('components/ModelPickerPopover.tsx')
     const switchSrc = readRenderer('components/SwitchEngineModal.tsx')
     const drawerSrc = readRenderer('components/HandoffDrawer.tsx')
