@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import type { StagedAttachment } from '@shared/types'
 import {
   extractClipboardImageFiles,
@@ -251,7 +251,7 @@ describe('P6.5 PromptComposer, SwitchEngineModal & HandoffDrawer integrity', () 
     const modelPickerSrc = readRenderer('components/ModelPickerPopover.tsx')
     const switchSrc = readRenderer('components/SwitchEngineModal.tsx')
     const drawerSrc = readRenderer('components/HandoffDrawer.tsx')
-    const chatPaneSrc = readRenderer('components/ChatPane.tsx')
+    const chatPaneSrc = readChatPaneSource()
     const stylesSrc = readRendererStyles()
 
     it('wires modalEscapeStack, IME guard, atRequestSeqRef, and viewport max-height in PromptComposer', () => {

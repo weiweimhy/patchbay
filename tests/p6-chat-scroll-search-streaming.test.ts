@@ -19,6 +19,7 @@ import {
   hasUnclosedTrailingFence,
   renderSafeMarkdownHtml
 } from '@renderer/utils/safeMarkdown'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeSession(sessionId: string): Session {
@@ -500,10 +501,11 @@ describe('P6.3 in-session search, LRU 20 scroll anchor cache & code block expans
 })
 
 describe('P6.3 structural wiring regressions', () => {
-  const chatPaneSrc = fs.readFileSync(
+  const chatPaneEntrySrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
     'utf8'
   )
+  const chatPaneSrc = readChatPaneSource()
   const homeStageSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/HomeStage.tsx'),
     'utf8'
@@ -515,8 +517,11 @@ describe('P6.3 structural wiring regressions', () => {
   const stylesSrc = readRendererStyles()
 
   it('wires totalHeight sticky bottom, two-stage scrollToBottom, Ctrl+F search, throttled streaming, and Quick Launcher safeguards', () => {
-    const chatPaneBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))
-    expect(chatPaneBody).not.toContain('setInterval')
+    const chatPaneEntryBody = chatPaneEntrySrc.slice(
+      chatPaneEntrySrc.indexOf('export const ChatPane:')
+    )
+    expect(chatPaneEntryBody).not.toContain('setInterval')
+    const chatPaneBody = chatPaneSrc
     expect(chatPaneBody).toContain('messageRange.totalHeight')
     expect(chatPaneBody).toContain('SessionScrollAnchorCache')
     expect(chatPaneBody).toContain('useThrottledStreamingText')

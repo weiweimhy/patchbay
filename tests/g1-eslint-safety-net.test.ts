@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import type { PatchbaySettings } from '@shared/types'
 import { DEFAULT_DESKTOP_GUARD, DEFAULT_SETTINGS } from '../src/core/config/SettingsStore'
 import {
@@ -139,7 +140,7 @@ describe('G1.4 lightweight ESLint safety net & regression guards', () => {
       'const snapshotSubagents = useMemo(() => snapshot?.subagents ?? [], [snapshot?.subagents])'
     )
 
-    const chatPaneSource = readRepoFile('src/renderer/components/ChatPane.tsx')
+    const chatPaneSource = readChatPaneSource()
     expect(chatPaneSource).toMatch(
       /protectSubmittingAttachments,\s*releaseSubmittingAttachments,\s*restoreAttachments,/
     )

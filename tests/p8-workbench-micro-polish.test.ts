@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import {
   appendFileReferencesToDraft,
   computeNextTurnModelSwitchState,
@@ -458,7 +458,7 @@ describe('P8.5 Workbench Micro-Polish', () => {
     })
 
     it('wires mid-turn Toast and toolbar next-turn badge in ChatPane & PromptComposer', () => {
-      const chatSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
+      const chatSrc = readChatPaneSource()
       const composerSrc = readPromptComposerSource()
       expect(chatSrc).toContain('computeNextTurnModelSwitchState(')
       expect(chatSrc).toContain('formatMidTurnModelSwitchToast(')

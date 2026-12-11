@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 import type { StorageLike } from '@renderer/utils/composerHelpers'
@@ -458,7 +458,7 @@ describe('P7.2 Follow-up Drain Controller: safe auto-drain, re-entrancy lock, au
 describe('P7.2 structural wiring & style guards', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
   const composerSrc = readPromptComposerSource()
-  const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
+  const chatPaneSrc = readChatPaneSource()
   const stylesSrc = readRendererStyles()
 
   it('wires collapsible follow-up queue bar, enqueue button, inline edit, reorder, and cut-in controls', () => {

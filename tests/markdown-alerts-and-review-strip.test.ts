@@ -14,6 +14,7 @@ import {
   resolveInlineCodeFileRef,
   resolveMarkdownFileLinkMeta
 } from '@renderer/utils/safeMarkdown'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 describe('GFM Alerts semantic callout rendering', () => {
@@ -316,10 +317,7 @@ describe('Session pending changes summary & shared workbenchStore sync', () => {
   })
 
   it('wires Review strip in ChatPane and shared sessionDiffsBySession in RightWorkbench', () => {
-    const chatSrc = fs.readFileSync(
-      path.resolve('src/renderer/components/ChatPane.tsx'),
-      'utf8'
-    )
+    const chatSrc = readChatPaneSource()
     const wbSrc = fs.readFileSync(
       path.resolve('src/renderer/components/RightWorkbench.tsx'),
       'utf8'

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import type { VcsDiscardResult } from '@shared/types'
 import {
   findTextMatchesInDoc,
@@ -304,7 +305,7 @@ describe('R1.F3 Renderer 右栏工作台/CM6 Diff/VCS/终端 缺陷回归测试 
     const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
     const syncSrc = readRepoFile('src/renderer/components/workbench/useWorkbenchSync.ts')
     const appSrc = readRepoFile('src/renderer/App.tsx')
-    const chatSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
+    const chatSrc = readChatPaneSource()
     const diffAnnotationsSrc = readRepoFile('src/renderer/components/diff/cmDiffAnnotations.ts')
 
     expect(detachedSrc).toContain("if (mode === 'send') {")

@@ -29,6 +29,7 @@ import {
   type GlobalSearchStorageLike
 } from '@renderer/utils/globalSearchStore'
 import { resolveGlobalShortcut } from '@renderer/utils/layoutClamp'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
@@ -493,7 +494,7 @@ describe('P9.2a Recent 10 History Store, Jump Resolution, Ctrl+Shift+F Shortcut 
     const appSrc = fs.readFileSync(path.join(root, 'src/renderer/App.tsx'), 'utf8')
     const titleBarSrc = fs.readFileSync(path.join(root, 'src/renderer/components/TitleBar.tsx'), 'utf8')
     const modalSrc = fs.readFileSync(path.join(root, 'src/renderer/components/GlobalSessionSearchModal.tsx'), 'utf8')
-    const chatPaneSrc = fs.readFileSync(path.join(root, 'src/renderer/components/ChatPane.tsx'), 'utf8')
+    const chatPaneSrc = readChatPaneSource()
 
     expect(ipcSrc).toContain("'searchSessionMessages'")
     expect(electronTx).toContain('searchSessionMessages =')
@@ -514,10 +515,7 @@ describe('P9.2a Recent 10 History Store, Jump Resolution, Ctrl+Shift+F Shortcut 
       path.join(root, 'src/renderer/components/GlobalSessionSearchModal.tsx'),
       'utf8'
     )
-    const chatPaneSrc = fs.readFileSync(
-      path.join(root, 'src/renderer/components/ChatPane.tsx'),
-      'utf8'
-    )
+    const chatPaneSrc = readChatPaneSource()
     const virtualListSrc = fs.readFileSync(
       path.join(root, 'src/renderer/hooks/useVirtualList.ts'),
       'utf8'

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import {
   buildImageDiffPreview,
   DiffService,
@@ -391,10 +392,7 @@ describe('P9.1 Cross-Window Dispatch Security, WindowRegistry & RemotePolicyGuar
       'utf8'
     )
     const appSrc = fs.readFileSync(path.resolve(__dirname, '../src/renderer/App.tsx'), 'utf8')
-    const chatSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
-      'utf8'
-    )
+    const chatSrc = readChatPaneSource()
 
     expect(ipcSrc).toContain("method === 'dispatchDiffReviewAction'")
     expect(ipcSrc).toContain("type: 'diff-review.dispatch'")

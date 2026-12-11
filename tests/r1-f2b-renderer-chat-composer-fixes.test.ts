@@ -362,7 +362,7 @@ describe('R1.F2b: RV-059 non-fatal error clears streaming & ChatPane uses OPTIMI
 
   it('exports OPTIMISTIC_USER_PREFIX and eliminates wrong __optimistic_user__ literal in ChatPane', () => {
     expect(OPTIMISTIC_USER_PREFIX).toBe('optimistic-user-')
-    const chatPaneSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
+    const chatPaneSrc = readChatPaneSource()
     expect(chatPaneSrc).not.toContain('__optimistic_user__')
     expect(chatPaneSrc).toContain('targetMsg.id.startsWith(OPTIMISTIC_USER_PREFIX)')
   })
@@ -735,7 +735,7 @@ describe('R1.F2b: RV-067 chatStore eviction/LRU & attachmentPreviewCache byte ca
 describe('R1.F2b: Component regression guards (RV-062, RV-063, RV-064, RV-065, RV-066, RV-068, RV-069, RV-070)', () => {
   it('RV-062 & RV-069: PromptComposer & ChatPane enforce compactAndSend lock, Escape/modifier isolation, slash queue routing & effort model resolution', () => {
     const composerSrc = readPromptComposerSource()
-    const chatPaneSrc = readRepoFile('src/renderer/components/ChatPane.tsx')
+    const chatPaneSrc = readChatPaneSource()
 
     // Compact-and-send guards in keyboard submit paths & executeSend
     expect(composerSrc).toContain('if (isSending || isCompacting || isCompactAndSending)')

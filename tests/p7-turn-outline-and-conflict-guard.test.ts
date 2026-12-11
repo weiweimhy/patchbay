@@ -18,6 +18,7 @@ import {
   buildDiffRevertAllConfirmOptions,
   canShowAdoptDiskBaselineAction
 } from '@renderer/utils/workbenchHelpers'
+import { readChatPaneSource } from './helpers/readComponentBundle'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 function makeMsg(
@@ -344,10 +345,11 @@ describe('P7.4 CodeMirrorDiffView external conflict revert guard & adopt-disk-as
 })
 
 describe('P7.4 static wiring & zero-regression guards', () => {
-  const chatPaneSrc = fs.readFileSync(
+  const chatPaneEntrySrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/ChatPane.tsx'),
     'utf8'
   )
+  const chatPaneSrc = readChatPaneSource()
   const railSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/renderer/components/TurnMinimapRail.tsx'),
     'utf8'
@@ -363,8 +365,11 @@ describe('P7.4 static wiring & zero-regression guards', () => {
   const stylesSrc = readRendererStyles()
 
   it('wires Antigravity-style TurnMinimapRail into ChatPane with hover preview, scroll tracking & zero setInterval in ChatPane body', () => {
-    const chatPaneBody = chatPaneSrc.slice(chatPaneSrc.indexOf('export const ChatPane:'))
-    expect(chatPaneBody).not.toContain('setInterval')
+    const chatPaneEntryBody = chatPaneEntrySrc.slice(
+      chatPaneEntrySrc.indexOf('export const ChatPane:')
+    )
+    expect(chatPaneEntryBody).not.toContain('setInterval')
+    const chatPaneBody = chatPaneSrc
     expect(chatPaneBody).toContain('buildTurnOutline(messages)')
     expect(chatPaneBody).toContain('resolveActiveTurnMessageId(')
     expect(chatPaneBody).toContain('<TurnMinimapRail')

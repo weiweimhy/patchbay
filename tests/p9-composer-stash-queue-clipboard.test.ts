@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
 import {
@@ -509,7 +509,7 @@ describe('P9.3 Clipboard Paste Classification & Markdown Table Copy Hardening', 
 describe('P9.3 structural wiring & style guards', () => {
   const rendererRoot = path.resolve(__dirname, '../src/renderer')
   const composerSrc = readPromptComposerSource()
-  const chatPaneSrc = fs.readFileSync(path.join(rendererRoot, 'components/ChatPane.tsx'), 'utf8')
+  const chatPaneSrc = readChatPaneSource()
   const hookSrc = fs.readFileSync(path.join(rendererRoot, 'hooks/useSessionComposer.ts'), 'utf8')
   const stylesSrc = readRendererStyles()
 

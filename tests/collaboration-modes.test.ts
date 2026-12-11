@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readPromptComposerSource } from './helpers/readComponentBundle'
+import { readChatPaneSource, readPromptComposerSource } from './helpers/readComponentBundle'
 import { AGY_BUILTIN_COMMANDS, CODEX_BUILTIN_COMMANDS } from '@core/services/ComposerCatalogService'
 import {
   applyCollaborationModeToPrompt,
@@ -59,10 +59,7 @@ describe('Engine-native collaboration modes & workflow removal', () => {
       path.join(repoRoot, 'src/renderer/components/HomeStage.tsx'),
       'utf8'
     )
-    const chatPaneSrc = fs.readFileSync(
-      path.join(repoRoot, 'src/renderer/components/ChatPane.tsx'),
-      'utf8'
-    )
+    const chatPaneSrc = readChatPaneSource()
     expect(composerSrc).toContain('composer-skill-trigger')
     expect(composerSrc).toContain('composer-skills-popover')
     expect(composerSrc).not.toContain('composer-collab-trigger')
