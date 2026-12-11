@@ -658,6 +658,10 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
       path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
       'utf8'
     )
+    const sidebarFilterBarSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/sidebar/SidebarFilterBar.tsx'),
+      'utf8'
+    )
     const settingsDraftSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/components/settings/SettingsDraftContext.tsx'),
       'utf8'
@@ -675,7 +679,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     expect(modalSrc).toContain('transport.pickCliHistoryFile(')
     expect(modalSrc).toContain('isRemoteRestricted')
     expect(sidebarSrc).toContain('setCliHistoryImportOpen(true)')
-    expect(sidebarSrc).toContain('导入 CLI 历史')
+    expect(sidebarFilterBarSrc).toContain('导入 CLI 历史')
     expect(settingsDraftSrc).toContain('setCliHistoryImportOpen(true)')
     expect(workbenchTabSrc).toContain('导入 CLI 历史')
     expect(appSrc).toContain('<CliHistoryImportModal />')

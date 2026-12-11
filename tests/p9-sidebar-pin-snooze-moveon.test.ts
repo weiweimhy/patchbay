@@ -555,10 +555,18 @@ describe('P9.2b Sidebar Group Pin, Session Snooze & Send-and-Move-On', () => {
     })
 
     it('wires UI entrypoints in LeftSidebar, PromptComposer, and ChatPane', () => {
-      const leftSidebarSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
-        'utf8'
-      )
+      const componentsDir = path.resolve(__dirname, '../src/renderer/components')
+      const sidebarDir = path.join(componentsDir, 'sidebar')
+      const leftSidebarSrc = [
+        path.join(componentsDir, 'LeftSidebar.tsx'),
+        ...fs
+          .readdirSync(sidebarDir)
+          .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+          .sort()
+          .map((name) => path.join(sidebarDir, name))
+      ]
+        .map((file) => fs.readFileSync(file, 'utf8'))
+        .join('\n')
       const composerSrc = fs.readFileSync(
         path.resolve(__dirname, '../src/renderer/components/PromptComposer.tsx'),
         'utf8'

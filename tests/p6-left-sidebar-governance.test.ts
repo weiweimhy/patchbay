@@ -560,10 +560,18 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
 
   describe('Static wiring & CSS guardrails for P6.2', () => {
     it('verifies LeftSidebar.tsx wires row-level project drag, onDragLeave, Remote neverExpire gate, batch actions, group reorder, and error empty state', () => {
-      const src = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
-        'utf8'
-      )
+      const componentsDir = path.resolve(__dirname, '../src/renderer/components')
+      const sidebarDir = path.join(componentsDir, 'sidebar')
+      const src = [
+        path.join(componentsDir, 'LeftSidebar.tsx'),
+        ...fs
+          .readdirSync(sidebarDir)
+          .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+          .sort()
+          .map((name) => path.join(sidebarDir, name))
+      ]
+        .map((file) => fs.readFileSync(file, 'utf8'))
+        .join('\n')
       expect(src).toContain('onDragLeave')
       expect(src).toContain('draggable={canDragProject}')
       expect(src).toContain('filterCollapsedOverrideIds')
@@ -626,23 +634,34 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
     })
 
     it('docks active/PIN board at bottom below tree and batch dock, with hover-reveal add project in workspace header', () => {
-      const tsx = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
-        'utf8'
-      )
+      const componentsDir = path.resolve(__dirname, '../src/renderer/components')
+      const sidebarDir = path.join(componentsDir, 'sidebar')
+      const tsx = fs.readFileSync(path.join(componentsDir, 'LeftSidebar.tsx'), 'utf8')
+      const filterBarTsx = fs.readFileSync(path.join(sidebarDir, 'SidebarFilterBar.tsx'), 'utf8')
+      const boardTsx = fs.readFileSync(path.join(sidebarDir, 'SidebarBoardSection.tsx'), 'utf8')
+      const allSidebarSrc = [
+        tsx,
+        ...fs
+          .readdirSync(sidebarDir)
+          .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+          .sort()
+          .map((name) => fs.readFileSync(path.join(sidebarDir, name), 'utf8'))
+      ].join('\n')
       const css = readRendererStyles()
       const headerIdx = tsx.indexOf('sidebar-tree-header')
       const splitAddIdx = tsx.indexOf('className="sidebar-split-add"')
       const treeIdx = tsx.indexOf('className="scroll-area sidebar-tree-scroll"')
-      const batchIdx = tsx.indexOf('className="sidebar-batch-dock"')
-      const boardIdx = tsx.indexOf('className="sidebar-board-header"')
+      const batchIdx = tsx.indexOf('<SidebarBatchDock')
+      const boardIdx = tsx.indexOf('<SidebarBoardSection')
       expect(headerIdx).toBeGreaterThan(-1)
       expect(splitAddIdx).toBeGreaterThan(headerIdx)
       expect(treeIdx).toBeGreaterThan(splitAddIdx)
       expect(batchIdx).toBeGreaterThan(treeIdx)
       expect(boardIdx).toBeGreaterThan(batchIdx)
-      expect(tsx).not.toContain('className="sidebar-footer"')
-      expect(tsx).toContain('const isBoardCompact = boardCollapsed || isBoardEmpty')
+      expect(filterBarTsx).toContain('className="sidebar-batch-dock"')
+      expect(boardTsx).toContain('className="sidebar-board-header"')
+      expect(allSidebarSrc).not.toContain('className="sidebar-footer"')
+      expect(boardTsx).toContain('const isBoardCompact = boardCollapsed || isBoardEmpty')
       expect(css).toMatch(/\.sidebar-tree-header-actions\s*\{[\s\S]*opacity:\s*0;/)
       expect(css).toMatch(/\.sidebar-tree-header:hover\s+\.sidebar-tree-header-actions/)
     })
@@ -883,10 +902,18 @@ describe('P6.2 LeftSidebar drag, filter, batch governance & concurrency hardenin
     })
 
     it('wires direct Shift/Ctrl selection, batch context menu, and bottom pop-up dock in LeftSidebar.tsx', () => {
-      const src = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
-        'utf8'
-      )
+      const componentsDir = path.resolve(__dirname, '../src/renderer/components')
+      const sidebarDir = path.join(componentsDir, 'sidebar')
+      const src = [
+        path.join(componentsDir, 'LeftSidebar.tsx'),
+        ...fs
+          .readdirSync(sidebarDir)
+          .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+          .sort()
+          .map((name) => path.join(sidebarDir, name))
+      ]
+        .map((file) => fs.readFileSync(file, 'utf8'))
+        .join('\n')
       expect(src).toContain('computeOrderedVisibleTreeSessionIds')
       expect(src).toContain('resolveSessionMultiSelectClick')
       expect(src).toContain('handleSessionInteraction')

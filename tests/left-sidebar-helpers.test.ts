@@ -672,10 +672,17 @@ describe('P5.3 LeftSidebar helpers & static guardrails', () => {
     })
 
     it('wires LeftSidebar to confirmAction, ContextMenuHost, deleteProject, and drag-end cleanup', () => {
-      const sidebarSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/renderer/components/LeftSidebar.tsx'),
-        'utf8'
-      )
+      const componentsDir = path.resolve(__dirname, '../src/renderer/components')
+      const sidebarDir = path.join(componentsDir, 'sidebar')
+      const sidebarFiles = [
+        path.join(componentsDir, 'LeftSidebar.tsx'),
+        ...fs
+          .readdirSync(sidebarDir)
+          .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+          .sort()
+          .map((name) => path.join(sidebarDir, name))
+      ]
+      const sidebarSrc = sidebarFiles.map((file) => fs.readFileSync(file, 'utf8')).join('\n')
       expect(sidebarSrc).toContain('confirmAction')
       expect(sidebarSrc).toContain('useContextMenuStore')
       expect(sidebarSrc).toContain('deleteProject')

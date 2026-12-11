@@ -451,6 +451,10 @@ describe('P7.8 RemotePolicyGuard & Full Multi-Window Wiring Regressions', () => 
     const registerIpcSrc = fs.readFileSync(path.join(repoRoot, 'src/main/ipc/registerIpc.ts'), 'utf8')
     const appSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/App.tsx'), 'utf8')
     const leftSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/LeftSidebar.tsx'), 'utf8')
+    const leftMenuSrc = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/sidebar/useSidebarContextMenu.ts'),
+      'utf8'
+    )
     const rightSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/components/RightWorkbench.tsx'), 'utf8')
     const tabBarSrc = fs.readFileSync(
       path.join(repoRoot, 'src/renderer/components/workbench/WorkbenchTabBar.tsx'),
@@ -487,8 +491,9 @@ describe('P7.8 RemotePolicyGuard & Full Multi-Window Wiring Regressions', () => 
     expect(appSrc).toContain('parseWindowLaunchParams(')
     expect(appSrc).toContain('<DetachedWorkbenchShell')
     expect(appSrc).toContain('suppressOnboarding: isSecondaryWindow')
-    expect(leftSrc).toContain('在新窗口打开项目')
-    expect(leftSrc).toContain("role: 'project'")
+    expect(leftSrc).toContain('useSidebarContextMenu')
+    expect(leftMenuSrc).toContain('在新窗口打开项目')
+    expect(leftMenuSrc).toContain("role: 'project'")
     expect(rightSrc).toContain('isDetachedWindow')
     expect(tabBarSrc).toContain('在独立窗口弹出审阅')
     expect(syncSrc).toContain("role: 'workbench'")
