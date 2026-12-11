@@ -33,6 +33,8 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { getCurrentDomTheme, observeDomTheme } from '../utils/domTheme'
 import { copyToClipboard } from '../utils/clipboard'
+import { getBrowserStorage } from '../utils/browserStorage'
+import { hasBlockingModalOpen as checkBlockingModalOpen } from '../utils/modalOverlay'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import { TERMINAL_SCROLLBACK_LIMIT } from '../utils/outputTrim'
 import {
@@ -151,13 +153,8 @@ export {
   getTerminalReplayBuffer
 }
 
-function getBrowserStorage(): Storage | null {
-  return typeof window !== 'undefined' ? window.localStorage : null
-}
-
 function hasBlockingModalOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return Boolean(document.querySelector('[aria-modal="true"], .modal-backdrop'))
+  return checkBlockingModalOpen({ checkEscapeStack: false })
 }
 
 interface TerminalSessionHostProps {

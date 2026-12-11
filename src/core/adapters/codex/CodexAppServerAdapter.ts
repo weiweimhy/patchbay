@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { asRecord, toNum } from '@shared/runtimeGuards'
 import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
@@ -280,14 +281,6 @@ export function mapModeToCodexPolicy(mode: UnifiedMode, cwd: string): CodexModeP
         }
       }
   }
-}
-
-function asRecord(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-}
-
-function toNum(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
 const MAX_GUARDIAN_REASON_CHARS = 240

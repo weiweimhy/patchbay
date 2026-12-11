@@ -1,4 +1,5 @@
 import type { UnifiedMode } from '@shared/events'
+import { formatBytes } from '@shared/runtimeGuards'
 import type { RemoteEffectivePolicy, WsConnectionStatus } from '@shared/gateway'
 import type { DiffHunk, FileDiffView, Session, VcsCommit, VcsFileDiff } from '@shared/types'
 
@@ -35,10 +36,7 @@ export function utf8ByteLength(text: string): number {
 }
 
 export function formatByteSize(bytes: number): string {
-  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0)
-  if (safe < 1024) return `${safe} B`
-  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`
-  return `${(safe / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes, { includeGb: false })
 }
 
 export interface DiffLinePreview {

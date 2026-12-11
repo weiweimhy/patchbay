@@ -3,6 +3,7 @@ import type {
   ApprovalRuleKind,
   ApprovalRuleMatchType
 } from './types'
+import { asRecordOrNull as asRecord } from './runtimeGuards'
 
 export interface HardGuardCheckResult {
   blockedByHardGuard: boolean
@@ -178,12 +179,6 @@ const BARE_SHELL_INTERPRETERS = new Set([
   'wsl',
   'wsl.exe'
 ])
-
-function asRecord(val: unknown): Record<string, unknown> | null {
-  return val !== null && typeof val === 'object' && !Array.isArray(val)
-    ? (val as Record<string, unknown>)
-    : null
-}
 
 function collectCandidateRecords(rawPayload: unknown): Record<string, unknown>[] {
   const root = asRecord(rawPayload)

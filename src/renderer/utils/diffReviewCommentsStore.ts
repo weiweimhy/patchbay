@@ -1,5 +1,6 @@
 import { createStore, useStore } from 'zustand'
 import type { DiffReviewDispatchMode, ImageDiffPreview } from '@shared/types'
+import { getBrowserStorage, type BrowserStorageLike } from './browserStorage'
 import {
   DIFF_REVIEW_COMMENTS_STORAGE_KEY,
   resolveHostScopedStorageKey,
@@ -55,11 +56,7 @@ export interface DiffReviewComposerDispatchOutcome {
   message?: string
 }
 
-export interface DiffCommentsStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem?(key: string): void
-}
+export type DiffCommentsStorageLike = BrowserStorageLike
 
 export interface StorageEventLike {
   key: string | null
@@ -247,14 +244,6 @@ function getBrowserGlobal(): BrowserGlobalLike | null {
   return g.window ?? null
 }
 
-function getDefaultStorage(): DiffCommentsStorageLike | null {
-  try {
-    return getBrowserGlobal()?.localStorage ?? null
-  } catch {
-    return null
-  }
-}
-
 function getDefaultStorageTarget(): StorageEventTargetLike | null {
   const w = getBrowserGlobal()
   if (w && typeof w.addEventListener === 'function' && typeof w.removeEventListener === 'function') {
@@ -269,7 +258,7 @@ function getDefaultStorageTarget(): StorageEventTargetLike | null {
 let composerActionSeq = 0
 
 export function createDiffReviewCommentsStore(
-  storage: DiffCommentsStorageLike | null | undefined = getDefaultStorage()
+  storage: DiffCommentsStorageLike | null | undefined = getBrowserStorage()
 ) {
   let pendingQueue: DiffReviewComposerAction[] = []
   const pendingResolvers = new Map<

@@ -29,13 +29,8 @@ import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { formatBytes } from '@shared/runtimeGuards'
 import { ModalShell } from './ModalShell'
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
 
 function formatDateTime(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '未知时间'

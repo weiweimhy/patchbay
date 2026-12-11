@@ -68,7 +68,8 @@ import {
   type InlineHunkControlsConfig,
   type InlineHunkWidgetRenderArgs
 } from '../utils/diffInlineHunkControls'
-import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
+import { pushModalEscape } from '../utils/modalEscapeStack'
+import { hasBlockingModalOpen } from '../utils/modalOverlay'
 import {
   buildAdoptDiskAsBaselineConfirmOptions,
   buildDiffRevertAllConfirmOptions,
@@ -314,12 +315,6 @@ function buildUnifiedMergeExtension(originalText: string, collapseUnchanged: boo
     gutter: true,
     ...(collapseUnchanged ? { collapseUnchanged: { margin: 3, minSize: 4 } } : {})
   })
-}
-
-function hasBlockingModalOverlay(ownEscapeLayerCount: number): boolean {
-  if (typeof document === 'undefined') return false
-  if (document.querySelector('[aria-modal="true"], .modal-backdrop')) return true
-  return getModalEscapeStackSize() > ownEscapeLayerCount
 }
 
 interface CodeMirrorDiffViewProps {
@@ -1287,7 +1282,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     // Run after the mount-time scroll restoration, including for previously opened tabs.
     const frame = window.requestAnimationFrame(() => {
       const root = rootRef.current
-      if (root && isDiffRootVisible(root) && !hasBlockingModalOverlay(0) &&
+      if (root && isDiffRootVisible(root) && !hasBlockingModalOpen() &&
           (document.activeElement === document.body || root.contains(document.activeElement))) {
         const editor = editorViewRef.current
         if (editor) {
@@ -1310,7 +1305,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       (fileMenuOpen ? 1 : 0) +
       (reviewPopoverOpen ? 1 : 0) +
       (isCommentComposerOpen ? 1 : 0)
-    if (hasBlockingModalOverlay(ownLayers)) return
+    if (hasBlockingModalOpen({ ownEscapeLayerCount: ownLayers })) return
     const activeEl = document.activeElement as HTMLElement | null
     const focusLostToBody =
       !activeEl ||
@@ -1479,7 +1474,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return
       if (!isDiffRootVisible(rootRef.current)) return
-      if (hasBlockingModalOverlay(ownLayers)) return
+      if (hasBlockingModalOpen({ ownEscapeLayerCount: ownLayers })) return
 
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
         | HTMLElement
@@ -1575,7 +1570,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           canUndo: Boolean(view.canUndo),
           hasUndoHandler: Boolean(onUndo),
           busy: busy || actionInFlightRef.current,
-          hasBlockingModal: hasBlockingModalOverlay(ownLayers),
+          hasBlockingModal: hasBlockingModalOpen({ ownEscapeLayerCount: ownLayers }),
           diffRootVisible: isDiffRootVisible(rootRef.current),
           targetEditable: isEditableKeyboardTarget(e.target) || isEditableKeyboardTarget(targetEl),
           targetInTerminal: Boolean(targetEl?.closest('.xterm, .terminal-panel')),

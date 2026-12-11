@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { splitRelPath } from '@shared/runtimeGuards'
 import { useShallow } from 'zustand/react/shallow'
 import { useChatStore } from '../stores/chatStore'
 import {
@@ -192,13 +193,6 @@ export interface SlashCommandItem {
   insertText?: string
   badge?: string
   badgeTone?: 'info' | 'success' | 'neutral'
-}
-
-function splitRelPath(relPath: string): { fileName: string; dir: string } {
-  const normalized = relPath.replace(/\\/g, '/')
-  const idx = normalized.lastIndexOf('/')
-  if (idx < 0) return { fileName: normalized, dir: '' }
-  return { fileName: normalized.slice(idx + 1), dir: normalized.slice(0, idx) }
 }
 
 function readSendOnEnterPref(): boolean {

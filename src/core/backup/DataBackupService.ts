@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import Database from 'better-sqlite3'
+import { sortKeysDeep } from '@shared/runtimeGuards'
 import type {
   BackupArchiveInfo,
   BackupExportResult,
@@ -63,25 +64,8 @@ function timingSafeHexEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(Buffer.from(normA, 'hex'), Buffer.from(normB, 'hex'))
 }
 
-function sortKeysDeep(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(sortKeysDeep)
-  }
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const child = (value as Record<string, unknown>)[key]
-      if (child !== undefined) {
-        out[key] = sortKeysDeep(child)
-      }
-    }
-    return out
-  }
-  return value
-}
-
 export function canonicalJsonString(value: unknown): string {
-  return JSON.stringify(sortKeysDeep(value))
+  return JSON.stringify(sortKeysDeep(value, { omitUndefined: true }))
 }
 
 /**

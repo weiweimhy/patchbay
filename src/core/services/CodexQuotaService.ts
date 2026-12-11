@@ -6,6 +6,7 @@ import type {
   RateLimitSpendLimitInfo,
   RateLimitWindow
 } from '@shared/events'
+import { asRecord, toNonEmptyString, toNum } from '@shared/runtimeGuards'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
 import type { GetAccountRateLimitsParams } from '@core/adapters/codex/generated/v2/GetAccountRateLimitsParams'
 import {
@@ -16,18 +17,6 @@ import { cloneRateLimitInfo, type QuotaFetchResult } from './AgyQuotaService'
 
 const DEFAULT_CACHE_TTL_MS = 3 * 60_000
 const DEFAULT_TIMEOUT_MS = 12_000
-
-function asRecord(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
-}
-
-function toNum(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0
-}
-
-function toNonEmptyString(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() ? v.trim() : undefined
-}
 
 function parseWindow(raw: unknown): RateLimitWindow | undefined {
   const rec = asRecord(raw)

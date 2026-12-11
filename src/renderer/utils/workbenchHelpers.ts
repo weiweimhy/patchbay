@@ -1,3 +1,4 @@
+import { formatBytes } from '@shared/runtimeGuards'
 import type {
   DiffBaselineSource,
   DiffHunk,
@@ -331,12 +332,11 @@ export function stepHunkIndexFromCursor(
 }
 
 export function formatByteSize(bytes?: number | null): string {
-  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) {
-    return '未知大小'
-  }
-  if (bytes < 1024) return `${Math.round(bytes)} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes, {
+    includeGb: false,
+    invalidFallback: '未知大小',
+    roundBytes: true
+  })
 }
 
 export interface MinimalTextChange {

@@ -1,4 +1,5 @@
 import type { EngineId, RateLimitInfo, RateLimitWindow } from '@shared/events'
+import { pad2 } from '@shared/runtimeGuards'
 import type {
   Project,
   UsageProjectBreakdown,
@@ -90,10 +91,6 @@ export interface PaginationInfo {
   rangeEnd: number
   hasPrev: boolean
   hasNext: boolean
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
 }
 
 function parseLocalDateInput(dateStr: string, endOfDay: boolean): number | null {

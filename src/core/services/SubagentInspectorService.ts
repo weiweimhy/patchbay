@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineId } from '@shared/events'
+import { asRecordOrNull as asRecord, toPositiveInt as toNum } from '@shared/runtimeGuards'
 import type {
   ChatToolCallItem,
   SessionSubagentsSnapshot,
@@ -83,12 +84,6 @@ interface StatCacheEntry<T> {
   data: T
 }
 
-function asRecord(val: unknown): Record<string, unknown> | null {
-  return val !== null && typeof val === 'object' && !Array.isArray(val)
-    ? (val as Record<string, unknown>)
-    : null
-}
-
 function clampText(raw: string, maxChars: number): string {
   if (raw.length <= maxChars) return raw
   return `${raw.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
@@ -162,10 +157,6 @@ function readStr(obj: Record<string, unknown> | null, keys: string[]): string | 
     if (typeof val === 'string' && val.trim()) return val.trim()
   }
   return undefined
-}
-
-function toNum(val: unknown): number {
-  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? Math.round(val) : 0
 }
 
 function stripGenericTimestampsHeader(raw: string): string {

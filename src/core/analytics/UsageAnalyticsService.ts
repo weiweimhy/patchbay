@@ -1,12 +1,12 @@
 import type Database from 'better-sqlite3'
 import type { EngineId } from '@shared/events'
+import { mapUsageRecord, pad2, type UsageRecordRow } from '@shared/runtimeGuards'
 import type {
   UsageAnalyticsQuery,
   UsageEngineModelBreakdown,
   UsageExportFormat,
   UsageExportResult,
   UsageProjectBreakdown,
-  UsageRecord,
   UsageReportResult,
   UsageSessionBreakdown,
   UsageTimeGranularity,
@@ -57,25 +57,6 @@ interface TrendSourceRow {
   duration_ms: number | null
 }
 
-interface UsageRecordRow {
-  id: string
-  session_id: string
-  project_id: string
-  engine: EngineId
-  model: string | null
-  turn_id: string | null
-  input_tokens: number
-  output_tokens: number
-  cached_read_tokens: number
-  cached_write_tokens: number
-  reasoning_tokens: number
-  total_tokens: number
-  context_used: number | null
-  context_window: number | null
-  duration_ms: number | null
-  created_at: number
-}
-
 interface ExportUsageRow extends UsageRecordRow {
   project_name: string | null
   session_title: string | null
@@ -91,10 +72,6 @@ interface NormalizedUsageQuery {
   granularity: UsageTimeGranularity
   page: number
   pageSize: number
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
 }
 
 export function computeCacheHitRate(inputTokens: number, cachedReadTokens: number): number {
@@ -183,27 +160,6 @@ function mapTotals(row: TotalsAggRow | undefined): UsageTotals {
     totalTokens,
     cacheHitRate: computeCacheHitRate(inputTokens, cachedReadTokens),
     avgDurationMs
-  }
-}
-
-function mapUsageRecord(row: UsageRecordRow): UsageRecord {
-  return {
-    id: row.id,
-    sessionId: row.session_id,
-    projectId: row.project_id,
-    engine: row.engine,
-    model: row.model,
-    turnId: row.turn_id,
-    inputTokens: row.input_tokens,
-    outputTokens: row.output_tokens,
-    cachedReadTokens: row.cached_read_tokens,
-    cachedWriteTokens: row.cached_write_tokens,
-    reasoningTokens: row.reasoning_tokens,
-    totalTokens: row.total_tokens,
-    contextUsed: row.context_used,
-    contextWindow: row.context_window,
-    durationMs: row.duration_ms,
-    createdAt: row.created_at
   }
 }
 

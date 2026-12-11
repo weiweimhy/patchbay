@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ChatMessage, ChatToolCallItem, SessionSubagentsSnapshot } from '@shared/types'
 import type { StorageLike } from './composerHelpers'
+import { getBrowserStorage } from './browserStorage'
 
 export const SUBAGENT_PANEL_MIN_WIDTH = 320
 export const SUBAGENT_PANEL_MAX_WIDTH = 640
@@ -17,15 +18,6 @@ export interface PendingToolJumpRequest {
   sessionId: string
   callId: string
   nonce: number
-}
-
-function getBrowserStorage(): StorageLike | null {
-  try {
-    const g = globalThis as { localStorage?: StorageLike }
-    return g.localStorage ?? null
-  } catch {
-    return null
-  }
 }
 
 function clampPanelWidth(width: number): number {

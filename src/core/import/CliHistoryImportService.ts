@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { EngineId } from '@shared/events'
+import { asRecordOrNull as asRecord } from '@shared/runtimeGuards'
 import type {
   ChatMessage,
   CliHistoryCandidate,
@@ -250,12 +251,6 @@ export function isCredentialBlacklistedPath(targetPath: string): boolean {
     if (re.test(base)) return true
   }
   return false
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
 }
 
 function pickString(obj: Record<string, unknown> | null, keys: string[]): string | null {

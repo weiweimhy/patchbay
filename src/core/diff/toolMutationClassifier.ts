@@ -1,5 +1,6 @@
 import path from 'node:path'
 import type { ToolMutationScope } from '@shared/events'
+import { asRecordOrNull as asRecord } from '@shared/runtimeGuards'
 import { resolveProjectFile } from '../files/FileTreeService'
 import { PATCHBAY_HOST_MCP_ALL_TOOLS, PATCHBAY_HOST_MCP_SERVER_NAME } from '../mcp/PatchbayHostMcpServer'
 
@@ -205,11 +206,6 @@ const READ_ONLY_SVN_SUBCOMMANDS = new Set([
   'proplist',
   'pl'
 ])
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  return value as Record<string, unknown>
-}
 
 function parseMaybeJsonRecord(value: unknown): Record<string, unknown> | null {
   const direct = asRecord(value)

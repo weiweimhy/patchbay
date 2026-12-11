@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { EventEnvelope } from '@shared/events'
 import type { StagedAttachment } from '@shared/types'
+import { resolveBrowserStorage } from './browserStorage'
 import {
   extractReferencedFiles,
   FOLLOW_UP_QUEUE_STORAGE_KEY,
@@ -146,19 +147,6 @@ function defaultCreateQueueItemId(): string {
   return `fq-${Date.now()}-${fallbackQueueIdCounter}`
 }
 
-function resolveStorage(custom?: StorageLike | null): StorageLike | null {
-  if (custom !== undefined) return custom
-  try {
-    const g = globalThis as { window?: { localStorage?: StorageLike } }
-    if (g.window?.localStorage) {
-      return g.window.localStorage
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
 function isDataUriLike(raw: string): boolean {
   return /^data:/i.test(raw.trim())
 }
@@ -229,7 +217,7 @@ export function readPersistedFollowUpQueues(
   maxPersistedSessions = MAX_PERSISTED_QUEUE_SESSIONS,
   hostNamespace?: string
 ): Record<string, QueuedPromptItem[]> {
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (!storage) return {}
   try {
     const raw = storage.getItem(
@@ -311,7 +299,7 @@ export function writePersistedFollowUpQueues(
   maxPersistedSessions = MAX_PERSISTED_QUEUE_SESSIONS,
   hostNamespace?: string
 ): void {
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (!storage) return
   try {
     const storageKey = resolveHostScopedStorageKey(FOLLOW_UP_QUEUE_STORAGE_KEY, hostNamespace)

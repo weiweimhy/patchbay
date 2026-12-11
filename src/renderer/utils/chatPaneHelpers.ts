@@ -1,4 +1,5 @@
 import type { UnifiedEvent } from '@shared/events'
+import { asRecordOrNull as asRecord } from '@shared/runtimeGuards'
 import type {
   ChatMessage,
   ChatToolCallItem,
@@ -80,12 +81,6 @@ export function resolveApprovalRiskMeta(kind: PendingApproval['kind']): Approval
     riskBadge: '需确认',
     hint: '请核对操作摘要与原始负载参数'
   }
-}
-
-function asRecord(val: unknown): Record<string, unknown> | null {
-  return val && typeof val === 'object' && !Array.isArray(val)
-    ? (val as Record<string, unknown>)
-    : null
 }
 
 function formatFieldValue(val: unknown): string | null {

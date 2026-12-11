@@ -89,7 +89,8 @@ import {
 import { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
 import { handleMarkdownLink, isLikelyExternalLocalHref } from '../hooks/markdownLink'
 import { copyToClipboard } from '../utils/clipboard'
-import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
+import { pushModalEscape } from '../utils/modalEscapeStack'
+import { hasBlockingModalOpen } from '../utils/modalOverlay'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
 import {
   buildFileTreeDisplayRows,
@@ -1613,10 +1614,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
       const lower = e.key.toLowerCase()
       if (lower !== 'f' && lower !== 'g') return
-      if (
-        document.querySelector('[aria-modal="true"], .modal-backdrop') ||
-        getModalEscapeStackSize() > (findOpen ? 1 : 0)
-      ) {
+      if (hasBlockingModalOpen({ ownEscapeLayerCount: findOpen ? 1 : 0 })) {
         return
       }
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
@@ -2613,9 +2611,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
 
     const vcsOrder: readonly VcsSubTabKind[] = ['status', 'log', 'history']
     const onKeyDown = (e: KeyboardEvent) => {
-      const hasBlockingModal =
-        Boolean(document.querySelector('[aria-modal="true"], .modal-backdrop')) ||
-        getModalEscapeStackSize() > 0
+      const hasBlockingModal = hasBlockingModalOpen()
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
         | HTMLElement
         | null

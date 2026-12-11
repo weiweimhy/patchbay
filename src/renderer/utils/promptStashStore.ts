@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { StagedAttachment } from '@shared/types'
+import { resolveBrowserStorage } from './browserStorage'
 import {
   extractReferencedFiles,
   PROMPT_STASH_STORAGE_KEY,
@@ -90,19 +91,6 @@ function defaultCreateStashId(): string {
   }
   fallbackStashIdCounter += 1
   return `ps-${Date.now()}-${fallbackStashIdCounter}`
-}
-
-function resolveStorage(custom?: StorageLike | null): StorageLike | null {
-  if (custom !== undefined) return custom
-  try {
-    const g = globalThis as { window?: { localStorage?: StorageLike } }
-    if (g.window?.localStorage) {
-      return g.window.localStorage
-    }
-  } catch {
-    return null
-  }
-  return null
 }
 
 function isDataUriLike(raw: string): boolean {
@@ -214,7 +202,7 @@ export function readPersistedPromptStashes(
   maxPersistedSessions = MAX_PERSISTED_STASH_SESSIONS,
   hostNamespace?: string
 ): Record<string, PromptStashItem[]> {
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (!storage) return {}
   try {
     const raw = storage.getItem(
@@ -294,7 +282,7 @@ export function writePersistedPromptStashes(
   maxPersistedSessions = MAX_PERSISTED_STASH_SESSIONS,
   hostNamespace?: string
 ): void {
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (!storage) return
   try {
     const storageKey = resolveHostScopedStorageKey(PROMPT_STASH_STORAGE_KEY, hostNamespace)

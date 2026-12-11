@@ -1,4 +1,5 @@
 import type { ChatMessage, StagedAttachment } from '@shared/types'
+import { resolveBrowserStorage, type BrowserStorageLike } from './browserStorage'
 
 export const DRAFT_STORAGE_KEY = 'patchbay.composer.drafts.v1'
 export const FOLLOW_UP_QUEUE_STORAGE_KEY = 'patchbay.composer.followupQueue.v1'
@@ -377,11 +378,7 @@ export interface PersistedDraftEntry {
 
 export type PersistedDraftMap = Record<string, PersistedDraftEntry>
 
-export interface StorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem?(key: string): void
-}
+export type StorageLike = BrowserStorageLike
 
 let draftStorageEpoch = 0
 let activeHostStorageNamespace = ''
@@ -463,7 +460,7 @@ export const PERSISTED_BUSINESS_STORAGE_KEYS = [
  */
 export function clearPersistedDrafts(customStorage?: StorageLike | null): number {
   draftStorageEpoch += 1
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (storage) {
     const keysToRemove = new Set<string>()
     for (const baseKey of PERSISTED_BUSINESS_STORAGE_KEYS) {
@@ -510,19 +507,6 @@ export function clearPersistedDrafts(customStorage?: StorageLike | null): number
   return draftStorageEpoch
 }
 
-function resolveStorage(custom?: StorageLike | null): StorageLike | null {
-  if (custom !== undefined) return custom
-  try {
-    const g = globalThis as { window?: { localStorage?: StorageLike } }
-    if (g.window?.localStorage) {
-      return g.window.localStorage
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
 /**
  * Safely reads persisted per-session drafts from localStorage.
  * Corrupt JSON or invalid entries are silently ignored.
@@ -531,7 +515,7 @@ export function readPersistedDrafts(
   customStorage?: StorageLike | null,
   hostNamespace?: string
 ): PersistedDraftMap {
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (!storage) return {}
   try {
     const raw = storage.getItem(resolveHostScopedStorageKey(DRAFT_STORAGE_KEY, hostNamespace))
@@ -594,7 +578,7 @@ export function writePersistedDrafts(
   customStorage?: StorageLike | null,
   hostNamespace?: string
 ): void {
-  const storage = resolveStorage(customStorage)
+  const storage = resolveBrowserStorage(customStorage)
   if (!storage) return
   try {
     const pruned = enforceDraftLruLimit(map, MAX_PERSISTED_DRAFTS)

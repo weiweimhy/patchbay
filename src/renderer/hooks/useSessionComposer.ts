@@ -8,6 +8,7 @@ import {
   type SetStateAction
 } from 'react'
 import type { StagedAttachment } from '@shared/types'
+import { inferImageMimeType } from '@shared/runtimeGuards'
 import { getLocalPathForFile, transport } from '../transport/ElectronIpcTransport'
 import { primeSessionAttachmentPreview } from '../utils/attachmentPreviewCache'
 import {
@@ -37,33 +38,6 @@ import {
 } from '../utils/composerHelpers'
 
 export { clearPersistedDrafts }
-
-function inferImageMimeType(file: File): string {
-  if (file.type && file.type.startsWith('image/')) {
-    return file.type
-  }
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-  switch (ext) {
-    case 'jpg':
-    case 'jpeg':
-      return 'image/jpeg'
-    case 'gif':
-      return 'image/gif'
-    case 'webp':
-      return 'image/webp'
-    case 'bmp':
-      return 'image/bmp'
-    case 'avif':
-      return 'image/avif'
-    case 'ico':
-      return 'image/x-icon'
-    case 'tif':
-    case 'tiff':
-      return 'image/tiff'
-    default:
-      return 'image/png'
-  }
-}
 
 export function useSessionComposer(
   sessionId: string | null,

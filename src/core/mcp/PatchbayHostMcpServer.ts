@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import http from 'node:http'
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
+import { asRecord } from '@shared/runtimeGuards'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type { Project, Session, SessionGroup, SessionRuntimeInfo } from '@shared/types'
 
@@ -108,12 +109,6 @@ interface JsonRpcRequest {
   id?: string | number | null
   method?: string
   params?: unknown
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {}
 }
 
 function isLoopbackAddress(addr: string | undefined | null): boolean {

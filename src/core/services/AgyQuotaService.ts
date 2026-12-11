@@ -3,6 +3,7 @@ import type {
   RateLimitInfo,
   RateLimitWindow
 } from '@shared/events'
+import { asRecord, toNonEmptyString } from '@shared/runtimeGuards'
 import { runBoundedCommand } from '@core/utils/runBoundedCommand'
 import type { ProbeCommandRunner } from './ProbeService'
 
@@ -12,14 +13,6 @@ const MAX_QUOTA_STDOUT_BYTES = 2 * 1024 * 1024
 const MAX_QUOTA_STDERR_BYTES = 256 * 1024
 const FIVE_HOUR_MINS = 300
 const WEEKLY_MINS = 10_080
-
-function asRecord(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
-}
-
-function toNonEmptyString(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() ? v.trim() : undefined
-}
 
 function slugifyGroupId(name: string, fallbackIdx: number): string {
   const slug = name

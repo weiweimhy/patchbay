@@ -1,5 +1,6 @@
 import os from 'node:os'
 import type { EngineId, ModelOption, ModelServiceTierOption } from '@shared/events'
+import { asRecord } from '@shared/runtimeGuards'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
 import { JsonRpcStdioClient, type JsonRpcStdioClientOptions } from '@core/adapters/JsonRpcStdioClient'
 import { runBoundedCommand } from '@core/utils/runBoundedCommand'
@@ -7,10 +8,6 @@ import type { ProbeCommandRunner } from './ProbeService'
 
 const MAX_DISCOVERY_STDOUT_BYTES = 2 * 1024 * 1024
 const MAX_DISCOVERY_STDERR_BYTES = 256 * 1024
-
-function asRecord(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-}
 
 /**
  * Parses `agy models` stdout lines (`<model-id>\t<Display Label>`), skipping status banners.

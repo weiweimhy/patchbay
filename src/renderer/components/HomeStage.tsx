@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { inferImageMimeType, splitRelPath } from '@shared/runtimeGuards'
 import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowUp,
@@ -119,33 +120,6 @@ const STARTER_CHIPS = [
     prompt: '请查看当前项目核心模块并识别最值得补齐的边界单元测试场景。'
   }
 ] as const
-
-function inferImageMimeType(file: File): string {
-  if (file.type && file.type.startsWith('image/')) return file.type
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-  switch (ext) {
-    case 'jpg':
-    case 'jpeg':
-      return 'image/jpeg'
-    case 'gif':
-      return 'image/gif'
-    case 'webp':
-      return 'image/webp'
-    case 'bmp':
-      return 'image/bmp'
-    case 'avif':
-      return 'image/avif'
-    default:
-      return 'image/png'
-  }
-}
-
-function splitRelPath(relPath: string): { fileName: string; dir: string } {
-  const normalized = relPath.replace(/\\/g, '/')
-  const idx = normalized.lastIndexOf('/')
-  if (idx < 0) return { fileName: normalized, dir: '' }
-  return { fileName: normalized.slice(idx + 1), dir: normalized.slice(0, idx) }
-}
 
 export interface HomeStageProps {
   activeProject: Project | null

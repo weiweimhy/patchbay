@@ -103,23 +103,23 @@ import {
   filterVisibleInterruptedSessions,
   formatInterruptedRecoverySummary
 } from './utils/chatPaneHelpers'
-import { getModalEscapeStackSize } from './utils/modalEscapeStack'
+import { hasBlockingModalOpen as checkBlockingModalOpen } from './utils/modalOverlay'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
 import { diffReviewCommentsStore } from './utils/diffReviewCommentsStore'
 import { useGlobalSearchStore } from './utils/globalSearchStore'
 import { SessionSubagentPoller } from './hooks/useSessionActivity'
 
 function hasBlockingModalOpen(): boolean {
-  if (getModalEscapeStackSize() > 0) return true
-  if (useDialogStore.getState().active) return true
-  if (useGlobalSearchStore.getState().open) return true
   const ws = useWorkspaceStore.getState()
-  if (ws.settingsOpen || ws.usageReportOpen || ws.cliHistoryImportOpen) return true
-  if (useRemoteHostStore.getState().connectViewOpen) return true
-  if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) {
-    return true
-  }
-  return false
+  return checkBlockingModalOpen({
+    extraOpen:
+      Boolean(useDialogStore.getState().active) ||
+      useGlobalSearchStore.getState().open ||
+      ws.settingsOpen ||
+      ws.usageReportOpen ||
+      ws.cliHistoryImportOpen ||
+      useRemoteHostStore.getState().connectViewOpen
+  })
 }
 
 function readViewportWidth(): number {

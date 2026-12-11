@@ -138,14 +138,8 @@ import { formatTokenCompact } from '../utils/usageReportHelpers'
 import { ModalShell } from './ModalShell'
 import { PromptTemplatesSettingsSection } from './PromptTemplatesSettingsSection'
 import { RemoteGatewaySettings } from './RemoteGatewaySettings'
+import { formatBytes } from '@shared/runtimeGuards'
 import { UsageAnalyticsContent } from './UsageReportModal'
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
 
 function formatBackupKindLabel(kind: BackupRecordKind): string {
   if (kind === 'pre-restore') return '还原前应急'

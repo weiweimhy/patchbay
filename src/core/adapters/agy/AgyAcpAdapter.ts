@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { asRecord, pad2, toNonEmptyString, toNum } from '@shared/runtimeGuards'
 import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
@@ -767,10 +768,6 @@ export function isAgyAutoModeUnavailableError(message: string): boolean {
   )
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
-}
-
 function formatDurationPartsZh(days: number, hours: number, mins: number, secs: number): string | null {
   const parts: string[] = []
   if (days > 0) parts.push(`${days} 天`)
@@ -972,14 +969,6 @@ function buildAgyAutoFallbackModes(availableModes: readonly string[]): string[] 
   return candidates.length > 0 ? candidates : ['default']
 }
 
-function asRecord(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-}
-
-function toNum(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0
-}
-
 /**
  * Normalizes `agy acp` `session/prompt` usage into Patchbay's unified inclusive-input convention
  * (matching OpenAI/Codex where `inputTokens` includes cached read/write input tokens).
@@ -1027,10 +1016,6 @@ export function normalizeAgyUsage(
     contextUsed: latestContextUsed ?? (totalTokens > 0 ? totalTokens : undefined),
     contextWindow: latestContextWindow
   }
-}
-
-function toNonEmptyString(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() ? v.trim() : undefined
 }
 
 const MAX_AGENT_STEPS = 50

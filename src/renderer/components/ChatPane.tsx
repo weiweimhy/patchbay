@@ -157,7 +157,8 @@ import {
   summarizeToolBatch,
   summarizeToolCall
 } from '../utils/chatProcessSummary'
-import { getModalEscapeStackSize, pushModalEscape } from '../utils/modalEscapeStack'
+import { pushModalEscape } from '../utils/modalEscapeStack'
+import { hasBlockingModalOpen } from '../utils/modalOverlay'
 import { resolveJumpTargetMessage, useGlobalSearchStore } from '../utils/globalSearchStore'
 import {
   formatCollapsibleOutput,
@@ -4894,9 +4895,9 @@ export const ChatPane: React.FC = () => {
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
         | HTMLElement
         | null
-      const hasBlockingModal =
-        Boolean(document.querySelector('[aria-modal="true"], .modal-backdrop')) ||
-        getModalEscapeStackSize() > (searchOpen ? 1 : 0)
+      const hasBlockingModal = hasBlockingModalOpen({
+        ownEscapeLayerCount: searchOpen ? 1 : 0
+      })
       const allowed = shouldCaptureChatSearchShortcut({
         hasActiveSession: Boolean(activeSessionId),
         hasBlockingModal,
