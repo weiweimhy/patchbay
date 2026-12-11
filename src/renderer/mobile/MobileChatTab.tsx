@@ -1470,14 +1470,14 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
                 <button
                   type="button"
                   key={a.id}
-                  className="mobile-attachment-chip"
-                  title={hideName ? '点击移除粘贴的图片' : `点击移除 ${a.fileName}`}
-                  aria-label={hideName ? '移除粘贴的图片' : `移除 ${a.fileName}`}
+                  className={`mobile-attachment-chip${hideName ? ' is-thumb-only' : ''}`}
+                  title={a.fileName ? `点击移除 ${a.fileName}` : '点击移除粘贴的图片'}
+                  aria-label={a.fileName ? `移除 ${a.fileName}` : '移除粘贴的图片'}
                   onClick={() => removeAttachment(a.id)}
                 >
                   {thumb && <img src={thumb} alt="" className="mobile-attachment-thumb" />}
                   {!hideName && <span className="ellipsis mobile-attachment-name">{a.fileName}</span>}
-                  <span aria-hidden="true">×</span>
+                  <span className="mobile-attachment-remove" aria-hidden="true">×</span>
                 </button>
               )
             })}

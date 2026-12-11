@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type {
   FileContentResult,
@@ -166,6 +167,173 @@ export function resolveProjectFile(rootPath: string, input: string): { absPath: 
   return { absPath, relPath: normalizeRelPath(path.relative(stripLocalNamespace(rootPath), absPath)) }
 }
 
+const SENSITIVE_ENCLOSING_VCS_FILES = new Set([
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  'auth.json',
+  'oauth_creds.json',
+  'cookies.txt'
+])
+
+function isSameNormalizedPath(a: string, b: string): boolean {
+  const na = path.resolve(a)
+  const nb = path.resolve(b)
+  return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb
+}
+
+function normalizeSegmentForSensitiveCheck(seg: string): string {
+  // Windows NTFS strips trailing dots and spaces when resolving file/dir names
+  // (e.g. `.git.` -> `.git`, `.env ` -> `.env`), so strip them before checking.
+  return seg.replace(/[.\s]+$/g, '').toLowerCase()
+}
+
+function hasSensitiveVcsSegments(rel: string): boolean {
+  if (!rel || escapesRoot(rel)) return true
+  const segments = rel.split('/').filter(Boolean)
+  if (segments.length === 0) return true
+  for (const seg of segments) {
+    // Reject Windows NTFS alternate data streams (e.g. `.env::$DATA`, `config:stream`)
+    if (seg.includes(':')) {
+      return true
+    }
+    const normalized = normalizeSegmentForSensitiveCheck(seg)
+    if (normalized === '.git' || normalized === '.svn') {
+      return true
+    }
+  }
+  const baseNormalized = normalizeSegmentForSensitiveCheck(segments[segments.length - 1]!)
+  if (
+    /^\.env(?:\..+)?$/i.test(baseNormalized) &&
+    !/^\.env\.(?:example|sample|template)$/i.test(baseNormalized)
+  ) {
+    return true
+  }
+  if (
+    SENSITIVE_ENCLOSING_VCS_FILES.has(baseNormalized) ||
+    /\.(?:pem|key|p12|pfx)$/i.test(baseNormalized)
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Blocks VCS metadata directories (`.git`, `.svn`) and common secret/credential files
+ * when resolving paths outside `projectRoot` via enclosing VCS root fallback.
+ * Inspects both lexical path and realpath (to block in-repo symlinks targeting `.git`/`.env`).
+ */
+export function isSensitiveEnclosingVcsPath(vcsRoot: string, absPath: string): boolean {
+  const resolvedVcsRoot = path.resolve(stripLocalNamespace(vcsRoot))
+  const resolvedAbs = path.resolve(stripLocalNamespace(absPath))
+  const lexicalRel = normalizeRelPath(path.relative(resolvedVcsRoot, resolvedAbs))
+  if (hasSensitiveVcsSegments(lexicalRel)) {
+    return true
+  }
+
+  if (fs.existsSync(resolvedVcsRoot)) {
+    try {
+      const realVcsRoot = fs.realpathSync(resolvedVcsRoot)
+      const existingAnchor = findNearestExistingPath(resolvedAbs)
+      if (fs.existsSync(existingAnchor)) {
+        const realAnchor = fs.realpathSync(existingAnchor)
+        const tail = path.relative(existingAnchor, resolvedAbs)
+        const realTarget = tail ? path.resolve(realAnchor, tail) : realAnchor
+        const realRel = normalizeRelPath(path.relative(realVcsRoot, realTarget))
+        if (hasSensitiveVcsSegments(realRel)) {
+          return true
+        }
+      }
+    } catch {
+      // Treat unresolvable/dangling symlinks conservatively as sensitive/blocked
+      return true
+    }
+  }
+
+  return false
+}
+
+/**
+ * When a Patchbay project points to a subdirectory inside a Git/SVN repository
+ * (e.g. Unity `Y:\pm-devs\Assets` under `Y:\pm-devs\.svn`, or a monorepo package
+ * under `<repo>/.git`), returns the nearest enclosing VCS repository root.
+ * Returns `null` if `projectRoot` itself is already the VCS root, no VCS root exists,
+ * or the candidate root is the user home directory / filesystem root.
+ */
+export function findEnclosingVcsRoot(projectRoot: string): string | null {
+  const resolvedRoot = path.resolve(stripLocalNamespace(projectRoot))
+  let homeDir: string | null = null
+  try {
+    const rawHome = os.homedir()
+    homeDir = rawHome ? path.resolve(stripLocalNamespace(rawHome)) : null
+  } catch {
+    homeDir = null
+  }
+  let cur = resolvedRoot
+  for (let i = 0; i <= 64; i++) {
+    const parent = path.dirname(cur)
+    const isFsRoot = parent === cur
+    const isHomeRoot = homeDir !== null && isSameNormalizedPath(cur, homeDir)
+    if (cur !== resolvedRoot && (isFsRoot || isHomeRoot)) {
+      break
+    }
+    if (fs.existsSync(path.join(cur, '.git')) || fs.existsSync(path.join(cur, '.svn'))) {
+      return cur === resolvedRoot ? null : cur
+    }
+    if (isFsRoot) break
+    cur = parent
+  }
+  return null
+}
+
+/**
+ * Resolves a read-only project file path strictly within `rootPath` first,
+ * falling back to the nearest enclosing Git/SVN repository root ONLY when
+ * `rootPath` is a subdirectory of that repository. Paths that lexically lie
+ * inside `rootPath` but escape via symlink/junction, or target VCS metadata /
+ * secret files outside `rootPath`, are always rejected.
+ */
+export function resolveSafeReadableProjectPath(
+  rootPath: string,
+  relPath: string
+): { absPath: string; relPath: string; scope: 'project' | 'vcs-root' } {
+  try {
+    const resolved = resolveProjectFile(rootPath, relPath)
+    return { ...resolved, scope: 'project' }
+  } catch (projectErr) {
+    const input = stripLocalNamespace(relPath).replace(/\\/g, '/')
+    if (
+      !input ||
+      input.includes('\0') ||
+      input.startsWith('//') ||
+      /^[a-z]:(?!\/)/i.test(input) ||
+      (process.platform !== 'win32' && /^[a-z]:/i.test(input))
+    ) {
+      throw projectErr
+    }
+    const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
+    const target = path.resolve(resolvedRoot, input)
+    // Never downgrade a symlink/junction escape inside projectRoot to vcsRoot
+    if (!escapesRoot(path.relative(resolvedRoot, target))) {
+      throw projectErr
+    }
+    const vcsRoot = findEnclosingVcsRoot(resolvedRoot)
+    if (!vcsRoot) {
+      throw projectErr
+    }
+    const safeAbs = resolveSafeProjectPath(vcsRoot, target)
+    if (isSensitiveEnclosingVcsPath(vcsRoot, safeAbs)) {
+      throw projectErr
+    }
+    const normalizedRel = normalizeRelPath(path.relative(resolvedRoot, safeAbs))
+    return { absPath: safeAbs, relPath: normalizedRel, scope: 'vcs-root' }
+  }
+}
+
 export function detectLineEnding(text: string): 'CRLF' | 'LF' {
   const crlf = (text.match(/\r\n/g) ?? []).length
   const lf = (text.match(/(?<!\r)\n/g) ?? []).length
@@ -311,14 +479,26 @@ export interface ResolvedWorkspaceLink {
   externalUrl?: string
 }
 
-export function parseWorkspaceLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
+type ExtractedLinkTarget =
+  | { kind: 'denied' }
+  | { kind: 'external'; externalUrl: string }
+  | {
+      kind: 'path'
+      pathPart: string
+      startLine?: number
+      endLine?: number
+      isAbsoluteInput: boolean
+    }
+
+function extractNormalizedLinkTarget(rawHref: string): ExtractedLinkTarget {
   const trimmed = rawHref.trim()
-  const denied = { isWorkspaceFile: false }
   const controls = /[\u0000-\u001f\u007f]/
-  if (!trimmed || controls.test(rawHref) || /%(?:25)*(?:0[\da-f]|1[\da-f]|7f)/i.test(rawHref)) return denied
+  if (!trimmed || controls.test(rawHref) || /%(?:25)*(?:0[\da-f]|1[\da-f]|7f)/i.test(rawHref)) {
+    return { kind: 'denied' }
+  }
 
   if (/^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed)) {
-    return { isWorkspaceFile: false, externalUrl: trimmed }
+    return { kind: 'external', externalUrl: trimmed }
   }
 
   // Extract #L10-L20 or #L10 or :10-20 or :10 anchor
@@ -340,23 +520,25 @@ export function parseWorkspaceLink(projectRoot: string, rawHref: string): Resolv
   // Decode before classifying the path; reject excessive nesting instead of
   // accepting a partly decoded path. Literal percent signs remain valid.
   for (let depth = 0; /%[0-9a-f]{2}/i.test(pathPart); depth++) {
-    if (depth >= 8) return denied
+    if (depth >= 8) return { kind: 'denied' }
     try {
       pathPart = decodeURIComponent(pathPart.replace(/%(?![0-9a-f]{2})/gi, '%25'))
     } catch {
-      return denied
+      return { kind: 'denied' }
     }
   }
-  if (controls.test(pathPart)) return denied
+  if (controls.test(pathPart)) return { kind: 'denied' }
+  let isAbsoluteInput = /^(?:file:|\/|[a-z]:[\\/])/i.test(trimmed)
   if (/^file:/i.test(pathPart)) {
-    if (!/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(pathPart)) return denied
+    if (!/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(pathPart)) return { kind: 'denied' }
     pathPart = pathPart.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:\/)/i, '')
+    isAbsoluteInput = true
   } else if (
     /^[a-z][a-z0-9+.-]*:/i.test(pathPart) &&
     !/^[a-z]:[\\/]/i.test(pathPart) &&
     !/^[a-z0-9_.-]+\.[a-z0-9_-]{1,12}:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/i.test(pathPart)
   ) {
-    return denied
+    return { kind: 'denied' }
   }
 
   // Handle trailing :10, :10:4, or :10-20 (avoid stripping Windows drive colon C:\)
@@ -367,10 +549,32 @@ export function parseWorkspaceLink(projectRoot: string, rawHref: string): Resolv
     endLine = colonLineMatch[3] ? Number.parseInt(colonLineMatch[3], 10) : startLine
   }
 
+  if (/^(?:\/|[a-z]:[\\/])/i.test(pathPart)) {
+    isAbsoluteInput = true
+  }
+
+  return { kind: 'path', pathPart, startLine, endLine, isAbsoluteInput }
+}
+
+export function parseWorkspaceLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
+  const denied = { isWorkspaceFile: false }
+  const extracted = extractNormalizedLinkTarget(rawHref)
+  if (extracted.kind === 'denied') return denied
+  if (extracted.kind === 'external') {
+    return { isWorkspaceFile: false, externalUrl: extracted.externalUrl }
+  }
+
   // Normalize Windows backslashes & resolve against project root
   try {
-    const { relPath } = resolveProjectFile(projectRoot, pathPart)
-    return relPath ? { isWorkspaceFile: true, relPath, startLine, endLine } : denied
+    const { relPath } = resolveProjectFile(projectRoot, extracted.pathPart)
+    return relPath
+      ? {
+          isWorkspaceFile: true,
+          relPath,
+          startLine: extracted.startLine,
+          endLine: extracted.endLine
+        }
+      : denied
   } catch {
     return denied
   }
@@ -477,7 +681,7 @@ export class FileTreeService {
   }
 
   readFile(projectRoot: string, relPath: string): FileContentResult {
-    const absPath = resolveSafeProjectPath(projectRoot, relPath)
+    const { absPath, relPath: safeRelPath } = resolveSafeReadableProjectPath(projectRoot, relPath)
     const st = fs.statSync(absPath)
     const truncated = st.size > MAX_PREVIEW_BYTES
     const fd = fs.openSync(absPath, 'r')
@@ -495,7 +699,7 @@ export class FileTreeService {
     const decoded = decodeTextBuffer(buf, truncated)
     if (decoded.isBinary) {
       return {
-        relPath: normalizeRelPath(relPath),
+        relPath: safeRelPath,
         absPath,
         content: '',
         encoding: 'binary',
@@ -511,7 +715,7 @@ export class FileTreeService {
     const lineEnding = detectLineEnding(content)
     const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
     return {
-      relPath: normalizeRelPath(relPath),
+      relPath: safeRelPath,
       absPath,
       content,
       encoding: decoded.encoding,
@@ -586,41 +790,158 @@ export class FileTreeService {
   }
 
   resolveLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
-    const parsed = parseWorkspaceLink(projectRoot, rawHref)
-    if (!parsed.isWorkspaceFile || !parsed.relPath) {
-      return parsed
-    }
-
-    try {
-      const exactAbs = resolveSafeProjectPath(projectRoot, parsed.relPath)
-      if (fs.existsSync(exactAbs) && fs.statSync(exactAbs).isFile()) {
-        return parsed
-      }
-    } catch {
+    const extracted = extractNormalizedLinkTarget(rawHref)
+    if (extracted.kind === 'denied') {
       return { isWorkspaceFile: false }
     }
+    if (extracted.kind === 'external') {
+      return { isWorkspaceFile: false, externalUrl: extracted.externalUrl }
+    }
 
-    // Fallback for bare filenames or partial relative paths (e.g. `ChatPane.tsx`, `utils/chatPaneHelpers.ts`)
-    const trimmed = rawHref.trim()
-    const isAbsoluteInput = /^(?:file:|\/|[a-z]:[\\/])/i.test(trimmed)
-    if (!isAbsoluteInput) {
-      const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
-      const candidates = this.searchFiles(projectRoot, needle, 40)
-      const exactMatch = candidates.find((c) => {
-        const lowerRel = c.relPath.toLowerCase()
-        return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
-      })
-      if (exactMatch) {
-        try {
-          const matchedAbs = resolveSafeProjectPath(projectRoot, exactMatch.relPath)
-          if (fs.existsSync(matchedAbs) && fs.statSync(matchedAbs).isFile()) {
-            return {
-              ...parsed,
-              relPath: exactMatch.relPath
+    const resolvedProjectRoot = path.resolve(stripLocalNamespace(projectRoot))
+    const parsed = parseWorkspaceLink(projectRoot, rawHref)
+
+    // Step 1: Strict match inside projectRoot (exact file, then bare/partial suffix search)
+    if (parsed.isWorkspaceFile && parsed.relPath) {
+      try {
+        const exactAbs = resolveSafeProjectPath(projectRoot, parsed.relPath)
+        if (fs.existsSync(exactAbs) && fs.statSync(exactAbs).isFile()) {
+          return parsed
+        }
+      } catch {
+        return { isWorkspaceFile: false }
+      }
+
+      if (!extracted.isAbsoluteInput) {
+        const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
+        const candidates = this.searchFiles(projectRoot, needle, 40)
+        const exactMatch = candidates.find((c) => {
+          const lowerRel = c.relPath.toLowerCase()
+          return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
+        })
+        if (exactMatch) {
+          try {
+            const matchedAbs = resolveSafeProjectPath(projectRoot, exactMatch.relPath)
+            if (fs.existsSync(matchedAbs) && fs.statSync(matchedAbs).isFile()) {
+              return {
+                ...parsed,
+                relPath: exactMatch.relPath
+              }
+            }
+          } catch {
+            // Ignore symlink/containment failures and fall through
+          }
+        }
+      }
+    }
+
+    // Step 2: Enclosing VCS repository root fallback (e.g. Unity `Y:\repo\Assets` under `Y:\repo\.svn`
+    // or monorepo package under `<repo>/.git`), strictly requiring an existing file inside vcsRoot.
+    const vcsRoot = findEnclosingVcsRoot(resolvedProjectRoot)
+    if (vcsRoot) {
+      const normalizedInput = stripLocalNamespace(extracted.pathPart).replace(/\\/g, '/')
+      const validInput =
+        normalizedInput.length > 0 &&
+        !normalizedInput.includes('\0') &&
+        !normalizedInput.startsWith('//') &&
+        !/^[a-z]:(?!\/)/i.test(normalizedInput) &&
+        (process.platform === 'win32' || !/^[a-z]:/i.test(normalizedInput))
+
+      if (validInput) {
+        const targetFromProject = path.resolve(resolvedProjectRoot, normalizedInput)
+        const lexicallyInsideProject = !escapesRoot(
+          path.relative(resolvedProjectRoot, targetFromProject)
+        )
+
+        // Never bypass a symlink/junction escape that originated inside projectRoot
+        if (lexicallyInsideProject && !parsed.isWorkspaceFile) {
+          return { isWorkspaceFile: false }
+        }
+
+        // 2a. Explicit absolute / file:/// / `../` path resolved from projectRoot into vcsRoot
+        if (!lexicallyInsideProject) {
+          try {
+            const safeAbs = resolveSafeProjectPath(vcsRoot, targetFromProject)
+            if (
+              !isSensitiveEnclosingVcsPath(vcsRoot, safeAbs) &&
+              fs.existsSync(safeAbs) &&
+              fs.statSync(safeAbs).isFile()
+            ) {
+              const relFromProject = normalizeRelPath(
+                path.relative(resolvedProjectRoot, safeAbs)
+              )
+              if (relFromProject) {
+                return {
+                  isWorkspaceFile: true,
+                  relPath: relFromProject,
+                  startLine: extracted.startLine,
+                  endLine: extracted.endLine
+                }
+              }
+            }
+          } catch {
+            // Outside vcsRoot or blocked symlink/junction
+          }
+        }
+
+        // 2b. Non-absolute path written relative to vcsRoot (e.g. `.agents/skills/pm-svn/SKILL.md`
+        // or bare partial path `pm-svn/SKILL.md`)
+        if (!extracted.isAbsoluteInput) {
+          try {
+            const exactVcsAbs = resolveSafeProjectPath(vcsRoot, normalizedInput)
+            if (
+              !isSensitiveEnclosingVcsPath(vcsRoot, exactVcsAbs) &&
+              fs.existsSync(exactVcsAbs) &&
+              fs.statSync(exactVcsAbs).isFile()
+            ) {
+              const relFromProject = normalizeRelPath(
+                path.relative(resolvedProjectRoot, exactVcsAbs)
+              )
+              if (relFromProject) {
+                return {
+                  isWorkspaceFile: true,
+                  relPath: relFromProject,
+                  startLine: extracted.startLine,
+                  endLine: extracted.endLine
+                }
+              }
+            }
+          } catch {
+            // Ignore paths escaping vcsRoot
+          }
+
+          if (parsed.isWorkspaceFile && parsed.relPath) {
+            const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
+            const vcsCandidates = this.searchFiles(vcsRoot, needle, 40)
+            const vcsExactMatch = vcsCandidates.find((c) => {
+              const lowerRel = c.relPath.toLowerCase()
+              return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
+            })
+            if (vcsExactMatch) {
+              try {
+                const matchedAbs = resolveSafeProjectPath(vcsRoot, vcsExactMatch.relPath)
+                if (
+                  !isSensitiveEnclosingVcsPath(vcsRoot, matchedAbs) &&
+                  fs.existsSync(matchedAbs) &&
+                  fs.statSync(matchedAbs).isFile()
+                ) {
+                  const relFromProject = normalizeRelPath(
+                    path.relative(resolvedProjectRoot, matchedAbs)
+                  )
+                  if (relFromProject) {
+                    return {
+                      isWorkspaceFile: true,
+                      relPath: relFromProject,
+                      startLine: extracted.startLine,
+                      endLine: extracted.endLine
+                    }
+                  }
+                }
+              } catch {
+                // Ignore symlink/containment failures
+              }
             }
           }
-        } catch {
-          // Ignore symlink/containment failures and fall back to parsed result
         }
       }
     }

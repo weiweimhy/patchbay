@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { AlertTriangle, Loader2, RotateCcw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
+import { resolveEffectiveColorMode } from './utils/settingsHelpers'
 import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
 import { ChatPane } from './components/ChatPane'
 import { CliHistoryImportModal } from './components/CliHistoryImportModal'
@@ -72,6 +73,7 @@ import { getModalEscapeStackSize } from './utils/modalEscapeStack'
 import { formatSnapshotSyncReason } from './utils/remoteHostHelpers'
 import { diffReviewCommentsStore } from './utils/diffReviewCommentsStore'
 import { useGlobalSearchStore } from './utils/globalSearchStore'
+import { SessionSubagentPoller } from './hooks/useSessionActivity'
 
 function hasBlockingModalOpen(): boolean {
   if (getModalEscapeStackSize() > 0) return true
@@ -150,12 +152,19 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     if (typeof document === 'undefined' || !appSettings) return
     const root = document.documentElement
     const appearance = appSettings.appearance
-    if (appearance) {
+    const applyTheme = () => {
+      if (!appearance) return
+      const effectiveTheme = resolveEffectiveColorMode(appearance.colorMode)
+      root.dataset.theme = effectiveTheme
+      root.dataset.colorMode = appearance.colorMode ?? 'dark'
+      root.style.colorScheme = effectiveTheme
       root.dataset.accent = appearance.accentTheme
       root.dataset.density = appearance.uiDensity
       root.style.setProperty('--chat-font-size', `${appearance.chatFontSize}px`)
       root.style.setProperty('--code-font-size', `${appearance.codeFontSize}px`)
     }
+    applyTheme()
+
     const wb = appSettings.workbench
     if (wb) {
       useWorkbenchStore.getState().setEditorPrefs({
@@ -163,6 +172,18 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         diffCollapseUnchanged: wb.diffCollapseUnchanged
       })
     }
+
+    if (
+      appearance?.colorMode === 'system' &&
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function'
+    ) {
+      const mq = window.matchMedia('(prefers-color-scheme: light)')
+      const onChange = () => applyTheme()
+      mq.addEventListener?.('change', onChange)
+      return () => mq.removeEventListener?.('change', onChange)
+    }
+    return undefined
   }, [appSettings])
   const handleEnvelopes = useChatStore((s) => s.handleEnvelopes)
   const applySnapshotSync = useChatStore((s) => s.applySnapshotSync)
@@ -1076,6 +1097,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       <UsageReportModal />
       <CliHistoryImportModal />
       <GlobalSessionSearchModal />
+      <SessionSubagentPoller />
       {isLocalElectron && <RemoteHostConnectView />}
       {sharedGlobalHosts}
     </div>

@@ -649,7 +649,7 @@ export function resolveAdjacentDiffFile(
 
 export interface TabDisambiguationItem {
   id: string
-  kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'preview' | 'diff'
+  kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'activity' | 'preview' | 'diff'
   title: string
   relPath?: string
 }
@@ -755,7 +755,7 @@ export interface StorageLike {
 
 export interface PersistedWorkbenchTabMeta {
   id: string
-  kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'preview' | 'diff'
+  kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'activity' | 'preview' | 'diff'
   title: string
   relPath?: string
   startLine?: number
@@ -868,7 +868,11 @@ export function serializeProjectWorkbenchMeta(input: {
     }
   }
 
-  const activeTabId = keptIds.has(input.activeTabId) ? input.activeTabId : 'builtin:files'
+  const activeTabId = keptIds.has(input.activeTabId)
+    ? input.activeTabId
+    : input.activeTabId === 'builtin:activity' && keptIds.has('builtin:hub')
+      ? 'builtin:hub'
+      : 'builtin:files'
 
   return {
     tabs: keptTabs,

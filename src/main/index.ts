@@ -1,9 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerSaveBlocker, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, session, shell, Tray } from 'electron'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
-import type { OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
+import type { ColorMode, OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
 import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
@@ -235,6 +235,44 @@ function attachWindowSecurity(win: BrowserWindow): () => void {
   return disposeGuard
 }
 
+function resolveWindowChromePalette(colorMode?: ColorMode): {
+  backgroundColor: string
+  symbolColor: string
+} {
+  const effectiveLight =
+    colorMode === 'light' || (colorMode === 'system' && !nativeTheme.shouldUseDarkColors)
+  return effectiveLight
+    ? { backgroundColor: '#f6f7f9', symbolColor: '#374151' }
+    : { backgroundColor: '#0b0c0f', symbolColor: '#8e929b' }
+}
+
+function syncNativeWindowTheme(colorMode?: ColorMode): void {
+  const mode: ColorMode = colorMode ?? 'dark'
+  if (nativeTheme.themeSource !== mode) {
+    nativeTheme.themeSource = mode
+  }
+  const palette = resolveWindowChromePalette(mode)
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue
+    try {
+      win.setBackgroundColor(palette.backgroundColor)
+    } catch {
+      // ignore unsupported window state
+    }
+    if (process.platform === 'win32' && typeof win.setTitleBarOverlay === 'function') {
+      try {
+        win.setTitleBarOverlay({
+          color: palette.backgroundColor,
+          symbolColor: palette.symbolColor,
+          height: 38
+        })
+      } catch {
+        // ignore if window does not use titleBarOverlay
+      }
+    }
+  }
+}
+
 function buildWindowChromeOptions(opts: {
   width: number
   height: number
@@ -246,6 +284,7 @@ function buildWindowChromeOptions(opts: {
   const iconPath = resolveWindowIconPath()
   const isWin = process.platform === 'win32'
   const isMac = process.platform === 'darwin'
+  const palette = resolveWindowChromePalette(core?.getSettings().appearance?.colorMode)
   return {
     width: opts.width,
     height: opts.height,
@@ -253,14 +292,14 @@ function buildWindowChromeOptions(opts: {
     minHeight: opts.minHeight,
     title: opts.title,
     ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor: '#0b0c0f',
+    backgroundColor: palette.backgroundColor,
     autoHideMenuBar: true,
     ...(isWin
       ? {
           titleBarStyle: 'hidden',
           titleBarOverlay: {
-            color: '#0b0c0f',
-            symbolColor: '#8e929b',
+            color: palette.backgroundColor,
+            symbolColor: palette.symbolColor,
             height: 38
           }
         }
@@ -725,7 +764,15 @@ if (!hasSingleInstanceLock) {
     unsubMainSettingsChanged = core.subscribeSettingsChanged(() => {
       powerAwakeGuard?.sync()
       trayAndCloseGuard?.syncWithSettings()
+      syncNativeWindowTheme(core?.getSettings().appearance?.colorMode)
     })
+
+    nativeTheme.on('updated', () => {
+      if (core?.getSettings().appearance?.colorMode === 'system') {
+        syncNativeWindowTheme('system')
+      }
+    })
+    syncNativeWindowTheme(core.getSettings().appearance?.colorMode)
 
     unsubMainGatewayStatus = core.subscribeGatewayStatusChanged(() => {
       powerAwakeGuard?.sync()

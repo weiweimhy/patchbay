@@ -730,7 +730,12 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       {/* Port, Public URL & Security Policy */}
       <div className="gateway-policy-grid">
         <label className="gateway-field">
-          <span>回环端口（仅绑定 127.0.0.1，{MIN_GATEWAY_PORT}–{MAX_GATEWAY_PORT}）</span>
+          <span className="gateway-field-label">
+            <span>回环端口</span>
+            <span className="gateway-field-hint">
+              127.0.0.1 · {MIN_GATEWAY_PORT}–{MAX_GATEWAY_PORT}
+            </span>
+          </span>
           <input
             type="number"
             min={MIN_GATEWAY_PORT}
@@ -747,11 +752,14 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
           )}
         </label>
         <label className="gateway-field">
-          <span>零信任隧道入口地址（可选，用于生成手机扫码入口）</span>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <span className="gateway-field-label">
+            <span>零信任隧道入口地址</span>
+            <span className="gateway-field-hint">可选 · 用于生成手机扫码入口</span>
+          </span>
+          <div className="gateway-url-input-row">
             <input
               className={!publicUrlValidation.valid ? 'input-invalid' : undefined}
-              style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
+              style={{ flex: 1, minWidth: 0, fontFamily: 'var(--mono)', fontSize: 12 }}
               value={publicBaseUrlInput}
               onChange={(e) => setPublicBaseUrlInput(e.target.value)}
               placeholder="例如 https://my-pc.tailnet.ts.net"

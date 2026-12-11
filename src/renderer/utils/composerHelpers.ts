@@ -105,14 +105,13 @@ function isGenericClipboardImageName(name: string): boolean {
 }
 
 /**
- * Returns true when a staged attachment chip already displays a visual thumbnail and its filename
- * is only a meaningless clipboard/paste placeholder (e.g. `image.png`, `image.webp`, `paste-123.png`).
- * Meaningful user-chosen filenames (e.g. `architecture.png`) remain visible.
+ * Returns true whenever a staged attachment chip already displays a visual image thumbnail,
+ * hiding the filename label on the chip regardless of whether the file has a custom name
+ * (filename & size remain accessible in hover tooltips and lightbox preview).
+ * Fallback chips without thumbnails still show the filename.
  */
-export function shouldHideAttachmentChipName(fileName: string, hasThumb: boolean): boolean {
-  if (!hasThumb) return false
-  const trimmed = (fileName || '').trim().toLowerCase()
-  return isGenericClipboardImageName(trimmed) || /^paste-\d+(?:\.[a-z0-9]+)?$/.test(trimmed)
+export function shouldHideAttachmentChipName(_fileName: string, hasThumb: boolean): boolean {
+  return Boolean(hasThumb)
 }
 
 function getClipboardMimePriority(mime: string): number {

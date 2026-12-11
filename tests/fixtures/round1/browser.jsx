@@ -27,7 +27,9 @@ async function until(predicate, hint) {
   }
   throw new Error('Timed out: ' + hint)
 }
-const button = label => [...document.querySelectorAll('button')].find(b => b.textContent.includes(label))
+const button = label => [...document.querySelectorAll('button')].find(
+  b => b.textContent.includes(label) || (b.getAttribute('aria-label') || '').includes(label)
+)
 const root = createRoot(document.getElementById('root'), { onUncaughtError: error => console.error(error.message) })
 const render = node => flushSync(() => root.render(node))
 

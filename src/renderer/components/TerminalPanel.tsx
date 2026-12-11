@@ -30,6 +30,7 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
+import { getCurrentDomTheme, observeDomTheme } from '../utils/codeMirrorShared'
 import { copyToClipboard } from '../utils/clipboard'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
@@ -101,6 +102,35 @@ const OBSIDIAN_XTERM_THEME = {
   brightCyan: '#67e8f9',
   brightWhite: '#f8fafc'
 } as const
+
+const LIGHT_XTERM_THEME = {
+  background: '#f8f9fb',
+  foreground: '#1f2937',
+  cursor: '#2563eb',
+  cursorAccent: '#ffffff',
+  selectionBackground: 'rgba(37, 99, 235, 0.2)',
+  selectionInactiveBackground: 'rgba(37, 99, 235, 0.12)',
+  black: '#1f2937',
+  red: '#dc2626',
+  green: '#059669',
+  yellow: '#b45309',
+  blue: '#2563eb',
+  magenta: '#7c3aed',
+  cyan: '#0891b2',
+  white: '#e5e7eb',
+  brightBlack: '#6b7280',
+  brightRed: '#ef4444',
+  brightGreen: '#10b981',
+  brightYellow: '#d97706',
+  brightBlue: '#3b82f6',
+  brightMagenta: '#8b5cf6',
+  brightCyan: '#06b6d4',
+  brightWhite: '#111827'
+} as const
+
+function resolveXtermTheme(mode: 'dark' | 'light') {
+  return mode === 'light' ? LIGHT_XTERM_THEME : OBSIDIAN_XTERM_THEME
+}
 
 const EMPTY_TERMINALS: TerminalTabInfo[] = []
 const EMPTY_EXIT_CODES: Record<string, number> = {}
@@ -254,7 +284,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
       fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
       fontSize: initialFontSizeRef.current,
       lineHeight: 1.35,
-      theme: OBSIDIAN_XTERM_THEME
+      theme: resolveXtermTheme(getCurrentDomTheme())
     })
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
@@ -497,7 +527,12 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     })
     ro.observe(container)
 
+    const unobserveTheme = observeDomTheme((nextTheme) => {
+      term.options.theme = resolveXtermTheme(nextTheme)
+    })
+
     return () => {
+      unobserveTheme()
       scheduleFitRef.current = null
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       if (debounceTimer !== null) window.clearTimeout(debounceTimer)

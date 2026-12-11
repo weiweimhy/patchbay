@@ -1,5 +1,7 @@
 import { StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view'
+import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { oneDark } from '@codemirror/theme-one-dark'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { markdown } from '@codemirror/lang-markdown'
@@ -178,9 +180,60 @@ export function languageExtensionFor(relPath: string): Extension {
   return []
 }
 
+const lightHighlightExtension: Extension = syntaxHighlighting(defaultHighlightStyle, {
+  fallback: true
+})
+
+interface ThemeDocumentLike {
+  documentElement?: {
+    dataset?: Record<string, string | undefined>
+  }
+}
+
+interface ThemeMutationObserverLike {
+  observe(target: unknown, options: { attributes?: boolean; attributeFilter?: string[] }): void
+  disconnect(): void
+}
+
+interface ThemeGlobalLike {
+  document?: ThemeDocumentLike
+  MutationObserver?: new (callback: () => void) => ThemeMutationObserverLike
+}
+
+export function getCurrentDomTheme(): 'dark' | 'light' {
+  const doc = (globalThis as unknown as ThemeGlobalLike).document
+  return doc?.documentElement?.dataset?.theme === 'light' ? 'light' : 'dark'
+}
+
+export function editorColorThemeFor(theme: 'dark' | 'light'): Extension {
+  return theme === 'light' ? lightHighlightExtension : oneDark
+}
+
+export function observeDomTheme(onChange: (theme: 'dark' | 'light') => void): () => void {
+  const g = globalThis as unknown as ThemeGlobalLike
+  const root = g.document?.documentElement
+  const ObserverCtor = g.MutationObserver
+  if (!root || typeof ObserverCtor !== 'function') {
+    return () => {}
+  }
+  let last = getCurrentDomTheme()
+  const observer = new ObserverCtor(() => {
+    const next = getCurrentDomTheme()
+    if (next !== last) {
+      last = next
+      onChange(next)
+    }
+  })
+  observer.observe(root, {
+    attributes: true,
+    attributeFilter: ['data-theme']
+  })
+  return () => observer.disconnect()
+}
+
 /**
- * Shared Obsidian CodeMirror 6 theme for both inline Diff and read-only code preview.
- * Aligns selection, activeLineGutter, panels, and 3px gutter change bars to Obsidian tokens.
+ * Shared Obsidian/Light CodeMirror 6 theme for both inline Diff and read-only code preview.
+ * Aligns selection, activeLineGutter, panels, and 3px gutter change bars to CSS theme tokens.
  */
 export const obsidianEditorTheme: Extension = EditorView.theme(
   {
@@ -212,14 +265,14 @@ export const obsidianEditorTheme: Extension = EditorView.theme(
       cursor: 'context-menu'
     },
     '.cm-activeLine': {
-      backgroundColor: 'rgba(255, 255, 255, 0.03)'
+      backgroundColor: 'var(--cm-active-line, rgba(255, 255, 255, 0.03))'
     },
     '.cm-activeLineGutter': {
-      backgroundColor: 'rgba(255, 255, 255, 0.05)',
+      backgroundColor: 'var(--cm-active-gutter, rgba(255, 255, 255, 0.05))',
       color: 'var(--text-1)'
     },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'rgba(79, 140, 255, 0.26)'
+      backgroundColor: 'var(--cm-selection-bg, rgba(79, 140, 255, 0.26))'
     },
     '.cm-panels': {
       backgroundColor: 'var(--bg-0)',

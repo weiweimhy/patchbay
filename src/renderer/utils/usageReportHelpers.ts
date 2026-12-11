@@ -35,6 +35,47 @@ export interface TrendChartModel {
   bars: TrendBarMetric[]
 }
 
+export interface TrendLinePoint {
+  bucket: UsageTrendBucket
+  shortLabel: string
+  x: number
+  xPct: number
+  totalY: number
+  cachedY: number
+  isZero: boolean
+}
+
+export interface TrendLineXTick {
+  bucketKey: string
+  label: string
+  xPct: number
+}
+
+export interface TrendLineHitZone {
+  bucketKey: string
+  leftPct: number
+  widthPct: number
+}
+
+export interface TrendLineChartModel {
+  width: number
+  height: number
+  padTop: number
+  padBottom: number
+  padLeft: number
+  padRight: number
+  baselineY: number
+  midY: number
+  maxTokens: number
+  midTokens: number
+  points: TrendLinePoint[]
+  totalLinePath: string
+  totalAreaPath: string
+  cachedLinePath: string
+  cachedAreaPath: string
+  xTicks: TrendLineXTick[]
+}
+
 export interface EngineModelPair {
   engine: EngineId
   model: string
@@ -300,6 +341,151 @@ export function buildTrendChartModel(trend: ReadonlyArray<UsageTrendBucket>): Tr
   })
 
   return { maxTokens, midTokens, bars }
+}
+
+export function buildTrendLineChartModel(
+  trend: ReadonlyArray<UsageTrendBucket>,
+  dims?: {
+    width?: number
+    height?: number
+    padTop?: number
+    padBottom?: number
+    padLeft?: number
+    padRight?: number
+    maxXTicks?: number
+  }
+): TrendLineChartModel {
+  const width = dims?.width ?? 680
+  const height = dims?.height ?? 148
+  const padTop = dims?.padTop ?? 12
+  const padBottom = dims?.padBottom ?? 10
+  const padLeft = dims?.padLeft ?? 14
+  const padRight = dims?.padRight ?? 14
+  const maxXTicks = Math.max(2, dims?.maxXTicks ?? 7)
+  const plotW = Math.max(1, width - padLeft - padRight)
+  const plotH = Math.max(1, height - padTop - padBottom)
+  const baselineY = padTop + plotH
+  const midY = Math.round((padTop + plotH / 2) * 10) / 10
+
+  if (trend.length === 0) {
+    return {
+      width,
+      height,
+      padTop,
+      padBottom,
+      padLeft,
+      padRight,
+      baselineY,
+      midY,
+      maxTokens: 0,
+      midTokens: 0,
+      points: [],
+      totalLinePath: '',
+      totalAreaPath: '',
+      cachedLinePath: '',
+      cachedAreaPath: '',
+      xTicks: []
+    }
+  }
+
+  const barModel = buildTrendChartModel(trend)
+  const maxTokens = barModel.maxTokens
+  const midTokens = barModel.midTokens
+  const scaleMax = Math.max(1, maxTokens)
+  const count = barModel.bars.length
+
+  const points: TrendLinePoint[] = barModel.bars.map((bar, idx) => {
+    const safeTotal = Math.max(0, bar.bucket.totalTokens)
+    const safeCached = Math.max(0, Math.min(safeTotal, bar.bucket.cachedReadTokens))
+    const xRatio = count === 1 ? 0.5 : idx / (count - 1)
+    const x = Math.round((padLeft + xRatio * plotW) * 10) / 10
+    const xPct = Math.round((x / width) * 1000) / 10
+    const totalY = Math.round((padTop + (1 - safeTotal / scaleMax) * plotH) * 10) / 10
+    const cachedY = Math.round((padTop + (1 - safeCached / scaleMax) * plotH) * 10) / 10
+    return {
+      bucket: bar.bucket,
+      shortLabel: bar.shortLabel,
+      x,
+      xPct,
+      totalY,
+      cachedY,
+      isZero: bar.isZero
+    }
+  })
+
+  const buildLine = (coords: Array<{ x: number; y: number }>): string =>
+    coords.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt.x},${pt.y}`).join(' ')
+
+  const buildArea = (coords: Array<{ x: number; y: number }>): string => {
+    if (coords.length < 2) return ''
+    const first = coords[0]
+    const last = coords[coords.length - 1]
+    return `${buildLine(coords)} L${last.x},${baselineY} L${first.x},${baselineY} Z`
+  }
+
+  const totalCoords = points.map((p) => ({ x: p.x, y: p.totalY }))
+  const cachedCoords = points.map((p) => ({ x: p.x, y: p.cachedY }))
+  const totalLinePath = buildLine(totalCoords)
+  const totalAreaPath = buildArea(totalCoords)
+  const cachedLinePath = buildLine(cachedCoords)
+  const cachedAreaPath = buildArea(cachedCoords)
+
+  const xTicks: TrendLineXTick[] = []
+  if (count <= maxXTicks) {
+    for (const pt of points) {
+      xTicks.push({ bucketKey: pt.bucket.bucketKey, label: pt.shortLabel, xPct: pt.xPct })
+    }
+  } else {
+    const step = (count - 1) / (maxXTicks - 1)
+    const seen = new Set<number>()
+    for (let i = 0; i < maxXTicks; i++) {
+      const idx = Math.min(count - 1, Math.round(i * step))
+      if (seen.has(idx)) continue
+      seen.add(idx)
+      const pt = points[idx]
+      xTicks.push({ bucketKey: pt.bucket.bucketKey, label: pt.shortLabel, xPct: pt.xPct })
+    }
+  }
+
+  return {
+    width,
+    height,
+    padTop,
+    padBottom,
+    padLeft,
+    padRight,
+    baselineY,
+    midY,
+    maxTokens,
+    midTokens,
+    points,
+    totalLinePath,
+    totalAreaPath,
+    cachedLinePath,
+    cachedAreaPath,
+    xTicks
+  }
+}
+
+export function computeTrendLineHitZones(
+  points: ReadonlyArray<Pick<TrendLinePoint, 'bucket' | 'xPct'>>
+): TrendLineHitZone[] {
+  const count = points.length
+  if (count === 0) return []
+  if (count === 1) {
+    return [{ bucketKey: points[0]!.bucket.bucketKey, leftPct: 0, widthPct: 100 }]
+  }
+  return points.map((pt, idx) => {
+    const leftPct = idx === 0 ? 0 : (points[idx - 1]!.xPct + pt.xPct) / 2
+    const rightPct = idx === count - 1 ? 100 : (pt.xPct + points[idx + 1]!.xPct) / 2
+    const clampedLeft = Math.max(0, Math.min(100, Math.round(leftPct * 100) / 100))
+    const clampedRight = Math.max(clampedLeft, Math.min(100, Math.round(rightPct * 100) / 100))
+    return {
+      bucketKey: pt.bucket.bucketKey,
+      leftPct: clampedLeft,
+      widthPct: Math.round((clampedRight - clampedLeft) * 100) / 100
+    }
+  })
 }
 
 export function resolveModelsForEngine(

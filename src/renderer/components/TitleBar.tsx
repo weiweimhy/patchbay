@@ -1,6 +1,6 @@
-import React, { useCallback, useMemo } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { ArrowUpLeft, PanelLeft, PanelRight, Plug, Search, ShieldAlert } from 'lucide-react'
+import { ArrowUpLeft, Moon, PanelLeft, PanelRight, Plug, Search, ShieldAlert, Sun } from 'lucide-react'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
   formatShortcutDisplay,
@@ -20,6 +20,10 @@ import { copyToClipboard } from '../utils/clipboard'
 import { useGlobalSearchStore } from '../utils/globalSearchStore'
 import { isSideChatSession } from '../utils/chatSelectionHelpers'
 import {
+  resolveEffectiveColorMode,
+  toggleEffectiveColorMode
+} from '../utils/settingsHelpers'
+import {
   detectTitleBarPlatformMode,
   formatAltShortcut,
   formatPrimaryShortcut,
@@ -27,17 +31,25 @@ import {
 } from '../utils/layoutClamp'
 
 export const TitleBar: React.FC = () => {
-  const { projects, sessions, selectedProjectId, activeSessionId, selectSession, settings } =
-    useWorkspaceStore(
-      useShallow((s) => ({
-        projects: s.projects,
-        sessions: s.sessions,
-        selectedProjectId: s.selectedProjectId,
-        activeSessionId: s.activeSessionId,
-        selectSession: s.selectSession,
-        settings: s.settings
-      }))
-    )
+  const {
+    projects,
+    sessions,
+    selectedProjectId,
+    activeSessionId,
+    selectSession,
+    settings,
+    updateSettings
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      selectedProjectId: s.selectedProjectId,
+      activeSessionId: s.activeSessionId,
+      selectSession: s.selectSession,
+      settings: s.settings,
+      updateSettings: s.updateSettings
+    }))
+  )
   const shortcuts = useMemo(
     () =>
       settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
@@ -206,6 +218,51 @@ export const TitleBar: React.FC = () => {
     ? `收起全局插件栏 (${pluginShortcut})`
     : `展开全局插件栏 (${pluginShortcut})`
 
+  const configuredColorMode = settings?.appearance?.colorMode
+  const [systemPrefersLight, setSystemPrefersLight] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false
+  )
+
+  useEffect(() => {
+    if (
+      configuredColorMode !== 'system' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return undefined
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: light)')
+    const sync = () => setSystemPrefersLight(mq.matches)
+    sync()
+    mq.addEventListener?.('change', sync)
+    return () => mq.removeEventListener?.('change', sync)
+  }, [configuredColorMode])
+
+  const effectiveColorMode = resolveEffectiveColorMode(configuredColorMode, systemPrefersLight)
+  const canToggleColorMode = caps.canModifyHostSettings
+  const themeToggleLabel =
+    effectiveColorMode === 'light' ? '切换为深色模式' : '切换为亮色模式'
+
+  const handleToggleColorMode = useCallback(() => {
+    if (!canToggleColorMode) return
+    const nextMode = toggleEffectiveColorMode(configuredColorMode, systemPrefersLight)
+    const baseAppearance = settings?.appearance ?? {
+      colorMode: 'dark' as const,
+      accentTheme: 'cobalt' as const,
+      uiDensity: 'comfortable' as const,
+      chatFontSize: 14,
+      codeFontSize: 12.5
+    }
+    void updateSettings({
+      appearance: {
+        ...baseAppearance,
+        colorMode: nextMode
+      }
+    }).catch(() => {})
+  }, [canToggleColorMode, configuredColorMode, systemPrefersLight, settings?.appearance, updateSettings])
+
   return (
     <header className={`app-titlebar platform-${platformMode}`}>
       <div className="titlebar-left">
@@ -293,6 +350,23 @@ export const TitleBar: React.FC = () => {
         >
           <Search size={14} strokeWidth={1.85} />
         </button>
+
+        {canToggleColorMode && (
+          <button
+            type="button"
+            className="icon-btn titlebar-btn"
+            title={themeToggleLabel}
+            aria-label={themeToggleLabel}
+            data-testid="titlebar-theme-toggle-btn"
+            onClick={handleToggleColorMode}
+          >
+            {effectiveColorMode === 'light' ? (
+              <Moon size={14} strokeWidth={1.85} />
+            ) : (
+              <Sun size={14} strokeWidth={1.85} />
+            )}
+          </button>
+        )}
 
         <button
           type="button"

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   ChevronDown,
@@ -33,7 +34,6 @@ import {
 } from 'lucide-react'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
-import { oneDark } from '@codemirror/theme-one-dark'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
   formatShortcutDisplay,
@@ -68,11 +68,14 @@ import {
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import {
+  editorColorThemeFor,
   findTextMatchesInDoc,
+  getCurrentDomTheme,
   getFirstVisibleLineNumber,
   languageExtensionFor,
   normalizeDocNewlines,
   obsidianEditorTheme,
+  observeDomTheme,
   parseLineJumpInput,
   readOnlySearchHighlightField,
   setReadOnlySearchHighlightsEffect,
@@ -123,7 +126,21 @@ import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 import { GlobalPluginDock } from './GlobalPluginDock'
 import { TerminalPanel } from './TerminalPanel'
 import { VcsPanel } from './VcsPanel'
+import { WorkbenchActivityView } from './WorkbenchActivityView'
 import { WorkbenchHubView } from './WorkbenchHubView'
+import { useVisibleBackgroundTasks } from '../hooks/useSessionActivity'
+import { isBackgroundTaskActive } from '../utils/backgroundTaskHelpers'
+import {
+  useSubagentPanelStore,
+  type ActivitySelectionTarget
+} from '../utils/subagentPanelStore'
+
+const ACTIVITY_BUILTIN_TAB: WorkbenchTab = {
+  id: 'builtin:activity',
+  kind: 'activity',
+  title: '监控'
+}
+const EMPTY_SUBAGENTS: readonly import('@shared/types').SubagentWorkItem[] = []
 
 const FILE_TREE_ROW_HEIGHT = 28
 const DEEP_SEARCH_LIMIT = 40
@@ -1349,6 +1366,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     const initial = initialContentRef.current
     const langCompartment = new Compartment()
     const wrapCompartment = new Compartment()
+    const themeCompartment = new Compartment()
     languageCompartmentRef.current = langCompartment
     wrapCompartmentRef.current = wrapCompartment
     mountedRelPathRef.current = initial.relPath
@@ -1357,7 +1375,7 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       doc: normalizeDocNewlines(initial.content),
       extensions: [
         lineNumbers(),
-        oneDark,
+        themeCompartment.of(editorColorThemeFor(getCurrentDomTheme())),
         obsidianEditorTheme,
         langCompartment.of(languageExtensionFor(initial.relPath)),
         wrapCompartment.of(initial.lineWrap ? EditorView.lineWrapping : []),
@@ -1406,7 +1424,14 @@ const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     }
     scrollDom.addEventListener('scroll', handleScroll, { passive: true })
 
+    const unobserveTheme = observeDomTheme((nextTheme) => {
+      editorView.dispatch({
+        effects: themeCompartment.reconfigure(editorColorThemeFor(nextTheme))
+      })
+    })
+
     return () => {
+      unobserveTheme()
       if (restoreRaf !== null) {
         window.cancelAnimationFrame(restoreRaf)
       }
@@ -2152,6 +2177,25 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const activeTabId = projectState?.activeTabId ?? 'builtin:hub'
   const rawActiveTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
 
+  const scopedSubagents = useSubagentPanelStore((s) =>
+    !isDetachedWindow && projectScopedSessionId
+      ? s.bySession[projectScopedSessionId]?.snapshot?.subagents ?? EMPTY_SUBAGENTS
+      : EMPTY_SUBAGENTS
+  )
+  const scopedBackgroundTasks = useVisibleBackgroundTasks(
+    !isDetachedWindow ? projectScopedSessionId : null
+  )
+  const scopedActiveActivityCount = useMemo(() => {
+    const activeSubs = scopedSubagents.filter(
+      (item) => item.status === 'running' || item.status === 'starting'
+    ).length
+    const activeTasks = scopedBackgroundTasks.filter((t) =>
+      isBackgroundTaskActive(t.status)
+    ).length
+    return activeSubs + activeTasks
+  }, [scopedSubagents, scopedBackgroundTasks])
+  const scopedTotalActivityCount = scopedSubagents.length + scopedBackgroundTasks.length
+
   const disambigLabels = useMemo(() => disambiguateTabLabels(tabs), [tabs])
   const builtinTabs = useMemo(
     () =>
@@ -2163,10 +2207,20 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       ),
     [tabs, isDetachedWindow]
   )
+  const showActivityTab =
+    !isDetachedWindow && (activeTabId === 'builtin:activity' || scopedTotalActivityCount > 0)
+  const visibleBuiltinTabs = useMemo(
+    () => (showActivityTab ? [...builtinTabs, ACTIVITY_BUILTIN_TAB] : builtinTabs),
+    [builtinTabs, showActivityTab]
+  )
   const activeTab =
     isDetachedWindow && rawActiveTab?.kind === 'plugins'
       ? tabs.find((t) => t.id === 'builtin:hub') ?? builtinTabs[0] ?? rawActiveTab
-      : rawActiveTab
+      : isDetachedWindow && activeTabId === 'builtin:activity'
+        ? tabs.find((t) => t.id === 'builtin:hub') ?? builtinTabs[0] ?? rawActiveTab
+        : !isDetachedWindow && activeTabId === 'builtin:activity'
+          ? ACTIVITY_BUILTIN_TAB
+          : rawActiveTab
   const closableTabs = useMemo(() => tabs.filter((t) => !t.id.startsWith('builtin:')), [tabs])
   const isHubActive = activeTab?.kind === 'hub'
   const isPluginsActive = !isDetachedWindow && activeTab?.kind === 'plugins'
@@ -2793,8 +2847,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   }, [selectedProject, clearRevealRequest])
 
   const handleRevealNotFound = useCallback((relPath: string) => {
+    const normalized = relPath.replace(/\\/g, '/')
+    const isParentVcsFile = normalized === '..' || normalized.startsWith('../')
     pushToast({
-      message: `文件树中未找到：${relPath}（可能已被删除或被目录过滤忽略）`,
+      message: isParentVcsFile
+        ? `文件位于当前项目根目录之外（上级仓库目录）：${relPath}`
+        : `文件树中未找到：${relPath}（可能已被删除或被目录过滤忽略）`,
       tone: 'warn',
       durationMs: 3000
     })
@@ -3038,20 +3096,21 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   }
 
   const handlePrimaryTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (builtinTabs.length === 0) return
+    if (visibleBuiltinTabs.length === 0) return
     const key = e.key
     if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
     e.preventDefault()
     const currentIdx = Math.max(
       0,
-      builtinTabs.findIndex((t) => t.id === activeSectionId)
+      visibleBuiltinTabs.findIndex((t) => t.id === activeSectionId)
     )
     let nextIdx = currentIdx
-    if (key === 'ArrowRight') nextIdx = (currentIdx + 1) % builtinTabs.length
-    else if (key === 'ArrowLeft') nextIdx = (currentIdx - 1 + builtinTabs.length) % builtinTabs.length
+    if (key === 'ArrowRight') nextIdx = (currentIdx + 1) % visibleBuiltinTabs.length
+    else if (key === 'ArrowLeft')
+      nextIdx = (currentIdx - 1 + visibleBuiltinTabs.length) % visibleBuiltinTabs.length
     else if (key === 'Home') nextIdx = 0
-    else if (key === 'End') nextIdx = builtinTabs.length - 1
-    const nextTab = builtinTabs[nextIdx]
+    else if (key === 'End') nextIdx = visibleBuiltinTabs.length - 1
+    const nextTab = visibleBuiltinTabs[nextIdx]
     if (!nextTab) return
     setActiveTab(selectedProject.id, nextTab.id)
     window.requestAnimationFrame(() => {
@@ -3184,6 +3243,99 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     setActiveTab(selectedProject.id, 'builtin:diff')
   }
 
+  const handleOpenActivityFromHub = (target?: ActivitySelectionTarget) => {
+    if (!selectedProject) return
+    if (projectScopedSessionId && target) {
+      useSubagentPanelStore.getState().selectActivityTarget(projectScopedSessionId, target)
+    }
+    setActiveTab(selectedProject.id, 'builtin:activity')
+  }
+
+  const handleActivityOpenWorkspacePath = (
+    rawPath: string,
+    opts?: { startLine?: number; endLine?: number }
+  ) => {
+    if (!selectedProject) return
+    void transport
+      .resolveWorkspaceLink(selectedProject.id, rawPath)
+      .then((resolved) => {
+        if (!resolved?.relPath) {
+          pushToast({
+            message: `未能定位工作区文件：${rawPath}`,
+            tone: 'warn',
+            durationMs: 2600
+          })
+          return
+        }
+        void safeOpenFilePreview(selectedProject.id, resolved.relPath, opts)
+      })
+      .catch((err) => {
+        pushToast({
+          message: `打开文件预览失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 2800
+        })
+      })
+  }
+
+  const handleActivityMarkdownClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const targetEl = e.target as HTMLElement | null
+    const collapseBtn = targetEl?.closest(
+      'button[data-toggle-code-collapse="1"]'
+    ) as HTMLButtonElement | null
+    if (collapseBtn) {
+      e.preventDefault()
+      e.stopPropagation()
+      const block = collapseBtn.closest('.md-code-block')
+      if (block) {
+        const nextCollapsed = block.classList.toggle('is-collapsed')
+        const lineCount = collapseBtn.dataset.lineCount || ''
+        const suffix = lineCount ? `（共 ${lineCount} 行）` : ''
+        collapseBtn.textContent = nextCollapsed
+          ? `展开全部代码${suffix}`
+          : `收起代码${suffix}`
+        collapseBtn.setAttribute('aria-expanded', String(!nextCollapsed))
+      }
+      return
+    }
+    const copyBtn = targetEl?.closest('button[data-copy-code="1"]') as HTMLButtonElement | null
+    if (copyBtn) {
+      e.preventDefault()
+      e.stopPropagation()
+      const codeText = copyBtn.closest('.md-code-block')?.querySelector('pre code')?.textContent ?? ''
+      if (codeText) {
+        void copyToClipboard(codeText).then((ok) => {
+          if (ok) {
+            const orig = copyBtn.textContent
+            copyBtn.textContent = '已复制 ✓'
+            copyBtn.classList.add('copied')
+            window.setTimeout(() => {
+              copyBtn.textContent = orig || '复制'
+              copyBtn.classList.remove('copied')
+            }, 1500)
+          } else {
+            pushToast({
+              message: '复制代码失败：剪贴板不可用',
+              tone: 'error',
+              durationMs: 2200
+            })
+          }
+        })
+      }
+      return
+    }
+    if (!selectedProject) return
+    void handleMarkdownLink(e, selectedProject.id, (relPath, range) => {
+      void safeOpenFilePreview(selectedProject.id, relPath, range)
+    }).catch((err) => {
+      pushToast({
+        message: `无法打开链接：${err instanceof Error ? err.message : String(err)}`,
+        tone: 'warn',
+        durationMs: 2600
+      })
+    })
+  }
+
   const renderActiveContent = () => {
     if (!activeTab) return null
 
@@ -3215,6 +3367,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             setActiveTab(selectedProject.id, 'builtin:terminal')
           }}
           onOpenPlugins={() => setActiveTab(selectedProject.id, 'builtin:plugins')}
+          onOpenActivity={handleOpenActivityFromHub}
           onOpenFilePreview={(relPath) => void safeOpenFilePreview(selectedProject.id, relPath)}
           onOpenFileDiff={(relPath) =>
             void safeOpenDiffTab(selectedProject.id, relPath, {
@@ -3233,6 +3386,18 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               refreshSessionDiffs(projectScopedSessionId, { force: true })
             }
           }}
+        />
+      )
+    }
+
+    if (activeTab.kind === 'activity') {
+      return (
+        <WorkbenchActivityView
+          key={`${selectedProject.id}:${projectScopedSessionId ?? 'none'}`}
+          scopedSession={scopedSession}
+          onOpenWorkspacePath={handleActivityOpenWorkspacePath}
+          onMarkdownLinkClick={handleActivityMarkdownClick}
+          onBackToHub={() => setActiveTab(selectedProject.id, 'builtin:hub')}
         />
       )
     }
@@ -3855,6 +4020,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         <FileDiff size={13} style={closableTabs.length > 0 || isActive ? { color: 'var(--amber)' } : undefined} />
       ) : tab.kind === 'plugins' ? (
         <Plug size={13} />
+      ) : tab.kind === 'activity' ? (
+        <Activity
+          size={13}
+          style={scopedActiveActivityCount > 0 ? { color: 'var(--accent)' } : undefined}
+        />
       ) : (
         <Terminal size={13} />
       )
@@ -3884,6 +4054,25 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           title={`已启用 ${enabledPluginCount} 个插件`}
         >
           {enabledPluginCount > 99 ? '99+' : enabledPluginCount}
+        </span>
+      )
+    } else if (tab.kind === 'activity' && scopedTotalActivityCount > 0) {
+      sectionBadge = (
+        <span
+          className={`tab-section-count ${isActive ? 'active' : ''} ${
+            scopedActiveActivityCount > 0 ? 'is-running' : ''
+          }`}
+          title={
+            scopedActiveActivityCount > 0
+              ? `${scopedActiveActivityCount} 个运行中 / 共 ${scopedTotalActivityCount} 项监控对象`
+              : `共 ${scopedTotalActivityCount} 项子 Agent / 后台任务`
+          }
+        >
+          {scopedActiveActivityCount > 0
+            ? scopedActiveActivityCount
+            : scopedTotalActivityCount > 99
+              ? '99+'
+              : scopedTotalActivityCount}
         </span>
       )
     }
@@ -4056,7 +4245,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           </button>
 
           <div className="tab-bar-pinned">
-            {builtinTabs.map((tab) => renderPrimaryTabItem(tab))}
+            {visibleBuiltinTabs.map((tab) => renderPrimaryTabItem(tab))}
           </div>
 
           {showDetachedPopout && (

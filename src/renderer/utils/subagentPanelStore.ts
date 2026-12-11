@@ -7,6 +7,17 @@ export const SUBAGENT_PANEL_MAX_WIDTH = 640
 export const SUBAGENT_PANEL_DEFAULT_WIDTH = 420
 
 const SUBAGENT_PANEL_WIDTH_STORAGE_KEY = 'patchbay.subagentPanel.width.v1'
+const ACTIVITY_POPOVER_PINNED_STORAGE_KEY = 'patchbay.activityPopover.pinned.v1'
+
+export type ActivitySelectionTarget =
+  | { kind: 'subagent'; id: string }
+  | { kind: 'task'; id: string }
+
+export interface PendingToolJumpRequest {
+  sessionId: string
+  callId: string
+  nonce: number
+}
 
 function getBrowserStorage(): StorageLike | null {
   try {
@@ -37,6 +48,24 @@ function saveStoredPanelWidth(storage: StorageLike | null, width: number): void 
   if (!storage) return
   try {
     storage.setItem(SUBAGENT_PANEL_WIDTH_STORAGE_KEY, String(clampPanelWidth(width)))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadStoredPopoverPinned(storage: StorageLike | null): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(ACTIVITY_POPOVER_PINNED_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveStoredPopoverPinned(storage: StorageLike | null, pinned: boolean): void {
+  if (!storage) return
+  try {
+    storage.setItem(ACTIVITY_POPOVER_PINNED_STORAGE_KEY, pinned ? '1' : '0')
   } catch {
     // ignore storage errors
   }
@@ -105,8 +134,11 @@ export function collectSubagentToolCalls(
 }
 
 export interface SessionSubagentPanelState {
+  /** Whether the compact floating activity list popover is currently open for this session. */
   open: boolean
   selectedSubagentId: string | null
+  /** Currently inspected item (subagent or background task) in RightWorkbench Activity view. */
+  selectedTarget: ActivitySelectionTarget | null
   pendingCallId: string | null
   /** Number of spawn tool calls present when user explicitly closed the panel. */
   dismissedSpawnCount: number
@@ -121,6 +153,7 @@ function defaultSessionPanelState(): SessionSubagentPanelState {
   return {
     open: false,
     selectedSubagentId: null,
+    selectedTarget: null,
     pendingCallId: null,
     dismissedSpawnCount: 0,
     lastAutoOpenedSpawnCount: 0,
@@ -132,8 +165,12 @@ function defaultSessionPanelState(): SessionSubagentPanelState {
 
 export interface SubagentPanelStoreState {
   width: number
+  popoverPinned: boolean
+  pendingToolJump: PendingToolJumpRequest | null
   bySession: Record<string, SessionSubagentPanelState>
   setWidth: (width: number, persist?: boolean) => void
+  setPopoverPinned: (pinned: boolean) => void
+  togglePopoverPinned: () => boolean
   openPanel: (
     sessionId: string,
     opts?: { subagentId?: string | null; callId?: string | null }
@@ -141,6 +178,10 @@ export interface SubagentPanelStoreState {
   closePanel: (sessionId: string, currentSpawnCount?: number) => void
   togglePanel: (sessionId: string, currentSpawnCount?: number) => boolean
   selectSubagent: (sessionId: string, subagentId: string | null) => void
+  selectSubagentByCallId: (sessionId: string, callId: string) => void
+  selectActivityTarget: (sessionId: string, target: ActivitySelectionTarget | null) => void
+  requestToolCallJump: (sessionId: string, callId: string) => void
+  clearToolCallJump: (nonce?: number) => void
   maybeAutoOpenForNewSpawn: (
     sessionId: string,
     spawnCount: number,
@@ -153,14 +194,29 @@ export interface SubagentPanelStoreState {
 }
 
 export function createSubagentPanelStore(storage: StorageLike | null = getBrowserStorage()) {
+  let toolJumpNonce = 0
   return create<SubagentPanelStoreState>((set, get) => ({
     width: loadStoredPanelWidth(storage),
+    popoverPinned: loadStoredPopoverPinned(storage),
+    pendingToolJump: null,
     bySession: {},
 
     setWidth: (width, persist = false) => {
       const clamped = clampPanelWidth(width)
       if (persist) saveStoredPanelWidth(storage, clamped)
       set({ width: clamped })
+    },
+
+    setPopoverPinned: (pinned) => {
+      saveStoredPopoverPinned(storage, pinned)
+      set({ popoverPinned: pinned })
+    },
+
+    togglePopoverPinned: () => {
+      const next = !get().popoverPinned
+      saveStoredPopoverPinned(storage, next)
+      set({ popoverPinned: next })
+      return next
     },
 
     openPanel: (sessionId, opts) => {
@@ -172,6 +228,9 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
           const match = prev.snapshot.subagents.find((s) => s.callId === opts.callId)
           if (match) nextSelected = match.id
         }
+        const nextTarget: ActivitySelectionTarget | null = nextSelected
+          ? { kind: 'subagent', id: nextSelected }
+          : prev.selectedTarget
         return {
           bySession: {
             ...state.bySession,
@@ -179,6 +238,7 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
               ...prev,
               open: true,
               selectedSubagentId: nextSelected,
+              selectedTarget: nextTarget,
               pendingCallId: opts?.callId ?? prev.pendingCallId
             }
           }
@@ -230,10 +290,65 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
             [sessionId]: {
               ...prev,
               selectedSubagentId: subagentId,
+              selectedTarget: subagentId ? { kind: 'subagent', id: subagentId } : null,
               pendingCallId: null
             }
           }
         }
+      })
+    },
+
+    selectSubagentByCallId: (sessionId, callId) => {
+      if (!sessionId || !callId) return
+      set((state) => {
+        const prev = state.bySession[sessionId] ?? defaultSessionPanelState()
+        const match = prev.snapshot?.subagents.find((s) => s.callId === callId)
+        return {
+          bySession: {
+            ...state.bySession,
+            [sessionId]: {
+              ...prev,
+              selectedSubagentId: match?.id ?? prev.selectedSubagentId,
+              selectedTarget: match ? { kind: 'subagent', id: match.id } : prev.selectedTarget,
+              pendingCallId: match ? null : callId
+            }
+          }
+        }
+      })
+    },
+
+    selectActivityTarget: (sessionId, target) => {
+      if (!sessionId) return
+      set((state) => {
+        const prev = state.bySession[sessionId] ?? defaultSessionPanelState()
+        return {
+          bySession: {
+            ...state.bySession,
+            [sessionId]: {
+              ...prev,
+              selectedTarget: target,
+              selectedSubagentId:
+                target?.kind === 'subagent' ? target.id : prev.selectedSubagentId,
+              pendingCallId: null
+            }
+          }
+        }
+      })
+    },
+
+    requestToolCallJump: (sessionId, callId) => {
+      if (!sessionId || !callId) return
+      toolJumpNonce += 1
+      set({
+        pendingToolJump: { sessionId, callId, nonce: toolJumpNonce }
+      })
+    },
+
+    clearToolCallJump: (nonce) => {
+      set((state) => {
+        if (!state.pendingToolJump) return state
+        if (typeof nonce === 'number' && state.pendingToolJump.nonce !== nonce) return state
+        return { pendingToolJump: null }
       })
     },
 
@@ -298,6 +413,17 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
           nextSelected = active?.id ?? snapshot.subagents[snapshot.subagents.length - 1]?.id ?? null
         }
 
+        let nextTarget = prev.selectedTarget
+        if (prev.pendingCallId && !nextPendingCallId && nextSelected) {
+          nextTarget = { kind: 'subagent', id: nextSelected }
+        } else if (nextTarget?.kind === 'subagent') {
+          if (!snapshot.subagents.some((s) => s.id === nextTarget!.id)) {
+            nextTarget = nextSelected ? { kind: 'subagent', id: nextSelected } : null
+          }
+        } else if (!nextTarget && nextSelected) {
+          nextTarget = { kind: 'subagent', id: nextSelected }
+        }
+
         return {
           bySession: {
             ...state.bySession,
@@ -305,6 +431,7 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
               ...prev,
               snapshot,
               selectedSubagentId: nextSelected,
+              selectedTarget: nextTarget,
               pendingCallId: nextPendingCallId,
               loading: false,
               error: null

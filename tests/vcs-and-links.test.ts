@@ -2,9 +2,16 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SettingsStore } from '@core/config/SettingsStore'
-import { parseWorkspaceLink } from '@core/files/FileTreeService'
+import {
+  FileTreeService,
+  findEnclosingVcsRoot,
+  parseWorkspaceLink,
+  resolveSafeReadableProjectPath
+} from '@core/files/FileTreeService'
+import { resolveRelativeMarkdownHref, routeMarkdownHref } from '@renderer/utils/markdownLinkHelpers'
 import { createPatchbayPaths } from '@core/paths'
 import {
   extractSvnBranchLabel,
@@ -56,6 +63,152 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     const external = parseWorkspaceLink(root, 'https://example.com/docs')
     expect(external.isWorkspaceFile).toBe(false)
     expect(external.externalUrl).toBe('https://example.com/docs')
+  })
+
+  it('resolves and reads files in enclosing VCS root for subdirectory projects while preserving security boundaries', async () => {
+    const repoRoot = makeTempDir('patchbay-svn-parent-')
+    const outsideDir = makeTempDir('patchbay-svn-outside-')
+    const dataRoot = makeTempDir('patchbay-svn-link-data-')
+    const projectRoot = path.join(repoRoot, 'Assets')
+    const skillDir = path.join(repoRoot, '.agents', 'skills', 'pm-svn')
+    const refDir = path.join(skillDir, 'references')
+    const skillPath = path.join(skillDir, 'SKILL.md')
+    const refPath = path.join(refDir, 'view-contracts.md')
+    const rootAgentsPath = path.join(repoRoot, 'AGENTS.md')
+    const assetsDocPath = path.join(projectRoot, 'Docs~', 'guide.md')
+    const outsideSecretPath = path.join(outsideDir, 'secret.txt')
+
+    fs.mkdirSync(path.join(repoRoot, '.svn'), { recursive: true })
+    fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true })
+    fs.mkdirSync(refDir, { recursive: true })
+    fs.mkdirSync(path.dirname(assetsDocPath), { recursive: true })
+    fs.writeFileSync(skillPath, '# pm-svn skill\nline 2\n', 'utf8')
+    fs.writeFileSync(refPath, '# view contracts\n', 'utf8')
+    fs.writeFileSync(rootAgentsPath, '# repo agents\n', 'utf8')
+    fs.writeFileSync(assetsDocPath, '# assets doc\n', 'utf8')
+    fs.writeFileSync(outsideSecretPath, 'secret\n', 'utf8')
+    fs.writeFileSync(path.join(repoRoot, '.svn', 'wc.db'), 'svn-meta\n', 'utf8')
+    fs.writeFileSync(path.join(repoRoot, '.git', 'config'), '[core]\n', 'utf8')
+    fs.writeFileSync(path.join(repoRoot, '.env'), 'SECRET_KEY=123\n', 'utf8')
+    fs.writeFileSync(path.join(repoRoot, '.env.example'), 'SECRET_KEY=placeholder\n', 'utf8')
+
+    // Junction inside projectRoot pointing outside projectRoot must remain blocked even inside a VCS repo
+    const escapingLink = path.join(projectRoot, 'escape-link')
+    fs.symlinkSync(outsideDir, escapingLink, process.platform === 'win32' ? 'junction' : 'dir')
+
+    // In-repo junction pointing to `.git` metadata must also be blocked on realpath sensitive check
+    const inRepoGitLink = path.join(repoRoot, 'docs-git-link')
+    fs.symlinkSync(
+      path.join(repoRoot, '.git'),
+      inRepoGitLink,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
+
+    expect(findEnclosingVcsRoot(projectRoot)).toBe(path.resolve(repoRoot))
+    expect(findEnclosingVcsRoot(repoRoot)).toBeNull()
+
+    const tree = new FileTreeService(createPatchbayPaths(dataRoot))
+
+    // 1. file:/// URL pointing to enclosing SVN repo root (.agents/skills/pm-svn/SKILL.md)
+    const skillFileUrl = `${pathToFileURL(skillPath).href}#L2-L5`
+    expect(tree.resolveLink(projectRoot, skillFileUrl)).toEqual({
+      isWorkspaceFile: true,
+      relPath: '../.agents/skills/pm-svn/SKILL.md',
+      startLine: 2,
+      endLine: 5
+    })
+
+    // 2. Repo-root-relative path & bare partial suffix fallback
+    expect(tree.resolveLink(projectRoot, '.agents/skills/pm-svn/SKILL.md')).toEqual({
+      isWorkspaceFile: true,
+      relPath: '../.agents/skills/pm-svn/SKILL.md',
+      startLine: undefined,
+      endLine: undefined
+    })
+    expect(tree.resolveLink(projectRoot, 'pm-svn/SKILL.md')).toEqual({
+      isWorkspaceFile: true,
+      relPath: '../.agents/skills/pm-svn/SKILL.md',
+      startLine: undefined,
+      endLine: undefined
+    })
+
+    // 3. Files inside projectRoot still resolve directly to projectRoot-relative paths
+    expect(tree.resolveLink(projectRoot, pathToFileURL(assetsDocPath).href)).toEqual({
+      isWorkspaceFile: true,
+      relPath: 'Docs~/guide.md',
+      startLine: undefined,
+      endLine: undefined
+    })
+
+    // 4. Read-only preview works for enclosing VCS root file
+    const readRes = tree.readFile(projectRoot, '../.agents/skills/pm-svn/SKILL.md')
+    expect(readRes.relPath).toBe('../.agents/skills/pm-svn/SKILL.md')
+    expect(readRes.content).toContain('# pm-svn skill')
+
+    // 5. Relative links inside previewed parent-repo document resolve cleanly and never pop leading '..'
+    expect(
+      resolveRelativeMarkdownHref('references/view-contracts.md', '../.agents/skills/pm-svn/SKILL.md')
+    ).toEqual({
+      resolvedHref: '../.agents/skills/pm-svn/references/view-contracts.md',
+      explicitRelative: false
+    })
+    expect(
+      resolveRelativeMarkdownHref('../../../AGENTS.md', '../.agents/skills/pm-svn/SKILL.md')
+    ).toEqual({
+      resolvedHref: '../AGENTS.md',
+      explicitRelative: true
+    })
+    expect(
+      resolveRelativeMarkdownHref('../../../../secret.txt', '../.agents/skills/pm-svn/SKILL.md')
+    ).toBeNull()
+
+    const opened: string[] = []
+    await routeMarkdownHref('references/view-contracts.md', 'proj-1', {
+      baseFileRelPath: '../.agents/skills/pm-svn/SKILL.md',
+      openExternal: vi.fn(),
+      resolveWorkspaceLink: async (_pid, href) => tree.resolveLink(projectRoot, href),
+      openFile: (rel) => {
+        opened.push(rel)
+      }
+    })
+    expect(opened).toEqual(['../.agents/skills/pm-svn/references/view-contracts.md'])
+
+    // 6. Strict security invariants remain intact
+    expect(tree.resolveLink(projectRoot, pathToFileURL(outsideSecretPath).href)).toEqual({
+      isWorkspaceFile: false
+    })
+    expect(tree.resolveLink(projectRoot, '../../outside.txt')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, '../nonexistent.md')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, 'escape-link/secret.txt')).toEqual({
+      isWorkspaceFile: false
+    })
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../../outside.txt')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, 'escape-link/secret.txt')).toThrow()
+    // Enclosing VCS metadata (.git / .svn) and secret .env files must be blocked
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.git/config')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.svn/wc.db')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.env')).toThrow()
+    // Trailing dot/space NTFS normalization, ADS (`::$DATA`), & in-repo symlinks to `.git` must also be blocked
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.git./config')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.svn./wc.db')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.env ')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.env::$DATA')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../.git/config::$DATA')).toThrow()
+    expect(() => resolveSafeReadableProjectPath(projectRoot, '../docs-git-link/config')).toThrow()
+    expect(tree.resolveLink(projectRoot, '../.git/config')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, '../.svn/wc.db')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, '../.env')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, '../.env::$DATA')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, '../.git./config')).toEqual({ isWorkspaceFile: false })
+    expect(tree.resolveLink(projectRoot, '../docs-git-link/config')).toEqual({
+      isWorkspaceFile: false
+    })
+    // Safe template files like .env.example remain readable
+    expect(resolveSafeReadableProjectPath(projectRoot, '../.env.example').relPath).toBe(
+      '../.env.example'
+    )
+    // parseWorkspaceLink itself stays strictly scoped to projectRoot
+    expect(parseWorkspaceLink(projectRoot, skillFileUrl)).toEqual({ isWorkspaceFile: false })
   })
 
   it('handles Chinese paths in Git status, commit, log, blame, safe discard to trash & Undo', async () => {

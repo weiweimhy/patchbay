@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowLeftRight,
@@ -244,9 +245,11 @@ import { HomeStage } from './HomeStage'
 import { ModalShell } from './ModalShell'
 import { PromptComposer } from './PromptComposer'
 import { SideChatDrawer } from './SideChatDrawer'
-import { SubagentDrawer } from './SubagentDrawer'
+import { SessionActivityPopover } from './SessionActivityPopover'
 import { SwitchEngineModal } from './SwitchEngineModal'
 import { TurnMinimapRail } from './TurnMinimapRail'
+import { useVisibleBackgroundTasks } from '../hooks/useSessionActivity'
+import { isBackgroundTaskActive } from '../utils/backgroundTaskHelpers'
 import {
   collectSubagentToolCalls,
   isSubagentSpawnToolCall,
@@ -680,7 +683,9 @@ const ToolCallItemView: React.FC<{
   searchHighlightQuery?: string | null
   onOpenWorkspacePath?: OpenWorkspacePathHandler
   onInspectSubagent?: (callId: string) => void
-}> = memo(({ tc, defaultExpanded = false, focusExpandNonce, searchHighlightQuery, onOpenWorkspacePath, onInspectSubagent }) => {
+  onInspectBackgroundTask?: (callId: string) => void
+  isInspectableBackgroundTask?: boolean
+}> = memo(({ tc, defaultExpanded = false, focusExpandNonce, searchHighlightQuery, onOpenWorkspacePath, onInspectSubagent, onInspectBackgroundTask, isInspectableBackgroundTask = false }) => {
   const normalizedSearchQuery = (searchHighlightQuery ?? '').trim().toLowerCase()
   const searchMatchedArgs = Boolean(
     normalizedSearchQuery && (tc.argsPreview ?? '').toLowerCase().includes(normalizedSearchQuery)
@@ -784,6 +789,7 @@ const ToolCallItemView: React.FC<{
   return (
     <div
       ref={rowRef}
+      data-call-id={tc.callId}
       className={`tool-call-row${tc.status === 'error' ? ' is-error' : ''}${
         expanded ? ' is-expanded' : ''
       }`}
@@ -855,12 +861,25 @@ const ToolCallItemView: React.FC<{
           <button
             type="button"
             className="tool-call-open-file-btn tool-call-inspect-subagent-btn"
-            title="在侧边子 Agent 面板查看实时工作进度"
-            aria-label="在侧边子 Agent 面板查看实时工作进度"
+            title="在右侧工作台查看子 Agent 实时详情"
+            aria-label="在右侧工作台查看子 Agent 实时详情"
             onClick={() => onInspectSubagent(tc.callId)}
           >
             <Bot size={11} />
             <span>查看进度</span>
+          </button>
+        )}
+
+        {!isSubagentToolCall(tc) && isInspectableBackgroundTask && onInspectBackgroundTask && (
+          <button
+            type="button"
+            className="tool-call-open-file-btn tool-call-inspect-subagent-btn"
+            title="在右侧工作台查看后台任务详情"
+            aria-label="在右侧工作台查看后台任务详情"
+            onClick={() => onInspectBackgroundTask(tc.callId)}
+          >
+            <Activity size={11} />
+            <span>查看任务</span>
           </button>
         )}
 
@@ -1037,6 +1056,9 @@ interface ToolCallsFoldProps {
   searchHighlightQuery?: string | null
   onOpenWorkspacePath?: OpenWorkspacePathHandler
   onInspectSubagent?: (callId: string) => void
+  onInspectBackgroundTask?: (callId: string) => void
+  visibleBackgroundTaskCallIds?: ReadonlySet<string>
+  focusedToolCall?: { callId: string; nonce: number } | null
 }
 
 const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
@@ -1050,7 +1072,10 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
     onToggleSucceededTools,
     searchHighlightQuery,
     onOpenWorkspacePath,
-    onInspectSubagent
+    onInspectSubagent,
+    onInspectBackgroundTask,
+    visibleBackgroundTaskCallIds,
+    focusedToolCall
   }) => {
     const [localOpen, setLocalOpen] = useState(defaultOpen)
     const [localSucceededExpanded, setLocalSucceededExpanded] = useState(false)
@@ -1173,11 +1198,19 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                     key={tc.callId}
                     tc={tc}
                     focusExpandNonce={
-                      focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
+                      focusedToolCall?.callId === tc.callId
+                        ? focusedToolCall.nonce
+                        : focusErrorTarget?.callId === tc.callId
+                          ? focusErrorTarget.nonce
+                          : undefined
                     }
                     searchHighlightQuery={searchHighlightQuery}
                     onOpenWorkspacePath={onOpenWorkspacePath}
                     onInspectSubagent={onInspectSubagent}
+                    onInspectBackgroundTask={onInspectBackgroundTask}
+                    isInspectableBackgroundTask={Boolean(
+                      visibleBackgroundTaskCallIds?.has(tc.callId)
+                    )}
                   />
                 ))}
                 <button
@@ -1196,11 +1229,19 @@ const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                   key={tc.callId}
                   tc={tc}
                   focusExpandNonce={
-                    focusErrorTarget?.callId === tc.callId ? focusErrorTarget.nonce : undefined
+                    focusedToolCall?.callId === tc.callId
+                      ? focusedToolCall.nonce
+                      : focusErrorTarget?.callId === tc.callId
+                        ? focusErrorTarget.nonce
+                        : undefined
                   }
                   searchHighlightQuery={searchHighlightQuery}
                   onOpenWorkspacePath={onOpenWorkspacePath}
                   onInspectSubagent={onInspectSubagent}
+                  onInspectBackgroundTask={onInspectBackgroundTask}
+                  isInspectableBackgroundTask={Boolean(
+                    visibleBackgroundTaskCallIds?.has(tc.callId)
+                  )}
                 />
               ))
             )}
@@ -1476,6 +1517,9 @@ interface ChatMessageCardProps {
   onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
   onInspectSubagent?: (callId: string) => void
+  onInspectBackgroundTask?: (callId: string) => void
+  visibleBackgroundTaskCallIds?: ReadonlySet<string>
+  focusedToolCall?: { callId: string; nonce: number } | null
   onOpenAttachmentLightbox?: (items: MessageLightboxItem[], index: number) => void
 }
 
@@ -1512,6 +1556,9 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     onSetFeedback,
     onOpenWorkspacePath,
     onInspectSubagent,
+    onInspectBackgroundTask,
+    visibleBackgroundTaskCallIds,
+    focusedToolCall,
     onOpenAttachmentLightbox
   }) => {
     const [copied, setCopied] = useState(false)
@@ -1866,6 +1913,9 @@ const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               searchHighlightQuery={isSearchActive ? activeSearchQuery : null}
               onOpenWorkspacePath={onOpenWorkspacePath}
               onInspectSubagent={onInspectSubagent}
+              onInspectBackgroundTask={onInspectBackgroundTask}
+              visibleBackgroundTaskCallIds={visibleBackgroundTaskCallIds}
+              focusedToolCall={focusedToolCall}
             />
           )}
 
@@ -2256,10 +2306,17 @@ export const ChatPane: React.FC = () => {
     activeSessionId ? s.bySession[activeSessionId] : undefined
   )
   const subagentPanelOpen = Boolean(subagentPanelState?.open)
-  const openSubagentPanel = useSubagentPanelStore((s) => s.openPanel)
   const closeSubagentPanel = useSubagentPanelStore((s) => s.closePanel)
   const toggleSubagentPanel = useSubagentPanelStore((s) => s.togglePanel)
-  const maybeAutoOpenSubagentPanel = useSubagentPanelStore((s) => s.maybeAutoOpenForNewSpawn)
+  const selectSubagentByCallId = useSubagentPanelStore((s) => s.selectSubagentByCallId)
+  const selectActivityTarget = useSubagentPanelStore((s) => s.selectActivityTarget)
+  const pendingToolJump = useSubagentPanelStore((s) => s.pendingToolJump)
+  const clearToolCallJump = useSubagentPanelStore((s) => s.clearToolCallJump)
+  const activityToggleBtnRef = useRef<HTMLButtonElement | null>(null)
+  const [focusedToolCall, setFocusedToolCall] = useState<{ callId: string; nonce: number } | null>(
+    null
+  )
+  const toolJumpRafRef = useRef<number | null>(null)
   const boundSideSessionId = sideChatThread?.sideSessionId ?? null
   const boundSideBaseCount = sideChatThread?.baseMessageCount ?? 0
   const sideChatIsSending = boundSideSessionId ? Boolean(sendingBySession[boundSideSessionId]) : false
@@ -3208,10 +3265,6 @@ export const ChatPane: React.FC = () => {
     () => subagentToolCalls.filter((tc) => isSubagentSpawnToolCall(tc)).length,
     [subagentToolCalls]
   )
-  const subagentCallSignature = useMemo(
-    () => subagentToolCalls.map((tc) => `${tc.callId}:${tc.status}`).join('|'),
-    [subagentToolCalls]
-  )
   const subagentSnapshotItems = subagentPanelState?.snapshot?.subagents ?? []
   const subagentRunningCount = useMemo(
     () =>
@@ -3224,28 +3277,83 @@ export const ChatPane: React.FC = () => {
     subagentRunningCount > 0 ||
     (isSending && subagentToolCalls.some((tc) => tc.status === 'running'))
 
-  // Auto-open Subagent side panel when a new subagent is spawned during an active turn
-  useEffect(() => {
-    if (!activeSessionId || !isSending || subagentSpawnCallCount <= 0) return
-    maybeAutoOpenSubagentPanel(activeSessionId, subagentSpawnCallCount, {
-      blockedByOtherDrawer: sideChatOpen
-    })
-  }, [activeSessionId, isSending, subagentSpawnCallCount, sideChatOpen, maybeAutoOpenSubagentPanel])
+  const visibleBackgroundTasks = useVisibleBackgroundTasks(activeSessionId)
+  const visibleBackgroundTaskCallIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const task of visibleBackgroundTasks) {
+      ids.add(task.callId)
+      for (const ev of task.events) {
+        ids.add(ev.callId)
+      }
+    }
+    return ids
+  }, [visibleBackgroundTasks])
+  const activeBackgroundTaskCount = useMemo(
+    () => visibleBackgroundTasks.filter((t) => isBackgroundTaskActive(t.status)).length,
+    [visibleBackgroundTasks]
+  )
+  const runningProjectTerminalCount = useWorkbenchStore((s) => {
+    const pid = activeProject?.id
+    if (!pid) return 0
+    const proj = s.byProject[pid]
+    if (!proj) return 0
+    let count = 0
+    for (const term of proj.terminals) {
+      const code = proj.terminalExitCodes[term.terminalId]
+      if (term.alive && (code === null || code === undefined)) count++
+    }
+    return count
+  })
 
-  // Keep SideChatDrawer and SubagentDrawer mutually exclusive so main chat stays clean
+  const activityActiveCount =
+    subagentRunningCount + activeBackgroundTaskCount + runningProjectTerminalCount
+  const activityTotalCount =
+    subagentTotalCount + visibleBackgroundTasks.length + runningProjectTerminalCount
+  const activityHasLiveWork =
+    subagentHasLiveWork || activeBackgroundTaskCount > 0 || runningProjectTerminalCount > 0
+
+  // Keep SideChatDrawer and SessionActivityPopover mutually exclusive so main chat stays clean
   useEffect(() => {
     if (activeSessionId && sideChatOpen && subagentPanelOpen) {
       closeSubagentPanel(activeSessionId)
     }
   }, [activeSessionId, sideChatOpen, subagentPanelOpen, closeSubagentPanel])
 
+  // Close unpinned activity popover when switching away from a session so returning later does not pop unexpectedly
+  const prevActivitySessionRef = useRef<string | null>(activeSessionId)
+  useEffect(() => {
+    const prevId = prevActivitySessionRef.current
+    prevActivitySessionRef.current = activeSessionId
+    if (prevId && prevId !== activeSessionId && !useSubagentPanelStore.getState().popoverPinned) {
+      closeSubagentPanel(prevId)
+    }
+  }, [activeSessionId, closeSubagentPanel])
+
   const handleInspectSubagent = useCallback(
     (callId: string) => {
       if (!activeSessionId) return
-      useSideChatStore.getState().setOpen(activeSessionId, false)
-      openSubagentPanel(activeSessionId, { callId })
+      selectSubagentByCallId(activeSessionId, callId)
+      if (activeProject?.id) {
+        useWorkbenchStore.getState().openActivityTab(activeProject.id)
+      }
     },
-    [activeSessionId, openSubagentPanel]
+    [activeSessionId, activeProject?.id, selectSubagentByCallId]
+  )
+
+  const handleInspectBackgroundTask = useCallback(
+    (callId: string) => {
+      if (!activeSessionId) return
+      const match = visibleBackgroundTasks.find(
+        (t) => t.callId === callId || t.events.some((ev) => ev.callId === callId)
+      )
+      if (match) {
+        selectActivityTarget(activeSessionId, { kind: 'task', id: match.id })
+      }
+      if (activeProject?.id) {
+        useWorkbenchStore.getState().openActivityTab(activeProject.id)
+      }
+    },
+    [activeSessionId, activeProject?.id, visibleBackgroundTasks, selectActivityTarget]
   )
 
   const handleToggleSubagentPanel = useCallback(() => {
@@ -4608,6 +4716,108 @@ export const ChatPane: React.FC = () => {
     pendingGlobalSearchJump,
     consumeGlobalSearchJump,
     jumpToMessageIndex
+  ])
+
+  // Cross-pane jump from RightWorkbench Activity View to a specific tool call (streaming or history)
+  useEffect(() => {
+    if (!pendingToolJump) return
+    const { sessionId: targetSessionId, callId, nonce } = pendingToolJump
+    if (activeSessionId !== targetSessionId) {
+      void selectSession(targetSessionId)
+      return
+    }
+
+    let cancelled = false
+    const cancelScheduledRaf = () => {
+      if (toolJumpRafRef.current !== null) {
+        window.cancelAnimationFrame(toolJumpRafRef.current)
+        toolJumpRafRef.current = null
+      }
+    }
+
+    const chatSnapshot = useChatStore.getState()
+    const currentStreaming = chatSnapshot.streamingBySession[targetSessionId]
+    const currentMessages = chatSnapshot.messagesBySession[targetSessionId] ?? []
+
+    isNearBottomRef.current = false
+    pendingRestoreSessionRef.current = null
+    jumpBottomLockUntilRef.current = Math.max(jumpBottomLockUntilRef.current, Date.now() + 900)
+
+    const inStreaming = Boolean(currentStreaming?.toolCalls.some((tc) => tc.callId === callId))
+    if (inStreaming) {
+      setStreamFoldState((prev) => ({
+        turnKey: streamTurnKey,
+        thinkingOpen: prev.turnKey === streamTurnKey ? prev.thinkingOpen : false,
+        toolsOpen: true
+      }))
+      setFocusedToolCall({ callId, nonce })
+      cancelScheduledRaf()
+      toolJumpRafRef.current = window.requestAnimationFrame(() => {
+        if (cancelled) return
+        toolJumpRafRef.current = window.requestAnimationFrame(() => {
+          toolJumpRafRef.current = null
+          if (cancelled) return
+          const row = scrollRef.current?.querySelector<HTMLElement>(
+            `[data-call-id="${CSS.escape(callId)}"]`
+          )
+          row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          clearToolCallJump(nonce)
+        })
+      })
+      return () => {
+        cancelled = true
+        cancelScheduledRaf()
+      }
+    }
+
+    if (sessionHydratedForId !== activeSessionId) {
+      return
+    }
+
+    const msgIndex = currentMessages.findIndex((m) =>
+      m.toolCalls?.some((tc) => tc.callId === callId)
+    )
+    if (msgIndex < 0) {
+      clearToolCallJump(nonce)
+      return
+    }
+    const targetMsg = currentMessages[msgIndex]!
+    setFoldStateByMsgId((prev) =>
+      updateMessageFoldStateMap(prev, targetMsg.id, {
+        toolsOpen: true,
+        showSucceededTools: true
+      })
+    )
+    setFocusedToolCall({ callId, nonce })
+    cancelScheduledRaf()
+    toolJumpRafRef.current = window.requestAnimationFrame(() => {
+      if (cancelled) return
+      toolJumpRafRef.current = window.requestAnimationFrame(() => {
+        if (cancelled) return
+        jumpToMessageIndex(msgIndex, targetMsg.id, 'center', false)
+        toolJumpRafRef.current = window.requestAnimationFrame(() => {
+          toolJumpRafRef.current = null
+          if (cancelled) return
+          const row = scrollRef.current?.querySelector<HTMLElement>(
+            `[data-call-id="${CSS.escape(callId)}"]`
+          )
+          row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          clearToolCallJump(nonce)
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+      cancelScheduledRaf()
+    }
+  }, [
+    pendingToolJump,
+    activeSessionId,
+    selectSession,
+    streamTurnKey,
+    sessionHydratedForId,
+    jumpToMessageIndex,
+    clearToolCallJump
   ])
 
   const handleSelectOutlineTurn = useCallback(
@@ -7278,37 +7488,36 @@ export const ChatPane: React.FC = () => {
           </div>
 
           <div className="chat-header-right">
-            <button
-              type="button"
-              className={`icon-btn chat-subagent-toggle-btn${subagentPanelOpen ? ' is-active' : ''}${
-                subagentHasLiveWork ? ' is-running' : ''
-              }`}
-              title={
-                subagentPanelOpen
-                  ? '收起子 Agent 面板'
-                  : subagentRunningCount > 0
-                    ? `查看子 Agent 工作情况（${subagentRunningCount} 个运行中 / 共 ${subagentTotalCount} 个）`
-                    : subagentTotalCount > 0
-                      ? `查看子 Agent 工作情况（共 ${subagentTotalCount} 个）`
-                      : '打开子 Agent 工作面板'
-              }
-              aria-label="切换子 Agent 面板"
-              aria-expanded={subagentPanelOpen}
-              onClick={handleToggleSubagentPanel}
-            >
-              <Bot size={14} />
-              {(subagentTotalCount > 0 || subagentHasLiveWork) && (
+            {(activityTotalCount > 0 || activityHasLiveWork || subagentPanelOpen) && (
+              <button
+                ref={activityToggleBtnRef}
+                type="button"
+                className={`icon-btn chat-activity-pill-btn${subagentPanelOpen ? ' is-active' : ''}${
+                  activityHasLiveWork ? ' is-running' : ''
+                }`}
+                title={
+                  subagentPanelOpen
+                    ? '收起子 Agent 与后台任务列表'
+                    : activityActiveCount > 0
+                      ? `查看子 Agent 与后台任务（${activityActiveCount} 个运行中 / 共 ${activityTotalCount} 项）`
+                      : `查看子 Agent 与后台任务（共 ${activityTotalCount} 项）`
+                }
+                aria-label="切换子 Agent 与后台任务列表"
+                aria-expanded={subagentPanelOpen}
+                onClick={handleToggleSubagentPanel}
+              >
+                <Activity size={13} />
                 <span
-                  className={`chat-side-toggle-badge${subagentHasLiveWork ? ' is-running' : ''}`}
+                  className={`chat-side-toggle-badge${activityHasLiveWork ? ' is-running' : ''}`}
                 >
-                  {subagentRunningCount > 0
-                    ? subagentRunningCount
-                    : subagentHasLiveWork
+                  {activityActiveCount > 0
+                    ? activityActiveCount
+                    : activityHasLiveWork
                       ? '…'
-                      : subagentTotalCount}
+                      : activityTotalCount}
                 </span>
-              )}
-            </button>
+              </button>
+            )}
 
             <button
               type="button"
@@ -7954,6 +8163,9 @@ export const ChatPane: React.FC = () => {
                         onSetFeedback={handleSetMessageFeedback}
                         onOpenWorkspacePath={handleOpenToolWorkspacePath}
                         onInspectSubagent={handleInspectSubagent}
+                        onInspectBackgroundTask={handleInspectBackgroundTask}
+                        visibleBackgroundTaskCallIds={visibleBackgroundTaskCallIds}
+                        focusedToolCall={focusedToolCall}
                         onOpenAttachmentLightbox={handleOpenAttachmentLightbox}
                       />
                     </div>
@@ -8014,6 +8226,9 @@ export const ChatPane: React.FC = () => {
                             onToggle={toggleStreamTools}
                             onOpenWorkspacePath={handleOpenToolWorkspacePath}
                             onInspectSubagent={handleInspectSubagent}
+                            onInspectBackgroundTask={handleInspectBackgroundTask}
+                            visibleBackgroundTaskCallIds={visibleBackgroundTaskCallIds}
+                            focusedToolCall={focusedToolCall}
                           />
                         )}
 
@@ -8729,15 +8944,12 @@ export const ChatPane: React.FC = () => {
           onMarkdownContextMenu={handleMarkdownContextMenu}
         />
 
-        {/* Docked / Responsive Subagent Activity Drawer */}
-        <SubagentDrawer
+        {/* Compact Toggleable Activity List Popover (Subagents + Background Tasks; clicking opens detail in RightWorkbench) */}
+        <SessionActivityPopover
           session={activeSession}
-          isMainSessionRunning={isSending}
-          subagentCallSignature={subagentCallSignature}
+          projectId={activeProject?.id ?? null}
+          anchorButtonRef={activityToggleBtnRef}
           spawnCallCount={subagentSpawnCallCount}
-          onOpenWorkspacePath={handleOpenToolWorkspacePath}
-          onMarkdownLinkClick={handleMarkdownClick}
-          onMarkdownContextMenu={handleMarkdownContextMenu}
         />
       </div>
 

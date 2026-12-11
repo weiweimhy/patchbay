@@ -14,6 +14,8 @@ import {
   buildStackedBarSegments,
   buildTokenBreakdownSegments,
   buildTrendChartModel,
+  buildTrendLineChartModel,
+  computeTrendLineHitZones,
   formatQuotaWindowPercentages,
   resolveModelsForEngine,
   shouldClearModelOnEngineChange,
@@ -58,6 +60,76 @@ function makeProbe(agyOk: boolean, codexOk: boolean): EnvironmentProbeResult {
 
 describe('P5.8b UsageReport, OnboardingWizard & RemoteHostConnect UI Helpers & Guards', () => {
   describe('UsageReport pure chart, stacked bar & filter helpers', () => {
+    it('builds responsive line chart coordinates, area paths, and bounded xTicks cleanly', () => {
+      const empty = buildTrendLineChartModel([])
+      expect(empty.points).toHaveLength(0)
+      expect(empty.totalLinePath).toBe('')
+      expect(empty.xTicks).toHaveLength(0)
+
+      const makeBucket = (day: number, total: number, cached: number): UsageTrendBucket => ({
+        bucketKey: `2026-12-${String(day).padStart(2, '0')}`,
+        bucketStartTs: Date.UTC(2026, 11, day),
+        turnCount: total > 0 ? 2 : 0,
+        inputTokens: total,
+        outputTokens: 0,
+        cachedReadTokens: cached,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: total,
+        cacheHitRate: total > 0 ? cached / total : 0,
+        avgDurationMs: 120
+      })
+
+      // Single point centers horizontally with no area polygon
+      const single = buildTrendLineChartModel([makeBucket(1, 50_000, 10_000)], {
+        width: 400,
+        height: 140
+      })
+      expect(single.points).toHaveLength(1)
+      expect(single.points[0].x).toBe(200)
+      expect(single.totalAreaPath).toBe('')
+      expect(single.xTicks).toHaveLength(1)
+
+      // Many buckets sample xTicks to <= maxXTicks and clamp cached <= total
+      const manyBuckets = Array.from({ length: 14 }, (_, i) =>
+        makeBucket(i + 1, (i + 1) * 100_000, i === 5 ? 999_999 : i * 40_000)
+      )
+      const multi = buildTrendLineChartModel(manyBuckets, { width: 680, height: 148, maxXTicks: 7 })
+      expect(multi.points).toHaveLength(14)
+      expect(multi.maxTokens).toBe(1_400_000)
+      expect(multi.midTokens).toBe(700_000)
+      expect(multi.totalLinePath.startsWith('M')).toBe(true)
+      expect(multi.totalAreaPath.endsWith('Z')).toBe(true)
+      expect(multi.cachedLinePath.startsWith('M')).toBe(true)
+      expect(multi.xTicks.length).toBeLessThanOrEqual(7)
+      // Defensive clamp: cachedY must never rise above totalY
+      expect(multi.points[5].cachedY).toBeGreaterThanOrEqual(multi.points[5].totalY)
+
+      // Hit zones align tightly around actual point xPct midpoints and tile [0, 100] without gaps
+      const three = buildTrendLineChartModel(
+        [makeBucket(1, 100, 10), makeBucket(2, 200, 20), makeBucket(3, 300, 30)],
+        { width: 680, height: 148 }
+      )
+      const zones = computeTrendLineHitZones(three.points)
+      expect(zones).toHaveLength(3)
+      expect(zones[0].leftPct).toBe(0)
+      expect(zones[2].leftPct + zones[2].widthPct).toBeCloseTo(100, 1)
+      // Each point lies strictly inside its own hit zone and adjacent zones touch seamlessly
+      for (let i = 0; i < three.points.length; i++) {
+        const pt = three.points[i]!
+        const z = zones[i]!
+        expect(pt.xPct).toBeGreaterThanOrEqual(z.leftPct)
+        expect(pt.xPct).toBeLessThanOrEqual(z.leftPct + z.widthPct)
+        if (i > 0) {
+          const prev = zones[i - 1]!
+          expect(z.leftPct).toBeCloseTo(prev.leftPct + prev.widthPct, 1)
+        }
+      }
+      // Middle point at 50% spans symmetrically from ~26% to ~74% instead of flex 33.3%..66.7%
+      expect(zones[1].leftPct).toBeLessThan(30)
+      expect(zones[1].leftPct + zones[1].widthPct).toBeGreaterThan(70)
+    })
+
     it('computes bounded CSS bar heights and cached ratios with readable short labels', () => {
       const buckets: UsageTrendBucket[] = [
         {

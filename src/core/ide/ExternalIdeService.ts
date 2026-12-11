@@ -12,7 +12,7 @@ import {
   DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET,
   type SettingsStore
 } from '../config/SettingsStore'
-import { resolveSafeProjectPath } from '../files/FileTreeService'
+import { resolveSafeReadableProjectPath } from '../files/FileTreeService'
 
 export interface ExternalIdePresetDefinition {
   id: ExternalIdePresetId
@@ -405,9 +405,10 @@ export class ExternalIdeService {
     const resolvedRoot = path.resolve(projectRoot)
     const trimmedRel = typeof input.relPath === 'string' ? input.relPath.trim() : ''
 
-    // Enforce project root boundary strictly before inspecting executable or launching
+    // Enforce project root (or enclosing VCS root for subdirectory projects) boundary
+    // strictly before inspecting executable or launching
     const absTarget = trimmedRel
-      ? resolveSafeProjectPath(resolvedRoot, trimmedRel)
+      ? resolveSafeReadableProjectPath(resolvedRoot, trimmedRel).absPath
       : resolvedRoot
 
     if (!this.existsSync(absTarget)) {

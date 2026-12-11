@@ -4013,26 +4013,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               {attachments.map((att) => {
                 const thumb = previewUrls[att.id]
                 const compactThumbOnly = shouldHideAttachmentChipName(att.fileName, Boolean(thumb))
+                const tooltipSuffix = att.fileName
+                  ? `：${att.fileName} (${formatHandoffBytes(att.size)})`
+                  : ` (${formatHandoffBytes(att.size)})`
                 return (
                   <div
                     key={att.id}
                     className={`composer-attachment-chip${compactThumbOnly ? ' is-thumb-only' : ''}`}
                     title={
-                      compactThumbOnly ? `粘贴的图片 (${formatHandoffBytes(att.size)})` : att.fileName
+                      att.fileName
+                        ? `${att.fileName} (${formatHandoffBytes(att.size)})`
+                        : `粘贴的图片 (${formatHandoffBytes(att.size)})`
                     }
                   >
                     <button
                       type="button"
                       className="composer-attachment-preview-trigger"
                       disabled={!thumb}
-                      title={
-                        thumb
-                          ? compactThumbOnly
-                            ? `点击查看大图 (${formatHandoffBytes(att.size)})`
-                            : `点击查看大图：${att.fileName} (${formatHandoffBytes(att.size)})`
-                          : att.fileName
-                      }
-                      aria-label={compactThumbOnly ? '查看大图' : `查看大图 ${att.fileName}`}
+                      title={thumb ? `点击查看大图${tooltipSuffix}` : att.fileName || '附件'}
+                      aria-label={att.fileName ? `查看大图 ${att.fileName}` : '查看大图'}
                       onClick={() => {
                         if (thumb) setLightboxAttachmentId(att.id)
                       }}
@@ -4040,7 +4039,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                       {thumb ? (
                         <img
                           src={thumb}
-                          alt={compactThumbOnly ? '粘贴的图片' : att.fileName}
+                          alt={att.fileName || '图片附件'}
                           className="composer-attachment-thumb"
                         />
                       ) : att.mimeType.startsWith('image/') ? (
@@ -4054,12 +4053,19 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                     </button>
                     <button
                       type="button"
-                      className="icon-btn icon-btn-sm"
+                      className={
+                        compactThumbOnly
+                          ? 'composer-attachment-remove'
+                          : 'icon-btn icon-btn-sm composer-attachment-remove'
+                      }
                       title="移除附件"
-                      aria-label={compactThumbOnly ? '移除粘贴的图片' : `移除附件 ${att.fileName}`}
-                      onClick={() => onRemoveAttachment(att.id)}
+                      aria-label={att.fileName ? `移除附件 ${att.fileName}` : '移除图片附件'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onRemoveAttachment(att.id)
+                      }}
                     >
-                      <X size={12} />
+                      <X size={compactThumbOnly ? 11 : 12} strokeWidth={compactThumbOnly ? 2.4 : 2} />
                     </button>
                   </div>
                 )

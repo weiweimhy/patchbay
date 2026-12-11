@@ -20,6 +20,8 @@ import {
   History,
   Keyboard,
   MessageSquare,
+  Monitor,
+  Moon,
   Palette,
   Play,
   Plus,
@@ -30,6 +32,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Terminal,
   Trash2,
   Upload,
@@ -58,6 +61,7 @@ import type {
   BackupRecordKind,
   BackupStatus,
   CacheStats,
+  ColorMode,
   DesktopCloseBehavior,
   DoctorCheckSeverity,
   DoctorDiagnosticsReport,
@@ -104,14 +108,17 @@ import {
   createEmptyOverrideRow,
   formatAutoCompactRulePreview,
   getDirtySettingsAreas,
+  getDirtySettingsTabs,
   getSettingsSectionClassName,
   isSettingsDraftDirty,
   overridesRecordToRows,
   parseOverridesJsonText,
+  resolveEffectiveColorMode,
   resolveSettingsSearchSectionState,
   rowsToOverridesRecord,
   searchSettingsCatalog,
   shouldFocusSettingsSearchShortcut,
+  toggleEffectiveColorMode,
   validateAutoCompactMaxTokens,
   validateAutoCompactRatioPct,
   validateCacheMaxDiskGbInput,
@@ -125,6 +132,7 @@ import {
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN
 } from '../utils/vcsUiHelpers'
+import { formatTokenCompact } from '../utils/usageReportHelpers'
 import { ModalShell } from './ModalShell'
 import { RemoteGatewaySettings } from './RemoteGatewaySettings'
 import { UsageAnalyticsContent } from './UsageReportModal'
@@ -175,6 +183,7 @@ const SETTINGS_NAV: Array<{
 ]
 
 function applyAppearancePreviewToDom(appearance: {
+  colorMode?: ColorMode
   accentTheme: AccentThemeId
   uiDensity: UiDensity
   chatFontSize: number
@@ -182,6 +191,10 @@ function applyAppearancePreviewToDom(appearance: {
 }): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
+  const effectiveTheme = resolveEffectiveColorMode(appearance.colorMode)
+  root.dataset.theme = effectiveTheme
+  root.dataset.colorMode = appearance.colorMode ?? 'dark'
+  root.style.colorScheme = effectiveTheme
   root.dataset.accent = appearance.accentTheme
   root.dataset.density = appearance.uiDensity
   root.style.setProperty('--chat-font-size', `${appearance.chatFontSize}px`)
@@ -246,6 +259,12 @@ const SettingsModalContent: React.FC = () => {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // General & Appearance draft state
+  const [colorMode, setColorMode] = useState<ColorMode>('dark')
+  const [systemPrefersLight, setSystemPrefersLight] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false
+  )
   const [accentTheme, setAccentTheme] = useState<AccentThemeId>('cobalt')
   const [uiDensity, setUiDensity] = useState<UiDensity>('comfortable')
   const [chatFontSize, setChatFontSize] = useState<number>(14)
@@ -310,6 +329,9 @@ const SettingsModalContent: React.FC = () => {
   const [doctorLoading, setDoctorLoading] = useState(false)
   const [doctorError, setDoctorError] = useState<string | null>(null)
   const [doctorCopied, setDoctorCopied] = useState(false)
+  const [doctorExpanded, setDoctorExpanded] = useState(false)
+  const [shortcutCheatsheetExpanded, setShortcutCheatsheetExpanded] = useState(false)
+  const [backupHistoryExpanded, setBackupHistoryExpanded] = useState(false)
   const doctorCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [idePresets, setIdePresets] = useState<ExternalIdePresetInfo[]>([])
@@ -424,6 +446,7 @@ const SettingsModalContent: React.FC = () => {
 
   const hydrateFromSettings = useCallback((src: NonNullable<typeof settings>) => {
     const draft = buildSettingsDraftFromSettings(src)
+    setColorMode(draft.colorMode)
     setAccentTheme(draft.accentTheme)
     setUiDensity(draft.uiDensity)
     setChatFontSize(draft.chatFontSize)
@@ -478,13 +501,33 @@ const SettingsModalContent: React.FC = () => {
   // Live preview appearance changes while modal is open (reverts cleanly on cancel/reset)
   useEffect(() => {
     if (!settingsOpen || !settings) return
-    applyAppearancePreviewToDom({
-      accentTheme,
-      uiDensity,
-      chatFontSize,
-      codeFontSize
-    })
-  }, [settingsOpen, settings, accentTheme, uiDensity, chatFontSize, codeFontSize])
+    const applyDraftPreview = () => {
+      applyAppearancePreviewToDom({
+        colorMode,
+        accentTheme,
+        uiDensity,
+        chatFontSize,
+        codeFontSize
+      })
+    }
+    applyDraftPreview()
+
+    if (
+      colorMode === 'system' &&
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function'
+    ) {
+      const mq = window.matchMedia('(prefers-color-scheme: light)')
+      const onChange = () => {
+        setSystemPrefersLight(mq.matches)
+        applyDraftPreview()
+      }
+      setSystemPrefersLight(mq.matches)
+      mq.addEventListener?.('change', onChange)
+      return () => mq.removeEventListener?.('change', onChange)
+    }
+    return undefined
+  }, [settingsOpen, settings, colorMode, accentTheme, uiDensity, chatFontSize, codeFontSize])
 
   const effectiveProjectDefaultId = useMemo(() => {
     if (projectDefaultTargetId && projects.some((p) => p.id === projectDefaultTargetId)) {
@@ -942,6 +985,7 @@ const SettingsModalContent: React.FC = () => {
       watchdogEnabled,
       watchdogStallSeconds,
       confirmBeforeDeleteSession,
+      colorMode,
       accentTheme,
       uiDensity,
       chatFontSize,
@@ -984,6 +1028,7 @@ const SettingsModalContent: React.FC = () => {
       watchdogEnabled,
       watchdogStallSeconds,
       confirmBeforeDeleteSession,
+      colorMode,
       accentTheme,
       uiDensity,
       chatFontSize,
@@ -1009,6 +1054,13 @@ const SettingsModalContent: React.FC = () => {
     if (!baselineDraft || isReadOnlyRemote) return false
     return isSettingsDraftDirty(baselineDraft, currentDraft)
   }, [baselineDraft, currentDraft, isReadOnlyRemote])
+
+  const dirtyTabs = useMemo(() => {
+    if (!baselineDraft || isReadOnlyRemote) return new Set<SettingsTabId>()
+    const tabs = getDirtySettingsTabs(baselineDraft, currentDraft, remoteGatewayDirty)
+    if (isProjectDefaultsDirty) tabs.add('agent')
+    return tabs
+  }, [baselineDraft, currentDraft, remoteGatewayDirty, isProjectDefaultsDirty, isReadOnlyRemote])
 
   const hasAnyDirty =
     isDirty || (!isReadOnlyRemote && (remoteGatewayDirty || isProjectDefaultsDirty))
@@ -1443,6 +1495,8 @@ const SettingsModalContent: React.FC = () => {
   }
 
   const handleJumpSearchResult = async (entry: SettingsSearchEntry) => {
+    if (entry.sectionId === 'section-doctor') setDoctorExpanded(true)
+    if (entry.sectionId === 'section-data-backup') setBackupHistoryExpanded(true)
     pendingScrollSectionRef.current = entry.sectionId
     if (entry.tab !== settingsTab) {
       await handleSelectTab(entry.tab)
@@ -1667,6 +1721,7 @@ const SettingsModalContent: React.FC = () => {
         svnPath: svnPath.trim() || null,
         confirmBeforeDeleteSession,
         appearance: {
+          colorMode,
           accentTheme,
           uiDensity,
           chatFontSize,
@@ -1887,6 +1942,85 @@ const SettingsModalContent: React.FC = () => {
   const sectionClass = (sectionId: string) =>
     getSettingsSectionClassName(sectionId, highlightedSectionId, searchSectionState)
 
+  const handleResetCurrentTabDefaults = () => {
+    if (isReadOnlyRemote || saving) return
+    setError(null)
+    setSaveMessage(null)
+    switch (settingsTab) {
+      case 'general':
+        setColorMode('dark')
+        setAccentTheme('cobalt')
+        setUiDensity('comfortable')
+        setChatFontSize(14)
+        setCodeFontSize(12.5)
+        setSendOnEnter(true)
+        setDefaultExpandThinking(false)
+        setDefaultExpandTools(false)
+        setAutoTagNewSessions(true)
+        setConfirmBeforeDeleteSession(true)
+        setCloseBehavior('ask')
+        setTrayEnabled(true)
+        setNotifEnabled(true)
+        setNotifOnApproval(true)
+        setNotifOnCompleted(true)
+        setNotifOnError(true)
+        setNotifSoundEnabled(false)
+        setNotifDnd(false)
+        break
+      case 'shortcuts':
+        setShortcuts({ ...DEFAULT_SHORTCUT_SETTINGS })
+        setRecordingShortcutId(null)
+        setRecordingHint(null)
+        break
+      case 'agent':
+        setDefaultEngine('agy')
+        setDefaultModel('')
+        setDefaultMode('approve-edits')
+        setWatchdogEnabled(true)
+        setWatchdogStallSeconds('90')
+        break
+      case 'workbench':
+        setDiffLineWrap(false)
+        setDiffCollapseUnchanged(false)
+        setTerminalShell('auto')
+        setTerminalFontSize(12.5)
+        setSvnPath('')
+        setIdePreset('vscode')
+        setIdeExecutablePath('')
+        setIdeArgsText(formatArgsTemplateLines(PRESET_DEFAULT_ARGS.vscode))
+        break
+      case 'context':
+        setCompactEnabled(true)
+        setMaxTokens('512000')
+        setContextRatio('70')
+        setOverrideRows([])
+        setOverridesText('{}')
+        setOverrideMode('visual')
+        break
+      case 'cache':
+        setTtlTmpAndTrashDays('7')
+        setTtlAcceptedBaselinesDays('7')
+        setTtlPendingBaselinesDays('14')
+        setTtlCheckpointsAndHandoffDays('60')
+        setTtlMaxDiskGb('2')
+        break
+      default:
+        break
+    }
+  }
+
+  const effectiveDraftColorMode = resolveEffectiveColorMode(colorMode, systemPrefersLight)
+  const canResetCurrentTabDefaults =
+    !isReadOnlyRemote &&
+    (settingsTab === 'general' ||
+      settingsTab === 'shortcuts' ||
+      settingsTab === 'agent' ||
+      settingsTab === 'workbench' ||
+      settingsTab === 'context' ||
+      settingsTab === 'cache')
+
+  const totalCheatsheetShortcuts = PATCHBAY_SHORTCUTS.reduce((sum, g) => sum + g.items.length, 0)
+
   return (
     <ModalShell
       open={settingsOpen}
@@ -1902,15 +2036,34 @@ const SettingsModalContent: React.FC = () => {
           <strong>设置中心</strong>
           {hasAnyDirty && <span className="badge settings-dirty-badge">未保存</span>}
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          title="关闭设置 (Esc)"
-          aria-label="关闭设置中心"
-          onClick={() => void handleRequestClose()}
-        >
-          <X size={15} />
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {!isReadOnlyRemote && (
+            <button
+              type="button"
+              className="icon-btn"
+              title={
+                effectiveDraftColorMode === 'light'
+                  ? '预览深色模式（点击底部「保存设置」持久化）'
+                  : '预览亮色模式（点击底部「保存设置」持久化）'
+              }
+              aria-label={
+                effectiveDraftColorMode === 'light' ? '切换预览深色模式' : '切换预览亮色模式'
+              }
+              onClick={() => setColorMode(toggleEffectiveColorMode(colorMode, systemPrefersLight))}
+            >
+              {effectiveDraftColorMode === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            title="关闭设置 (Esc)"
+            aria-label="关闭设置中心"
+            onClick={() => void handleRequestClose()}
+          >
+            <X size={15} />
+          </button>
+        </div>
       </div>
 
       <div className="settings-shell">
@@ -1986,6 +2139,7 @@ const SettingsModalContent: React.FC = () => {
             SETTINGS_NAV.map((item) => {
               const Icon = item.icon
               const isActive = settingsTab === item.id
+              const isTabDirty = dirtyTabs.has(item.id)
               return (
                 <button
                   key={item.id}
@@ -1996,7 +2150,16 @@ const SettingsModalContent: React.FC = () => {
                 >
                   <Icon size={15} strokeWidth={1.8} />
                   <span className="settings-nav-copy">
-                    <span className="settings-nav-label">{item.label}</span>
+                    <span className="settings-nav-label-row">
+                      <span className="settings-nav-label">{item.label}</span>
+                      {isTabDirty && (
+                        <span
+                          className="settings-nav-dirty-dot"
+                          title="该分类有未保存更改"
+                          aria-label="未保存"
+                        />
+                      )}
+                    </span>
                     <span className="settings-nav-hint">{item.hint}</span>
                   </span>
                 </button>
@@ -2086,12 +2249,52 @@ const SettingsModalContent: React.FC = () => {
                       <div>
                         <h3 className="settings-section-title">外观、主题色与排版</h3>
                         <p className="settings-section-desc">
-                          实时预览并保存 Obsidian 工作台强调色、信息密度与正文/代码字号（取消关闭时自动还原）。
+                          实时预览并保存深色 / 亮色外观模式、工作台强调色、信息密度与正文/代码字号（取消关闭时自动还原）。
                         </p>
                       </div>
                     </div>
 
                     <div className="ide-settings-box">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>外观模式</span>
+                        <div
+                          className="settings-segmented settings-segmented-3"
+                          role="radiogroup"
+                          aria-label="外观模式"
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={colorMode === 'dark'}
+                            className={colorMode === 'dark' ? 'active' : undefined}
+                            onClick={() => setColorMode('dark')}
+                          >
+                            <Moon size={13} />
+                            <span>深色模式</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={colorMode === 'light'}
+                            className={colorMode === 'light' ? 'active' : undefined}
+                            onClick={() => setColorMode('light')}
+                          >
+                            <Sun size={13} />
+                            <span>亮色模式</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={colorMode === 'system'}
+                            className={colorMode === 'system' ? 'active' : undefined}
+                            onClick={() => setColorMode('system')}
+                          >
+                            <Monitor size={13} />
+                            <span>跟随系统</span>
+                          </button>
+                        </div>
+                      </div>
+
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <span style={{ fontSize: 12, color: 'var(--text-1)' }}>强调主题色</span>
                         <div className="settings-swatch-grid" role="radiogroup" aria-label="强调主题色">
@@ -2648,20 +2851,38 @@ const SettingsModalContent: React.FC = () => {
 
                 <div className="settings-divider" />
 
-                <div className="settings-shortcuts-grid">
-                  {PATCHBAY_SHORTCUTS.map((group) => (
-                    <div key={group.group} className="settings-shortcut-card">
-                      <div className="settings-shortcut-group-title">{group.group}</div>
-                      <div className="settings-shortcut-list">
-                        {group.items.map((item) => (
-                          <div key={item.keys} className="settings-shortcut-row">
-                            <span className="settings-shortcut-desc">{item.desc}</span>
-                            <kbd className="settings-kbd">{item.keys}</kbd>
+                <div className="settings-collapsible-box">
+                  <button
+                    type="button"
+                    className="ghost settings-collapsible-toggle"
+                    aria-expanded={shortcutCheatsheetExpanded}
+                    onClick={() => setShortcutCheatsheetExpanded((v) => !v)}
+                  >
+                    {shortcutCheatsheetExpanded ? (
+                      <ChevronDown size={14} />
+                    ) : (
+                      <ChevronRight size={14} />
+                    )}
+                    <span>默认只读快捷键速查表</span>
+                    <span className="badge">{totalCheatsheetShortcuts} 项</span>
+                  </button>
+                  {shortcutCheatsheetExpanded && (
+                    <div className="settings-shortcuts-grid">
+                      {PATCHBAY_SHORTCUTS.map((group) => (
+                        <div key={group.group} className="settings-shortcut-card">
+                          <div className="settings-shortcut-group-title">{group.group}</div>
+                          <div className="settings-shortcut-list">
+                            {group.items.map((item) => (
+                              <div key={item.keys} className="settings-shortcut-row">
+                                <span className="settings-shortcut-desc">{item.desc}</span>
+                                <kbd className="settings-kbd">{item.keys}</kbd>
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               </div>
             )}
@@ -3603,9 +3824,36 @@ const SettingsModalContent: React.FC = () => {
                 >
                   <div className="settings-section-head">
                     <div>
-                      <h3 className="settings-section-title">
-                        环境诊断（Patchbay Doctor · 零凭证只读自检）
-                      </h3>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="ghost settings-collapsible-inline-btn"
+                          aria-expanded={doctorExpanded}
+                          onClick={() => setDoctorExpanded((v) => !v)}
+                        >
+                          {doctorExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          <h3 className="settings-section-title">
+                            环境诊断（Patchbay Doctor · 零凭证只读自检）
+                          </h3>
+                        </button>
+                        {doctorReport && (
+                          <span
+                            className={`badge ${
+                              doctorReport.overallStatus === 'error'
+                                ? 'danger'
+                                : doctorReport.overallStatus === 'warn'
+                                  ? 'warn'
+                                  : ''
+                            }`}
+                          >
+                            {doctorReport.overallStatus === 'ok'
+                              ? '自检全部正常'
+                              : doctorReport.overallStatus === 'warn'
+                                ? '存在提醒项'
+                                : '发现异常项'}
+                          </span>
+                        )}
+                      </div>
                       <p className="settings-section-desc">
                         一站式核查 <code>settings.json</code> 异常、CLI 版本与升级命令、SQLite{' '}
                         <code>PRAGMA quick_check</code> 及私有数据目录可写性与磁盘余量；报告严格脱敏，绝不输出环境变量或凭据。
@@ -3616,7 +3864,10 @@ const SettingsModalContent: React.FC = () => {
                         <button
                           type="button"
                           disabled={doctorLoading}
-                          onClick={() => void runDoctorCheck()}
+                          onClick={() => {
+                            setDoctorExpanded(true)
+                            void runDoctorCheck()
+                          }}
                         >
                           <RefreshCw size={13} className={doctorLoading ? 'spin' : undefined} />
                           {doctorLoading ? '自检中…' : '重新自检'}
@@ -3633,7 +3884,7 @@ const SettingsModalContent: React.FC = () => {
                     )}
                   </div>
 
-                  {isReadOnlyRemote ? (
+                  {!doctorExpanded ? null : isReadOnlyRemote ? (
                     <div className="doctor-remote-readonly-hint">
                       <ShieldCheck size={14} style={{ flexShrink: 0 }} />
                       <span>
@@ -3792,9 +4043,16 @@ const SettingsModalContent: React.FC = () => {
 
                     <div className="settings-two-col">
                       <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                        <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
-                          绝对 Token 上限（{MIN_AUTO_COMPACT_TOKENS.toLocaleString()}–
-                          {MAX_AUTO_COMPACT_TOKENS.toLocaleString()}，留空禁用）
+                        <span className="settings-field-label-row">
+                          <span>
+                            绝对 Token 上限（{formatTokenCompact(MIN_AUTO_COMPACT_TOKENS)}–
+                            {formatTokenCompact(MAX_AUTO_COMPACT_TOKENS)}，留空禁用）
+                          </span>
+                          {maxTokensCheck.valid && maxTokensCheck.value !== null && (
+                            <span className="badge settings-token-preview-badge">
+                              = {formatTokenCompact(maxTokensCheck.value)}
+                            </span>
+                          )}
                         </span>
                         <input
                           type="number"
@@ -3807,6 +4065,22 @@ const SettingsModalContent: React.FC = () => {
                           placeholder="512000"
                           style={{ fontFamily: 'var(--mono)' }}
                         />
+                        <div className="settings-preset-pills" role="group" aria-label="Token 上限快捷预设">
+                          {[
+                            { label: '256k', value: '256000' },
+                            { label: '512k', value: '512000' },
+                            { label: '1M', value: '1000000' }
+                          ].map((preset) => (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              className={`ghost settings-preset-pill ${maxTokens.trim() === preset.value ? 'active' : ''}`}
+                              onClick={() => setMaxTokens(preset.value)}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
                         {!maxTokensCheck.valid && (
                           <span className="settings-field-error">{maxTokensCheck.error}</span>
                         )}
@@ -4449,50 +4723,64 @@ const SettingsModalContent: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Rotating History List */}
+                      {/* Rotating History List (Collapsible) */}
                       <div className="backup-history-section">
                         <div className="backup-history-head">
-                          <strong>历史备份列表</strong>
+                          <button
+                            type="button"
+                            className="ghost settings-collapsible-inline-btn"
+                            aria-expanded={backupHistoryExpanded}
+                            onClick={() => setBackupHistoryExpanded((v) => !v)}
+                          >
+                            {backupHistoryExpanded ? (
+                              <ChevronDown size={13} />
+                            ) : (
+                              <ChevronRight size={13} />
+                            )}
+                            <strong>历史备份列表</strong>
+                            <span className="badge">{backupList.length} 份</span>
+                          </button>
                           <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
                             单文件脱敏归档（<code>.patchbay-backup.json.gz</code>）
                           </span>
                         </div>
-                        {backupList.length === 0 ? (
-                          <div className="backup-history-empty">
-                            暂无本地备份副本。点击上方「立即备份」即可拍下当前数据库与配置快照。
-                          </div>
-                        ) : (
-                          <div className="backup-history-list">
-                            {backupList.map((item) => (
-                              <div key={item.fileName} className="backup-history-row">
-                                <span className={`badge backup-kind-${item.kind}`}>
-                                  {formatBackupKindLabel(item.kind)}
-                                </span>
-                                <div className="backup-history-meta">
-                                  <span className="backup-history-time">
-                                    {formatBackupTime(item.createdAt)}
+                        {backupHistoryExpanded &&
+                          (backupList.length === 0 ? (
+                            <div className="backup-history-empty">
+                              暂无本地备份副本。点击上方「立即备份」即可拍下当前数据库与配置快照。
+                            </div>
+                          ) : (
+                            <div className="backup-history-list">
+                              {backupList.map((item) => (
+                                <div key={item.fileName} className="backup-history-row">
+                                  <span className={`badge backup-kind-${item.kind}`}>
+                                    {formatBackupKindLabel(item.kind)}
                                   </span>
-                                  <code className="backup-history-file ellipsis" title={item.fileName}>
-                                    {item.fileName}
-                                  </code>
+                                  <div className="backup-history-meta">
+                                    <span className="backup-history-time">
+                                      {formatBackupTime(item.createdAt)}
+                                    </span>
+                                    <code className="backup-history-file ellipsis" title={item.fileName}>
+                                      {item.fileName}
+                                    </code>
+                                  </div>
+                                  <span className="backup-history-size">
+                                    {formatBytes(item.sizeBytes)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="ghost backup-restore-row-btn"
+                                    disabled={backupBusy}
+                                    title="校验并还原到此历史备份（还原前自动拍 pre-restore 应急备份）"
+                                    onClick={() => void handleRestoreBackup(item.fileName)}
+                                  >
+                                    <RotateCcw size={12} />
+                                    一键恢复
+                                  </button>
                                 </div>
-                                <span className="backup-history-size">
-                                  {formatBytes(item.sizeBytes)}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="ghost backup-restore-row-btn"
-                                  disabled={backupBusy}
-                                  title="校验并还原到此历史备份（还原前自动拍 pre-restore 应急备份）"
-                                  onClick={() => void handleRestoreBackup(item.fileName)}
-                                >
-                                  <RotateCcw size={12} />
-                                  一键恢复
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                              ))}
+                            </div>
+                          ))}
                       </div>
                     </div>
                   )}
@@ -4537,7 +4825,19 @@ const SettingsModalContent: React.FC = () => {
                   </span>
                 ) : null}
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                {canResetCurrentTabDefaults && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={saving}
+                    title="仅将当前分类的表单草稿恢复为出厂默认值（点击「保存设置」后生效）"
+                    onClick={handleResetCurrentTabDefaults}
+                  >
+                    <RotateCcw size={12} />
+                    恢复本页默认
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={saving}

@@ -8,7 +8,6 @@ import {
   FileDiff,
   GitBranch,
   Loader2,
-  MessagesSquare,
   MoreVertical,
   PauseCircle,
   Plug,
@@ -30,9 +29,20 @@ import type {
   VcsKind
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
-import { useSubagentPanelStore } from '../utils/subagentPanelStore'
-import { useSideChatStore } from '../utils/sideChatStore'
+import { useVisibleBackgroundTasks } from '../hooks/useSessionActivity'
+import {
+  isBackgroundTaskActive,
+  type SessionBackgroundTask
+} from '../utils/backgroundTaskHelpers'
+import {
+  useSubagentPanelStore,
+  type ActivitySelectionTarget
+} from '../utils/subagentPanelStore'
 import { getFileExtensionTone } from '../utils/workbenchHelpers'
+import {
+  BackgroundTaskIcon,
+  formatBackgroundTaskStatusLabel
+} from './WorkbenchActivityView'
 
 export interface WorkbenchHubViewProps {
   project: Project
@@ -54,6 +64,7 @@ export interface WorkbenchHubViewProps {
   onOpenVcs: () => void
   onOpenTerminal: (terminalId?: string) => void
   onOpenPlugins: () => void
+  onOpenActivity: (target?: ActivitySelectionTarget) => void
   onOpenFilePreview: (relPath: string) => void
   onOpenFileDiff: (relPath: string) => void
   onSelectSession: (sessionId: string) => void
@@ -91,10 +102,11 @@ function formatDurationShort(ms?: number): string {
 
 interface BackgroundTaskItem {
   id: string
-  kind: 'terminal' | 'session'
+  kind: 'agent-task' | 'terminal' | 'session'
   title: string
   subtitle?: string
   status: 'running' | 'waiting' | 'exited'
+  agentTask?: SessionBackgroundTask
   terminalId?: string
   sessionId?: string
 }
@@ -119,6 +131,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   onOpenVcs,
   onOpenTerminal,
   onOpenPlugins,
+  onOpenActivity,
   onOpenFilePreview,
   onOpenFileDiff,
   onSelectSession,
@@ -131,6 +144,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
   const [showAllBackground, setShowAllBackground] = useState(false)
+  const [showExitedTerminals, setShowExitedTerminals] = useState(false)
   const menuWrapRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -138,13 +152,9 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   const subagentState = useSubagentPanelStore((s) =>
     scopedSessionId ? s.bySession[scopedSessionId] ?? null : null
   )
-  const openSubagentPanel = useSubagentPanelStore((s) => s.openPanel)
-  const setSubagentSnapshot = useSubagentPanelStore((s) => s.setSnapshot)
-
-  const sideChatThread = useSideChatStore((s) =>
-    scopedSessionId ? s.byMainSession[scopedSessionId] ?? null : null
+  const sessionBackgroundTasks = useVisibleBackgroundTasks(
+    !isDetachedWindow ? scopedSessionId : null
   )
-  const toggleSideChatOpen = useSideChatStore((s) => s.toggleOpen)
 
   // Close overflow menu on outside click
   useEffect(() => {
@@ -157,35 +167,6 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
     window.addEventListener('mousedown', onPointerDown)
     return () => window.removeEventListener('mousedown', onPointerDown)
   }, [menuOpen])
-
-  // Lightweight subagent snapshot sync when hub is open on an active session
-  useEffect(() => {
-    if (isDetachedWindow || !scopedSessionId || typeof transport.getSessionSubagents !== 'function') {
-      return
-    }
-    let cancelled = false
-    const sync = () => {
-      void transport
-        .getSessionSubagents(scopedSessionId)
-        .then((snap) => {
-          if (!cancelled && snap) {
-            setSubagentSnapshot(scopedSessionId, snap)
-          }
-        })
-        .catch(() => {
-          // ignore transient poll errors in hub overview
-        })
-    }
-    if (!useSubagentPanelStore.getState().bySession[scopedSessionId]?.snapshot) {
-      sync()
-    }
-    const intervalMs = scopedSession?.status === 'running' ? 2400 : 12000
-    const timer = window.setInterval(sync, intervalMs)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [isDetachedWindow, scopedSessionId, scopedSession?.status, setSubagentSnapshot])
 
   // Quick Open project file search
   useEffect(() => {
@@ -234,46 +215,79 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
 
   const subagents: readonly SubagentWorkItem[] = useMemo(() => {
     const list = subagentState?.snapshot?.subagents ?? []
-    return [...list].sort((a, b) => (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0))
+    return [...list].sort((a, b) => {
+      const aActive = a.status === 'running' || a.status === 'starting' ? 1 : 0
+      const bActive = b.status === 'running' || b.status === 'starting' ? 1 : 0
+      if (aActive !== bActive) return bActive - aActive
+      return (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0)
+    })
   }, [subagentState?.snapshot?.subagents])
 
-  const backgroundTasks: BackgroundTaskItem[] = useMemo(() => {
-    const items: BackgroundTaskItem[] = []
+  const { activeBackgroundTasks, exitedTerminalTasks } = useMemo(() => {
+    const active: BackgroundTaskItem[] = []
+    const exited: BackgroundTaskItem[] = []
+
+    if (!isDetachedWindow) {
+      for (const task of sessionBackgroundTasks) {
+        active.push({
+          id: `agent-task:${task.id}`,
+          kind: 'agent-task',
+          title: task.title,
+          subtitle: formatBackgroundTaskStatusLabel(task.status),
+          status: isBackgroundTaskActive(task.status) ? 'running' : 'exited',
+          agentTask: task
+        })
+      }
+    }
+
     for (const term of terminals) {
       const exitCode = terminalExitCodes[term.terminalId]
       const title = terminalTitleOverrides[term.terminalId]?.trim() || term.title || '终端'
-      items.push({
+      const isAlive = term.alive && (exitCode === null || exitCode === undefined)
+      const item: BackgroundTaskItem = {
         id: `term:${term.terminalId}`,
         kind: 'terminal',
         title,
-        subtitle:
-          exitCode === null || exitCode === undefined
-            ? term.alive
-              ? 'running'
-              : 'exited'
-            : exitCode === 0
-              ? 'exited (0)'
-              : `exited (${exitCode})`,
-        status: exitCode === null || exitCode === undefined ? (term.alive ? 'running' : 'exited') : 'exited',
+        subtitle: isAlive
+          ? '终端运行中'
+          : exitCode === 0
+            ? '已退出 (0)'
+            : exitCode !== null && exitCode !== undefined
+              ? `已退出 (${exitCode})`
+              : '已退出',
+        status: isAlive ? 'running' : 'exited',
         terminalId: term.terminalId
-      })
+      }
+      if (isAlive) active.push(item)
+      else exited.push(item)
     }
+
     if (!isDetachedWindow) {
       for (const sess of projectSessions) {
         if (sess.id === scopedSessionId) continue
         if (sess.status !== 'running' && sess.status !== 'waiting-approval') continue
-        items.push({
+        active.push({
           id: `sess:${sess.id}`,
           kind: 'session',
           title: sess.title || '未命名会话',
-          subtitle: `${sess.engine} · ${sess.status === 'waiting-approval' ? '等待审批' : '运行中'}`,
+          subtitle: `${sess.engine === 'agy' ? 'AGY' : 'Codex'} · ${
+            sess.status === 'waiting-approval' ? '等待审批' : '运行中'
+          }`,
           status: sess.status === 'waiting-approval' ? 'waiting' : 'running',
           sessionId: sess.id
         })
       }
     }
-    return items
-  }, [isDetachedWindow, terminals, terminalExitCodes, terminalTitleOverrides, projectSessions, scopedSessionId])
+    return { activeBackgroundTasks: active, exitedTerminalTasks: exited }
+  }, [
+    isDetachedWindow,
+    sessionBackgroundTasks,
+    terminals,
+    terminalExitCodes,
+    terminalTitleOverrides,
+    projectSessions,
+    scopedSessionId
+  ])
 
   const filteredDiffMatches = useMemo(() => {
     const trimmed = query.trim().toLowerCase()
@@ -334,23 +348,19 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
     }
   }
 
-  const handleOpenSideQuestion = () => {
-    if (!scopedSessionId) return
-    // Keep SubagentDrawer mutually exclusive with SideChatDrawer
-    useSubagentPanelStore.getState().closePanel(scopedSessionId)
-    toggleSideChatOpen(scopedSessionId)
-  }
-
-  const handleOpenSubagent = (subagentId?: string) => {
-    if (!scopedSessionId) return
-    useSideChatStore.getState().setOpen(scopedSessionId, false)
-    openSubagentPanel(scopedSessionId, subagentId ? { subagentId } : undefined)
-  }
-
   const visibleSubagents = subagents.slice(0, HUB_LIST_PREVIEW_LIMIT)
   const visibleBackground = showAllBackground
-    ? backgroundTasks
-    : backgroundTasks.slice(0, HUB_LIST_PREVIEW_LIMIT)
+    ? activeBackgroundTasks
+    : activeBackgroundTasks.slice(0, HUB_LIST_PREVIEW_LIMIT)
+
+  const runningTerminalCount = useMemo(
+    () =>
+      terminals.filter((t) => {
+        const code = terminalExitCodes[t.terminalId]
+        return t.alive && (code === null || code === undefined)
+      }).length,
+    [terminals, terminalExitCodes]
+  )
 
   const isSearching = query.trim().length > 0
 
@@ -430,7 +440,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
         </div>
       </div>
 
-      {/* Body: Either Search Results or Antigravity-inspired Hub Overview */}
+      {/* Body: Either Search Results or Unified Hub Overview */}
       <div className="workbench-hub-scroll">
         {isSearching ? (
           <div className="workbench-hub-search-results" role="listbox" aria-label="文件搜索结果">
@@ -482,7 +492,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
           </div>
         ) : (
           <>
-            {/* Primary Actions List (Antigravity-style clean vertical menu, no Browser) */}
+            {/* Primary Project-Level Actions (Unified Chinese labels, strictly decoupled from session) */}
             <nav className="workbench-hub-nav" aria-label="右侧工作台主入口">
               <button
                 type="button"
@@ -494,7 +504,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
                     size={15}
                     className={diffStats.fileCount > 0 ? 'workbench-hub-icon-amber' : ''}
                   />
-                  <span>Review</span>
+                  <span>审阅</span>
                 </span>
                 <span className="workbench-hub-nav-meta">
                   {pendingReviewCommentCount > 0 && (
@@ -521,7 +531,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
               >
                 <span className="workbench-hub-nav-lead">
                   <FileCode2 size={15} />
-                  <span>Open File</span>
+                  <span>文件</span>
                 </span>
               </button>
 
@@ -553,38 +563,16 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
               >
                 <span className="workbench-hub-nav-lead">
                   <Terminal size={15} />
-                  <span>Terminal</span>
+                  <span>终端</span>
                 </span>
                 <span className="workbench-hub-nav-meta">
-                  {terminals.length > 0 && (
+                  {runningTerminalCount > 0 ? (
+                    <span className="workbench-hub-count-chip">{runningTerminalCount}</span>
+                  ) : terminals.length > 0 ? (
                     <span className="workbench-hub-count-chip">{terminals.length}</span>
-                  )}
+                  ) : null}
                 </span>
               </button>
-
-              {!isDetachedWindow && (
-                <button
-                  type="button"
-                  className={`workbench-hub-nav-row ${!scopedSessionId ? 'is-muted' : ''}`}
-                  disabled={!scopedSessionId}
-                  title={
-                    scopedSessionId
-                      ? '在主会话中浮窗打开 Side Question（侧边提问，不挤压主对话）'
-                      : '请先在左侧选择或新建一个会话'
-                  }
-                  onClick={handleOpenSideQuestion}
-                >
-                  <span className="workbench-hub-nav-lead">
-                    <MessagesSquare size={15} />
-                    <span>Side Question</span>
-                  </span>
-                  <span className="workbench-hub-nav-meta">
-                    {sideChatThread?.open && (
-                      <span className="workbench-hub-pill is-accent">已打开</span>
-                    )}
-                  </span>
-                </button>
-              )}
 
               {!isDetachedWindow && (
                 <button
@@ -594,7 +582,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
                 >
                   <span className="workbench-hub-nav-lead">
                     <Plug size={15} />
-                    <span>Plugins</span>
+                    <span>插件</span>
                   </span>
                   <span className="workbench-hub-nav-meta">
                     {enabledPluginCount > 0 && (
@@ -606,18 +594,21 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
               )}
             </nav>
 
-            {/* Dynamic Section 1: Subagents */}
+            {/* Dynamic Section 1: Subagents (opens directly in RightWorkbench Activity View) */}
             {!isDetachedWindow && subagents.length > 0 && (
               <section className="workbench-hub-section" aria-label="子 Agent 列表">
                 <div className="workbench-hub-section-header">
-                  <span className="workbench-hub-section-title">Subagents</span>
+                  <span className="workbench-hub-section-title">子 Agent</span>
                   <span className="workbench-hub-section-badge">{subagents.length}</span>
                 </div>
                 <div className="workbench-hub-section-list">
                   {visibleSubagents.map((item) => {
                     const durationMs =
                       item.startedAt > 0
-                        ? Math.max(0, (item.completedAt ?? item.updatedAt ?? item.startedAt) - item.startedAt)
+                        ? Math.max(
+                            0,
+                            (item.completedAt ?? item.updatedAt ?? item.startedAt) - item.startedAt
+                          )
                         : 0
                     const duration = formatDurationShort(durationMs)
                     const label = item.role || item.promptPreview || item.id
@@ -627,7 +618,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
                         type="button"
                         className="workbench-hub-item-row"
                         title={item.promptPreview ? `${label} — ${item.promptPreview}` : label}
-                        onClick={() => handleOpenSubagent(item.id)}
+                        onClick={() => onOpenActivity({ kind: 'subagent', id: item.id })}
                       >
                         {renderSubagentStatusIcon(item.status)}
                         <span className="workbench-hub-item-title ellipsis">{label}</span>
@@ -639,21 +630,25 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
                     <button
                       type="button"
                       className="workbench-hub-see-all"
-                      onClick={() => handleOpenSubagent()}
+                      onClick={() => onOpenActivity()}
                     >
-                      See all
+                      查看全部 ({subagents.length})
                     </button>
                   )}
                 </div>
               </section>
             )}
 
-            {/* Dynamic Section 2: Background Tasks (Active Terminals + Parallel Running Sessions) */}
-            {backgroundTasks.length > 0 && (
+            {/* Dynamic Section 2: Background Tasks (Session Agent Tasks + Active Terminals + Parallel Running Sessions) */}
+            {(activeBackgroundTasks.length > 0 || exitedTerminalTasks.length > 0) && (
               <section className="workbench-hub-section" aria-label="后台任务列表">
                 <div className="workbench-hub-section-header">
-                  <span className="workbench-hub-section-title">Background Tasks</span>
-                  <span className="workbench-hub-section-badge">{backgroundTasks.length}</span>
+                  <span className="workbench-hub-section-title">后台任务</span>
+                  {activeBackgroundTasks.length > 0 && (
+                    <span className="workbench-hub-section-badge">
+                      {activeBackgroundTasks.length}
+                    </span>
+                  )}
                 </div>
                 <div className="workbench-hub-section-list">
                   {visibleBackground.map((task) => (
@@ -663,22 +658,34 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
                       className="workbench-hub-item-row"
                       title={task.subtitle ? `${task.title} (${task.subtitle})` : task.title}
                       onClick={() => {
-                        if (task.kind === 'terminal' && task.terminalId) {
+                        if (task.kind === 'agent-task' && task.agentTask) {
+                          onOpenActivity({ kind: 'task', id: task.agentTask.id })
+                        } else if (task.kind === 'terminal' && task.terminalId) {
                           onOpenTerminal(task.terminalId)
                         } else if (task.kind === 'session' && task.sessionId) {
                           onSelectSession(task.sessionId)
                         }
                       }}
                     >
-                      {task.kind === 'terminal' ? (
+                      {task.kind === 'agent-task' && task.agentTask ? (
+                        <BackgroundTaskIcon
+                          kind={task.agentTask.kind}
+                          status={task.agentTask.status}
+                          size={14}
+                        />
+                      ) : task.kind === 'terminal' ? (
                         <Terminal
                           size={14}
-                          className={`workbench-hub-status-icon ${task.status === 'running' ? 'is-running' : 'is-idle'}`}
+                          className={`workbench-hub-status-icon ${
+                            task.status === 'running' ? 'is-running' : 'is-idle'
+                          }`}
                         />
                       ) : (
                         <Bot
                           size={14}
-                          className={`workbench-hub-status-icon ${task.status === 'waiting' ? 'is-warn' : 'is-running'}`}
+                          className={`workbench-hub-status-icon ${
+                            task.status === 'waiting' ? 'is-warn' : 'is-running'
+                          }`}
                         />
                       )}
                       <span className="workbench-hub-item-title ellipsis">{task.title}</span>
@@ -687,14 +694,49 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
                       )}
                     </button>
                   ))}
-                  {backgroundTasks.length > HUB_LIST_PREVIEW_LIMIT && (
+
+                  {activeBackgroundTasks.length > HUB_LIST_PREVIEW_LIMIT && (
                     <button
                       type="button"
                       className="workbench-hub-see-all"
                       onClick={() => setShowAllBackground((v) => !v)}
                     >
-                      {showAllBackground ? 'Show less' : 'See all'}
+                      {showAllBackground
+                        ? '收起部分'
+                        : `展开全部 (${activeBackgroundTasks.length})`}
                     </button>
+                  )}
+
+                  {exitedTerminalTasks.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="workbench-hub-see-all"
+                        onClick={() => setShowExitedTerminals((v) => !v)}
+                      >
+                        {showExitedTerminals
+                          ? `隐藏已退出终端 (${exitedTerminalTasks.length})`
+                          : `已退出终端 (${exitedTerminalTasks.length})`}
+                      </button>
+                      {showExitedTerminals &&
+                        exitedTerminalTasks.map((task) => (
+                          <button
+                            key={task.id}
+                            type="button"
+                            className="workbench-hub-item-row is-exited"
+                            title={task.subtitle ? `${task.title} (${task.subtitle})` : task.title}
+                            onClick={() => {
+                              if (task.terminalId) onOpenTerminal(task.terminalId)
+                            }}
+                          >
+                            <Terminal size={14} className="workbench-hub-status-icon is-idle" />
+                            <span className="workbench-hub-item-title ellipsis">{task.title}</span>
+                            {task.subtitle && (
+                              <span className="workbench-hub-item-meta">{task.subtitle}</span>
+                            )}
+                          </button>
+                        ))}
+                    </>
                   )}
                 </div>
               </section>

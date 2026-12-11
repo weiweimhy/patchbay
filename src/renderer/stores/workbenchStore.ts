@@ -47,6 +47,7 @@ export type WorkbenchTabKind =
   | 'diff-hub'
   | 'terminal'
   | 'plugins'
+  | 'activity'
   | 'preview'
   | 'diff'
 export type VcsSubTabKind = 'status' | 'log' | 'history'
@@ -146,7 +147,7 @@ export interface WorkbenchStoreOptions {
 
 const DEFAULT_BUILTIN_TABS: readonly WorkbenchTab[] = [
   { id: 'builtin:hub', kind: 'hub', title: '总览' },
-  { id: 'builtin:diff', kind: 'diff-hub', title: 'Review' },
+  { id: 'builtin:diff', kind: 'diff-hub', title: '审阅' },
   { id: 'builtin:files', kind: 'files', title: '文件' },
   { id: 'builtin:vcs', kind: 'vcs', title: 'VCS' },
   { id: 'builtin:terminal', kind: 'terminal', title: '终端' },
@@ -276,6 +277,7 @@ export interface WorkbenchStoreState {
   ): Promise<FileDiffSummary[]>
   ensureProject(projectId: string): ProjectWorkbenchState
   setActiveTab(projectId: string, tabId: string): void
+  openActivityTab(projectId: string): void
   closeTab(projectId: string, tabId: string): void
   closeOtherTabs(projectId: string, keepTabId: string): void
   closeTabsToRight(projectId: string, fromTabId: string): void
@@ -735,6 +737,12 @@ export function createWorkbenchStore(
         })
       },
 
+      openActivityTab(projectId) {
+        if (!projectId) return
+        options?.onRevealWorkbench?.()
+        get().setActiveTab(projectId, 'builtin:activity')
+      },
+
       closeTab(projectId, tabId) {
         if (tabId.startsWith('builtin:')) return
         updateProjectState(projectId, (prev) => closeTabsMatching(prev, (tab) => tab.id === tabId))
@@ -960,7 +968,7 @@ export function createWorkbenchStore(
       async revealFileInTree(projectId, relPath) {
         const gen = storeGeneration
         const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
-        if (!normalized) return false
+        if (!normalized || normalized === '..' || normalized.startsWith('../')) return false
         const state = get().ensureProject(projectId)
         const ancestors = getAncestorDirs(normalized)
         const parentDir = ancestors[ancestors.length - 1] ?? ''

@@ -7,6 +7,7 @@ import type {
   AutoCompactConfig,
   BackupSettings,
   ChatBehaviorSettings,
+  ColorMode,
   DesktopCloseBehavior,
   DesktopGuardSettings,
   DesktopNotificationSettings,
@@ -148,6 +149,7 @@ export const TERMINAL_FONT_SIZE_MIN = 10
 export const TERMINAL_FONT_SIZE_MAX = 20
 
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  colorMode: 'dark',
   accentTheme: 'cobalt',
   uiDensity: 'comfortable',
   chatFontSize: 14,
@@ -262,6 +264,10 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   pinnedSessionGroupIds: []
 }
 
+function isColorMode(value: unknown): value is ColorMode {
+  return value === 'dark' || value === 'light' || value === 'system'
+}
+
 function isAccentThemeId(value: unknown): value is AccentThemeId {
   return value === 'cobalt' || value === 'emerald' || value === 'violet' || value === 'amber'
 }
@@ -295,6 +301,9 @@ export function sanitizeAppearanceSettings(
       ? Math.min(CHAT_FONT_SIZE_MAX, Math.max(CHAT_FONT_SIZE_MIN, Math.round(input.chatFontSize)))
       : DEFAULT_APPEARANCE_SETTINGS.chatFontSize
   return {
+    colorMode: isColorMode(input.colorMode)
+      ? input.colorMode
+      : DEFAULT_APPEARANCE_SETTINGS.colorMode,
     accentTheme: isAccentThemeId(input.accentTheme)
       ? input.accentTheme
       : DEFAULT_APPEARANCE_SETTINGS.accentTheme,

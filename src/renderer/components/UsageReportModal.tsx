@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { BarChart3, RefreshCw, X } from 'lucide-react'
+import { BarChart3, RefreshCw, TrendingUp, X } from 'lucide-react'
 import type { EngineId, RateLimitWindow } from '@shared/events'
 import type {
   EngineQuotaSnapshot,
@@ -45,6 +45,7 @@ import {
   type UsageDatePreset
 } from '../utils/usageReportHelpers'
 import { ModalShell } from './ModalShell'
+import { UsageTrendLineChart } from './UsageTrendLineChart'
 
 type ReportTab = 'projects' | 'models' | 'sessions' | 'records'
 
@@ -122,6 +123,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [model, setModel] = useState<string>('')
   const [sessionId, setSessionId] = useState<string>('')
   const [granularity, setGranularity] = useState<UsageTimeGranularity>('day')
+  const [trendChartMode, setTrendChartMode] = useState<'line' | 'bar'>('line')
+  const [tokenUnitMode, setTokenUnitMode] = useState<'compact' | 'exact'>('compact')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [activeTab, setActiveTab] = useState<ReportTab>('projects')
@@ -504,6 +507,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const trendChart = useMemo(() => buildTrendChartModel(trend), [trend])
   const pagination = getPaginationInfo(page, pageSize, report?.totalRecordCount ?? 0)
 
+  const formatDisplayTokens = useCallback(
+    (value: number | null | undefined): string =>
+      tokenUnitMode === 'compact' ? formatTokenCompact(value) : formatTokenExact(value),
+    [tokenUnitMode]
+  )
+
   if (!active) return null
 
   const handleExport = async (format: UsageExportFormat) => {
@@ -773,6 +782,20 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               >
                 按周
               </button>
+              <button
+                type="button"
+                className="ghost usage-unit-toggle"
+                title={
+                  tokenUnitMode === 'compact'
+                    ? '当前自动换算为 k / M / B 可读单位（点击切换完整精确数值）'
+                    : '当前显示完整精确数值（点击切换 k / M / B 自动换算单位）'
+                }
+                onClick={() =>
+                  setTokenUnitMode((prev) => (prev === 'compact' ? 'exact' : 'compact'))
+                }
+              >
+                {tokenUnitMode === 'compact' ? '单位：自动 (k/M/B)' : '单位：精确数值'}
+              </button>
               <button type="button" className="ghost" onClick={resetFilters}>
                 重置
               </button>
@@ -974,7 +997,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             <div className="usage-kpi-card">
               <div className="usage-kpi-label">总消耗 Tokens</div>
               <div className="usage-kpi-value" title={formatTokenExact(totals.totalTokens)}>
-                {formatTokenCompact(totals.totalTokens)}
+                {formatDisplayTokens(totals.totalTokens)}
               </div>
               <div className="usage-kpi-sub">{totals.turnCount} 次回合</div>
             </div>
@@ -983,23 +1006,34 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               <div className="usage-kpi-value" style={{ color: 'var(--green)' }}>
                 {formatPercent(totals.cacheHitRate, 1)}
               </div>
-              <div className="usage-kpi-sub">
-                命中读取 {formatTokenCompact(totals.cachedReadTokens)}
+              <div className="usage-kpi-sub" title={formatTokenExact(totals.cachedReadTokens)}>
+                命中读取 {formatDisplayTokens(totals.cachedReadTokens)}
               </div>
             </div>
             <div className="usage-kpi-card">
               <div className="usage-kpi-label">输入 / 输出 Tokens</div>
-              <div className="usage-kpi-value">
-                ↑{formatTokenCompact(totals.inputTokens)} / ↓{formatTokenCompact(totals.outputTokens)}
+              <div
+                className="usage-kpi-value"
+                title={`输入 ${formatTokenExact(totals.inputTokens)} / 输出 ${formatTokenExact(totals.outputTokens)}`}
+              >
+                ↑{formatDisplayTokens(totals.inputTokens)} / ↓{formatDisplayTokens(totals.outputTokens)}
               </div>
-              <div className="usage-kpi-sub">
-                精确输入 {formatTokenExact(totals.inputTokens)}
+              <div className="usage-kpi-sub" title={`精确输入 ${formatTokenExact(totals.inputTokens)}`}>
+                输入占比{' '}
+                {formatPercent(
+                  totals.totalTokens > 0 ? totals.inputTokens / totals.totalTokens : 0,
+                  1
+                )}
               </div>
             </div>
             <div className="usage-kpi-card">
               <div className="usage-kpi-label">推理 / 缓存写入</div>
-              <div className="usage-kpi-value">
-                {formatTokenCompact(totals.reasoningTokens)} / {formatTokenCompact(totals.cachedWriteTokens)}
+              <div
+                className="usage-kpi-value"
+                title={`推理 ${formatTokenExact(totals.reasoningTokens)} / 缓存写入 ${formatTokenExact(totals.cachedWriteTokens)}`}
+              >
+                {formatDisplayTokens(totals.reasoningTokens)} /{' '}
+                {formatDisplayTokens(totals.cachedWriteTokens)}
               </div>
               <div className="usage-kpi-sub">
                 平均耗时 {formatDurationMs(totals.avgDurationMs)}
@@ -1011,40 +1045,61 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           <div className="usage-section-card">
             <div className="section-title">
               <span>6 项 Token 精细拆分</span>
-              <span style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-                Total = {formatTokenExact(totals.totalTokens)}
+              <span
+                style={{ fontFamily: 'var(--mono)', fontSize: 11 }}
+                title={`精确总计 ${formatTokenExact(totals.totalTokens)} Tokens`}
+              >
+                Total = {formatDisplayTokens(totals.totalTokens)}
               </span>
             </div>
             <div className="usage-six-grid">
-              <div className="usage-six-item" title="总输入 Token（含缓存读取与缓存写入）">
+              <div
+                className="usage-six-item"
+                title={`总输入 Token（含缓存读取与缓存写入）：${formatTokenExact(totals.inputTokens)}`}
+              >
                 <span>Input</span>
-                <strong>{formatTokenExact(totals.inputTokens)}</strong>
+                <strong>{formatDisplayTokens(totals.inputTokens)}</strong>
               </div>
-              <div className="usage-six-item" title="总输出 Token（含推理思考 Token）">
+              <div
+                className="usage-six-item"
+                title={`总输出 Token（含推理思考 Token）：${formatTokenExact(totals.outputTokens)}`}
+              >
                 <span>Output</span>
-                <strong>{formatTokenExact(totals.outputTokens)}</strong>
+                <strong>{formatDisplayTokens(totals.outputTokens)}</strong>
               </div>
-              <div className="usage-six-item">
+              <div
+                className="usage-six-item"
+                title={`缓存读取：${formatTokenExact(totals.cachedReadTokens)} Tokens`}
+              >
                 <span>Cache Read</span>
                 <strong style={{ color: 'var(--green)' }}>
-                  {formatTokenExact(totals.cachedReadTokens)}
+                  {formatDisplayTokens(totals.cachedReadTokens)}
                 </strong>
               </div>
-              <div className="usage-six-item">
+              <div
+                className="usage-six-item"
+                title={`缓存写入：${formatTokenExact(totals.cachedWriteTokens)} Tokens`}
+              >
                 <span>Cache Write</span>
                 <strong style={{ color: 'var(--cyan)' }}>
-                  {formatTokenExact(totals.cachedWriteTokens)}
+                  {formatDisplayTokens(totals.cachedWriteTokens)}
                 </strong>
               </div>
-              <div className="usage-six-item">
+              <div
+                className="usage-six-item"
+                title={`推理思考：${formatTokenExact(totals.reasoningTokens)} Tokens`}
+              >
                 <span>Reasoning</span>
                 <strong style={{ color: 'var(--purple)' }}>
-                  {formatTokenExact(totals.reasoningTokens)}
+                  {formatDisplayTokens(totals.reasoningTokens)}
                 </strong>
               </div>
-              <div className="usage-six-item">
+              <div
+                className="usage-six-item"
+                title={`总消耗：${formatTokenExact(totals.totalTokens)} Tokens`}
+              >
                 <span>Total</span>
-                <strong>{formatTokenExact(totals.totalTokens)}</strong>
+                <strong>{formatDisplayTokens(totals.totalTokens)}</strong>
               </div>
             </div>
             {stackedSegments.length === 0 ? (
@@ -1077,7 +1132,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             </div>
           </div>
 
-          {/* Pure CSS Flexbox Trend Bar Chart (Zero SVG Text Stretch) */}
+          {/* Trend Chart (Interactive Line Chart & Bar Chart Switcher) */}
           <div className="usage-section-card">
             <div className="usage-trend-header">
               <div className="usage-trend-title-row">
@@ -1094,18 +1149,36 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                     缓存读取 (Cache Read)
                   </span>
                 </div>
+                <div className="usage-chart-mode-toggle" role="group" aria-label="趋势图表类型">
+                  <button
+                    type="button"
+                    className={`ghost ${trendChartMode === 'line' ? 'active' : ''}`}
+                    onClick={() => setTrendChartMode('line')}
+                  >
+                    <TrendingUp size={12} />
+                    折线图
+                  </button>
+                  <button
+                    type="button"
+                    className={`ghost ${trendChartMode === 'bar' ? 'active' : ''}`}
+                    onClick={() => setTrendChartMode('bar')}
+                  >
+                    <BarChart3 size={12} />
+                    柱状图
+                  </button>
+                </div>
               </div>
               <span
                 className="usage-trend-detail"
                 title={
                   hoveredBucket
                     ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存读取 ${formatTokenExact(hoveredBucket.cachedReadTokens)} (${formatPercent(hoveredBucket.cacheHitRate, 1)})`
-                    : `共 ${trend.length} 个时间桶（悬停查看明细，点击柱子下钻对应日期）`
+                    : `共 ${trend.length} 个时间桶（悬停查看明细，点击数据点下钻对应日期）`
                 }
               >
                 {hoveredBucket
-                  ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存命中 ${formatPercent(hoveredBucket.cacheHitRate, 1)}`
-                  : `共 ${trend.length} 个时间桶（悬停或聚焦查看明细，点击柱子按${granularity === 'week' ? '周' : '日'}下钻）`}
+                  ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatDisplayTokens(hoveredBucket.totalTokens)} · 缓存读取 ${formatDisplayTokens(hoveredBucket.cachedReadTokens)} (${formatPercent(hoveredBucket.cacheHitRate, 1)})`
+                  : `共 ${trend.length} 个时间桶（悬停或聚焦查看明细，点击${trendChartMode === 'line' ? '数据点' : '柱子'}按${granularity === 'week' ? '周' : '日'}下钻）`}
               </span>
             </div>
             {trendChart.bars.length === 0 ? (
@@ -1117,6 +1190,14 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                   </button>
                 )}
               </div>
+            ) : trendChartMode === 'line' ? (
+              <UsageTrendLineChart
+                trend={trend}
+                hoveredBucket={hoveredBucket}
+                formatTokens={formatDisplayTokens}
+                onHoverBucket={setHoveredBucket}
+                onDrillBucket={handleDrillTrendBucket}
+              />
             ) : (
               <div className="usage-chart-wrap">
                 <div className="usage-bar-chart" role="img" aria-label="Token 消耗趋势柱状图">
@@ -1253,12 +1334,20 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         >
                           <td>{row.projectName}</td>
                           <td>{row.turnCount}</td>
-                          <td>{formatTokenExact(row.inputTokens)}</td>
-                          <td>{formatTokenExact(row.outputTokens)}</td>
-                          <td>{formatTokenExact(row.cachedReadTokens)}</td>
-                          <td>{formatTokenExact(row.reasoningTokens)}</td>
-                          <td>
-                            <strong>{formatTokenExact(row.totalTokens)}</strong>
+                          <td title={formatTokenExact(row.inputTokens)}>
+                            {formatDisplayTokens(row.inputTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.outputTokens)}>
+                            {formatDisplayTokens(row.outputTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.cachedReadTokens)}>
+                            {formatDisplayTokens(row.cachedReadTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.reasoningTokens)}>
+                            {formatDisplayTokens(row.reasoningTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.totalTokens)}>
+                            <strong>{formatDisplayTokens(row.totalTokens)}</strong>
                           </td>
                           <td>{formatPercent(row.cacheHitRate, 1)}</td>
                           <td>{formatDurationMs(row.avgDurationMs)}</td>
@@ -1318,12 +1407,20 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                           </td>
                           <td className="usage-mono">{row.model}</td>
                           <td>{row.turnCount}</td>
-                          <td>{formatTokenExact(row.inputTokens)}</td>
-                          <td>{formatTokenExact(row.outputTokens)}</td>
-                          <td>{formatTokenExact(row.cachedReadTokens)}</td>
-                          <td>{formatTokenExact(row.reasoningTokens)}</td>
-                          <td>
-                            <strong>{formatTokenExact(row.totalTokens)}</strong>
+                          <td title={formatTokenExact(row.inputTokens)}>
+                            {formatDisplayTokens(row.inputTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.outputTokens)}>
+                            {formatDisplayTokens(row.outputTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.cachedReadTokens)}>
+                            {formatDisplayTokens(row.cachedReadTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.reasoningTokens)}>
+                            {formatDisplayTokens(row.reasoningTokens)}
+                          </td>
+                          <td title={formatTokenExact(row.totalTokens)}>
+                            <strong>{formatDisplayTokens(row.totalTokens)}</strong>
                           </td>
                           <td>{formatPercent(row.cacheHitRate, 1)}</td>
                           <td>{formatDurationMs(row.avgDurationMs)}</td>
@@ -1382,8 +1479,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                             <span className="usage-mono">{row.model ?? 'default'}</span>
                           </td>
                           <td>{row.turnCount}</td>
-                          <td>
-                            <strong>{formatTokenExact(row.totalTokens)}</strong>
+                          <td title={formatTokenExact(row.totalTokens)}>
+                            <strong>{formatDisplayTokens(row.totalTokens)}</strong>
                           </td>
                           <td>{formatPercent(row.cacheHitRate, 1)}</td>
                           <td className="usage-mono">{formatTimestampShort(row.lastUsedAt)}</td>
@@ -1441,13 +1538,21 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                               </span>
                               <span className="usage-mono">{rec.model ?? 'default'}</span>
                             </td>
-                            <td>{formatTokenExact(rec.inputTokens)}</td>
-                            <td>{formatTokenExact(rec.outputTokens)}</td>
-                            <td>
-                              {formatTokenExact(rec.cachedReadTokens)} /{' '}
-                              {formatTokenExact(rec.cachedWriteTokens)}
+                            <td title={formatTokenExact(rec.inputTokens)}>
+                              {formatDisplayTokens(rec.inputTokens)}
                             </td>
-                            <td>{formatTokenExact(rec.reasoningTokens)}</td>
+                            <td title={formatTokenExact(rec.outputTokens)}>
+                              {formatDisplayTokens(rec.outputTokens)}
+                            </td>
+                            <td
+                              title={`缓存读取 ${formatTokenExact(rec.cachedReadTokens)} / 缓存写入 ${formatTokenExact(rec.cachedWriteTokens)}`}
+                            >
+                              {formatDisplayTokens(rec.cachedReadTokens)} /{' '}
+                              {formatDisplayTokens(rec.cachedWriteTokens)}
+                            </td>
+                            <td title={formatTokenExact(rec.reasoningTokens)}>
+                              {formatDisplayTokens(rec.reasoningTokens)}
+                            </td>
                             <td
                               className="usage-mono"
                               title={
@@ -1458,8 +1563,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                             >
                               {formatContextUsageCell(rec.contextUsed, rec.contextWindow)}
                             </td>
-                            <td>
-                              <strong>{formatTokenExact(rec.totalTokens)}</strong>
+                            <td title={formatTokenExact(rec.totalTokens)}>
+                              <strong>{formatDisplayTokens(rec.totalTokens)}</strong>
                             </td>
                             <td>{formatDurationMs(rec.durationMs)}</td>
                           </tr>

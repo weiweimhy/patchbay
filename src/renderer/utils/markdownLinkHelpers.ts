@@ -283,7 +283,7 @@ export function resolveRelativeMarkdownHref(
   for (const seg of normalizedHref.split('/')) {
     if (!seg || seg === '.') continue
     if (seg === '..') {
-      if (stack.length === 0) {
+      if (stack.length === 0 || stack[stack.length - 1] === '..') {
         return null
       }
       stack.pop()
@@ -291,7 +291,7 @@ export function resolveRelativeMarkdownHref(
       stack.push(seg)
     }
   }
-  if (stack.length === 0) return null
+  if (stack.length === 0 || stack.every((seg) => seg === '..')) return null
   return {
     resolvedHref: `${stack.join('/')}${lineSuffix}${hashSuffix}`,
     explicitRelative

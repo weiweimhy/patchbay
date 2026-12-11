@@ -461,19 +461,18 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
     expect(workbenchSource.match(/key="workbench-body"/g)?.length).toBeGreaterThanOrEqual(2)
     expect(workbenchSource.match(/\{pluginDockKeepAliveSlot\}/g)?.length).toBeGreaterThanOrEqual(2)
 
-    // Detached workbench filters out plugins tab and hides host-only Hub entries
+    // Detached workbench filters out plugins & activity tabs and hides host-only Hub entries
     expect(workbenchSource).toContain("(!isDetachedWindow || t.kind !== 'plugins')")
     expect(workbenchSource).toContain("isDetachedWindow && rawActiveTab?.kind === 'plugins'")
+    expect(workbenchSource).toContain("isDetachedWindow && activeTabId === 'builtin:activity'")
     expect(workbenchSource).toContain('key={selectedProject.id}')
     expect(workbenchSource).toContain('isDetachedWindow={isDetachedWindow}')
     expect(hubSource).toContain('isDetachedWindow?: boolean')
     expect(hubSource).toContain('{!isDetachedWindow && subagents.length > 0 && (')
 
-    // Hub subagent polling must not depend on subagentState?.snapshot reference churn
-    expect(hubSource).toContain(
-      '[isDetachedWindow, scopedSessionId, scopedSession?.status, setSubagentSnapshot]'
-    )
-    expect(hubSource).not.toContain('setSubagentSnapshot, subagentState?.snapshot')
+    // Subagent polling is centralized in SessionSubagentPoller (never duplicated in WorkbenchHubView)
+    expect(hubSource).not.toContain('getSessionSubagents')
+    expect(appSource).toContain('<SessionSubagentPoller />')
 
     // TitleBar & App.tsx align plugin toggle with RightWorkbench's selectedProjectId priority
     expect(titleBarSource).toContain(

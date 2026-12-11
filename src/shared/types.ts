@@ -496,6 +496,8 @@ export interface RecentProjectEntry {
   lastOpenedAt: number
 }
 
+export type ColorMode = 'dark' | 'light' | 'system'
+
 export type AccentThemeId = 'cobalt' | 'emerald' | 'violet' | 'amber'
 
 export type UiDensity = 'comfortable' | 'compact'
@@ -503,6 +505,7 @@ export type UiDensity = 'comfortable' | 'compact'
 export type TerminalShellPreset = 'auto' | 'powershell' | 'pwsh' | 'cmd' | 'git-bash'
 
 export interface AppearanceSettings {
+  colorMode?: ColorMode
   accentTheme: AccentThemeId
   uiDensity: UiDensity
   chatFontSize: number

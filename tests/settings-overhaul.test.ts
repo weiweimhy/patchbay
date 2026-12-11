@@ -22,8 +22,11 @@ import {
   SETTINGS_SEARCH_CATALOG,
   buildSettingsDraftFromSettings,
   getDirtySettingsAreas,
+  getDirtySettingsTabs,
   isSettingsDraftDirty,
+  resolveEffectiveColorMode,
   searchSettingsCatalog,
+  toggleEffectiveColorMode,
   validateCacheMaxDiskGbInput,
   validateTtlDaysInput
 } from '@renderer/utils/settingsHelpers'
@@ -49,12 +52,14 @@ describe('Settings overhaul: core persistence, sanitization & backup fidelity', 
     expect(sanitizeAppearanceSettings(undefined)).toEqual(DEFAULT_APPEARANCE_SETTINGS)
     expect(
       sanitizeAppearanceSettings({
+        colorMode: 'invalid' as unknown as 'dark',
         accentTheme: 'invalid' as AccentThemeId,
         uiDensity: 'wide' as UiDensity,
         chatFontSize: 99,
         codeFontSize: 8
       })
     ).toEqual({
+      colorMode: 'dark',
       accentTheme: 'cobalt',
       uiDensity: 'comfortable',
       chatFontSize: 16,
@@ -63,17 +68,25 @@ describe('Settings overhaul: core persistence, sanitization & backup fidelity', 
 
     expect(
       sanitizeAppearanceSettings({
+        colorMode: 'light',
         accentTheme: 'emerald',
         uiDensity: 'compact',
         chatFontSize: 14,
         codeFontSize: 13.4
       })
     ).toEqual({
+      colorMode: 'light',
       accentTheme: 'emerald',
       uiDensity: 'compact',
       chatFontSize: 14,
       codeFontSize: 13.5
     })
+
+    expect(
+      sanitizeAppearanceSettings({
+        colorMode: 'system'
+      }).colorMode
+    ).toBe('system')
 
     expect(sanitizeChatBehaviorSettings(undefined)).toEqual(DEFAULT_CHAT_BEHAVIOR_SETTINGS)
     expect(
@@ -211,6 +224,33 @@ describe('Settings overhaul: TerminalManager shell presets & Cursor IDE shim res
 })
 
 describe('Settings overhaul: helpers dirty check, TTL validation, search & shortcuts', () => {
+  it('tracks per-tab dirty indicators and resolves/toggles effective color modes cleanly', () => {
+    const base = buildSettingsDraftFromSettings(DEFAULT_SETTINGS)
+    expect(getDirtySettingsTabs(base, { ...base }, false).size).toBe(0)
+
+    const dirtyTabs = getDirtySettingsTabs(
+      base,
+      {
+        ...base,
+        colorMode: 'light',
+        maxTokens: '1000000',
+        ttlMaxDiskGb: '4'
+      },
+      true
+    )
+    expect([...dirtyTabs].sort()).toEqual(['cache', 'context', 'general', 'remote'])
+
+    expect(resolveEffectiveColorMode('dark', true)).toBe('dark')
+    expect(resolveEffectiveColorMode('light', false)).toBe('light')
+    expect(resolveEffectiveColorMode('system', true)).toBe('light')
+    expect(resolveEffectiveColorMode('system', false)).toBe('dark')
+
+    expect(toggleEffectiveColorMode('dark')).toBe('light')
+    expect(toggleEffectiveColorMode('light')).toBe('dark')
+    expect(toggleEffectiveColorMode('system', true)).toBe('dark')
+    expect(toggleEffectiveColorMode('system', false)).toBe('light')
+  })
+
   it('detects dirty changes for appearance, chatBehavior, workbench & TTL without triggering CLI/IDE probes', () => {
     const base = buildSettingsDraftFromSettings(DEFAULT_SETTINGS)
     expect(isSettingsDraftDirty(base, { ...base })).toBe(false)

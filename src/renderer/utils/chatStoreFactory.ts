@@ -26,6 +26,11 @@ import type {
 import { clampRendererToolText, TOOL_OUTPUT_HARD_CAP_CHARS } from './outputTrim'
 import { findActivePendingQuestions } from './agentQuestionHelpers'
 import {
+  deriveSessionBackgroundTasks,
+  type SessionBackgroundTask,
+  type ToolTimingRecord
+} from './backgroundTaskHelpers'
+import {
   appendStreamTokenDelta,
   applyReportedUsageToLiveSpeed,
   createLiveTokenSpeedSample,
@@ -80,6 +85,28 @@ const PENDING_QUESTION_AFFECTING_EVENTS = new Set<EventEnvelope['event']['type']
   'turn.completed',
   'error'
 ])
+
+const BACKGROUND_TASK_AFFECTING_EVENTS = new Set<EventEnvelope['event']['type']>([
+  'tool.call',
+  'turn.started',
+  'turn.steered',
+  'turn.completed',
+  'error'
+])
+
+function updateBackgroundTasksMap(
+  prev: Record<string, SessionBackgroundTask[]>,
+  sessionId: string,
+  nextTasks: SessionBackgroundTask[]
+): Record<string, SessionBackgroundTask[]> {
+  if (nextTasks.length === 0) {
+    if (!(sessionId in prev)) return prev
+    const next = { ...prev }
+    delete next[sessionId]
+    return next
+  }
+  return { ...prev, [sessionId]: nextTasks }
+}
 
 const MAX_STREAMING_WARNINGS = 100
 const MAX_TOOL_ARGS_CHARS = 4096
@@ -172,6 +199,7 @@ export interface ChatState {
   rateLimitBySession: Record<string, RateLimitInfo | undefined>
   approvalsBySession: Record<string, PendingApproval[]>
   pendingQuestionBySession: Record<string, boolean>
+  backgroundTasksBySession: Record<string, SessionBackgroundTask[]>
   lastSeqBySession: Record<string, number>
   sendingBySession: Record<string, boolean>
   turnStartedAtBySession: Record<string, number | undefined>
@@ -282,6 +310,50 @@ export function createChatStore(deps: ChatStoreDeps) {
   const messageCacheOrder = new Set<string>()
   const engineModelRequests = new Map<EngineId, Promise<ModelOption[]>>()
   const localSendErrorBySession = new Set<string>()
+  const toolTimingBySession = new Map<string, Record<string, ToolTimingRecord>>()
+
+  const recordToolTiming = (
+    sessionId: string,
+    callId: string,
+    status: ChatToolCallItem['status'],
+    eventTs: number
+  ): void => {
+    let map = toolTimingBySession.get(sessionId)
+    if (!map) {
+      map = {}
+      toolTimingBySession.set(sessionId, map)
+    }
+    const existing = map[callId]
+    if (!existing) {
+      map[callId] = {
+        startedAt: eventTs,
+        updatedAt: eventTs,
+        ...(status === 'done' || status === 'error' ? { completedAt: eventTs } : {})
+      }
+    } else {
+      map[callId] = {
+        startedAt: existing.startedAt,
+        updatedAt: Math.max(existing.updatedAt, eventTs),
+        completedAt:
+          status === 'done' || status === 'error'
+            ? existing.completedAt ?? eventTs
+            : undefined
+      }
+    }
+  }
+
+  const recomputeSessionBackgroundTasks = (
+    sessionId: string,
+    messages: ChatMessage[] | undefined,
+    stream: StreamingTurnState | undefined,
+    isSessionRunning: boolean
+  ): SessionBackgroundTask[] =>
+    deriveSessionBackgroundTasks({
+      messages,
+      streamingToolCalls: stream?.toolCalls,
+      toolTimingByCallId: toolTimingBySession.get(sessionId),
+      isSessionRunning
+    })
   let generation = 0
 
   const bumpApprovalVersion = (sessionId: string) => {
@@ -356,6 +428,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     rateLimitBySession: {},
     approvalsBySession: {},
     pendingQuestionBySession: {},
+    backgroundTasksBySession: {},
     lastSeqBySession: {},
     sendingBySession: {},
     turnStartedAtBySession: {},
@@ -407,6 +480,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         loadSeqBySession.delete(id)
         messageCacheOrder.delete(id)
         localSendErrorBySession.delete(id)
+        toolTimingBySession.delete(id)
       }
       set((state) => ({
         messagesBySession: removeSessionKeys(state.messagesBySession, toRemove),
@@ -417,6 +491,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         rateLimitBySession: removeSessionKeys(state.rateLimitBySession, toRemove),
         approvalsBySession: removeSessionKeys(state.approvalsBySession, toRemove),
         pendingQuestionBySession: removeSessionKeys(state.pendingQuestionBySession, toRemove),
+        backgroundTasksBySession: removeSessionKeys(state.backgroundTasksBySession, toRemove),
         lastSeqBySession: removeSessionKeys(state.lastSeqBySession, toRemove),
         sendingBySession: removeSessionKeys(state.sendingBySession, toRemove),
         turnStartedAtBySession: removeSessionKeys(state.turnStartedAtBySession, toRemove),
@@ -454,6 +529,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       collect(state.rateLimitBySession)
       collect(state.approvalsBySession)
       collect(state.pendingQuestionBySession)
+      collect(state.backgroundTasksBySession)
       collect(state.lastSeqBySession)
       collect(state.sendingBySession)
       collect(state.turnStartedAtBySession)
@@ -476,6 +552,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       for (const key of loadSeqBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of messageCacheOrder) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of localSendErrorBySession) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of toolTimingBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       if (candidates.size > 0) {
         get().evictSessions(candidates)
       }
@@ -491,6 +568,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       messageCacheOrder.clear()
       engineModelRequests.clear()
       localSendErrorBySession.clear()
+      toolTimingBySession.clear()
       set({
         messagesBySession: {},
         streamingBySession: {},
@@ -502,6 +580,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         rateLimitBySession: {},
         approvalsBySession: {},
         pendingQuestionBySession: {},
+        backgroundTasksBySession: {},
         lastSeqBySession: {},
         sendingBySession: {},
         turnStartedAtBySession: {},
@@ -617,9 +696,20 @@ export function createChatStore(deps: ChatStoreDeps) {
             Boolean(state.sendingBySession[sessionId])
           )
         )
+        const nextBackgroundTasksBySession = updateBackgroundTasksMap(
+          state.backgroundTasksBySession,
+          sessionId,
+          recomputeSessionBackgroundTasks(
+            sessionId,
+            nextMessagesBySession[sessionId],
+            state.streamingBySession[sessionId],
+            Boolean(state.sendingBySession[sessionId])
+          )
+        )
         return {
           messagesBySession: nextMessagesBySession,
           pendingQuestionBySession: nextPendingQuestionBySession,
+          backgroundTasksBySession: nextBackgroundTasksBySession,
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
           rateLimitBySession: { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit },
           approvalsBySession: approvalsStale
@@ -701,9 +791,20 @@ export function createChatStore(deps: ChatStoreDeps) {
           sessionId,
           computeSessionPendingQuestion(nextMessagesBySession[sessionId], undefined, isLiveStreamingTurn)
         )
+        const nextBackgroundTasksBySession = updateBackgroundTasksMap(
+          state.backgroundTasksBySession,
+          sessionId,
+          recomputeSessionBackgroundTasks(
+            sessionId,
+            nextMessagesBySession[sessionId],
+            undefined,
+            isLiveStreamingTurn
+          )
+        )
         return {
           sendingBySession: { ...state.sendingBySession, [sessionId]: isLiveStreamingTurn },
           pendingQuestionBySession: nextPendingQuestionBySession,
+          backgroundTasksBySession: nextBackgroundTasksBySession,
           compactingBySession: { ...state.compactingBySession, [sessionId]: false },
           turnStartedAtBySession: {
             ...state.turnStartedAtBySession,
@@ -1042,6 +1143,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           }
           case 'tool.call': {
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
+            recordToolTiming(sessionId, event.callId, event.status, eventTs)
             const nextTools = [...currentStream.toolCalls]
             const idx = nextTools.findIndex((t) => t.callId === event.callId)
             const prevAutoReview = idx >= 0 ? nextTools[idx]?.autoReview : undefined
@@ -1278,6 +1380,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         let state = initialState
         let changed = false
         let pendingQuestionDirtySessions: Set<string> | null = null
+        let backgroundTaskDirtySessions: Set<string> | null = null
         for (const envelope of envelopes) {
           const prevSeq = state.lastSeqBySession[envelope.sessionId] ?? 0
           if (envelope.seq <= prevSeq) continue
@@ -1287,6 +1390,10 @@ export function createChatStore(deps: ChatStoreDeps) {
           if (PENDING_QUESTION_AFFECTING_EVENTS.has(envelope.event.type)) {
             if (!pendingQuestionDirtySessions) pendingQuestionDirtySessions = new Set()
             pendingQuestionDirtySessions.add(envelope.sessionId)
+          }
+          if (BACKGROUND_TASK_AFFECTING_EVENTS.has(envelope.event.type)) {
+            if (!backgroundTaskDirtySessions) backgroundTaskDirtySessions = new Set()
+            backgroundTaskDirtySessions.add(envelope.sessionId)
           }
         }
         if (pendingQuestionDirtySessions) {
@@ -1304,6 +1411,24 @@ export function createChatStore(deps: ChatStoreDeps) {
           }
           if (nextPending !== state.pendingQuestionBySession) {
             state = { ...state, pendingQuestionBySession: nextPending }
+          }
+        }
+        if (backgroundTaskDirtySessions) {
+          let nextBackground = state.backgroundTasksBySession
+          for (const sid of backgroundTaskDirtySessions) {
+            nextBackground = updateBackgroundTasksMap(
+              nextBackground,
+              sid,
+              recomputeSessionBackgroundTasks(
+                sid,
+                state.messagesBySession[sid],
+                state.streamingBySession[sid],
+                Boolean(state.sendingBySession[sid])
+              )
+            )
+          }
+          if (nextBackground !== state.backgroundTasksBySession) {
+            state = { ...state, backgroundTasksBySession: nextBackground }
           }
         }
         return changed ? state : initialState
@@ -1364,6 +1489,16 @@ export function createChatStore(deps: ChatStoreDeps) {
           input.sessionId,
           computeSessionPendingQuestion(nextMessagesForSession, nextStreamForSession, true)
         )
+        const nextBackgroundTasksBySession = updateBackgroundTasksMap(
+          state.backgroundTasksBySession,
+          input.sessionId,
+          recomputeSessionBackgroundTasks(
+            input.sessionId,
+            nextMessagesForSession,
+            nextStreamForSession,
+            true
+          )
+        )
         return {
           messagesBySession: touchMessageLru(
             {
@@ -1374,6 +1509,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             state
           ),
           pendingQuestionBySession: nextPendingQuestionBySession,
+          backgroundTasksBySession: nextBackgroundTasksBySession,
           sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
           turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: sentAt },
           liveSpeedBySession: {
@@ -1404,32 +1540,51 @@ export function createChatStore(deps: ChatStoreDeps) {
       } catch (err) {
         if (generation !== request) return false
         localSendErrorBySession.add(input.sessionId)
-        set((state) => ({
-          messagesBySession: {
-            ...state.messagesBySession,
-            [input.sessionId]:
-              rewindFromMessageId || retryMessageId
-                ? previousMessages
-                : (state.messagesBySession[input.sessionId] ?? []).filter(
-                    (m) => m.id !== optimisticId
-                  )
-          },
-          ...(rewindFromMessageId
-            ? {
-                liveUsageBySession: {
-                  ...state.liveUsageBySession,
-                  [input.sessionId]: previousLiveUsage
+        set((state) => {
+          const restoredMessages =
+            rewindFromMessageId || retryMessageId
+              ? previousMessages
+              : (state.messagesBySession[input.sessionId] ?? []).filter(
+                  (m) => m.id !== optimisticId
+                )
+          const currentStream = state.streamingBySession[input.sessionId]
+          return {
+            messagesBySession: {
+              ...state.messagesBySession,
+              [input.sessionId]: restoredMessages
+            },
+            pendingQuestionBySession: updatePendingQuestionMap(
+              state.pendingQuestionBySession,
+              input.sessionId,
+              computeSessionPendingQuestion(restoredMessages, currentStream, false)
+            ),
+            backgroundTasksBySession: updateBackgroundTasksMap(
+              state.backgroundTasksBySession,
+              input.sessionId,
+              recomputeSessionBackgroundTasks(
+                input.sessionId,
+                restoredMessages,
+                currentStream,
+                false
+              )
+            ),
+            ...(rewindFromMessageId
+              ? {
+                  liveUsageBySession: {
+                    ...state.liveUsageBySession,
+                    [input.sessionId]: previousLiveUsage
+                  }
                 }
-              }
-            : {}),
-          sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },
-          turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: undefined },
-          liveSpeedBySession: { ...state.liveSpeedBySession, [input.sessionId]: undefined },
-          errorBySession: {
-            ...state.errorBySession,
-            [input.sessionId]: err instanceof Error ? err.message : String(err)
+              : {}),
+            sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },
+            turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: undefined },
+            liveSpeedBySession: { ...state.liveSpeedBySession, [input.sessionId]: undefined },
+            errorBySession: {
+              ...state.errorBySession,
+              [input.sessionId]: err instanceof Error ? err.message : String(err)
+            }
           }
-        }))
+        })
         return false
       }
       if (generation === request) await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
@@ -1532,6 +1687,16 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.pendingQuestionBySession,
           sessionId,
           computeSessionPendingQuestion(state.messagesBySession[sessionId], undefined, false)
+        ),
+        backgroundTasksBySession: updateBackgroundTasksMap(
+          state.backgroundTasksBySession,
+          sessionId,
+          recomputeSessionBackgroundTasks(
+            sessionId,
+            state.messagesBySession[sessionId],
+            undefined,
+            false
+          )
         )
       }))
       await refreshWorkspace()
@@ -1559,6 +1724,16 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.pendingQuestionBySession,
           sessionId,
           computeSessionPendingQuestion(state.messagesBySession[sessionId], undefined, false)
+        ),
+        backgroundTasksBySession: updateBackgroundTasksMap(
+          state.backgroundTasksBySession,
+          sessionId,
+          recomputeSessionBackgroundTasks(
+            sessionId,
+            state.messagesBySession[sessionId],
+            undefined,
+            false
+          )
         )
       }))
       await refreshWorkspace()

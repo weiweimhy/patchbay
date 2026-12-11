@@ -38,7 +38,6 @@ import {
 } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
 import { getOriginalDoc, originalDocChangeEffect, unifiedMergeView } from '@codemirror/merge'
-import { oneDark } from '@codemirror/theme-one-dark'
 import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
 import type {
   DiffBaselineSource,
@@ -51,10 +50,13 @@ import { confirmAction } from '../stores/dialogStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import {
+  editorColorThemeFor,
   findTextMatchesInDoc,
+  getCurrentDomTheme,
   languageExtensionFor,
   normalizeDocNewlines,
   obsidianEditorTheme,
+  observeDomTheme,
   parseLineJumpInput,
   readOnlySearchHighlightField,
   setReadOnlySearchHighlightsEffect,
@@ -872,6 +874,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     const langCompartment = new Compartment()
     const wrapCompartment = new Compartment()
     const mergeCompartment = new Compartment()
+    const themeCompartment = new Compartment()
     languageCompartmentRef.current = langCompartment
     wrapCompartmentRef.current = wrapCompartment
     mergeCompartmentRef.current = mergeCompartment
@@ -882,7 +885,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
       doc: normalizeDocNewlines(initial.diskContent),
       extensions: [
         lineNumbers(),
-        oneDark,
+        themeCompartment.of(editorColorThemeFor(getCurrentDomTheme())),
         obsidianEditorTheme,
         langCompartment.of(languageExtensionFor(initial.relPath)),
         wrapCompartment.of(initial.lineWrap ? EditorView.lineWrapping : []),
@@ -949,7 +952,14 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     }
     scrollDom.addEventListener('scroll', handleScroll, { passive: true })
 
+    const unobserveTheme = observeDomTheme((nextTheme) => {
+      editorView.dispatch({
+        effects: themeCompartment.reconfigure(editorColorThemeFor(nextTheme))
+      })
+    })
+
     return () => {
+      unobserveTheme()
       window.cancelAnimationFrame(restoreRaf)
       cancelPendingScrollRestore()
       if (scrollRaf !== null) {

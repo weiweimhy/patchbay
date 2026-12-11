@@ -11,6 +11,7 @@ import type {
   AutoCompactOverride,
   CacheCategoryUsage,
   CacheStats,
+  ColorMode,
   DesktopCloseBehavior,
   ExternalIdePresetId,
   PatchbaySettings,
@@ -58,6 +59,7 @@ export interface SettingsDraftSnapshot {
   watchdogEnabled: boolean
   watchdogStallSeconds: string
   confirmBeforeDeleteSession: boolean
+  colorMode: ColorMode
   accentTheme: AccentThemeId
   uiDensity: UiDensity
   chatFontSize: number
@@ -207,6 +209,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     watchdogEnabled: watchdog?.enabled ?? true,
     watchdogStallSeconds: String(watchdog?.stallThresholdSeconds ?? 90),
     confirmBeforeDeleteSession: settings.confirmBeforeDeleteSession !== false,
+    colorMode: appearance?.colorMode ?? 'dark',
     accentTheme: appearance?.accentTheme ?? 'cobalt',
     uiDensity: appearance?.uiDensity ?? 'comfortable',
     chatFontSize: appearance?.chatFontSize ?? 14,
@@ -272,6 +275,7 @@ export function getDirtySettingsAreas(
     baseline.watchdogEnabled !== current.watchdogEnabled ||
     baseline.watchdogStallSeconds.trim() !== current.watchdogStallSeconds.trim() ||
     baseline.confirmBeforeDeleteSession !== current.confirmBeforeDeleteSession ||
+    baseline.colorMode !== current.colorMode ||
     baseline.accentTheme !== current.accentTheme ||
     baseline.uiDensity !== current.uiDensity ||
     baseline.chatFontSize !== current.chatFontSize ||
@@ -304,6 +308,91 @@ export function getDirtySettingsAreas(
     canonicalizeJsonString(baseline.overridesText) !== canonicalizeJsonString(current.overridesText)
 
   return { defaultsChanged, svnChanged, ideChanged, contextChanged }
+}
+
+export function getDirtySettingsTabs(
+  baseline: SettingsDraftSnapshot,
+  current: SettingsDraftSnapshot,
+  remoteGatewayDirty = false
+): Set<SettingsTabId> {
+  const dirty = new Set<SettingsTabId>()
+
+  if (
+    baseline.colorMode !== current.colorMode ||
+    baseline.accentTheme !== current.accentTheme ||
+    baseline.uiDensity !== current.uiDensity ||
+    baseline.chatFontSize !== current.chatFontSize ||
+    baseline.codeFontSize !== current.codeFontSize ||
+    baseline.sendOnEnter !== current.sendOnEnter ||
+    baseline.defaultExpandThinking !== current.defaultExpandThinking ||
+    baseline.defaultExpandTools !== current.defaultExpandTools ||
+    baseline.autoTagNewSessions !== current.autoTagNewSessions ||
+    baseline.confirmBeforeDeleteSession !== current.confirmBeforeDeleteSession ||
+    baseline.closeBehavior !== current.closeBehavior ||
+    baseline.trayEnabled !== current.trayEnabled ||
+    baseline.notifEnabled !== current.notifEnabled ||
+    baseline.notifOnApproval !== current.notifOnApproval ||
+    baseline.notifOnCompleted !== current.notifOnCompleted ||
+    baseline.notifOnError !== current.notifOnError ||
+    baseline.notifSoundEnabled !== current.notifSoundEnabled ||
+    baseline.notifDnd !== current.notifDnd
+  ) {
+    dirty.add('general')
+  }
+
+  if (!areShortcutSettingsEqual(baseline.shortcuts, current.shortcuts)) {
+    dirty.add('shortcuts')
+  }
+
+  if (
+    baseline.defaultEngine !== current.defaultEngine ||
+    baseline.defaultModel.trim() !== current.defaultModel.trim() ||
+    baseline.defaultMode !== current.defaultMode ||
+    baseline.watchdogEnabled !== current.watchdogEnabled ||
+    baseline.watchdogStallSeconds.trim() !== current.watchdogStallSeconds.trim()
+  ) {
+    dirty.add('agent')
+  }
+
+  const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
+  const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
+  if (
+    baseline.diffLineWrap !== current.diffLineWrap ||
+    baseline.diffCollapseUnchanged !== current.diffCollapseUnchanged ||
+    baseline.terminalShell !== current.terminalShell ||
+    baseline.terminalFontSize !== current.terminalFontSize ||
+    baseline.svnPath.trim() !== current.svnPath.trim() ||
+    baseline.idePreset !== current.idePreset ||
+    baseline.ideExecutablePath.trim() !== current.ideExecutablePath.trim() ||
+    baseArgs !== curArgs
+  ) {
+    dirty.add('workbench')
+  }
+
+  if (
+    baseline.compactEnabled !== current.compactEnabled ||
+    baseline.maxTokens.trim() !== current.maxTokens.trim() ||
+    baseline.contextRatio.trim() !== current.contextRatio.trim() ||
+    canonicalizeJsonString(baseline.overridesText) !== canonicalizeJsonString(current.overridesText)
+  ) {
+    dirty.add('context')
+  }
+
+  if (
+    baseline.ttlTmpAndTrashDays.trim() !== current.ttlTmpAndTrashDays.trim() ||
+    baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
+    baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
+    baseline.ttlCheckpointsAndHandoffDays.trim() !== current.ttlCheckpointsAndHandoffDays.trim() ||
+    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim()
+  ) {
+    dirty.add('cache')
+  }
+
+  if (remoteGatewayDirty) {
+    dirty.add('remote')
+  }
+
+  return dirty
 }
 
 export function isSettingsDraftDirty(
@@ -819,6 +908,35 @@ export function validateCacheMaxDiskGbInput(raw: string): {
   }
 }
 
+export function resolveEffectiveColorMode(
+  colorMode: ColorMode | undefined,
+  systemPrefersLight?: boolean
+): 'dark' | 'light' {
+  if (colorMode === 'light') return 'light'
+  if (colorMode === 'system') {
+    if (typeof systemPrefersLight === 'boolean') {
+      return systemPrefersLight ? 'light' : 'dark'
+    }
+    const win = (
+      globalThis as unknown as {
+        window?: { matchMedia?: (query: string) => { matches: boolean } }
+      }
+    ).window
+    if (win && typeof win.matchMedia === 'function') {
+      return win.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+    }
+    return 'dark'
+  }
+  return 'dark'
+}
+
+export function toggleEffectiveColorMode(
+  colorMode: ColorMode | undefined,
+  systemPrefersLight?: boolean
+): 'dark' | 'light' {
+  return resolveEffectiveColorMode(colorMode, systemPrefersLight) === 'light' ? 'dark' : 'light'
+}
+
 export interface AccentThemeOption {
   id: AccentThemeId
   label: string
@@ -864,8 +982,8 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     tabLabel: '常规与外观',
     sectionId: 'section-appearance',
     title: '外观、主题色与排版',
-    description: '强调主题色、界面紧凑度、对话字号与代码/Diff 字号',
-    keywords: ['theme', 'accent', 'density', 'font', 'size', '外观', '主题', '强调色', '紧凑', '字体', '字号', '缩放', '排版']
+    description: '深色/浅色/跟随系统外观模式、强调主题色、界面紧凑度、对话字号与代码/Diff 字号',
+    keywords: ['theme', 'light', 'dark', 'system', 'color', 'accent', 'density', 'font', 'size', '外观', '亮色', '浅色', '深色', '跟随系统', '主题', '强调色', '紧凑', '字体', '字号', '缩放', '排版']
   },
   {
     id: 'chat-interaction',
