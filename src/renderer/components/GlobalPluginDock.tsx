@@ -1136,7 +1136,17 @@ const PluginManageModal: React.FC<PluginManageModalProps> = ({
  * - Active plugins stay mounted in stable `plugin.id` order (even when icons are reordered).
  * - Hibernating or disabling a plugin immediately unmounts its <webview> DOM node to free Guest memory.
  */
-export const GlobalPluginDock: React.FC = React.memo(() => {
+export interface GlobalPluginDockProps {
+  /** When true, renders embedded inside RightWorkbench without far-right rail or external resizer. */
+  embedded?: boolean
+  /** Visibility hint in embedded mode so <webview> slots stay mounted without visible overlap. */
+  visible?: boolean
+}
+
+export const GlobalPluginDock: React.FC<GlobalPluginDockProps> = React.memo(({
+  embedded = false,
+  visible = true
+}) => {
   const caps = useRemoteCapabilities()
   const isRemoteRestricted = !caps.canUseLocalPluginWebview
   const plugins = usePluginDockStore((s) => s.plugins)
@@ -1307,7 +1317,11 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     ? derivePluginRailIndicator(activeState?.status, activeWebviewStatus)
     : 'hibernated'
   const activeCount = isRemoteRestricted ? 0 : mountedEntries.length
-  const isExpanded = isRemoteRestricted ? remoteExpanded : !dockSettings.collapsed
+  const isExpanded = embedded
+    ? visible
+    : isRemoteRestricted
+      ? remoteExpanded
+      : !dockSettings.collapsed
   const effectiveDrawerWidth = renderedDrawerWidth || dockSettings.width
   const isNarrowDrawer = isExpanded && isNarrowPluginDrawer(effectiveDrawerWidth)
   const isUltraNarrowDrawer = isExpanded && isUltraNarrowPluginDrawer(effectiveDrawerWidth)
@@ -1456,16 +1470,16 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
     }
   }
 
-  const railVisible = shouldShowPluginDockRail(plugins.length, isExpanded)
+  const railVisible = embedded ? false : shouldShowPluginDockRail(plugins.length, isExpanded)
 
   return (
     <>
       <aside
-        className={`plugin-dock ${railVisible ? '' : 'is-rail-hidden'}`}
+        className={`plugin-dock ${railVisible ? '' : 'is-rail-hidden'} ${embedded ? 'is-embedded' : ''}`}
         aria-label="全局插件栏"
       >
-        {/* Left drag-to-resize handle (visible only when expanded) */}
-        {isExpanded && !isRemoteRestricted && (
+        {/* Left drag-to-resize handle (visible only when expanded in standalone mode) */}
+        {!embedded && isExpanded && !isRemoteRestricted && (
           <div
             className={`plugin-dock-resizer ${resizing ? 'resizing' : ''}`}
             role="separator"
@@ -1488,14 +1502,22 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
           className={`plugin-dock-panel ${isExpanded ? 'expanded' : 'collapsed'} ${
             isNarrowDrawer ? 'is-narrow' : ''
           } ${isUltraNarrowDrawer ? 'is-ultra-narrow' : ''}`}
-          style={{ width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : 0 }}
+          style={
+            embedded
+              ? { width: '100%' }
+              : { width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : 0 }
+          }
           aria-hidden={!isExpanded}
         >
           <div
             className="plugin-dock-panel-inner"
-            style={{
-              width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : dockSettings.width
-            }}
+            style={
+              embedded
+                ? { width: '100%' }
+                : {
+                    width: isExpanded ? `var(--plugin-dock-w, ${dockSettings.width}px)` : dockSettings.width
+                  }
+            }
           >
             <div className="panel-header plugin-panel-header">
               <div className="plugin-panel-title">
@@ -1604,6 +1626,49 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
                 )}
               </div>
             </div>
+
+            {embedded && !isRemoteRestricted && (
+              <div className="plugin-embedded-switcher" role="tablist" aria-label="已启用插件列表">
+                <div className="plugin-embedded-switcher-scroll">
+                  {plugins
+                    .filter((p) => p.enabled)
+                    .map((plugin) => {
+                      const st = runtimeStates[plugin.id]
+                      const indicator = derivePluginRailIndicator(
+                        st?.status,
+                        webviewStatusById[plugin.id]
+                      )
+                      const isActive = dockSettings.activePluginId === plugin.id
+                      return (
+                        <button
+                          key={plugin.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          className={`plugin-embedded-pill ${isActive ? 'active' : ''}`}
+                          title={plugin.name}
+                          onClick={() => void selectPlugin(plugin.id)}
+                        >
+                          <span className="plugin-header-icon">
+                            {renderPluginIcon(plugin.icon, 13)}
+                          </span>
+                          <span className="ellipsis">{plugin.name}</span>
+                          <span className={`plugin-header-dot ${indicator}`} />
+                        </button>
+                      )
+                    })}
+                </div>
+                <button
+                  type="button"
+                  className="ghost plugin-embedded-manage-btn"
+                  title="添加或管理全局插件"
+                  onClick={() => openManageModal(null)}
+                >
+                  <Plus size={13} />
+                  <span>管理</span>
+                </button>
+              </div>
+            )}
 
             {error && (
               <div className="plugin-dock-error">
@@ -1750,7 +1815,9 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
           </div>
         </section>
 
-        {/* Far-Right Fixed Icon Rail (Always Visible) */}
+        {/* Far-Right Fixed Icon Rail (Hidden in embedded RightWorkbench mode) */}
+        {!embedded && (
+        <>
         <nav className="plugin-dock-rail" aria-label="全局插件快捷栏">
           <div className="plugin-rail-top">
             <button
@@ -1949,6 +2016,8 @@ export const GlobalPluginDock: React.FC = React.memo(() => {
               })}
             </div>
           </div>
+        )}
+        </>
         )}
       </aside>
 

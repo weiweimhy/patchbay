@@ -9,7 +9,6 @@ import { CliHistoryImportModal } from './components/CliHistoryImportModal'
 import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
 import { DetachedWorkbenchShell } from './components/DetachedWorkbenchShell'
-import { GlobalPluginDock } from './components/GlobalPluginDock'
 import { GlobalSessionSearchModal } from './components/GlobalSessionSearchModal'
 import { LeftSidebar } from './components/LeftSidebar'
 import { OnboardingWizardModal } from './components/OnboardingWizardModal'
@@ -42,7 +41,6 @@ import {
   useLayoutStore
 } from './stores/layoutStore'
 import { usePluginDockStore } from './stores/pluginDockStore'
-import { shouldShowPluginDockRail } from './utils/pluginDockHelpers'
 import { useRemoteCapabilities, useRemoteHostStore } from './stores/remoteHostStore'
 import { useWorkbenchStore } from './stores/workbenchStore'
 import { useHandoffStore } from './stores/handoffStore'
@@ -175,9 +173,8 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const setBrowserConnectionState = useRemoteHostStore((s) => s.setBrowserConnectionState)
   const caps = useRemoteCapabilities()
 
-  const pluginDockCollapsed = usePluginDockStore((s) => s.dockSettings.collapsed)
-  const pluginDockWidth = usePluginDockStore((s) => s.dockSettings.width)
-  const pluginCount = usePluginDockStore((s) => s.plugins.length)
+  // Plugins are embedded inside RightWorkbench (Plugins view), so no standalone 4th rail occupies app-shell width
+  const pluginDockWidth = 0
 
   const {
     leftWidth,
@@ -186,7 +183,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     rightCollapsed,
     zeroProjectRightExpanded,
     isResizing,
-    remotePluginDockExpanded,
     setLeftWidth,
     setRightWidth,
     resetLeftWidth,
@@ -204,7 +200,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       rightCollapsed: s.rightCollapsed,
       zeroProjectRightExpanded: s.zeroProjectRightExpanded,
       isResizing: s.isResizing,
-      remotePluginDockExpanded: s.remotePluginDockExpanded,
       setLeftWidth: s.setLeftWidth,
       setRightWidth: s.setRightWidth,
       resetLeftWidth: s.resetLeftWidth,
@@ -259,10 +254,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   }, [])
 
   const isRemotePluginRestricted = !caps.canUseLocalPluginWebview
-  const pluginDockExpanded = isRemotePluginRestricted
-    ? remotePluginDockExpanded
-    : !pluginDockCollapsed
-  const pluginRailVisible = shouldShowPluginDockRail(pluginCount, pluginDockExpanded)
+  // Plugins are embedded inside RightWorkbench (Plugins view), so no standalone 4th rail occupies app-shell width
+  const pluginDockExpanded = false
+  const pluginRailVisible = false
 
   const useMobileLayout = isSecondaryWindow
     ? false
@@ -333,7 +327,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       const resolveTargetProjectId = (): string | null => {
         const ws = useWorkspaceStore.getState()
         const activeSession = ws.sessions.find((s) => s.id === ws.activeSessionId) ?? null
-        return activeSession?.projectId ?? ws.selectedProjectId ?? null
+        return ws.selectedProjectId ?? activeSession?.projectId ?? null
       }
 
       if (action === 'open-global-search') {
@@ -381,11 +375,36 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           searchEl?.select()
         })
       } else if (action === 'toggle-plugin-dock') {
-        if (isRemotePluginRestricted) {
-          setRemotePluginDockExpanded(!useLayoutStore.getState().remotePluginDockExpanded)
+        const projectId = resolveTargetProjectId()
+        const layoutState = useLayoutStore.getState()
+        const wsHasProjects = useWorkspaceStore.getState().projects.length > 0
+        const isCollapsed = resolveEffectiveRightCollapsed(
+          wsHasProjects,
+          layoutState.rightCollapsed,
+          layoutState.zeroProjectRightExpanded
+        )
+        if (projectId) {
+          const curTabId =
+            useWorkbenchStore.getState().byProject[projectId]?.activeTabId ?? 'builtin:hub'
+          if (!isCollapsed && curTabId === 'builtin:plugins') {
+            useWorkbenchStore.getState().setActiveTab(projectId, 'builtin:hub')
+          } else {
+            ensureRightVisible()
+            useWorkbenchStore.getState().setActiveTab(projectId, 'builtin:plugins')
+          }
+        } else if (isRemotePluginRestricted) {
+          const nextExpanded = !(!isCollapsed && layoutState.remotePluginDockExpanded)
+          if (nextExpanded) {
+            ensureRightVisible()
+          }
+          setRemotePluginDockExpanded(nextExpanded)
         } else {
           const dock = usePluginDockStore.getState()
-          void dock.setCollapsed(!dock.dockSettings.collapsed)
+          const nextExpanded = !(!isCollapsed && !dock.dockSettings.collapsed)
+          if (nextExpanded) {
+            ensureRightVisible()
+          }
+          void dock.setCollapsed(!nextExpanded)
         }
       } else if (
         action === 'focus-workbench-files' ||
@@ -1050,7 +1069,6 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         <div className="pane-slot pane-slot-right">
           <RightWorkbench />
         </div>
-        <GlobalPluginDock />
       </main>
       <StatusBar />
       <OnboardingWizardModal />

@@ -352,10 +352,12 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       // Close tabs to right of preview:b.ts -> removes diff:c.ts and preview:d.ts
       actions.closeTabsToRight('proj-1', 'preview:b.ts')
       expect(state().tabs.map((t: { id: string }) => t.id)).toEqual([
+        'builtin:hub',
+        'builtin:diff',
         'builtin:files',
         'builtin:vcs',
-        'builtin:diff',
         'builtin:terminal',
+        'builtin:plugins',
         'preview:a.ts',
         'preview:b.ts'
       ])
@@ -366,10 +368,12 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       // Close other tabs keeping preview:a.ts -> removes preview:b.ts but keeps built-ins
       actions.closeOtherTabs('proj-1', 'preview:a.ts')
       expect(state().tabs.map((t: { id: string }) => t.id)).toEqual([
+        'builtin:hub',
+        'builtin:diff',
         'builtin:files',
         'builtin:vcs',
-        'builtin:diff',
         'builtin:terminal',
+        'builtin:plugins',
         'preview:a.ts'
       ])
       expect(state().fileContentByPath['b.ts']).toBeUndefined()
@@ -378,10 +382,12 @@ describe('P5.6 RightWorkbench & CodeMirrorDiffView Refinements', () => {
       // Close all closable tabs -> leaves only built-in tabs and stays in builtin:diff empty state
       actions.closeAllClosableTabs('proj-1')
       expect(state().tabs.map((t: { id: string }) => t.id)).toEqual([
+        'builtin:hub',
+        'builtin:diff',
         'builtin:files',
         'builtin:vcs',
-        'builtin:diff',
-        'builtin:terminal'
+        'builtin:terminal',
+        'builtin:plugins'
       ])
       expect(state().fileContentByPath['a.ts']).toBeUndefined()
       expect(state().activeTabId).toBe('builtin:diff')

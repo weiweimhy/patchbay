@@ -649,7 +649,7 @@ export function resolveAdjacentDiffFile(
 
 export interface TabDisambiguationItem {
   id: string
-  kind: 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'preview' | 'diff'
+  kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'preview' | 'diff'
   title: string
   relPath?: string
 }
@@ -755,7 +755,7 @@ export interface StorageLike {
 
 export interface PersistedWorkbenchTabMeta {
   id: string
-  kind: 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'preview' | 'diff'
+  kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'preview' | 'diff'
   title: string
   relPath?: string
   startLine?: number
@@ -792,7 +792,16 @@ export const MAX_PERSISTED_CLOSABLE_TABS = 30
 export const MAX_PERSISTED_EXPANDED_DIRS = 120
 export const MAX_PERSISTED_SCROLL_ENTRIES = 50
 
-const VALID_TAB_KINDS = new Set(['files', 'vcs', 'diff-hub', 'terminal', 'preview', 'diff'])
+const VALID_TAB_KINDS = new Set([
+  'hub',
+  'files',
+  'vcs',
+  'diff-hub',
+  'terminal',
+  'plugins',
+  'preview',
+  'diff'
+])
 
 /**
  * Extracts strictly lightweight per-project metadata (no file content / diff text)

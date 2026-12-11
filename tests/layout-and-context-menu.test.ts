@@ -328,7 +328,7 @@ describe('P5.2 Four-Zone Layout Clamp, TitleBar, Shortcuts & ContextMenuHost', (
       expect(remoteBarIdx).toBeGreaterThan(titleBarIdx)
       expect(appShellIdx).toBeGreaterThan(remoteBarIdx)
       expect(appSrc).not.toContain('remote-desktop-wrapper')
-      expect(appSrc).toContain('<GlobalPluginDock />')
+      expect(appSrc).toContain('<RightWorkbench />')
       const statusBarIdx = appSrc.indexOf('<StatusBar />')
       expect(statusBarIdx).toBeGreaterThan(appShellIdx)
     })

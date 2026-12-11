@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
+  ArrowLeft,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
   List,
   Loader2,
   MessageSquareText,
+  Plug,
   RefreshCw,
   Search,
   Send,
@@ -53,6 +55,7 @@ import { useFixedVirtualList } from '../hooks/useVirtualList'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { confirmAction } from '../stores/dialogStore'
 import { useLayoutStore } from '../stores/layoutStore'
+import { usePluginDockStore } from '../stores/pluginDockStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import {
@@ -117,8 +120,10 @@ import {
 import { resolveWorkbenchSubTabAction } from '../utils/workbenchShortcuts'
 import { CodeMirrorDiffView } from './CodeMirrorDiffView'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
+import { GlobalPluginDock } from './GlobalPluginDock'
 import { TerminalPanel } from './TerminalPanel'
 import { VcsPanel } from './VcsPanel'
+import { WorkbenchHubView } from './WorkbenchHubView'
 
 const FILE_TREE_ROW_HEIGHT = 28
 const DEEP_SEARCH_LIMIT = 40
@@ -1929,19 +1934,45 @@ export interface RightWorkbenchProps {
 }
 
 export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow = false }) => {
-  const { projects, sessions, selectedProjectId, activeSessionId, settings, updateSettings } =
-    useWorkspaceStore(
-      useShallow((s) => ({
-        projects: s.projects,
-        sessions: s.sessions,
-        selectedProjectId: s.selectedProjectId,
-        activeSessionId: s.activeSessionId,
-        settings: s.settings,
-        updateSettings: s.updateSettings
-      }))
-    )
-  const rightCollapsed = useLayoutStore((s) => s.rightCollapsed)
-  const zeroProjectRightExpanded = useLayoutStore((s) => s.zeroProjectRightExpanded)
+  const {
+    projects,
+    sessions,
+    selectedProjectId,
+    activeSessionId,
+    settings,
+    updateSettings,
+    selectSession
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      sessions: s.sessions,
+      selectedProjectId: s.selectedProjectId,
+      activeSessionId: s.activeSessionId,
+      settings: s.settings,
+      updateSettings: s.updateSettings,
+      selectSession: s.selectSession
+    }))
+  )
+  const { enabledPluginCount, pluginDockCollapsed, setPluginDockCollapsed } = usePluginDockStore(
+    useShallow((s) => ({
+      enabledPluginCount: s.plugins.filter((p) => p.enabled).length,
+      pluginDockCollapsed: s.dockSettings.collapsed,
+      setPluginDockCollapsed: s.setCollapsed
+    }))
+  )
+  const {
+    rightCollapsed,
+    zeroProjectRightExpanded,
+    remotePluginDockExpanded,
+    setRemotePluginDockExpanded
+  } = useLayoutStore(
+    useShallow((s) => ({
+      rightCollapsed: s.rightCollapsed,
+      zeroProjectRightExpanded: s.zeroProjectRightExpanded,
+      remotePluginDockExpanded: s.remotePluginDockExpanded,
+      setRemotePluginDockExpanded: s.setRemotePluginDockExpanded
+    }))
+  )
   const isWorkbenchVisible =
     isDetachedWindow ||
     !resolveEffectiveRightCollapsed(projects.length > 0, rightCollapsed, zeroProjectRightExpanded)
@@ -1991,7 +2022,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     refreshVcs,
     refreshVcsStatusSilently,
     setVcsSubTab,
-    loadFileHistoryAndBlame
+    loadFileHistoryAndBlame,
+    setActiveTerminal
   } = useWorkbenchStore(
     useShallow((s) => ({
       selectedProjectState: selectedProjectId ? s.byProject[selectedProjectId] : undefined,
@@ -2026,7 +2058,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       refreshVcs: s.refreshVcs,
       refreshVcsStatusSilently: s.refreshVcsStatusSilently,
       setVcsSubTab: s.setVcsSubTab,
-      loadFileHistoryAndBlame: s.loadFileHistoryAndBlame
+      loadFileHistoryAndBlame: s.loadFileHistoryAndBlame,
+      setActiveTerminal: s.setActiveTerminal
     }))
   )
 
@@ -2116,15 +2149,52 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
 
   const projectState = selectedProject ? selectedProjectState : undefined
   const tabs = projectState?.tabs ?? []
-  const activeTabId = projectState?.activeTabId ?? 'builtin:files'
-  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+  const activeTabId = projectState?.activeTabId ?? 'builtin:hub'
+  const rawActiveTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
 
   const disambigLabels = useMemo(() => disambiguateTabLabels(tabs), [tabs])
-  const builtinTabs = useMemo(() => tabs.filter((t) => t.id.startsWith('builtin:')), [tabs])
+  const builtinTabs = useMemo(
+    () =>
+      tabs.filter(
+        (t) =>
+          t.id.startsWith('builtin:') &&
+          t.kind !== 'hub' &&
+          (!isDetachedWindow || t.kind !== 'plugins')
+      ),
+    [tabs, isDetachedWindow]
+  )
+  const activeTab =
+    isDetachedWindow && rawActiveTab?.kind === 'plugins'
+      ? tabs.find((t) => t.id === 'builtin:hub') ?? builtinTabs[0] ?? rawActiveTab
+      : rawActiveTab
   const closableTabs = useMemo(() => tabs.filter((t) => !t.id.startsWith('builtin:')), [tabs])
+  const isHubActive = activeTab?.kind === 'hub'
+  const isPluginsActive = !isDetachedWindow && activeTab?.kind === 'plugins'
+  const isRemotePluginRestricted = !caps.canUseLocalPluginWebview
+  const zeroProjectPluginsActive =
+    !selectedProject &&
+    !isDetachedWindow &&
+    (isRemotePluginRestricted ? remotePluginDockExpanded : !pluginDockCollapsed)
+  const isPluginsViewVisible = isDetachedWindow
+    ? false
+    : selectedProject
+      ? isPluginsActive
+      : zeroProjectPluginsActive
   const isDiffSectionActive =
     activeTab?.kind === 'diff-hub' || activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
-  const activeSectionId = isDiffSectionActive ? 'builtin:diff' : activeTab?.id ?? 'builtin:files'
+  const activeSectionId = isDiffSectionActive ? 'builtin:diff' : activeTab?.id ?? 'builtin:hub'
+
+  const projectSessions = useMemo(
+    () => (selectedProject ? sessions.filter((s) => s.projectId === selectedProject.id) : []),
+    [sessions, selectedProject]
+  )
+  const scopedSession = useMemo(
+    () =>
+      projectScopedSessionId
+        ? sessions.find((s) => s.id === projectScopedSessionId) ?? null
+        : null,
+    [sessions, projectScopedSessionId]
+  )
 
   const sessionDiffs = useMemo<FileDiffSummary[]>(
     () => (projectScopedSessionId ? sessionDiffsBySession[projectScopedSessionId] ?? [] : []),
@@ -2742,10 +2812,56 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     [selectedProject, revealFileInTree, handleRevealNotFound]
   )
 
+  const pluginDockKeepAliveSlot = !isDetachedWindow ? (
+    <div
+      key="plugins-keepalive-slot"
+      className="plugins-keepalive-slot"
+      style={{ display: isPluginsViewVisible ? 'flex' : 'none' }}
+      aria-hidden={!isPluginsViewVisible}
+    >
+      <GlobalPluginDock embedded visible={isWorkbenchVisible && isPluginsViewVisible} />
+    </div>
+  ) : null
+
   if (!selectedProject) {
     return (
-      <section className="panel right-workbench right-workbench-empty">
-        <div className="workbench-empty-watermark">选择或添加项目后显示文件树、Diff、Git/SVN 与终端</div>
+      <section className="panel right-workbench">
+        {zeroProjectPluginsActive && (
+          <div key="workbench-focus-bar" className="tab-bar tab-bar--workbench-focus">
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm workbench-back-hub-btn"
+              title="收起全局插件视图"
+              aria-label="收起全局插件视图"
+              onClick={() => {
+                if (isRemotePluginRestricted) {
+                  setRemotePluginDockExpanded(false)
+                } else {
+                  void setPluginDockCollapsed(true)
+                }
+              }}
+            >
+              <ArrowLeft size={13} />
+            </button>
+            <div className="tab-bar-pinned">
+              <span className="tab-btn active" role="presentation">
+                <Plug size={13} />
+                <span>插件</span>
+              </span>
+            </div>
+          </div>
+        )}
+        <div
+          key="workbench-body"
+          className={`right-workbench-body ${zeroProjectPluginsActive ? '' : 'right-workbench-empty'}`}
+        >
+          {!zeroProjectPluginsActive && (
+            <div className="workbench-empty-watermark">
+              选择或添加项目后显示文件树、Diff、Git/SVN 与终端
+            </div>
+          )}
+          {pluginDockKeepAliveSlot}
+        </div>
       </section>
     )
   }
@@ -3007,8 +3123,124 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     </div>
   )
 
+  const handleOpenDetachedWindow = () => {
+    if (!selectedProject) return
+    const targetTab: DetachedWindowTab =
+      activeTab?.kind === 'diff' || activeTab?.kind === 'diff-hub'
+        ? 'diff'
+        : activeTab?.kind === 'preview'
+          ? 'preview'
+          : activeTab?.kind === 'vcs'
+            ? 'vcs'
+            : activeTab?.kind === 'terminal'
+              ? 'terminal'
+              : 'files'
+    void transport
+      .openDetachedWindow({
+        role: 'workbench',
+        projectId: selectedProject.id,
+        sessionId: projectScopedSessionId,
+        tab: targetTab,
+        relPath:
+          activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
+            ? activeTab.relPath ?? null
+            : null
+      })
+      .catch((err) => {
+        pushToast({
+          message: `弹出独立审阅窗失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3200
+        })
+      })
+  }
+
+  const handleOpenReviewFromHub = () => {
+    if (!selectedProject) return
+    if (closableTabs.length > 0) {
+      const target =
+        projectState?.lastActiveDocTabId &&
+        closableTabs.some((t) => t.id === projectState.lastActiveDocTabId)
+          ? projectState.lastActiveDocTabId
+          : closableTabs[closableTabs.length - 1].id
+      setActiveTab(selectedProject.id, target)
+      return
+    }
+    if (sessionDiffs.length > 0) {
+      void safeOpenDiffTab(selectedProject.id, sessionDiffs[0].relPath, {
+        sessionId: projectScopedSessionId,
+        source: 'session'
+      })
+      return
+    }
+    const firstVcs = projectState?.vcsStatus?.[0]
+    if (firstVcs) {
+      void safeOpenDiffTab(selectedProject.id, firstVcs.relPath, {
+        sessionId: null,
+        source: 'vcs'
+      })
+      return
+    }
+    setActiveTab(selectedProject.id, 'builtin:diff')
+  }
+
   const renderActiveContent = () => {
     if (!activeTab) return null
+
+    if (activeTab.kind === 'hub') {
+      return (
+        <WorkbenchHubView
+          key={selectedProject.id}
+          project={selectedProject}
+          scopedSession={scopedSession}
+          projectSessions={projectSessions}
+          sessionDiffs={sessionDiffs}
+          vcsKind={projectState?.vcsKind ?? selectedProject.vcsType}
+          vcsBranch={projectState?.vcsBranch ?? null}
+          vcsStatus={projectState?.vcsStatus ?? []}
+          pendingReviewCommentCount={projectReviewComments.length}
+          terminals={projectState?.terminals ?? []}
+          terminalTitleOverrides={projectState?.terminalTitleOverrides ?? {}}
+          terminalExitCodes={projectState?.terminalExitCodes ?? {}}
+          enabledPluginCount={enabledPluginCount}
+          showDetachedPopout={showDetachedPopout}
+          isDetachedWindow={isDetachedWindow}
+          onOpenReview={handleOpenReviewFromHub}
+          onOpenFiles={() => setActiveTab(selectedProject.id, 'builtin:files')}
+          onOpenVcs={() => setActiveTab(selectedProject.id, 'builtin:vcs')}
+          onOpenTerminal={(terminalId) => {
+            if (terminalId) {
+              setActiveTerminal(selectedProject.id, terminalId)
+            }
+            setActiveTab(selectedProject.id, 'builtin:terminal')
+          }}
+          onOpenPlugins={() => setActiveTab(selectedProject.id, 'builtin:plugins')}
+          onOpenFilePreview={(relPath) => void safeOpenFilePreview(selectedProject.id, relPath)}
+          onOpenFileDiff={(relPath) =>
+            void safeOpenDiffTab(selectedProject.id, relPath, {
+              sessionId: projectScopedSessionId,
+              source: projectScopedSessionId ? 'session' : 'vcs'
+            })
+          }
+          onSelectSession={(sessionId) => void selectSession(sessionId)}
+          onOpenDetachedPopout={handleOpenDetachedWindow}
+          onRefreshWorkspace={() => {
+            void refreshDirectoryTree(selectedProject.id)
+            if (selectedProject.vcsType !== 'none') {
+              void refreshVcs(selectedProject.id)
+            }
+            if (projectScopedSessionId) {
+              refreshSessionDiffs(projectScopedSessionId, { force: true })
+            }
+          }}
+        />
+      )
+    }
+
+    if (activeTab.kind === 'plugins') {
+      // Rendered in persistent keep-alive slot below so active plugin <webview> never reloads
+      return null
+    }
 
     if (activeTab.kind === 'files') {
       return (
@@ -3621,6 +3853,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         <GitBranch size={13} />
       ) : tab.kind === 'diff-hub' ? (
         <FileDiff size={13} style={closableTabs.length > 0 || isActive ? { color: 'var(--amber)' } : undefined} />
+      ) : tab.kind === 'plugins' ? (
+        <Plug size={13} />
       ) : (
         <Terminal size={13} />
       )
@@ -3643,6 +3877,15 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           </span>
         )
       }
+    } else if (tab.kind === 'plugins' && enabledPluginCount > 0) {
+      sectionBadge = (
+        <span
+          className={`tab-section-count ${isActive ? 'active' : ''}`}
+          title={`已启用 ${enabledPluginCount} 个插件`}
+        >
+          {enabledPluginCount > 99 ? '99+' : enabledPluginCount}
+        </span>
+      )
     }
 
     const primaryShortcutBinding =
@@ -3652,7 +3895,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           ? shortcuts.focusVcs
           : tab.kind === 'diff-hub'
             ? shortcuts.focusDiff
-            : shortcuts.focusTerminal
+            : tab.kind === 'terminal'
+              ? shortcuts.focusTerminal
+              : tab.kind === 'plugins'
+                ? shortcuts.togglePluginDock
+                : null
     const primaryShortcutHint = primaryShortcutBinding
       ? ` (${formatShortcutDisplay(primaryShortcutBinding)})`
       : ''
@@ -3788,64 +4035,47 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   })
 
   return (
-    <section className="panel right-workbench">
-      {/* Row 1: Fixed Top-Level Section Navigation (文件树 / VCS / Diff / 终端) + Popout Action */}
-      <div
-        className="tab-bar"
-        role="tablist"
-        aria-label="右侧工作台一级标签栏"
-        onKeyDown={handlePrimaryTabListKeyDown}
-      >
-        <div className="tab-bar-pinned">
-          {builtinTabs.map((tab) => renderPrimaryTabItem(tab))}
-        </div>
+    <section className={`panel right-workbench ${isHubActive ? 'is-hub-active' : ''}`}>
+      {/* Row 1: Compact Focus Navigation (shown when drilled into a tool view; hidden on Hub overview) */}
+      {!isHubActive && (
+        <div
+          key="workbench-focus-bar"
+          className="tab-bar tab-bar--workbench-focus"
+          role="tablist"
+          aria-label="右侧工作台一级标签栏"
+          onKeyDown={handlePrimaryTabListKeyDown}
+        >
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm workbench-back-hub-btn"
+            title="返回工作台总览 (Hub)"
+            aria-label="返回工作台总览"
+            onClick={() => setActiveTab(selectedProject.id, 'builtin:hub')}
+          >
+            <ArrowLeft size={13} />
+          </button>
 
-        {showDetachedPopout && (
-          <div className="tab-bar-overflow">
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm tab-bar-popout-btn"
-              title="在独立窗口弹出审阅（双屏并行审阅 Diff / VCS / 终端，关闭辅窗不影响后台任务）"
-              aria-label="在独立窗口弹出审阅"
-              onClick={() => {
-                if (!selectedProject) return
-                const targetTab: DetachedWindowTab =
-                  activeTab?.kind === 'diff' || activeTab?.kind === 'diff-hub'
-                    ? 'diff'
-                    : activeTab?.kind === 'preview'
-                      ? 'preview'
-                      : activeTab?.kind === 'vcs'
-                        ? 'vcs'
-                        : activeTab?.kind === 'terminal'
-                          ? 'terminal'
-                          : 'files'
-                void transport
-                  .openDetachedWindow({
-                    role: 'workbench',
-                    projectId: selectedProject.id,
-                    sessionId: projectScopedSessionId,
-                    tab: targetTab,
-                    relPath:
-                      activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
-                        ? activeTab.relPath ?? null
-                        : null
-                  })
-                  .catch((err) => {
-                    pushToast({
-                      message: `弹出独立审阅窗失败：${err instanceof Error ? err.message : String(err)}`,
-                      tone: 'error',
-                      durationMs: 3200
-                    })
-                  })
-              }}
-            >
-              <ExternalLink size={12} />
-            </button>
+          <div className="tab-bar-pinned">
+            {builtinTabs.map((tab) => renderPrimaryTabItem(tab))}
           </div>
-        )}
-      </div>
 
-      <div className="right-workbench-body">
+          {showDetachedPopout && (
+            <div className="tab-bar-overflow">
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm tab-bar-popout-btn"
+                title="在独立窗口弹出审阅（双屏并行审阅 Diff / VCS / 终端，关闭辅窗不影响后台任务）"
+                aria-label="在独立窗口弹出审阅"
+                onClick={handleOpenDetachedWindow}
+              >
+                <ExternalLink size={12} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div key="workbench-body" className="right-workbench-body">
         {isDiffSectionActive ? (
           <div className="diff-workspace-pane">
             {/* Row 2: Secondary Multi-Tab Strip for Diff & File Preview tabs (mirroring TerminalPanel) */}
@@ -3976,6 +4206,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             </div>
           )
         })}
+        {/* Persistent embedded GlobalPluginDock slot — keeps active <webview> mounted across project/tab switches */}
+        {pluginDockKeepAliveSlot}
       </div>
     </section>
   )

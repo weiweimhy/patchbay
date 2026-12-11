@@ -402,11 +402,16 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
     const storeCode = stripComments(storeSource)
     const factoryCode = stripComments(factorySource)
 
-    // App.tsx mounts all 4 regions at top-level
+    const workbenchSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/RightWorkbench.tsx'),
+      'utf8'
+    )
+
+    // App.tsx mounts core regions at top-level, and GlobalPluginDock is embedded inside RightWorkbench
     expect(appSource).toContain('<LeftSidebar />')
     expect(appSource).toContain('<ChatPane />')
     expect(appSource).toContain('<RightWorkbench />')
-    expect(appSource).toContain('<GlobalPluginDock />')
+    expect(workbenchSource).toContain('<GlobalPluginDock embedded')
 
     // GlobalPluginDock & pluginDockStore must NEVER bind to project/session stores or IDs
     const forbiddenTokens = [
@@ -434,5 +439,47 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
     expect(dockCode).not.toMatch(/nodeIntegration\s*=\s*(yes|true|1)/i)
     expect(dockCode).not.toMatch(/\bpreload\s*=/i)
     expect(dockCode).not.toMatch(/\ballowpopups\b/i)
+  })
+
+  it('keeps embedded GlobalPluginDock mounted across zero-project state, filters detached windows, and aligns target project binding', () => {
+    const workbenchSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/RightWorkbench.tsx'),
+      'utf8'
+    )
+    const hubSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/WorkbenchHubView.tsx'),
+      'utf8'
+    )
+    const titleBarSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/TitleBar.tsx'),
+      'utf8'
+    )
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../src/renderer/App.tsx'), 'utf8')
+
+    // Zero-project & project branches share keyed body + plugin keep-alive slot so <webview> never unmounts
+    expect(workbenchSource).toContain('key="plugins-keepalive-slot"')
+    expect(workbenchSource.match(/key="workbench-body"/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(workbenchSource.match(/\{pluginDockKeepAliveSlot\}/g)?.length).toBeGreaterThanOrEqual(2)
+
+    // Detached workbench filters out plugins tab and hides host-only Hub entries
+    expect(workbenchSource).toContain("(!isDetachedWindow || t.kind !== 'plugins')")
+    expect(workbenchSource).toContain("isDetachedWindow && rawActiveTab?.kind === 'plugins'")
+    expect(workbenchSource).toContain('key={selectedProject.id}')
+    expect(workbenchSource).toContain('isDetachedWindow={isDetachedWindow}')
+    expect(hubSource).toContain('isDetachedWindow?: boolean')
+    expect(hubSource).toContain('{!isDetachedWindow && subagents.length > 0 && (')
+
+    // Hub subagent polling must not depend on subagentState?.snapshot reference churn
+    expect(hubSource).toContain(
+      '[isDetachedWindow, scopedSessionId, scopedSession?.status, setSubagentSnapshot]'
+    )
+    expect(hubSource).not.toContain('setSubagentSnapshot, subagentState?.snapshot')
+
+    // TitleBar & App.tsx align plugin toggle with RightWorkbench's selectedProjectId priority
+    expect(titleBarSource).toContain(
+      'const targetPluginProjectId = selectedProjectId ?? activeSession?.projectId ?? null'
+    )
+    expect(appSource).toContain('return ws.selectedProjectId ?? activeSession?.projectId ?? null')
+    expect(appSource).not.toContain('usePluginDockStore((s) => s.dockSettings.width)')
   })
 })

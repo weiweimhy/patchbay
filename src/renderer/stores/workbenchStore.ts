@@ -40,7 +40,15 @@ import {
 
 export { makeCommitDiffViewKey, makeDiffViewKey }
 
-export type WorkbenchTabKind = 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'preview' | 'diff'
+export type WorkbenchTabKind =
+  | 'hub'
+  | 'files'
+  | 'vcs'
+  | 'diff-hub'
+  | 'terminal'
+  | 'plugins'
+  | 'preview'
+  | 'diff'
 export type VcsSubTabKind = 'status' | 'log' | 'history'
 
 export const MAX_VCS_COMMIT_DIFF_CACHE = 15
@@ -137,10 +145,12 @@ export interface WorkbenchStoreOptions {
 }
 
 const DEFAULT_BUILTIN_TABS: readonly WorkbenchTab[] = [
-  { id: 'builtin:files', kind: 'files', title: '文件树' },
+  { id: 'builtin:hub', kind: 'hub', title: '总览' },
+  { id: 'builtin:diff', kind: 'diff-hub', title: 'Review' },
+  { id: 'builtin:files', kind: 'files', title: '文件' },
   { id: 'builtin:vcs', kind: 'vcs', title: 'VCS' },
-  { id: 'builtin:diff', kind: 'diff-hub', title: 'Diff' },
-  { id: 'builtin:terminal', kind: 'terminal', title: '终端' }
+  { id: 'builtin:terminal', kind: 'terminal', title: '终端' },
+  { id: 'builtin:plugins', kind: 'plugins', title: '插件' }
 ]
 
 function defaultProjectState(
@@ -149,7 +159,7 @@ function defaultProjectState(
 ): ProjectWorkbenchState {
   const base: ProjectWorkbenchState = {
     tabs: DEFAULT_BUILTIN_TABS.map((t) => ({ ...t })),
-    activeTabId: 'builtin:files',
+    activeTabId: 'builtin:hub',
     lastActiveDocTabId: null,
     treeByDir: {},
     expandedDirs: {},
@@ -217,7 +227,7 @@ function defaultProjectState(
   const lastClosableId = restoredClosables[restoredClosables.length - 1]?.id ?? null
   let activeTabId = tabs.some((t) => t.id === persisted.activeTabId)
     ? persisted.activeTabId
-    : 'builtin:files'
+    : 'builtin:hub'
   if (activeTabId === 'builtin:diff' && lastClosableId) {
     activeTabId = lastClosableId
   }

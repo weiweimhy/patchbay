@@ -13,6 +13,7 @@ import { resolveEffectiveRightCollapsed, useLayoutStore } from '../stores/layout
 import { usePluginDockStore } from '../stores/pluginDockStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
+import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
@@ -122,17 +123,44 @@ export const TitleBar: React.FC = () => {
   }, [projects, pendingApprovals.targetProjectId])
 
   const isRemotePluginRestricted = !caps.canUseLocalPluginWebview
-  const pluginDockExpanded = isRemotePluginRestricted
-    ? remotePluginDockExpanded
-    : !pluginDockCollapsed
+  const targetPluginProjectId = selectedProjectId ?? activeSession?.projectId ?? null
+  const activeWorkbenchTabId = useWorkbenchStore((s) =>
+    targetPluginProjectId ? s.byProject[targetPluginProjectId]?.activeTabId ?? 'builtin:hub' : null
+  )
+  const ensureRightVisible = useLayoutStore((s) => s.ensureRightVisible)
+  const pluginDockExpanded = targetPluginProjectId
+    ? !effectiveRightCollapsed && activeWorkbenchTabId === 'builtin:plugins'
+    : !effectiveRightCollapsed &&
+      (isRemotePluginRestricted ? remotePluginDockExpanded : !pluginDockCollapsed)
 
   const handleTogglePluginDock = useCallback(() => {
-    if (isRemotePluginRestricted) {
-      setRemotePluginDockExpanded(!remotePluginDockExpanded)
+    if (targetPluginProjectId) {
+      if (!effectiveRightCollapsed && activeWorkbenchTabId === 'builtin:plugins') {
+        useWorkbenchStore.getState().setActiveTab(targetPluginProjectId, 'builtin:hub')
+      } else {
+        ensureRightVisible()
+        useWorkbenchStore.getState().setActiveTab(targetPluginProjectId, 'builtin:plugins')
+      }
       return
     }
-    void setPluginDockCollapsed(!pluginDockCollapsed)
+    if (isRemotePluginRestricted) {
+      const nextExpanded = !(!effectiveRightCollapsed && remotePluginDockExpanded)
+      if (nextExpanded) {
+        ensureRightVisible()
+      }
+      setRemotePluginDockExpanded(nextExpanded)
+      return
+    }
+    const nextExpanded = !(!effectiveRightCollapsed && !pluginDockCollapsed)
+    if (nextExpanded) {
+      ensureRightVisible()
+    }
+    void setPluginDockCollapsed(!nextExpanded)
   }, [
+    targetPluginProjectId,
+    effectiveRightCollapsed,
+    activeWorkbenchTabId,
+    ensureRightVisible,
     isRemotePluginRestricted,
     remotePluginDockExpanded,
     setRemotePluginDockExpanded,
