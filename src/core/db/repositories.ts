@@ -664,14 +664,57 @@ export class PatchbayRepository {
     return this.getSession(id)!
   }
 
+  private loadRowsByIds<Row extends { id: string }, Mapped>(
+    table: 'sessions' | 'session_groups',
+    ids: Iterable<string>,
+    mapper: (row: Row) => Mapped
+  ): Map<string, Mapped> {
+    const uniqueIds = [...new Set(ids)].filter(Boolean)
+    const map = new Map<string, Mapped>()
+    const CHUNK_SIZE = 400
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = this.db
+        .prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`)
+        .all(...chunk) as Row[]
+      for (const row of rows) {
+        map.set(row.id, mapper(row))
+      }
+    }
+    return map
+  }
+
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
+    if (items.length === 0) return
     const stmt = this.db.prepare('UPDATE sessions SET group_id = ?, sort_order = ? WHERE id = ?')
     const tx = this.db.transaction(
       (list: Array<{ id: string; groupId: string | null; sortOrder: number }>) => {
+        const neededSessionIds: string[] = []
+        const neededGroupIds: string[] = []
         for (const item of list) {
           if (item.groupId) {
-            const session = this.getSession(item.id)
-            const grp = this.getSessionGroup(item.groupId)
+            neededSessionIds.push(item.id)
+            neededGroupIds.push(item.groupId)
+          }
+        }
+        const sessionsById =
+          neededSessionIds.length > 0
+            ? this.loadRowsByIds<SessionRow, Session>('sessions', neededSessionIds, mapSession)
+            : new Map<string, Session>()
+        const groupsById =
+          neededGroupIds.length > 0
+            ? this.loadRowsByIds<SessionGroupRow, SessionGroup>(
+                'session_groups',
+                neededGroupIds,
+                mapSessionGroup
+              )
+            : new Map<string, SessionGroup>()
+
+        for (const item of list) {
+          if (item.groupId) {
+            const session = sessionsById.get(item.id)
+            const grp = groupsById.get(item.groupId)
             if (
               !session ||
               !grp ||
@@ -689,49 +732,92 @@ export class PatchbayRepository {
   }
 
   batchSessions(action: SessionBatchAction): void {
+    if (action.sessionIds.length === 0) return
     const now = Date.now()
     const tx = this.db.transaction((batch: SessionBatchAction) => {
-      for (const sessionId of batch.sessionIds) {
-        const s = this.getSession(sessionId)
+      const targetIds = [...new Set(batch.sessionIds)].filter(Boolean)
+      if (targetIds.length === 0) return
+
+      if (batch.action === 'delete') {
+        const CHUNK_SIZE = 400
+        for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
+          const chunk = targetIds.slice(i, i + CHUNK_SIZE)
+          const placeholders = chunk.map(() => '?').join(', ')
+          this.db.prepare(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...chunk)
+        }
+        return
+      }
+
+      const sessionsById = this.loadRowsByIds<SessionRow, Session>('sessions', targetIds, mapSession)
+      const targetGroup =
+        batch.action === 'move-group' && batch.groupId ? this.getSessionGroup(batch.groupId) : null
+      if (batch.action === 'move-group' && batch.groupId && !targetGroup) {
+        return
+      }
+
+      const archiveStmt = this.db.prepare(
+        'UPDATE sessions SET archived_at = ?, pinned = 0 WHERE id = ?'
+      )
+      const unarchiveStmt = this.db.prepare('UPDATE sessions SET archived_at = NULL WHERE id = ?')
+      const pinStmt = this.db.prepare('UPDATE sessions SET pinned = ? WHERE id = ?')
+      const tagsStmt = this.db.prepare('UPDATE sessions SET tags_json = ? WHERE id = ?')
+      const moveGroupStmt = this.db.prepare('UPDATE sessions SET group_id = ? WHERE id = ?')
+      const trimmedTag = batch.tag?.trim() ?? ''
+      const groupsToUnarchive = new Set<string>()
+
+      for (const sessionId of targetIds) {
+        const s = sessionsById.get(sessionId)
         if (!s) continue
         switch (batch.action) {
           case 'archive':
-            this.updateSession(sessionId, { archivedAt: now, pinned: false })
+            archiveStmt.run(now, sessionId)
             break
           case 'unarchive':
-            this.updateSession(sessionId, { archivedAt: null })
+            unarchiveStmt.run(sessionId)
+            if (s.groupId !== null) groupsToUnarchive.add(s.groupId)
             break
           case 'pin':
-            this.updateSession(sessionId, { pinned: true })
+            pinStmt.run(1, sessionId)
             break
           case 'unpin':
-            this.updateSession(sessionId, { pinned: false })
+            pinStmt.run(0, sessionId)
             break
           case 'add-tag':
-            if (batch.tag?.trim()) {
-              this.updateSession(sessionId, { tags: [...s.tags, batch.tag.trim()] })
+            if (trimmedTag) {
+              const nextTags = [...new Set([...s.tags, trimmedTag])]
+              tagsStmt.run(JSON.stringify(nextTags), sessionId)
             }
             break
           case 'remove-tag':
-            if (batch.tag?.trim()) {
-              this.updateSession(sessionId, {
-                tags: s.tags.filter((t) => t !== batch.tag!.trim())
-              })
+            if (trimmedTag) {
+              const nextTags = s.tags.filter((t) => t !== trimmedTag)
+              tagsStmt.run(JSON.stringify(nextTags), sessionId)
             }
             break
           case 'move-group':
             if (batch.groupId === null || batch.groupId === undefined) {
-              this.updateSession(sessionId, { groupId: null })
-            } else {
-              const grp = this.getSessionGroup(batch.groupId)
-              if (grp && grp.projectId === s.projectId) {
-                this.updateSession(sessionId, { groupId: batch.groupId })
+              moveGroupStmt.run(null, sessionId)
+            } else if (targetGroup && targetGroup.projectId === s.projectId) {
+              moveGroupStmt.run(batch.groupId, sessionId)
+              if (s.archivedAt === null && targetGroup.archivedAt !== null) {
+                groupsToUnarchive.add(batch.groupId)
               }
             }
             break
-          case 'delete':
-            this.deleteSession(sessionId)
-            break
+        }
+      }
+
+      if (groupsToUnarchive.size > 0) {
+        const groupIds = [...groupsToUnarchive]
+        const CHUNK_SIZE = 400
+        for (let i = 0; i < groupIds.length; i += CHUNK_SIZE) {
+          const chunk = groupIds.slice(i, i + CHUNK_SIZE)
+          const placeholders = chunk.map(() => '?').join(', ')
+          this.db
+            .prepare(
+              `UPDATE session_groups SET archived_at = NULL WHERE id IN (${placeholders}) AND archived_at IS NOT NULL`
+            )
+            .run(...chunk)
         }
       }
     })
@@ -752,12 +838,13 @@ export class PatchbayRepository {
     const createdAt = input.createdAt ?? Date.now()
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO usage_records (
+        `INSERT INTO usage_records (
           id, session_id, project_id, engine, model, turn_id,
           input_tokens, output_tokens, cached_read_tokens, cached_write_tokens,
           reasoning_tokens, total_tokens, context_used, context_window,
           duration_ms, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO NOTHING`
       )
       .run(
         id,
@@ -766,12 +853,12 @@ export class PatchbayRepository {
         input.engine,
         input.model ?? null,
         input.turnId ?? null,
-        input.inputTokens,
-        input.outputTokens,
-        input.cachedReadTokens,
-        input.cachedWriteTokens,
-        input.reasoningTokens,
-        input.totalTokens,
+        input.inputTokens ?? 0,
+        input.outputTokens ?? 0,
+        input.cachedReadTokens ?? 0,
+        input.cachedWriteTokens ?? 0,
+        input.reasoningTokens ?? 0,
+        input.totalTokens ?? 0,
         input.contextUsed ?? null,
         input.contextWindow ?? null,
         input.durationMs ?? null,

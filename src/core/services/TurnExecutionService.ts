@@ -107,6 +107,7 @@ export interface ActiveTurnBuffer {
   latestBillableUsage?: UnifiedUsage
   usagePersisted?: boolean
   lateUsageDeadline?: number
+  pendingAutoCompactReason?: string
 }
 
 export interface TurnExecutionServiceDeps {
@@ -405,25 +406,50 @@ export class TurnExecutionService {
     }
   }
 
-  // The normal meta writer stores retention/handoff fields only. Preserve that
-  // metadata and checkpoint the recovery outcome alongside the SQLite update.
+  // Route recovery meta updates through SessionMessageStore so atomic .tmp+rename and all metadata fields stay preserved.
   private writeRecoveryMeta(session: Session): void {
-    let meta = this.deps.messageStore.readMeta(session.id)
-    if (!meta) {
-      this.deps.messageStore.writeMeta(session)
-      meta = this.deps.messageStore.readMeta(session.id)
-    }
-    const contents = {
-      ...meta,
+    this.deps.messageStore.writeMeta(session, {
       status: session.status,
-      externalSessionId: session.externalSessionId,
-      lastActiveAt: session.lastActiveAt
+      externalSessionId: session.externalSessionId
+    })
+  }
+
+  private persistPendingBillableUsage(sessionId: string, turn: ActiveTurnBuffer | undefined): void {
+    if (!turn || turn.finalized || !hasBillableUsage(turn.latestBillableUsage) || this.deps.isDbClosed()) {
+      return
     }
-    fs.writeFileSync(
-      this.deps.paths.sessionMetaPath(session.id),
-      JSON.stringify(contents, null, 2) + '\n',
-      'utf8'
-    )
+    const latestSession = this.deps.repo.getSession(sessionId)
+    if (!latestSession) return
+    this.persistBillableUsageIdempotent({
+      operationId: turn.operationId,
+      session: latestSession,
+      projectId: latestSession.projectId,
+      turn,
+      turnId: turn.externalTurnId ?? turn.assistantMessageId,
+      billableUsage: turn.latestBillableUsage,
+      contextUsage: turn.latestContextUsage,
+      durationMs: Date.now() - turn.startedAt
+    })
+  }
+
+  private scheduleAutoCompact(sessionId: string, projectId: string, reason: string): void {
+    void this.triggerCompact(sessionId, reason).catch((err) => {
+      if (
+        this.deps.isDbClosed() ||
+        this.deps.isDisposing() ||
+        this.deps.isDeletingSession(sessionId) ||
+        this.deps.isDeletingProject(projectId) ||
+        !this.deps.repo.getSession(sessionId)
+      ) {
+        return
+      }
+      this.deps.emitSessionEvent(sessionId, {
+        type: 'warning',
+        message: `自动上下文压缩未能完成：${
+          err instanceof Error ? err.message : String(err)
+        }`
+      })
+    })
   }
 
   private async restartAdapter(session: Session, project: Project): Promise<SessionRuntimeInfo> {
@@ -1097,21 +1123,7 @@ export class TurnExecutionService {
       // A crash event may already have retired this turn and started a recovery.
       if (this.activeTurns.get(session.id) === turnBuffer) {
         // Persist any already-confirmed billable tokens before discarding the failed turn buffer
-        if (!turnBuffer.finalized && hasBillableUsage(turnBuffer.latestBillableUsage) && !this.deps.isDbClosed()) {
-          const latestSession = this.deps.repo.getSession(session.id)
-          if (latestSession) {
-            this.persistBillableUsageIdempotent({
-              operationId: turnBuffer.operationId,
-              session: latestSession,
-              projectId: project.id,
-              turn: turnBuffer,
-              turnId: turnBuffer.externalTurnId ?? turnBuffer.assistantMessageId,
-              billableUsage: turnBuffer.latestBillableUsage,
-              contextUsage: turnBuffer.latestContextUsage,
-              durationMs: Date.now() - turnBuffer.startedAt
-            })
-          }
-        }
+        this.persistPendingBillableUsage(session.id, turnBuffer)
         this.activeTurns.delete(session.id)
         this.deps.turnWatchdog.endTurn(session.id)
         void this.deps.finalizeTurnBaselines(session.id, {
@@ -1139,6 +1151,9 @@ export class TurnExecutionService {
           interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted),
           turnToken: turnBuffer.baselineToken
         })
+      }
+      if (turnBuffer.pendingAutoCompactReason && !turnBuffer.aborted && !turnBuffer.errorEmitted) {
+        this.scheduleAutoCompact(session.id, project.id, turnBuffer.pendingAutoCompactReason)
       }
     }
   }
@@ -1974,23 +1989,11 @@ export class TurnExecutionService {
               compactEvalUsage
             )
             if (evalRes.shouldCompact && evalRes.reason) {
-              void this.triggerCompact(sessionId, evalRes.reason).catch((err) => {
-                if (
-                  this.deps.isDbClosed() ||
-                  this.deps.isDisposing() ||
-                  this.deps.isDeletingSession(sessionId) ||
-                  this.deps.isDeletingProject(project.id) ||
-                  !this.deps.repo.getSession(sessionId)
-                ) {
-                  return
-                }
-                this.deps.emitSessionEvent(sessionId, {
-                  type: 'warning',
-                  message: `自动上下文压缩未能完成：${
-                    err instanceof Error ? err.message : String(err)
-                  }`
-                })
-              })
+              if (turn && !turn.settled) {
+                turn.pendingAutoCompactReason = evalRes.reason
+              } else {
+                this.scheduleAutoCompact(sessionId, project.id, evalRes.reason)
+              }
             }
           }
           return
@@ -2009,6 +2012,7 @@ export class TurnExecutionService {
           event.code === 'process-exited' ||
           event.code === 'heartbeat-timeout'
         ) {
+          this.persistPendingBillableUsage(sessionId, turn)
           this.activeTurns.delete(sessionId)
           this.deps.approvalPolicy.clearPendingStateSilent(sessionId)
           this.deps.turnWatchdog.endTurn(sessionId)

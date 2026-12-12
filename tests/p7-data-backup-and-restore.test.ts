@@ -9,11 +9,13 @@ import {
   BACKUP_ARCHIVE_EXTENSION,
   BACKUP_ARCHIVE_FORMAT_VERSION,
   canonicalJsonString,
+  sanitizeSettingsForBackupArchive,
   type PatchbayBackupArchivePayload
 } from '@core/backup/DataBackupService'
 import {
   DEFAULT_BACKUP_SETTINGS,
   DEFAULT_REMOTE_GATEWAY,
+  DEFAULT_SETTINGS,
   SettingsStore
 } from '@core/config/SettingsStore'
 import { PatchbayDatabase, PENDING_RESTORE_DB_FILENAME } from '@core/db/Database'
@@ -451,5 +453,48 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
     expect(settingsSrc).toContain('transport.createBackupNow()')
     expect(settingsSrc).toContain('transport.exportBackupArchive()')
     expect(settingsSrc).toContain('transport.restoreBackupArchive(')
+  })
+
+  it('preserves all DEFAULT_SETTINGS keys (promptTemplates, pinned groups, recentProjects, remoteGateway flags) during backup/restore sanitization', () => {
+    const richSettings = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      remoteGateway: {
+        ...DEFAULT_REMOTE_GATEWAY,
+        enabled: true,
+        publicBaseUrl: 'https://private.example.ts.net',
+        keepAwakeWhileRunning: true,
+        notifyOnNewDevice: false
+      },
+      promptTemplates: [
+        {
+          id: 'tpl-1',
+          name: 'Review',
+          trigger: 'review',
+          description: 'Review template',
+          content: 'Review diff',
+          updatedAt: 1000
+        }
+      ],
+      pinnedProjectGroupIds: ['pg-1'],
+      pinnedSessionGroupIds: ['sg-1'],
+      recentProjects: [{ name: 'Demo', rootPath: 'D:\\Demo', lastOpenedAt: 1000 }]
+    }
+
+    const sanitized = sanitizeSettingsForBackupArchive(richSettings)
+    expect(Object.keys(sanitized).sort()).toEqual(Object.keys(DEFAULT_SETTINGS).sort())
+    expect(Object.keys(sanitized.remoteGateway!).sort()).toEqual(
+      Object.keys(DEFAULT_REMOTE_GATEWAY).sort()
+    )
+    expect(sanitized.remoteGateway).toMatchObject({
+      enabled: false,
+      host: '127.0.0.1',
+      publicBaseUrl: null,
+      keepAwakeWhileRunning: true,
+      notifyOnNewDevice: false
+    })
+    expect(sanitized.promptTemplates).toEqual(richSettings.promptTemplates)
+    expect(sanitized.pinnedProjectGroupIds).toEqual(['pg-1'])
+    expect(sanitized.pinnedSessionGroupIds).toEqual(['sg-1'])
+    expect(sanitized.recentProjects).toEqual(richSettings.recentProjects)
   })
 })

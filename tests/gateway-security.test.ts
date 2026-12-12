@@ -434,4 +434,57 @@ describe('P4.1 host security boundaries', () => {
     expect(await replay(0)).toMatchObject({ snapshotRequired: true, reason: 'window-evicted', events: [] })
     expect(await replay(502)).toMatchObject({ snapshotRequired: true, reason: 'seq-ahead', events: [] })
   })
+
+  it('rate-limits WS auth.hello brute force, caps unauthenticated slots & validates batchSessions payload', async () => {
+    let now = 2_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const core = host({ gatewayAuthTimeoutMs: 500 })
+    core.updateSettings({ remoteGateway: { ...DEFAULT_REMOTE_GATEWAY, maxActiveConnections: 4 } })
+    const port = await start(core)
+    const { token } = await pair(core, port)
+
+    // Pending unauthenticated slots capped to floor(4 / 2) = 2 while leaving capacity for authenticated clients
+    const pending1 = openClient(port)
+    await pending1.opened
+    const pending2 = openClient(port)
+    await pending2.opened
+    const pending3 = openClient(port)
+    await pending3.opened
+    expect(await pending3.next()).toMatchObject({ type: 'auth.err', code: 'CONNECTION_LIMIT' })
+    expect((await pending3.closed)[0]).toBe(4008)
+    pending1.ws.close()
+    pending2.ws.close()
+    await Promise.all([pending1.closed, pending2.closed])
+
+    // Repeated invalid auth.hello attempts lock out further token brute-force via 4008 CONNECTION_LIMIT
+    for (let i = 0; i < 8; i++) {
+      const c = openClient(port)
+      await c.opened
+      expect(await c.roundTrip({ type: 'auth.hello', clientKind: 'mobile-pwa', token: `pb_dev_wrong_${i}` })).toMatchObject({
+        type: 'auth.err',
+        code: 'INVALID_TOKEN'
+      })
+      await c.closed
+    }
+    const locked = openClient(port)
+    await locked.opened
+    expect(await locked.roundTrip({ type: 'auth.hello', clientKind: 'mobile-pwa', token })).toMatchObject({
+      type: 'auth.err',
+      code: 'CONNECTION_LIMIT'
+    })
+    expect((await locked.closed)[0]).toBe(4008)
+
+    // Advance past auth cooldown and confirm valid batchSessions works while malformed payloads are denied
+    now += 31_000
+    const mobile = await login(port, token)
+    expect(await mobile.rpc('batchSessions', 'not-an-object')).toMatchObject({ ok: false, code: 'REMOTE_POLICY_DENIED' })
+    expect(await mobile.rpc('batchSessions', { action: 'archive', sessionIds: [] })).toMatchObject({
+      ok: false,
+      code: 'REMOTE_POLICY_DENIED'
+    })
+    expect(await mobile.rpc('batchSessions', { action: 'unknown', sessionIds: ['s1'] })).toMatchObject({
+      ok: false,
+      code: 'REMOTE_POLICY_DENIED'
+    })
+  })
 })

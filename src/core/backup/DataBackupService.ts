@@ -84,38 +84,27 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
   const copy = structuredClone(settings)
   const gw = copy.remoteGateway ?? DEFAULT_REMOTE_GATEWAY
   return {
+    ...copy,
     svnPath: copy.svnPath ?? null,
-    defaultEngine: copy.defaultEngine,
     defaultModel:
       typeof copy.defaultModel === 'string' && copy.defaultModel.trim()
         ? copy.defaultModel.trim()
         : null,
-    defaultMode: copy.defaultMode,
-    autoCompact: copy.autoCompact,
-    ttl: copy.ttl,
-    pluginDock: copy.pluginDock,
-    externalIde: copy.externalIde,
     onboardingCompleted: copy.onboardingCompleted ?? false,
     confirmBeforeDeleteSession: copy.confirmBeforeDeleteSession !== false,
+    approvalRulesByProject: copy.approvalRulesByProject ?? {},
+    backup: copy.backup ?? DEFAULT_BACKUP_SETTINGS,
     remoteGateway: {
+      ...DEFAULT_REMOTE_GATEWAY,
+      ...gw,
       enabled: false,
       host: '127.0.0.1',
-      port: gw.port,
       publicBaseUrl: null,
       allowRemoteDiscard: gw.allowRemoteDiscard === true,
       forceApprovalForRemote: gw.forceApprovalForRemote !== false,
       allowRemoteTerminal: gw.allowRemoteTerminal === true,
-      allowRemoteExternalIde: gw.allowRemoteExternalIde === true,
-      maxActiveConnections: gw.maxActiveConnections
-    },
-    desktop: copy.desktop,
-    watchdog: copy.watchdog,
-    approvalRulesByProject: copy.approvalRulesByProject ?? {},
-    backup: copy.backup ?? DEFAULT_BACKUP_SETTINGS,
-    appearance: copy.appearance,
-    chatBehavior: copy.chatBehavior,
-    workbench: copy.workbench,
-    shortcuts: copy.shortcuts
+      allowRemoteExternalIde: gw.allowRemoteExternalIde === true
+    }
   }
 }
 

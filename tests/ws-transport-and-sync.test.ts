@@ -75,7 +75,8 @@ afterEach(async () => {
 
 // All traffic uses a real socket. The optional receive hook can drop a pong or
 // hold RPC replies, so races have a deterministic wire-level synchronization point.
-function link(core: PatchbayCore, options: HeartbeatOptions = {}) {
+function link(core: PatchbayCore, options: HeartbeatOptions & { tokenOverride?: string } = {}) {
+  const { tokenOverride, ...wsOptions } = options
   const ticket = core.createPairingCode()
   const device = core.pairing.exchangePairingCode({ code: ticket.code, deviceName: 'Desktop', deviceKind: 'remote-desktop' })
   if (!device.ok) throw new Error('Test pairing failed')
@@ -84,8 +85,8 @@ function link(core: PatchbayCore, options: HeartbeatOptions = {}) {
     receive: (_frame: GatewayServerFrame, deliver: () => void) => deliver()
   }
   const transport = new WebSocketTransport({
-    baseUrl: ticket.baseUrl, token: device.token, autoConnect: false,
-    reconnectJitterRatio: 0, reconnectBaseDelayMs: 30, ...options,
+    baseUrl: ticket.baseUrl, token: tokenOverride ?? device.token, autoConnect: false,
+    reconnectJitterRatio: 0, reconnectBaseDelayMs: 30, ...wsOptions,
     webSocketFactory(url) {
       const ws = new WebSocket(url)
       wire.sockets.push(ws)
@@ -420,6 +421,28 @@ describe('P4.2 WebSocketTransport over the loopback gateway', () => {
     await expect(transport.getWorkspace()).rejects.toMatchObject({ code: 'REVOKED' })
     await new Promise(resolve => setTimeout(resolve, 90))
     expect(wire.sockets).toHaveLength(1)
+  })
+
+  it('does not enter a reconnect loop after INVALID_TOKEN even if the socket closes with 1006', async () => {
+    const core = host()
+    await core.gateway.start({ port: 0 })
+    const bad = link(core, { tokenOverride: 'pb_dev_invalid_token_value' })
+    bad.wire.receive = (frame, deliver) => {
+      deliver()
+      if (frame.type === 'auth.err') {
+        setTimeout(() => {
+          bad.wire.sockets[0]?.close(1006, 'proxy abnormal closure')
+        }, 0)
+      }
+    }
+    await expect(bad.transport.connect()).rejects.toMatchObject({ code: 'INVALID_TOKEN' })
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(bad.wire.sockets).toHaveLength(1)
+    expect(bad.transport.getConnectionState()).toMatchObject({
+      status: 'error',
+      nextRetryAt: null
+    })
+    bad.transport.dispose()
   })
 })
 

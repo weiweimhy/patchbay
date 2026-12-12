@@ -116,6 +116,22 @@ export function buildImageDiffPreview(
   }
 }
 
+async function safeStatAsync(targetPath: string): Promise<fs.Stats | null> {
+  try {
+    return await fs.promises.stat(targetPath)
+  } catch {
+    return null
+  }
+}
+
+async function safeReadFileAsync(targetPath: string): Promise<Buffer | null> {
+  try {
+    return await fs.promises.readFile(targetPath)
+  } catch {
+    return null
+  }
+}
+
 function areFilesByteEqualSync(pathA: string, pathB: string, maxBytes: number): boolean {
   let fdA: number | null = null
   let fdB: number | null = null
@@ -158,6 +174,48 @@ function areFilesByteEqualSync(pathA: string, pathB: string, maxBytes: number): 
         // ignore close errors
       }
     }
+  }
+}
+
+async function areFilesByteEqualAsync(
+  pathA: string,
+  pathB: string,
+  maxBytes: number
+): Promise<boolean> {
+  let handleA: fs.promises.FileHandle | null = null
+  let handleB: fs.promises.FileHandle | null = null
+  try {
+    const [statA, statB] = await Promise.all([safeStatAsync(pathA), safeStatAsync(pathB)])
+    if (!statA?.isFile() || !statB?.isFile()) return false
+    if (statA.size !== statB.size) return false
+    if (statA.size === 0) return true
+    if (statA.size > maxBytes) return false
+
+    ;[handleA, handleB] = await Promise.all([
+      fs.promises.open(pathA, 'r'),
+      fs.promises.open(pathB, 'r')
+    ])
+    const bufA = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, statA.size))
+    const bufB = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, statA.size))
+    let offset = 0
+    while (offset < statA.size) {
+      const toRead = Math.min(bufA.length, statA.size - offset)
+      const [resA, resB] = await Promise.all([
+        handleA.read(bufA, 0, toRead, offset),
+        handleB.read(bufB, 0, toRead, offset)
+      ])
+      if (resA.bytesRead !== resB.bytesRead || resA.bytesRead === 0) return false
+      if (bufA.compare(bufB, 0, resA.bytesRead, 0, resB.bytesRead) !== 0) return false
+      offset += resA.bytesRead
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    await Promise.allSettled([
+      handleA ? handleA.close() : Promise.resolve(),
+      handleB ? handleB.close() : Promise.resolve()
+    ])
   }
 }
 
@@ -412,6 +470,73 @@ export class DiffService {
     this.baselines.captureIfMissing(sessionId, projectRoot, relPath)
   }
 
+  private buildDiffSummaryFromBuffers(
+    sessionId: string,
+    rec: ReturnType<BaselineManager['listBaselines']>[number],
+    snap: ReturnType<BaselineManager['readBaseline']>,
+    diskBuf: Buffer | null,
+    diskSize: number
+  ): FileDiffSummary | null {
+    const diskExists = diskBuf !== null
+    const isPending =
+      rec.status === 'modified' || rec.status === 'added' || rec.status === 'deleted'
+    if (isPending) {
+      if (snap?.state === 'confirmed-new' && !diskExists) return null
+      if (
+        snap?.state === 'snapshot' &&
+        diskBuf !== null &&
+        snap.rawBytes !== null &&
+        snap.rawBytes.equals(diskBuf)
+      ) {
+        return null
+      }
+    }
+
+    const hasReliableBaseline = snap?.state === 'snapshot' || snap?.state === 'confirmed-new'
+    const baselineDecoded = decodeTextBuffer(snap?.state === 'snapshot' ? snap.rawBytes : null)
+    const diskDecoded = decodeTextBuffer(diskBuf)
+    const binary = diskDecoded.isBinary || baselineDecoded.isBinary
+    const baselineContent = !binary && snap?.state === 'snapshot' ? baselineDecoded.content : ''
+    const diskContent = !binary && diskBuf ? diskDecoded.content : ''
+    // Avoid inflating +N line counts with the entire file when baseline is unavailable (e.g. concurrent read-only guard).
+    const hunks =
+      binary || !hasReliableBaseline ? [] : computeDiffHunks(baselineContent, diskContent)
+    const addedLineCount = hunks.reduce((sum, h) => sum + h.addedLines.length, 0)
+    const removedLineCount = hunks.reduce((sum, h) => sum + h.removedLines.length, 0)
+    const externalConflict = this.baselines.hasExternalConflict(sessionId, rec.relPath, diskBuf)
+
+    return {
+      relPath: rec.relPath,
+      status: rec.status,
+      hasBaseline: hasReliableBaseline,
+      externalConflict,
+      hunkCount: hunks.length,
+      addedLineCount,
+      removedLineCount,
+      diskBytes: diskSize,
+      updatedAt: rec.updatedAt
+    }
+  }
+
+  private buildSkippedDiffSummary(
+    rec: ReturnType<BaselineManager['listBaselines']>[number],
+    baseState: DiffBaselineState,
+    diskSize: number
+  ): FileDiffSummary {
+    return {
+      relPath: rec.relPath,
+      status: rec.status,
+      hasBaseline: baseState === 'snapshot' || baseState === 'confirmed-new',
+      externalConflict: false,
+      hunkCount: 0,
+      addedLineCount: 0,
+      removedLineCount: 0,
+      statsSkipped: true,
+      diskBytes: diskSize,
+      updatedAt: rec.updatedAt
+    }
+  }
+
   listSessionDiffs(sessionId: string, projectRoot: string): FileDiffSummary[] {
     const records = this.baselines.listBaselines(sessionId)
     let scannedBytes = 0
@@ -448,61 +573,75 @@ export class DiffService {
         ) {
           continue
         }
-        results.push({
-          relPath: rec.relPath,
-          status: rec.status,
-          hasBaseline: baseInfo.state === 'snapshot' || baseInfo.state === 'confirmed-new',
-          externalConflict: false,
-          hunkCount: 0,
-          addedLineCount: 0,
-          removedLineCount: 0,
-          statsSkipped: true,
-          diskBytes: diskSize,
-          updatedAt: rec.updatedAt
-        })
+        results.push(this.buildSkippedDiffSummary(rec, baseInfo.state, diskSize))
         continue
       }
 
       const snap = this.baselines.readBaseline(sessionId, rec.relPath)
       const diskBuf = diskExists ? fs.readFileSync(absPath) : null
+      const computed = this.buildDiffSummaryFromBuffers(sessionId, rec, snap, diskBuf, diskSize)
+      if (!computed) continue
+      scannedBytes += pairBytes
+      results.push(computed)
+    }
 
-      if (isPending) {
-        if (snap?.state === 'confirmed-new' && !diskExists) continue
+    return results
+  }
+
+  async listSessionDiffsAsync(
+    sessionId: string,
+    projectRoot: string,
+    shouldAbort?: () => boolean
+  ): Promise<FileDiffSummary[]> {
+    if (shouldAbort?.()) return []
+    const records = this.baselines.listBaselines(sessionId)
+    let scannedBytes = 0
+    const results: FileDiffSummary[] = []
+
+    for (const rec of records) {
+      if (shouldAbort?.()) return []
+      const baseInfo = this.baselines.baselineInfo(sessionId, rec.relPath)
+      const absPath = resolveSafeProjectPath(projectRoot, rec.relPath)
+      const diskStat = await safeStatAsync(absPath)
+      if (shouldAbort?.()) return []
+      const diskExists = diskStat?.isFile() === true
+      const diskSize = diskExists ? (diskStat?.size ?? 0) : 0
+      const baseSize = baseInfo.size ?? 0
+      const isPending =
+        rec.status === 'modified' || rec.status === 'added' || rec.status === 'deleted'
+
+      if (isPending && baseInfo.state === 'confirmed-new' && !diskExists) {
+        continue
+      }
+
+      const pairBytes = diskSize + baseSize
+      const exceedsBudget =
+        Math.max(diskSize, baseSize) > LIST_DIFF_MAX_FILE_BYTES ||
+        scannedBytes + pairBytes > LIST_DIFF_MAX_TOTAL_BYTES
+
+      if (exceedsBudget) {
         if (
-          snap?.state === 'snapshot' &&
-          diskBuf !== null &&
-          snap.rawBytes !== null &&
-          snap.rawBytes.equals(diskBuf)
+          isPending &&
+          baseInfo.state === 'snapshot' &&
+          diskExists &&
+          diskSize === baseSize &&
+          rec.baselineBlobPath &&
+          (await areFilesByteEqualAsync(rec.baselineBlobPath, absPath, MAX_EXACT_COMPARE_BYTES))
         ) {
           continue
         }
+        results.push(this.buildSkippedDiffSummary(rec, baseInfo.state, diskSize))
+        continue
       }
 
+      if (shouldAbort?.()) return []
+      const snap = this.baselines.readBaseline(sessionId, rec.relPath)
+      const diskBuf = diskExists ? await safeReadFileAsync(absPath) : null
+      if (shouldAbort?.()) return []
+      const computed = this.buildDiffSummaryFromBuffers(sessionId, rec, snap, diskBuf, diskSize)
+      if (!computed) continue
       scannedBytes += pairBytes
-      const hasReliableBaseline = snap?.state === 'snapshot' || snap?.state === 'confirmed-new'
-      const baselineDecoded = decodeTextBuffer(snap?.state === 'snapshot' ? snap.rawBytes : null)
-      const diskDecoded = decodeTextBuffer(diskBuf)
-      const binary = diskDecoded.isBinary || baselineDecoded.isBinary
-      const baselineContent = !binary && snap?.state === 'snapshot' ? baselineDecoded.content : ''
-      const diskContent = !binary && diskBuf ? diskDecoded.content : ''
-      // Avoid inflating +N line counts with the entire file when baseline is unavailable (e.g. concurrent read-only guard).
-      const hunks =
-        binary || !hasReliableBaseline ? [] : computeDiffHunks(baselineContent, diskContent)
-      const addedLineCount = hunks.reduce((sum, h) => sum + h.addedLines.length, 0)
-      const removedLineCount = hunks.reduce((sum, h) => sum + h.removedLines.length, 0)
-      const externalConflict = this.baselines.hasExternalConflict(sessionId, rec.relPath, diskBuf)
-
-      results.push({
-        relPath: rec.relPath,
-        status: rec.status,
-        hasBaseline: hasReliableBaseline,
-        externalConflict,
-        hunkCount: hunks.length,
-        addedLineCount,
-        removedLineCount,
-        diskBytes: diskSize,
-        updatedAt: rec.updatedAt
-      })
+      results.push(computed)
     }
 
     return results
@@ -514,7 +653,7 @@ export class DiffService {
     opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number; vcsKind?: VcsKind }
   ): Promise<FileDiffView> {
     const { relPath: normalized, absPath } = resolveProjectFile(projectRoot, relPath)
-    const diskStat = fs.statSync(absPath, { throwIfNoEntry: false })
+    const diskStat = await safeStatAsync(absPath)
     const diskExists = diskStat?.isFile() === true
     const imageMimeType = getImageDiffMimeType(normalized)
     const isRasterImage = Boolean(imageMimeType && imageMimeType !== 'image/svg+xml')
@@ -560,9 +699,10 @@ export class DiffService {
       return { size: size ?? undefined, state: size !== null ? 'snapshot' : 'unavailable' }
     }
 
-    if (opts.maxFullBytes !== undefined) {
+    const sizeLimitBytes = opts.maxFullBytes ?? MAX_EXACT_COMPARE_BYTES
+    if (opts.maxFullBytes !== undefined || (diskStat?.size ?? 0) > MAX_EXACT_COMPARE_BYTES) {
       const base = await resolvePreReadBaseInfo()
-      if (Math.max(diskStat?.size ?? 0, base.size ?? 0) > opts.maxFullBytes) {
+      if (Math.max(diskStat?.size ?? 0, base.size ?? 0) > sizeLimitBytes) {
         return summary(base.state, base.size, diskStat?.size ?? 0)
       }
     }
@@ -605,9 +745,9 @@ export class DiffService {
       }
     }
 
-    const diskBuf = diskExists ? fs.readFileSync(absPath) : null
+    const diskBuf = diskExists ? await safeReadFileAsync(absPath) : null
     const diskSha256 = sha256Buffer(diskBuf)
-    const diskMtimeMs = diskExists ? fs.statSync(absPath).mtimeMs : null
+    const diskMtimeMs = diskExists ? (diskStat?.mtimeMs ?? null) : null
 
     let baselineState: DiffBaselineState = 'unavailable'
     let baselineExists = false

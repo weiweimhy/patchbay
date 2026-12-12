@@ -87,6 +87,16 @@ const REMOTE_SEARCH_MAX_QUERY_LENGTH = 500
 const REMOTE_SEARCH_MAX_LIMIT = 50
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_MAX = 20
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000
+const ALLOWED_REMOTE_BATCH_ACTIONS = new Set([
+  'archive',
+  'unarchive',
+  'pin',
+  'unpin',
+  'add-tag',
+  'remove-tag',
+  'move-group'
+])
+const REMOTE_BATCH_MAX_SESSION_IDS = 200
 
 export interface RemoteActiveTurnPolicyContext {
   active?: boolean
@@ -514,9 +524,26 @@ export class RemotePolicyGuard {
       case 'forceStopSession':
         if (typeof args[0] !== 'string' || !args[0].trim()) return deny('L1')
         break
-      case 'batchSessions':
-        if (!record(input) || input.action === 'delete') return deny('L2')
+      case 'batchSessions': {
+        const rawBatch = args[0]
+        if (args.length !== 1 || !record(rawBatch)) return deny('L2')
+        if (typeof rawBatch.action !== 'string' || !ALLOWED_REMOTE_BATCH_ACTIONS.has(rawBatch.action)) {
+          return deny('L2')
+        }
+        if (
+          !Array.isArray(rawBatch.sessionIds) ||
+          rawBatch.sessionIds.length === 0 ||
+          rawBatch.sessionIds.length > REMOTE_BATCH_MAX_SESSION_IDS ||
+          rawBatch.sessionIds.some((id) => typeof id !== 'string' || !id.trim())
+        ) {
+          return deny('L2')
+        }
+        if (rawBatch.tag !== undefined && typeof rawBatch.tag !== 'string') return deny('L2')
+        if (rawBatch.groupId !== undefined && rawBatch.groupId !== null && typeof rawBatch.groupId !== 'string') {
+          return deny('L2')
+        }
         break
+      }
     }
     return allow('L1')
   }

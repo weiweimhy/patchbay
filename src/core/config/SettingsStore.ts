@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { sanitizeApprovalRulesByProject } from '../approval/ApprovalRuleEngine'
 import { stripUtf8Bom } from '../files/FileTreeService'
@@ -771,8 +772,17 @@ export class SettingsStore {
   }
 
   private writeAtomic(data: PatchbaySettings): void {
-    const tmpPath = `${this.paths.settingsPath}.tmp`
-    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
-    fs.renameSync(tmpPath, this.paths.settingsPath)
+    const tmpPath = `${this.paths.settingsPath}.${process.pid}.${crypto.randomUUID()}.tmp`
+    try {
+      fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+      fs.renameSync(tmpPath, this.paths.settingsPath)
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true })
+      } catch {
+        // ignore temp cleanup failure
+      }
+      throw err
+    }
   }
 }

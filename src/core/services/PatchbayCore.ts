@@ -22,6 +22,7 @@ import type {
   TunnelProbeResult
 } from '@shared/gateway'
 import { TunnelProbeService } from '../gateway/TunnelProbeService'
+import { registerCoreAsyncHooks } from './coreAsyncDispatch'
 import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
@@ -511,6 +512,11 @@ export class PatchbayCore {
       requireProject: (projectId) => this.sessionLifecycle.requireProject(projectId)
     })
 
+    registerCoreAsyncHooks(this, {
+      search: async (input) => (this.assertNotClosing(), this.sessionSearch.searchAsync(input)),
+      listDiffs: (sessionId) => this.sessionDiffCoordinator.listSessionDiffsAsync(sessionId)
+    })
+
     this.turnExecution = new TurnExecutionService({
       paths: this.paths,
       repo: this.repo,
@@ -800,13 +806,13 @@ export class PatchbayCore {
     return existing ?? []
   }
 
-  getComposerCatalog(input: {
+  async getComposerCatalog(input: {
     engine: EngineId
     projectId?: string | null
     refresh?: boolean
-  }): ComposerCatalogResult {
+  }): Promise<ComposerCatalogResult> {
     const project = input.projectId ? this.repo.getProject(input.projectId) : null
-    return this.composerCatalog.getCatalog({
+    return this.composerCatalog.getCatalogAsync({
       engine: input.engine,
       projectRoot: project?.rootPath ?? null,
       refresh: input.refresh

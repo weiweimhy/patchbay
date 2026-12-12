@@ -464,4 +464,74 @@ describe('G5.2 Code hygiene static guards & RemotePolicyGuard audit parser (L2)'
     expect(logs[0]).toMatchObject({ ts: 300, event: 'rpc', method: 'getWorkspace', durationMs: 12 })
     expect(logs[1]).toMatchObject({ ts: 100, event: 'auth.ok', deviceKind: 'mobile-pwa' })
   })
+
+  it('creates idx_session_groups_project_sort and idx_sessions_group_archived and runs batch/reorder without nested N+1 selects', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-db-idx-batch-'))
+    tempDirs.push(dir)
+    const paths = createPatchbayPaths(dir)
+    const db = new PatchbayDatabase(paths, true)
+    try {
+      const groupIndexes = (
+        db.db.prepare("PRAGMA index_list('session_groups')").all() as Array<{ name: string }>
+      ).map((r) => r.name)
+      const sessionIndexes = (
+        db.db.prepare("PRAGMA index_list('sessions')").all() as Array<{ name: string }>
+      ).map((r) => r.name)
+      expect(groupIndexes).toContain('idx_session_groups_project_sort')
+      expect(sessionIndexes).toContain('idx_sessions_group_archived')
+
+      expect(
+        explainQueryPlan(
+          db.db,
+          'SELECT * FROM session_groups WHERE project_id = ? ORDER BY sort_order ASC',
+          ['p1']
+        )
+      ).toContain('idx_session_groups_project_sort')
+      expect(
+        explainQueryPlan(
+          db.db,
+          'SELECT * FROM sessions WHERE group_id = ? AND archived_at IS NULL',
+          ['g1']
+        )
+      ).toContain('idx_sessions_group_archived')
+
+      const repo = new PatchbayRepository(db.db)
+      const p1 = repo.createProject({ name: 'P1', rootPath: dir, vcsType: 'none' })
+      const p2 = repo.createProject({ name: 'P2', rootPath: path.join(dir, 'other'), vcsType: 'none' })
+      const g1 = repo.createSessionGroup({ projectId: p1.id, name: 'G1' })
+      const g2 = repo.createSessionGroup({ projectId: p2.id, name: 'G2' })
+      repo.updateSessionGroup(g1.id, { archivedAt: Date.now() })
+      const s1 = repo.createSession({ projectId: p1.id, engine: 'agy', title: 'S1' })
+      const s2 = repo.createSession({ projectId: p1.id, engine: 'codex', title: 'S2' })
+
+      // Cross-project move-group ignored, archived group unarchived when active session moves in
+      repo.batchSessions({ sessionIds: [s1.id, s2.id], action: 'move-group', groupId: g2.id })
+      expect(repo.getSession(s1.id)?.groupId).toBeNull()
+
+      repo.batchSessions({ sessionIds: [s1.id, s2.id], action: 'move-group', groupId: g1.id })
+      expect(repo.getSession(s1.id)?.groupId).toBe(g1.id)
+      expect(repo.getSessionGroup(g1.id)?.archivedAt).toBeNull()
+
+      repo.batchSessions({ sessionIds: [s1.id, s2.id], action: 'add-tag', tag: 'bug' })
+      repo.batchSessions({ sessionIds: [s1.id], action: 'archive' })
+      expect(repo.getSession(s1.id)?.archivedAt).not.toBeNull()
+      expect(repo.getSession(s1.id)?.pinned).toBe(false)
+      expect(repo.getSession(s1.id)?.tags).toEqual(['bug'])
+
+      repo.batchSessions({ sessionIds: [s1.id], action: 'unarchive' })
+      expect(repo.getSession(s1.id)?.archivedAt).toBeNull()
+
+      repo.reorderSessions([
+        { id: s1.id, groupId: g1.id, sortOrder: 10 },
+        { id: s2.id, groupId: g2.id, sortOrder: 20 }
+      ])
+      expect(repo.getSession(s1.id)?.sortOrder).toBe(10)
+      expect(repo.getSession(s2.id)?.groupId).toBe(g1.id)
+
+      repo.batchSessions({ sessionIds: [s2.id], action: 'delete' })
+      expect(repo.getSession(s2.id)).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
 })

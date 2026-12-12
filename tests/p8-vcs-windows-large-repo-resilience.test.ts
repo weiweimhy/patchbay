@@ -550,6 +550,20 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
         .readdirSync(paths.sessionDir(session.id))
         .filter((name) => name.endsWith('.tmp'))
       expect(leftovers).toEqual([])
+
+      // Corrupt meta.json is quarantined to .corrupt-*.bak instead of silent loss
+      fs.writeFileSync(metaPath, '{not-valid-json', 'utf8')
+      expect(messageStore.readMeta(session.id)).toBeNull()
+      messageStore.writeMeta(session, { status: 'error', externalSessionId: 'ext-crash-1' })
+      const backups = fs
+        .readdirSync(paths.sessionDir(session.id))
+        .filter((name) => name.startsWith('meta.json.corrupt-') && name.endsWith('.bak'))
+      expect(backups).toHaveLength(1)
+      expect(messageStore.readMeta(session.id)).toMatchObject({
+        id: session.id,
+        status: 'error',
+        externalSessionId: 'ext-crash-1'
+      })
     })
   })
 

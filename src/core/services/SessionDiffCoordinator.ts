@@ -196,6 +196,27 @@ export class SessionDiffCoordinator {
     return pending ? pending.then(list) : list()
   }
 
+  async listSessionDiffsAsync(sessionId: string): Promise<FileDiffSummary[]> {
+    const session = this.deps.repo.getSession(sessionId)
+    if (!session) return []
+    const project = this.deps.repo.getProject(session.projectId)
+    if (!project) return []
+    const pending =
+      this.deps.closingBaselines.get(sessionId)?.promise ??
+      this.deps.turnBaselines.discover(sessionId)
+    if (pending) {
+      await pending
+    }
+    if (this.deps.isDbClosed() || !this.deps.repo.getSession(sessionId)) {
+      return []
+    }
+    return this.deps.diff.listSessionDiffsAsync(
+      sessionId,
+      project.rootPath,
+      () => this.deps.isDbClosed() || !this.deps.repo.getSession(sessionId)
+    )
+  }
+
   async getFileDiff(
     projectId: string,
     relPath: string,

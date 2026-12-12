@@ -457,23 +457,13 @@ export class SessionSearchService {
     }
   }
 
-  private readAndIndexFile(
-    filePath: string,
-    stat: fs.Stats
+  private parseAndBuildIndexedEntries(
+    rawBuf: Buffer,
+    mtimeMs: number,
+    fileSize: number
   ):
     | { status: 'corrupt' }
     | { status: 'ok'; mtimeMs: number; fileSize: number; entries: IndexedMessageEntry[]; byteSize: number } {
-    if (!stat.isFile() || stat.size <= 0 || stat.size > this.maxFileBytes) {
-      return { status: 'corrupt' }
-    }
-
-    let rawBuf: Buffer
-    try {
-      rawBuf = fs.readFileSync(filePath)
-    } catch {
-      return { status: 'corrupt' }
-    }
-
     let decoded: string
     try {
       decoded = stripUtf8Bom(new TextDecoder('utf-8', { fatal: true }).decode(rawBuf))
@@ -499,11 +489,52 @@ export class SessionSearchService {
     const built = buildIndexedEntries(parsed as ChatMessage[])
     return {
       status: 'ok',
-      mtimeMs: stat.mtimeMs,
-      fileSize: stat.size,
+      mtimeMs,
+      fileSize,
       entries: built.entries,
       byteSize: built.byteSize
     }
+  }
+
+  private readAndIndexFile(
+    filePath: string,
+    stat: fs.Stats
+  ):
+    | { status: 'corrupt' }
+    | { status: 'ok'; mtimeMs: number; fileSize: number; entries: IndexedMessageEntry[]; byteSize: number } {
+    if (!stat.isFile() || stat.size <= 0 || stat.size > this.maxFileBytes) {
+      return { status: 'corrupt' }
+    }
+
+    let rawBuf: Buffer
+    try {
+      rawBuf = fs.readFileSync(filePath)
+    } catch {
+      return { status: 'corrupt' }
+    }
+
+    return this.parseAndBuildIndexedEntries(rawBuf, stat.mtimeMs, stat.size)
+  }
+
+  private async readAndIndexFileAsync(
+    filePath: string,
+    stat: fs.Stats
+  ): Promise<
+    | { status: 'corrupt' }
+    | { status: 'ok'; mtimeMs: number; fileSize: number; entries: IndexedMessageEntry[]; byteSize: number }
+  > {
+    if (!stat.isFile() || stat.size <= 0 || stat.size > this.maxFileBytes) {
+      return { status: 'corrupt' }
+    }
+
+    let rawBuf: Buffer
+    try {
+      rawBuf = await fs.promises.readFile(filePath)
+    } catch {
+      return { status: 'corrupt' }
+    }
+
+    return this.parseAndBuildIndexedEntries(rawBuf, stat.mtimeMs, stat.size)
   }
 
   private loadSessionEntries(
@@ -554,7 +585,14 @@ export class SessionSearchService {
     if (loaded.status !== 'ok') {
       return loaded
     }
+    return this.finalizeLoadedSessionEntries(sessionId, loaded, scanBudget)
+  }
 
+  private finalizeLoadedSessionEntries(
+    sessionId: string,
+    loaded: { status: 'ok'; mtimeMs: number; fileSize: number; entries: IndexedMessageEntry[]; byteSize: number },
+    scanBudget: { admittedCount: number; admittedBytes: number }
+  ): { status: 'ok'; entries: IndexedMessageEntry[]; cacheHit: boolean; streamedCold: boolean } {
     const canAdmitToCache =
       loaded.byteSize <= this.maxCacheBytes &&
       scanBudget.admittedCount < this.maxCachedSessions &&
@@ -585,24 +623,65 @@ export class SessionSearchService {
     return { status: 'ok', entries: loaded.entries, cacheHit: false, streamedCold: true }
   }
 
-  search(input: SessionMessageSearchQuery): SessionMessageSearchResult {
-    const startedAt = Date.now()
+  private async loadSessionEntriesAsync(
+    sessionId: string,
+    scanBudget: { admittedCount: number; admittedBytes: number }
+  ): Promise<
+    | { status: 'missing' }
+    | { status: 'corrupt' }
+    | { status: 'ok'; entries: IndexedMessageEntry[]; cacheHit: boolean; streamedCold: boolean }
+  > {
+    let filePath: string
+    try {
+      filePath = this.paths.sessionMessagesPath(sessionId)
+    } catch {
+      this.invalidateSession(sessionId)
+      return { status: 'corrupt' }
+    }
+
+    let stat: fs.Stats
+    try {
+      stat = await fs.promises.stat(filePath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        this.invalidateSession(sessionId)
+        return { status: 'missing' }
+      }
+      this.invalidateSession(sessionId)
+      return { status: 'corrupt' }
+    }
+
+    const cached = this.cache.get(sessionId)
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.fileSize === stat.size) {
+      this.cache.delete(sessionId)
+      this.cache.set(sessionId, cached)
+      scanBudget.admittedCount += 1
+      scanBudget.admittedBytes += cached.byteSize
+      return { status: 'ok', entries: cached.entries, cacheHit: true, streamedCold: false }
+    }
+
+    if (cached) {
+      this.invalidateSession(sessionId)
+    }
+
+    const loaded = await this.readAndIndexFileAsync(filePath, stat)
+    if (loaded.status !== 'ok') {
+      return loaded
+    }
+
+    return this.finalizeLoadedSessionEntries(sessionId, loaded, scanBudget)
+  }
+
+  private prepareSearchContext(input: SessionMessageSearchQuery): {
+    rawQuery: string
+    tokens: ReturnType<typeof parseSearchQueryTokens>
+    limit: number
+    projectNameById: Map<string, string>
+    candidateSessions: Session[]
+  } | null {
     const rawQuery = typeof input?.query === 'string' ? input.query.trim() : ''
     const tokens = parseSearchQueryTokens(rawQuery)
-
-    if (tokens.length === 0) {
-      return {
-        query: rawQuery,
-        hits: [],
-        totalMatches: 0,
-        truncated: false,
-        scannedSessions: 0,
-        cacheHits: 0,
-        streamedColdSessions: 0,
-        skippedCorruptSessions: 0,
-        durationMs: Date.now() - startedAt
-      }
-    }
+    if (tokens.length === 0) return null
 
     const rawLimit =
       typeof input.limit === 'number' && Number.isFinite(input.limit)
@@ -621,11 +700,7 @@ export class SessionSearchService {
 
     const projects = this.repo.listProjects()
     const projectNameById = new Map<string, string>(projects.map((p) => [p.id, p.name]))
-
-    const allSessions = projectFilter
-      ? this.repo.listSessions(projectFilter)
-      : this.repo.listSessions()
-
+    const allSessions = projectFilter ? this.repo.listSessions(projectFilter) : this.repo.listSessions()
     const candidateSessions = allSessions
       .filter((s) => {
         if (!includeSideChats && isSideChat(s)) return false
@@ -635,17 +710,78 @@ export class SessionSearchService {
       })
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt || b.createdAt - a.createdAt)
 
+    return { rawQuery, tokens, limit, projectNameById, candidateSessions }
+  }
+
+  private appendSessionMatches(
+    session: Session,
+    entries: IndexedMessageEntry[],
+    tokens: ReturnType<typeof parseSearchQueryTokens>,
+    limit: number,
+    projectNameById: Map<string, string>,
+    hits: SessionMessageSearchHit[],
+    counters: { totalMatches: number; truncated: boolean }
+  ): boolean {
+    const projectName = projectNameById.get(session.projectId) ?? '未知项目'
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]!
+      const matchedField = matchEntryAgainstTokens(entry, tokens)
+      if (!matchedField) continue
+
+      counters.totalMatches += 1
+      if (hits.length >= limit) {
+        counters.truncated = true
+        return false
+      }
+
+      const snippetInfo = buildSnippetWithHighlights(matchedField, tokens)
+      hits.push({
+        sessionId: session.id,
+        projectId: session.projectId,
+        projectName,
+        sessionTitle: session.title,
+        engine: session.engine,
+        archived: session.archivedAt !== null,
+        messageIndex: entry.messageIndex,
+        messageId: entry.messageId,
+        role: entry.role,
+        timestamp: entry.timestamp || session.lastActiveAt,
+        snippet: snippetInfo.snippet,
+        matchStart: snippetInfo.matchStart,
+        matchEnd: snippetInfo.matchEnd,
+        matchRanges: snippetInfo.matchRanges,
+        matchedField: matchedField.field
+      })
+    }
+    return true
+  }
+
+  search(input: SessionMessageSearchQuery): SessionMessageSearchResult {
+    const startedAt = Date.now()
+    const ctx = this.prepareSearchContext(input)
+    if (!ctx) {
+      return {
+        query: typeof input?.query === 'string' ? input.query.trim() : '',
+        hits: [],
+        totalMatches: 0,
+        truncated: false,
+        scannedSessions: 0,
+        cacheHits: 0,
+        streamedColdSessions: 0,
+        skippedCorruptSessions: 0,
+        durationMs: Date.now() - startedAt
+      }
+    }
+
     const hits: SessionMessageSearchHit[] = []
-    let totalMatches = 0
-    let truncated = false
+    const counters = { totalMatches: 0, truncated: false }
     let scannedSessions = 0
     let cacheHits = 0
     let streamedColdSessions = 0
     let skippedCorruptSessions = 0
-
     const scanBudget = { admittedCount: 0, admittedBytes: 0 }
 
-    outer: for (const session of candidateSessions) {
+    for (const session of ctx.candidateSessions) {
       const loaded = this.loadSessionEntries(session.id, scanBudget)
       if (loaded.status === 'missing') continue
       if (loaded.status === 'corrupt') {
@@ -657,46 +793,91 @@ export class SessionSearchService {
       if (loaded.cacheHit) cacheHits += 1
       if (loaded.streamedCold) streamedColdSessions += 1
 
-      const projectName = projectNameById.get(session.projectId) ?? '未知项目'
-
-      // Iterate newest messages first within each session
-      for (let i = loaded.entries.length - 1; i >= 0; i--) {
-        const entry = loaded.entries[i]!
-        const matchedField = matchEntryAgainstTokens(entry, tokens)
-        if (!matchedField) continue
-
-        totalMatches += 1
-        if (hits.length >= limit) {
-          truncated = true
-          break outer
-        }
-
-        const snippetInfo = buildSnippetWithHighlights(matchedField, tokens)
-        hits.push({
-          sessionId: session.id,
-          projectId: session.projectId,
-          projectName,
-          sessionTitle: session.title,
-          engine: session.engine,
-          archived: session.archivedAt !== null,
-          messageIndex: entry.messageIndex,
-          messageId: entry.messageId,
-          role: entry.role,
-          timestamp: entry.timestamp || session.lastActiveAt,
-          snippet: snippetInfo.snippet,
-          matchStart: snippetInfo.matchStart,
-          matchEnd: snippetInfo.matchEnd,
-          matchRanges: snippetInfo.matchRanges,
-          matchedField: matchedField.field
-        })
+      if (
+        !this.appendSessionMatches(
+          session,
+          loaded.entries,
+          ctx.tokens,
+          ctx.limit,
+          ctx.projectNameById,
+          hits,
+          counters
+        )
+      ) {
+        break
       }
     }
 
     return {
-      query: rawQuery,
+      query: ctx.rawQuery,
       hits,
-      totalMatches,
-      truncated,
+      totalMatches: counters.totalMatches,
+      truncated: counters.truncated,
+      scannedSessions,
+      cacheHits,
+      streamedColdSessions,
+      skippedCorruptSessions,
+      durationMs: Date.now() - startedAt
+    }
+  }
+
+  async searchAsync(input: SessionMessageSearchQuery): Promise<SessionMessageSearchResult> {
+    const startedAt = Date.now()
+    const ctx = this.prepareSearchContext(input)
+    if (!ctx) {
+      return {
+        query: typeof input?.query === 'string' ? input.query.trim() : '',
+        hits: [],
+        totalMatches: 0,
+        truncated: false,
+        scannedSessions: 0,
+        cacheHits: 0,
+        streamedColdSessions: 0,
+        skippedCorruptSessions: 0,
+        durationMs: Date.now() - startedAt
+      }
+    }
+
+    const hits: SessionMessageSearchHit[] = []
+    const counters = { totalMatches: 0, truncated: false }
+    let scannedSessions = 0
+    let cacheHits = 0
+    let streamedColdSessions = 0
+    let skippedCorruptSessions = 0
+    const scanBudget = { admittedCount: 0, admittedBytes: 0 }
+
+    for (const session of ctx.candidateSessions) {
+      const loaded = await this.loadSessionEntriesAsync(session.id, scanBudget)
+      if (loaded.status === 'missing') continue
+      if (loaded.status === 'corrupt') {
+        skippedCorruptSessions += 1
+        continue
+      }
+
+      scannedSessions += 1
+      if (loaded.cacheHit) cacheHits += 1
+      if (loaded.streamedCold) streamedColdSessions += 1
+
+      if (
+        !this.appendSessionMatches(
+          session,
+          loaded.entries,
+          ctx.tokens,
+          ctx.limit,
+          ctx.projectNameById,
+          hits,
+          counters
+        )
+      ) {
+        break
+      }
+    }
+
+    return {
+      query: ctx.rawQuery,
+      hits,
+      totalMatches: counters.totalMatches,
+      truncated: counters.truncated,
       scannedSessions,
       cacheHits,
       streamedColdSessions,

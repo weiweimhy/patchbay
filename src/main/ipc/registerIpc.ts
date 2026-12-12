@@ -15,6 +15,10 @@ import {
   type IpcInvokeResponse
 } from '@shared/ipc'
 import { parseExternalLocalFileHref } from '@core/files/FileTreeService'
+import {
+  listSessionDiffsAsync,
+  searchSessionMessagesAsync
+} from '@core/services/coreAsyncDispatch'
 import type { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   isBlockedLocalOpenExecutable,
@@ -893,7 +897,17 @@ export function registerIpcBridge(
         const data =
           method === 'sendPrompt'
             ? await core.startPromptAsync(args[0] as Parameters<PatchbayCore['sendPrompt']>[0])
-            : await (fn as (...a: unknown[]) => unknown).apply(core, Array.isArray(args) ? args : [])
+            : method === 'searchSessionMessages'
+              ? await searchSessionMessagesAsync(
+                  core,
+                  args[0] as Parameters<PatchbayCore['searchSessionMessages']>[0]
+                )
+              : method === 'listSessionDiffs'
+                ? await listSessionDiffsAsync(core, args[0] as string)
+                : await (fn as (...a: unknown[]) => unknown).apply(
+                    core,
+                    Array.isArray(args) ? args : []
+                  )
         return { ok: true, data }
       } catch (err) {
         return {

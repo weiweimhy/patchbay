@@ -393,7 +393,9 @@ CREATE TABLE IF NOT EXISTS paired_devices (
 
 CREATE INDEX IF NOT EXISTS idx_paired_devices_active ON paired_devices(revoked_at, last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_group_sort ON projects(group_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_session_groups_project_sort ON session_groups(project_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_sessions_project_sort ON sessions(project_id, group_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_sessions_group_archived ON sessions(group_id, archived_at);
 CREATE INDEX IF NOT EXISTS idx_usage_records_session ON usage_records(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_records_project ON usage_records(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records(created_at DESC);
@@ -529,6 +531,10 @@ export class PatchbayDatabase {
     this.migrateProjectsDefaultColumns()
     this.migrateSessionGroupsArchivedColumn()
     this.migrateSessionsLineageColumns()
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_session_groups_project_sort ON session_groups(project_id, sort_order);
+      CREATE INDEX IF NOT EXISTS idx_sessions_group_archived ON sessions(group_id, archived_at);
+    `)
     this.migrateAgyUsageInputTokens()
   }
 

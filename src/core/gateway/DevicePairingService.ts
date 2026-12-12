@@ -8,6 +8,9 @@ interface PairingOptions {
   pairingTtlMs?: number
   cooldownMs?: number
   maxFailedAttempts?: number
+  authWindowMs?: number
+  authCooldownMs?: number
+  maxAuthFailedAttempts?: number
   onDeviceRevoked?: RevocationListener
 }
 interface DeviceRow {
@@ -40,6 +43,7 @@ export class DevicePairingService {
   private ticket: { code: string; expiresAt: number; failures: number } | null = null
   private failures: number[] = []
   private lockedUntil = 0
+  private readonly authFailures = new Map<string, { failures: number[]; lockedUntil: number }>()
 
   constructor(private readonly db: Database.Database, private readonly options: PairingOptions = {}) {
     this.now = options.now ?? Date.now
@@ -95,7 +99,63 @@ export class DevicePairingService {
     return { ok: true, deviceId, deviceName: name, deviceKind: kind, token } as const
   }
 
+  private isAuthBucketLocked(key: string, now: number, windowMs: number, limit: number): boolean {
+    const bucket = this.authFailures.get(key)
+    if (!bucket) return false
+    if (bucket.lockedUntil > 0) {
+      if (bucket.lockedUntil > now) return true
+      this.authFailures.delete(key)
+      return false
+    }
+    bucket.failures = bucket.failures.filter((ts) => now - ts < windowMs)
+    if (bucket.failures.length >= limit) {
+      return true
+    }
+    if (bucket.failures.length === 0) {
+      this.authFailures.delete(key)
+    }
+    return false
+  }
+
+  private recordAuthFailure(
+    key: string,
+    now: number,
+    windowMs: number,
+    cooldownMs: number,
+    limit: number
+  ): boolean {
+    let bucket = this.authFailures.get(key)
+    if (!bucket) {
+      if (this.authFailures.size >= 256) {
+        const oldestKey = this.authFailures.keys().next().value
+        if (oldestKey !== undefined) this.authFailures.delete(oldestKey)
+      }
+      bucket = { failures: [], lockedUntil: 0 }
+      this.authFailures.set(key, bucket)
+    }
+    bucket.failures = bucket.failures.filter((ts) => now - ts < windowMs)
+    bucket.failures.push(now)
+    if (bucket.failures.length >= limit) {
+      bucket.lockedUntil = now + cooldownMs
+      return true
+    }
+    return false
+  }
+
   verifyDeviceToken(token: string, remoteAddr: string | null = null) {
+    const now = this.now()
+    const authWindowMs = this.options.authWindowMs ?? 60_000
+    const authCooldownMs = this.options.authCooldownMs ?? 30_000
+    const maxAuthFailures = this.options.maxAuthFailedAttempts ?? 8
+    const globalLimit = maxAuthFailures * 4
+    const addrKey = `addr:${remoteAddr || 'unknown'}`
+    if (
+      this.isAuthBucketLocked(addrKey, now, authWindowMs, maxAuthFailures) ||
+      this.isAuthBucketLocked('__global__', now, authWindowMs, globalLimit)
+    ) {
+      return { ok: false, code: 'RATE_LIMITED', rateLimited: true } as const
+    }
+
     if (typeof token === 'string' && /^pb_dev_[\w-]{43}$/.test(token)) {
       const candidates = this.db.prepare('SELECT * FROM paired_devices WHERE token_prefix = ?')
         .all(token.slice(0, 10)) as DeviceRow[]
@@ -104,14 +164,17 @@ export class DevicePairingService {
         const expected = Buffer.from(row.token_hash, 'hex')
         if (expected.length !== hash.length || !crypto.timingSafeEqual(hash, expected)) continue
         if (row.revoked_at !== null) return { ok: false, code: 'REVOKED', deviceId: row.id } as const
+        this.authFailures.delete(addrKey)
         const isFirstConnection = row.last_seen_at === null
-        row.last_seen_at = this.now()
+        row.last_seen_at = now
         row.last_remote_addr = remoteAddr
         this.db.prepare('UPDATE paired_devices SET last_seen_at=?, last_remote_addr=? WHERE id=?')
           .run(row.last_seen_at, remoteAddr, row.id)
         return { ok: true, device: deviceInfo(row), isFirstConnection } as const
       }
     }
+    this.recordAuthFailure(addrKey, now, authWindowMs, authCooldownMs, maxAuthFailures)
+    this.recordAuthFailure('__global__', now, authWindowMs, authCooldownMs, globalLimit)
     return { ok: false, code: 'INVALID_TOKEN' } as const
   }
 

@@ -991,6 +991,94 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
     // Rolled back cleanly to original pair on send failure
     expect(store.getState().messagesBySession['s-pair']).toEqual(initialPair)
   })
+
+  it('persists mid-turn billable usage when a fatal error arrives and defers autoCompact until executePrompt settles', async () => {
+    const dataRoot = makeTempDir('patchbay-p0-turn-data-')
+    const projectDir = makeTempDir('patchbay-p0-turn-repo-')
+
+    let failMode = true
+    const agyMock = createScriptedAdapter('agy', async (params, callbacks) => {
+      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't-err-1' })
+      callbacks.onEvent(params.sessionId, {
+        type: 'usage.updated',
+        usage: {
+          engine: 'agy',
+          inputTokens: 1200,
+          outputTokens: 300,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 1500,
+          contextUsed: 1200,
+          contextWindow: 100_000,
+          scope: 'turn'
+        }
+      })
+      if (failMode) {
+        callbacks.onEvent(params.sessionId, {
+          type: 'error',
+          fatal: true,
+          code: 'process-exited',
+          message: 'worker crashed mid-turn'
+        })
+        throw new Error('worker crashed mid-turn')
+      }
+      // Second turn: high contextUsed triggers autoCompact DURING turn.completed before sendPrompt resolves
+      callbacks.onEvent(params.sessionId, {
+        type: 'turn.completed',
+        turnId: 't-ok-2',
+        stopReason: 'end_turn',
+        usage: {
+          engine: 'agy',
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 150,
+          contextUsed: 95_000,
+          contextWindow: 100_000,
+          scope: 'turn'
+        }
+      })
+    })
+    const codexMock = createScriptedAdapter('codex', async () => {})
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: agyMock.adapter, codex: codexMock.adapter }
+    })
+    activeCores.push(core)
+
+    const project = core.createProject({ name: 'TurnIntegrityProj', rootPath: projectDir })
+    const session = core.createSession({ projectId: project.id, title: 'TurnIntegrity', engine: 'agy' })
+    core.updateSettings({
+      autoCompact: {
+        ...DEFAULT_SETTINGS.autoCompact,
+        enabled: true,
+        contextRatio: 0.5,
+        maxTokens: 50_000
+      }
+    })
+
+    const envelopes: EventEnvelope[] = []
+    core.subscribeSessionEvents((env) => envelopes.push(env))
+
+    // 1. Fatal error mid-turn MUST still persist already-confirmed billable usage
+    await expect(
+      core.sendPrompt({ sessionId: session.id, text: 'trigger crash after usage' })
+    ).rejects.toThrow(/crashed/)
+    expect(core.getSessionUsageSummary(session.id).totalTokens).toBe(1500)
+
+    // 2. Normal completion triggering autoCompact MUST wait until executePrompt settles cleanly (zero active-turn lock warnings)
+    failMode = false
+    const compactAdapterSpy = vi.spyOn(agyMock.adapter, 'compactSession')
+    await core.sendPrompt({ sessionId: session.id, text: 'trigger auto compact cleanly' })
+    await vi.waitFor(() => expect(compactAdapterSpy).toHaveBeenCalledTimes(1))
+    expect(
+      envelopes.some((e) => e.event.type === 'warning' && e.event.message.includes('自动上下文压缩未能完成'))
+    ).toBe(false)
+  })
 })
 
 describe('P7.3 UI & CSS wiring invariants', () => {

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { mapWithConcurrency } from '../utils/asyncFs'
 import type { EngineCommandOption, EngineId } from '@shared/events'
 import type {
   ComposerCatalogResult,
@@ -290,6 +291,75 @@ function readLeadingText(absPath: string, maxBytes = MAX_FRONTMATTER_BYTES): str
   }
 }
 
+async function readLeadingTextAsync(
+  absPath: string,
+  maxBytes = MAX_FRONTMATTER_BYTES
+): Promise<string | null> {
+  let handle: fs.promises.FileHandle | null = null
+  try {
+    handle = await fs.promises.open(absPath, 'r')
+    const buf = Buffer.alloc(maxBytes)
+    const res = await handle.read(buf, 0, maxBytes, 0)
+    return buf.subarray(0, res.bytesRead).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    if (handle) {
+      try {
+        await handle.close()
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
+function addDiscoveredSkill(
+  entryName: string,
+  skillMd: string,
+  raw: string | null,
+  source: 'project' | 'user' | 'builtin',
+  insertPrefix: '/' | '$',
+  into: Map<string, ComposerCommandEntry>
+): void {
+  const meta = raw ? parseMarkdownFrontmatter(raw) : {}
+  const skillName = (meta.name || entryName).trim()
+  if (!skillName || INTERNAL_ONLY_SKILLS.has(skillName)) return
+  const key = skillName.toLowerCase()
+  if (into.has(key)) return
+  into.set(key, {
+    id: `skill:${key}`,
+    name: skillName,
+    description: meta.description || `调用技能 ${skillName}`,
+    category: 'skill',
+    source,
+    insertPrefix,
+    filePath: skillMd
+  })
+}
+
+function addDiscoveredWorkflow(
+  baseName: string,
+  full: string,
+  raw: string | null,
+  source: 'project' | 'user',
+  into: Map<string, ComposerCommandEntry>
+): void {
+  const meta = raw ? parseMarkdownFrontmatter(raw) : {}
+  const cmdName = (meta.name || baseName).trim()
+  const key = cmdName.toLowerCase()
+  if (!cmdName || into.has(key)) return
+  into.set(key, {
+    id: `workflow:${key}`,
+    name: cmdName,
+    description: meta.description || `执行工作流 /${cmdName}`,
+    category: 'workflow',
+    source,
+    insertPrefix: '/',
+    filePath: full
+  })
+}
+
 function scanSkillDirectory(
   rootDir: string,
   source: 'project' | 'user' | 'builtin',
@@ -309,21 +379,32 @@ function scanSkillDirectory(
     const skillDir = path.join(rootDir, entry.name)
     const skillMd = path.join(skillDir, 'SKILL.md')
     if (!fs.existsSync(skillMd)) continue
-    const raw = readLeadingText(skillMd)
-    const meta = raw ? parseMarkdownFrontmatter(raw) : {}
-    const skillName = (meta.name || entry.name).trim()
-    if (!skillName || INTERNAL_ONLY_SKILLS.has(skillName)) continue
-    const key = skillName.toLowerCase()
-    if (into.has(key)) continue
-    into.set(key, {
-      id: `skill:${key}`,
-      name: skillName,
-      description: meta.description || `调用技能 ${skillName}`,
-      category: 'skill',
-      source,
-      insertPrefix,
-      filePath: skillMd
-    })
+    addDiscoveredSkill(entry.name, skillMd, readLeadingText(skillMd), source, insertPrefix, into)
+  }
+}
+
+async function scanSkillDirectoryAsync(
+  rootDir: string,
+  source: 'project' | 'user' | 'builtin',
+  insertPrefix: '/' | '$',
+  into: Map<string, ComposerCommandEntry>
+): Promise<void> {
+  if (!rootDir) return
+  let entries: fs.Dirent[]
+  try {
+    entries = await fs.promises.readdir(rootDir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const candidates = entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+  const readResults = await mapWithConcurrency(candidates, 8, async (entry) => {
+    const skillMd = path.join(rootDir, entry.name, 'SKILL.md')
+    const raw = await readLeadingTextAsync(skillMd)
+    return raw === null ? null : { name: entry.name, skillMd, raw }
+  })
+  for (const item of readResults) {
+    if (!item) continue
+    addDiscoveredSkill(item.name, item.skillMd, item.raw, source, insertPrefix, into)
   }
 }
 
@@ -354,6 +435,38 @@ function scanBundledCodexPluginSkills(
   walk(cacheRoot, 0)
 }
 
+async function scanBundledCodexPluginSkillsAsync(
+  cacheRoot: string,
+  into: Map<string, ComposerCommandEntry>
+): Promise<void> {
+  if (!cacheRoot) return
+  const skillRoots: string[] = []
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4) return
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    const subdirs: Promise<void>[] = []
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const full = path.join(dir, entry.name)
+      if (entry.name === 'skills') {
+        skillRoots.push(full)
+      } else {
+        subdirs.push(walk(full, depth + 1))
+      }
+    }
+    if (subdirs.length > 0) await Promise.all(subdirs)
+  }
+  await walk(cacheRoot, 0)
+  for (const skillRoot of skillRoots) {
+    await scanSkillDirectoryAsync(skillRoot, 'builtin', '$', into)
+  }
+}
+
 function scanWorkflowDirectory(
   rootDir: string,
   source: 'project' | 'user',
@@ -371,22 +484,51 @@ function scanWorkflowDirectory(
     const baseName = entry.name.slice(0, -3).trim()
     if (!baseName) continue
     const full = path.join(rootDir, entry.name)
-    const raw = readLeadingText(full)
-    const meta = raw ? parseMarkdownFrontmatter(raw) : {}
-    const cmdName = (meta.name || baseName).trim()
-    const key = cmdName.toLowerCase()
-    if (!cmdName || into.has(key)) continue
-    into.set(key, {
-      id: `workflow:${key}`,
-      name: cmdName,
-      description: meta.description || `执行工作流 /${cmdName}`,
-      category: 'workflow',
-      source,
-      insertPrefix: '/',
-      filePath: full
-    })
+    addDiscoveredWorkflow(baseName, full, readLeadingText(full), source, into)
   }
 }
+
+async function scanWorkflowDirectoryAsync(
+  rootDir: string,
+  source: 'project' | 'user',
+  into: Map<string, ComposerCommandEntry>
+): Promise<void> {
+  if (!rootDir) return
+  let entries: fs.Dirent[]
+  try {
+    entries = await fs.promises.readdir(rootDir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const files = entries
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+    .map((entry) => ({
+      baseName: entry.name.slice(0, -3).trim(),
+      full: path.join(rootDir, entry.name)
+    }))
+    .filter((f) => Boolean(f.baseName))
+  const readResults = await mapWithConcurrency(files, 8, async (file) => ({
+    ...file,
+    raw: await readLeadingTextAsync(file.full)
+  }))
+  for (const item of readResults) {
+    addDiscoveredWorkflow(item.baseName, item.full, item.raw, source, into)
+  }
+}
+
+const KNOWN_RULE_SPECS: ReadonlyArray<{
+  relPath: string
+  scope: 'project' | 'docs'
+  description: string
+}> = [
+  { relPath: 'AGENTS.md', scope: 'project', description: '项目 Agent 规则与工程不变量' },
+  { relPath: 'GEMINI.md', scope: 'project', description: 'Antigravity / Gemini 项目规则' },
+  { relPath: 'CLAUDE.md', scope: 'project', description: '项目协作与代码约定' },
+  { relPath: '.cursorrules', scope: 'project', description: '工作区规则配置' },
+  { relPath: 'docs/Roadmap.md', scope: 'docs', description: '项目阶段路线图与当前进度' },
+  { relPath: 'docs/architecture.md', scope: 'docs', description: '系统架构与核心契约设计' },
+  { relPath: 'README.md', scope: 'docs', description: '项目说明与启动入口' }
+]
 
 function discoverProjectRules(projectRoot: string | null): ComposerRuleEntry[] {
   if (!projectRoot || !fs.existsSync(projectRoot)) return []
@@ -411,13 +553,9 @@ function discoverProjectRules(projectRoot: string | null): ComposerRuleEntry[] {
     })
   }
 
-  tryAddFile('AGENTS.md', 'project', '项目 Agent 规则与工程不变量')
-  tryAddFile('GEMINI.md', 'project', 'Antigravity / Gemini 项目规则')
-  tryAddFile('CLAUDE.md', 'project', '项目协作与代码约定')
-  tryAddFile('.cursorrules', 'project', '工作区规则配置')
-  tryAddFile('docs/Roadmap.md', 'docs', '项目阶段路线图与当前进度')
-  tryAddFile('docs/architecture.md', 'docs', '系统架构与核心契约设计')
-  tryAddFile('README.md', 'docs', '项目说明与启动入口')
+  for (const spec of KNOWN_RULE_SPECS) {
+    tryAddFile(spec.relPath, spec.scope, spec.description)
+  }
 
   // Scan `.agents/rules/*.md` and `.agent/rules/*.md`
   for (const relDir of ['.agents/rules', '.agent/rules']) {
@@ -434,6 +572,72 @@ function discoverProjectRules(projectRoot: string | null): ComposerRuleEntry[] {
       }
     } catch {
       // ignore unreadable directory
+    }
+  }
+
+  return rules
+}
+
+async function discoverProjectRulesAsync(projectRoot: string | null): Promise<ComposerRuleEntry[]> {
+  if (!projectRoot) return []
+  try {
+    const st = await fs.promises.stat(projectRoot)
+    if (!st.isDirectory()) return []
+  } catch {
+    return []
+  }
+  const rules: ComposerRuleEntry[] = []
+  const seen = new Set<string>()
+
+  const knownChecks = await Promise.all(
+    KNOWN_RULE_SPECS.map(async (spec) => {
+      const abs = path.join(projectRoot, ...spec.relPath.split('/'))
+      try {
+        const st = await fs.promises.stat(abs)
+        return st.isFile() ? spec : null
+      } catch {
+        return null
+      }
+    })
+  )
+  for (const spec of knownChecks) {
+    if (!spec) continue
+    const key = spec.relPath.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    rules.push({
+      relPath: spec.relPath,
+      name: path.basename(spec.relPath),
+      scope: spec.scope,
+      description: spec.description
+    })
+  }
+
+  for (const relDir of ['.agents/rules', '.agent/rules']) {
+    const absDir = path.join(projectRoot, ...relDir.split('/'))
+    let files: fs.Dirent[]
+    try {
+      files = await fs.promises.readdir(absDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    const mdFiles = files.filter((f) => f.isFile() && f.name.toLowerCase().endsWith('.md'))
+    const readItems = await mapWithConcurrency(mdFiles, 8, async (f) => ({
+      relPath: `${relDir}/${f.name}`,
+      name: f.name,
+      raw: await readLeadingTextAsync(path.join(absDir, f.name), 1024)
+    }))
+    for (const item of readItems) {
+      const key = item.relPath.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      const meta = item.raw ? parseMarkdownFrontmatter(item.raw) : {}
+      rules.push({
+        relPath: item.relPath,
+        name: item.name,
+        scope: 'project',
+        description: meta.description || '工作区自定义规则'
+      })
     }
   }
 
@@ -485,6 +689,74 @@ export class ComposerCatalogService {
         this.cache.delete(key)
       }
     }
+  }
+
+  private assembleAndCacheCatalog(
+    engine: EngineId,
+    cacheKey: string,
+    skillsMap: Map<string, ComposerCommandEntry>,
+    workflowsMap: Map<string, ComposerCommandEntry>,
+    rules: ComposerRuleEntry[]
+  ): ComposerCatalogResult {
+    // Engine built-in slash commands + live ACP available_commands_update merge
+    const builtins = engine === 'agy' ? AGY_BUILTIN_COMMANDS : CODEX_BUILTIN_COMMANDS
+    const builtinByName = new Map<string, ComposerCommandEntry>(
+      builtins.map((cmd) => [cmd.name.toLowerCase(), cmd])
+    )
+    const commandsMap = new Map<string, ComposerCommandEntry>()
+    for (const cmd of builtins) {
+      commandsMap.set(cmd.name.toLowerCase(), cmd)
+    }
+
+    const liveCommands = this.liveCommandsByEngine.get(engine) ?? []
+    for (const live of liveCommands) {
+      const key = live.name.toLowerCase()
+      if (WORKBENCH_OWNED_COMMAND_NAMES.has(key)) continue
+      // If a live command matches a discovered skill, keep it in `skills` (updating description if empty)
+      if (skillsMap.has(key)) {
+        const existingSkill = skillsMap.get(key)!
+        if (!existingSkill.description && live.description) {
+          skillsMap.set(key, { ...existingSkill, description: live.description })
+        }
+        continue
+      }
+      if (workflowsMap.has(key)) continue
+      const existingBuiltin = builtinByName.get(key)
+      if (existingBuiltin) {
+        // Keep localized label & keywords from builtin while marking live availability
+        commandsMap.set(key, {
+          ...existingBuiltin,
+          source: 'acp-live'
+        })
+      } else {
+        commandsMap.set(key, {
+          id: `${engine}:live:${key}`,
+          name: live.name,
+          description: live.description || `执行 ${engine.toUpperCase()} 命令 /${live.name}`,
+          category: 'engine',
+          source: 'acp-live',
+          insertPrefix: '/'
+        })
+      }
+    }
+
+    const commands = [...commandsMap.values(), ...workflowsMap.values()]
+    const skills = [...skillsMap.values()].sort((a, b) => {
+      const rank = (s: ComposerCommandEntry['source']) =>
+        s === 'project' ? 0 : s === 'user' ? 1 : 2
+      const diff = rank(a.source) - rank(b.source)
+      return diff !== 0 ? diff : a.name.localeCompare(b.name)
+    })
+
+    const result: ComposerCatalogResult = {
+      engine,
+      commands,
+      skills,
+      rules,
+      fetchedAt: Date.now()
+    }
+    this.cache.set(cacheKey, { result, fetchedAt: result.fetchedAt })
+    return result
   }
 
   getCatalog(input: {
@@ -546,66 +818,71 @@ export class ComposerCatalogService {
       scanBundledCodexPluginSkills(path.join(this.homeDir, '.codex', 'plugins', 'cache'), skillsMap)
     }
 
-    // 3. Engine built-in slash commands + live ACP available_commands_update merge
-    const builtins = input.engine === 'agy' ? AGY_BUILTIN_COMMANDS : CODEX_BUILTIN_COMMANDS
-    const builtinByName = new Map<string, ComposerCommandEntry>(
-      builtins.map((cmd) => [cmd.name.toLowerCase(), cmd])
-    )
-    const commandsMap = new Map<string, ComposerCommandEntry>()
-    for (const cmd of builtins) {
-      commandsMap.set(cmd.name.toLowerCase(), cmd)
-    }
-
-    const liveCommands = this.liveCommandsByEngine.get(input.engine) ?? []
-    for (const live of liveCommands) {
-      const key = live.name.toLowerCase()
-      if (WORKBENCH_OWNED_COMMAND_NAMES.has(key)) continue
-      // If a live command matches a discovered skill, keep it in `skills` (updating description if empty)
-      if (skillsMap.has(key)) {
-        const existingSkill = skillsMap.get(key)!
-        if (!existingSkill.description && live.description) {
-          skillsMap.set(key, { ...existingSkill, description: live.description })
-        }
-        continue
-      }
-      if (workflowsMap.has(key)) continue
-      const existingBuiltin = builtinByName.get(key)
-      if (existingBuiltin) {
-        // Keep localized label & keywords from builtin while marking live availability
-        commandsMap.set(key, {
-          ...existingBuiltin,
-          source: 'acp-live'
-        })
-      } else {
-        commandsMap.set(key, {
-          id: `${input.engine}:live:${key}`,
-          name: live.name,
-          description: live.description || `执行 ${input.engine.toUpperCase()} 命令 /${live.name}`,
-          category: 'engine',
-          source: 'acp-live',
-          insertPrefix: '/'
-        })
-      }
-    }
-
-    // Combine workflows into commands list (or keep categorized)
-    const commands = [...commandsMap.values(), ...workflowsMap.values()]
-    const skills = [...skillsMap.values()].sort((a, b) => {
-      const rank = (s: ComposerCommandEntry['source']) =>
-        s === 'project' ? 0 : s === 'user' ? 1 : 2
-      const diff = rank(a.source) - rank(b.source)
-      return diff !== 0 ? diff : a.name.localeCompare(b.name)
-    })
     const rules = discoverProjectRules(projectRoot)
+    return this.assembleAndCacheCatalog(input.engine, cacheKey, skillsMap, workflowsMap, rules)
+  }
 
-    const result: ComposerCatalogResult = {
-      engine: input.engine,
-      commands,
-      skills,
-      rules,
-      fetchedAt: Date.now()
+  async getCatalogAsync(input: {
+    engine: EngineId
+    projectRoot?: string | null
+    refresh?: boolean
+  }): Promise<ComposerCatalogResult> {
+    const projectRoot = input.projectRoot?.trim() ? path.resolve(input.projectRoot) : null
+    const cacheKey = `${input.engine}::${projectRoot ?? ''}`
+    if (!input.refresh) {
+      const hit = this.cache.get(cacheKey)
+      if (hit && Date.now() - hit.fetchedAt <= this.cacheTtlMs) {
+        return hit.result
+      }
     }
-    this.cache.set(cacheKey, { result, fetchedAt: result.fetchedAt })
-    return result
+
+    const skillPrefix: '/' | '$' = input.engine === 'codex' ? '$' : '/'
+    const skillsMap = new Map<string, ComposerCommandEntry>()
+    const workflowsMap = new Map<string, ComposerCommandEntry>()
+
+    // Preserve deterministic precedence order across directories while performing non-blocking file I/O
+    const [rules] = await Promise.all([
+      discoverProjectRulesAsync(projectRoot),
+      (async () => {
+        if (projectRoot) {
+          await scanSkillDirectoryAsync(path.join(projectRoot, '.agents', 'skills'), 'project', skillPrefix, skillsMap)
+          await scanSkillDirectoryAsync(path.join(projectRoot, '.agent', 'skills'), 'project', skillPrefix, skillsMap)
+          await scanSkillDirectoryAsync(path.join(projectRoot, '.codex', 'skills'), 'project', skillPrefix, skillsMap)
+          await scanSkillDirectoryAsync(path.join(projectRoot, '.claude', 'skills'), 'project', skillPrefix, skillsMap)
+          await scanWorkflowDirectoryAsync(path.join(projectRoot, '.agent', 'workflows'), 'project', workflowsMap)
+          await scanWorkflowDirectoryAsync(path.join(projectRoot, '.agents', 'workflows'), 'project', workflowsMap)
+          await scanWorkflowDirectoryAsync(path.join(projectRoot, '.claude', 'commands'), 'project', workflowsMap)
+        }
+
+        if (input.engine === 'agy') {
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.gemini', 'config', 'skills'), 'user', '/', skillsMap)
+          await scanSkillDirectoryAsync(
+            path.join(this.homeDir, '.gemini', 'antigravity', 'skills'),
+            'user',
+            '/',
+            skillsMap
+          )
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.agents', 'skills'), 'user', '/', skillsMap)
+          await scanSkillDirectoryAsync(
+            path.join(this.homeDir, '.gemini', 'antigravity', 'builtin', 'skills'),
+            'builtin',
+            '/',
+            skillsMap
+          )
+        } else {
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.agents', 'skills'), 'user', skillPrefix, skillsMap)
+          if (this.codexHomeDir) {
+            await scanSkillDirectoryAsync(path.join(this.codexHomeDir, 'skills'), 'user', '$', skillsMap)
+          }
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.codex', 'skills'), 'user', '$', skillsMap)
+          if (this.codexHomeDir) {
+            await scanBundledCodexPluginSkillsAsync(path.join(this.codexHomeDir, 'plugins', 'cache'), skillsMap)
+          }
+          await scanBundledCodexPluginSkillsAsync(path.join(this.homeDir, '.codex', 'plugins', 'cache'), skillsMap)
+        }
+      })()
+    ])
+
+    return this.assembleAndCacheCatalog(input.engine, cacheKey, skillsMap, workflowsMap, rules)
   }
 }

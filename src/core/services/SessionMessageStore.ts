@@ -38,6 +38,25 @@ export interface SessionMetaFile {
   importedAt?: number | null
   snoozedUntil?: number | null
   pinnedSkill?: PinnedSkillBinding | null
+  status?: Session['status']
+  externalSessionId?: string | null
+}
+
+type MetaReadOutcome =
+  | { kind: 'ok'; meta: SessionMetaFile }
+  | { kind: 'missing' }
+  | { kind: 'corrupt'; error: unknown }
+  | { kind: 'io-error'; error: unknown }
+
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4))
+
+function sleepSyncNonSpin(ms: number): void {
+  if (ms <= 0) return
+  try {
+    Atomics.wait(SLEEP_ARRAY, 0, 0, ms)
+  } catch {
+    // Fallback only if runtime disables SharedArrayBuffer Atomics.wait
+  }
 }
 
 function normalizeSnoozedUntil(raw: unknown): number | null {
@@ -90,11 +109,8 @@ export class SessionMessageStore {
             attempt < maxAttempts - 1 &&
             (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
           if (!retryable) throw err
-          // Short bounded backoff for transient Windows Defender / Search Indexer file locks
-          const waitUntil = Date.now() + 15 * (attempt + 1)
-          while (Date.now() < waitUntil) {
-            // brief spin
-          }
+          // Short bounded backoff for transient Windows Defender / Search Indexer file locks without CPU spin
+          sleepSyncNonSpin(15 * (attempt + 1))
         }
       }
     } catch (err) {
@@ -107,30 +123,70 @@ export class SessionMessageStore {
     }
   }
 
-  readMeta(sessionId: string): SessionMetaFile | null {
+  private readMetaOutcome(sessionId: string): MetaReadOutcome {
     const filePath = this.paths.sessionMetaPath(sessionId)
-    if (!fs.existsSync(filePath)) return null
+    let raw: string
     try {
-      const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(filePath, 'utf8')))
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as SessionMetaFile)
-        : null
-    } catch {
-      return null
+      raw = fs.readFileSync(filePath, 'utf8')
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'missing' }
+      }
+      return { kind: 'io-error', error: err }
+    }
+    try {
+      const parsed = JSON.parse(stripUtf8Bom(raw))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { kind: 'ok', meta: parsed as SessionMetaFile }
+      }
+      return { kind: 'corrupt', error: new Error('Invalid session meta shape') }
+    } catch (err) {
+      return { kind: 'corrupt', error: err }
     }
   }
 
-  async readMetaAsync(sessionId: string): Promise<SessionMetaFile | null> {
+  private async readMetaOutcomeAsync(sessionId: string): Promise<MetaReadOutcome> {
     const filePath = this.paths.sessionMetaPath(sessionId)
+    let raw: string
     try {
-      const raw = await fs.promises.readFile(filePath, 'utf8')
-      const parsed = JSON.parse(stripUtf8Bom(raw))
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as SessionMetaFile)
-        : null
-    } catch {
-      return null
+      raw = await fs.promises.readFile(filePath, 'utf8')
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'missing' }
+      }
+      return { kind: 'io-error', error: err }
     }
+    try {
+      const parsed = JSON.parse(stripUtf8Bom(raw))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { kind: 'ok', meta: parsed as SessionMetaFile }
+      }
+      return { kind: 'corrupt', error: new Error('Invalid session meta shape') }
+    } catch (err) {
+      return { kind: 'corrupt', error: err }
+    }
+  }
+
+  private quarantineCorruptMeta(sessionId: string): void {
+    const filePath = this.paths.sessionMetaPath(sessionId)
+    const backupPath = `${filePath}.corrupt-${Date.now()}.bak`
+    try {
+      fs.copyFileSync(filePath, backupPath)
+    } catch {
+      // Best-effort forensic quarantine; do not block recovery write
+    }
+  }
+
+  readMeta(sessionId: string): SessionMetaFile | null {
+    const outcome = this.readMetaOutcome(sessionId)
+    return outcome.kind === 'ok' ? outcome.meta : null
+  }
+
+  async readMetaAsync(sessionId: string): Promise<SessionMetaFile | null> {
+    const outcome = await this.readMetaOutcomeAsync(sessionId)
+    return outcome.kind === 'ok' ? outcome.meta : null
   }
 
   readSnoozedUntil(sessionId: string): number | null {
@@ -155,10 +211,19 @@ export class SessionMessageStore {
       importedAt?: number | null
       snoozedUntil?: number | null
       pinnedSkill?: PinnedSkillBinding | null
+      status?: Session['status']
+      externalSessionId?: string | null
     }
   ): void {
     this.paths.ensureSessionDirs(session.id)
-    const prev = this.readMeta(session.id)
+    const outcome = this.readMetaOutcome(session.id)
+    if (outcome.kind === 'io-error') {
+      throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
+    }
+    if (outcome.kind === 'corrupt') {
+      this.quarantineCorruptMeta(session.id)
+    }
+    const prev = outcome.kind === 'ok' ? outcome.meta : null
     const meta: SessionMetaFile = {
       id: session.id,
       projectId: session.projectId,
@@ -168,6 +233,15 @@ export class SessionMessageStore {
       neverExpire: session.neverExpire,
       parentSessionId: session.parentSessionId,
       handoffPath: session.handoffPath
+    }
+    const nextStatus = opts?.status !== undefined ? opts.status : prev?.status
+    if (nextStatus !== undefined) {
+      meta.status = nextStatus
+    }
+    const nextExternalSessionId =
+      opts?.externalSessionId !== undefined ? opts.externalSessionId : prev?.externalSessionId
+    if (nextExternalSessionId !== undefined) {
+      meta.externalSessionId = nextExternalSessionId
     }
     const nextInjected =
       opts?.handoffInjected !== undefined ? opts.handoffInjected : prev?.handoffInjected
@@ -233,8 +307,9 @@ export class SessionMessageStore {
   }
 
   markHandoffInjected(sessionId: string): void {
-    const prev = this.readMeta(sessionId)
-    if (!prev) return
+    const outcome = this.readMetaOutcome(sessionId)
+    if (outcome.kind !== 'ok') return
+    const prev = outcome.meta
     if (prev.handoffInjected === true) return
     const next: SessionMetaFile = { ...prev, handoffInjected: true }
     this.paths.ensureSessionDirs(sessionId)

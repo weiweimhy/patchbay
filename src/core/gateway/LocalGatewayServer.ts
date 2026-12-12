@@ -11,6 +11,7 @@ import type {
 import type { SwitchSessionEngineInput } from '@shared/types'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
+import { listSessionDiffsAsync, searchSessionMessagesAsync } from '../services/coreAsyncDispatch'
 import type { PatchbayCore } from '../services/PatchbayCore'
 import type { DevicePairingService } from './DevicePairingService'
 import type { RemotePolicyGuard } from './RemotePolicyGuard'
@@ -32,9 +33,12 @@ interface Connection {
   remoteAddr: string | null
   device?: PairedDeviceInfo
   timer?: NodeJS.Timeout
+  authRejected?: boolean
+  inFlightRpc?: number
   unsubSessions?: () => void
   unsubTerminal?: () => void
 }
+const MAX_IN_FLIGHT_RPC_PER_CONN = 16
 const LOOPBACK = '127.0.0.1'
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -271,18 +275,32 @@ export class LocalGatewayServer {
     const conn: Connection = { ws, remoteAddr }
     ws.on('error', () => ws.terminate())
     ws.once('close', () => this.release(conn))
-    if (this.connections.size >= this.config.maxActiveConnections) return this.authError(conn, 'CONNECTION_LIMIT', 4008)
+    const maxActive = this.config.maxActiveConnections
+    const pendingLimit = maxActive <= 1 ? maxActive : Math.max(1, Math.floor(maxActive / 2))
+    let pendingCount = 0
+    for (const active of this.connections.values()) {
+      if (!active.device) pendingCount += 1
+    }
+    if (this.connections.size >= maxActive || pendingCount >= pendingLimit) {
+      return this.authError(conn, 'CONNECTION_LIMIT', 4008)
+    }
     this.connections.set(ws, conn)
     conn.timer = setTimeout(() => this.authError(conn, 'AUTH_TIMEOUT', 4001), this.options.authTimeoutMs ?? 3000)
     ws.on('message', (raw, binary) => {
-      if (ws.readyState !== WebSocket.OPEN || !this.connections.has(ws)) return
+      if (ws.readyState !== WebSocket.OPEN || !this.connections.has(ws) || conn.authRejected) return
       void (async () => {
+        if (conn.authRejected) return
         let frame: unknown
         try { if (!binary) frame = JSON.parse(raw.toString()) } catch { /* handled below */ }
         if (!conn.device) {
           if (!object(frame) || frame.type !== 'auth.hello' || typeof frame.token !== 'string') return this.authError(conn, 'INVALID_TOKEN', 4001)
           const auth = this.options.pairing.verifyDeviceToken(frame.token, remoteAddr)
-          if (!auth.ok) return this.authError(conn, auth.code, auth.code === 'REVOKED' ? 4003 : 4001, auth.deviceId)
+          if (!auth.ok) {
+            if (auth.code === 'RATE_LIMITED') {
+              return this.authError(conn, 'CONNECTION_LIMIT', 4008)
+            }
+            return this.authError(conn, auth.code, auth.code === 'REVOKED' ? 4003 : 4001, auth.deviceId)
+          }
           conn.device = auth.device
           clearTimeout(conn.timer)
           const { id, name, deviceKind } = auth.device
@@ -311,6 +329,7 @@ export class LocalGatewayServer {
   }
 
   private authError(conn: Connection, code: GatewayAuthErrorCode, closeCode: number, deviceId?: string): void {
+    conn.authRejected = true
     this.release(conn)
     try {
       this.audit(conn, { event: 'auth.err', allowed: false, reason: code, deviceId })
@@ -347,7 +366,16 @@ export class LocalGatewayServer {
     switch (frame.type) {
       case 'rpc.req':
         if (typeof frame.method !== 'string' || !Array.isArray(frame.args) || typeof frame.id !== 'string') break
-        await this.rpc(conn, frame)
+        if ((conn.inFlightRpc ?? 0) >= MAX_IN_FLIGHT_RPC_PER_CONN) {
+          send(ws, { type: 'rpc.res', id: frame.id, ok: false, code: 'RPC_FAILED', error: '并发请求过多，请稍后重试' })
+          return
+        }
+        conn.inFlightRpc = (conn.inFlightRpc ?? 0) + 1
+        try {
+          await this.rpc(conn, frame)
+        } finally {
+          conn.inFlightRpc = Math.max(0, (conn.inFlightRpc ?? 1) - 1)
+        }
         return
       case 'sub.sessions':
         if (typeof frame.subscribe !== 'boolean') break
@@ -462,6 +490,13 @@ export class LocalGatewayServer {
           )
         } else if (method === 'switchSessionEngine') {
           data = await core.switchSessionEngineFromRemote(parseSwitchSessionEngineInput(input))
+        } else if (method === 'searchSessionMessages') {
+          data = await searchSessionMessagesAsync(
+            core,
+            args[0] as Parameters<PatchbayCore['searchSessionMessages']>[0]
+          )
+        } else if (method === 'listSessionDiffs') {
+          data = await listSessionDiffsAsync(core, args[0] as string)
         } else {
           data = await invoke.apply(core, args)
         }
