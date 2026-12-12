@@ -1046,9 +1046,7 @@ export function resolveTrailingRetryContext(
     }
   }
 
-  const isAborted = Boolean(
-    last.warnings?.some((w) => w.includes('本回合已被用户中止') || w.includes('已被用户中止'))
-  )
+  const isAborted = Boolean(last.warnings?.some((w) => isUserAbortedWarning(w)))
   if (isAborted) {
     return {
       userMessage: prev,
@@ -1138,6 +1136,21 @@ const RATE_LIMIT_TEXT_RE =
   /(?:5\s*小时|5-hour|five[- ]hour|rate[\s-]*limit|quota|too\s+many\s+requests|429|消费限额|滚动限额|额度不足|限额)/i
 const WARNING_FAILURE_RE =
   /(?:失败|异常|错误|超时|中止|中断|拒绝|failed|error|timeout|aborted|cancelled|canceled|interrupted|denied)/i
+const USER_ABORT_WARNING_RE = /(?:本回合已被用户中止|已被用户中止)/
+
+export function isUserAbortedWarning(warning: string): boolean {
+  return USER_ABORT_WARNING_RE.test(warning)
+}
+
+export function filterWarningsDedupedWithRootCause(
+  warnings: readonly string[] | undefined,
+  rootCauseSummary: string | null | undefined
+): string[] {
+  if (!warnings || warnings.length === 0) return []
+  const normalizedRootCause = rootCauseSummary?.trim()
+  if (!normalizedRootCause) return [...warnings]
+  return warnings.filter((w) => w.trim() !== normalizedRootCause)
+}
 
 export function analyzeFailedOrRateLimitedTurn(
   msg: Pick<ChatMessage, 'role' | 'content' | 'toolCalls' | 'steps' | 'warnings'>,
@@ -1164,7 +1177,8 @@ export function analyzeFailedOrRateLimitedTurn(
   const failedStep = (msg.steps ?? []).find((s) => s.status === 'failed') ?? null
   const warnings = msg.warnings ?? []
   const rateLimitWarning = warnings.find((w) => RATE_LIMIT_TEXT_RE.test(w)) ?? null
-  const failureWarning = warnings.find((w) => WARNING_FAILURE_RE.test(w)) ?? null
+  const failureWarning =
+    warnings.find((w) => !isUserAbortedWarning(w) && WARNING_FAILURE_RE.test(w)) ?? null
   const inlineError = extractInlineAssistantError(msg.content)
 
   const extCode = opts?.externalErrorCode ?? null

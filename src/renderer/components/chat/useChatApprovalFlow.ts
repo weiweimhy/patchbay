@@ -334,6 +334,7 @@ export function useChatApprovalFlow(params: UseChatApprovalFlowParams) {
       !restartingStalled &&
       approvals.length === 0 &&
       trailingRetryContext &&
+      trailingRetryContext.reason !== 'aborted' &&
       (!currentUnansweredKey || dismissedUnansweredKey !== currentUnansweredKey)
   )
 

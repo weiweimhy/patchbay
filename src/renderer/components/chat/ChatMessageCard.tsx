@@ -33,6 +33,7 @@ import { copyToClipboard } from '../../utils/clipboard'
 import {
   analyzeFailedOrRateLimitedTurn,
   extractFileBaseName,
+  filterWarningsDedupedWithRootCause,
   formatRelativeMessageTime,
   hasMessageProcessDetails,
   resolveMessageProcessVisibility,
@@ -332,15 +333,29 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
       [isUserBubbleCollapsible, userBubbleExpanded]
     )
 
+    const failedAnalysis = useMemo(
+      () =>
+        analyzeFailedOrRateLimitedTurn(msg, {
+          isTrailingErrorTurn,
+          externalErrorMessage,
+          externalErrorCode
+        }),
+      [msg, isTrailingErrorTurn, externalErrorMessage, externalErrorCode]
+    )
+
     const keyedWarnings = useMemo(() => {
-      if (!msg.warnings || msg.warnings.length === 0) return []
+      const visibleWarnings = filterWarningsDedupedWithRootCause(
+        msg.warnings,
+        failedAnalysis.isFailedOrRateLimited ? failedAnalysis.rootCauseSummary : null
+      )
+      if (visibleWarnings.length === 0) return []
       const seen = new Map<string, number>()
-      return msg.warnings.map((text) => {
+      return visibleWarnings.map((text) => {
         const count = (seen.get(text) ?? 0) + 1
         seen.set(text, count)
         return { key: `${msg.id}:warn:${text}:${count}`, text }
       })
-    }, [msg.id, msg.warnings])
+    }, [msg.id, msg.warnings, failedAnalysis.isFailedOrRateLimited, failedAnalysis.rootCauseSummary])
 
     const searchRowClass = `${isSearchMatch ? ' is-search-match' : ''}${
       isSearchActive ? ' is-search-active' : ''
@@ -366,16 +381,6 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
         copyTimerRef.current = null
       }, 1600)
     }
-
-    const failedAnalysis = useMemo(
-      () =>
-        analyzeFailedOrRateLimitedTurn(msg, {
-          isTrailingErrorTurn,
-          externalErrorMessage,
-          externalErrorCode
-        }),
-      [msg, isTrailingErrorTurn, externalErrorMessage, externalErrorCode]
-    )
 
     const hasProcessDetails = hasMessageProcessDetails(msg)
     const processVisibility = useMemo(
