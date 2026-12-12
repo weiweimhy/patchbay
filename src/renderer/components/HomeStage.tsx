@@ -10,6 +10,7 @@ import {
   Cpu,
   FileCode2,
   FileSearch,
+  FileText,
   Flame,
   Folder,
   FolderOpen,
@@ -79,6 +80,10 @@ import { formatPrimaryShortcut } from '../utils/layoutClamp'
 import { summarizeProbeReadiness } from '../utils/onboardingHelpers'
 import { BrandMark } from './BrandMark'
 import { ComposerCompletionPopup } from './ComposerCompletionPopup'
+import {
+  PromptTemplatePickerPopover,
+  usePromptTemplatePicker
+} from './PromptTemplatePickerPopover'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { ModelBrandIcon, ModelPickerPopover } from './ModelPickerPopover'
 
@@ -205,7 +210,9 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const [modeTouched, setModeTouched] = useState(false)
   const [modelTouched, setModelTouched] = useState(false)
   const [quickLaunching, setQuickLaunching] = useState(false)
-  const [openPopover, setOpenPopover] = useState<'plus' | 'mode' | 'model' | 'project' | null>(null)
+  const [openPopover, setOpenPopover] = useState<
+    'plus' | 'templates' | 'mode' | 'model' | 'project' | null
+  >(null)
   const [pendingImages, setPendingImages] = useState<PendingQuickImage[]>([])
   const [imageDropActive, setImageDropActive] = useState(false)
   const [atToken, setAtToken] = useState<ComposerActiveToken | null>(null)
@@ -217,6 +224,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   const projectSwitcherRef = useRef<HTMLDivElement | null>(null)
   const quickTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const quickPendingCaretRef = useRef<{ pos: number; expectedValue: string } | null>(null)
+  const restoreQuickTemplateSelectionRef = useRef<(() => void) | null>(null)
   const quickFileInputRef = useRef<HTMLInputElement | null>(null)
   const quickPopupItemRefs = useRef<Array<HTMLDivElement | null>>([])
   const quickComposingRef = useRef(false)
@@ -381,7 +389,11 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
           setSplitMenuOpen(false)
         } else if (openPopover) {
           e.stopPropagation()
+          const wasTemplates = openPopover === 'templates'
           setOpenPopover(null)
+          if (wasTemplates) {
+            restoreQuickTemplateSelectionRef.current?.()
+          }
         }
       }
     }
@@ -748,6 +760,22 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     },
     [atToken, quickPrompt, caps.canUseAutoMode, caps.canUseTurboMode, scheduleQuickCaretRestore]
   )
+
+  const quickTemplatePicker = usePromptTemplatePicker({
+    value: quickPrompt,
+    textareaRef: quickTextareaRef,
+    isOpen: openPopover === 'templates',
+    activeSlashToken: atToken?.kind === '/' ? { start: atToken.start, end: atToken.end } : null,
+    openPicker: () => {
+      setAtToken(null)
+      setOpenPopover('templates')
+    },
+    closePicker: () => setOpenPopover(null),
+    onChange: setQuickPrompt,
+    scheduleCaretRestore: scheduleQuickCaretRestore,
+    onBeforeInsert: () => setAtToken(null)
+  })
+  restoreQuickTemplateSelectionRef.current = quickTemplatePicker.restoreSelectionAndFocus
 
   const triggerQuickTokenFromMenu = useCallback(
     (trigger: ComposerTriggerKind) => {
@@ -1344,6 +1372,20 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
             />
           )}
 
+          {/* Dedicated Quick Prompt Templates Picker Popover (Toolbar button / Ctrl+/) */}
+          {openPopover === 'templates' && (
+            <PromptTemplatePickerPopover
+              templates={settings?.promptTemplates}
+              onPickTemplate={quickTemplatePicker.handlePickPromptTemplate}
+              onClose={quickTemplatePicker.closeTemplatesPopover}
+              onManagePromptTemplates={() => {
+                quickTemplatePicker.clearSavedSelection()
+                setOpenPopover(null)
+                openSettingsTab('prompts')
+              }}
+            />
+          )}
+
           {/* Unified Floating @context / /command / $skill Palette */}
           {atToken && (
             <ComposerCompletionPopup
@@ -1505,7 +1547,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               ref={quickTextareaRef}
               rows={1}
               className="composer-textarea"
-              placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述任务…（@ 引用文件与规则 · / 命令与技能 · $ 技能 · Enter 发送）`}
+              placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述任务…（@ 文件与规则 · / 模板与命令，支持中文搜索 · Ctrl+/ 模板）`}
               value={quickPrompt}
               disabled={quickLaunching}
               onChange={(e) => {
@@ -1548,6 +1590,11 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               }}
               onKeyDown={(e) => {
                 if (quickComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                  return
+                }
+                if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === '/') {
+                  e.preventDefault()
+                  quickTemplatePicker.toggleTemplatesPopover()
                   return
                 }
                 const activeCount =
@@ -1633,6 +1680,29 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   }}
                 >
                   <Plus size={15} strokeWidth={2.1} />
+                </button>
+
+                {/* Dedicated Quick Prompt Templates Picker Trigger (Ctrl+/) */}
+                <button
+                  type="button"
+                  className={`composer-tool-btn composer-template-trigger-btn${
+                    openPopover === 'templates' ? ' active' : ''
+                  }`}
+                  aria-haspopup="dialog"
+                  aria-expanded={openPopover === 'templates'}
+                  aria-label="打开快捷提示词模板选择器"
+                  title={
+                    (settings?.promptTemplates?.length ?? 0) > 0
+                      ? `快捷提示词模板（共 ${settings?.promptTemplates?.length ?? 0} 条 · Ctrl+/ 按用途检索插入）`
+                      : '快捷提示词模板（Ctrl+/ 打开或前往配置）'
+                  }
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                  }}
+                  onClick={quickTemplatePicker.toggleTemplatesPopover}
+                >
+                  <FileText size={13} />
+                  <span className="composer-template-trigger-label">模板</span>
                 </button>
 
                 {/* Engine Segment Control with accurate semantic styling & readiness dot */}

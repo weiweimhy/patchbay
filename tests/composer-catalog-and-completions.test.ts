@@ -143,6 +143,42 @@ description: >-
     expect(codexCatalog.skills.find((s) => s.name === 'git-workflow')?.insertPrefix).toBe('$')
     expect(codexCatalog.commands.some((c) => c.name === 'review' && c.source === 'codex-builtin')).toBe(true)
   })
+
+  it('gives user ~/.gemini skills precedence over ~/.agents/skills and keeps ~/.agents/skills ahead of builtin for agy', () => {
+    const home = makeTempDir('patchbay-home-precedence-')
+    fs.mkdirSync(path.join(home, '.agents', 'skills', 'shared-skill'), { recursive: true })
+    fs.writeFileSync(
+      path.join(home, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\ndescription: From ~/.agents/skills\n---\n'
+    )
+    fs.mkdirSync(path.join(home, '.gemini', 'antigravity', 'skills', 'shared-skill'), { recursive: true })
+    fs.writeFileSync(
+      path.join(home, '.gemini', 'antigravity', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\ndescription: From ~/.gemini/antigravity/skills\n---\n'
+    )
+    fs.mkdirSync(path.join(home, '.agents', 'skills', 'builtin-override'), { recursive: true })
+    fs.writeFileSync(
+      path.join(home, '.agents', 'skills', 'builtin-override', 'SKILL.md'),
+      '---\nname: builtin-override\ndescription: User override in ~/.agents/skills\n---\n'
+    )
+    fs.mkdirSync(path.join(home, '.gemini', 'antigravity', 'builtin', 'skills', 'builtin-override'), {
+      recursive: true
+    })
+    fs.writeFileSync(
+      path.join(home, '.gemini', 'antigravity', 'builtin', 'skills', 'builtin-override', 'SKILL.md'),
+      '---\nname: builtin-override\ndescription: Bundled builtin skill\n---\n'
+    )
+
+    const catalogSvc = new ComposerCatalogService({ homeDir: home })
+    const agyCatalog = catalogSvc.getCatalog({ engine: 'agy', refresh: true })
+
+    expect(agyCatalog.skills.find((s) => s.name === 'shared-skill')?.description).toBe(
+      'From ~/.gemini/antigravity/skills'
+    )
+    const overridden = agyCatalog.skills.find((s) => s.name === 'builtin-override')
+    expect(overridden?.description).toBe('User override in ~/.agents/skills')
+    expect(overridden?.source).toBe('user')
+  })
 })
 
 describe('composerCompletionHelpers', () => {

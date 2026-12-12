@@ -20,6 +20,10 @@ import { formatPinnedSkillCommand } from '../utils/collaborationModes'
 import type { QueuedPromptItem, QueuePauseState } from '../utils/followUpQueueStore'
 import type { PromptStashItem } from '../utils/promptStashStore'
 import { ComposerCompletionPopup } from './ComposerCompletionPopup'
+import {
+  PromptTemplatePickerPopover,
+  usePromptTemplatePicker
+} from './PromptTemplatePickerPopover'
 import { ComposerSpeedPopover } from './TokenSpeedChart'
 import {
   ComposerAttachmentBar,
@@ -271,8 +275,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const clearActiveTokenRef = useRef<() => void>(() => {})
   const closePopoversRef = useRef<() => void>(() => {})
   const openModelPopoverRef = useRef<() => void>(() => {})
+  const restoreTemplateSelectionRef = useRef<(() => void) | null>(null)
 
   const focusTextarea = useCallback(() => {
+    if (restoreTemplateSelectionRef.current) {
+      restoreTemplateSelectionRef.current()
+      return
+    }
     window.requestAnimationFrame(() => textareaRef.current?.focus())
   }, [])
 
@@ -428,9 +437,33 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     completions.updateCaretToken(next, e.target.selectionStart ?? next.length)
   }
 
+  const templatePicker = usePromptTemplatePicker({
+    value,
+    textareaRef,
+    isOpen: popovers.openPopover === 'templates',
+    activeSlashToken:
+      completions.activeToken?.kind === '/'
+        ? { start: completions.activeToken.start, end: completions.activeToken.end }
+        : null,
+    openPicker: popovers.toggleTemplatesPopover,
+    closePicker: popovers.closePopovers,
+    onChange,
+    scheduleCaretRestore: draft.scheduleCaretRestore,
+    onBeforeInsert: () => {
+      completions.resetHistoryBrowsing()
+      completions.clearActiveToken()
+    }
+  })
+  restoreTemplateSelectionRef.current = templatePicker.restoreSelectionAndFocus
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Strictly guard CJK IME composition (never trigger send/select while choosing IME candidates!)
     if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === '/') {
+      e.preventDefault()
+      templatePicker.toggleTemplatesPopover()
       return
     }
     if (completions.handleCompletionKeyDown(e)) return
@@ -531,6 +564,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           onExportMarkdown={() => onSlashCommand('export')}
           focusTextarea={focusTextarea}
         />
+
+        {/* Dedicated Quick Prompt Templates Picker Popover (Toolbar button / Ctrl+/) */}
+        {popovers.openPopover === 'templates' && (
+          <PromptTemplatePickerPopover
+            templates={promptTemplates}
+            onPickTemplate={templatePicker.handlePickPromptTemplate}
+            onClose={templatePicker.closeTemplatesPopover}
+            onManagePromptTemplates={() => {
+              templatePicker.clearSavedSelection()
+              popovers.closePopovers()
+              openSettingsTab('prompts')
+            }}
+          />
+        )}
 
         {/* Unified Floating @context / /command / $skill Autocomplete Palette */}
         {completions.activeToken && (
@@ -736,7 +783,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                         : '正在生成中，可提前起草下一条指令…'
                     : quotes.length > 0
                       ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
-                      : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 引用文件与规则 · / 命令与技能 · $ 技能 · 粘贴图片`
+                      : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 文件与规则 · / 模板与命令（支持中文搜索）· Ctrl+/ 模板`
                 }
                 value={value}
                 onChange={handleTextChange}
@@ -841,6 +888,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               setOpenPopover={popovers.setOpenPopover}
               clearActiveToken={completions.clearActiveToken}
               onTogglePlusPopover={popovers.togglePlusPopover}
+              onToggleTemplatesPopover={templatePicker.toggleTemplatesPopover}
+              promptTemplateCount={promptTemplates?.length ?? 0}
               onToggleEnginePopover={popovers.toggleEnginePopover}
               onToggleModelPopover={popovers.toggleModelPopover}
               onToggleSkillPopover={popovers.toggleSkillPopover}

@@ -707,3 +707,126 @@ export function buildSkillPaletteItems(input: {
   )
   return scored.map((s) => s.item)
 }
+
+export interface PromptTemplatePickerItem {
+  id: string
+  trigger: string
+  command: string
+  title: string
+  preview: string
+  content: string
+  tooltip: string
+}
+
+/**
+ * Builds the dedicated prompt template picker list (used by the toolbar "模板" button & `Ctrl+/`).
+ * - Empty query preserves the user's manual settings order (no truncation up to 200 templates).
+ * - Non-empty query searches trigger word, Chinese/English description, and full body content,
+ *   ranking exact/prefix trigger & description matches strictly above body-only matches.
+ */
+export function buildPromptTemplatePickerItems(
+  templates: readonly PromptTemplate[] | undefined,
+  rawQuery: string
+): PromptTemplatePickerItem[] {
+  const q = rawQuery.trim().replace(/^\/+/, '').trim().toLowerCase()
+  const seenTriggers = new Set<string>()
+  const scored: Array<{ item: PromptTemplatePickerItem; score: number; order: number }> = []
+
+  const list = templates ?? []
+  for (let i = 0; i < list.length; i++) {
+    const tpl = list[i]!
+    const trigger = normalizePromptTemplateTrigger(tpl.trigger)
+    const content = normalizeTextareaLineEndings(tpl.content)
+    if (!trigger || !content.trim() || seenTriggers.has(trigger)) continue
+    seenTriggers.add(trigger)
+
+    const desc = tpl.description.trim()
+    const preview = buildPromptTemplatePreview(content, 120)
+    let score = 1
+
+    if (q) {
+      const triggerScore = scoreTextMatch(q, trigger)
+      const descScore = desc ? scoreTextMatch(q, desc) : 0
+      const primaryScore = Math.max(
+        trigger === q ? triggerScore + 12 : triggerScore,
+        descScore > 0 ? descScore + 4 : 0
+      )
+      if (primaryScore > 0) {
+        score = primaryScore
+      } else {
+        const lowerBody = content.toLowerCase()
+        if (lowerBody.includes(q)) {
+          score = 32
+        } else {
+          continue
+        }
+      }
+    }
+
+    scored.push({
+      score,
+      order: i,
+      item: {
+        id: tpl.id,
+        trigger,
+        command: `/${trigger}`,
+        title: desc || trigger,
+        preview,
+        content,
+        tooltip: content.length > 420 ? `${content.slice(0, 420)}…` : content
+      }
+    })
+  }
+
+  if (q) {
+    scored.sort((a, b) => b.score - a.score || a.order - b.order)
+  }
+  return scored.map((entry) => entry.item)
+}
+
+export interface TextSelectionRange {
+  start: number
+  end: number
+}
+
+/**
+ * Inserts a prompt template at the captured selection range (or replaces an active `/` token
+ * when the picker was opened while typing `/...`).
+ * When `ensureSeparator` is true (e.g. Shift+Enter chained insertion), inserts a newline
+ * between non-whitespace preceding text and non-whitespace template content so chained blocks
+ * never glue together awkwardly.
+ */
+export function insertPromptTemplateAtSelection(input: {
+  text: string
+  selection: TextSelectionRange
+  insertText: string
+  activeSlashToken?: Pick<ComposerActiveToken, 'start' | 'end'> | null
+  ensureSeparator?: boolean
+}): { nextText: string; nextCaret: number } {
+  const normalizedText = normalizeTextareaLineEndings(input.text)
+  const normalizedInsert = normalizeTextareaLineEndings(input.insertText)
+
+  const rawStart = input.activeSlashToken ? input.activeSlashToken.start : input.selection.start
+  const rawEnd = input.activeSlashToken ? input.activeSlashToken.end : input.selection.end
+  const safeStart = Math.max(0, Math.min(rawStart, normalizedText.length))
+  const safeEnd = Math.max(safeStart, Math.min(rawEnd, normalizedText.length))
+
+  let prefix = ''
+  if (
+    input.ensureSeparator &&
+    safeStart === safeEnd &&
+    safeStart > 0 &&
+    normalizedInsert.length > 0 &&
+    !/\s/.test(normalizedText[safeStart - 1] ?? '') &&
+    !/^\s/.test(normalizedInsert)
+  ) {
+    prefix = '\n'
+  }
+
+  const payload = prefix + normalizedInsert
+  const nextText = normalizedText.slice(0, safeStart) + payload + normalizedText.slice(safeEnd)
+  return {
+    nextText,
+    nextCaret: safeStart + payload.length
+  }
+}

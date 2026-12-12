@@ -2789,6 +2789,106 @@
   gap: 6px;
 }
 
+.composer-template-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+}
+
+.composer-template-trigger-btn svg,
+.composer-templates-head-icon {
+  color: #fbbf24;
+  flex-shrink: 0;
+}
+
+@container (max-width: 520px) {
+  .composer-template-trigger-btn {
+    width: 27px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .composer-template-trigger-label {
+    display: none;
+  }
+}
+
+.composer-templates-popover {
+  left: 0;
+  width: min(430px, 100%);
+  gap: 6px;
+}
+
+.composer-templates-chained-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 6px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--tone-success-text);
+  white-space: nowrap;
+}
+
+.composer-templates-list {
+  max-height: 292px;
+  overflow-y: auto;
+}
+
+.composer-template-option {
+  align-items: flex-start;
+  padding: 7px 9px;
+  border-radius: 8px;
+}
+
+.composer-template-option.is-highlighted,
+.composer-template-option:hover {
+  background: rgba(79, 140, 255, 0.14);
+}
+
+.composer-template-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.composer-template-option-title {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-0);
+}
+
+.composer-template-option-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.composer-templates-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.composer-templates-empty p {
+  margin: 0;
+}
+
 .composer-skills-head {
   display: flex;
   align-items: center;

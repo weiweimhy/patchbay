@@ -322,7 +322,9 @@ body.app-window-hidden *::after {
   color: #059669;
 }
 
-:root[data-theme='light'] .composer-popup-accent-icon.section-template {
+:root[data-theme='light'] .composer-popup-accent-icon.section-template,
+:root[data-theme='light'] .composer-template-trigger-btn svg,
+:root[data-theme='light'] .composer-templates-head-icon {
   color: #d97706;
 }
 

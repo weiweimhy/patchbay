@@ -517,9 +517,9 @@ export class ComposerCatalogService {
     }
 
     // 2. User-level shared & engine-specific skills
-    scanSkillDirectory(path.join(this.homeDir, '.agents', 'skills'), 'user', skillPrefix, skillsMap)
-
     if (input.engine === 'agy') {
+      // Align with agy CLI precedence: user skills under ~/.gemini take precedence over ~/.agents/skills,
+      // while user-installed ~/.agents/skills still override bundled builtin skills.
       scanSkillDirectory(path.join(this.homeDir, '.gemini', 'config', 'skills'), 'user', '/', skillsMap)
       scanSkillDirectory(
         path.join(this.homeDir, '.gemini', 'antigravity', 'skills'),
@@ -527,6 +527,7 @@ export class ComposerCatalogService {
         '/',
         skillsMap
       )
+      scanSkillDirectory(path.join(this.homeDir, '.agents', 'skills'), 'user', '/', skillsMap)
       scanSkillDirectory(
         path.join(this.homeDir, '.gemini', 'antigravity', 'builtin', 'skills'),
         'builtin',
@@ -534,6 +535,7 @@ export class ComposerCatalogService {
         skillsMap
       )
     } else {
+      scanSkillDirectory(path.join(this.homeDir, '.agents', 'skills'), 'user', skillPrefix, skillsMap)
       if (this.codexHomeDir) {
         scanSkillDirectory(path.join(this.codexHomeDir, 'skills'), 'user', '$', skillsMap)
       }

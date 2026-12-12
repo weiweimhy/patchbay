@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   CornerDownRight,
+  FileText,
   Flame,
   Hand,
   ListPlus,
@@ -62,6 +63,7 @@ import type { RunningSendMode } from './useComposerDraft'
 
 export type ComposerPopoverKind =
   | 'plus'
+  | 'templates'
   | 'engine'
   | 'model'
   | 'skills'
@@ -227,6 +229,11 @@ export function useComposerPopovers(params: {
     setOpenPopover((cur) => (cur === 'plus' ? null : 'plus'))
   }, [])
 
+  const toggleTemplatesPopover = useCallback(() => {
+    clearActiveTokenRef.current()
+    setOpenPopover((cur) => (cur === 'templates' ? null : 'templates'))
+  }, [])
+
   const toggleEnginePopover = useCallback(() => {
     clearActiveTokenRef.current()
     if (!canSwitchEngineDirectly) {
@@ -310,6 +317,7 @@ export function useComposerPopovers(params: {
     selectDirectEngine,
     toggleSpeedPopover,
     togglePlusPopover,
+    toggleTemplatesPopover,
     toggleEnginePopover,
     toggleModelPopover,
     toggleSkillPopover,
@@ -807,6 +815,8 @@ export interface ComposerToolbarProps {
   setOpenPopover: React.Dispatch<React.SetStateAction<ComposerPopoverKind>>
   clearActiveToken: () => void
   onTogglePlusPopover: () => void
+  onToggleTemplatesPopover: () => void
+  promptTemplateCount?: number
   onToggleEnginePopover: () => void
   onToggleModelPopover: () => void
   onToggleSkillPopover: () => void
@@ -865,6 +875,8 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
   setOpenPopover,
   clearActiveToken,
   onTogglePlusPopover,
+  onToggleTemplatesPopover,
+  promptTemplateCount = 0,
   onToggleEnginePopover,
   onToggleModelPopover,
   onToggleSkillPopover,
@@ -907,6 +919,7 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
   nextActionableLabel
 }) => {
   const plusPopoverOpen = openPopover === 'plus'
+  const templatesPopoverOpen = openPopover === 'templates'
   const enginePopoverOpen = openPopover === 'engine'
   const modelPopoverOpen = openPopover === 'model'
   const skillPopoverOpen = openPopover === 'skills'
@@ -956,6 +969,30 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           onClick={onTogglePlusPopover}
         >
           <Plus size={15} strokeWidth={2.1} />
+        </button>
+
+        {/* Dedicated Quick Prompt Templates Picker Trigger (Ctrl+/) */}
+        <button
+          type="button"
+          className={`composer-tool-btn composer-template-trigger-btn${
+            templatesPopoverOpen ? ' active' : ''
+          }`}
+          aria-haspopup="dialog"
+          aria-expanded={templatesPopoverOpen}
+          aria-label="打开快捷提示词模板选择器"
+          title={
+            promptTemplateCount > 0
+              ? `快捷提示词模板（共 ${promptTemplateCount} 条 · Ctrl+/ 按用途检索插入）`
+              : '快捷提示词模板（Ctrl+/ 打开或前往配置）'
+          }
+          onMouseDown={(e) => {
+            // Preserve current textarea caret/selection before clicking toolbar trigger
+            e.preventDefault()
+          }}
+          onClick={onToggleTemplatesPopover}
+        >
+          <FileText size={13} />
+          <span className="composer-template-trigger-label">模板</span>
         </button>
 
         {/* Inline Engine Trigger (direct switch on empty session; handoff switch after first turn) */}

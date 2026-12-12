@@ -315,7 +315,7 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
             全局快捷提示词模板
           </h3>
           <p className="settings-section-desc">
-            配置常用长提示词的短词触发器（如 <code>/rvd</code> → Diff 守门、<code>/push</code> → 提交推送）。在会话输入框或首页输入框输入 <code>/短词</code>（也支持按中文说明检索），按 <code>Enter</code> 或 <code>Tab</code> 即可自动填入完整提示词，全局跨项目与双引擎通用。
+            配置常用长提示词的短词触发器（如 <code>/rvd</code> → Diff 守门、<code>/push</code> → 提交推送）。在会话或首页输入框可直接点工具栏「模板」或按 <code>Ctrl+/</code> 按用途速查插入（支持 <code>Shift+Enter</code> 连续叠加），也可输入 <code>/短词</code> 或 <code>/中文说明</code> 展开；列表排序即默认展示顺序，全局跨项目与双引擎通用。
           </p>
         </div>
         {!readOnly && (

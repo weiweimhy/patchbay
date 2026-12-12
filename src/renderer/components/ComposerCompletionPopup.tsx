@@ -265,6 +265,7 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
         slashItems.map((item, idx) => {
           const showSection = item.sectionId !== lastSection
           lastSection = item.sectionId
+          const isTemplate = item.sectionId === 'template'
           const showLabelPrefix =
             item.label &&
             item.label.toLowerCase() !== item.command.replace(/^[/|$]/, '').toLowerCase()
@@ -298,12 +299,26 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
                   <span className={`composer-popup-accent-icon section-${item.sectionId}`}>
                     {renderSlashItemIcon(item)}
                   </span>
-                  <span className="composer-popup-item-title">{item.command}</span>
-                  <span className="composer-popup-item-sub">
-                    {showLabelPrefix ? `${item.label} — ${item.description}` : item.description}
-                  </span>
+                  {isTemplate ? (
+                    <>
+                      <span className="composer-popup-item-title is-template-title">
+                        {item.label}
+                      </span>
+                      <span className="composer-popup-item-sub">{item.description}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="composer-popup-item-title">{item.command}</span>
+                      <span className="composer-popup-item-sub">
+                        {showLabelPrefix ? `${item.label} — ${item.description}` : item.description}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <div className="composer-popup-item-right">
+                  {isTemplate && (
+                    <span className="composer-popup-template-trigger">{item.command}</span>
+                  )}
                   {item.sectionId === 'skill' && onTogglePinSkill && (() => {
                     const bareName = item.command.replace(/^[/|$]+/, '')
                     const isPinned = Boolean(
