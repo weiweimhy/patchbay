@@ -1,18 +1,9 @@
 import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
-import { classifyFallbackToolCallEvent } from '../diff/toolMutationClassifier'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import {
-  fitToolPreview,
-  MAX_TURN_WARNINGS,
-  TOOL_ARGS_CORE_MAX_CHARS,
-  TOOL_OUTPUT_CORE_MAX_CHARS
-} from '../utils/OutputRingBuffer'
-import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from '../utils/sessionTitle'
-import { deriveSessionTagFromPrompt, SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
+import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type {
-  ApprovalDiffPreview,
   EngineId,
   EventEnvelope,
   EventReplayResult,
@@ -20,13 +11,10 @@ import type {
   RateLimitInfo,
   ReasoningSummaryLevel,
   TerminalEvent,
-  ToolAutoReviewInfo,
   UnifiedEvent,
-  UnifiedMode,
-  UnifiedUsage
+  UnifiedMode
 } from '@shared/events'
 import { parseModelEffortSpec } from '@shared/modelSpec'
-import { applyPinnedSkillToPrompt } from '@shared/pinnedSkill'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
@@ -78,7 +66,6 @@ import type {
   OpenInExternalIdeInput,
   OpenInExternalIdeResult,
   PatchbaySettings,
-  PendingApproval,
   PinnedSkillBinding,
   Project,
   ProjectGroup,
@@ -91,7 +78,6 @@ import type {
   SessionLineage,
   SessionMessageSearchQuery,
   SessionMessageSearchResult,
-  SessionRecoverableError,
   SessionRuntimeInfo,
   SessionRuntimeState,
   SessionSubagentsSnapshot,
@@ -120,15 +106,10 @@ import type {
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
-import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
+import type { IAgentAdapter } from '../adapters/types'
 import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
-import {
-  ApprovalAuditLogger,
-  evaluateApproval,
-  isDangerousRulePattern,
-  normalizeRulePattern
-} from '../approval/ApprovalRuleEngine'
-import { AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
+import { ApprovalAuditLogger } from '../approval/ApprovalRuleEngine'
+import { AutoCompactService } from '../compact/AutoCompactService'
 import { DataBackupService } from '../backup/DataBackupService'
 import {
   DEFAULT_WATCHDOG_SETTINGS,
@@ -140,7 +121,7 @@ import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
-import { FileTreeService, resolveSafeProjectPath } from '../files/FileTreeService'
+import { FileTreeService } from '../files/FileTreeService'
 import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { ExternalIdeService, type ExternalIdeServiceDeps } from '../ide/ExternalIdeService'
@@ -153,6 +134,7 @@ import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { VcsService } from '../vcs/VcsService'
+import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { ProbeService } from './ProbeService'
 import { ModelDiscoveryService } from './ModelDiscoveryService'
 import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
@@ -160,6 +142,11 @@ import { CodexQuotaService } from './CodexQuotaService'
 import { ComposerCatalogService } from './ComposerCatalogService'
 import { normalizePinnedSkillBinding, SessionMessageStore } from './SessionMessageStore'
 import { SessionSearchService } from './SessionSearchService'
+import {
+  normalizeSessionReasoningSummary,
+  normalizeSessionServiceTier,
+  TurnExecutionService
+} from './TurnExecutionService'
 import { TurnWatchdog } from './TurnWatchdog'
 import { SubagentInspectorService } from './SubagentInspectorService'
 
@@ -184,49 +171,6 @@ export interface PatchbayCoreOptions {
 }
 
 const COLD_START_INTERRUPTED_WINDOW_MS = 24 * 60 * 60 * 1000
-
-const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
-  'read-only': 0,
-  'approve-edits': 1,
-  auto: 2,
-  turbo: 3
-}
-
-interface ActiveTurnBuffer {
-  baselineToken: string
-  aborted: boolean
-  finalized?: boolean
-  settled?: boolean
-  errorEmitted?: boolean
-  isRemoteTriggered?: boolean
-  forceApproval?: boolean
-  mode: UnifiedMode
-  assistantMessageId: string
-  externalTurnId?: string
-  startedAt: number
-  text: string
-  thinking: string
-  steps: NonNullable<ChatMessage['steps']>
-  stepsExplanation?: string
-  focus?: string
-  questions: NonNullable<ChatMessage['questions']>
-  toolCalls: NonNullable<ChatMessage['toolCalls']>
-  warnings: string[]
-  latestUsage?: UnifiedUsage
-}
-
-function normalizeSessionServiceTier(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  return trimmed ? trimmed.slice(0, 64) : null
-}
-
-function normalizeSessionReasoningSummary(raw: unknown): ReasoningSummaryLevel | null {
-  if (raw === 'auto' || raw === 'concise' || raw === 'detailed' || raw === 'none') {
-    return raw
-  }
-  return null
-}
 
 function mergeModelOptionsWithThoughtLevels(
   existing: readonly ModelOption[] | undefined,
@@ -266,42 +210,6 @@ function mergeModelOptionsWithThoughtLevels(
   })
 }
 
-function sanitizeCoreAutoReview(
-  raw: ToolAutoReviewInfo | undefined
-): ToolAutoReviewInfo | undefined {
-  if (!raw) return undefined
-  if (raw.decision !== 'auto-approved' && raw.decision !== 'escalated' && raw.decision !== 'denied') {
-    return undefined
-  }
-  const reason =
-    typeof raw.reason === 'string' && raw.reason.trim()
-      ? raw.reason.trim().slice(0, 320)
-      : undefined
-  return reason ? { decision: raw.decision, reason } : { decision: raw.decision }
-}
-
-function sanitizeCoreDiffPreviews(
-  raw: readonly ApprovalDiffPreview[] | undefined
-): ApprovalDiffPreview[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined
-  const out: ApprovalDiffPreview[] = []
-  let totalChars = 0
-  for (const item of raw) {
-    if (out.length >= 8) break
-    if (!item || typeof item.diff !== 'string' || !item.diff.trim()) continue
-    const remaining = 6000 - totalChars
-    if (remaining <= 32) break
-    const diff = item.diff.slice(0, Math.min(1600, remaining))
-    const pathStr =
-      typeof item.path === 'string' && item.path.trim()
-        ? item.path.trim().slice(0, 260)
-        : undefined
-    out.push(pathStr ? { path: pathStr, diff } : { diff })
-    totalChars += diff.length
-  }
-  return out.length > 0 ? out : undefined
-}
-
 /**
  * Pure Node.js local core (Invariant #10: ZERO Electron imports!).
  * Served locally by Electron IPC in P0-P3 and ready for P4 HTTP/WS gateway reuse.
@@ -311,14 +219,6 @@ export class PatchbayCore {
   public readonly pairing: DevicePairingService
   public readonly remotePolicy: RemotePolicyGuard
   public readonly gateway: LocalGatewayServer
-  private readonly resolvedApprovals = new Map<string, {
-    sessionId: string
-    decision: 'allow' | 'deny'
-    resolvedBy: 'local' | 'remote' | 'rule' | 'server'
-    deviceId?: string
-    resolvedAt: number
-    completion: Promise<void>
-  }>()
   public readonly approvalAudit: ApprovalAuditLogger
   public readonly paths: PatchbayPaths
   public readonly settings: SettingsStore
@@ -353,6 +253,8 @@ export class PatchbayCore {
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
+  private readonly approvalPolicy: ApprovalPolicyService
+  private readonly turnExecution: TurnExecutionService
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly settingsListeners = new Set<(settings: PatchbaySettings) => void>()
   private readonly gatewayStatusListeners = new Set<(status: RemoteGatewayStatus) => void>()
@@ -366,20 +268,11 @@ export class PatchbayCore {
     ['agy', { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null }],
     ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }]
   ])
-  private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
-  private readonly pendingUserInputsBySession = new Map<string, string>()
-  private readonly sessionApprovalRules = new Map<string, ApprovalRule[]>()
   private readonly turnBaselines: TurnBaselineTracker
   private readonly closingBaselines = new Map<string, { turnToken?: string; promise: Promise<void> }>()
   private readonly deletingProjects = new Set<string>()
   private readonly deletingSessions = new Set<string>()
   private readonly switchingEngineSessions = new Set<string>()
-  private readonly pendingModeUpdates = new Map<string, Promise<unknown>>()
-  private readonly abortingTurns = new Map<string, Promise<void>>()
-  private readonly activeTurns = new Map<string, ActiveTurnBuffer>()
-  private readonly recoverableErrorsBySession = new Map<string, SessionRecoverableError>()
-  private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
-  private readonly modeVersionBySession = new Map<string, number>()
   private readonly coldStartInterruptedSessions = new Map<string, InterruptedSessionRecoveryItem>()
   private readonly snoozedUntilBySession = new Map<string, number | null>()
   private readonly pinnedSkillBySession = new Map<string, PinnedSkillBinding | null>()
@@ -387,8 +280,6 @@ export class PatchbayCore {
   private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
-  private readonly compactingSessions = new Map<string, Promise<void>>()
-  private readonly forceStoppingSessions = new Map<string, Promise<void>>()
 
   constructor(options?: PatchbayCoreOptions) {
     this.nowFn = options?.now ?? (() => Date.now())
@@ -488,7 +379,7 @@ export class PatchbayCore {
         getSession: (id) => this.repo.getSession(id),
         getProject: (id) => this.repo.getProject(id),
         getSessionRuntime: (sessionId) => this.getSessionRuntime(sessionId),
-        hasActiveTurn: (sessionId) => this.activeTurns.has(sessionId),
+        hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
         getSessionMessageStats: (sessionId) => {
           const messages = this.messageStore.readMessages(sessionId)
           const last = messages[messages.length - 1]
@@ -499,13 +390,7 @@ export class PatchbayCore {
           }
         },
         getCachedEngineModels: (engine) => this.modelsByEngine.get(engine) ?? [],
-        getTurnSecurityContext: (sessionId) => {
-          const turn = this.activeTurns.get(sessionId)
-          return {
-            isRemoteTriggered: turn?.isRemoteTriggered === true,
-            forceApproval: turn?.forceApproval === true
-          }
-        },
+        getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId),
         resolveProjectDefaultMode: (projectId) => {
           const project = this.repo.getProject(projectId)
           if (!project) return this.settings.get().defaultMode ?? 'approve-edits'
@@ -527,8 +412,8 @@ export class PatchbayCore {
 
     const resolveHostMcp = (sessionId: string) => this.hostMcp.issueSessionEndpoint(sessionId)
     const isApprovalForced = (sessionId: string): boolean => {
-      const turn = this.activeTurns.get(sessionId)
-      return turn?.isRemoteTriggered === true || turn?.forceApproval === true
+      const ctx = this.turnExecution.getTurnSecurityContext(sessionId)
+      return ctx.isRemoteTriggered || ctx.forceApproval
     }
 
     this.adapters = {
@@ -539,7 +424,7 @@ export class PatchbayCore {
     this.turnWatchdog = new TurnWatchdog({
       getConfig: () => this.settings.get().watchdog ?? DEFAULT_WATCHDOG_SETTINGS,
       onStall: (payload) => {
-        if (this.dbClosed || !this.activeTurns.has(payload.sessionId)) return
+        if (this.dbClosed || !this.turnExecution.hasActiveTurn(payload.sessionId)) return
         this.emitSessionEvent(payload.sessionId, {
           type: 'turn.stalled',
           stalledSince: payload.stalledSince,
@@ -547,6 +432,76 @@ export class PatchbayCore {
           lastActivityLabel: payload.lastActivityLabel,
           activeToolCount: payload.activeToolCount
         })
+      }
+    })
+
+    this.approvalPolicy = new ApprovalPolicyService({
+      repo: this.repo,
+      settings: this.settings,
+      approvalAudit: this.approvalAudit,
+      adapters: this.adapters,
+      turnWatchdog: this.turnWatchdog,
+      nowFn: this.nowFn,
+      isDbClosed: () => this.dbClosed,
+      updateSettings: (patch) => this.updateSettings(patch),
+      emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
+      clearSessionSnoozeIfActive: (sessionId, emitEvent) =>
+        this.clearSessionSnoozeIfActive(sessionId, emitEvent),
+      hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
+      getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId)
+    })
+
+    this.turnExecution = new TurnExecutionService({
+      paths: this.paths,
+      repo: this.repo,
+      settings: this.settings,
+      adapters: this.adapters,
+      messageStore: this.messageStore,
+      handoffPack: this.handoffPack,
+      autoCompact: this.autoCompact,
+      diff: this.diff,
+      turnBaselines: this.turnBaselines,
+      turnWatchdog: this.turnWatchdog,
+      composerCatalog: this.composerCatalog,
+      approvalPolicy: this.approvalPolicy,
+      nowFn: this.nowFn,
+      isDbClosed: () => this.dbClosed,
+      isDisposing: () => Boolean(this.disposePromise),
+      assertNotClosing: () => this.assertNotClosing(),
+      assertSessionAvailable: (sessionId) => this.assertSessionAvailable(sessionId),
+      isDeletingSession: (sessionId) => this.deletingSessions.has(sessionId),
+      isDeletingProject: (projectId) => this.deletingProjects.has(projectId),
+      isSwitchingEngine: (sessionId) => this.switchingEngineSessions.has(sessionId),
+      getClosingBaseline: (sessionId) => this.closingBaselines.get(sessionId),
+      finalizeTurnBaselines: (sessionId, opts) => this.finalizeTurnBaselines(sessionId, opts),
+      emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
+      getSessionPinnedSkill: (sessionId) => this.getSessionPinnedSkill(sessionId),
+      clearSessionSnoozeIfActive: (sessionId, emitEvent) =>
+        this.clearSessionSnoozeIfActive(sessionId, emitEvent),
+      clearColdStartInterrupted: (sessionId) => {
+        this.coldStartInterruptedSessions.delete(sessionId)
+      },
+      getSessionRuntime: (sessionId) => this.getSessionRuntime(sessionId),
+      onSessionMetaModels: (sessionId, session, models) => {
+        const mergedSessionModels = mergeModelOptionsWithThoughtLevels(
+          this.modelsBySession.get(sessionId),
+          models
+        )
+        this.modelsBySession.set(sessionId, mergedSessionModels)
+        if (session) {
+          const mergedEngineModels = mergeModelOptionsWithThoughtLevels(
+            this.modelsByEngine.get(session.engine),
+            mergedSessionModels
+          )
+          this.modelsByEngine.set(session.engine, mergedEngineModels)
+          this.modelDiscovery.seedCache(session.engine, mergedEngineModels)
+        }
+      },
+      onSessionMetaRateLimit: (sessionId, session, rateLimit) => {
+        this.rateLimitBySession.set(sessionId, rateLimit)
+        if (session) {
+          this.recordEngineQuota(session.engine, rateLimit, sessionId)
+        }
       }
     })
 
@@ -809,20 +764,8 @@ export class PatchbayCore {
     waitingApprovalCount: number
     totalActiveCount: number
   } {
-    const waitingSessionIds = new Set<string>()
-    for (const [sessionId, pendingMap] of this.approvalsBySession.entries()) {
-      if (pendingMap.size > 0) {
-        waitingSessionIds.add(sessionId)
-      }
-    }
-
-    const runningSessionIds = new Set<string>()
-    for (const sessionId of this.activeTurns.keys()) {
-      if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
-    }
-    for (const sessionId of this.compactingSessions.keys()) {
-      if (!waitingSessionIds.has(sessionId)) runningSessionIds.add(sessionId)
-    }
+    const waitingSessionIds = this.approvalPolicy.getWaitingApprovalSessionIds()
+    const runningSessionIds = this.turnExecution.getRunningSessionIds(waitingSessionIds)
 
     const runningCount = runningSessionIds.size
     const waitingApprovalCount = waitingSessionIds.size
@@ -1194,13 +1137,7 @@ export class PatchbayCore {
     const existing = this.repo.getSession(sessionId)
     if (!existing) throw new Error(`Session not found: ${sessionId}`)
     if (existing.engine === targetEngine) return existing
-    if (
-      this.activeTurns.has(sessionId) ||
-      this.resumingSessions.has(sessionId) ||
-      this.compactingSessions.has(sessionId) ||
-      this.forceStoppingSessions.has(sessionId) ||
-      this.abortingTurns.has(sessionId)
-    ) {
+    if (this.turnExecution.isSessionBusy(sessionId)) {
       throw new Error('当前会话正在运行，无法直接切换引擎。')
     }
     const hasMessages = this.messageStore.readMessages(sessionId).length > 0
@@ -1393,16 +1330,9 @@ export class PatchbayCore {
     this.deletingSessions.add(id)
     this.closingBaselines.delete(id)
     this.turnBaselines.end(id)
-    this.turnWatchdog.endTurn(id)
-    const turn = this.activeTurns.get(id)
-    if (turn) turn.aborted = true
+    const hadActiveTurn = this.turnExecution.markTurnAbortedForDelete(id)
     try {
-      const recovery = this.resumingSessions.get(id)
-      if (recovery) await Promise.allSettled([recovery])
-      const forceStopping = this.forceStoppingSessions.get(id)
-      if (forceStopping) await Promise.allSettled([forceStopping])
-      const aborting = this.abortingTurns.get(id)
-      if (aborting) await Promise.allSettled([aborting])
+      await this.turnExecution.waitForInFlightBeforeAdapterClose(id)
 
       const session = this.repo.getSession(id)
       if (session) {
@@ -1412,31 +1342,24 @@ export class PatchbayCore {
             : undefined
         if (adapter) {
           try {
-            if (turn) await adapter.abortTurn(id)
+            if (hadActiveTurn) await adapter.abortTurn(id)
           } finally {
             await adapter.closeSession(id)
           }
         }
       }
-      const compacting = this.compactingSessions.get(id)
-      if (compacting) {
-        await Promise.allSettled([compacting])
-        if (session && (session.engine === 'agy' || session.engine === 'codex')) {
-          await this.adapters[session.engine].closeSession(id)
-        }
+      const waitedCompacting = await this.turnExecution.waitForCompactingForDelete(id)
+      if (waitedCompacting && session && (session.engine === 'agy' || session.engine === 'codex')) {
+        await this.adapters[session.engine].closeSession(id)
       }
       this.events.clearSession(id)
       this.hostMcp.revokeSessionEndpoint(id)
-      this.approvalsBySession.delete(id)
-      this.pendingUserInputsBySession.delete(id)
-      this.sessionApprovalRules.delete(id)
-      this.activeTurns.delete(id)
-      this.modeVersionBySession.delete(id)
+      this.approvalPolicy.clearSessionOnDelete(id)
+      this.turnExecution.clearSessionState(id)
       this.coldStartInterruptedSessions.delete(id)
       this.snoozedUntilBySession.delete(id)
       this.pinnedSkillBySession.delete(id)
       this.rescheduleSnoozeWakeTimer()
-      this.recoverableErrorsBySession.delete(id)
       this.repo.deleteSession(id)
       this.diff.clearSession(id)
       this.baselines.clearSession(id)
@@ -1474,7 +1397,6 @@ export class PatchbayCore {
   }
 
   getSessionRuntime(sessionId: string): SessionRuntimeState {
-    const approvals = this.approvalsBySession.get(sessionId)
     const session = this.repo.getSession(sessionId)
     const watchdogState = this.turnWatchdog.getState(sessionId)
     const models =
@@ -1486,9 +1408,9 @@ export class PatchbayCore {
       sessionId,
       models,
       rateLimit: this.rateLimitBySession.get(sessionId),
-      recoverableError: this.recoverableErrorsBySession.get(sessionId) ?? null,
+      recoverableError: this.turnExecution.getRecoverableError(sessionId),
       historyCorruption: this.messageStore.getLastCorruption(sessionId),
-      pendingApprovals: approvals ? [...approvals.values()] : [],
+      pendingApprovals: this.approvalPolicy.getPendingApprovals(sessionId),
       stalledSince: watchdogState?.stalledSince ?? null,
       lastActivityLabel: watchdogState?.lastActivityLabel ?? null,
       activeToolCount: watchdogState?.activeToolCount ?? 0,
@@ -1500,100 +1422,11 @@ export class PatchbayCore {
   }
 
   resetTurnWatchdog(sessionId: string): void {
-    this.turnWatchdog.resetTimer(sessionId)
+    this.turnExecution.resetTurnWatchdog(sessionId)
   }
 
   async resumeSession(sessionId: string): Promise<SessionRuntimeInfo> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(sessionId)
-    const pending = this.resumingSessions.get(sessionId)
-    if (pending) return pending
-    const session = this.repo.getSession(sessionId)
-    if (!session) throw new Error(`会话不存在：${sessionId}`)
-    const project = this.repo.getProject(session.projectId)
-    if (!project) throw new Error(`项目不存在：${session.projectId}`)
-    if (this.switchingEngineSessions.has(sessionId)) {
-      throw new Error('当前会话正在切换引擎，暂不能恢复。')
-    }
-    if (this.forceStoppingSessions.has(sessionId)) throw new Error('当前会话正在强杀进程，暂不能恢复。')
-    if (this.compactingSessions.has(sessionId)) throw new Error('当前会话正在压缩上下文，暂不能恢复。')
-    const activeTurn = this.activeTurns.get(sessionId)
-    if (activeTurn && !activeTurn.aborted) throw new Error('当前会话有进行中的回合，暂不能恢复。')
-
-    const recovery = this.restartAdapter(session, project)
-    this.resumingSessions.set(sessionId, recovery)
-    try {
-      return await recovery
-    } finally {
-      this.resumingSessions.delete(sessionId)
-    }
-  }
-
-  // The normal meta writer stores retention/handoff fields only. Preserve that
-  // metadata and checkpoint the recovery outcome alongside the SQLite update.
-  private writeRecoveryMeta(session: Session): void {
-    let meta = this.messageStore.readMeta(session.id)
-    if (!meta) {
-      this.messageStore.writeMeta(session)
-      meta = this.messageStore.readMeta(session.id)
-    }
-    const contents = {
-      ...meta, status: session.status, externalSessionId: session.externalSessionId, lastActiveAt: session.lastActiveAt
-    }
-    fs.writeFileSync(this.paths.sessionMetaPath(session.id), JSON.stringify(contents, null, 2) + '\n', 'utf8')
-  }
-
-  private async restartAdapter(session: Session, project: Project): Promise<SessionRuntimeInfo> {
-    const sessionId = session.id
-    const adapter = this.adapters[session.engine]
-    try {
-      if (this.activeTurns.get(sessionId)?.aborted) {
-        this.activeTurns.delete(sessionId)
-      }
-      this.turnWatchdog.endTurn(sessionId)
-      await adapter.closeSession(sessionId)
-      this.approvalsBySession.delete(sessionId)
-      this.pendingUserInputsBySession.delete(sessionId)
-      this.assertNotClosing()
-      const previousError = this.recoverableErrorsBySession.get(sessionId)
-      const savedMeta = this.messageStore.readMeta(sessionId)
-      const savedThoughtLevel = savedMeta?.thoughtLevel ?? null
-      const savedServiceTier = normalizeSessionServiceTier(savedMeta?.serviceTier)
-      const savedReasoningSummary = normalizeSessionReasoningSummary(savedMeta?.reasoningSummary)
-      const start = {
-        requireResume: true,
-        sessionId,
-        cwd: project.rootPath,
-        mode: session.mode,
-        model: session.model,
-        thoughtLevel: savedThoughtLevel,
-        serviceTier: savedServiceTier,
-        reasoningSummary: savedReasoningSummary,
-        externalSessionId: session.externalSessionId
-      }
-      const externalSessionId = await adapter.ensureSession(start, this.createAdapterCallbacks(project))
-      this.assertNotClosing()
-      const latestError = this.recoverableErrorsBySession.get(sessionId)
-      if (latestError && latestError !== previousError) throw new Error(latestError.message)
-      this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
-        externalSessionId, status: 'idle', lastActiveAt: Date.now()
-      }))
-      this.recoverableErrorsBySession.delete(sessionId)
-      this.coldStartInterruptedSessions.delete(sessionId)
-      return this.getSessionRuntime(sessionId)
-    } catch (err) {
-      if (this.dbClosed) throw err
-      this.recoverableErrorsBySession.set(sessionId, {
-        message: err instanceof Error ? err.message : String(err),
-        code: this.recoverableErrorsBySession.get(sessionId)?.code ?? 'unknown',
-        recoverable: true,
-        occurredAt: Date.now()
-      })
-      this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
-        externalSessionId: session.externalSessionId, status: 'error', lastActiveAt: Date.now()
-      }))
-      throw err
-    }
+    return this.turnExecution.resumeSession(sessionId)
   }
 
   getSessionUsageSummary(sessionId: string): SessionUsageSummary {
@@ -1605,130 +1438,7 @@ export class PatchbayCore {
   }
 
   async setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(sessionId)
-    if (this.switchingEngineSessions.has(sessionId)) {
-      throw new Error('当前会话正在切换引擎，暂不能切换权限模式。')
-    }
-    const prev = this.pendingModeUpdates.get(sessionId) ?? Promise.resolve()
-    const run = prev
-      .catch(() => {})
-      .then(() => this.runSetSessionMode(sessionId, mode))
-    this.pendingModeUpdates.set(sessionId, run)
-    try {
-      return await run
-    } finally {
-      if (this.pendingModeUpdates.get(sessionId) === run) {
-        this.pendingModeUpdates.delete(sessionId)
-      }
-    }
-  }
-
-  private async runSetSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(sessionId)
-    if (this.switchingEngineSessions.has(sessionId)) {
-      throw new Error('当前会话正在切换引擎，暂不能切换权限模式。')
-    }
-    const session = this.repo.getSession(sessionId)
-    if (!session) throw new Error(`Session not found: ${sessionId}`)
-    const prevActiveTurn = this.activeTurns.get(sessionId)
-    const prevTurnMode = prevActiveTurn && !prevActiveTurn.aborted ? prevActiveTurn.mode : null
-    const elevatedBeforeAwait =
-      prevActiveTurn != null &&
-      !prevActiveTurn.aborted &&
-      MODE_PRIVILEGE_RANK[mode] > MODE_PRIVILEGE_RANK[prevActiveTurn.mode]
-    if (elevatedBeforeAwait) {
-      prevActiveTurn.mode = mode
-    }
-    try {
-      // Confirm underlying engine accepted the mode BEFORE persisting to DB & bumping modeVersion
-      await this.adapters[session.engine].setMode(sessionId, mode)
-    } catch (err) {
-      if (
-        elevatedBeforeAwait &&
-        prevTurnMode !== null &&
-        this.activeTurns.get(sessionId) === prevActiveTurn &&
-        prevActiveTurn.mode === mode
-      ) {
-        prevActiveTurn.mode = prevTurnMode
-      }
-      throw err
-    }
-    this.assertNotClosing()
-    this.assertSessionAvailable(sessionId)
-    if (!this.repo.getSession(sessionId)) {
-      throw new Error(`Session not found: ${sessionId}`)
-    }
-    let updated = this.repo.updateSession(sessionId, { mode })
-    this.modeVersionBySession.set(sessionId, (this.modeVersionBySession.get(sessionId) ?? 0) + 1)
-    // Keep active turn policy high-water mark synced upward without ever downgrading a running
-    // turn's already-elevated privilege record.
-    const activeTurn = this.activeTurns.get(sessionId)
-    if (
-      activeTurn &&
-      !activeTurn.aborted &&
-      MODE_PRIVILEGE_RANK[mode] > MODE_PRIVILEGE_RANK[activeTurn.mode]
-    ) {
-      activeTurn.mode = mode
-    }
-    if (mode === 'turbo') {
-      const turn = this.activeTurns.get(sessionId)
-      const pendingMap = this.approvalsBySession.get(sessionId)
-      if (
-        pendingMap &&
-        pendingMap.size > 0 &&
-        turn?.isRemoteTriggered !== true &&
-        turn?.forceApproval !== true
-      ) {
-        const pendingIds = [...pendingMap.keys()]
-        for (const requestId of pendingIds) {
-          await this.resolveApproval({ sessionId, requestId, decision: 'allow' })
-        }
-        const remaining = this.approvalsBySession.get(sessionId)?.size ?? 0
-        if (remaining === 0 && !this.activeTurns.has(sessionId)) {
-          const latest = this.repo.getSession(sessionId)
-          if (latest && (latest.status === 'waiting-approval' || latest.status === 'running')) {
-            updated = this.repo.updateSession(sessionId, { status: 'idle' })
-          }
-        }
-      }
-    }
-    return updated
-  }
-
-  private validateSessionAttachments(
-    sessionId: string,
-    attachments: readonly StagedAttachment[] | undefined
-  ): void {
-    for (const attachment of attachments ?? []) {
-      if (typeof attachment?.absPath !== 'string' || !path.isAbsolute(attachment.absPath)) {
-        throw new Error('附件不属于当前会话')
-      }
-      let resolvedAttachmentPath: string
-      try {
-        resolvedAttachmentPath = resolveSafeProjectPath(
-          this.paths.sessionTmpDir(sessionId),
-          attachment.absPath
-        )
-      } catch {
-        throw new Error('附件不属于当前会话')
-      }
-      let stat: fs.Stats
-      try {
-        stat = fs.statSync(resolvedAttachmentPath)
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-          throw new Error(
-            `附件「${attachment.fileName || '未知文件'}」已失效或被清理，请从输入框移除后重试`
-          )
-        }
-        throw err
-      }
-      if (!stat.isFile()) {
-        throw new Error('附件不属于当前会话')
-      }
-    }
+    return this.turnExecution.setSessionMode(sessionId, mode)
   }
 
   getActiveTurnPolicyContext(sessionId: string): {
@@ -1737,157 +1447,11 @@ export class PatchbayCore {
     sessionMode?: UnifiedMode
     forceApproval: boolean
   } {
-    const session = this.repo.getSession(sessionId)
-    const turn = this.activeTurns.get(sessionId)
-    const active = Boolean(turn && !turn.aborted)
-    return {
-      active,
-      turnMode: active ? turn?.mode : undefined,
-      sessionMode: session?.mode,
-      forceApproval: active ? turn?.forceApproval === true : false
-    }
+    return this.turnExecution.getActiveTurnPolicyContext(sessionId)
   }
 
   async steerSession(input: SteerTurnInput): Promise<SteerTurnResult> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(input.sessionId)
-    if (this.switchingEngineSessions.has(input.sessionId)) {
-      return {
-        accepted: false,
-        reason: 'not-steerable',
-        errorMessage: '当前会话正在切换引擎，暂不可运行中补充。'
-      }
-    }
-    if (this.forceStoppingSessions.has(input.sessionId)) {
-      return {
-        accepted: false,
-        reason: 'not-steerable',
-        errorMessage: '当前会话正在强杀进程，请稍候重试。'
-      }
-    }
-    if (this.resumingSessions.has(input.sessionId)) {
-      return {
-        accepted: false,
-        reason: 'not-steerable',
-        errorMessage: '当前会话正在恢复，暂不可运行中补充。'
-      }
-    }
-    if (this.compactingSessions.has(input.sessionId)) {
-      return {
-        accepted: false,
-        reason: 'not-steerable',
-        errorMessage: '正在压缩上下文，消息将在压缩完成后自动发送'
-      }
-    }
-    const session = this.repo.getSession(input.sessionId)
-    if (!session) {
-      return {
-        accepted: false,
-        reason: 'session-unavailable',
-        errorMessage: `Session not found: ${input.sessionId}`
-      }
-    }
-    const adapter = this.adapters[session.engine]
-    if (!adapter?.supportsSteer || typeof adapter.steerTurn !== 'function') {
-      return {
-        accepted: false,
-        reason: 'unsupported',
-        errorMessage: '当前引擎暂不支持运行中无损补充。'
-      }
-    }
-    const turnBuffer = this.activeTurns.get(session.id)
-    if (!turnBuffer || turnBuffer.aborted) {
-      return {
-        accepted: false,
-        reason: 'no-active-turn',
-        errorMessage: '当前没有运行中的回合。'
-      }
-    }
-    const trimmedText = typeof input.text === 'string' ? input.text.trim() : ''
-    const attachments =
-      input.attachments && input.attachments.length > 0 ? input.attachments : undefined
-    if (!trimmedText && !attachments) {
-      return {
-        accepted: false,
-        reason: 'error',
-        errorMessage: '补充内容不能为空。'
-      }
-    }
-    this.validateSessionAttachments(session.id, attachments)
-
-    const result = await adapter.steerTurn({
-      sessionId: session.id,
-      text: trimmedText,
-      attachments
-    })
-    if (!result.accepted) {
-      return result
-    }
-
-    const settledToolCalls = turnBuffer.toolCalls.filter((t) => t.status !== 'running')
-    const runningToolCalls = turnBuffer.toolCalls.filter((t) => t.status === 'running')
-    const hasPreSteerPartial =
-      turnBuffer.text.length > 0 ||
-      turnBuffer.thinking.length > 0 ||
-      turnBuffer.steps.length > 0 ||
-      turnBuffer.questions.length > 0 ||
-      settledToolCalls.length > 0 ||
-      turnBuffer.warnings.length > 0
-
-    const now = Date.now()
-    let frozenAssistantMessageId: string | undefined
-    if (hasPreSteerPartial) {
-      const partialAssistant: ChatMessage = {
-        id: turnBuffer.assistantMessageId,
-        sessionId: session.id,
-        role: 'assistant',
-        content: turnBuffer.text,
-        thinking: turnBuffer.thinking || undefined,
-        steps: turnBuffer.steps.length > 0 ? [...turnBuffer.steps] : undefined,
-        stepsExplanation: turnBuffer.steps.length > 0 ? turnBuffer.stepsExplanation : undefined,
-        questions: turnBuffer.questions.length > 0 ? [...turnBuffer.questions] : undefined,
-        toolCalls: settledToolCalls.length > 0 ? settledToolCalls : undefined,
-        warnings: turnBuffer.warnings.length > 0 ? [...turnBuffer.warnings] : undefined,
-        ...(turnBuffer.externalTurnId ? { turnId: turnBuffer.externalTurnId } : {}),
-        createdAt: now
-      }
-      this.messageStore.appendMessage(session.id, partialAssistant)
-      frozenAssistantMessageId = partialAssistant.id
-      turnBuffer.assistantMessageId = crypto.randomUUID()
-      turnBuffer.text = ''
-      turnBuffer.thinking = ''
-      turnBuffer.steps = []
-      turnBuffer.stepsExplanation = undefined
-      turnBuffer.questions = []
-      turnBuffer.toolCalls = runningToolCalls
-      turnBuffer.warnings = []
-    }
-
-    const steeredMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      sessionId: session.id,
-      role: 'user',
-      content: trimmedText,
-      attachments,
-      steered: true,
-      createdAt: frozenAssistantMessageId ? now + 1 : now
-    }
-    this.messageStore.appendMessage(session.id, steeredMessage)
-    this.turnWatchdog.recordActivity(session.id, '已注入运行中补充指令')
-    this.emitSessionEvent(session.id, {
-      type: 'turn.steered',
-      messageId: steeredMessage.id,
-      text: steeredMessage.content,
-      attachments: steeredMessage.attachments,
-      turnId: result.turnId,
-      ...(frozenAssistantMessageId ? { frozenAssistantMessageId } : {}),
-      createdAt: steeredMessage.createdAt
-    })
-    return {
-      accepted: true,
-      turnId: result.turnId,
-      messageId: steeredMessage.id
-    }
+    return this.turnExecution.steerSession(input)
   }
 
   async sendPrompt(
@@ -1905,363 +1469,14 @@ export class PatchbayCore {
     },
     opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
   ): Promise<void> {
-    return this.executePrompt(input, undefined, opts)
+    return this.turnExecution.sendPrompt(input, opts)
   }
 
   startPromptAsync(
     input: Parameters<PatchbayCore['sendPrompt']>[0],
     opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
   ): Promise<void> {
-    return new Promise((resolve, reject) => {
-      void this.executePrompt(input, resolve, opts).then(resolve, reject)
-    })
-  }
-
-  private async executePrompt(
-    input: Parameters<PatchbayCore['sendPrompt']>[0],
-    onAccepted?: () => void,
-    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
-  ): Promise<void> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(input.sessionId)
-    if (this.switchingEngineSessions.has(input.sessionId)) {
-      throw new Error('当前会话正在切换引擎，请等待切换完成后再发送。')
-    }
-    if (this.forceStoppingSessions.has(input.sessionId)) {
-      throw new Error('当前会话正在强杀进程，请稍候重试。')
-    }
-    if (this.resumingSessions.has(input.sessionId)) throw new Error('当前会话正在恢复，请等待恢复完成。')
-    if (this.compactingSessions.has(input.sessionId)) {
-      throw new Error('当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。')
-    }
-    if (this.activeTurns.has(input.sessionId)) {
-      throw new Error('当前会话已有进行中的回合，请先等待完成或点击停止。')
-    }
-    const session = this.repo.getSession(input.sessionId)
-    if (!session) throw new Error(`Session not found: ${input.sessionId}`)
-    const project = this.repo.getProject(session.projectId)
-    if (!project) throw new Error(`Project not found: ${session.projectId}`)
-
-    this.validateSessionAttachments(session.id, input.attachments)
-
-    const rewindFromMessageId = input.rewindFromMessageId?.trim() || null
-    const retryMessageId = input.retryMessageId?.trim() || null
-    if (rewindFromMessageId && retryMessageId) {
-      throw new Error('不能同时指定编辑重发节点与原位重试消息。')
-    }
-    let rewindPrefixMessages: ChatMessage[] | null = null
-    let retryPrefixMessages: ChatMessage[] | null = null
-    if (rewindFromMessageId) {
-      const existingMessages = this.messageStore.readMessages(session.id)
-      const rewindIndex = existingMessages.findIndex((m) => m.id === rewindFromMessageId)
-      if (rewindIndex < 0) {
-        throw new Error('未找到要编辑重发的历史消息，请刷新会话后重试。')
-      }
-      if (existingMessages[rewindIndex]!.role !== 'user') {
-        throw new Error('仅支持从用户消息节点编辑重发。')
-      }
-      rewindPrefixMessages = existingMessages.slice(0, rewindIndex)
-    } else if (retryMessageId) {
-      const existingMessages = this.messageStore.readMessages(session.id)
-      const trailingMsg = existingMessages[existingMessages.length - 1]
-      const prevMsg = existingMessages[existingMessages.length - 2]
-      if (trailingMsg && trailingMsg.id === retryMessageId && trailingMsg.role === 'user') {
-        retryPrefixMessages = existingMessages.slice(0, -1)
-      } else if (
-        prevMsg &&
-        prevMsg.id === retryMessageId &&
-        prevMsg.role === 'user' &&
-        trailingMsg &&
-        trailingMsg.role === 'assistant'
-      ) {
-        retryPrefixMessages = existingMessages.slice(0, -2)
-      }
-    }
-
-    // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
-    const turnBuffer: ActiveTurnBuffer = {
-      baselineToken: crypto.randomUUID(),
-      aborted: false,
-      isRemoteTriggered: opts?.isRemoteTriggered === true,
-      forceApproval: opts?.forceApproval === true,
-      mode: input.mode ?? session.mode,
-      assistantMessageId: crypto.randomUUID(),
-      startedAt: Date.now(),
-      text: '',
-      thinking: '',
-      steps: [],
-      questions: [],
-      toolCalls: [],
-      warnings: []
-    }
-    this.activeTurns.set(session.id, turnBuffer)
-    this.coldStartInterruptedSessions.delete(session.id)
-    this.turnWatchdog.startTurn(session.id, '正在启动回合')
-    const cancelled = () => turnBuffer.aborted || this.activeTurns.get(session.id) !== turnBuffer
-
-    try {
-      let effectiveMode = input.mode ?? session.mode
-      const effectiveModel = input.model !== undefined ? input.model : session.model
-      const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
-      const newUserMessage: ChatMessage = {
-        id: crypto.randomUUID(),
-        sessionId: session.id,
-        role: 'user',
-        content: input.text,
-        attachments: input.attachments,
-        createdAt: Date.now()
-      }
-
-      const autoTagEnabled = this.settings.get().chatBehavior?.autoTagNewSessions !== false
-      const isSideChatSession = session.tags.includes(SIDE_CHAT_INTERNAL_TAG)
-      const hasVisibleSessionTags = session.tags.some((t) => t !== SIDE_CHAT_INTERNAL_TAG)
-      const isEligibleFirstUserTurnForAutoTag =
-        autoTagEnabled &&
-        rewindPrefixMessages === null &&
-        !isSideChatSession &&
-        !hasVisibleSessionTags &&
-        this.messageStore.readMessages(session.id).every((m) => m.role !== 'user')
-
-      let resolvedPrompt: { promptText: string; injected: boolean }
-      if (rewindPrefixMessages !== null) {
-        try {
-          await this.adapters[session.engine].closeSession(session.id)
-        } catch {
-          // Ignore cleanup errors when retiring an idle adapter session before rewind
-        }
-        if (cancelled()) return
-        this.approvalsBySession.delete(session.id)
-        this.pendingUserInputsBySession.delete(session.id)
-        this.recoverableErrorsBySession.delete(session.id)
-        const resetSession = this.repo.updateSession(session.id, {
-          externalSessionId: null,
-          status: 'running',
-          unread: false,
-          lastActiveAt: Date.now()
-        })
-        const hasPriorDialogue = rewindPrefixMessages.some(
-          (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'checkpoint'
-        )
-        if (hasPriorDialogue) {
-          this.messageStore.writeMeta(resetSession)
-          resolvedPrompt = {
-            promptText: this.handoffPack.buildRewindPromptForPrefix({
-              projectName: project.name,
-              projectRootPath: project.rootPath,
-              session: resetSession,
-              prefixMessages: rewindPrefixMessages,
-              userPrompt: input.text
-            }),
-            injected: false
-          }
-        } else {
-          this.messageStore.writeMeta(
-            resetSession,
-            resetSession.handoffPath ? { handoffInjected: false } : undefined
-          )
-          resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(resetSession, input.text)
-        }
-        this.messageStore.saveMessages(session.id, [...rewindPrefixMessages, newUserMessage])
-        this.emitSessionEvent(session.id, { type: 'session.meta', messagesRewound: true })
-      } else {
-        // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
-        resolvedPrompt = this.handoffPack.resolveFirstTurnPrompt(session, input.text)
-
-        // Persist clean user message immediately (replacing trailing unanswered user bubble on retry)
-        if (retryPrefixMessages !== null) {
-          this.messageStore.saveMessages(session.id, [...retryPrefixMessages, newUserMessage])
-        } else {
-          this.messageStore.appendMessage(session.id, newUserMessage)
-        }
-      }
-
-      // Auto-derive a concise local title & curated type tag from the first user prompt
-      const derivedTitle = isDefaultSessionTitle(session.title)
-        ? deriveSessionTitleFromPrompt(input.text)
-        : null
-      const derivedTag = isEligibleFirstUserTurnForAutoTag
-        ? deriveSessionTagFromPrompt(input.text)
-        : null
-      if (derivedTitle || derivedTag) {
-        const nextTags = derivedTag
-          ? [...new Set([...session.tags, derivedTag])]
-          : undefined
-        const patchedSession = this.repo.updateSession(session.id, {
-          ...(derivedTitle ? { title: derivedTitle } : {}),
-          ...(nextTags ? { tags: nextTags } : {})
-        })
-        this.messageStore.writeMeta(patchedSession)
-        this.emitSessionEvent(session.id, {
-          type: 'session.meta',
-          ...(derivedTitle ? { title: derivedTitle } : {}),
-          ...(nextTags ? { tags: patchedSession.tags } : {})
-        })
-      }
-
-      if (onAccepted) {
-        this.repo.updateSession(session.id, { status: 'running', unread: false, lastActiveAt: Date.now() })
-        this.clearSessionSnoozeIfActive(session.id, true)
-        onAccepted()
-      } else {
-        this.clearSessionSnoozeIfActive(session.id, true)
-      }
-      while (this.pendingModeUpdates.has(session.id)) {
-        await this.pendingModeUpdates.get(session.id)?.catch(() => {})
-        if (cancelled()) return
-      }
-      if ((this.modeVersionBySession.get(session.id) ?? 0) !== initialModeVersion) {
-        const refreshedBeforeMode = this.repo.getSession(session.id)
-        if (!refreshedBeforeMode) return
-        effectiveMode = refreshedBeforeMode.mode
-      } else if (effectiveMode !== session.mode) {
-        await this.adapters[session.engine].setMode(session.id, effectiveMode)
-        if (cancelled()) return
-      }
-
-      await this.closingBaselines.get(session.id)?.promise
-      if (cancelled()) return
-      const turnAdapter = this.adapters[session.engine]
-      const requireToolEvidence =
-        turnAdapter instanceof AgyAcpAdapter || turnAdapter instanceof CodexAppServerAdapter
-      await this.turnBaselines.begin(session.id, project, cancelled, {
-        requireToolEvidence,
-        turnToken: turnBuffer.baselineToken
-      })
-      this.assertNotClosing()
-      if (cancelled()) return
-
-      // Wait for any in-flight setSessionMode to commit to SQLite before reading latest mode
-      while (this.pendingModeUpdates.has(session.id)) {
-        await this.pendingModeUpdates.get(session.id)?.catch(() => {})
-        if (cancelled()) return
-      }
-
-      // Re-verify mode version after async baseline capture so a concurrent mode change is
-      // adopted seamlessly before launching the turn instead of aborting or clobbering it.
-      const latestSession = this.repo.getSession(session.id)
-      if (!latestSession) return
-      const currentModeVersion = this.modeVersionBySession.get(session.id) ?? 0
-      if (currentModeVersion !== initialModeVersion) {
-        effectiveMode = latestSession.mode
-      }
-      turnBuffer.mode = effectiveMode
-
-      const updatedSession = this.repo.updateSession(session.id, {
-        mode: effectiveMode,
-        model: effectiveModel,
-        status: 'running',
-        unread: false,
-        lastActiveAt: Date.now()
-      })
-      const parsedModelSpec = parseModelEffortSpec(effectiveModel)
-      const persistedMeta = this.messageStore.readMeta(session.id)
-      const persistedThoughtLevel = persistedMeta?.thoughtLevel ?? null
-      const hasExplicitThoughtLevel = input.thoughtLevel !== undefined
-      const effectiveThoughtLevel = hasExplicitThoughtLevel
-        ? input.thoughtLevel?.trim() || null
-        : parsedModelSpec.effort ?? persistedThoughtLevel
-      const hasExplicitServiceTier = input.serviceTier !== undefined
-      const effectiveServiceTier = hasExplicitServiceTier
-        ? normalizeSessionServiceTier(input.serviceTier)
-        : normalizeSessionServiceTier(persistedMeta?.serviceTier)
-      const hasExplicitReasoningSummary = input.reasoningSummary !== undefined
-      const effectiveReasoningSummary = hasExplicitReasoningSummary
-        ? normalizeSessionReasoningSummary(input.reasoningSummary)
-        : normalizeSessionReasoningSummary(persistedMeta?.reasoningSummary)
-      const promptMetaPatch: {
-        thoughtLevel?: string | null
-        serviceTier?: string | null
-        reasoningSummary?: ReasoningSummaryLevel | null
-      } = {}
-      if (hasExplicitThoughtLevel || parsedModelSpec.effort !== null) {
-        promptMetaPatch.thoughtLevel = effectiveThoughtLevel
-      }
-      if (hasExplicitServiceTier) {
-        promptMetaPatch.serviceTier = effectiveServiceTier
-      }
-      if (hasExplicitReasoningSummary) {
-        promptMetaPatch.reasoningSummary = effectiveReasoningSummary
-      }
-      this.messageStore.writeMeta(
-        updatedSession,
-        Object.keys(promptMetaPatch).length > 0 ? promptMetaPatch : undefined
-      )
-
-      const adapter = this.adapters[session.engine]
-      const callbacks = this.createAdapterCallbacks(project, turnBuffer)
-
-      // Apply session Always-on Skill uniformly and idempotently across all entry points (remote, switch-engine, host MCP, desktop)
-      const pinnedSkill = this.getSessionPinnedSkill(session.id)
-      const outboundPromptText = pinnedSkill
-        ? applyPinnedSkillToPrompt(resolvedPrompt.promptText, {
-            engine: session.engine,
-            pinnedSkill,
-            permissionMode: effectiveMode
-          })
-        : resolvedPrompt.promptText
-
-      const previousError = this.recoverableErrorsBySession.get(session.id)
-      await adapter.sendPrompt(
-        {
-          sessionId: session.id,
-          cwd: project.rootPath,
-          text: outboundPromptText,
-          mode: effectiveMode,
-          model: effectiveModel,
-          thoughtLevel: effectiveThoughtLevel,
-          serviceTier: effectiveServiceTier,
-          reasoningSummary: effectiveReasoningSummary,
-          attachments: input.attachments,
-          externalSessionId: updatedSession.externalSessionId,
-          forceApproval: turnBuffer.isRemoteTriggered || turnBuffer.forceApproval
-        },
-        callbacks
-      )
-
-      const closingEntry = this.closingBaselines.get(session.id)
-      if (closingEntry && (!closingEntry.turnToken || closingEntry.turnToken === turnBuffer.baselineToken)) {
-        await closingEntry.promise
-      }
-      if (turnBuffer.aborted || this.dbClosed || !this.repo.getSession(session.id)) return
-      if (this.recoverableErrorsBySession.get(session.id) === previousError) {
-        this.recoverableErrorsBySession.delete(session.id)
-      }
-      if (resolvedPrompt.injected) {
-        this.handoffPack.markHandoffInjected(session.id)
-      }
-    } catch (err) {
-      if (turnBuffer.aborted) return
-      if (onAccepted && !turnBuffer.errorEmitted && this.activeTurns.get(session.id) === turnBuffer) {
-        this.emitSessionEvent(session.id, { type: 'error', fatal: false, message: err instanceof Error ? err.message : String(err) })
-      }
-      // A crash event may already have retired this turn and started a recovery.
-      if (this.activeTurns.get(session.id) === turnBuffer) {
-        this.activeTurns.delete(session.id)
-        this.turnWatchdog.endTurn(session.id)
-        void this.finalizeTurnBaselines(session.id, {
-          interrupted: true,
-          turnToken: turnBuffer.baselineToken
-        })
-        if (!this.dbClosed && this.repo.getSession(session.id)) {
-          this.messageStore.writeMeta(this.repo.updateSession(session.id, {
-            status: 'error', lastActiveAt: Date.now()
-          }))
-        }
-      }
-      throw err
-    } finally {
-      turnBuffer.settled = true
-      if (turnBuffer.aborted && this.activeTurns.get(session.id) === turnBuffer) {
-        this.activeTurns.delete(session.id)
-        this.turnWatchdog.endTurn(session.id)
-      }
-      if (this.activeTurns.get(session.id) !== turnBuffer) {
-        void this.finalizeTurnBaselines(session.id, {
-          interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted),
-          turnToken: turnBuffer.baselineToken
-        })
-      }
-    }
+    return this.turnExecution.startPromptAsync(input, opts)
   }
 
   async respondApproval(input: {
@@ -2269,65 +1484,14 @@ export class PatchbayCore {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void> {
-    return this.resolveApproval(input)
+    return this.approvalPolicy.respondApproval(input)
   }
 
-  respondApprovalFromRemote(input: Parameters<PatchbayCore['respondApproval']>[0], deviceId: string): Promise<void> {
-    return this.resolveApproval(input, deviceId)
-  }
-
-  private async resolveApproval(input: Parameters<PatchbayCore['respondApproval']>[0], deviceId?: string): Promise<void> {
-    const session = this.repo.getSession(input.sessionId)
-    if (!session) return
-    const blocked = session.mode === 'read-only' && input.decision === 'allow'
-    const readOnlyError = '只读模式锁已启用，禁止批准写入或命令执行请求。'
-    const key = JSON.stringify([input.sessionId, input.requestId])
-    const previous = this.resolvedApprovals.get(key)
-    if (previous) {
-      if (blocked) throw new Error(readOnlyError)
-      if (previous.resolvedBy === 'server') {
-        throw new Error('该审批已由服务端超时或取消。')
-      }
-      if (previous.decision !== input.decision) {
-        const actor =
-          previous.resolvedBy === 'local'
-            ? '桌面端'
-            : previous.resolvedBy === 'rule'
-              ? '审批白名单规则'
-              : '其他设备'
-        throw new Error('该审批已由' + actor +
-          '以「' + (previous.decision === 'allow' ? '放行' : '拒绝') + '」处理。')
-      }
-      return previous.completion
-    }
-    const decision = blocked ? 'deny' : input.decision
-    const map = this.approvalsBySession.get(input.sessionId)
-    const wasPending = map?.delete(input.requestId)
-    if (!wasPending) {
-      if (blocked) throw new Error(readOnlyError)
-      return
-    }
-    if (map?.size === 0) {
-      const hasPendingUserInput = this.pendingUserInputsBySession.has(input.sessionId)
-      this.repo.updateSession(input.sessionId, {
-        status: hasPendingUserInput ? 'waiting-input' : 'running'
-      })
-      if (!hasPendingUserInput) {
-        this.turnWatchdog.resumeFromApproval(input.sessionId, '审批已处理，等待继续响应')
-      }
-    }
-    const resolvedBy = deviceId === undefined ? 'local' : 'remote'
-    const resolvedAt = Date.now()
-    const event = { type: 'approval.resolved', requestId: input.requestId, decision, resolvedBy,
-      ...(deviceId === undefined ? {} : { deviceId }), resolvedAt } as const
-    const completion = Promise.resolve().then(async () => {
-      await this.adapters[session.engine].respondApproval(input.sessionId, input.requestId, decision)
-      this.emitSessionEvent(input.sessionId, event)
-    })
-    this.resolvedApprovals.set(key, { sessionId: input.sessionId, decision, resolvedBy, deviceId, resolvedAt, completion })
-    if (this.resolvedApprovals.size > 500) this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
-    await completion
-    if (blocked) throw new Error(readOnlyError)
+  respondApprovalFromRemote(
+    input: Parameters<PatchbayCore['respondApproval']>[0],
+    deviceId: string
+  ): Promise<void> {
+    return this.approvalPolicy.respondApprovalFromRemote(input, deviceId)
   }
 
   async respondUserInput(input: {
@@ -2335,370 +1499,29 @@ export class PatchbayCore {
     requestId: string
     answers: Record<string, string[]>
   }): Promise<void> {
-    const session = this.repo.getSession(input.sessionId)
-    if (!session) return
-    const adapter = this.adapters[session.engine]
-    if (!adapter.respondUserInput) return
-    await adapter.respondUserInput(input.sessionId, input.requestId, input.answers)
-    if (this.pendingUserInputsBySession.get(input.sessionId) === input.requestId) {
-      this.pendingUserInputsBySession.delete(input.sessionId)
-      const pendingApprovals = this.approvalsBySession.get(input.sessionId)
-      if (!pendingApprovals || pendingApprovals.size === 0) {
-        if (this.activeTurns.has(input.sessionId) && this.repo.getSession(input.sessionId)) {
-          this.repo.updateSession(input.sessionId, { status: 'running' })
-        }
-        this.turnWatchdog.resumeFromApproval(input.sessionId, '已提交问题回答，等待继续响应')
-      }
-    }
+    return this.approvalPolicy.respondUserInput(input)
   }
 
   // ---------------- Session & Project Approval Whitelist Rules (P7.5) ----------------
 
-  private getProjectApprovalRules(projectId: string): ApprovalRule[] {
-    const map = this.settings.get().approvalRulesByProject ?? {}
-    return map[projectId] ? structuredClone(map[projectId]) : []
-  }
-
   listSessionApprovalRules(sessionId: string): ApprovalRule[] {
-    const list = this.sessionApprovalRules.get(sessionId)
-    return list ? structuredClone(list) : []
+    return this.approvalPolicy.listSessionApprovalRules(sessionId)
   }
 
   listApprovalAuditLogs(limit = 100): ApprovalAuditEntry[] {
-    return this.approvalAudit.list(limit)
+    return this.approvalPolicy.listApprovalAuditLogs(limit)
   }
 
   addApprovalRule(input: AddApprovalRuleInput): ApprovalRule {
-    if (input.scope !== 'session' && input.scope !== 'project') {
-      throw new Error(`无效的审批规则作用域：${String(input.scope)}`)
-    }
-    if (input.kind !== 'command' && input.kind !== 'file') {
-      throw new Error(`审批白名单仅支持 command 或 file 类型，不支持：${String(input.kind)}`)
-    }
-    if (input.matchType !== 'prefix' && input.matchType !== 'exact') {
-      throw new Error(`无效的匹配模式：${String(input.matchType)}`)
-    }
-
-    let projectRootPath: string | null = null
-    let resolvedProjectId: string | undefined
-    let resolvedSessionId: string | undefined
-
-    if (input.scope === 'session') {
-      const sid = input.sessionId?.trim()
-      if (!sid) throw new Error('添加会话级审批规则必须提供 sessionId')
-      const session = this.repo.getSession(sid)
-      if (!session) throw new Error(`Session not found: ${sid}`)
-      resolvedSessionId = session.id
-      resolvedProjectId = session.projectId
-      projectRootPath = this.repo.getProject(session.projectId)?.rootPath ?? null
-    } else {
-      let pid = input.projectId?.trim()
-      if (!pid && input.sessionId?.trim()) {
-        pid = this.repo.getSession(input.sessionId.trim())?.projectId
-      }
-      if (!pid) throw new Error('添加项目级审批规则必须提供 projectId')
-      const project = this.repo.getProject(pid)
-      if (!project) throw new Error(`Project not found: ${pid}`)
-      resolvedProjectId = project.id
-      projectRootPath = project.rootPath
-    }
-
-    const normalizedPattern = normalizeRulePattern(input.kind, input.pattern ?? '', projectRootPath)
-    const dangerCheck = isDangerousRulePattern(input.kind, normalizedPattern)
-    if (dangerCheck.dangerous) {
-      throw new Error(dangerCheck.reason ?? '高危规则模式禁止加入审批白名单')
-    }
-
-    const cleanLabel =
-      typeof input.label === 'string' && input.label.trim().length > 0
-        ? input.label.trim().slice(0, 120)
-        : undefined
-    const dedupCmp = (rule: ApprovalRule) =>
-      rule.kind === input.kind &&
-      rule.matchType === input.matchType &&
-      (input.kind === 'file'
-        ? rule.pattern.toLowerCase() === normalizedPattern.toLowerCase()
-        : rule.pattern === normalizedPattern)
-
-    if (input.scope === 'session' && resolvedSessionId) {
-      const existing = this.sessionApprovalRules.get(resolvedSessionId) ?? []
-      const dup = existing.find(dedupCmp)
-      if (dup) return structuredClone(dup)
-      const created: ApprovalRule = {
-        id: crypto.randomUUID(),
-        scope: 'session',
-        projectId: resolvedProjectId,
-        kind: input.kind,
-        pattern: normalizedPattern,
-        matchType: input.matchType,
-        createdAt: Date.now(),
-        ...(cleanLabel ? { label: cleanLabel } : {})
-      }
-      const next = [...existing, created].slice(-100)
-      this.sessionApprovalRules.set(resolvedSessionId, next)
-      return structuredClone(created)
-    }
-
-    const pid = resolvedProjectId!
-    const currentMap = this.settings.get().approvalRulesByProject ?? {}
-    const existing = currentMap[pid] ?? []
-    const dup = existing.find(dedupCmp)
-    if (dup) return structuredClone(dup)
-
-    const created: ApprovalRule = {
-      id: crypto.randomUUID(),
-      scope: 'project',
-      projectId: pid,
-      kind: input.kind,
-      pattern: normalizedPattern,
-      matchType: input.matchType,
-      createdAt: Date.now(),
-      ...(cleanLabel ? { label: cleanLabel } : {})
-    }
-    const nextProjectRules = [...existing, created].slice(-200)
-    this.updateSettings({
-      approvalRulesByProject: {
-        ...currentMap,
-        [pid]: nextProjectRules
-      }
-    })
-    return structuredClone(created)
+    return this.approvalPolicy.addApprovalRule(input)
   }
 
   removeApprovalRule(input: RemoveApprovalRuleInput): void {
-    const ruleId = input.ruleId?.trim()
-    if (!ruleId) return
-
-    if (input.scope === 'session') {
-      const sid = input.sessionId?.trim()
-      if (!sid) return
-      const existing = this.sessionApprovalRules.get(sid)
-      if (!existing) return
-      if (ruleId === '*') {
-        this.sessionApprovalRules.delete(sid)
-        return
-      }
-      const next = existing.filter((r) => r.id !== ruleId)
-      if (next.length === 0) this.sessionApprovalRules.delete(sid)
-      else this.sessionApprovalRules.set(sid, next)
-      return
-    }
-
-    if (input.scope === 'project') {
-      const currentMap = this.settings.get().approvalRulesByProject ?? {}
-      const targetProjectId = input.projectId?.trim()
-      if (targetProjectId) {
-        const existing = currentMap[targetProjectId]
-        if (!existing) return
-        const nextMap = { ...currentMap }
-        if (ruleId === '*') {
-          delete nextMap[targetProjectId]
-        } else {
-          const filtered = existing.filter((r) => r.id !== ruleId)
-          if (filtered.length === existing.length) return
-          if (filtered.length === 0) delete nextMap[targetProjectId]
-          else nextMap[targetProjectId] = filtered
-        }
-        this.updateSettings({ approvalRulesByProject: nextMap })
-        return
-      }
-      // Fallback: remove matching ruleId across all projects
-      let changed = false
-      const nextMap: Record<string, ApprovalRule[]> = {}
-      for (const [pid, rules] of Object.entries(currentMap)) {
-        const filtered = rules.filter((r) => r.id !== ruleId)
-        if (filtered.length !== rules.length) changed = true
-        if (filtered.length > 0) nextMap[pid] = filtered
-      }
-      if (changed) {
-        this.updateSettings({ approvalRulesByProject: nextMap })
-      }
-    }
-  }
-
-  private clearPendingApprovalsForSession(sessionId: string): void {
-    const pendingApprovals = this.approvalsBySession.get(sessionId)
-    if (!pendingApprovals || pendingApprovals.size === 0) return
-    const requestIds = [...pendingApprovals.keys()]
-    this.approvalsBySession.delete(sessionId)
-    const resolvedAt = this.nowFn()
-    for (const requestId of requestIds) {
-      const key = JSON.stringify([sessionId, requestId])
-      if (!this.resolvedApprovals.has(key)) {
-        this.resolvedApprovals.set(key, {
-          sessionId,
-          decision: 'deny',
-          resolvedBy: 'server',
-          resolvedAt,
-          completion: Promise.resolve()
-        })
-        if (this.resolvedApprovals.size > 500) {
-          this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
-        }
-      }
-      if (!this.dbClosed) {
-        this.emitSessionEvent(sessionId, {
-          type: 'approval.resolved',
-          requestId,
-          decision: 'deny',
-          resolvedBy: 'server',
-          resolvedAt
-        })
-      }
-    }
-  }
-
-  private finalizeTurnOnce(
-    project: Project | null,
-    sessionId: string,
-    turn: ActiveTurnBuffer | undefined,
-    stopReason: string,
-    turnId: string,
-    eventUsage?: UnifiedUsage
-  ): boolean {
-    if (turn?.finalized) return false
-    if (turn) turn.finalized = true
-
-    const session = this.repo.getSession(sessionId)
-    const durationMs = turn ? Date.now() - turn.startedAt : null
-    const usage = eventUsage ?? turn?.latestUsage
-
-    if (turn) {
-      const hasPartialOutput =
-        turn.text.length > 0 ||
-        turn.thinking.length > 0 ||
-        turn.steps.length > 0 ||
-        turn.questions.length > 0 ||
-        turn.toolCalls.length > 0 ||
-        turn.warnings.length > 0
-      const stopLower = stopReason.toLowerCase()
-      const isCancelled =
-        stopLower === 'cancelled' || stopLower === 'canceled' || stopLower === 'interrupted'
-      if (session && (!isCancelled || hasPartialOutput)) {
-        const warnings = isCancelled && !turn.warnings.some((w) => w.includes('已中止'))
-          ? [...turn.warnings, '本回合已被用户中止，已保留已生成的部分内容。']
-          : turn.warnings
-        const persistedTurnId =
-          turn.externalTurnId ??
-          (turnId && turnId !== turn.assistantMessageId ? turnId : undefined)
-        this.messageStore.appendMessage(sessionId, {
-          id: turn.assistantMessageId,
-          sessionId,
-          role: 'assistant',
-          content: turn.text,
-          thinking: turn.thinking || undefined,
-          steps: turn.steps.length > 0 ? turn.steps : undefined,
-          stepsExplanation: turn.steps.length > 0 ? turn.stepsExplanation : undefined,
-          questions: turn.questions.length > 0 ? turn.questions : undefined,
-          toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
-          warnings: warnings.length > 0 ? warnings : undefined,
-          usage,
-          durationMs: durationMs ?? undefined,
-          ...(persistedTurnId ? { turnId: persistedTurnId } : {}),
-          createdAt: Date.now()
-        })
-      }
-      if (this.activeTurns.get(sessionId) === turn && (turn.settled || !turn.aborted)) {
-        this.activeTurns.delete(sessionId)
-      }
-    }
-
-    if (session && usage && project) {
-      this.repo.insertUsageRecord({
-        sessionId: session.id,
-        projectId: project.id,
-        engine: session.engine,
-        model: session.model,
-        turnId,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cachedReadTokens: usage.cachedReadTokens,
-        cachedWriteTokens: usage.cachedWriteTokens,
-        reasoningTokens: usage.reasoningTokens,
-        totalTokens: usage.totalTokens,
-        contextUsed: usage.contextUsed ?? null,
-        contextWindow: usage.contextWindow ?? null,
-        durationMs
-      })
-    }
-    return true
+    this.approvalPolicy.removeApprovalRule(input)
   }
 
   async abortTurn(sessionId: string): Promise<void> {
-    if (this.dbClosed) return
-    const existingAbort = this.abortingTurns.get(sessionId)
-    if (existingAbort) return existingAbort
-    const session = this.repo.getSession(sessionId)
-    if (!session) return
-
-    const task = (async () => {
-      this.pendingUserInputsBySession.delete(sessionId)
-      this.clearPendingApprovalsForSession(sessionId)
-      this.turnWatchdog.endTurn(sessionId)
-      const project = this.repo.getProject(session.projectId) ?? null
-      const turn = this.activeTurns.get(sessionId)
-      if (turn) {
-        turn.aborted = true
-      }
-      const turnToken = turn?.baselineToken
-      if (turnToken) {
-        this.turnBaselines.markInterrupted(sessionId, turnToken)
-      }
-      const preAbortDiscover = turnToken
-        ? Promise.resolve(
-            this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true, turnToken })
-          ).catch(() => {})
-        : Promise.resolve()
-      try {
-        await this.adapters[session.engine].abortTurn(sessionId)
-      } finally {
-        await preAbortDiscover
-        if (turnToken) {
-          await this.finalizeTurnBaselines(sessionId, {
-            interrupted: true,
-            turnToken
-          }).catch(() => {})
-        }
-        if (turn) {
-          const didFinalize = this.finalizeTurnOnce(
-            project,
-            sessionId,
-            turn,
-            'cancelled',
-            turn.assistantMessageId,
-            turn.latestUsage
-          )
-          if (turn.settled && this.activeTurns.get(sessionId) === turn) {
-            this.activeTurns.delete(sessionId)
-          }
-          if (didFinalize && !this.dbClosed) {
-            this.emitSessionEvent(sessionId, {
-              type: 'turn.completed',
-              turnId: turn.assistantMessageId,
-              stopReason: 'cancelled',
-              usage: turn.latestUsage
-            })
-          }
-        }
-        if (
-          !this.dbClosed &&
-          this.repo.getSession(sessionId) &&
-          !this.recoverableErrorsBySession.has(sessionId) &&
-          (!this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn)
-        ) {
-          this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
-        }
-      }
-    })()
-
-    this.abortingTurns.set(sessionId, task)
-    try {
-      await task
-    } finally {
-      if (this.abortingTurns.get(sessionId) === task) {
-        this.abortingTurns.delete(sessionId)
-      }
-    }
+    return this.turnExecution.abortTurn(sessionId)
   }
 
   /**
@@ -2708,189 +1531,11 @@ export class PatchbayCore {
    * clients release UI locks and pause follow-up queues immediately.
    */
   async forceStopSession(sessionId: string): Promise<void> {
-    if (this.dbClosed) return
-    const existingStop = this.forceStoppingSessions.get(sessionId)
-    if (existingStop) return existingStop
-    const session = this.repo.getSession(sessionId)
-    if (!session) return
-    const project = this.repo.getProject(session.projectId) ?? null
-
-    const task = (async () => {
-      this.pendingUserInputsBySession.delete(sessionId)
-      this.turnWatchdog.endTurn(sessionId)
-      this.recoverableErrorsBySession.delete(sessionId)
-
-      // Resolve and clear any lingering approval prompts immediately
-      this.clearPendingApprovalsForSession(sessionId)
-
-      const turn = this.activeTurns.get(sessionId)
-      if (turn) {
-        turn.aborted = true
-        turn.settled = true
-      }
-      const turnToken = turn?.baselineToken
-      const compactingTask = this.compactingSessions.get(sessionId)
-      if (turnToken) {
-        this.turnBaselines.markInterrupted(sessionId, turnToken)
-      }
-
-      const preStopDiscover = turnToken
-        ? Promise.resolve(
-            this.turnBaselines.discover(sessionId, { allowUnverifiedFallback: true, turnToken })
-          ).catch(() => {})
-        : Promise.resolve()
-
-      try {
-        await this.adapters[session.engine].closeSession(sessionId)
-      } catch {
-        // Force Stop continues cleaning up host locks even if the child process already exited
-      } finally {
-        await preStopDiscover
-        if (turnToken) {
-          await this.finalizeTurnBaselines(sessionId, {
-            interrupted: true,
-            turnToken
-          }).catch(() => {})
-        }
-        if (turn) {
-          this.finalizeTurnOnce(
-            project,
-            sessionId,
-            turn,
-            'force-stopped',
-            turn.assistantMessageId,
-            turn.latestUsage
-          )
-          if (this.activeTurns.get(sessionId) === turn) {
-            this.activeTurns.delete(sessionId)
-          }
-        }
-        if (compactingTask && this.compactingSessions.get(sessionId) === compactingTask) {
-          this.compactingSessions.delete(sessionId)
-        }
-        if (!this.dbClosed) {
-          const noNewerActiveTurn =
-            !this.activeTurns.has(sessionId) || (turn !== undefined && this.activeTurns.get(sessionId) === turn)
-          if (noNewerActiveTurn) {
-            this.emitSessionEvent(sessionId, {
-              type: 'warning',
-              message:
-                '已强杀会话底层进程树（Force Stop），运行锁已释放且追问队列已暂停；可继续发送新消息或 Resume 重建进程。'
-            })
-            this.emitSessionEvent(sessionId, {
-              type: 'turn.completed',
-              turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
-              stopReason: 'force-stopped',
-              usage: turn?.latestUsage
-            })
-            if (this.repo.getSession(sessionId)) {
-              this.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: this.nowFn() })
-            }
-          }
-        }
-      }
-    })()
-
-    this.forceStoppingSessions.set(sessionId, task)
-    try {
-      await task
-    } finally {
-      if (this.forceStoppingSessions.get(sessionId) === task) {
-        this.forceStoppingSessions.delete(sessionId)
-      }
-    }
+    return this.turnExecution.forceStopSession(sessionId)
   }
 
   async triggerCompact(sessionId: string, reason = '手动触发上下文压缩'): Promise<void> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(sessionId)
-    if (this.switchingEngineSessions.has(sessionId)) {
-      throw new Error('当前会话正在切换引擎，请等待完成后再执行压缩。')
-    }
-    if (this.forceStoppingSessions.has(sessionId)) {
-      throw new Error('当前会话正在强杀进程，请等待完成后再执行压缩。')
-    }
-    if (this.resumingSessions.has(sessionId)) throw new Error('当前会话正在恢复，请等待恢复后再执行压缩。')
-    if (this.activeTurns.has(sessionId)) {
-      throw new Error('当前会话有进行中的回合，请等待回合结束后再执行压缩。')
-    }
-    const existingCompact = this.compactingSessions.get(sessionId)
-    if (existingCompact) return existingCompact
-    const task = this.runCompact(sessionId, reason)
-    this.compactingSessions.set(sessionId, task)
-    try {
-      await task
-    } finally {
-      if (this.compactingSessions.get(sessionId) === task) {
-        this.compactingSessions.delete(sessionId)
-      }
-    }
-  }
-
-  private async runCompact(sessionId: string, reason: string): Promise<void> {
-    if (this.dbClosed || this.disposePromise || this.deletingSessions.has(sessionId)) return
-    const session = this.repo.getSession(sessionId)
-    if (!session) throw new Error(`Session not found: ${sessionId}`)
-    if (this.deletingProjects.has(session.projectId)) return
-    const project = this.repo.getProject(session.projectId)
-    if (!project) throw new Error(`Project not found: ${session.projectId}`)
-
-    const messages = this.messageStore.readMessages(sessionId)
-    const changedFiles = this.diff.listSessionDiffs(sessionId, project.rootPath).map((b) => b.relPath)
-    const checkpoint = this.autoCompact.writeCheckpoint({
-      session,
-      messages,
-      triggerReason: reason,
-      changedFiles
-    })
-
-    // Persist Checkpoint card into conversation history
-    this.messageStore.appendMessage(sessionId, {
-      id: crypto.randomUUID(),
-      sessionId,
-      role: 'checkpoint',
-      content: checkpoint.summaryMarkdown,
-      checkpoint,
-      createdAt: checkpoint.createdAt
-    })
-
-    this.emitSessionEvent(sessionId, {
-      type: 'checkpoint.created',
-      checkpointId: checkpoint.checkpointId,
-      filePath: checkpoint.filePath,
-      summaryMarkdown: checkpoint.summaryMarkdown,
-      triggerReason: checkpoint.triggerReason,
-      createdAt: checkpoint.createdAt
-    })
-
-    const callbacks = this.createAdapterCallbacks(project)
-    try {
-      if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId)) return
-      const compactRes = await this.adapters[session.engine].compactSession(
-        sessionId,
-        checkpoint.summaryMarkdown,
-        callbacks
-      )
-      if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId) || this.dbClosed) {
-        await this.adapters[session.engine].closeSession(sessionId)
-        return
-      }
-      if (compactRes.newExternalSessionId && this.repo.getSession(sessionId)) {
-        this.repo.updateSession(sessionId, {
-          externalSessionId: compactRes.newExternalSessionId
-        })
-      }
-    } catch (err) {
-      if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(session.projectId) || this.dbClosed) {
-        return
-      }
-      this.emitSessionEvent(sessionId, {
-        type: 'warning',
-        message: `底层压缩调用失败（Checkpoint 已安全落盘）：${
-          err instanceof Error ? err.message : String(err)
-        }`
-      })
-    }
+    return this.turnExecution.triggerCompact(sessionId, reason)
   }
 
   stageImageAttachment(input: {
@@ -3322,20 +1967,9 @@ export class PatchbayCore {
   }
 
   runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): TtlCleanupResult {
-    const activeSessionIds = new Set<string>([
-      ...this.activeTurns.keys(),
-      ...this.compactingSessions.keys(),
-      ...this.resumingSessions.keys(),
-      ...this.forceStoppingSessions.keys(),
-      ...this.abortingTurns.keys(),
-      ...this.switchingEngineSessions.values()
-    ])
-    for (const [sid, map] of this.approvalsBySession.entries()) {
-      if (map.size > 0) activeSessionIds.add(sid)
-    }
-    for (const sid of this.pendingUserInputsBySession.keys()) {
-      activeSessionIds.add(sid)
-    }
+    const activeSessionIds = new Set<string>(this.switchingEngineSessions.values())
+    this.turnExecution.collectActiveSessionIds(activeSessionIds)
+    this.approvalPolicy.collectActiveSessionIds(activeSessionIds)
     return this.ttl.runCleanup(this.settings.get().ttl, {
       ...options,
       activeSessionIds
@@ -3452,7 +2086,7 @@ export class PatchbayCore {
             isLatestMessage,
             lastTurnId: targetTurnId
           },
-          this.createAdapterCallbacks(project)
+          this.turnExecution.createAdapterCallbacks(project)
         )
         this.assertNotClosing()
         if (nativeFork?.externalSessionId) {
@@ -3506,7 +2140,7 @@ export class PatchbayCore {
       // Fall back to active turn tool calls if persisted messages are unreadable
     }
 
-    const activeTurn = this.activeTurns.get(sessionId)
+    const activeTurn = this.turnExecution.getActiveTurnSnapshot(sessionId)
     if (activeTurn && activeTurn.toolCalls.length > 0) {
       for (const tc of activeTurn.toolCalls) {
         const existingIdx = sessionToolCalls.findIndex((item) => item.callId === tc.callId)
@@ -3680,9 +2314,7 @@ export class PatchbayCore {
     if (
       this.getActiveTaskSummary().totalActiveCount > 0 ||
       this.switchingEngineSessions.size > 0 ||
-      this.resumingSessions.size > 0 ||
-      this.forceStoppingSessions.size > 0 ||
-      this.abortingTurns.size > 0
+      this.turnExecution.hasAnyInFlightLifecycleWork()
     ) {
       throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
     }
@@ -3744,12 +2376,8 @@ export class PatchbayCore {
       this.coldStartInterruptedSessions.clear()
       this.modelsBySession.clear()
       this.rateLimitBySession.clear()
-      this.approvalsBySession.clear()
-      this.pendingUserInputsBySession.clear()
-      this.sessionApprovalRules.clear()
-      this.recoverableErrorsBySession.clear()
-      this.resolvedApprovals.clear()
-      this.modeVersionBySession.clear()
+      this.approvalPolicy.clearAll()
+      this.turnExecution.clearCachesOnRestore()
       this.pinnedSkillBySession.clear()
       this.sessionSearch.clearCache()
       this.reconcileColdStartInterruptedSessions()
@@ -3942,480 +2570,7 @@ export class PatchbayCore {
 
   // ---------------- Internal Adapter Event Handling ----------------
 
-  private createAdapterCallbacks(project: Project, owner?: ActiveTurnBuffer): AgentAdapterCallbacks {
-    return {
-      onExternalSessionId: (sid, extId) => {
-        if (!this.dbClosed && !owner?.aborted && !this.deletingSessions.has(sid) && this.repo.getSession(sid)) {
-          this.repo.updateSession(sid, { externalSessionId: extId })
-        }
-      },
-      onEvent: (sid, event) => {
-        if (owner?.aborted || (owner && this.activeTurns.has(sid) && this.activeTurns.get(sid) !== owner)) return
-        if (owner && event.type === 'error') owner.errorEmitted = true
-        if (!this.dbClosed) this.handleAdapterEvent(project, sid, event)
-      }
-    }
-  }
-
-  private handleAdapterEvent(project: Project, sessionId: string, event: UnifiedEvent): void {
-    const turn = this.activeTurns.get(sessionId)
-
-    if (this.deletingSessions.has(sessionId) || this.deletingProjects.has(project.id) || !this.repo.getSession(sessionId)) return
-    if (event.type === 'turn.completed' && (!turn || turn.aborted)) return
-    this.turnWatchdog.recordEvent(sessionId, event)
-    switch (event.type) {
-      case 'turn.started': {
-        this.recoverableErrorsBySession.delete(sessionId)
-        if (turn && typeof event.turnId === 'string' && event.turnId.trim()) {
-          turn.externalTurnId = event.turnId.trim()
-        }
-        break
-      }
-      case 'session.meta': {
-        if (event.commands && event.commands.length > 0) {
-          const session = this.repo.getSession(sessionId)
-          if (session) {
-            this.composerCatalog.seedLiveEngineCommands(session.engine, event.commands)
-          }
-        }
-        if (event.models && event.models.length > 0) {
-          const session = this.repo.getSession(sessionId)
-          const mergedSessionModels = mergeModelOptionsWithThoughtLevels(
-            this.modelsBySession.get(sessionId),
-            event.models
-          )
-          this.modelsBySession.set(sessionId, mergedSessionModels)
-          if (session) {
-            const mergedEngineModels = mergeModelOptionsWithThoughtLevels(
-              this.modelsByEngine.get(session.engine),
-              mergedSessionModels
-            )
-            this.modelsByEngine.set(session.engine, mergedEngineModels)
-            this.modelDiscovery.seedCache(session.engine, mergedEngineModels)
-          }
-        }
-        if (event.rateLimit) {
-          this.rateLimitBySession.set(sessionId, event.rateLimit)
-          const session = this.repo.getSession(sessionId)
-          if (session) {
-            this.recordEngineQuota(session.engine, event.rateLimit, sessionId)
-          }
-        }
-        if (event.title && this.repo.getSession(sessionId)) {
-          const cur = this.repo.getSession(sessionId)!
-          if (isDefaultSessionTitle(cur.title)) {
-            const titled = this.repo.updateSession(sessionId, { title: event.title })
-            this.messageStore.writeMeta(titled)
-          } else {
-            if (event.models || event.rateLimit) {
-              this.emitSessionEvent(sessionId, {
-                type: 'session.meta',
-                models: event.models,
-                rateLimit: event.rateLimit
-              })
-            }
-            return
-          }
-        }
-        break
-      }
-      case 'text.delta': {
-        if (turn) turn.text += event.text
-        break
-      }
-      case 'thinking.delta': {
-        if (turn) turn.thinking += event.text
-        break
-      }
-      case 'steps.updated': {
-        if (turn) {
-          turn.steps = event.steps.slice(0, 50).map((s) => ({
-            title: s.title.slice(0, 240),
-            status: s.status
-          }))
-          turn.stepsExplanation = event.explanation ? event.explanation.slice(0, 240) : undefined
-        }
-        break
-      }
-      case 'focus.updated': {
-        if (turn) {
-          turn.focus = event.focus.slice(0, 160)
-        }
-        break
-      }
-      case 'questions.updated': {
-        if (turn) {
-          turn.questions = event.questions.slice(0, 12).map((q) => ({
-            ...(q.id ? { id: q.id.slice(0, 80) } : {}),
-            ...(q.header ? { header: q.header.slice(0, 120) } : {}),
-            question: q.question.slice(0, 500),
-            options: q.options.slice(0, 16).map((opt) => opt.slice(0, 500)),
-            ...(q.isMultiSelect ? { isMultiSelect: true } : {}),
-            ...(q.isSecret ? { isSecret: true } : {})
-          }))
-        }
-        if (event.requestId && event.questions.length > 0) {
-          this.pendingUserInputsBySession.set(sessionId, event.requestId)
-          this.turnWatchdog.pauseForApproval(sessionId, '等待确认问题')
-          const pendingApprovals = this.approvalsBySession.get(sessionId)
-          if ((!pendingApprovals || pendingApprovals.size === 0) && this.repo.getSession(sessionId)) {
-            this.repo.updateSession(sessionId, { status: 'waiting-input' })
-            this.clearSessionSnoozeIfActive(sessionId, true)
-          }
-        } else if (event.questions.length === 0 && this.pendingUserInputsBySession.delete(sessionId)) {
-          const pendingApprovals = this.approvalsBySession.get(sessionId)
-          if (!pendingApprovals || pendingApprovals.size === 0) {
-            if (this.activeTurns.has(sessionId) && this.repo.getSession(sessionId)) {
-              this.repo.updateSession(sessionId, { status: 'running' })
-            }
-            this.turnWatchdog.resumeFromApproval(sessionId, '问答已结束，等待继续响应')
-          }
-        }
-        break
-      }
-      case 'tool.call': {
-        const mutation =
-          event.mutation ??
-          classifyFallbackToolCallEvent({ name: event.name, argsPreview: event.argsPreview })
-        this.turnBaselines.recordToolActivity(sessionId, mutation, turn?.baselineToken)
-        const { mutation: _dropMutation, ...publicEvent } = event
-        const boundedAutoReview = sanitizeCoreAutoReview(publicEvent.autoReview)
-        const boundedEvent = {
-          ...publicEvent,
-          mayMutateFiles: mutation.kind !== 'none',
-          argsPreview: fitToolPreview(publicEvent.argsPreview, TOOL_ARGS_CORE_MAX_CHARS),
-          outputPreview: publicEvent.outputPreview === undefined
-            ? undefined
-            : fitToolPreview(publicEvent.outputPreview, TOOL_OUTPUT_CORE_MAX_CHARS),
-          ...(boundedAutoReview ? { autoReview: boundedAutoReview } : {})
-        }
-        if (turn) {
-          const { type, mayMutateFiles: _dropMayMutate, ...item } = boundedEvent
-          const idx = turn.toolCalls.findIndex((t) => t.callId === item.callId)
-          if (idx >= 0) {
-            const prev = turn.toolCalls[idx]!
-            turn.toolCalls[idx] = {
-              ...item,
-              ...(item.autoReview ?? prev.autoReview
-                ? { autoReview: item.autoReview ?? prev.autoReview }
-                : {})
-            }
-          } else {
-            turn.toolCalls.push(item)
-          }
-        }
-        this.emitSessionEvent(sessionId, boundedEvent)
-        return
-      }
-      case 'warning': {
-        if (turn) {
-          if (turn.warnings.length === MAX_TURN_WARNINGS) turn.warnings.shift()
-          turn.warnings.push(event.message)
-        }
-        break
-      }
-      case 'approval.request': {
-        const session = this.repo.getSession(sessionId)
-        if (session?.mode === 'read-only') {
-          void this.adapters[session.engine].respondApproval(sessionId, event.requestId, 'deny').catch(() => {
-            if (!this.dbClosed) this.emitSessionEvent(sessionId, {
-              type: 'warning', message: '只读权限请求的拒绝响应未能送达 Adapter。'
-            })
-          })
-          this.handleAdapterEvent(project, sessionId, {
-            type: 'warning', message: `只读模式锁已在核心层拦截权限请求：${event.summary}`
-          })
-          return
-        }
-        if (
-          session?.mode === 'turbo' &&
-          turn?.isRemoteTriggered !== true &&
-          turn?.forceApproval !== true
-        ) {
-          const resolvedAt = Date.now()
-          const key = JSON.stringify([sessionId, event.requestId])
-          const completion = Promise.resolve()
-            .then(() =>
-              this.adapters[session.engine].respondApproval(sessionId, event.requestId, 'allow')
-            )
-            .catch(() => {
-              if (!this.dbClosed) {
-                this.emitSessionEvent(sessionId, {
-                  type: 'warning',
-                  message: `完全权限模式自动放行响应未能送达 Adapter（${event.summary}）。`
-                })
-              }
-            })
-          this.resolvedApprovals.set(key, {
-            sessionId,
-            decision: 'allow',
-            resolvedBy: 'local',
-            resolvedAt,
-            completion
-          })
-          if (this.resolvedApprovals.size > 500) {
-            this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
-          }
-          this.emitSessionEvent(sessionId, {
-            type: 'approval.resolved',
-            requestId: event.requestId,
-            decision: 'allow',
-            resolvedBy: 'local',
-            resolvedAt
-          })
-          return
-        }
-        if (session) {
-          const evalRes = evaluateApproval(
-            {
-              kind: event.kind,
-              summary: event.summary,
-              rawPayload: event.rawPayload,
-              diffPreviews: event.diffPreviews
-            },
-            this.sessionApprovalRules.get(sessionId) ?? [],
-            this.getProjectApprovalRules(project.id),
-            {
-              isRemoteTriggered: turn?.isRemoteTriggered === true,
-              forceApproval: turn?.forceApproval === true,
-              projectRootPath: project.rootPath
-            }
-          )
-          if (evalRes.autoAllow && evalRes.matchedRule) {
-            const rule = evalRes.matchedRule
-            const resolvedAt = Date.now()
-            const scopeLabel = rule.scope === 'session' ? '会话白名单' : '项目白名单'
-            const auditReason = `已由${scopeLabel}规则自动放行（${rule.matchType === 'exact' ? '精确' : '前缀'}: ${rule.pattern}）`
-            const key = JSON.stringify([sessionId, event.requestId])
-            const completion = Promise.resolve()
-              .then(() =>
-                this.adapters[session.engine].respondApproval(sessionId, event.requestId, 'allow')
-              )
-              .catch(() => {
-                if (!this.dbClosed) {
-                  this.emitSessionEvent(sessionId, {
-                    type: 'warning',
-                    message: `审批白名单自动放行响应未能送达 Adapter（${rule.pattern}）。`
-                  })
-                }
-              })
-            this.resolvedApprovals.set(key, {
-              sessionId,
-              decision: 'allow',
-              resolvedBy: 'rule',
-              resolvedAt,
-              completion
-            })
-            if (this.resolvedApprovals.size > 500) {
-              this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
-            }
-            this.approvalAudit.write({
-              ts: resolvedAt,
-              sessionId,
-              projectId: project.id,
-              requestId: event.requestId,
-              kind: event.kind,
-              decision: 'allow',
-              resolvedBy: 'rule',
-              ruleId: rule.id,
-              ruleScope: rule.scope,
-              rulePattern: rule.pattern,
-              ruleMatchType: rule.matchType,
-              summary: event.summary.slice(0, 240)
-            })
-            this.emitSessionEvent(sessionId, {
-              type: 'approval.resolved',
-              requestId: event.requestId,
-              decision: 'allow',
-              resolvedBy: 'rule',
-              ruleId: rule.id,
-              ruleScope: rule.scope,
-              ruleLabel: rule.label,
-              auditReason,
-              resolvedAt
-            })
-            return
-          }
-        }
-        let map = this.approvalsBySession.get(sessionId)
-        if (!map) {
-          map = new Map()
-          this.approvalsBySession.set(sessionId, map)
-        }
-        const boundedEscalationReason =
-          typeof event.escalationReason === 'string' && event.escalationReason.trim()
-            ? event.escalationReason.trim().slice(0, 320)
-            : undefined
-        const boundedDiffPreviews = sanitizeCoreDiffPreviews(event.diffPreviews)
-        map.set(event.requestId, {
-          sessionId,
-          requestId: event.requestId,
-          kind: event.kind,
-          summary: event.summary,
-          rawPayload: event.rawPayload,
-          ...(boundedEscalationReason ? { escalationReason: boundedEscalationReason } : {}),
-          ...(boundedDiffPreviews ? { diffPreviews: boundedDiffPreviews } : {}),
-          createdAt: Date.now()
-        })
-        if (this.repo.getSession(sessionId)) {
-          this.repo.updateSession(sessionId, { status: 'waiting-approval' })
-          this.clearSessionSnoozeIfActive(sessionId, true)
-        }
-        this.turnWatchdog.pauseForApproval(sessionId)
-        break
-      }
-      case 'approval.resolved': {
-        const map = this.approvalsBySession.get(sessionId)
-        const wasPending = map?.delete(event.requestId) ?? false
-        if (wasPending && map && map.size === 0 && this.activeTurns.has(sessionId)) {
-          const hasPendingUserInput = this.pendingUserInputsBySession.has(sessionId)
-          if (this.repo.getSession(sessionId)) {
-            this.repo.updateSession(sessionId, {
-              status: hasPendingUserInput ? 'waiting-input' : 'running'
-            })
-          }
-          if (!hasPendingUserInput) {
-            this.turnWatchdog.resumeFromApproval(
-              sessionId,
-              event.resolvedBy === 'server'
-                ? '审批已由服务端结束，等待继续响应'
-                : '审批已处理，等待继续响应'
-            )
-          }
-        }
-        const key = JSON.stringify([sessionId, event.requestId])
-        if (!this.resolvedApprovals.has(key)) {
-          this.resolvedApprovals.set(key, {
-            sessionId,
-            decision: event.decision,
-            resolvedBy: event.resolvedBy,
-            deviceId: event.deviceId,
-            resolvedAt: event.resolvedAt,
-            completion: Promise.resolve()
-          })
-          if (this.resolvedApprovals.size > 500) {
-            this.resolvedApprovals.delete(this.resolvedApprovals.keys().next().value!)
-          }
-        }
-        break
-      }
-      case 'usage.updated': {
-        if (turn) turn.latestUsage = event.usage
-        break
-      }
-      case 'turn.completed': {
-        this.pendingUserInputsBySession.delete(sessionId)
-        this.clearPendingApprovalsForSession(sessionId)
-        this.turnWatchdog.endTurn(sessionId)
-        const stopLower = event.stopReason.toLowerCase()
-        const isFailedOrCancelled =
-          stopLower === 'failed' ||
-          stopLower === 'error' ||
-          stopLower === 'cancelled' ||
-          stopLower === 'canceled' ||
-          stopLower === 'interrupted'
-        void this.finalizeTurnBaselines(sessionId, {
-          interrupted: isFailedOrCancelled,
-          turnToken: turn?.baselineToken
-        })
-        const session = this.repo.getSession(sessionId)
-        const usage = event.usage ?? turn?.latestUsage
-        const hasPendingQuestions = !isFailedOrCancelled && Boolean(turn && turn.questions.length > 0)
-        this.finalizeTurnOnce(project, sessionId, turn, event.stopReason, event.turnId, event.usage)
-
-        if (session) {
-          if (session.handoffPath) {
-            this.handoffPack.markHandoffInjected(session.id)
-          }
-
-          const updated = this.repo.updateSession(session.id, {
-            status: isFailedOrCancelled
-              ? 'error'
-              : hasPendingQuestions
-                ? 'waiting-input'
-                : 'completed-unread',
-            unread: !isFailedOrCancelled,
-            lastActiveAt: Date.now()
-          })
-          const wokeFromSnooze = this.clearSessionSnoozeIfActive(session.id, false)
-          this.messageStore.writeMeta(updated, wokeFromSnooze ? { snoozedUntil: null } : undefined)
-
-          // Emit turn.completed first, then evaluate dual-threshold Auto-Compact only on normal completion
-          this.emitSessionEvent(sessionId, event)
-          if (wokeFromSnooze) {
-            this.emitSessionEvent(sessionId, { type: 'session.meta', snoozedUntil: null })
-          }
-
-          if (!isFailedOrCancelled && usage) {
-            const evalRes = evaluateAutoCompact(this.settings.get().autoCompact, updated, usage)
-            if (evalRes.shouldCompact && evalRes.reason) {
-              void this.triggerCompact(sessionId, evalRes.reason).catch((err) => {
-                if (
-                  this.dbClosed ||
-                  this.disposePromise ||
-                  this.deletingSessions.has(sessionId) ||
-                  this.deletingProjects.has(project.id) ||
-                  !this.repo.getSession(sessionId)
-                ) {
-                  return
-                }
-                this.emitSessionEvent(sessionId, {
-                  type: 'warning',
-                  message: `自动上下文压缩未能完成：${
-                    err instanceof Error ? err.message : String(err)
-                  }`
-                })
-              })
-            }
-          }
-          return
-        }
-        break
-      }
-      case 'error': {
-        const isRateOrQuotaInterrupt =
-          event.code === 'rate-limit' ||
-          event.code === 'rate-limit-5h' ||
-          event.code === 'spend-limit' ||
-          event.code === 'context-window'
-        if (event.fatal || event.recoverable || event.code === 'process-exited' || event.code === 'heartbeat-timeout') {
-          this.activeTurns.delete(sessionId)
-          this.approvalsBySession.delete(sessionId)
-          this.pendingUserInputsBySession.delete(sessionId)
-          this.turnWatchdog.endTurn(sessionId)
-          void this.finalizeTurnBaselines(sessionId, {
-            interrupted: true,
-            turnToken: turn?.baselineToken
-          })
-          this.recoverableErrorsBySession.set(sessionId, {
-            message: event.message,
-            code: event.code ?? 'unknown',
-            recoverable: event.recoverable ?? true,
-            occurredAt: Date.now()
-          })
-        } else if (isRateOrQuotaInterrupt || turn) {
-          this.turnBaselines.markInterrupted(sessionId, turn?.baselineToken)
-          void Promise.resolve(
-            this.turnBaselines.discover(sessionId, {
-              allowUnverifiedFallback: true,
-              turnToken: turn?.baselineToken
-            })
-          ).catch(() => {})
-        }
-        if (this.repo.getSession(sessionId)) {
-          this.clearSessionSnoozeIfActive(sessionId, true)
-          this.writeRecoveryMeta(this.repo.updateSession(sessionId, {
-            status: 'error',
-            lastActiveAt: Date.now(),
-            ...(event.code === 'session-not-found' ? { externalSessionId: null } : {})
-          }))
-        }
-        break
-      }
-      default:
-        break
-    }
-
-    this.emitSessionEvent(sessionId, event)
+  protected handleAdapterEvent(project: Project, sessionId: string, event: UnifiedEvent): void {
+    this.turnExecution.handleAdapterEvent(project, sessionId, event)
   }
 }
