@@ -53,13 +53,18 @@ export interface ApprovalPolicyServiceDeps {
   }
 }
 
+function asReadonlyArray<T>(raw: readonly T[] | undefined): readonly T[] | null {
+  return Array.isArray(raw) ? (raw as readonly T[]) : null
+}
+
 function sanitizeCoreDiffPreviews(
   raw: readonly ApprovalDiffPreview[] | undefined
 ): ApprovalDiffPreview[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const list = asReadonlyArray(raw)
+  if (!list || list.length === 0) return undefined
   const out: ApprovalDiffPreview[] = []
   let totalChars = 0
-  for (const item of raw) {
+  for (const item of list) {
     if (out.length >= 8) break
     if (!item || typeof item.diff !== 'string' || !item.diff.trim()) continue
     const remaining = 6000 - totalChars
@@ -83,7 +88,7 @@ function sanitizeCoreDiffPreviews(
 export class ApprovalPolicyService {
   private readonly resolvedApprovals = new Map<string, ResolvedApprovalRecord>()
   private readonly approvalsBySession = new Map<string, Map<string, PendingApproval>>()
-  private readonly pendingUserInputsBySession = new Map<string, string>()
+  private readonly pendingUserInputsBySession = new Map<string, Set<string>>()
   private readonly sessionApprovalRules = new Map<string, ApprovalRule[]>()
 
   constructor(private readonly deps: ApprovalPolicyServiceDeps) {}
@@ -231,10 +236,16 @@ export class ApprovalPolicyService {
     const adapter = this.deps.adapters[session.engine]
     if (!adapter.respondUserInput) return
     await adapter.respondUserInput(input.sessionId, input.requestId, input.answers)
-    if (this.pendingUserInputsBySession.get(input.sessionId) === input.requestId) {
-      this.pendingUserInputsBySession.delete(input.sessionId)
+    const pendingIds = this.pendingUserInputsBySession.get(input.sessionId)
+    if (pendingIds?.delete(input.requestId)) {
+      if (pendingIds.size === 0) {
+        this.pendingUserInputsBySession.delete(input.sessionId)
+      }
       const pendingApprovals = this.approvalsBySession.get(input.sessionId)
-      if (!pendingApprovals || pendingApprovals.size === 0) {
+      if (
+        (!pendingApprovals || pendingApprovals.size === 0) &&
+        !this.pendingUserInputsBySession.has(input.sessionId)
+      ) {
         if (this.deps.hasActiveTurn(input.sessionId) && this.deps.repo.getSession(input.sessionId)) {
           this.deps.repo.updateSession(input.sessionId, { status: 'running' })
         }
@@ -248,14 +259,32 @@ export class ApprovalPolicyService {
     event: Extract<UnifiedEvent, { type: 'questions.updated' }>
   ): void {
     if (event.requestId && event.questions.length > 0) {
-      this.pendingUserInputsBySession.set(sessionId, event.requestId)
+      let pendingIds = this.pendingUserInputsBySession.get(sessionId)
+      if (!pendingIds) {
+        pendingIds = new Set<string>()
+        this.pendingUserInputsBySession.set(sessionId, pendingIds)
+      }
+      pendingIds.add(event.requestId)
       this.deps.turnWatchdog.pauseForApproval(sessionId, '等待确认问题')
       const pendingApprovals = this.approvalsBySession.get(sessionId)
       if ((!pendingApprovals || pendingApprovals.size === 0) && this.deps.repo.getSession(sessionId)) {
         this.deps.repo.updateSession(sessionId, { status: 'waiting-input' })
         this.deps.clearSessionSnoozeIfActive(sessionId, true)
       }
-    } else if (event.questions.length === 0 && this.pendingUserInputsBySession.delete(sessionId)) {
+    } else if (event.questions.length === 0) {
+      const pendingIds = this.pendingUserInputsBySession.get(sessionId)
+      if (!pendingIds) return
+      let removed = false
+      if (event.requestId) {
+        removed = pendingIds.delete(event.requestId)
+        if (pendingIds.size === 0) {
+          this.pendingUserInputsBySession.delete(sessionId)
+        }
+      } else {
+        this.pendingUserInputsBySession.delete(sessionId)
+        removed = true
+      }
+      if (!removed || this.pendingUserInputsBySession.has(sessionId)) return
       const pendingApprovals = this.approvalsBySession.get(sessionId)
       if (!pendingApprovals || pendingApprovals.size === 0) {
         if (this.deps.hasActiveTurn(sessionId) && this.deps.repo.getSession(sessionId)) {

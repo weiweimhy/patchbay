@@ -497,4 +497,27 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
     expect(sanitized.pinnedSessionGroupIds).toEqual(['sg-1'])
     expect(sanitized.recentProjects).toEqual(richSettings.recentProjects)
   })
+
+  it('surfaces non-ENOENT readdir errors in listBackups instead of falsely reporting empty history', async () => {
+    const core = makeCore()
+    const origReaddir = fs.promises.readdir.bind(fs.promises)
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      targetPath: fs.PathLike,
+      opts?: unknown
+    ) => {
+      if (String(targetPath) === core.paths.backupsDir) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      }
+      return origReaddir(targetPath, opts as never)
+    }) as typeof fs.promises.readdir)
+    try {
+      await expect(core.listBackups()).rejects.toThrow(/EACCES/)
+      await expect(core.runAutoBackupIfDue({ force: true })).rejects.toThrow(/EACCES/)
+    } finally {
+      readdirSpy.mockRestore()
+    }
+
+    fs.rmSync(core.paths.backupsDir, { recursive: true, force: true })
+    expect(await core.listBackups()).toEqual([])
+  })
 })

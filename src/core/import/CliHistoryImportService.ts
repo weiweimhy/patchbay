@@ -1694,8 +1694,8 @@ export class CliHistoryImportService {
             createdAt: msg.createdAt
           }))
 
-          this.messageStore.saveMessages(updated.id, chatMessages)
-          this.messageStore.writeMeta(updated, {
+          await this.messageStore.saveMessagesAsync(updated.id, chatMessages)
+          await this.messageStore.writeMetaAsync(updated, {
             importSourceHash: parsed.importSourceHash,
             importedFromPath: parsed.sourcePath,
             importedAt: now

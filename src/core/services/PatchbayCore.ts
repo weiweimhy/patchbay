@@ -118,8 +118,13 @@ import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
 import { ApprovalAuditLogger } from '../approval/ApprovalRuleEngine'
 import { AutoCompactService } from '../compact/AutoCompactService'
 import { DataBackupService } from '../backup/DataBackupService'
+import { WorkspaceFileLock } from '../utils/WorkspaceFileLock'
 import { DEFAULT_WATCHDOG_SETTINGS, SettingsStore } from '../config/SettingsStore'
-import { PatchbayDatabase, runQuickCheckOnDatabase } from '../db/Database'
+import {
+  PatchbayDatabase,
+  PENDING_RESTORE_DB_FILENAME,
+  runQuickCheckOnDatabase
+} from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
@@ -319,6 +324,13 @@ export class PatchbayCore {
     this.settings.init()
 
     this.database = new PatchbayDatabase(this.paths, options?.inMemoryDb ?? false, this.diagnostics)
+    if (this.database.appliedStagedRestore) {
+      try {
+        this.settings.applyStagedRestoreSettingsIfReady(PENDING_RESTORE_DB_FILENAME)
+      } catch (err) {
+        this.diagnostics.warn('backup.pending-settings.apply-error', formatDiagnosticError(err))
+      }
+    }
     this.pairing = new DevicePairingService(this.database.db)
     this.remotePolicy = new RemotePolicyGuard(this.paths, { diagnostics: this.diagnostics })
     this.approvalAudit = new ApprovalAuditLogger(this.paths, { diagnostics: this.diagnostics })
@@ -331,6 +343,7 @@ export class PatchbayCore {
       version: options?.appVersion,
       staticDir: options?.gatewayStaticDir,
       authTimeoutMs: options?.gatewayAuthTimeoutMs,
+      diagnostics: this.diagnostics,
       onStatusChanged: (status) => {
         const enriched = this.enrichGatewayStatus(status)
         for (const listener of this.gatewayStatusListeners) {
@@ -383,10 +396,11 @@ export class PatchbayCore {
     this.composerCatalog = new ComposerCatalogService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService()
     this.files = new FileTreeService(this.paths)
-    this.vcs = new VcsService(this.paths, this.settings)
+    const sharedFileLock = new WorkspaceFileLock()
+    this.vcs = new VcsService(this.paths, this.settings, undefined, undefined, sharedFileLock)
     this.baselines = new BaselineManager(this.paths, this.repo)
     this.turnBaselines = new TurnBaselineTracker(this.vcs, this.baselines, this.paths.dataRoot)
-    this.diff = new DiffService(this.baselines, this.vcs)
+    this.diff = new DiffService(this.baselines, this.vcs, { fileLock: sharedFileLock })
     this.terminals = options?.terminals ?? new TerminalManager()
     this.autoCompact = new AutoCompactService(this.paths)
     this.ttl = new TtlCleanupService(this.paths, this.repo)
@@ -414,7 +428,8 @@ export class PatchbayCore {
       database: this.database,
       settings: this.settings,
       appVersion: options?.appVersion ?? '0.1.0',
-      now: options?.now
+      now: options?.now,
+      diagnostics: this.diagnostics
     })
     this.cliHistoryImport = new CliHistoryImportService(this.repo, this.messageStore, {
       now: options?.now,
@@ -512,10 +527,7 @@ export class PatchbayCore {
       requireProject: (projectId) => this.sessionLifecycle.requireProject(projectId)
     })
 
-    registerCoreAsyncHooks(this, {
-      search: async (input) => (this.assertNotClosing(), this.sessionSearch.searchAsync(input)),
-      listDiffs: (sessionId) => this.sessionDiffCoordinator.listSessionDiffsAsync(sessionId)
-    })
+    registerCoreAsyncHooks(this, { search: (i) => (this.assertNotClosing(), this.sessionSearch.searchAsync(i)), listDiffs: (s) => this.sessionDiffCoordinator.listSessionDiffsAsync(s), getMessages: (s) => (this.assertNotClosing(), this.messageStore.readMessagesAsync(s)) })
 
     this.turnExecution = new TurnExecutionService({
       paths: this.paths,
@@ -972,7 +984,8 @@ export class PatchbayCore {
       supportsSteer: session ? Boolean(this.adapters[session.engine]?.supportsSteer) : false,
       thoughtLevel: meta?.thoughtLevel ?? null,
       serviceTier: normalizeSessionServiceTier(meta?.serviceTier),
-      reasoningSummary: normalizeSessionReasoningSummary(meta?.reasoningSummary)
+      reasoningSummary: normalizeSessionReasoningSummary(meta?.reasoningSummary),
+      latestSeq: this.events.getLastSeq(sessionId)
     }
   }
 
@@ -1604,6 +1617,9 @@ export class PatchbayCore {
     if (!source || (!source.fileName && !source.filePath)) {
       throw new Error('未指定待还原的备份文件。')
     }
+    await this.ttl.waitForIdle()
+    await this.messageStore.waitForIdle()
+    await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
     const preRestoreSessions = this.repo.listSessions()
     const result = await this.backup.restoreFromArchive(source)
     if (result.hotReloaded) {
@@ -1704,28 +1720,25 @@ export class PatchbayCore {
   dispose(): Promise<void> {
     if (!this.disposePromise) {
       this.disposePromise = Promise.resolve().then(async () => {
-        if (this.backupPatrolTimer) {
-          clearInterval(this.backupPatrolTimer)
-          this.backupPatrolTimer = null
-        }
+        if (this.backupPatrolTimer) clearInterval(this.backupPatrolTimer)
+        this.backupPatrolTimer = null
         this.sessionLifecycle.dispose()
         this.turnWatchdog.dispose()
-        await this.gateway.stop()
-        await this.hostMcp.stop()
+        this.probe?.disposeSync?.()
+        this.agyQuota?.disposeSync?.()
+        this.tunnelProbe?.disposeSync?.()
         await Promise.allSettled(
           [
-            () => this.terminals.disposeAllAsync(),
-            () => this.adapters.agy.disposeAll(),
-            () => this.adapters.codex.disposeAll(),
-            () => this.backup.waitForIdle(),
-            () => this.ttl.waitForIdle()
-          ].map(async (cleanup) => cleanup())
+            () => this.gateway.stop(), () => this.hostMcp.stop(),
+            () => this.modelDiscovery?.dispose?.(), () => this.codexQuota?.dispose?.(),
+            () => this.terminals.disposeAllAsync(), () => this.adapters.agy.disposeAll(),
+            () => this.adapters.codex.disposeAll(), () => this.backup.waitForIdle(),
+            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle()
+          ].map((fn) => Promise.resolve().then(fn))
         )
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
         this.closeDatabase()
-        if (this.ownsDiagnostics) {
-          this.diagnostics.dispose()
-        }
+        if (this.ownsDiagnostics) this.diagnostics.dispose()
       })
     }
     return this.disposePromise
@@ -1738,6 +1751,11 @@ export class PatchbayCore {
     }
     this.sessionLifecycle.dispose()
     this.turnWatchdog.dispose()
+    this.probe?.disposeSync?.()
+    this.agyQuota?.disposeSync?.()
+    this.tunnelProbe?.disposeSync?.()
+    this.modelDiscovery?.disposeSync?.()
+    this.codexQuota?.disposeSync?.()
     this.gateway.forceStopSync()
     this.hostMcp.forceStopSync()
     const cleanups = [

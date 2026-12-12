@@ -28,6 +28,7 @@ import {
 } from '../db/Database'
 import type { PatchbayPaths } from '../paths'
 import { mapWithConcurrency, pathExists, runWithConcurrency, safeStat } from '../utils/asyncFs'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 
 const gzipAsync = promisify(zlib.gzip)
 const gunzipAsync = promisify(zlib.gunzip)
@@ -36,6 +37,7 @@ const BACKUP_PRUNE_CONCURRENCY = 8
 
 export const BACKUP_ARCHIVE_FORMAT_VERSION = 1 as const
 export const BACKUP_ARCHIVE_EXTENSION = '.patchbay-backup.json.gz'
+export const PENDING_RESTORE_SETTINGS_FILENAME = `${PENDING_RESTORE_DB_FILENAME}.settings.json`
 
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024 // 128 MB compressed cap
 const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024 // 256 MB decompressed cap (zip-bomb guard)
@@ -58,6 +60,7 @@ export interface DataBackupServiceOptions {
   settings: SettingsStore
   appVersion?: string
   now?: () => number
+  diagnostics?: DiagnosticLogger
 }
 
 function sha256Hex(input: Buffer | string): string {
@@ -193,6 +196,7 @@ export class DataBackupService {
   private readonly settings: SettingsStore
   private readonly appVersion: string
   private readonly now: () => number
+  private readonly diagnostics?: DiagnosticLogger
   private opChain: Promise<unknown> = Promise.resolve()
 
   constructor(options: DataBackupServiceOptions) {
@@ -201,6 +205,7 @@ export class DataBackupService {
     this.settings = options.settings
     this.appVersion = options.appVersion ?? '0.1.0'
     this.now = options.now ?? Date.now
+    this.diagnostics = options.diagnostics
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -225,8 +230,16 @@ export class DataBackupService {
     let entries: fs.Dirent[]
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return []
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT') {
+        return []
+      }
+      this.diagnostics?.warn('backup.list.readdir-error', {
+        dir,
+        ...formatDiagnosticError(err)
+      })
+      throw err
     }
     const archiveEntries = entries.filter(
       (entry) => entry.isFile() && entry.name.endsWith(BACKUP_ARCHIVE_EXTENSION)
@@ -344,8 +357,11 @@ export class DataBackupService {
             )
             try {
               await fs.promises.copyFile(this.paths.dbPath, rawEmergency)
-            } catch {
-              // ignore best-effort raw copy failure
+            } catch (rawErr) {
+              this.diagnostics?.warn('backup.pre-restore-raw.error', {
+                rawEmergency,
+                ...formatDiagnosticError(rawErr)
+              })
             }
           }
         }
@@ -367,8 +383,12 @@ export class DataBackupService {
           // tmpVerifyDbPath was already verified, FK-checked, stripped of paired_devices/remote_devices, and VACUUMed
           const sanitizedStagedBuffer = await fs.promises.readFile(tmpVerifyDbPath)
           const stagedDbPath = path.join(this.paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
+          const stagedSettingsPath = path.join(this.paths.backupsDir, PENDING_RESTORE_SETTINGS_FILENAME)
           await writeFileAtomicCrossDevice(stagedDbPath, sanitizedStagedBuffer)
-          this.settings.replaceAll(restoredSettings)
+          await writeFileAtomicCrossDevice(
+            stagedSettingsPath,
+            Buffer.from(`${JSON.stringify(restoredSettings, null, 2)}\n`, 'utf8')
+          )
           return {
             restored: true,
             requiresRestart: true,
@@ -382,6 +402,14 @@ export class DataBackupService {
         // Apply settings OUTSIDE liveRestoreErr catch so a settings write error never stages a bogus pending-restore.db
         if (hotReloaded) {
           this.settings.replaceAll(restoredSettings)
+          // Clear any previously staged pending restore artifacts so restarting later cannot overwrite this hot-reloaded restore.
+          const staleStagedDb = path.join(this.paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
+          const staleStagedSettings = path.join(
+            this.paths.backupsDir,
+            PENDING_RESTORE_SETTINGS_FILENAME
+          )
+          await safeRemoveFileAndSidecars(staleStagedDb)
+          await fs.promises.rm(staleStagedSettings, { force: true }).catch(() => {})
         }
         return {
           restored: true,

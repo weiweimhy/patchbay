@@ -1,4 +1,5 @@
 import type {
+  ChatMessage,
   FileDiffSummary,
   SessionMessageSearchQuery,
   SessionMessageSearchResult
@@ -8,6 +9,7 @@ import type { PatchbayCore } from './PatchbayCore'
 export interface CoreAsyncHooks {
   search: (input: SessionMessageSearchQuery) => Promise<SessionMessageSearchResult>
   listDiffs: (sessionId: string) => Promise<FileDiffSummary[]>
+  getMessages?: (sessionId: string) => Promise<ChatMessage[]>
 }
 
 const hooksByCore = new WeakMap<object, CoreAsyncHooks>()
@@ -29,4 +31,14 @@ export function listSessionDiffsAsync(
   sessionId: string
 ): Promise<FileDiffSummary[]> {
   return hooksByCore.get(core)?.listDiffs(sessionId) ?? Promise.resolve(core.listSessionDiffs(sessionId))
+}
+
+export function getSessionMessagesAsync(
+  core: PatchbayCore,
+  sessionId: string
+): Promise<ChatMessage[]> {
+  return (
+    hooksByCore.get(core)?.getMessages?.(sessionId) ??
+    Promise.resolve(core.getSessionMessages(sessionId))
+  )
 }

@@ -270,11 +270,14 @@ export class TtlCleanupService {
         const sessionId = dir.name
         const sRoot = path.join(this.paths.sessionsDir, sessionId)
 
-        // Handle _vcs_trash separately with tmpAndTrashDays TTL
+        // Handle _vcs_trash separately with tmpAndTrashDays TTL + 15-minute recent-undo grace window
         if (sessionId === '_vcs_trash') {
+          const recentGraceMs = 15 * 60 * 1000
           const trashFiles = await walkFiles(sRoot)
           const toDelete = trashFiles.filter(
-            (f) => options?.forceTmpAndTrash || (now - f.mtimeMs) / MS_PER_DAY >= policy.tmpAndTrashDays
+            (f) =>
+              (options?.forceTmpAndTrash && now - f.mtimeMs >= recentGraceMs) ||
+              (now - f.mtimeMs) / MS_PER_DAY >= policy.tmpAndTrashDays
           )
           await runWithConcurrency(toDelete, TTL_DELETE_CONCURRENCY, async (f) => {
             await removeFile(f)
@@ -313,7 +316,12 @@ export class TtlCleanupService {
             ) {
               continue
             }
-            if (options?.forceTmpAndTrash || expired) {
+            if (options?.forceTmpAndTrash) {
+              if (sub === 'trash' && now - f.mtimeMs < 15 * 60 * 1000 && !expired) {
+                continue
+              }
+              toDelete.push(f)
+            } else if (expired) {
               toDelete.push(f)
             }
           }
@@ -329,25 +337,25 @@ export class TtlCleanupService {
             (b) => b.status === 'modified' || b.status === 'added' || b.status === 'deleted'
           )
           const baselineFiles = await walkFiles(path.join(sRoot, 'baselines'))
-          const pruneDbBaselineByBlob = (blobPath: string): void => {
-            if (!session) return
-            const targetKey = normalizeComparablePath(blobPath)
+          const collectRelPathsForBlobs = (files: readonly DirFileEntry[]): string[] => {
+            if (!session) return []
+            const keys = new Set(files.map((f) => normalizeComparablePath(f.absPath)))
+            const matched: string[] = []
             for (const rec of baselines) {
-              if (rec.baselineBlobPath && normalizeComparablePath(rec.baselineBlobPath) === targetKey) {
-                this.repo.deleteDiffBaseline(session.id, rec.relPath)
+              if (rec.baselineBlobPath && keys.has(normalizeComparablePath(rec.baselineBlobPath))) {
+                matched.push(rec.relPath)
               }
             }
+            return matched
           }
           if (baselineFiles.length > 0) {
+            let filesToRemove: DirFileEntry[] = []
             if (!hasPending) {
-              const expiredBaselines = baselineFiles.filter(
+              filesToRemove = baselineFiles.filter(
                 (f) =>
                   Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY) >=
                   policy.acceptedBaselinesDays
               )
-              await runWithConcurrency(expiredBaselines, TTL_DELETE_CONCURRENCY, async (f) => {
-                if (await removeFile(f)) pruneDbBaselineByBlob(f.absPath)
-              })
             } else {
               if (
                 session &&
@@ -361,10 +369,20 @@ export class TtlCleanupService {
                 })
               }
               if (sessionAgeDays >= policy.pendingBaselinesDays) {
-                await runWithConcurrency(baselineFiles, TTL_DELETE_CONCURRENCY, async (f) => {
-                  if (await removeFile(f)) pruneDbBaselineByBlob(f.absPath)
-                })
+                filesToRemove = baselineFiles
               }
+            }
+            if (filesToRemove.length > 0) {
+              // Delete SQLite diff_baselines rows BEFORE unlinking .blob files so a crash never leaves dangling DB paths
+              if (session) {
+                const rels = collectRelPathsForBlobs(filesToRemove)
+                if (rels.length > 0) {
+                  this.repo.deleteDiffBaselines(session.id, rels)
+                }
+              }
+              await runWithConcurrency(filesToRemove, TTL_DELETE_CONCURRENCY, async (f) => {
+                await removeFile(f)
+              })
             }
           }
         }
@@ -437,20 +455,30 @@ export class TtlCleanupService {
           for (const sub of ['tmp', 'trash', 'baselines', 'checkpoints', 'handoff']) {
             if (excess <= 0) break
             const subFiles = await walkFiles(path.join(sRoot, sub))
+            if (subFiles.length === 0) continue
+            const planned: DirFileEntry[] = []
+            let plannedBytes = 0
             for (const f of subFiles) {
-              if (excess <= 0) break
-              if (await removeFile(f)) {
-                if (sub === 'baselines') {
-                  const targetKey = normalizeComparablePath(f.absPath)
-                  for (const rec of sBaselines) {
-                    if (
-                      rec.baselineBlobPath &&
-                      normalizeComparablePath(rec.baselineBlobPath) === targetKey
-                    ) {
-                      this.repo.deleteDiffBaseline(s.id, rec.relPath)
-                    }
-                  }
+              if (excess - plannedBytes <= 0) break
+              planned.push(f)
+              plannedBytes += f.size
+            }
+            if (planned.length === 0) continue
+            if (sub === 'baselines' && sBaselines.length > 0) {
+              const keys = new Set(planned.map((f) => normalizeComparablePath(f.absPath)))
+              const relsToDelete: string[] = []
+              for (const rec of sBaselines) {
+                if (rec.baselineBlobPath && keys.has(normalizeComparablePath(rec.baselineBlobPath))) {
+                  relsToDelete.push(rec.relPath)
                 }
+              }
+              if (relsToDelete.length > 0) {
+                // Delete SQLite diff_baselines rows BEFORE unlinking .blob files so a crash never leaves dangling DB paths
+                this.repo.deleteDiffBaselines(s.id, relsToDelete)
+              }
+            }
+            for (const f of planned) {
+              if (await removeFile(f)) {
                 lruEvictedBytes += f.size
                 excess -= f.size
               }

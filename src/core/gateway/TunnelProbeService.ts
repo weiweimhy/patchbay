@@ -7,13 +7,6 @@ import { resolveTrustedExecutableAsync } from '../utils/resolveExecutable'
 export type TunnelCommandRunner = ProbeCommandRunner
 
 const execFileAsync = promisify(execFile)
-const runCommand: TunnelCommandRunner = async (name, args) => {
-  const executable = await resolveTrustedExecutableAsync(name)
-  const { stdout, stderr } = await execFileAsync(executable.command, [...executable.argsPrefix, ...args], {
-    shell: false, windowsHide: true, timeout: 4_000, encoding: 'utf8'
-  })
-  return { stdout, stderr, exitCode: 0 }
-}
 
 function jsonObject(text: string | null): Record<string, unknown> {
   try {
@@ -50,7 +43,49 @@ function serveUrl(status: Record<string, unknown>, dnsName: string, port: number
 }
 
 export class TunnelProbeService {
-  constructor(private readonly runner: TunnelCommandRunner = runCommand) {}
+  private readonly runner: TunnelCommandRunner
+  private readonly activeControllers = new Set<AbortController>()
+  private disposed = false
+
+  constructor(runner?: TunnelCommandRunner) {
+    this.runner = runner ?? ((name, args) => this.runTrackedTunnelCommand(name, args))
+  }
+
+  private async runTrackedTunnelCommand(
+    name: string,
+    args: string[]
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    if (this.disposed) {
+      return { stdout: '', stderr: 'TunnelProbeService is disposed', exitCode: 1 }
+    }
+    const ac = new AbortController()
+    this.activeControllers.add(ac)
+    try {
+      const executable = await resolveTrustedExecutableAsync(name, { signal: ac.signal })
+      const { stdout, stderr } = await execFileAsync(executable.command, [...executable.argsPrefix, ...args], {
+        shell: false,
+        windowsHide: true,
+        timeout: 4_000,
+        encoding: 'utf8',
+        signal: ac.signal
+      })
+      return { stdout, stderr, exitCode: 0 }
+    } finally {
+      this.activeControllers.delete(ac)
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const ac of this.activeControllers) {
+      ac.abort()
+    }
+    this.activeControllers.clear()
+  }
+
+  disposeSync(): void {
+    this.dispose()
+  }
 
   private async output(command: string, args: string[]): Promise<string | null> {
     try {

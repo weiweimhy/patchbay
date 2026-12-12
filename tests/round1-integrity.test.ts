@@ -74,7 +74,7 @@ it('R1-11 rejects a stopped startup and never calls the engine after mode acknow
   const mode = latch()
   adapter.setMode.mockReturnValue(mode.promise)
   const pending = core.sendPrompt({ sessionId: id, text: 'delayed', mode: 'approve-edits' })
-  expect(adapter.setMode).toHaveBeenCalled()
+  await vi.waitFor(() => expect(adapter.setMode).toHaveBeenCalled())
   await core.abortTurn(id)
   mode.release()
   await pending
@@ -100,6 +100,7 @@ it('R1-12/R1-14 waits for close, fences new sessions and ignores late events aft
   await deletion
   callbacks.onEvent(id, { type: 'turn.completed', turnId: 'late', stopReason: 'done' })
   expect(fs.existsSync(file)).toBe(false)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, JSON.stringify([{ content: 'leftover' }]))
   expect(core.getSessionMessages(id)).toEqual([])
   expect(core.repo.getProject(project.id)).toBeFalsy()

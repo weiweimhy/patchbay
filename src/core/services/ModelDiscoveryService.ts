@@ -38,6 +38,21 @@ export function parseAgyModelsOutput(stdout: string): ModelOption[] {
  * Reads the configured default `model` preference from `~/.gemini/antigravity-cli/settings.json`
  * (best-effort, non-secret preference key only).
  */
+export async function readAgyCliConfiguredModelAsync(
+  settingsPath?: string | null
+): Promise<string | null> {
+  if (settingsPath === null) return null
+  const targetPath =
+    settingsPath ?? path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json')
+  try {
+    const raw = await fs.promises.readFile(targetPath, 'utf8')
+    const parsed = asRecord(JSON.parse(raw))
+    return typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : null
+  } catch {
+    return null
+  }
+}
+
 export function readAgyCliConfiguredModel(settingsPath?: string | null): string | null {
   if (settingsPath === null) return null
   const targetPath =
@@ -158,19 +173,6 @@ export function parseCodexModelListResult(raw: unknown): ModelOption[] {
   return models
 }
 
-async function defaultAgyCommandRunner(
-  command: string,
-  args: string[],
-  timeoutMs = 15_000
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const res = await runBoundedCommand(command, args, {
-    timeoutMs,
-    maxStdoutBytes: MAX_DISCOVERY_STDOUT_BYTES,
-    maxStderrBytes: MAX_DISCOVERY_STDERR_BYTES
-  })
-  return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
-}
-
 export interface ModelDiscoveryServiceOptions {
   agyRunner?: ProbeCommandRunner
   agySettingsPath?: string | null
@@ -201,14 +203,68 @@ export class ModelDiscoveryService {
   private readonly probeSeq = new Map<EngineId, number>()
   private readonly inFlight = new Map<EngineId, Promise<ModelOption[]>>()
   private readonly inFlightForced = new Map<EngineId, boolean>()
+  private readonly activeControllers = new Set<AbortController>()
+  private readonly activeClients = new Set<JsonRpcStdioClient>()
+  private disposed = false
 
   constructor(options: ModelDiscoveryServiceOptions = {}) {
-    this.agyRunner = options.agyRunner ?? defaultAgyCommandRunner
+    this.agyRunner = options.agyRunner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
     this.agySettingsPath = options.agySettingsPath
     this.codexClientOptions = options.codexClientOptions
     this.cacheTtlMs = options.cacheTtlMs ?? 10 * 60_000
     this.agyTimeoutMs = options.agyTimeoutMs ?? 15_000
     this.codexTimeoutMs = options.codexTimeoutMs ?? 12_000
+  }
+
+  private async runTrackedCommand(
+    command: string,
+    args: string[],
+    timeoutMs?: number
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    if (this.disposed) {
+      return { stdout: '', stderr: 'ModelDiscoveryService is disposed', exitCode: 1 }
+    }
+    const ac = new AbortController()
+    this.activeControllers.add(ac)
+    try {
+      const res = await runBoundedCommand(command, args, {
+        timeoutMs: timeoutMs ?? 15_000,
+        maxStdoutBytes: MAX_DISCOVERY_STDOUT_BYTES,
+        maxStderrBytes: MAX_DISCOVERY_STDERR_BYTES,
+        signal: ac.signal
+      })
+      return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
+    } finally {
+      this.activeControllers.delete(ac)
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    for (const ac of this.activeControllers) {
+      ac.abort()
+    }
+    this.activeControllers.clear()
+    const clients = [...this.activeClients]
+    this.activeClients.clear()
+    await Promise.allSettled(clients.map((client) => client.kill().catch(() => {})))
+  }
+
+  disposeSync(): void {
+    this.disposed = true
+    for (const ac of this.activeControllers) {
+      ac.abort()
+    }
+    this.activeControllers.clear()
+    const clients = [...this.activeClients]
+    this.activeClients.clear()
+    for (const client of clients) {
+      try {
+        client.killSync()
+      } catch {
+        // ignore emergency teardown errors
+      }
+    }
   }
 
   getCached(engine: EngineId): ModelOption[] | null {
@@ -282,10 +338,11 @@ export class ModelDiscoveryService {
     if (res.exitCode !== 0 && parsed.length === 0) {
       throw new Error(res.stderr.trim() || `agy models failed (exitCode=${res.exitCode})`)
     }
-    return markAgyDefaultModel(parsed, readAgyCliConfiguredModel(this.agySettingsPath))
+    return markAgyDefaultModel(parsed, await readAgyCliConfiguredModelAsync(this.agySettingsPath))
   }
 
   private async discoverCodex(): Promise<ModelOption[]> {
+    if (this.disposed) return []
     const client = new JsonRpcStdioClient(
       'codex',
       ['app-server'],
@@ -300,8 +357,10 @@ export class ModelDiscoveryService {
       this.codexClientOptions
     )
 
-    client.start()
+    this.activeClients.add(client)
     try {
+      await client.startAsync()
+      if (this.disposed) return []
       // Invariant #4: Always pin capabilities.experimentalApi = false
       const initParams: InitializeParams = {
         clientInfo: {
@@ -319,6 +378,7 @@ export class ModelDiscoveryService {
       const res = await client.request('model/list', { includeHidden: false }, this.codexTimeoutMs)
       return parseCodexModelListResult(res)
     } finally {
+      this.activeClients.delete(client)
       await client.kill().catch(() => {})
     }
   }

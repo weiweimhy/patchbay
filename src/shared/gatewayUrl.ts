@@ -1,5 +1,10 @@
+export function isLoopbackHostname(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase()
+  return clean === 'localhost' || clean === '127.0.0.1' || clean === '[::1]' || clean === '::1'
+}
+
 export function requireSecureGateway(url: URL): void {
-  if (['http:', 'ws:'].includes(url.protocol) && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+  if (['http:', 'ws:'].includes(url.protocol) && !isLoopbackHostname(url.hostname)) {
     throw new Error('非回环网关必须使用 HTTPS / WSS 加密连接。')
   }
 }

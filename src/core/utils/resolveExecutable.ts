@@ -71,7 +71,7 @@ async function defaultExecWhere(
   return stdout
 }
 
-function resolveWindowsPathCandidatesSync(command: string): string[] {
+function buildWindowsPathSearchList(command: string): string[] {
   const pathEnv = process.env.PATH || process.env.Path || ''
   const pathExtRaw = process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM'
   const exts = pathExtRaw
@@ -87,17 +87,38 @@ function resolveWindowsPathCandidatesSync(command: string): string[] {
   const candidates: string[] = []
   for (const dir of dirs) {
     if (hasExt) {
-      const candidate = path.join(dir, command)
-      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-        candidates.push(candidate)
-      }
+      candidates.push(path.join(dir, command))
       continue
     }
     for (const ext of exts) {
-      const candidate = path.join(dir, `${command}${ext}`)
-      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-        candidates.push(candidate)
-      }
+      candidates.push(path.join(dir, `${command}${ext}`))
+    }
+  }
+  return candidates
+}
+
+function resolveWindowsPathCandidatesSync(command: string): string[] {
+  const candidates: string[] = []
+  for (const candidate of buildWindowsPathSearchList(command)) {
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+      candidates.push(candidate)
+    }
+  }
+  return candidates
+}
+
+async function resolveWindowsPathCandidatesAsync(
+  command: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const candidates: string[] = []
+  for (const candidate of buildWindowsPathSearchList(command)) {
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
+    const st = await safeStat(candidate)
+    if (st?.isFile()) {
+      candidates.push(candidate)
     }
   }
   return candidates
@@ -240,8 +261,21 @@ export async function resolveTrustedExecutableAsync(
   }
 
   const runLookup = async (): Promise<ResolvedExecutable> => {
-    const safeCwd = process.env.SystemRoot || 'C:\\Windows'
     const timeoutMs = Math.max(50, options?.timeoutMs ?? DEFAULT_EXECUTABLE_RESOLVE_TIMEOUT_MS)
+
+    // Primary Windows lookup: scan UTF-16 PATH + PATHEXT natively to avoid OEM/CP936 encoding
+    // mangling from `where.exe` when PATH contains Chinese/non-ASCII characters.
+    if (!options?.execWhere) {
+      const directCandidates = await resolveWindowsPathCandidatesAsync(trimmed, options?.signal)
+      const directPreferred = pickPreferredCandidate(directCandidates)
+      if (directPreferred) {
+        missingCache.delete(cacheKey)
+        resolvedCache.set(cacheKey, directPreferred)
+        return buildSpawnSpecAsync(directPreferred, options)
+      }
+    }
+
+    const safeCwd = process.env.SystemRoot || 'C:\\Windows'
     const execWhere = options?.execWhere ?? defaultExecWhere
 
     let out: string

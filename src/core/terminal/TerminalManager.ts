@@ -316,6 +316,11 @@ export class TerminalManager {
     })
     this.pendingKills.add(kill)
     const done = (): void => {
+      try {
+        inst.proc.kill()
+      } catch {
+        // ignore pty dispose errors if process already exited
+      }
       this.pendingKills.delete(kill)
       this.closing.delete(inst)
     }

@@ -1008,15 +1008,18 @@ export class FileTreeService {
     if (!st.isFile()) {
       throw new Error(`目标不是可读取的普通文件：${absPath}`)
     }
+    let realPath: string
     try {
-      const realPath = await fs.promises.realpath(absPath)
-      if (isCredentialBlacklistedPath(realPath)) {
-        throw new Error(`安全策略已拦截敏感凭证文件读取：${absPath}`)
-      }
+      realPath = await fs.promises.realpath(absPath)
     } catch (err) {
-      if (err instanceof Error && err.message.startsWith('安全策略已拦截')) {
-        throw err
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw new Error(`文件不存在：${absPath}`)
       }
+      throw new Error(`解析外部文件路径失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+    if (isCredentialBlacklistedPath(realPath)) {
+      throw new Error(`安全策略已拦截敏感凭证文件读取：${absPath}`)
     }
 
     const truncated = st.size > MAX_PREVIEW_BYTES

@@ -17,9 +17,11 @@ import {
   inspectExactDiskPathCase,
   normalizeRelPath,
   resolveProjectFile,
-  resolveSafeProjectPath
+  resolveSafeProjectPath,
+  resolveSafeProjectPathAsync
 } from '../files/FileTreeService'
 import type { VcsService } from '../vcs/VcsService'
+import { WorkspaceFileLock } from '../utils/WorkspaceFileLock'
 import type { BaselineManager } from './BaselineManager'
 import { applyHunkToBaseline, computeDiffHunks, revertHunkOnDisk } from './hunkPatch'
 
@@ -259,12 +261,13 @@ function resolveCombinedEncoding(
 export interface DiffServiceOptions {
   maxTotalUndoBytes?: number
   maxUndoDepth?: number
+  fileLock?: WorkspaceFileLock
 }
 
 export class DiffService {
   private readonly undoStacks = new Map<string, UndoSnapshot[]>()
   private readonly vcsUndoStacks = new Map<string, VcsUndoSnapshot[]>()
-  private readonly fileMutationLocks = new Map<string, Promise<void>>()
+  private readonly fileLock: WorkspaceFileLock
   private readonly maxUndoDepth: number
   private readonly maxTotalUndoBytes: number
   private totalUndoBytes = 0
@@ -275,6 +278,7 @@ export class DiffService {
     private readonly vcs: VcsService,
     options?: DiffServiceOptions
   ) {
+    this.fileLock = options?.fileLock ?? new WorkspaceFileLock()
     this.maxUndoDepth = Math.max(1, options?.maxUndoDepth ?? DEFAULT_MAX_UNDO_DEPTH)
     this.maxTotalUndoBytes = Math.max(1024, options?.maxTotalUndoBytes ?? DEFAULT_MAX_TOTAL_UNDO_BYTES)
   }
@@ -297,32 +301,12 @@ export class DiffService {
     return `vcs::${this.normalizeRootKey(projectRoot)}::${normalizeRelPath(relPath)}`
   }
 
-  private fileLockKey(projectRoot: string, relPath: string): string {
-    return `${this.normalizeRootKey(projectRoot)}::${normalizeRelPath(relPath)}`
-  }
-
-  private async withFileMutationLock<T>(
+  private withFileMutationLock<T>(
     projectRoot: string,
     relPath: string,
     task: () => Promise<T>
   ): Promise<T> {
-    const key = this.fileLockKey(projectRoot, relPath)
-    const prev = this.fileMutationLocks.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const current = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const tail = prev.catch(() => {}).then(() => current)
-    this.fileMutationLocks.set(key, tail)
-    await prev.catch(() => {})
-    try {
-      return await task()
-    } finally {
-      release()
-      if (this.fileMutationLocks.get(key) === tail) {
-        this.fileMutationLocks.delete(key)
-      }
-    }
+    return this.fileLock.withFileLock(projectRoot, relPath, task)
   }
 
   private evictOldestUndoIfOverBudget(): void {
@@ -600,8 +584,9 @@ export class DiffService {
 
     for (const rec of records) {
       if (shouldAbort?.()) return []
-      const baseInfo = this.baselines.baselineInfo(sessionId, rec.relPath)
-      const absPath = resolveSafeProjectPath(projectRoot, rec.relPath)
+      const baseInfo = await this.baselines.baselineInfoAsync(sessionId, rec.relPath)
+      if (shouldAbort?.()) return []
+      const absPath = await resolveSafeProjectPathAsync(projectRoot, rec.relPath)
       const diskStat = await safeStatAsync(absPath)
       if (shouldAbort?.()) return []
       const diskExists = diskStat?.isFile() === true
@@ -635,7 +620,7 @@ export class DiffService {
       }
 
       if (shouldAbort?.()) return []
-      const snap = this.baselines.readBaseline(sessionId, rec.relPath)
+      const snap = await this.baselines.readBaselineAsync(sessionId, rec.relPath)
       const diskBuf = diskExists ? await safeReadFileAsync(absPath) : null
       if (shouldAbort?.()) return []
       const computed = this.buildDiffSummaryFromBuffers(sessionId, rec, snap, diskBuf, diskSize)
@@ -692,7 +677,7 @@ export class DiffService {
     const resolvePreReadBaseInfo = async (): Promise<{ size?: number; state: DiffBaselineState }> => {
       if (opts.source === 'session') {
         return opts.sessionId
-          ? this.baselines.baselineInfo(opts.sessionId, normalized)
+          ? await this.baselines.baselineInfoAsync(opts.sessionId, normalized)
           : { size: 0, state: 'unavailable' }
       }
       const size = await this.vcs.baseSize(projectRoot, normalized, opts.vcsKind)
@@ -755,7 +740,7 @@ export class DiffService {
     let externalConflict = false
 
     if (opts.source === 'session' && opts.sessionId) {
-      const snap = this.baselines.readBaseline(opts.sessionId, normalized)
+      const snap = await this.baselines.readBaselineAsync(opts.sessionId, normalized)
       if (snap) {
         baselineState = snap.state
         baselineExists = snap.exists
@@ -957,8 +942,8 @@ export class DiffService {
         trashPath = this.baselines.backupFileToSessionTrash(sessionId, projectRoot, normalized) ?? undefined
       }
       const nextBytes = Buffer.from(withOriginalBom(nextDisk, before.diskBytes ?? before.baselineBytes), 'utf8')
-      fs.mkdirSync(path.dirname(absPath), { recursive: true })
-      fs.writeFileSync(absPath, nextBytes)
+      await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+      await fs.promises.writeFile(absPath, nextBytes)
       this.baselines.recordObservedDiskContent(sessionId, normalized, nextBytes)
       afterBytes = nextBytes
       if (nextDisk === before.view.baselineContent) {
@@ -1073,15 +1058,15 @@ export class DiffService {
       this.baselines.recordObservedDiskContent(sessionId, normalized, null)
       afterBytes = null
     } else if (before.baselineBytes !== null) {
-      const diskStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+      const diskStat = await fs.promises.lstat(absPath).catch(() => undefined)
       if (diskStat && !diskStat.isFile()) {
         throw new Error('目标路径不是普通文件，已禁止全部回撤写回。')
       }
       if (diskStat?.isFile()) {
         trashPath = this.baselines.softDeleteToTrash(sessionId, projectRoot, normalized) ?? undefined
       }
-      fs.mkdirSync(path.dirname(absPath), { recursive: true })
-      fs.writeFileSync(absPath, before.baselineBytes)
+      await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+      await fs.promises.writeFile(absPath, before.baselineBytes)
       this.baselines.writeBaselineBytes(sessionId, normalized, before.baselineBytes, 'reverted')
       this.baselines.recordObservedDiskContent(sessionId, normalized, before.baselineBytes)
       afterBytes = before.baselineBytes
@@ -1138,11 +1123,11 @@ export class DiffService {
 
     // Verify disk AND baseline STILL match the exact state produced by this Undo entry
     const absPath = resolveSafeProjectPath(projectRoot, normalized)
-    const curStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    const curStat = await fs.promises.lstat(absPath).catch(() => undefined)
     if (curStat && !curStat.isFile()) {
       throw new Error('目标路径不是普通文件，已阻止 Undo。')
     }
-    const curBuf = curStat?.isFile() ? fs.readFileSync(absPath) : null
+    const curBuf = curStat?.isFile() ? await safeReadFileAsync(absPath) : null
     const curSha = sha256Buffer(curBuf)
     if (curSha !== top.afterDiskSha256) {
       throw new Error('检测到外部程序改写了磁盘文件，已阻止 Undo 以防覆盖新改动；请先刷新视图。')
@@ -1151,7 +1136,7 @@ export class DiffService {
       throw new Error('检测到外部程序改写了磁盘文件，已阻止 Undo 以防覆盖新改动；请先刷新视图。')
     }
 
-    const curBaseSnap = this.baselines.readBaseline(sessionId, normalized)
+    const curBaseSnap = await this.baselines.readBaselineAsync(sessionId, normalized)
     const curBaseSha = sha256Buffer(curBaseSnap?.rawBytes ?? null)
     if (curBaseSha !== top.afterBaselineSha256) {
       throw new Error('检测到其他视图修改了基线状态，已阻止 Undo 以防误撤其他操作；请先刷新视图。')
@@ -1164,11 +1149,11 @@ export class DiffService {
     assertExactDiskCaseForMutation(projectRoot, normalized)
     try {
       if (top.diskExists && top.diskBytes !== null) {
-        fs.mkdirSync(path.dirname(absPath), { recursive: true })
-        fs.writeFileSync(absPath, top.diskBytes)
+        await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+        await fs.promises.writeFile(absPath, top.diskBytes)
         diskMutated = true
       } else if (curStat?.isFile()) {
-        fs.unlinkSync(absPath)
+        await fs.promises.unlink(absPath)
         diskMutated = true
       }
 
@@ -1182,10 +1167,13 @@ export class DiffService {
       if (diskMutated) {
         try {
           if (curBuf !== null) {
-            fs.mkdirSync(path.dirname(absPath), { recursive: true })
-            fs.writeFileSync(absPath, curBuf)
-          } else if (fs.lstatSync(absPath, { throwIfNoEntry: false })?.isFile()) {
-            fs.unlinkSync(absPath)
+            await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+            await fs.promises.writeFile(absPath, curBuf)
+          } else {
+            const rollbackStat = await fs.promises.lstat(absPath).catch(() => undefined)
+            if (rollbackStat?.isFile()) {
+              await fs.promises.unlink(absPath)
+            }
           }
         } catch {
           // Best-effort rollback if disk restore failed mid-way; keep undo entry on stack
@@ -1249,11 +1237,11 @@ export class DiffService {
     )
 
     // Re-verify disk content AFTER async VCS base fetch to eliminate TOCTOU overwrite of external edits
-    const latestStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    const latestStat = await fs.promises.lstat(absPath).catch(() => undefined)
     if (latestStat && !latestStat.isFile()) {
       throw new Error('目标路径不是普通文件，已禁止回撤写回。')
     }
-    const latestBuf = latestStat?.isFile() ? fs.readFileSync(absPath) : null
+    const latestBuf = latestStat?.isFile() ? await safeReadFileAsync(absPath) : null
     if (sha256Buffer(latestBuf) !== before.view.diskSha256) {
       throw new Error('磁盘文件在回撤准备期间被外部修改，已阻止写回以防覆盖新改动；请先刷新 Diff 视图。')
     }
@@ -1262,8 +1250,8 @@ export class DiffService {
     const trashPath = before.diskExists
       ? (this.baselines.backupFileToVcsTrash(projectRoot, normalized) ?? undefined)
       : undefined
-    fs.mkdirSync(path.dirname(absPath), { recursive: true })
-    fs.writeFileSync(absPath, nextBytes)
+    await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+    await fs.promises.writeFile(absPath, nextBytes)
 
     this.pushVcsUndo(projectRoot, normalized, {
       id: undoId,
@@ -1306,11 +1294,11 @@ export class DiffService {
     const undoId = crypto.randomUUID()
 
     // Re-verify disk content AFTER async VCS base fetch to eliminate TOCTOU overwrite of external edits
-    const latestStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    const latestStat = await fs.promises.lstat(absPath).catch(() => undefined)
     if (latestStat && !latestStat.isFile()) {
       throw new Error('目标路径不是普通文件，已禁止全部回撤写回。')
     }
-    const latestBuf = latestStat?.isFile() ? fs.readFileSync(absPath) : null
+    const latestBuf = latestStat?.isFile() ? await safeReadFileAsync(absPath) : null
     if (sha256Buffer(latestBuf) !== before.view.diskSha256) {
       throw new Error('磁盘文件在回撤准备期间被外部修改，已阻止写回以防覆盖新改动；请先刷新 Diff 视图。')
     }
@@ -1319,8 +1307,8 @@ export class DiffService {
     const trashPath = before.diskExists
       ? (this.baselines.backupFileToVcsTrash(projectRoot, normalized) ?? undefined)
       : undefined
-    fs.mkdirSync(path.dirname(absPath), { recursive: true })
-    fs.writeFileSync(absPath, before.baselineBytes)
+    await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+    await fs.promises.writeFile(absPath, before.baselineBytes)
 
     this.pushVcsUndo(projectRoot, normalized, {
       id: undoId,
@@ -1363,12 +1351,12 @@ export class DiffService {
       throw new Error('撤销栈已发生其他视图变更，已阻止 Undo 以防误撤其他操作；请先刷新视图。')
     }
 
-    const assertDiskMatches = (): fs.Stats | undefined => {
-      const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    const assertDiskMatches = async (): Promise<fs.Stats | undefined> => {
+      const stat = await fs.promises.lstat(absPath).catch(() => undefined)
       if (stat && !stat.isFile()) {
         throw new Error('目标路径不是普通文件，已阻止 Undo。')
       }
-      const buf = stat?.isFile() ? fs.readFileSync(absPath) : null
+      const buf = stat?.isFile() ? await safeReadFileAsync(absPath) : null
       const sha = sha256Buffer(buf)
       if (sha !== top.afterDiskSha256) {
         throw new Error('检测到外部程序改写了磁盘文件，已阻止 Undo 以防覆盖新改动；请先刷新视图。')
@@ -1379,7 +1367,7 @@ export class DiffService {
       return stat
     }
 
-    assertDiskMatches()
+    await assertDiskMatches()
 
     if (expectedBaselineSha256 !== undefined) {
       const vcsBuf = await this.vcs.getFileBaseContent(projectRoot, normalized, undefined, vcsKind)
@@ -1390,14 +1378,14 @@ export class DiffService {
     }
 
     // Re-verify disk content AFTER async VCS check to eliminate TOCTOU overwrite of external edits
-    const latestStat = assertDiskMatches()
+    const latestStat = await assertDiskMatches()
 
     assertExactDiskCaseForMutation(projectRoot, normalized)
     if (top.diskExists && top.diskBytes !== null) {
-      fs.mkdirSync(path.dirname(absPath), { recursive: true })
-      fs.writeFileSync(absPath, top.diskBytes)
+      await fs.promises.mkdir(path.dirname(absPath), { recursive: true })
+      await fs.promises.writeFile(absPath, top.diskBytes)
     } else if (latestStat?.isFile()) {
-      fs.unlinkSync(absPath)
+      await fs.promises.unlink(absPath)
     }
 
     const popped = stack!.pop()
@@ -1430,12 +1418,12 @@ export class DiffService {
     diskBytes: Buffer | null
   }> {
     const absPath = resolveSafeProjectPath(projectRoot, relPath)
-    const diskStat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    const diskStat = await fs.promises.lstat(absPath).catch(() => undefined)
     if (diskStat && !diskStat.isFile()) {
       throw new Error('目标路径不是普通文件，已禁止回撤写回。')
     }
     const diskExists = diskStat?.isFile() === true
-    const diskBytes = diskExists ? fs.readFileSync(absPath) : null
+    const diskBytes = diskExists ? await safeReadFileAsync(absPath) : null
     const diskSha256 = sha256Buffer(diskBytes)
 
     if (expectedDiskSha256 && diskSha256 !== expectedDiskSha256) {

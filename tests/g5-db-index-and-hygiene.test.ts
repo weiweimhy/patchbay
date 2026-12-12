@@ -534,4 +534,67 @@ describe('G5.2 Code hygiene static guards & RemotePolicyGuard audit parser (L2)'
       db.close()
     }
   })
+
+  it('creates and uses paired_devices(token_prefix), sessions(project_id, sort_order, created_at DESC), diff_baselines(session_id, updated_at DESC), and usage_records(engine) indexes', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-audit-idx-'))
+    tempDirs.push(dir)
+    const paths = createPatchbayPaths(dir)
+
+    // Simulate legacy DB lacking the 4 newly added indexes before upgrade via PatchbayDatabase
+    const legacySql = SCHEMA_SQL
+      .replace(/CREATE INDEX IF NOT EXISTS idx_paired_devices_token_prefix[^\n]*\n?/, '')
+      .replace(/CREATE INDEX IF NOT EXISTS idx_sessions_project_sort_created[^\n]*\n?/, '')
+      .replace(/CREATE INDEX IF NOT EXISTS idx_diff_baselines_session_updated[^\n]*\n?/, '')
+      .replace(/CREATE INDEX IF NOT EXISTS idx_usage_records_engine[^\n]*\n?/, '')
+    const rawLegacy = new Database(paths.dbPath)
+    rawLegacy.exec(legacySql)
+    rawLegacy.close()
+
+    const db = new PatchbayDatabase(paths, false)
+    try {
+      expect(
+        explainQueryPlan(db.db, 'SELECT * FROM paired_devices WHERE token_prefix = ?', ['pb_dev_abc'])
+      ).toContain('idx_paired_devices_token_prefix')
+      expect(
+        explainQueryPlan(
+          db.db,
+          'SELECT * FROM sessions WHERE project_id = ? ORDER BY sort_order ASC, created_at DESC',
+          ['p1']
+        )
+      ).toContain('idx_sessions_project_sort_created')
+      expect(
+        explainQueryPlan(
+          db.db,
+          'SELECT * FROM diff_baselines WHERE session_id = ? ORDER BY updated_at DESC',
+          ['s1']
+        )
+      ).toContain('idx_diff_baselines_session_updated')
+      expect(
+        explainQueryPlan(db.db, "SELECT * FROM usage_records WHERE engine = 'agy'")
+      ).toContain('idx_usage_records_engine')
+
+      // Batched diff_baselines delete works atomically via deleteDiffBaselines
+      const repo = new PatchbayRepository(db.db)
+      const proj = repo.createProject({ name: 'BatchIdx', rootPath: path.join(dir, 'repo'), vcsType: 'none' })
+      const sess = repo.createSession({ projectId: proj.id, engine: 'agy', title: 'S1' })
+      repo.upsertDiffBaseline({
+        sessionId: sess.id,
+        relPath: 'a.ts',
+        baselineBlobPath: null,
+        status: 'added',
+        updatedAt: 100
+      })
+      repo.upsertDiffBaseline({
+        sessionId: sess.id,
+        relPath: 'b.ts',
+        baselineBlobPath: null,
+        status: 'modified',
+        updatedAt: 200
+      })
+      repo.deleteDiffBaselines(sess.id, ['a.ts'])
+      expect(repo.listDiffBaselines(sess.id).map((r) => r.relPath)).toEqual(['b.ts'])
+    } finally {
+      db.close()
+    }
+  })
 })

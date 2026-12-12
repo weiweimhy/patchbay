@@ -190,8 +190,8 @@ export class HandoffPackService {
     this.assertValidSwitchTarget(session.engine, targetEngine)
 
     const now = Date.now()
-    const messages = this.deps.messageStore.readMessages(session.id)
-    const sessionDiffs = this.deps.diff.listSessionDiffs(session.id, project.rootPath)
+    const messages = await this.deps.messageStore.readMessagesAsync(session.id)
+    const sessionDiffs = await this.deps.diff.listSessionDiffsAsync(session.id, project.rootPath)
     const pendingDiffs = sessionDiffs.filter(
       (d) => d.status === 'modified' || d.status === 'added' || d.status === 'deleted'
     )

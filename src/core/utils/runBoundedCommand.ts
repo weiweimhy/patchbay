@@ -26,6 +26,7 @@ export interface BoundedCommandOptions {
   maxStderrBytes?: number
   cwd?: string
   env?: NodeJS.ProcessEnv
+  signal?: AbortSignal
   spawnFn?: (
     command: string,
     args: string[],
@@ -39,6 +40,7 @@ export interface BoundedCommandResult {
   stderr: string
   exitCode: number
   timedOut?: boolean
+  aborted?: boolean
   overflowed?: 'stdout' | 'stderr'
 }
 
@@ -56,24 +58,34 @@ export async function runBoundedCommand(
   const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_BOUNDED_STDERR_BYTES
   const killTree = options.killProcessTree ?? terminateProcessTree
 
+  if (options.signal?.aborted) {
+    return { stdout: '', stderr: 'Command aborted', exitCode: 1, aborted: true }
+  }
+
   let spec: { command: string; argsPrefix: string[] }
   if (options.spawnFn) {
     spec = { command, argsPrefix: [] }
   } else {
     try {
-      spec = await resolveTrustedExecutableAsync(command)
+      spec = await resolveTrustedExecutableAsync(command, { signal: options.signal })
     } catch (err: unknown) {
       return {
         stdout: '',
         stderr: err instanceof Error ? err.message : String(err),
-        exitCode: 1
+        exitCode: 1,
+        ...(options.signal?.aborted ? { aborted: true } : {})
       }
     }
+  }
+
+  if (options.signal?.aborted) {
+    return { stdout: '', stderr: 'Command aborted', exitCode: 1, aborted: true }
   }
 
   return new Promise<BoundedCommandResult>((resolve) => {
     let settled = false
     let timedOut = false
+    let aborted = false
     let overflowed: 'stdout' | 'stderr' | undefined
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
@@ -103,6 +115,7 @@ export async function runBoundedCommand(
     }
 
     let timer: NodeJS.Timeout | undefined
+    let onAbort: (() => void) | undefined
 
     const finish = (exitCode: number, fallbackStderr?: string): void => {
       if (settled) return
@@ -110,6 +123,10 @@ export async function runBoundedCommand(
       if (timer) {
         clearTimeout(timer)
         timer = undefined
+      }
+      if (onAbort && options.signal) {
+        options.signal.removeEventListener('abort', onAbort)
+        onAbort = undefined
       }
       const stdout = Buffer.concat(stdoutChunks).toString('utf8')
       const rawStderr = Buffer.concat(stderrChunks).toString('utf8')
@@ -119,6 +136,7 @@ export async function runBoundedCommand(
         stderr,
         exitCode,
         ...(timedOut ? { timedOut: true } : {}),
+        ...(aborted ? { aborted: true } : {}),
         ...(overflowed ? { overflowed } : {})
       })
     }
@@ -183,6 +201,21 @@ export async function runBoundedCommand(
         })
       }, timeoutMs)
       timer.unref?.()
+    }
+
+    if (options.signal) {
+      onAbort = () => {
+        if (settled) return
+        aborted = true
+        void killTree(child.pid, () => child.kill('SIGKILL')).finally(() => {
+          finish(1, 'Command aborted')
+        })
+      }
+      if (options.signal.aborted) {
+        onAbort()
+      } else {
+        options.signal.addEventListener('abort', onAbort, { once: true })
+      }
     }
   })
 }

@@ -21,6 +21,7 @@ import {
   type PatchbayBackupArchivePayload
 } from '@core/backup/DataBackupService'
 import { PatchbayDatabase, PENDING_RESTORE_DB_FILENAME } from '@core/db/Database'
+import { PatchbayRepository } from '@core/db/repositories'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import type { TerminalManager } from '@core/terminal/TerminalManager'
@@ -321,6 +322,56 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
     } finally {
       restoredDb.close()
     }
+
+    // Case D: If removing stagedPath fails after Step 3 swap succeeds, stagedPath is quarantined so newer writes survive next launch
+    const oldDbSnapshot = path.join(makeTempDir('patchbay-rv011-r2-old-'), 'old.db')
+    await (async () => {
+      const staleCore = makeCore()
+      staleCore.createProject({
+        name: 'StaleSnapshotProject',
+        rootPath: makeTempDir('patchbay-rv011-r2-stale-repo-')
+      })
+      await staleCore.database.backupToFile(oldDbSnapshot)
+      await staleCore.dispose()
+      activeCores.pop()
+    })()
+    fs.copyFileSync(oldDbSnapshot, stagedPath)
+    const origRmSync = fs.rmSync.bind(fs)
+    const rmSpy = vi.spyOn(fs, 'rmSync').mockImplementation((targetPath, opts) => {
+      if (String(targetPath) === stagedPath) {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      }
+      return origRmSync(targetPath, opts)
+    })
+    const afterSwapDb = new PatchbayDatabase(paths)
+    rmSpy.mockRestore()
+    try {
+      expect(fs.existsSync(stagedPath)).toBe(false)
+      const repoAfter = new PatchbayRepository(afterSwapDb.db)
+      for (const existingProj of repoAfter.listProjects()) {
+        if (existingProj.name === 'StaleSnapshotProject') {
+          repoAfter.deleteProject(existingProj.id)
+        }
+      }
+      repoAfter.createProject({
+        name: 'NewLiveProjectAfterRestore',
+        rootPath: makeTempDir('patchbay-rv011-r2-new-repo-'),
+        vcsType: 'none'
+      })
+    } finally {
+      afterSwapDb.close()
+    }
+
+    const relaunchedDb = new PatchbayDatabase(paths)
+    try {
+      const names = (
+        relaunchedDb.db.prepare('SELECT name FROM projects').all() as Array<{ name: string }>
+      ).map((r) => r.name)
+      expect(names).toContain('NewLiveProjectAfterRestore')
+      expect(names).not.toContain('StaleSnapshotProject')
+    } finally {
+      relaunchedDb.close()
+    }
   })
 
   it('RV-016: abortTurn clears pending approvals & adapter RPCs, unblocks backup/restore, and never double-emits turn.completed', async () => {
@@ -590,15 +641,18 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
       })
 
       await core.sendPrompt({ sessionId: session.id, text: 'trigger events & compact' })
-      await new Promise((r) => setTimeout(r, 30))
+      await vi.waitFor(
+        () =>
+          expect(
+            receivedByHealthyListener.some(
+              (e) => e.event.type === 'warning' && e.event.message.includes('disk full during checkpoint')
+            )
+          ).toBe(true),
+        { timeout: 5000 }
+      )
 
       expect(receivedByHealthyListener.some((e) => e.event.type === 'text.delta')).toBe(true)
       expect(receivedByHealthyListener.some((e) => e.event.type === 'turn.completed')).toBe(true)
-      expect(
-        receivedByHealthyListener.some(
-          (e) => e.event.type === 'warning' && e.event.message.includes('disk full during checkpoint')
-        )
-      ).toBe(true)
       expect(unhandled).toHaveLength(0)
     } finally {
       process.off('unhandledRejection', onUnhandled)
@@ -1059,7 +1113,9 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
     })
     core.updateSession(codexSess.id, { pinnedSkill: binding })
     await core.startPromptAsync({ sessionId: codexSess.id, text: '检查测试' })
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(codexMock.prompts.length).toBeGreaterThanOrEqual(1), {
+      timeout: 5000
+    })
     expect(codexMock.prompts[0]!.text).toBe('$code-review 检查测试')
   })
 })

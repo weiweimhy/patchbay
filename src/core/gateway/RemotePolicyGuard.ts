@@ -87,6 +87,11 @@ const REMOTE_SEARCH_MAX_QUERY_LENGTH = 500
 const REMOTE_SEARCH_MAX_LIMIT = 50
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_MAX = 20
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000
+const REMOTE_VCS_LOG_MAX_LIMIT = 500
+const REMOTE_VCS_LOG_MAX_OFFSET = 100_000
+const REMOTE_PROMPT_MAX_LENGTH = 512 * 1024
+const REMOTE_PROMPT_MAX_ATTACHMENTS = 32
+const REMOTE_REORDER_MAX_ITEMS = 1000
 const ALLOWED_REMOTE_BATCH_ACTIONS = new Set([
   'archive',
   'unarchive',
@@ -212,6 +217,39 @@ export class RemotePolicyGuard {
     if (readOnly.has(method)) {
       // VCS revisions are positional CLI operands, not options.
       if (method === 'getVcsCommitDiff' && (typeof args[1] !== 'string' || !/^[a-zA-Z0-9][\w./~^-]*$/.test(args[1]))) return deny('L0')
+      if (method === 'getVcsLog') {
+        if (typeof args[0] !== 'string' || !args[0].trim() || args[0].length > 128) return deny('L0')
+        const rawOpts = args[1]
+        if (rawOpts !== undefined) {
+          if (!record(rawOpts)) return deny('L0')
+          if (
+            rawOpts.limit !== undefined &&
+            (typeof rawOpts.limit !== 'number' ||
+              !Number.isFinite(rawOpts.limit) ||
+              rawOpts.limit < 1 ||
+              rawOpts.limit > REMOTE_VCS_LOG_MAX_LIMIT)
+          ) {
+            return deny('L0')
+          }
+          if (
+            rawOpts.offset !== undefined &&
+            (typeof rawOpts.offset !== 'number' ||
+              !Number.isFinite(rawOpts.offset) ||
+              rawOpts.offset < 0 ||
+              rawOpts.offset > REMOTE_VCS_LOG_MAX_OFFSET)
+          ) {
+            return deny('L0')
+          }
+          if (
+            rawOpts.filePath !== undefined &&
+            (typeof rawOpts.filePath !== 'string' ||
+              rawOpts.filePath.length > 1024 ||
+              /[\x00-\x1f\x7f]/.test(rawOpts.filePath))
+          ) {
+            return deny('L0')
+          }
+        }
+      }
       // Guard getFileDiff options on remote clients (bounded maxFullBytes if supplied).
       if (method === 'getFileDiff') {
         const diffOpts = args[2]
@@ -306,6 +344,15 @@ export class RemotePolicyGuard {
           method === 'sendPrompt' &&
           input.reasoningSummary != null &&
           !reasoningSummaryLevels.has(input.reasoningSummary)
+        ) {
+          return deny('L1')
+        }
+        if (
+          method === 'sendPrompt' &&
+          (typeof input.text !== 'string' ||
+            input.text.length > REMOTE_PROMPT_MAX_LENGTH ||
+            (input.attachments !== undefined &&
+              (!Array.isArray(input.attachments) || input.attachments.length > REMOTE_PROMPT_MAX_ATTACHMENTS)))
         ) {
           return deny('L1')
         }
@@ -412,8 +459,58 @@ export class RemotePolicyGuard {
         break
       }
       case 'updateSession': {
+        if (typeof args[0] !== 'string' || !args[0].trim() || args[0].length > 128) return deny('L1')
         const patch = args[1]
         if (!record(patch) || Object.keys(patch).some(key => !sessionPatch.has(key))) return deny('L1')
+        if (patch.title !== undefined && (typeof patch.title !== 'string' || patch.title.length > 300)) {
+          return deny('L1')
+        }
+        if (
+          patch.groupId !== undefined &&
+          patch.groupId !== null &&
+          (typeof patch.groupId !== 'string' || patch.groupId.length > 128)
+        ) {
+          return deny('L1')
+        }
+        if (
+          patch.model !== undefined &&
+          patch.model !== null &&
+          (typeof patch.model !== 'string' || patch.model.length > 128)
+        ) {
+          return deny('L1')
+        }
+        if (
+          patch.thoughtLevel !== undefined &&
+          patch.thoughtLevel !== null &&
+          (typeof patch.thoughtLevel !== 'string' || patch.thoughtLevel.length > 64)
+        ) {
+          return deny('L1')
+        }
+        if (patch.pinned !== undefined && typeof patch.pinned !== 'boolean') return deny('L1')
+        if (patch.unread !== undefined && typeof patch.unread !== 'boolean') return deny('L1')
+        if (
+          patch.tags !== undefined &&
+          (!Array.isArray(patch.tags) ||
+            patch.tags.length > 50 ||
+            !patch.tags.every((tag) => typeof tag === 'string' && tag.length <= 64))
+        ) {
+          return deny('L1')
+        }
+        if (
+          patch.sortOrder !== undefined &&
+          (typeof patch.sortOrder !== 'number' || !Number.isFinite(patch.sortOrder))
+        ) {
+          return deny('L1')
+        }
+        if (
+          patch.archivedAt !== undefined &&
+          patch.archivedAt !== null &&
+          (typeof patch.archivedAt !== 'number' ||
+            !Number.isFinite(patch.archivedAt) ||
+            patch.archivedAt <= 0)
+        ) {
+          return deny('L1')
+        }
         if (patch.reasoningSummary != null && !reasoningSummaryLevels.has(patch.reasoningSummary)) {
           return deny('L1')
         }
@@ -524,6 +621,92 @@ export class RemotePolicyGuard {
       case 'forceStopSession':
         if (typeof args[0] !== 'string' || !args[0].trim()) return deny('L1')
         break
+      case 'createProjectGroup': {
+        if (
+          !record(input) ||
+          typeof input.name !== 'string' ||
+          !input.name.trim() ||
+          input.name.length > 200 ||
+          (input.color !== undefined && (typeof input.color !== 'string' || input.color.length > 64))
+        ) {
+          return deny('L1')
+        }
+        break
+      }
+      case 'updateProjectGroup': {
+        if (typeof args[0] !== 'string' || !args[0].trim() || args[0].length > 128) return deny('L1')
+        const patch = args[1]
+        if (!record(patch)) return deny('L1')
+        if (patch.name !== undefined && (typeof patch.name !== 'string' || patch.name.length > 200)) {
+          return deny('L1')
+        }
+        if (
+          patch.sortOrder !== undefined &&
+          (typeof patch.sortOrder !== 'number' || !Number.isFinite(patch.sortOrder))
+        ) {
+          return deny('L1')
+        }
+        if (patch.collapsed !== undefined && typeof patch.collapsed !== 'boolean') return deny('L1')
+        break
+      }
+      case 'createSessionGroup': {
+        if (
+          !record(input) ||
+          typeof input.projectId !== 'string' ||
+          !input.projectId.trim() ||
+          input.projectId.length > 128 ||
+          typeof input.name !== 'string' ||
+          !input.name.trim() ||
+          input.name.length > 200
+        ) {
+          return deny('L1')
+        }
+        break
+      }
+      case 'reorderProjectGroups': {
+        if (
+          !Array.isArray(args[0]) ||
+          args[0].length > REMOTE_REORDER_MAX_ITEMS ||
+          !args[0].every((id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)
+        ) {
+          return deny('L1')
+        }
+        break
+      }
+      case 'reorderSessionGroups': {
+        if (
+          typeof args[0] !== 'string' ||
+          !args[0].trim() ||
+          args[0].length > 128 ||
+          !Array.isArray(args[1]) ||
+          args[1].length > REMOTE_REORDER_MAX_ITEMS ||
+          !args[1].every((id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)
+        ) {
+          return deny('L1')
+        }
+        break
+      }
+      case 'reorderProjects':
+      case 'reorderSessions': {
+        if (
+          !Array.isArray(args[0]) ||
+          args[0].length > REMOTE_REORDER_MAX_ITEMS ||
+          !args[0].every(
+            (item) =>
+              record(item) &&
+              typeof item.id === 'string' &&
+              item.id.trim().length > 0 &&
+              item.id.length <= 128 &&
+              (item.groupId === null ||
+                (typeof item.groupId === 'string' && item.groupId.length <= 128)) &&
+              typeof item.sortOrder === 'number' &&
+              Number.isFinite(item.sortOrder)
+          )
+        ) {
+          return deny('L1')
+        }
+        break
+      }
       case 'batchSessions': {
         const rawBatch = args[0]
         if (args.length !== 1 || !record(rawBatch)) return deny('L2')
@@ -552,6 +735,9 @@ export class RemotePolicyGuard {
     const copy = structuredClone(settings)
     copy.svnPath = copy.svnPath ? '[configured]' : null
     copy.externalIde.executablePath = copy.externalIde.executablePath ? '[configured]' : null
+    if ('recentProjects' in copy) {
+      copy.recentProjects = []
+    }
     return copy
   }
 

@@ -55,11 +55,3 @@ export async function safeLstat(targetPath: string): Promise<fs.Stats | null> {
     return null
   }
 }
-
-export async function safeRealpath(targetPath: string): Promise<string | null> {
-  try {
-    return await fs.promises.realpath(targetPath)
-  } catch {
-    return null
-  }
-}

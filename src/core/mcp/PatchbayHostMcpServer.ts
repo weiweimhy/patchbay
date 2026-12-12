@@ -685,7 +685,9 @@ export class PatchbayHostMcpServer {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       totalBytes += buf.length
       if (totalBytes > MAX_BODY_BYTES) {
+        res.setHeader('Connection', 'close')
         this.sendJson(res, 413, { error: 'Payload Too Large' })
+        req.destroy()
         return
       }
       chunks.push(buf)

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import path from 'node:path'
 import { sanitizeApprovalRulesByProject } from '../approval/ApprovalRuleEngine'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
@@ -652,6 +653,12 @@ export class SettingsStore {
       this.cached = merged
       return structuredClone(merged)
     } catch {
+      const corruptBackupPath = `${this.paths.settingsPath}.corrupt-${Date.now()}.bak`
+      try {
+        fs.copyFileSync(this.paths.settingsPath, corruptBackupPath)
+      } catch {
+        // Best-effort quarantine of corrupt user settings before falling back to defaults
+      }
       const defaults = mergeSettings(DEFAULT_SETTINGS)
       this.cached = defaults
       return structuredClone(defaults)
@@ -769,6 +776,19 @@ export class SettingsStore {
   reload(): PatchbaySettings {
     this.cached = null
     return this.get()
+  }
+
+  applyStagedRestoreSettingsIfReady(pendingDbFileName: string): boolean {
+    const pendingDbPath = path.join(this.paths.backupsDir, pendingDbFileName)
+    const pendingSettingsPath = path.join(this.paths.backupsDir, `${pendingDbFileName}.settings.json`)
+    if (fs.existsSync(pendingDbPath) || !fs.existsSync(pendingSettingsPath)) {
+      return false
+    }
+    const raw = fs.readFileSync(pendingSettingsPath, 'utf8')
+    const parsed = JSON.parse(stripUtf8Bom(raw)) as Partial<PatchbaySettings>
+    this.replaceAll(parsed)
+    fs.rmSync(pendingSettingsPath, { force: true })
+    return true
   }
 
   private writeAtomic(data: PatchbaySettings): void {

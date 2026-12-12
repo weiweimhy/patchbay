@@ -203,23 +203,6 @@ export function parseAgyUsageJson(stdout: string): RateLimitInfo | null {
   }
 }
 
-async function defaultAgyQuotaRunner(
-  command: string,
-  args: string[],
-  timeoutMs = DEFAULT_TIMEOUT_MS
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const res = await runBoundedCommand(command, args, {
-    timeoutMs,
-    maxStdoutBytes: MAX_QUOTA_STDOUT_BYTES,
-    maxStderrBytes: MAX_QUOTA_STDERR_BYTES
-  })
-  return {
-    stdout: res.stdout,
-    stderr: res.stderr,
-    exitCode: res.exitCode
-  }
-}
-
 export interface AgyQuotaServiceOptions {
   runner?: ProbeCommandRunner
   cacheTtlMs?: number
@@ -245,12 +228,49 @@ export class AgyQuotaService {
   private inFlight: Promise<QuotaFetchResult | null> | null = null
   private inFlightForced = false
   private probeSeq = 0
+  private readonly activeControllers = new Set<AbortController>()
+  private disposed = false
 
   constructor(options: AgyQuotaServiceOptions = {}) {
-    this.runner = options.runner ?? defaultAgyQuotaRunner
+    this.runner = options.runner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.now = options.now ?? (() => Date.now())
+  }
+
+  private async runTrackedCommand(
+    command: string,
+    args: string[],
+    timeoutMs?: number
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    if (this.disposed) {
+      return { stdout: '', stderr: 'AgyQuotaService is disposed', exitCode: 1 }
+    }
+    const ac = new AbortController()
+    this.activeControllers.add(ac)
+    try {
+      const res = await runBoundedCommand(command, args, {
+        timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        maxStdoutBytes: MAX_QUOTA_STDOUT_BYTES,
+        maxStderrBytes: MAX_QUOTA_STDERR_BYTES,
+        signal: ac.signal
+      })
+      return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
+    } finally {
+      this.activeControllers.delete(ac)
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const ac of this.activeControllers) {
+      ac.abort()
+    }
+    this.activeControllers.clear()
+  }
+
+  disposeSync(): void {
+    this.dispose()
   }
 
   getCached(): RateLimitInfo | null {

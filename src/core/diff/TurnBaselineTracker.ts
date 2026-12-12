@@ -652,12 +652,14 @@ export class TurnBaselineTracker {
             forceReadOnly
           })
         }
-        for (const [file, stat] of current) {
-          if (origin.files.get(file) !== stat) recordNonVcs(file, true)
-        }
-        for (const [file, stat] of origin.files) {
-          if (stat !== 'special' && !current.has(file)) recordNonVcs(file, false)
-        }
+        this.baselines.runInTransaction(() => {
+          for (const [file, stat] of current) {
+            if (origin.files.get(file) !== stat) recordNonVcs(file, true)
+          }
+          for (const [file, stat] of origin.files) {
+            if (stat !== 'special' && !current.has(file)) recordNonVcs(file, false)
+          }
+        })
         return
       }
     }
@@ -682,16 +684,35 @@ export class TurnBaselineTracker {
     if (scope === 'none') return
     const { project } = origin
     const changed = new Set<string>()
+    const pendingWrites: Array<{
+      file: string
+      bytes: Buffer | null | undefined
+      statusOverride?: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>
+      forceReadOnly?: boolean
+    }> = []
     const record = (
       file: string,
       bytes: Buffer | null | undefined,
       statusOverride?: Extract<DiffBaselineRecord['status'], 'modified' | 'added' | 'deleted'>,
       forceReadOnly = false
     ) => {
-      this.writeTurnBaseline(id, origin, file, bytes, { statusOverride, forceReadOnly })
+      pendingWrites.push({ file, bytes, statusOverride, forceReadOnly })
+    }
+    const flushPendingWrites = () => {
+      if (pendingWrites.length === 0 || this.origins.get(id) !== origin) return
+      this.baselines.runInTransaction(() => {
+        for (const item of pendingWrites) {
+          this.writeTurnBaseline(id, origin, item.file, item.bytes, {
+            statusOverride: item.statusOverride,
+            forceReadOnly: item.forceReadOnly
+          })
+        }
+      })
+      pendingWrites.length = 0
     }
 
-    if (project.vcsType === 'none') {
+    try {
+      if (project.vcsType === 'none') {
       const current = await inventoryAsync(project, this.privateRoot, () => this.origins.get(id) !== origin)
       if (this.origins.get(id) !== origin) return
       for (const [file, stat] of current.files) {
@@ -915,6 +936,9 @@ export class TurnBaselineTracker {
       } else {
         record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
       }
+    }
+    } finally {
+      flushPendingWrites()
     }
   }
 

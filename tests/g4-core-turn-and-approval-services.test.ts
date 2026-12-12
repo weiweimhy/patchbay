@@ -173,9 +173,7 @@ describe('G4.1 PatchbayCore collaborator split (TurnExecutionService & ApprovalP
     })
 
     const promptTask = core.sendPrompt({ sessionId: sess.id, text: 'run test' })
-    await new Promise((r) => setTimeout(r, 25))
-
-    expect(core.getSessionRuntime(sess.id).pendingApprovals).toHaveLength(1)
+    await vi.waitFor(() => expect(core.getSessionRuntime(sess.id).pendingApprovals).toHaveLength(1))
     expect(core.getActiveTaskSummary()).toEqual({
       runningCount: 0,
       waitingApprovalCount: 1,
@@ -269,11 +267,13 @@ describe('G4.1 PatchbayCore collaborator split (TurnExecutionService & ApprovalP
       { sessionId: sess.id, text: 'check status' },
       { isRemoteTriggered: true, forceApproval: true }
     )
-    await new Promise((r) => setTimeout(r, 25))
+    await vi.waitFor(
+      () => expect(core.getSessionRuntime(sess.id).pendingApprovals).toHaveLength(1),
+      { timeout: 5000 }
+    )
 
     // Even in turbo mode with matching whitelist rule, remote-triggered turn MUST wait for explicit approval
     expect(scripted.approvals).toHaveLength(0)
-    expect(core.getSessionRuntime(sess.id).pendingApprovals).toHaveLength(1)
     expect(core.getActiveTurnPolicyContext(sess.id).forceApproval).toBe(true)
 
     await core.respondApprovalFromRemote(

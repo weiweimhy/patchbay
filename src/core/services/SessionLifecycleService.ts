@@ -634,7 +634,7 @@ export class SessionLifecycleService {
         targetEngine,
         resolved.model
       )
-      this.deps.messageStore.writeMeta(updated)
+      await this.deps.messageStore.writeMetaAsync(updated)
       return this.hydrateSessionMeta(updated)
     } finally {
       this.switchingEngineSessions.delete(sessionId)
@@ -793,7 +793,8 @@ export class SessionLifecycleService {
       this.deps.repo.deleteSession(id)
       this.deps.diffCoordinator.clearSessionArtifacts(id)
       this.deps.sessionSearch.invalidateSession(id)
-      fs.rmSync(this.deps.paths.sessionMessagesPath(id), { force: true })
+      await this.deps.messageStore.flushSession(id)
+      await fs.promises.rm(this.deps.paths.sessionDir(id), { recursive: true, force: true })
       this.deps.clearSessionModelCache(id)
       this.deps.clearSessionRateLimitCache(id)
     } finally {

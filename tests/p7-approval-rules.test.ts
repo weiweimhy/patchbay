@@ -696,19 +696,22 @@ describe('P7.5 SettingsStore, PatchbayCore auto-allow/audit & RemotePolicyGuard'
     // Read-only mode STILL denies even if whitelist matches
     await core.setSessionMode(session.id, 'read-only')
     const roTurn = core.sendPrompt({ sessionId: session.id, text: 'readonly check' })
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(adapter.hasActiveTurn(session.id)).toBe(true), { timeout: 5000 })
     adapter.emitApproval(session.id, {
       requestId: 'req-ro-deny',
       kind: 'command',
       summary: 'npm run test:run',
       rawPayload: { command: 'npm run test:run' }
     })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(adapter.approvalResponses.at(-1)).toEqual({
-      sessionId: session.id,
-      requestId: 'req-ro-deny',
-      decision: 'deny'
-    })
+    await vi.waitFor(
+      () =>
+        expect(adapter.approvalResponses.at(-1)).toEqual({
+          sessionId: session.id,
+          requestId: 'req-ro-deny',
+          decision: 'deny'
+        }),
+      { timeout: 5000 }
+    )
     adapter.completeTurn(session.id)
     await roTurn
 

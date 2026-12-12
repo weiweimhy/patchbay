@@ -211,12 +211,34 @@ export class CodexQuotaService {
   private inFlight: Promise<QuotaFetchResult | null> | null = null
   private inFlightForced = false
   private probeSeq = 0
+  private readonly activeClients = new Set<JsonRpcStdioClient>()
+  private disposed = false
 
   constructor(options: CodexQuotaServiceOptions = {}) {
     this.clientOptions = options.clientOptions
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.now = options.now ?? (() => Date.now())
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    const clients = [...this.activeClients]
+    this.activeClients.clear()
+    await Promise.allSettled(clients.map((client) => client.kill().catch(() => {})))
+  }
+
+  disposeSync(): void {
+    this.disposed = true
+    const clients = [...this.activeClients]
+    this.activeClients.clear()
+    for (const client of clients) {
+      try {
+        client.killSync()
+      } catch {
+        // ignore emergency teardown errors
+      }
+    }
   }
 
   getCached(): RateLimitInfo | null {
@@ -284,6 +306,7 @@ export class CodexQuotaService {
   }
 
   private async probeOnce(): Promise<RateLimitInfo | null> {
+    if (this.disposed) return null
     const client = new JsonRpcStdioClient(
       'codex',
       ['app-server'],
@@ -298,8 +321,10 @@ export class CodexQuotaService {
       this.clientOptions
     )
 
-    await client.startAsync()
+    this.activeClients.add(client)
     try {
+      await client.startAsync()
+      if (this.disposed) return null
       // Invariant #4: Always pin capabilities.experimentalApi = false
       const initParams: InitializeParams = {
         clientInfo: {
@@ -320,6 +345,7 @@ export class CodexQuotaService {
       const res = await client.request('account/rateLimits/read', params, this.timeoutMs)
       return parseCodexRateLimitsPayload(res)
     } finally {
+      this.activeClients.delete(client)
       await client.kill().catch(() => {})
     }
   }

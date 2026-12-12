@@ -38,6 +38,25 @@ export class BaselineManager {
     return path.join(this.paths.sessionBaselinesDir(sessionId), `${hash}.blob`)
   }
 
+  private writeBlobAtomicSync(blobPath: string, data: Buffer | string): void {
+    const tmpPath = `${blobPath}.${process.pid}.${crypto.randomUUID()}.tmp`
+    try {
+      if (typeof data === 'string') {
+        fs.writeFileSync(tmpPath, data, { encoding: 'utf8', flag: 'wx' })
+      } else {
+        fs.writeFileSync(tmpPath, data, { flag: 'wx' })
+      }
+      fs.renameSync(tmpPath, blobPath)
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true })
+      } catch {
+        // ignore temp cleanup errors
+      }
+      throw err
+    }
+  }
+
   /**
    * Capture original file snapshot into %APPDATA%\patchbay\sessions\<id>\baselines\
    * if not already captured for this session. NEVER writes into user project workspace.
@@ -53,7 +72,7 @@ export class BaselineManager {
     if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
       const buf = fs.readFileSync(absPath)
       const blobPath = this.blobPathFor(sessionId, normalized)
-      fs.writeFileSync(blobPath, buf)
+      this.writeBlobAtomicSync(blobPath, buf)
       this.recordObservedDiskContent(sessionId, normalized, buf)
       return this.repo.upsertDiffBaseline({
         sessionId,
@@ -88,17 +107,18 @@ export class BaselineManager {
     const blobPath = this.blobPathFor(sessionId, normalized)
 
     if (content === null) {
-      if (fs.existsSync(blobPath)) fs.unlinkSync(blobPath)
-      return this.repo.upsertDiffBaseline({
+      const record = this.repo.upsertDiffBaseline({
         sessionId,
         relPath: normalized,
         baselineBlobPath: null,
         status,
         updatedAt: Date.now()
       })
+      fs.rmSync(blobPath, { force: true })
+      return record
     }
 
-    fs.writeFileSync(blobPath, content, 'utf8')
+    this.writeBlobAtomicSync(blobPath, content)
     return this.repo.upsertDiffBaseline({
       sessionId,
       relPath: normalized,
@@ -123,6 +143,17 @@ export class BaselineManager {
     const record = this.repo.getDiffBaseline(sessionId, rel)
     if (record?.baselineBlobPath) {
       const stat = fs.statSync(record.baselineBlobPath, { throwIfNoEntry: false })
+      if (stat?.isFile()) return { size: stat.size, state: 'snapshot' }
+    } else if (record && ['added', 'reverted', 'accepted'].includes(record.status)) {
+      return { size: 0, state: 'confirmed-new' }
+    }
+    return { size: 0, state: 'unavailable' }
+  }
+
+  async baselineInfoAsync(sessionId: string, rel: string): Promise<{ size: number; state: DiffBaselineState }> {
+    const record = this.repo.getDiffBaseline(sessionId, rel)
+    if (record?.baselineBlobPath) {
+      const stat = await fs.promises.stat(record.baselineBlobPath).catch(() => null)
       if (stat?.isFile()) return { size: stat.size, state: 'snapshot' }
     } else if (record && ['added', 'reverted', 'accepted'].includes(record.status)) {
       return { size: 0, state: 'confirmed-new' }
@@ -176,8 +207,62 @@ export class BaselineManager {
     }
   }
 
+  async readBaselineAsync(sessionId: string, relPath: string): Promise<BaselineSnapshot | null> {
+    const normalized = normalizeRelPath(relPath)
+    const record = this.repo.getDiffBaseline(sessionId, normalized)
+    if (!record) return null
+
+    if (record.baselineBlobPath) {
+      let rawBytes: Buffer | null = null
+      try {
+        rawBytes = await fs.promises.readFile(record.baselineBlobPath)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
+      }
+      if (rawBytes !== null) {
+        const decoded = decodeTextBuffer(rawBytes)
+        return {
+          record,
+          state: 'snapshot',
+          exists: true,
+          content: decoded.isBinary ? '' : decoded.content,
+          rawBytes
+        }
+      }
+      return {
+        record,
+        state: 'unavailable',
+        exists: false,
+        content: '',
+        rawBytes: null
+      }
+    }
+
+    if (['added', 'reverted', 'accepted'].includes(record.status)) {
+      return {
+        record,
+        state: 'confirmed-new',
+        exists: false,
+        content: '',
+        rawBytes: null
+      }
+    }
+
+    return {
+      record,
+      state: 'unavailable',
+      exists: false,
+      content: '',
+      rawBytes: null
+    }
+  }
+
   listBaselines(sessionId: string): DiffBaselineRecord[] {
     return this.repo.listDiffBaselines(sessionId)
+  }
+
+  runInTransaction<T>(fn: () => T): T {
+    return this.repo.runInTransaction(fn)
   }
 
   backupFileToSessionTrash(sessionId: string, projectRoot: string, relPath: string): string | null {
@@ -250,17 +335,18 @@ export class BaselineManager {
     const blobPath = this.blobPathFor(sessionId, normalized)
 
     if (bytes === null) {
-      if (fs.existsSync(blobPath)) fs.unlinkSync(blobPath)
-      return this.repo.upsertDiffBaseline({
+      const record = this.repo.upsertDiffBaseline({
         sessionId,
         relPath: normalized,
         baselineBlobPath: null,
         status,
         updatedAt: Date.now()
       })
+      fs.rmSync(blobPath, { force: true })
+      return record
     }
 
-    fs.writeFileSync(blobPath, bytes)
+    this.writeBlobAtomicSync(blobPath, bytes)
     return this.repo.upsertDiffBaseline({
       sessionId,
       relPath: normalized,

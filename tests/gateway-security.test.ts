@@ -487,4 +487,106 @@ describe('P4.1 host security boundaries', () => {
       code: 'REMOTE_POLICY_DENIED'
     })
   })
+
+  it('T8: counts revoked token attempts toward rate-limiting, handles CORS preflight, and blocks pipelined auth frames', async () => {
+    let now = 3_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const core = host()
+    core.updateSettings({
+      remoteGateway: {
+        ...DEFAULT_REMOTE_GATEWAY,
+        publicBaseUrl: 'https://tunnel.test/path',
+        maxActiveConnections: 6
+      }
+    })
+    const port = await start(core)
+    const { deviceId, token } = await pair(core, port)
+    core.revokePairedDevice(deviceId)
+
+    // Repeated revoked-token probes must hit rate limit just like invalid tokens
+    for (let i = 0; i < 8; i++) {
+      const c = openClient(port)
+      await c.opened
+      expect(await c.roundTrip({ type: 'auth.hello', clientKind: 'mobile-pwa', token })).toMatchObject({
+        type: 'auth.err',
+        code: 'REVOKED'
+      })
+      await c.closed
+    }
+    const locked = openClient(port)
+    await locked.opened
+    expect(await locked.roundTrip({ type: 'auth.hello', clientKind: 'mobile-pwa', token })).toMatchObject({
+      type: 'auth.err',
+      code: 'CONNECTION_LIMIT'
+    })
+    expect((await locked.closed)[0]).toBe(4008)
+
+    // CORS preflight succeeds cleanly for allowed Origin and rejects foreign Origin
+    const allowedPreflight = await request(port, '/api/pair/exchange', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://tunnel.test' }
+    })
+    expect(allowedPreflight.status).toBe(204)
+    expect(allowedPreflight.headers['access-control-allow-origin']).toBe('https://tunnel.test')
+    expect(allowedPreflight.headers['access-control-allow-methods']).toContain('POST')
+
+    const deniedPreflight = await request(port, '/api/pair/exchange', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example' }
+    })
+    expect(deniedPreflight.status).toBe(403)
+
+    // Duplicate auth.hello frame after initial authentication is rejected with 1008 Invalid frame
+    now += 31_000
+    const { token: freshToken } = await pair(core, port)
+    const dupAuthClient = await login(port, freshToken)
+    dupAuthClient.send({ type: 'auth.hello', clientKind: 'mobile-pwa', token: freshToken })
+    expect((await dupAuthClient.closed)[0]).toBe(1008)
+  })
+
+  it('S1-2: serves strict CSP headers on static assets, blocks escaped static files, and validates remote VCS/session bounds', async () => {
+    const staticDir = temp()
+    fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><html><body>pwa</body></html>')
+    const core = host({ gatewayStaticDir: staticDir })
+    const port = await start(core)
+
+    const rootRes = await request(port, '/')
+    expect(rootRes.status).toBe(200)
+    const csp = String(rootRes.headers['content-security-policy'] ?? '')
+    expect(csp).toContain("script-src 'self'")
+    expect(csp).toContain("object-src 'none'")
+    expect(csp).toContain("frame-ancestors 'none'")
+
+    // Malformed publicBaseUrl never throws synchronously inside requestError
+    core.updateSettings({
+      remoteGateway: { ...DEFAULT_REMOTE_GATEWAY, publicBaseUrl: 'not-a-valid-url' }
+    })
+    const badOriginRes = await request(port, '/api/health', {
+      headers: { Origin: 'https://evil.example' }
+    })
+    expect(badOriginRes.status).toBe(403)
+
+    // RemotePolicyGuard validates getVcsLog, updateSession, and strips recentProjects from settings
+    const settings = {
+      ...core.getSettings(),
+      svnPath: 'C:\\svn\\svn.exe',
+      recentProjects: [{ id: 'p1', name: 'SecretProj', rootPath: 'C:\\Users\\secret\\repo', lastOpenedAt: Date.now() }]
+    }
+    const redacted = core.remotePolicy.redactSettings(settings)
+    expect(redacted.recentProjects).toEqual([])
+    expect(redacted.svnPath).toBe('[configured]')
+
+    expect(
+      core.remotePolicy.evaluateRpc('getVcsLog', ['p1', { limit: 9999 }], DEFAULT_REMOTE_GATEWAY, 'mobile-pwa').allowed
+    ).toBe(false)
+    expect(
+      core.remotePolicy.evaluateRpc('getVcsLog', ['p1', { limit: 50, offset: 0 }], DEFAULT_REMOTE_GATEWAY, 'mobile-pwa').allowed
+    ).toBe(true)
+    expect(
+      core.remotePolicy.evaluateRpc('updateSession', ['s1', { tags: new Array(60).fill('t') }], DEFAULT_REMOTE_GATEWAY, 'mobile-pwa').allowed
+    ).toBe(false)
+    expect(
+      core.remotePolicy.evaluateRpc('updateSession', ['s1', { title: 'Valid title' }], DEFAULT_REMOTE_GATEWAY, 'mobile-pwa').allowed
+    ).toBe(true)
+  })
 })

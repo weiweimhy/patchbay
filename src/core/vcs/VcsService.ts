@@ -17,6 +17,7 @@ import {
   trashBaseName
 } from '../files/FileTreeService'
 import type { PatchbayPaths } from '../paths'
+import { WorkspaceFileLock } from '../utils/WorkspaceFileLock'
 import { GitProvider, isGitRepo } from './GitProvider'
 import { SvnProvider, isSvnRepo } from './SvnProvider'
 import type { IVcsProvider } from './types'
@@ -38,18 +39,29 @@ function fingerprint(file: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 }
 
+async function fingerprintAsync(file: string): Promise<string> {
+  const stat = await fs.promises.lstat(file).catch(() => undefined)
+  if (!stat) return 'MISSING'
+  if (stat.isSymbolicLink()) return 'SYMLINK:' + (await fs.promises.readlink(file))
+  if (!stat.isFile()) return 'NON_FILE'
+  return crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex')
+}
+
 export class VcsService {
   private readonly git: GitProvider
   private readonly svn: SvnProvider
+  private readonly fileLock: WorkspaceFileLock
 
   constructor(
     private readonly paths: PatchbayPaths,
     private readonly settings: SettingsStore,
     gitProvider?: GitProvider,
-    svnProvider?: SvnProvider
+    svnProvider?: SvnProvider,
+    fileLock?: WorkspaceFileLock
   ) {
     this.git = gitProvider ?? new GitProvider()
     this.svn = svnProvider ?? new SvnProvider(() => this.settings.get().svnPath || 'svn')
+    this.fileLock = fileLock ?? new WorkspaceFileLock()
   }
 
   detectKind(repoPath: string): VcsKind {
@@ -59,7 +71,8 @@ export class VcsService {
   }
 
   getProvider(repoPath: string, hint?: VcsKind): IVcsProvider | null {
-    const kind = hint && hint !== 'none' ? hint : this.detectKind(repoPath)
+    if (hint === 'none') return null
+    const kind = hint ?? this.detectKind(repoPath)
     if (kind === 'git') return this.git
     if (kind === 'svn') return this.svn
     return null
@@ -135,85 +148,94 @@ export class VcsService {
       throw new Error('Current project is not a Git or SVN repository')
     }
 
-    const trashDir = sessionId
-      ? this.paths.sessionTrashDir(sessionId)
-      : path.join(this.paths.sessionsDir, '_vcs_trash')
-    resolveSafeProjectPath(this.paths.sessionsDir, trashDir)
-    fs.mkdirSync(trashDir, { recursive: true })
-    const statuses = await provider.getStatus(repoPath)
-    const prepared = []
-    const seen = new Set<string>()
-    for (const rawRel of relPaths) {
-      const { absPath, relPath } = resolveProjectFile(repoPath, rawRel)
-      if (seen.has(relPath)) continue
-      seen.add(relPath)
-      const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
-      if (stat && !stat.isFile()) throw new Error(`安全护栏拒绝 Discard 目录或链接：${relPath}`)
-      const caseCheck = inspectExactDiskPathCase(repoPath, relPath)
-      if (caseCheck.caseMismatch) {
-        throw new Error(
-          `检测到磁盘路径大小写变更（目标「${relPath}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止安全 Discard 以防误删仅改大小写的同名文件。`
-        )
-      }
-      const entry = statuses.find(s => s.relPath === relPath)
-      if (!entry || entry.discardBlocked || entry.origPath || entry.status === 'conflicted') {
-        throw new Error(`无法确认状态或无损恢复此项，已停止 Discard：${relPath}`)
-      }
-      const isRealGit = provider.kind === 'git' && isGitRepo(repoPath)
-      if (isRealGit && entry.status !== 'untracked') {
-        const headMode = await this.git.headEntryMode(repoPath, relPath)
-        if (headMode && headMode !== '100644' && headMode !== '100755') {
-          throw new Error(`HEAD 中该路径为符号链接或特殊条目（${headMode}），无法无损回撤：${relPath}`)
+    const normalizedTargets = [...new Set(relPaths.map((raw) => resolveProjectFile(repoPath, raw).relPath))]
+    return this.fileLock.withFilesLock(repoPath, normalizedTargets, async () => {
+      const trashDir = sessionId
+        ? this.paths.sessionTrashDir(sessionId)
+        : path.join(this.paths.sessionsDir, '_vcs_trash')
+      resolveSafeProjectPath(this.paths.sessionsDir, trashDir)
+      await fs.promises.mkdir(trashDir, { recursive: true })
+      const statuses = await provider.getStatus(repoPath)
+      const prepared = []
+      const seen = new Set<string>()
+      const realRepoPath = await fs.promises.realpath(repoPath)
+      for (const rawRel of relPaths) {
+        const { absPath, relPath } = resolveProjectFile(repoPath, rawRel)
+        if (seen.has(relPath)) continue
+        seen.add(relPath)
+        const stat = await fs.promises.lstat(absPath).catch(() => undefined)
+        if (stat && !stat.isFile()) throw new Error(`安全护栏拒绝 Discard 目录或链接：${relPath}`)
+        const caseCheck = inspectExactDiskPathCase(repoPath, relPath)
+        if (caseCheck.caseMismatch) {
+          throw new Error(
+            `检测到磁盘路径大小写变更（目标「${relPath}」，磁盘实际为「${caseCheck.actualRelPath}」），已阻止安全 Discard 以防误删仅改大小写的同名文件。`
+          )
         }
-      }
-      const backupId = crypto.randomUUID()
-      const trashPath = path.join(trashDir, `${backupId.replaceAll('-', '').slice(0, 16)}-${trashBaseName(relPath)}`)
-      const meta: DiscardMetadata = { repo: fs.realpathSync(repoPath), rel: relPath, existed: !!stat, afterDiskSha256: null }
-      if (stat) fs.copyFileSync(absPath, trashPath, fs.constants.COPYFILE_EXCL)
-      else fs.writeFileSync(trashPath, JSON.stringify({ existed: false }), { flag: 'wx' })
-      const beforeIndex = isRealGit ? await this.git.indexSignature(repoPath, relPath) : undefined
-      if (isRealGit && entry.staged) meta.indexMode = await this.git.backupIndex(repoPath, relPath, trashPath + '.index')
-      fs.writeFileSync(trashPath + '.meta.json', JSON.stringify(meta), { flag: 'wx' })
-      prepared.push({ absPath, meta, staged: Boolean(entry.staged), isRealGit, beforeIndex, result: { relPath, trashPath, backupId, restored: true } })
-    }
-    const attempted: typeof prepared = []
-    try {
-      for (const item of prepared) {
-        const { relPath, trashPath } = item.result
-        if (fingerprint(item.absPath) !== (item.meta.existed ? fingerprint(trashPath) : 'MISSING')) {
-          throw new Error(`备份后文件已变化：${relPath}`)
+        const entry = statuses.find(s => s.relPath === relPath)
+        if (!entry || entry.discardBlocked || entry.origPath || entry.status === 'conflicted') {
+          throw new Error(`无法确认状态或无损恢复此项，已停止 Discard：${relPath}`)
         }
-        if (item.isRealGit && item.beforeIndex !== undefined) {
-          const curIndex = await this.git.indexSignature(repoPath, relPath)
-          if (curIndex !== item.beforeIndex) {
-            throw new Error(`备份后暂存区已变化，已停止 Discard：${relPath}`)
+        const isRealGit = provider.kind === 'git' && isGitRepo(repoPath)
+        if (isRealGit && entry.status !== 'untracked') {
+          const headMode = await this.git.headEntryMode(repoPath, relPath)
+          if (headMode && headMode !== '100644' && headMode !== '100755') {
+            throw new Error(`HEAD 中该路径为符号链接或特殊条目（${headMode}），无法无损回撤：${relPath}`)
           }
         }
-        attempted.push(item)
-        try {
-          if (provider === this.git && item.isRealGit && !item.staged) {
-            await this.git.revertFile(repoPath, relPath, { worktreeOnly: true })
-          } else {
-            await provider.revertFile(repoPath, relPath)
+        const backupId = crypto.randomUUID()
+        const trashPath = path.join(trashDir, `${backupId.replaceAll('-', '').slice(0, 16)}-${trashBaseName(relPath)}`)
+        const meta: DiscardMetadata = { repo: realRepoPath, rel: relPath, existed: !!stat, afterDiskSha256: null }
+        if (stat) await fs.promises.copyFile(absPath, trashPath, fs.constants.COPYFILE_EXCL)
+        else await fs.promises.writeFile(trashPath, JSON.stringify({ existed: false }), { flag: 'wx' })
+        const beforeIndex = isRealGit ? await this.git.indexSignature(repoPath, relPath) : undefined
+        if (isRealGit && entry.staged) meta.indexMode = await this.git.backupIndex(repoPath, relPath, trashPath + '.index')
+        await fs.promises.writeFile(trashPath + '.meta.json', JSON.stringify(meta), { flag: 'wx' })
+        prepared.push({ absPath, meta, staged: Boolean(entry.staged), isRealGit, beforeIndex, result: { relPath, trashPath, backupId, restored: true } })
+      }
+      const attempted: typeof prepared = []
+      try {
+        for (const item of prepared) {
+          const { relPath, trashPath } = item.result
+          if ((await fingerprintAsync(item.absPath)) !== (item.meta.existed ? await fingerprintAsync(trashPath) : 'MISSING')) {
+            throw new Error(`备份后文件已变化：${relPath}`)
           }
-        } finally {
-          if (item.meta.indexMode !== undefined) item.meta.afterIndex = await this.git.indexSignature(repoPath, relPath)
-          item.meta.afterDiskSha256 = fingerprint(item.absPath)
-          fs.writeFileSync(trashPath + '.meta.json', JSON.stringify(item.meta))
+          if (item.isRealGit && item.beforeIndex !== undefined) {
+            const curIndex = await this.git.indexSignature(repoPath, relPath)
+            if (curIndex !== item.beforeIndex) {
+              throw new Error(`备份后暂存区已变化，已停止 Discard：${relPath}`)
+            }
+          }
+          attempted.push(item)
+          try {
+            if (provider === this.git && item.isRealGit && !item.staged) {
+              await this.git.revertFile(repoPath, relPath, { worktreeOnly: true })
+            } else {
+              await provider.revertFile(repoPath, relPath)
+            }
+          } finally {
+            if (item.meta.indexMode !== undefined) item.meta.afterIndex = await this.git.indexSignature(repoPath, relPath)
+            item.meta.afterDiskSha256 = await fingerprintAsync(item.absPath)
+            await fs.promises.writeFile(trashPath + '.meta.json', JSON.stringify(item.meta))
+          }
         }
+        return prepared.map(item => item.result)
+      } catch (err) {
+        const backups: VcsDiscardResult[] = []
+        for (const { result } of attempted.reverse()) {
+          try { await this.restoreFromTrash(repoPath, result.relPath, result.trashPath, { skipLock: true }) }
+          catch { backups.push(result) }
+        }
+        throw Object.assign(new Error(`${String(err)}；${backups.length ? '部分回滚失败，仍可 Undo：' + backups.map(b => b.relPath).join('、') : '已全部回滚'}`), { backups })
       }
-      return prepared.map(item => item.result)
-    } catch (err) {
-      const backups: VcsDiscardResult[] = []
-      for (const { result } of attempted.reverse()) {
-        try { await this.restoreFromTrash(repoPath, result.relPath, result.trashPath) }
-        catch { backups.push(result) }
-      }
-      throw Object.assign(new Error(`${String(err)}；${backups.length ? '部分回滚失败，仍可 Undo：' + backups.map(b => b.relPath).join('、') : '已全部回滚'}`), { backups })
-    }
+    })
   }
 
-  restoreFromTrash(repoPath: string, relPath: string, trashPath: string): void | Promise<void> {
+  restoreFromTrash(
+    repoPath: string,
+    relPath: string,
+    trashPath: string,
+    opts?: { skipLock?: boolean }
+  ): void | Promise<void> {
     const resolvedTrash = path.resolve(trashPath)
     if (!fs.existsSync(resolvedTrash) || !fs.statSync(resolvedTrash).isFile()) {
       throw new Error('Trash backup file not found')
@@ -243,18 +265,6 @@ export class VcsService {
     }
     assertExactCase()
     const manifest = realTrash + '.meta.json'
-    const restoreDisk = (existed: boolean) => {
-      assertExactCase()
-      const targetStat = fs.lstatSync(targetAbs, { throwIfNoEntry: false })
-      if (targetStat?.isSymbolicLink()) {
-        fs.unlinkSync(targetAbs)
-      } else if (targetStat && !targetStat.isFile()) {
-        throw new Error('目标路径不是普通文件，拒绝覆盖。')
-      }
-      if (!existed) { fs.rmSync(targetAbs, { force: true }); return }
-      fs.mkdirSync(path.dirname(targetAbs), { recursive: true })
-      fs.copyFileSync(realTrash, targetAbs)
-    }
     if (!fs.existsSync(manifest) || /\.(meta\.json|index)$/.test(realTrash)) {
       throw new Error('缺少有效回收元数据，已拒绝恢复。')
     }
@@ -273,22 +283,50 @@ export class VcsService {
     }
     const meta = rawMeta as DiscardMetadata
     if (meta.repo !== fs.realpathSync(repoPath) || meta.rel !== rel) throw new Error('回收备份不属于此项目文件')
-    const check = () => {
-      if (fingerprint(targetAbs) !== meta.afterDiskSha256) throw new Error('Discard 后磁盘文件已改变，拒绝覆盖外部编辑。')
+
+    const checkDiskSync = () => {
+      if (fingerprint(targetAbs) !== meta.afterDiskSha256) {
+        throw new Error('Discard 后磁盘文件已改变，拒绝覆盖外部编辑。')
+      }
     }
-    check()
-    if (meta.indexMode !== undefined) {
-      const index = resolveSafeProjectPath(path.dirname(realTrash), realTrash + '.index')
-      const mode = meta.indexMode
-      return this.git.indexSignature(repoPath, rel).then(async signature => {
+    // Fail fast synchronously if disk already diverged before awaiting lock/git index work
+    checkDiskSync()
+
+    const runRestore = async (): Promise<void> => {
+      const restoreDisk = async (existed: boolean) => {
+        assertExactCase()
+        const targetStat = await fs.promises.lstat(targetAbs).catch(() => undefined)
+        if (targetStat?.isSymbolicLink()) {
+          await fs.promises.unlink(targetAbs)
+        } else if (targetStat && !targetStat.isFile()) {
+          throw new Error('目标路径不是普通文件，拒绝覆盖。')
+        }
+        if (!existed) {
+          await fs.promises.rm(targetAbs, { force: true })
+          return
+        }
+        await fs.promises.mkdir(path.dirname(targetAbs), { recursive: true })
+        await fs.promises.copyFile(realTrash, targetAbs)
+      }
+      checkDiskSync()
+      if (meta.indexMode !== undefined) {
+        const index = resolveSafeProjectPath(path.dirname(realTrash), realTrash + '.index')
+        const mode = meta.indexMode
+        const signature = await this.git.indexSignature(repoPath, rel)
         if (meta.afterIndex !== undefined && signature !== meta.afterIndex) throw new Error('Discard 后暂存区已改变，拒绝覆盖外部编辑。')
-        check()
+        checkDiskSync()
         await this.git.restoreIndex(repoPath, rel, index, mode)
-        check()
-        restoreDisk(meta.existed)
-      })
+        checkDiskSync()
+        await restoreDisk(meta.existed)
+        return
+      }
+      await restoreDisk(meta.existed)
     }
-    restoreDisk(meta.existed)
+
+    if (opts?.skipLock) {
+      return runRestore()
+    }
+    return this.fileLock.withFileLock(repoPath, rel, runRestore)
   }
 
   async commit(

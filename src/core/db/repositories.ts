@@ -183,7 +183,18 @@ function mapGlobalPlugin(row: GlobalPluginRow): GlobalPlugin {
 }
 
 export class PatchbayRepository {
+  private readonly stmtCache = new Map<string, Database.Statement>()
+
   constructor(private readonly db: Database.Database) {}
+
+  private stmt(sql: string): Database.Statement {
+    let cached = this.stmtCache.get(sql)
+    if (!cached) {
+      cached = this.db.prepare(sql)
+      this.stmtCache.set(sql, cached)
+    }
+    return cached
+  }
 
   // ---------------- Project Groups (single-layer) ----------------
 
@@ -195,7 +206,7 @@ export class PatchbayRepository {
   }
 
   getProjectGroup(id: string): ProjectGroup | null {
-    const row = this.db.prepare('SELECT * FROM project_groups WHERE id = ?').get(id) as
+    const row = this.stmt('SELECT * FROM project_groups WHERE id = ?').get(id) as
       | ProjectGroupRow
       | undefined
     return row ? mapProjectGroup(row) : null
@@ -209,7 +220,7 @@ export class PatchbayRepository {
         .prepare('SELECT MIN(sort_order) as m FROM project_groups')
         .get() as { m: number | null }
       if (row.m !== null && row.m <= 0) {
-        this.db.prepare('UPDATE project_groups SET sort_order = sort_order + ?').run(1 - row.m)
+        this.stmt('UPDATE project_groups SET sort_order = sort_order + ?').run(1 - row.m)
       }
       this.db
         .prepare(
@@ -246,11 +257,11 @@ export class PatchbayRepository {
 
   deleteProjectGroup(id: string): void {
     // ON DELETE SET NULL automatically moves member projects back to ungrouped
-    this.db.prepare('DELETE FROM project_groups WHERE id = ?').run(id)
+    this.stmt('DELETE FROM project_groups WHERE id = ?').run(id)
   }
 
   reorderProjectGroups(orderedIds: string[]): void {
-    const stmt = this.db.prepare('UPDATE project_groups SET sort_order = ? WHERE id = ?')
+    const stmt = this.stmt('UPDATE project_groups SET sort_order = ? WHERE id = ?')
     const tx = this.db.transaction((ids: string[]) => {
       ids.forEach((id, idx) => stmt.run(idx, id))
     })
@@ -267,14 +278,14 @@ export class PatchbayRepository {
   }
 
   getProject(id: string): Project | null {
-    const row = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as
+    const row = this.stmt('SELECT * FROM projects WHERE id = ?').get(id) as
       | ProjectRow
       | undefined
     return row ? mapProject(row) : null
   }
 
   getProjectByRootPath(rootPath: string): Project | null {
-    const row = this.db.prepare('SELECT * FROM projects WHERE root_path = ?').get(rootPath) as
+    const row = this.stmt('SELECT * FROM projects WHERE root_path = ?').get(rootPath) as
       | ProjectRow
       | undefined
     return row ? mapProject(row) : null
@@ -291,28 +302,31 @@ export class PatchbayRepository {
   }): Project {
     const id = crypto.randomUUID()
     const now = Date.now()
-    const maxOrder =
-      (this.db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM projects').get() as {
-        m: number
-      }).m ?? -1
-    this.db
-      .prepare(
-        `INSERT INTO projects (id, group_id, name, root_path, vcs_type, sort_order, default_engine, default_model, default_mode, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.groupId ?? null,
-        input.name.trim(),
-        input.rootPath,
-        input.vcsType,
-        maxOrder + 1,
-        input.defaultEngine ?? 'agy',
-        normalizeModelId(input.defaultModel),
-        normalizeNullableUnifiedMode(input.defaultMode),
-        now
-      )
-    return this.getProject(id)!
+    const tx = this.db.transaction(() => {
+      const maxOrder =
+        (this.stmt('SELECT COALESCE(MAX(sort_order), -1) as m FROM projects').get() as {
+          m: number
+        }).m ?? -1
+      this.db
+        .prepare(
+          `INSERT INTO projects (id, group_id, name, root_path, vcs_type, sort_order, default_engine, default_model, default_mode, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.groupId ?? null,
+          input.name.trim(),
+          input.rootPath,
+          input.vcsType,
+          maxOrder + 1,
+          input.defaultEngine ?? 'agy',
+          normalizeModelId(input.defaultModel),
+          normalizeNullableUnifiedMode(input.defaultMode),
+          now
+        )
+      return this.getProject(id)!
+    })
+    return tx()
   }
 
   updateProject(
@@ -352,11 +366,11 @@ export class PatchbayRepository {
   }
 
   deleteProject(id: string): void {
-    this.db.prepare('DELETE FROM projects WHERE id = ?').run(id)
+    this.stmt('DELETE FROM projects WHERE id = ?').run(id)
   }
 
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
-    const stmt = this.db.prepare('UPDATE projects SET group_id = ?, sort_order = ? WHERE id = ?')
+    const stmt = this.stmt('UPDATE projects SET group_id = ?, sort_order = ? WHERE id = ?')
     const tx = this.db.transaction(
       (list: Array<{ id: string; groupId: string | null; sortOrder: number }>) => {
         for (const item of list) {
@@ -383,7 +397,7 @@ export class PatchbayRepository {
   }
 
   getSessionGroup(id: string): SessionGroup | null {
-    const row = this.db.prepare('SELECT * FROM session_groups WHERE id = ?').get(id) as
+    const row = this.stmt('SELECT * FROM session_groups WHERE id = ?').get(id) as
       | SessionGroupRow
       | undefined
     return row ? mapSessionGroup(row) : null
@@ -454,11 +468,11 @@ export class PatchbayRepository {
 
   deleteSessionGroup(id: string): void {
     // ON DELETE SET NULL returns member sessions to ungrouped
-    this.db.prepare('DELETE FROM session_groups WHERE id = ?').run(id)
+    this.stmt('DELETE FROM session_groups WHERE id = ?').run(id)
   }
 
   reorderSessionGroups(projectId: string, orderedIds: string[]): void {
-    const stmt = this.db.prepare(
+    const stmt = this.stmt(
       'UPDATE session_groups SET sort_order = ? WHERE id = ? AND project_id = ?'
     )
     const tx = this.db.transaction((ids: string[]) => {
@@ -483,7 +497,7 @@ export class PatchbayRepository {
   }
 
   getSession(id: string): Session | null {
-    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as
+    const row = this.stmt('SELECT * FROM sessions WHERE id = ?').get(id) as
       | SessionRow
       | undefined
     return row ? mapSession(row) : null
@@ -675,8 +689,7 @@ export class PatchbayRepository {
     for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
       const chunk = uniqueIds.slice(i, i + CHUNK_SIZE)
       const placeholders = chunk.map(() => '?').join(', ')
-      const rows = this.db
-        .prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`)
+      const rows = this.stmt(`SELECT * FROM ${table} WHERE id IN (${placeholders})`)
         .all(...chunk) as Row[]
       for (const row of rows) {
         map.set(row.id, mapper(row))
@@ -687,7 +700,7 @@ export class PatchbayRepository {
 
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
     if (items.length === 0) return
-    const stmt = this.db.prepare('UPDATE sessions SET group_id = ?, sort_order = ? WHERE id = ?')
+    const stmt = this.stmt('UPDATE sessions SET group_id = ?, sort_order = ? WHERE id = ?')
     const tx = this.db.transaction(
       (list: Array<{ id: string; groupId: string | null; sortOrder: number }>) => {
         const neededSessionIds: string[] = []
@@ -743,7 +756,7 @@ export class PatchbayRepository {
         for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
           const chunk = targetIds.slice(i, i + CHUNK_SIZE)
           const placeholders = chunk.map(() => '?').join(', ')
-          this.db.prepare(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...chunk)
+          this.stmt(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...chunk)
         }
         return
       }
@@ -755,13 +768,13 @@ export class PatchbayRepository {
         return
       }
 
-      const archiveStmt = this.db.prepare(
+      const archiveStmt = this.stmt(
         'UPDATE sessions SET archived_at = ?, pinned = 0 WHERE id = ?'
       )
-      const unarchiveStmt = this.db.prepare('UPDATE sessions SET archived_at = NULL WHERE id = ?')
-      const pinStmt = this.db.prepare('UPDATE sessions SET pinned = ? WHERE id = ?')
-      const tagsStmt = this.db.prepare('UPDATE sessions SET tags_json = ? WHERE id = ?')
-      const moveGroupStmt = this.db.prepare('UPDATE sessions SET group_id = ? WHERE id = ?')
+      const unarchiveStmt = this.stmt('UPDATE sessions SET archived_at = NULL WHERE id = ?')
+      const pinStmt = this.stmt('UPDATE sessions SET pinned = ? WHERE id = ?')
+      const tagsStmt = this.stmt('UPDATE sessions SET tags_json = ? WHERE id = ?')
+      const moveGroupStmt = this.stmt('UPDATE sessions SET group_id = ? WHERE id = ?')
       const trimmedTag = batch.tag?.trim() ?? ''
       const groupsToUnarchive = new Set<string>()
 
@@ -826,7 +839,7 @@ export class PatchbayRepository {
 
   deleteSession(id: string): void {
     // Note: usage_records intentionally has NO FK cascade so Token ledger is preserved permanently
-    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+    this.stmt('DELETE FROM sessions WHERE id = ?').run(id)
   }
 
   // ---------------- Usage Records (Permanent Token Ledger) ----------------
@@ -864,7 +877,7 @@ export class PatchbayRepository {
         input.durationMs ?? null,
         createdAt
       )
-    const row = this.db.prepare('SELECT * FROM usage_records WHERE id = ?').get(id) as UsageRecordRow
+    const row = this.stmt('SELECT * FROM usage_records WHERE id = ?').get(id) as UsageRecordRow
     return mapUsageRecord(row)
   }
 
@@ -973,6 +986,21 @@ export class PatchbayRepository {
       .run(sessionId, relPath)
   }
 
+  deleteDiffBaselines(sessionId: string, relPaths: readonly string[]): void {
+    if (relPaths.length === 0) return
+    const stmt = this.stmt('DELETE FROM diff_baselines WHERE session_id = ? AND rel_path = ?')
+    const tx = this.db.transaction((paths: readonly string[]) => {
+      for (const relPath of paths) {
+        stmt.run(sessionId, relPath)
+      }
+    })
+    tx(relPaths)
+  }
+
+  runInTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)()
+  }
+
   // ---------------- Global Plugins ----------------
 
   listGlobalPlugins(): GlobalPlugin[] {
@@ -1025,7 +1053,7 @@ export class PatchbayRepository {
   }
 
   deleteGlobalPlugin(id: string): void {
-    this.db.prepare('DELETE FROM global_plugins WHERE id = ?').run(id)
+    this.stmt('DELETE FROM global_plugins WHERE id = ?').run(id)
   }
 
   reorderGlobalPlugins(orderedIds: string[]): void {
@@ -1047,7 +1075,7 @@ export class PatchbayRepository {
       }
     }
 
-    const stmt = this.db.prepare('UPDATE global_plugins SET sort_order = ? WHERE id = ?')
+    const stmt = this.stmt('UPDATE global_plugins SET sort_order = ? WHERE id = ?')
     const tx = this.db.transaction((ids: string[]) => {
       ids.forEach((id, idx) => stmt.run(idx, id))
     })

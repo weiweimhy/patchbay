@@ -352,8 +352,11 @@ export function extractApprovalTargets(
     }
   }
 
-  if (kind === 'file' && Array.isArray(diffPreviews)) {
-    for (const preview of diffPreviews) {
+  const previewList: ReadonlyArray<{ path?: string }> = Array.isArray(diffPreviews)
+    ? (diffPreviews as ReadonlyArray<{ path?: string }>)
+    : []
+  if (kind === 'file' && previewList.length > 0) {
+    for (const preview of previewList) {
       if (typeof preview?.path === 'string' && preview.path.trim()) {
         const normalized = normalizeRulePattern('file', preview.path, projectRootPath)
         if (normalized && !found.includes(normalized)) {

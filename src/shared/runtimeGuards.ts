@@ -220,6 +220,17 @@ export function decodeTruthyIdSig(sig: string): Record<string, boolean> {
   return map
 }
 
+/** Encode per-session pending approval counts into an `<id>\0<count>` signature string. */
+export function encodeApprovalCountSig(
+  approvalsBySession: Readonly<Record<string, readonly unknown[] | undefined>>
+): string {
+  const parts: string[] = []
+  for (const [id, list] of Object.entries(approvalsBySession)) {
+    if (list && list.length > 0) parts.push(`${id}\0${list.length}`)
+  }
+  return parts.join('\n')
+}
+
 /** Reconstruct per-session approval length arrays from an `<id>\0<count>` signature string. */
 export function decodeApprovalCountSig(sig: string): Record<string, readonly unknown[]> {
   const map: Record<string, readonly unknown[]> = {}

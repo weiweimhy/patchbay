@@ -163,7 +163,11 @@ export class DevicePairingService {
         const hash = crypto.createHmac('sha256', row.token_salt).update(token).digest()
         const expected = Buffer.from(row.token_hash, 'hex')
         if (expected.length !== hash.length || !crypto.timingSafeEqual(hash, expected)) continue
-        if (row.revoked_at !== null) return { ok: false, code: 'REVOKED', deviceId: row.id } as const
+        if (row.revoked_at !== null) {
+          this.recordAuthFailure(addrKey, now, authWindowMs, authCooldownMs, maxAuthFailures)
+          this.recordAuthFailure('__global__', now, authWindowMs, authCooldownMs, globalLimit)
+          return { ok: false, code: 'REVOKED', deviceId: row.id } as const
+        }
         this.authFailures.delete(addrKey)
         const isFirstConnection = row.last_seen_at === null
         row.last_seen_at = now

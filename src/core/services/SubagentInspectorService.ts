@@ -174,6 +174,36 @@ function detectGenericToolOutputError(text: string): boolean {
   )
 }
 
+function sliceBalancedJsonObject(content: string, startIdx: number): string | null {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = startIdx; i < content.length; i++) {
+    const ch = content[i]!
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) {
+        return content.slice(startIdx, i + 1)
+      }
+    }
+  }
+  return null
+}
+
 function extractCreatedSubagentPayload(content: string): {
   conversationId: string
   logAbsoluteUri?: string
@@ -182,10 +212,10 @@ function extractCreatedSubagentPayload(content: string): {
   if (!content.includes('Created the following subagent')) return null
   const jsonStart = content.indexOf('{')
   if (jsonStart < 0) return null
-  const jsonEnd = content.indexOf('}', jsonStart)
-  if (jsonEnd < 0) return null
+  const rawJson = sliceBalancedJsonObject(content, jsonStart)
+  if (!rawJson) return null
   try {
-    const parsed = JSON.parse(content.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>
     const conversationId = readStr(parsed, ['conversationId', 'conversation_id'])
     if (!conversationId || !SAFE_EXTERNAL_ID_RE.test(conversationId)) return null
     const logAbsoluteUri = readStr(parsed, ['logAbsoluteUri', 'log_absolute_uri'])
@@ -342,16 +372,28 @@ export class SubagentInspectorService {
     return canonical
   }
 
-  private async readParsedAgyParentTranscript(filePath: string): Promise<ParsedAgyParentTranscript | null> {
+  private async statSafeTranscript(filePath: string): Promise<{ mtimeMs: number; size: number } | null> {
     if (isCredentialBlacklistedPath(filePath) || !isPathInsideDir(filePath, this.agyBrainDir)) {
       return null
     }
-    let stat: { mtimeMs: number; size: number }
     try {
-      stat = await fs.stat(filePath)
+      const lst = await fs.lstat(filePath)
+      if (lst.isSymbolicLink()) return null
+      const realPath = await fs.realpath(filePath)
+      if (isCredentialBlacklistedPath(realPath) || !isPathInsideDir(realPath, this.agyBrainDir)) {
+        return null
+      }
+      const stat = await fs.stat(realPath)
+      if (!stat.isFile()) return null
+      return { mtimeMs: stat.mtimeMs, size: stat.size }
     } catch {
       return null
     }
+  }
+
+  private async readParsedAgyParentTranscript(filePath: string): Promise<ParsedAgyParentTranscript | null> {
+    const stat = await this.statSafeTranscript(filePath)
+    if (!stat) return null
     const cached = this.parentCache.get(filePath)
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       return cached.data
@@ -377,15 +419,8 @@ export class SubagentInspectorService {
   private async readParsedAgyChildTranscript(
     filePath: string
   ): Promise<{ parsed: ParsedAgyChildTranscript; mtimeMs: number } | null> {
-    if (isCredentialBlacklistedPath(filePath) || !isPathInsideDir(filePath, this.agyBrainDir)) {
-      return null
-    }
-    let stat: { mtimeMs: number; size: number }
-    try {
-      stat = await fs.stat(filePath)
-    } catch {
-      return null
-    }
+    const stat = await this.statSafeTranscript(filePath)
+    if (!stat) return null
     const cached = this.childCache.get(filePath)
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       return { parsed: cached.data, mtimeMs: stat.mtimeMs }

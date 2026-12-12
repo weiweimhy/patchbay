@@ -836,6 +836,8 @@ export interface SessionRuntimeState {
   serviceTier?: string | null
   /** Persisted per-session Codex reasoning summary preference stored in sessions/<id>/meta.json. */
   reasoningSummary?: ReasoningSummaryLevel | null
+  /** Latest monotonic event sequence id emitted for this session on the current host epoch. */
+  latestSeq?: number
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState

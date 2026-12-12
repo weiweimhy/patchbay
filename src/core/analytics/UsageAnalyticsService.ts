@@ -313,10 +313,11 @@ export class UsageAnalyticsService {
   constructor(private readonly db: Database.Database) {}
 
   getReport(query?: UsageAnalyticsQuery): UsageReportResult {
-    const normalized = normalizeQuery(query)
-    const { sql: whereSql, params } = buildWhereClause(normalized)
+    return this.db.transaction(() => {
+      const normalized = normalizeQuery(query)
+      const { sql: whereSql, params } = buildWhereClause(normalized)
 
-    const totalsRow = this.db
+      const totalsRow = this.db
       .prepare(`SELECT ${TOTALS_SELECT_SQL} FROM usage_records u ${whereSql}`)
       .get(...params) as TotalsAggRow | undefined
     const totals = mapTotals(totalsRow)
@@ -434,16 +435,17 @@ export class UsageAnalyticsService {
       )
       .all(...params, normalized.pageSize, offset) as UsageRecordRow[]
 
-    return {
-      query: normalized,
-      totals,
-      byProject,
-      bySession,
-      byEngineModel,
-      trend,
-      records: recordRows.map(mapUsageRecord),
-      totalRecordCount: totals.turnCount
-    }
+      return {
+        query: normalized,
+        totals,
+        byProject,
+        bySession,
+        byEngineModel,
+        trend,
+        records: recordRows.map(mapUsageRecord),
+        totalRecordCount: totals.turnCount
+      }
+    })()
   }
 
   exportReport(
@@ -454,24 +456,28 @@ export class UsageAnalyticsService {
     const normalized = normalizeQuery(query)
     const { sql: whereSql, params } = buildWhereClause(normalized)
 
-    const allRows = this.db
-      .prepare(
-        `SELECT
-           u.*,
-           p.name AS project_name,
-           s.title AS session_title
-         FROM usage_records u
-         LEFT JOIN projects p ON p.id = u.project_id
-         LEFT JOIN sessions s ON s.id = u.session_id
-         ${whereSql}
-         ORDER BY u.created_at DESC, u.id DESC`
-      )
-      .all(...params) as ExportUsageRow[]
+    const { allRows, report } = this.db.transaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT
+             u.*,
+             p.name AS project_name,
+             s.title AS session_title
+           FROM usage_records u
+           LEFT JOIN projects p ON p.id = u.project_id
+           LEFT JOIN sessions s ON s.id = u.session_id
+           ${whereSql}
+           ORDER BY u.created_at DESC, u.id DESC`
+        )
+        .all(...params) as ExportUsageRow[]
+      const summaryReport =
+        format === 'json' ? this.getReport({ ...normalized, page: 1, pageSize: 1 }) : null
+      return { allRows: rows, report: summaryReport }
+    })()
 
     const stamp = formatFileStamp(now)
 
-    if (format === 'json') {
-      const report = this.getReport({ ...normalized, page: 1, pageSize: 1 })
+    if (format === 'json' && report) {
       const payload = {
         exportedAt: new Date(now).toISOString(),
         query: report.query,

@@ -196,6 +196,8 @@ export class TurnExecutionService {
   private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
   private readonly modeVersionBySession = new Map<string, number>()
   private readonly compactingSessions = new Map<string, Promise<void>>()
+  private readonly compactingTokens = new Map<string, symbol>()
+  private readonly cancelledCompactTokens = new Set<symbol>()
   private readonly compactUsageBySession = new Map<string, UnifiedUsage>()
   private readonly forceStoppingSessions = new Map<string, Promise<void>>()
 
@@ -388,6 +390,9 @@ export class TurnExecutionService {
     }
     if (this.forceStoppingSessions.has(sessionId)) {
       throw new Error('当前会话正在强杀进程，暂不能恢复。')
+    }
+    if (this.abortingTurns.has(sessionId)) {
+      throw new Error('当前会话正在中止当前回合，请稍候再恢复。')
     }
     if (this.compactingSessions.has(sessionId)) {
       throw new Error('当前会话正在压缩上下文，暂不能恢复。')
@@ -707,6 +712,21 @@ export class TurnExecutionService {
     if (!result.accepted) {
       return result
     }
+    if (
+      this.deps.isDbClosed() ||
+      this.deps.isDeletingSession(session.id) ||
+      this.abortingTurns.has(session.id) ||
+      this.forceStoppingSessions.has(session.id) ||
+      turnBuffer.aborted ||
+      turnBuffer.finalized ||
+      this.activeTurns.get(session.id) !== turnBuffer
+    ) {
+      return {
+        accepted: false,
+        reason: 'no-active-turn',
+        errorMessage: '当前回合在提交补充消息时已结束或被中止。'
+      }
+    }
 
     const settledToolCalls = turnBuffer.toolCalls.filter((t) => t.status !== 'running')
     const runningToolCalls = turnBuffer.toolCalls.filter((t) => t.status === 'running')
@@ -735,7 +755,7 @@ export class TurnExecutionService {
         ...(turnBuffer.externalTurnId ? { turnId: turnBuffer.externalTurnId } : {}),
         createdAt: now
       }
-      this.deps.messageStore.appendMessage(session.id, partialAssistant)
+      await this.deps.messageStore.appendMessageAsync(session.id, partialAssistant)
       frozenAssistantMessageId = partialAssistant.id
       turnBuffer.assistantMessageId = crypto.randomUUID()
       turnBuffer.text = ''
@@ -756,7 +776,14 @@ export class TurnExecutionService {
       steered: true,
       createdAt: frozenAssistantMessageId ? now + 1 : now
     }
-    this.deps.messageStore.appendMessage(session.id, steeredMessage)
+    if (this.deps.isDbClosed() || this.deps.isDeletingSession(session.id)) {
+      return {
+        accepted: false,
+        reason: 'no-active-turn',
+        errorMessage: '当前回合在保存补充消息时已结束或被删除。'
+      }
+    }
+    await this.deps.messageStore.appendMessageAsync(session.id, steeredMessage)
     this.deps.turnWatchdog.recordActivity(session.id, '已注入运行中补充指令')
     this.deps.emitSessionEvent(session.id, {
       type: 'turn.steered',
@@ -870,7 +897,10 @@ export class TurnExecutionService {
     this.activeTurns.set(session.id, turnBuffer)
     this.deps.clearColdStartInterrupted(session.id)
     this.deps.turnWatchdog.startTurn(session.id, '正在启动回合')
-    const cancelled = () => turnBuffer.aborted || this.activeTurns.get(session.id) !== turnBuffer
+    const cancelled = () =>
+      turnBuffer.aborted ||
+      this.activeTurns.get(session.id) !== turnBuffer ||
+      this.deps.isDbClosed()
 
     try {
       let effectiveMode = input.mode ?? session.mode
@@ -892,7 +922,8 @@ export class TurnExecutionService {
         rewindPrefixMessages === null &&
         !isSideChatSession &&
         !hasVisibleSessionTags &&
-        this.deps.messageStore.readMessages(session.id).every((m) => m.role !== 'user')
+        (await this.deps.messageStore.readMessagesAsync(session.id)).every((m) => m.role !== 'user')
+      if (cancelled()) return
 
       let resolvedPrompt: { promptText: string; injected: boolean }
       if (rewindPrefixMessages !== null) {
@@ -914,7 +945,8 @@ export class TurnExecutionService {
           (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'checkpoint'
         )
         if (hasPriorDialogue) {
-          this.deps.messageStore.writeMeta(resetSession)
+          await this.deps.messageStore.writeMetaAsync(resetSession)
+          if (cancelled()) return
           resolvedPrompt = {
             promptText: this.deps.handoffPack.buildRewindPromptForPrefix({
               projectName: project.name,
@@ -926,13 +958,18 @@ export class TurnExecutionService {
             injected: false
           }
         } else {
-          this.deps.messageStore.writeMeta(
+          await this.deps.messageStore.writeMetaAsync(
             resetSession,
             resetSession.handoffPath ? { handoffInjected: false } : undefined
           )
+          if (cancelled()) return
           resolvedPrompt = this.deps.handoffPack.resolveFirstTurnPrompt(resetSession, input.text)
         }
-        this.deps.messageStore.saveMessages(session.id, [...rewindPrefixMessages, newUserMessage])
+        await this.deps.messageStore.saveMessagesAsync(session.id, [
+          ...rewindPrefixMessages,
+          newUserMessage
+        ])
+        if (cancelled()) return
         this.deps.emitSessionEvent(session.id, { type: 'session.meta', messagesRewound: true })
       } else {
         // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
@@ -940,26 +977,35 @@ export class TurnExecutionService {
 
         // Persist clean user message immediately (replacing trailing unanswered user bubble on retry)
         if (retryPrefixMessages !== null) {
-          this.deps.messageStore.saveMessages(session.id, [...retryPrefixMessages, newUserMessage])
+          await this.deps.messageStore.saveMessagesAsync(session.id, [
+            ...retryPrefixMessages,
+            newUserMessage
+          ])
         } else {
-          this.deps.messageStore.appendMessage(session.id, newUserMessage)
+          await this.deps.messageStore.appendMessageAsync(session.id, newUserMessage)
         }
+        if (cancelled()) return
       }
 
       // Auto-derive a concise local title & curated type tag from the first user prompt
-      const derivedTitle = isDefaultSessionTitle(session.title)
+      const currentForMeta = this.deps.repo.getSession(session.id)
+      if (!currentForMeta) return
+      const derivedTitle = isDefaultSessionTitle(currentForMeta.title)
         ? deriveSessionTitleFromPrompt(input.text)
         : null
       const derivedTag = isEligibleFirstUserTurnForAutoTag
         ? deriveSessionTagFromPrompt(input.text)
         : null
       if (derivedTitle || derivedTag) {
-        const nextTags = derivedTag ? [...new Set([...session.tags, derivedTag])] : undefined
+        const nextTags = derivedTag
+          ? [...new Set([...currentForMeta.tags, derivedTag])]
+          : undefined
         const patchedSession = this.deps.repo.updateSession(session.id, {
           ...(derivedTitle ? { title: derivedTitle } : {}),
           ...(nextTags ? { tags: nextTags } : {})
         })
-        this.deps.messageStore.writeMeta(patchedSession)
+        await this.deps.messageStore.writeMetaAsync(patchedSession)
+        if (cancelled()) return
         this.deps.emitSessionEvent(session.id, {
           type: 'session.meta',
           ...(derivedTitle ? { title: derivedTitle } : {}),
@@ -1027,7 +1073,8 @@ export class TurnExecutionService {
         lastActiveAt: Date.now()
       })
       const parsedModelSpec = parseModelEffortSpec(effectiveModel)
-      const persistedMeta = this.deps.messageStore.readMeta(session.id)
+      const persistedMeta = await this.deps.messageStore.readMetaAsync(session.id)
+      if (cancelled()) return
       const persistedThoughtLevel = persistedMeta?.thoughtLevel ?? null
       const hasExplicitThoughtLevel = input.thoughtLevel !== undefined
       const effectiveThoughtLevel = hasExplicitThoughtLevel
@@ -1055,10 +1102,11 @@ export class TurnExecutionService {
       if (hasExplicitReasoningSummary) {
         promptMetaPatch.reasoningSummary = effectiveReasoningSummary
       }
-      this.deps.messageStore.writeMeta(
+      await this.deps.messageStore.writeMetaAsync(
         updatedSession,
         Object.keys(promptMetaPatch).length > 0 ? promptMetaPatch : undefined
       )
+      if (cancelled()) return
 
       const adapter = this.deps.adapters[session.engine]
       const callbacks = this.createAdapterCallbacks(project, turnBuffer)
@@ -1108,7 +1156,7 @@ export class TurnExecutionService {
         this.deps.handoffPack.markHandoffInjected(session.id)
       }
     } catch (err) {
-      if (turnBuffer.aborted) return
+      if (turnBuffer.aborted || this.deps.isDbClosed()) return
       if (
         onAccepted &&
         !turnBuffer.errorEmitted &&
@@ -1126,17 +1174,21 @@ export class TurnExecutionService {
         this.persistPendingBillableUsage(session.id, turnBuffer)
         this.activeTurns.delete(session.id)
         this.deps.turnWatchdog.endTurn(session.id)
-        void this.deps.finalizeTurnBaselines(session.id, {
-          interrupted: true,
-          turnToken: turnBuffer.baselineToken
-        })
-        if (!this.deps.isDbClosed() && this.deps.repo.getSession(session.id)) {
-          this.deps.messageStore.writeMeta(
-            this.deps.repo.updateSession(session.id, {
-              status: 'error',
-              lastActiveAt: Date.now()
-            })
-          )
+        void this.deps
+          .finalizeTurnBaselines(session.id, {
+            interrupted: true,
+            turnToken: turnBuffer.baselineToken
+          })
+          .catch(() => {})
+        if (!this.deps.isDbClosed() && !this.deps.isDeletingSession(session.id) && this.deps.repo.getSession(session.id)) {
+          await this.deps.messageStore
+            .writeMetaAsync(
+              this.deps.repo.updateSession(session.id, {
+                status: 'error',
+                lastActiveAt: Date.now()
+              })
+            )
+            .catch(() => {})
         }
       }
       throw err
@@ -1147,10 +1199,12 @@ export class TurnExecutionService {
         this.deps.turnWatchdog.endTurn(session.id)
       }
       if (this.activeTurns.get(session.id) !== turnBuffer) {
-        void this.deps.finalizeTurnBaselines(session.id, {
-          interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted),
-          turnToken: turnBuffer.baselineToken
-        })
+        void this.deps
+          .finalizeTurnBaselines(session.id, {
+            interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted),
+            turnToken: turnBuffer.baselineToken
+          })
+          .catch(() => {})
       }
       if (turnBuffer.pendingAutoCompactReason && !turnBuffer.aborted && !turnBuffer.errorEmitted) {
         this.scheduleAutoCompact(session.id, project.id, turnBuffer.pendingAutoCompactReason)
@@ -1397,7 +1451,18 @@ export class TurnExecutionService {
           ).catch(() => {})
         : Promise.resolve()
       try {
-        await this.deps.adapters[session.engine].abortTurn(sessionId)
+        let abortTimer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            this.deps.adapters[session.engine].abortTurn(sessionId),
+            new Promise<void>((resolve) => {
+              abortTimer = setTimeout(resolve, 8_000)
+              abortTimer.unref?.()
+            })
+          ])
+        } finally {
+          if (abortTimer) clearTimeout(abortTimer)
+        }
       } finally {
         await preAbortDiscover
         if (turnToken) {
@@ -1527,6 +1592,11 @@ export class TurnExecutionService {
           }
         }
         if (compactingTask && this.compactingSessions.get(sessionId) === compactingTask) {
+          const compactToken = this.compactingTokens.get(sessionId)
+          if (compactToken) {
+            this.cancelledCompactTokens.add(compactToken)
+            this.compactingTokens.delete(sessionId)
+          }
           this.compactingSessions.delete(sessionId)
         }
         if (!this.deps.isDbClosed()) {
@@ -1576,6 +1646,9 @@ export class TurnExecutionService {
     if (this.forceStoppingSessions.has(sessionId)) {
       throw new Error('当前会话正在强杀进程，请等待完成后再执行压缩。')
     }
+    if (this.abortingTurns.has(sessionId)) {
+      throw new Error('当前会话正在中止当前回合，请等待完成后再执行压缩。')
+    }
     if (this.resumingSessions.has(sessionId)) {
       throw new Error('当前会话正在恢复，请等待恢复后再执行压缩。')
     }
@@ -1584,7 +1657,9 @@ export class TurnExecutionService {
     }
     const existingCompact = this.compactingSessions.get(sessionId)
     if (existingCompact) return existingCompact
-    const task = this.runCompact(sessionId, reason)
+    const compactToken = Symbol('compact')
+    this.compactingTokens.set(sessionId, compactToken)
+    const task = this.runCompact(sessionId, reason, compactToken)
     this.compactingSessions.set(sessionId, task)
     try {
       await task
@@ -1592,10 +1667,14 @@ export class TurnExecutionService {
       if (this.compactingSessions.get(sessionId) === task) {
         this.compactingSessions.delete(sessionId)
       }
+      if (this.compactingTokens.get(sessionId) === compactToken) {
+        this.compactingTokens.delete(sessionId)
+      }
+      this.cancelledCompactTokens.delete(compactToken)
     }
   }
 
-  private async runCompact(sessionId: string, reason: string): Promise<void> {
+  private async runCompact(sessionId: string, reason: string, compactToken?: symbol): Promise<void> {
     if (
       this.deps.isDbClosed() ||
       this.deps.isDisposing() ||
@@ -1609,10 +1688,10 @@ export class TurnExecutionService {
     const project = this.deps.repo.getProject(session.projectId)
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
-    const messages = this.deps.messageStore.readMessages(sessionId)
-    const changedFiles = this.deps.diff
-      .listSessionDiffs(sessionId, project.rootPath)
-      .map((b) => b.relPath)
+    const messages = await this.deps.messageStore.readMessagesAsync(sessionId)
+    const changedFiles = (
+      await this.deps.diff.listSessionDiffsAsync(sessionId, project.rootPath)
+    ).map((b) => b.relPath)
     const checkpoint = this.deps.autoCompact.writeCheckpoint({
       session,
       messages,
@@ -1621,7 +1700,7 @@ export class TurnExecutionService {
     })
 
     // Persist Checkpoint card into conversation history
-    this.deps.messageStore.appendMessage(sessionId, {
+    await this.deps.messageStore.appendMessageAsync(sessionId, {
       id: crypto.randomUUID(),
       sessionId,
       role: 'checkpoint',
@@ -1654,12 +1733,18 @@ export class TurnExecutionService {
         checkpoint.summaryMarkdown,
         callbacks
       )
+      const isForceCancelled =
+        (compactToken !== undefined && this.cancelledCompactTokens.has(compactToken)) ||
+        this.forceStoppingSessions.has(sessionId)
       if (
+        isForceCancelled ||
         this.deps.isDeletingSession(sessionId) ||
         this.deps.isDeletingProject(session.projectId) ||
         this.deps.isDbClosed()
       ) {
-        await this.deps.adapters[session.engine].closeSession(sessionId)
+        if (!isForceCancelled) {
+          await this.deps.adapters[session.engine].closeSession(sessionId)
+        }
         return
       }
       const compactUsage = this.compactUsageBySession.get(sessionId)
@@ -1682,7 +1767,11 @@ export class TurnExecutionService {
       }
     } catch (err) {
       this.compactUsageBySession.delete(sessionId)
+      const isForceCancelled =
+        (compactToken !== undefined && this.cancelledCompactTokens.has(compactToken)) ||
+        this.forceStoppingSessions.has(sessionId)
       if (
+        isForceCancelled ||
         this.deps.isDeletingSession(sessionId) ||
         this.deps.isDeletingProject(session.projectId) ||
         this.deps.isDbClosed()
@@ -1761,10 +1850,11 @@ export class TurnExecutionService {
   handleAdapterEvent(project: Project, sessionId: string, event: UnifiedEvent): void {
     const turn = this.activeTurns.get(sessionId)
 
+    let currentSession = this.deps.repo.getSession(sessionId)
     if (
       this.deps.isDeletingSession(sessionId) ||
       this.deps.isDeletingProject(project.id) ||
-      !this.deps.repo.getSession(sessionId)
+      !currentSession
     ) {
       return
     }
@@ -1785,23 +1875,18 @@ export class TurnExecutionService {
           if (turn) turn.actualModel = cleanActiveModel
         }
         if (event.commands && event.commands.length > 0) {
-          const session = this.deps.repo.getSession(sessionId)
-          if (session) {
-            this.deps.composerCatalog.seedLiveEngineCommands(session.engine, event.commands)
-          }
+          this.deps.composerCatalog.seedLiveEngineCommands(currentSession.engine, event.commands)
         }
         if (event.models && event.models.length > 0) {
-          const session = this.deps.repo.getSession(sessionId)
-          this.deps.onSessionMetaModels(sessionId, session, event.models)
+          this.deps.onSessionMetaModels(sessionId, currentSession, event.models)
         }
         if (event.rateLimit) {
-          const session = this.deps.repo.getSession(sessionId)
-          this.deps.onSessionMetaRateLimit(sessionId, session, event.rateLimit)
+          this.deps.onSessionMetaRateLimit(sessionId, currentSession, event.rateLimit)
         }
-        if (event.title && this.deps.repo.getSession(sessionId)) {
-          const cur = this.deps.repo.getSession(sessionId)!
-          if (isDefaultSessionTitle(cur.title)) {
+        if (event.title) {
+          if (isDefaultSessionTitle(currentSession.title)) {
             const titled = this.deps.repo.updateSession(sessionId, { title: event.title })
+            currentSession = titled
             this.deps.messageStore.writeMeta(titled)
           } else {
             if (event.models || event.rateLimit || cleanActiveModel) {
@@ -1937,10 +2022,12 @@ export class TurnExecutionService {
           stopLower === 'cancelled' ||
           stopLower === 'canceled' ||
           stopLower === 'interrupted'
-        void this.deps.finalizeTurnBaselines(sessionId, {
-          interrupted: isFailedOrCancelled,
-          turnToken: turn?.baselineToken
-        })
+        void this.deps
+          .finalizeTurnBaselines(sessionId, {
+            interrupted: isFailedOrCancelled,
+            turnToken: turn?.baselineToken
+          })
+          .catch(() => {})
         const session = this.deps.repo.getSession(sessionId)
         const resolvedUsage = this.resolveFinalTurnUsage(turn, event.usage)
         const hasPendingQuestions =
@@ -2016,10 +2103,12 @@ export class TurnExecutionService {
           this.activeTurns.delete(sessionId)
           this.deps.approvalPolicy.clearPendingStateSilent(sessionId)
           this.deps.turnWatchdog.endTurn(sessionId)
-          void this.deps.finalizeTurnBaselines(sessionId, {
-            interrupted: true,
-            turnToken: turn?.baselineToken
-          })
+          void this.deps
+            .finalizeTurnBaselines(sessionId, {
+              interrupted: true,
+              turnToken: turn?.baselineToken
+            })
+            .catch(() => {})
           this.recoverableErrorsBySession.set(sessionId, {
             message: event.message,
             code: event.code ?? 'unknown',

@@ -358,21 +358,49 @@ function maxSeverity(list: readonly DoctorCheckSeverity[]): DoctorCheckSeverity 
   return 'ok'
 }
 
-async function defaultCommandRunner(
-  command: string,
-  args: string[],
-  timeoutMs = 8000
-): Promise<CommandRunnerResult> {
-  const res = await runBoundedCommand(command, args, {
-    timeoutMs,
-    maxStdoutBytes: MAX_PROBE_STDOUT_BYTES,
-    maxStderrBytes: MAX_PROBE_STDERR_BYTES
-  })
-  return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
-}
-
 export class ProbeService {
-  constructor(private readonly runner: ProbeCommandRunner = defaultCommandRunner) {}
+  private readonly runner: ProbeCommandRunner
+  private readonly activeControllers = new Set<AbortController>()
+  private disposed = false
+
+  constructor(runner?: ProbeCommandRunner) {
+    this.runner = runner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
+  }
+
+  private async runTrackedCommand(
+    command: string,
+    args: string[],
+    timeoutMs = 8000
+  ): Promise<CommandRunnerResult> {
+    if (this.disposed) {
+      return { stdout: '', stderr: 'ProbeService is disposed', exitCode: 1 }
+    }
+    const ac = new AbortController()
+    this.activeControllers.add(ac)
+    try {
+      const res = await runBoundedCommand(command, args, {
+        timeoutMs,
+        maxStdoutBytes: MAX_PROBE_STDOUT_BYTES,
+        maxStderrBytes: MAX_PROBE_STDERR_BYTES,
+        signal: ac.signal
+      })
+      return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
+    } finally {
+      this.activeControllers.delete(ac)
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const ac of this.activeControllers) {
+      ac.abort()
+    }
+    this.activeControllers.clear()
+  }
+
+  disposeSync(): void {
+    this.dispose()
+  }
 
   async probeAll(options?: { svnPath?: string | null }): Promise<EnvironmentProbeResult> {
     const [agy, codex, git, svn] = await Promise.all([

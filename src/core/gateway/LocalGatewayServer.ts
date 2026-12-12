@@ -11,8 +11,13 @@ import type {
 import type { SwitchSessionEngineInput } from '@shared/types'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
-import { listSessionDiffsAsync, searchSessionMessagesAsync } from '../services/coreAsyncDispatch'
+import {
+  getSessionMessagesAsync,
+  listSessionDiffsAsync,
+  searchSessionMessagesAsync
+} from '../services/coreAsyncDispatch'
 import type { PatchbayCore } from '../services/PatchbayCore'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 import type { DevicePairingService } from './DevicePairingService'
 import type { RemotePolicyGuard } from './RemotePolicyGuard'
 
@@ -25,6 +30,7 @@ interface GatewayOptions {
   version?: string
   staticDir?: string | null
   authTimeoutMs?: number
+  diagnostics?: DiagnosticLogger
   onStatusChanged?: (status: RemoteGatewayStatus) => void
   onDeviceSecurityEvent?: (event: RemoteDeviceSecurityEvent) => void
 }
@@ -33,6 +39,7 @@ interface Connection {
   remoteAddr: string | null
   device?: PairedDeviceInfo
   timer?: NodeJS.Timeout
+  authenticating?: boolean
   authRejected?: boolean
   inFlightRpc?: number
   unsubSessions?: () => void
@@ -132,7 +139,12 @@ export class LocalGatewayServer {
     if (this.starting) return this.starting
     if (this.server?.listening) return this.getStatus()
     const server = http.createServer((req, res) => {
-      void this.handleHttp(req, res).catch(() => {
+      void this.handleHttp(req, res).catch((err) => {
+        this.options.diagnostics?.debugThrottled(
+          'gateway.http.error',
+          formatDiagnosticError(err),
+          'gateway.http.error'
+        )
         if (!res.headersSent) json(res, 500, { error: 'Gateway request failed' })
         else res.destroy()
       })
@@ -142,7 +154,17 @@ export class LocalGatewayServer {
     this.wsServer = wss
     this.removeRevocationListener = this.options.pairing.onDeviceRevoked((id, reason) => this.disconnectDevice(id, reason))
     server.on('upgrade', (req, socket, head) => {
-      const status = this.requestError(req) || (req.url?.split('?')[0] !== '/ws' ? 404 : 0)
+      let status = 0
+      try {
+        status = this.requestError(req) || (req.url?.split('?')[0] !== '/ws' ? 404 : 0)
+      } catch (err) {
+        this.options.diagnostics?.debugThrottled(
+          'gateway.upgrade.error',
+          formatDiagnosticError(err),
+          'gateway.upgrade.error'
+        )
+        status = 400
+      }
       if (status || this.server !== server) {
         const code = status || 503
         socket.end('HTTP/1.1 ' + code + ' ' + http.STATUS_CODES[code] + '\r\nConnection: close\r\n\r\n')
@@ -181,7 +203,15 @@ export class LocalGatewayServer {
     const origin = req.headers.origin
     if (origin !== undefined) {
       const { publicBaseUrl } = this.config
-      if (origin !== 'http://127.0.0.1:' + this.port && (!publicBaseUrl || origin !== new URL(publicBaseUrl).origin)) return 403
+      let allowedOrigin: string | null = null
+      if (publicBaseUrl) {
+        try {
+          allowedOrigin = new URL(publicBaseUrl).origin
+        } catch {
+          allowedOrigin = null
+        }
+      }
+      if (origin !== 'http://127.0.0.1:' + this.port && (!allowedOrigin || origin !== allowedOrigin)) return 403
     }
     const separator = raw.indexOf('?')
     if (separator === -1) return 0
@@ -200,6 +230,16 @@ export class LocalGatewayServer {
       res.setHeader('Vary', 'Origin')
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin)
     }
+    if (req.method === 'OPTIONS') {
+      if (req.headers.origin) {
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+        res.setHeader('Access-Control-Max-Age', '600')
+      }
+      res.writeHead(204)
+      res.end()
+      return
+    }
     const route = req.url!.split('?')[0]
     if (route === '/api/health' && req.method === 'GET') {
       return json(res, 200, { ok: true, service: 'patchbay-gateway', version: this.options.version ?? '0.1.0',
@@ -217,7 +257,12 @@ export class LocalGatewayServer {
       let size = 0
       for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         size += chunk.length
-        if (size > 64 * 1024) { res.setHeader('Connection', 'close'); return fail(413) }
+        if (size > 64 * 1024) {
+          res.setHeader('Connection', 'close')
+          fail(413)
+          req.destroy()
+          return
+        }
         chunks.push(chunk)
       }
       let input: unknown
@@ -244,16 +289,26 @@ export class LocalGatewayServer {
         policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
     }
     const root = this.options.staticDir
-    if (!root || !fs.existsSync(root) || route.startsWith('/api/') || route === '/ws' || !['HEAD', 'GET'].includes(req.method!)) {
+    if (!root || route.startsWith('/api/') || route === '/ws' || !['HEAD', 'GET'].includes(req.method!)) {
+      return json(res, 404, { error: 'Not Found' })
+    }
+    const rootStat = await fs.promises.stat(root).catch(() => null)
+    if (!rootStat?.isDirectory()) {
       return json(res, 404, { error: 'Not Found' })
     }
     let file: string
     try {
       const decoded = decodeURIComponent(route)
       if (/[\0\\:]/.test(decoded) || decoded.split('/').includes('..') || decoded.startsWith('//')) throw new Error()
-      const target = resolveSafeProjectPath(fs.realpathSync(root), decoded.slice(1) || 'index.html')
-      if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return json(res, 404, { error: 'Not Found' })
-      file = fs.realpathSync(target)
+      const rootReal = await fs.promises.realpath(root)
+      const target = resolveSafeProjectPath(rootReal, decoded.slice(1) || 'index.html')
+      const targetStat = await fs.promises.stat(target).catch(() => null)
+      if (!targetStat?.isFile()) return json(res, 404, { error: 'Not Found' })
+      file = await fs.promises.realpath(target)
+      const relToRoot = path.relative(rootReal, file)
+      if (!relToRoot || relToRoot === '.' || relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
+        throw new Error('Forbidden static path')
+      }
     } catch { return json(res, 403, { error: 'Forbidden' }) }
     const ext = path.extname(file)
     const cacheControl =
@@ -265,6 +320,8 @@ export class LocalGatewayServer {
     res.writeHead(200, {
       'Content-Type': mime[ext] ?? 'application/octet-stream',
       'Cache-Control': cacheControl,
+      'Content-Security-Policy':
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       'X-Content-Type-Options': 'nosniff'
     })
     if (req.method === 'HEAD') res.end()
@@ -288,43 +345,61 @@ export class LocalGatewayServer {
     conn.timer = setTimeout(() => this.authError(conn, 'AUTH_TIMEOUT', 4001), this.options.authTimeoutMs ?? 3000)
     ws.on('message', (raw, binary) => {
       if (ws.readyState !== WebSocket.OPEN || !this.connections.has(ws) || conn.authRejected) return
+      if (!conn.device) {
+        if (conn.authenticating) {
+          this.authError(conn, 'INVALID_TOKEN', 4001)
+          return
+        }
+        conn.authenticating = true
+      }
       void (async () => {
         if (conn.authRejected) return
         let frame: unknown
         try { if (!binary) frame = JSON.parse(raw.toString()) } catch { /* handled below */ }
         if (!conn.device) {
-          if (!object(frame) || frame.type !== 'auth.hello' || typeof frame.token !== 'string') return this.authError(conn, 'INVALID_TOKEN', 4001)
-          const auth = this.options.pairing.verifyDeviceToken(frame.token, remoteAddr)
-          if (!auth.ok) {
-            if (auth.code === 'RATE_LIMITED') {
-              return this.authError(conn, 'CONNECTION_LIMIT', 4008)
+          try {
+            if (!object(frame) || frame.type !== 'auth.hello' || typeof frame.token !== 'string') return this.authError(conn, 'INVALID_TOKEN', 4001)
+            const auth = this.options.pairing.verifyDeviceToken(frame.token, remoteAddr)
+            if (!auth.ok) {
+              if (auth.code === 'RATE_LIMITED') {
+                return this.authError(conn, 'CONNECTION_LIMIT', 4008)
+              }
+              return this.authError(conn, auth.code, auth.code === 'REVOKED' ? 4003 : 4001, auth.deviceId)
             }
-            return this.authError(conn, auth.code, auth.code === 'REVOKED' ? 4003 : 4001, auth.deviceId)
+            conn.device = auth.device
+            clearTimeout(conn.timer)
+            const { id, name, deviceKind } = auth.device
+            let group = this.devices.get(id)
+            if (!group) this.devices.set(id, group = new Set())
+            group.add(conn)
+            this.audit(conn, { event: 'auth.ok', allowed: true })
+            if (auth.isFirstConnection) {
+              this.emitDeviceSecurityEvent({
+                kind: 'device.first_connected',
+                deviceId: id,
+                deviceName: name,
+                deviceKind,
+                remoteAddr,
+                ts: Date.now()
+              })
+            }
+            send(ws, { type: 'auth.ok', deviceId: id, deviceName: name, hostEpochId: this.options.hostEpochId,
+              protocolVersion: 1, policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
+          } finally {
+            conn.authenticating = false
           }
-          conn.device = auth.device
-          clearTimeout(conn.timer)
-          const { id, name, deviceKind } = auth.device
-          let group = this.devices.get(id)
-          if (!group) this.devices.set(id, group = new Set())
-          group.add(conn)
-          this.audit(conn, { event: 'auth.ok', allowed: true })
-          if (auth.isFirstConnection) {
-            this.emitDeviceSecurityEvent({
-              kind: 'device.first_connected',
-              deviceId: id,
-              deviceName: name,
-              deviceKind,
-              remoteAddr,
-              ts: Date.now()
-            })
-          }
-          send(ws, { type: 'auth.ok', deviceId: id, deviceName: name, hostEpochId: this.options.hostEpochId,
-            protocolVersion: 1, policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
           return
         }
         if (!object(frame)) { ws.close(1007); return }
         await this.handleFrame(conn, frame as GatewayClientFrame)
-      })().catch(() => { ws.close(1011, 'Gateway request failed') })
+      })().catch((err) => {
+        this.options.diagnostics?.debugThrottled(
+          'gateway.ws.message-error',
+          formatDiagnosticError(err),
+          'gateway.ws.message-error'
+        )
+        ws.close(1011, 'Gateway request failed')
+      })
     })
   }
 
@@ -477,8 +552,10 @@ export class LocalGatewayServer {
           const tmp = core.paths.sessionTmpDir(input.sessionId as string)
           if (!Array.isArray(input.attachments)) throw new Error()
           for (const attachment of input.attachments) {
-            if (!object(attachment) || typeof attachment.absPath !== 'string' ||
-                !fs.statSync(resolveSafeProjectPath(tmp, attachment.absPath)).isFile() || !path.isAbsolute(attachment.absPath)) throw new Error()
+            if (!object(attachment) || typeof attachment.absPath !== 'string' || !path.isAbsolute(attachment.absPath)) throw new Error()
+            const resolvedAtt = resolveSafeProjectPath(tmp, attachment.absPath)
+            const attStat = await fs.promises.stat(resolvedAtt).catch(() => null)
+            if (!attStat?.isFile()) throw new Error()
           }
         }
         // Only methods explicitly admitted by the closed policy table reach dispatch.
@@ -497,6 +574,8 @@ export class LocalGatewayServer {
           )
         } else if (method === 'listSessionDiffs') {
           data = await listSessionDiffsAsync(core, args[0] as string)
+        } else if (method === 'getSessionMessages') {
+          data = await getSessionMessagesAsync(core, args[0] as string)
         } else {
           data = await invoke.apply(core, args)
         }
@@ -592,16 +671,24 @@ export class LocalGatewayServer {
   private notifyStatusChanged(status: RemoteGatewayStatus): void {
     try {
       this.options.onStatusChanged?.(status)
-    } catch {
-      // Never let lifecycle listeners break gateway transitions
+    } catch (err) {
+      this.options.diagnostics?.debugThrottled(
+        'gateway.status-listener.error',
+        formatDiagnosticError(err),
+        'gateway.status-listener.error'
+      )
     }
   }
 
   private emitDeviceSecurityEvent(event: RemoteDeviceSecurityEvent): void {
     try {
       this.options.onDeviceSecurityEvent?.(event)
-    } catch {
-      // Never let security notification callbacks break pairing or auth
+    } catch (err) {
+      this.options.diagnostics?.debugThrottled(
+        'gateway.security-event-listener.error',
+        formatDiagnosticError(err),
+        'gateway.security-event-listener.error'
+      )
     }
   }
 }

@@ -133,9 +133,17 @@ export function sanitizeAndVerifyRestoreDatabaseFile(
   }
 }
 
-function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: DiagnosticLogger): void {
+function cleanupStagedRestoreSettingsFile(stagedDbPath: string): void {
+  try {
+    fs.rmSync(`${stagedDbPath}.settings.json`, { force: true })
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: DiagnosticLogger): boolean {
   const stagedPath = path.join(paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
-  if (!fs.existsSync(stagedPath)) return
+  if (!fs.existsSync(stagedPath)) return false
 
   const dbDir = path.dirname(paths.dbPath)
   fs.mkdirSync(dbDir, { recursive: true })
@@ -157,7 +165,7 @@ function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: Diagnosti
       // ignore
     }
     removeSqliteSidecars(tempPath)
-    return
+    return false
   }
 
   // Step 2: Verify integrity, foreign keys, and strip any paired_devices/remote_devices rows on temp copy.
@@ -180,7 +188,9 @@ function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: Diagnosti
     } catch {
       // ignore
     }
-    return
+    // Never leave orphaned staged settings behind after rejecting a corrupt/invalid pending DB
+    cleanupStagedRestoreSettingsFile(stagedPath)
+    return false
   }
 
   // Step 3: Relocate live WAL/SHM/journal sidecars alongside backupOldPath and perform atomic
@@ -229,19 +239,32 @@ function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: Diagnosti
     if (movedTempToLive && fs.existsSync(paths.dbPath)) {
       try {
         fs.renameSync(paths.dbPath, tempPath)
-      } catch {
+      } catch (revertErr) {
+        diagnostics?.debugThrottled(
+          'db.staged-restore.rollback-error',
+          { step: 'revert-new-db', ...formatDiagnosticError(revertErr) },
+          'db.staged-restore.rollback-error:revert-new-db'
+        )
         try {
           fs.rmSync(paths.dbPath, { force: true })
-        } catch {
-          // ignore
+        } catch (rmErr) {
+          diagnostics?.debugThrottled(
+            'db.staged-restore.rollback-error',
+            { step: 'remove-new-db', ...formatDiagnosticError(rmErr) },
+            'db.staged-restore.rollback-error:remove-new-db'
+          )
         }
       }
     }
     if (movedLiveToBackup && !fs.existsSync(paths.dbPath) && fs.existsSync(backupOldPath)) {
       try {
         fs.renameSync(backupOldPath, paths.dbPath)
-      } catch {
-        // Best-effort rollback of live DB
+      } catch (restoreLiveErr) {
+        diagnostics?.debugThrottled(
+          'db.staged-restore.rollback-error',
+          { step: 'restore-live-db', ...formatDiagnosticError(restoreLiveErr) },
+          'db.staged-restore.rollback-error:restore-live-db'
+        )
       }
     }
     for (let i = movedSidecars.length - 1; i >= 0; i -= 1) {
@@ -251,8 +274,12 @@ function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: Diagnosti
       if (!fs.existsSync(liveSidecar) && fs.existsSync(backupSidecar)) {
         try {
           fs.renameSync(backupSidecar, liveSidecar)
-        } catch {
-          // Best-effort rollback of live sidecar
+        } catch (sidecarErr) {
+          diagnostics?.debugThrottled(
+            'db.staged-restore.rollback-error',
+            { step: 'restore-sidecar', suffix, ...formatDiagnosticError(sidecarErr) },
+            `db.staged-restore.rollback-error:sidecar:${suffix}`
+          )
         }
       }
     }
@@ -262,7 +289,7 @@ function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: Diagnosti
       // ignore
     }
     removeSqliteSidecars(tempPath)
-    return
+    return false
   }
 
   // Step 4: Swap and sidecar clearance succeeded; clean up temporary live backup, its sidecars, and staged file.
@@ -276,9 +303,25 @@ function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: Diagnosti
   removeSqliteSidecars(backupOldPath)
   try {
     fs.rmSync(stagedPath, { force: true })
-  } catch {
-    // ignore
+  } catch (rmErr) {
+    // Swap already succeeded: quarantine stagedPath so a locked file cannot re-apply over newer data on next launch.
+    const quarantinedPath = `${stagedPath}.applied-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
+    try {
+      fs.renameSync(stagedPath, quarantinedPath)
+      diagnostics?.warn('db.staged-restore.cleanup-quarantined', {
+        stagedPath,
+        quarantinedPath,
+        ...formatDiagnosticError(rmErr)
+      })
+    } catch (renameErr) {
+      diagnostics?.error('db.staged-restore.cleanup-failed', {
+        stagedPath,
+        ...formatDiagnosticError(rmErr),
+        renameError: formatDiagnosticError(renameErr)
+      })
+    }
   }
+  return true
 }
 
 export const SCHEMA_SQL = `
@@ -392,27 +435,34 @@ CREATE TABLE IF NOT EXISTS paired_devices (
 );
 
 CREATE INDEX IF NOT EXISTS idx_paired_devices_active ON paired_devices(revoked_at, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_paired_devices_token_prefix ON paired_devices(token_prefix);
 CREATE INDEX IF NOT EXISTS idx_projects_group_sort ON projects(group_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_session_groups_project_sort ON session_groups(project_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_sessions_project_sort ON sessions(project_id, group_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_sessions_project_sort_created ON sessions(project_id, sort_order ASC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_group_archived ON sessions(group_id, archived_at);
+CREATE INDEX IF NOT EXISTS idx_diff_baselines_session_updated ON diff_baselines(session_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_records_session ON usage_records(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_records_project ON usage_records(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_records_engine ON usage_records(engine);
 `
 
 export class PatchbayDatabase {
   public readonly db: Database.Database
   public readonly inMemory: boolean
+  public readonly appliedStagedRestore: boolean
   private readonly diagnostics?: DiagnosticLogger
 
   constructor(paths: PatchbayPaths, inMemory = false, diagnostics?: DiagnosticLogger) {
     this.inMemory = inMemory
     this.diagnostics = diagnostics
+    let appliedStagedRestore = false
     if (!inMemory) {
       paths.ensureBaseDirs()
-      applyStagedPendingRestore(paths, diagnostics)
+      appliedStagedRestore = applyStagedPendingRestore(paths, diagnostics)
     }
+    this.appliedStagedRestore = appliedStagedRestore
     this.db = new Database(inMemory ? ':memory:' : paths.dbPath)
     this.db.pragma('foreign_keys = ON')
     this.db.pragma('temp_store = MEMORY')
@@ -497,8 +547,12 @@ export class PatchbayDatabase {
       if (inTransaction) {
         try {
           this.db.exec('ROLLBACK')
-        } catch {
-          // ignore rollback error
+        } catch (rollbackErr) {
+          this.diagnostics?.debugThrottled(
+            'db.restore.rollback-error',
+            formatDiagnosticError(rollbackErr),
+            'db.restore.rollback-error'
+          )
         }
       }
       throw err
@@ -506,8 +560,11 @@ export class PatchbayDatabase {
       if (attached) {
         try {
           this.db.exec('DETACH DATABASE restore_src')
-        } catch {
-          // ignore detach error
+        } catch (detachErr) {
+          this.diagnostics?.warn(
+            'db.restore.detach-error',
+            formatDiagnosticError(detachErr)
+          )
         }
       }
       this.db.pragma('foreign_keys = ON')
@@ -532,8 +589,20 @@ export class PatchbayDatabase {
     this.migrateSessionGroupsArchivedColumn()
     this.migrateSessionsLineageColumns()
     this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_paired_devices_token_prefix ON paired_devices(token_prefix);
       CREATE INDEX IF NOT EXISTS idx_session_groups_project_sort ON session_groups(project_id, sort_order);
+      CREATE INDEX IF NOT EXISTS idx_sessions_project_sort_created ON sessions(project_id, sort_order ASC, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sessions_sort_created ON sessions(sort_order ASC, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_sessions_group_archived ON sessions(group_id, archived_at);
+      CREATE INDEX IF NOT EXISTS idx_diff_baselines_session_updated ON diff_baselines(session_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_usage_records_engine ON usage_records(engine);
+      CREATE INDEX IF NOT EXISTS idx_usage_records_engine_created ON usage_records(engine, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_usage_records_model_created ON usage_records(model, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_usage_records_agy_legacy ON usage_records(id)
+        WHERE engine = 'agy'
+          AND (cached_read_tokens > 0 OR cached_write_tokens > 0)
+          AND total_tokens > 0
+          AND (input_tokens + cached_read_tokens + cached_write_tokens + output_tokens) = total_tokens;
     `)
     this.migrateAgyUsageInputTokens()
   }
