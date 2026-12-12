@@ -225,7 +225,7 @@ export class WindowRegistry<TWindow extends ManagedWindowLike = ManagedWindowLik
 
   sendToPrimary(channel: string, ...args: unknown[]): boolean {
     const primary = this.getPrimaryWindow()
-    if (!primary) return false
+    if (!primary || primary.isDestroyed() || primary.webContents.isDestroyed()) return false
     try {
       primary.webContents.send(channel, ...args)
       return true

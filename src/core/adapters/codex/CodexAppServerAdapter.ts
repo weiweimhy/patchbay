@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { asRecord, asRecordOrNull, toNum } from '@shared/runtimeGuards'
+import { asRecord, asRecordOrNull, setBoundedMapEntry, toNum } from '@shared/runtimeGuards'
 import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
@@ -1593,6 +1593,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const turnId = typeof turn.id === 'string' ? turn.id : crypto.randomUUID()
         if (runtime.activeTurnId !== turnId) {
           runtime.activeTurnId = turnId
+          runtime.usageTracker.onTurnStarted(turnId)
           runtime.toolMutations?.clear()
           this.clearTurnReviewState(runtime)
           if (this.abortRequested.has(runtime.sessionId)) void this.abortTurn(runtime.sessionId)
@@ -1794,7 +1795,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           const mutationCache = (runtime.toolMutations ??= new Map<string, ToolMutationScope>())
           const prevMutation = mutationCache.get(callId)
           const mutation = mergeToolMutationScopes(prevMutation, classifyCodexItem(item))
-          mutationCache.set(callId, mutation)
+          setBoundedMapEntry(mutationCache, callId, mutation)
           const argsPreview = clampBoundedText(
             typeof args === 'string' ? args : JSON.stringify(args),
             TOOL_ARGS_CORE_MAX_CHARS
@@ -1802,7 +1803,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           const outputPreview =
             output === undefined ? undefined : clampBoundedText(output, TOOL_OUTPUT_CORE_MAX_CHARS)
           const snapshotCache = (runtime.toolSnapshots ??= new Map<string, CodexToolSnapshot>())
-          snapshotCache.set(callId, {
+          setBoundedMapEntry(snapshotCache, callId, {
             name: itemType,
             argsPreview,
             status,
@@ -1827,10 +1828,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         if (!parsed) break
         if (parsed.targetItemId) {
           const autoReviews = (runtime.toolAutoReviews ??= new Map<string, ToolAutoReviewInfo>())
-          autoReviews.set(parsed.targetItemId, parsed.autoReview)
+          setBoundedMapEntry(autoReviews, parsed.targetItemId, parsed.autoReview)
           if (parsed.escalationReason) {
             const escalations = (runtime.escalationReasonsByItemId ??= new Map<string, string>())
-            escalations.set(parsed.targetItemId, parsed.escalationReason)
+            setBoundedMapEntry(escalations, parsed.targetItemId, parsed.escalationReason)
           }
           const snapshot = runtime.toolSnapshots?.get(parsed.targetItemId)
           if (snapshot) {
@@ -1859,7 +1860,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const notice = extractCodexStrictReviewNotice(rawParams)
         if (notice.itemId) {
           const escalations = (runtime.escalationReasonsByItemId ??= new Map<string, string>())
-          escalations.set(notice.itemId, notice.reason)
+          setBoundedMapEntry(escalations, notice.itemId, notice.reason)
         } else {
           runtime.pendingStrictReviewReason = notice.reason
         }

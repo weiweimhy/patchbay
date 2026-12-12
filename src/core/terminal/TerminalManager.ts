@@ -183,6 +183,7 @@ export class TerminalManager {
 
   private readonly pendingKills = new Set<Promise<void>>()
   private readonly closing = new Set<TerminalInstance>()
+  private readonly closingCleanupTimers = new Set<ReturnType<typeof setTimeout>>()
   private disposed = false
 
   constructor(private readonly options: TerminalManagerOptions = {}) {}
@@ -331,11 +332,31 @@ export class TerminalManager {
 
   async disposeAllAsync(): Promise<void> {
     this.disposeAll()
+    const trackedClosing = [...this.closing]
     await Promise.allSettled([...this.pendingKills])
+    if (trackedClosing.length > 0 && !this.disposed) {
+      return
+    }
+    if (trackedClosing.length > 0) {
+      // Allow ConPTY/node-pty to emit delayed onExit events before sweeping orphaned listeners.
+      const timer = setTimeout(() => {
+        this.closingCleanupTimers.delete(timer)
+        for (const inst of trackedClosing) {
+          this.disposeInstanceListeners(inst)
+          this.closing.delete(inst)
+        }
+      }, 10_000)
+      timer.unref()
+      this.closingCleanupTimers.add(timer)
+    }
   }
 
   disposeAllSync(): void {
     this.disposed = true
+    for (const timer of this.closingCleanupTimers) {
+      clearTimeout(timer)
+    }
+    this.closingCleanupTimers.clear()
     const remaining = [...this.instances.values(), ...this.closing]
     this.instances.clear()
     this.closing.clear()

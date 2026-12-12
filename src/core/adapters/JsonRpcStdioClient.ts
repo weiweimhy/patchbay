@@ -410,6 +410,7 @@ export class JsonRpcStdioClient {
     }
 
     child.on('error', (err) => {
+      this.stopHeartbeat()
       if (!child.pid) {
         if (drainTimer) {
           clearTimeout(drainTimer)

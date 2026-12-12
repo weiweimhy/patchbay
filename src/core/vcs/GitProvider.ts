@@ -406,7 +406,14 @@ export class GitProvider implements IVcsProvider {
     if (!message.trim()) throw new Error('Commit message cannot be empty')
     if (files.length === 0) throw new Error('No files selected for commit')
     const requested = [...new Set(files.map(normalizeRelPath))]
-    const statuses = await this.getStatus(repoPath).catch(() => [] as VcsFileStatus[])
+    let statuses: VcsFileStatus[]
+    try {
+      statuses = await this.getStatus(repoPath)
+    } catch (err) {
+      throw new Error(
+        `Git commit aborted: failed to read repository status for ${repoPath}: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
     const addPaths: string[] = []
     const commitPaths: string[] = []
     const seenCommit = new Set<string>()

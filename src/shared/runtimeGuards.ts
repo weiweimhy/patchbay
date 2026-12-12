@@ -162,3 +162,76 @@ export function mapUsageRecord(row: UsageRecordRow): UsageRecord {
     createdAt: row.created_at
   }
 }
+
+export const RUNTIME_CACHE_MAX_ENTRIES = 1024
+
+/** Insert/update a key in a Map while evicting oldest insertion-ordered entries above `maxSize`. */
+export function setBoundedMapEntry<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number = RUNTIME_CACHE_MAX_ENTRIES
+): void {
+  if (maxSize <= 0) return
+  if (map.has(key)) {
+    map.delete(key)
+  } else {
+    while (map.size >= maxSize) {
+      const oldest = map.keys().next()
+      if (oldest.done) break
+      map.delete(oldest.value)
+    }
+  }
+  map.set(key, value)
+}
+
+/** Add a value to a Set while evicting oldest insertion-ordered entries above `maxSize`. */
+export function addBoundedSetEntry<T>(
+  set: Set<T>,
+  value: T,
+  maxSize: number = RUNTIME_CACHE_MAX_ENTRIES
+): void {
+  if (maxSize <= 0) return
+  if (set.has(value)) {
+    set.delete(value)
+  } else {
+    while (set.size >= maxSize) {
+      const oldest = set.values().next()
+      if (oldest.done) break
+      set.delete(oldest.value)
+    }
+  }
+  set.add(value)
+}
+
+/** Encode a session-keyed map of truthy flags into a stable primitive selector string. */
+export function encodeTruthyIdSig(record: Readonly<Record<string, unknown>>): string {
+  const keys = Object.keys(record).filter((k) => Boolean(record[k]))
+  return keys.join('\0')
+}
+
+/** Reconstruct a boolean lookup map from an `encodeTruthyIdSig` string. */
+export function decodeTruthyIdSig(sig: string): Record<string, boolean> {
+  const map: Record<string, boolean> = {}
+  if (!sig) return map
+  for (const id of sig.split('\0')) {
+    if (id) map[id] = true
+  }
+  return map
+}
+
+/** Reconstruct per-session approval length arrays from an `<id>\0<count>` signature string. */
+export function decodeApprovalCountSig(sig: string): Record<string, readonly unknown[]> {
+  const map: Record<string, readonly unknown[]> = {}
+  if (!sig) return map
+  for (const entry of sig.split('\n')) {
+    const sep = entry.indexOf('\0')
+    if (sep <= 0) continue
+    const id = entry.slice(0, sep)
+    const count = Number(entry.slice(sep + 1))
+    if (Number.isFinite(count) && count > 0) {
+      map[id] = new Array(count)
+    }
+  }
+  return map
+}

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { asRecord, toNonEmptyString } from '@shared/runtimeGuards'
+import { addBoundedSetEntry, asRecord, setBoundedMapEntry, toNonEmptyString } from '@shared/runtimeGuards'
 import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
@@ -1461,13 +1461,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
             (rawToolCallId === null || !activeTurnIds.has(rawToolCallId))
 
           if (isStalePriorTurnId || isUntrackedTerminalUpdate) {
-            if (rawToolCallId) seenIds.add(rawToolCallId)
+            if (rawToolCallId) addBoundedSetEntry(seenIds, rawToolCallId)
             break
           }
 
           if (rawToolCallId) {
             activeTurnIds.add(rawToolCallId)
-            seenIds.add(rawToolCallId)
+            addBoundedSetEntry(seenIds, rawToolCallId)
           }
           const questions = extractAgyQuestionsUpdate(update)
           if (questions) {
@@ -1513,12 +1513,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
         const prevMutation = mutationCache.get(callId)
         const nextMutation = classifyAgyToolCall(update, { hasExisting: prevMutation !== undefined })
         const mutation = mergeToolMutationScopes(prevMutation, nextMutation)
-        mutationCache.set(callId, mutation)
+        setBoundedMapEntry(mutationCache, callId, mutation)
         const autoReviewCache = (runtime.toolAutoReviews ??= new Map<string, ToolAutoReviewInfo>())
         const extractedAutoReview = extractAgyAutoReview(update)
         const autoReview = extractedAutoReview ?? autoReviewCache.get(callId)
         if (extractedAutoReview) {
-          autoReviewCache.set(callId, extractedAutoReview)
+          setBoundedMapEntry(autoReviewCache, callId, extractedAutoReview)
         }
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'tool.call',
