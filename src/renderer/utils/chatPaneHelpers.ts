@@ -1365,3 +1365,44 @@ export function resolveMessageProcessVisibility(input: {
     isTurnProcessCollapsed
   }
 }
+
+/** Default collapsed visible height (px) for long user message bubbles (~5.5–6 lines). */
+export const USER_BUBBLE_COLLAPSED_MAX_HEIGHT = 136
+/** Hysteresis buffer (px) above collapsed height before clipping triggers, avoiding tiny clips. */
+export const USER_BUBBLE_COLLAPSE_HYSTERESIS_PX = 24
+/** Collapsed visible height (px) for user bubbles inside the narrower SideChatDrawer. */
+export const SIDE_USER_BUBBLE_COLLAPSED_MAX_HEIGHT = 116
+
+/**
+ * Decides whether a user message bubble's natural rendered content height exceeds
+ * the default collapsed threshold and should start collapsed with click-to-expand.
+ */
+export function shouldCollapseUserBubble(
+  naturalHeightPx: number,
+  maxCollapsedHeight = USER_BUBBLE_COLLAPSED_MAX_HEIGHT,
+  hysteresisPx = USER_BUBBLE_COLLAPSE_HYSTERESIS_PX
+): boolean {
+  if (!Number.isFinite(naturalHeightPx) || naturalHeightPx <= 0) return false
+  return naturalHeightPx > maxCollapsedHeight + hysteresisPx
+}
+
+/**
+ * Estimates initial row height for the virtualized chat message list before ResizeObserver
+ * reports the exact DOM measurement. Long user messages default to collapsed height.
+ */
+export function estimateMessageCardHeight(msg: ChatMessage): number {
+  if (msg.role === 'checkpoint') return 88
+  const contentLines = Math.max(1, Math.ceil(msg.content.length / 78))
+  const explicitLines = msg.content.split('\n').length
+  const maxLines = msg.role === 'user' ? 7 : 40
+  const effectiveLines = Math.min(maxLines, Math.max(contentLines, explicitLines))
+  const toolExtra = msg.toolCalls && msg.toolCalls.length > 0 ? 42 : 0
+  const stepsExtra = msg.steps && msg.steps.length > 0 ? 28 + msg.steps.length * 30 : 0
+  const thinkingExtra = msg.thinking ? 36 : 0
+  const warnExtra = msg.warnings && msg.warnings.length > 0 ? 34 : 0
+  const attachmentExtra = msg.attachments && msg.attachments.length > 0 ? 54 : 0
+  return Math.max(
+    64,
+    48 + effectiveLines * 22 + toolExtra + stepsExtra + thinkingExtra + warnExtra + attachmentExtra
+  )
+}

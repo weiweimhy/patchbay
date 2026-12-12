@@ -18,6 +18,7 @@ import {
   CHAT_MESSAGES_BASE_PADDING_BOTTOM,
   computeChatBottomSpacerHeight,
   computeVirtualListPaddingBottom,
+  estimateMessageCardHeight,
   findLatestTurnStartIndex,
   MAX_SCROLL_ANCHOR_SESSIONS,
   resolveSearchAutoExpandPatch,
@@ -39,22 +40,7 @@ import type { StreamFoldState } from './useChatStreamingRender'
 
 export const CHAT_MESSAGE_GAP = 18
 export const SEARCH_PULSE_DURATION_MS = 1500
-
-export function estimateMessageCardHeight(msg: ChatMessage): number {
-  if (msg.role === 'checkpoint') return 88
-  const contentLines = Math.max(1, Math.ceil(msg.content.length / 78))
-  const explicitLines = msg.content.split('\n').length
-  const effectiveLines = Math.min(40, Math.max(contentLines, explicitLines))
-  const toolExtra = msg.toolCalls && msg.toolCalls.length > 0 ? 42 : 0
-  const stepsExtra = msg.steps && msg.steps.length > 0 ? 28 + msg.steps.length * 30 : 0
-  const thinkingExtra = msg.thinking ? 36 : 0
-  const warnExtra = msg.warnings && msg.warnings.length > 0 ? 34 : 0
-  const attachmentExtra = msg.attachments && msg.attachments.length > 0 ? 54 : 0
-  return Math.max(
-    64,
-    48 + effectiveLines * 22 + toolExtra + stepsExtra + thinkingExtra + warnExtra + attachmentExtra
-  )
-}
+export { estimateMessageCardHeight }
 
 export interface UseChatScrollAndVirtualizerParams {
   activeSessionId: string | null

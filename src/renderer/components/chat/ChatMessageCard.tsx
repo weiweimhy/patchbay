@@ -1,10 +1,20 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import {
   AlertTriangle,
   ArrowLeftRight,
   Bot,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
@@ -26,6 +36,7 @@ import {
   formatRelativeMessageTime,
   hasMessageProcessDetails,
   resolveMessageProcessVisibility,
+  shouldCollapseUserBubble,
   type InheritedFoldPreference,
   type SearchAutoExpandPatch
 } from '../../utils/chatPaneHelpers'
@@ -229,11 +240,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     const [checkpointOpen, setCheckpointOpen] = useState(
       () => msg.role === 'checkpoint' && Boolean(isSearchActive && activeSearchQuery)
     )
+    const [userBubbleExpanded, setUserBubbleExpanded] = useState(
+      () => msg.role === 'user' && Boolean(isSearchActive && activeSearchQuery)
+    )
+    const [isUserBubbleCollapsible, setIsUserBubbleCollapsible] = useState(false)
+    const userContentInnerRef = useRef<HTMLDivElement | null>(null)
     const copyTimerRef = useRef<number | null>(null)
 
     useEffect(() => {
       if (msg.role === 'checkpoint' && isSearchActive && activeSearchQuery) {
         setCheckpointOpen(true)
+      }
+      if (msg.role === 'user' && isSearchActive && activeSearchQuery) {
+        setUserBubbleExpanded(true)
       }
     }, [msg.role, isSearchActive, activeSearchQuery])
 
@@ -272,10 +291,45 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
         displayContent
           ? renderMarkdownHtml(displayContent, {
               ...(expandedCodeBlocks ? { expandedCodeBlocks } : {}),
-              ...(msg.role === 'user' ? { highlightPromptTokens: true } : {})
+              ...(msg.role === 'user'
+                ? { highlightPromptTokens: true, disableSetextHeadings: true }
+                : {})
             })
           : '',
       [displayContent, expandedCodeBlocks, msg.role]
+    )
+
+    useLayoutEffect(() => {
+      if (msg.role !== 'user') {
+        setIsUserBubbleCollapsible(false)
+        return
+      }
+      const innerEl = userContentInnerRef.current
+      if (!innerEl) {
+        setIsUserBubbleCollapsible(false)
+        return
+      }
+      const measure = () => {
+        const next = shouldCollapseUserBubble(innerEl.scrollHeight)
+        setIsUserBubbleCollapsible((prev) => (prev === next ? prev : next))
+      }
+      measure()
+      if (typeof ResizeObserver === 'undefined') return
+      const ro = new ResizeObserver(() => measure())
+      ro.observe(innerEl)
+      return () => ro.disconnect()
+    }, [msg.role, renderedHtml])
+
+    const handleCollapsedUserBubbleClick = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        if (!isUserBubbleCollapsible || userBubbleExpanded) return
+        const target = e.target as HTMLElement | null
+        if (target?.closest('a, button, input, textarea, .msg-attachments-grid')) return
+        const selection = window.getSelection?.()
+        if (selection && selection.toString().trim().length > 0) return
+        setUserBubbleExpanded(true)
+      },
+      [isUserBubbleCollapsible, userBubbleExpanded]
     )
 
     const keyedWarnings = useMemo(() => {
@@ -422,9 +476,16 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     }
 
     if (msg.role === 'user') {
+      const isCollapsed = isUserBubbleCollapsible && !userBubbleExpanded
+      const isExpanded = isUserBubbleCollapsible && userBubbleExpanded
       return (
         <div className={`msg-row user${msg.steered ? ' is-steered' : ''}${searchRowClass}`}>
-          <div className="msg-bubble-user">
+          <div
+            className={`msg-bubble-user${isUserBubbleCollapsible ? ' is-collapsible' : ''}${
+              isCollapsed ? ' is-collapsed' : ''
+            }${isExpanded ? ' is-expanded' : ''}`}
+            onClick={isCollapsed ? handleCollapsedUserBubbleClick : undefined}
+          >
             {msg.attachments && msg.attachments.length > 0 && (
               <MessageAttachmentsGallery
                 sessionId={msg.sessionId}
@@ -433,10 +494,17 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
               />
             )}
             <div
-              className="md-body"
-              data-code-scope-id={msg.id}
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
-            />
+              className={`msg-user-content${isUserBubbleCollapsible ? ' is-collapsible' : ''}${
+                isCollapsed ? ' is-collapsed' : ''
+              }${isExpanded ? ' is-expanded' : ''}`}
+            >
+              <div
+                ref={userContentInnerRef}
+                className="md-body"
+                data-code-scope-id={msg.id}
+                dangerouslySetInnerHTML={{ __html: renderedHtml }}
+              />
+            </div>
           </div>
           <div className="msg-user-footer">
             <div className={`msg-user-actions${copied ? ' is-visible' : ''}`}>
@@ -461,6 +529,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 </button>
               )}
             </div>
+            {isUserBubbleCollapsible && (
+              <button
+                type="button"
+                className={`msg-user-expand-btn${userBubbleExpanded ? ' is-expanded' : ''}`}
+                aria-expanded={userBubbleExpanded}
+                title={userBubbleExpanded ? '收起消息内容' : '展开全部消息内容'}
+                onClick={() => setUserBubbleExpanded((v) => !v)}
+              >
+                {userBubbleExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                <span>{userBubbleExpanded ? '收起' : '展开'}</span>
+              </button>
+            )}
             {msg.steered && (
               <span
                 className="msg-steered-badge"

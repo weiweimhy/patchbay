@@ -45,6 +45,12 @@ export interface RenderSafeMarkdownOptions {
    * `@file`, and `@folder/` tokens as Antigravity-style inline pill badges.
    */
   highlightPromptTokens?: boolean
+  /**
+   * When true (used for user prompt bubbles), neutralizes CommonMark Setext heading
+   * underlines (`-----` / `=====` directly beneath a paragraph) so user-pasted template
+   * dividers never turn entire paragraphs into oversized bold headings.
+   */
+  disableSetextHeadings?: boolean
 }
 
 interface MarkdownRenderContext {
@@ -250,6 +256,84 @@ export function normalizeOrderedListMarkdown(md: string): string {
   }
 
   return out.join(hasCrlf ? '\r\n' : '\n')
+}
+
+const SETEXT_UNDERLINE_RE = /^( {0,3}(?:>[ \t]?)*)( {0,3})(=+|-+)[ \t]*$/
+
+/**
+ * Prevents CommonMark Setext heading underlines (`---`, `-----`, `===`, etc.) placed
+ * directly beneath a paragraph from turning the entire preceding paragraph into an
+ * `<h1>` / `<h2>` heading inside user prompt bubbles.
+ *
+ * - For 3+ dashes (`---` / `-----`), inserts a blank separator line before the rule so
+ *   the preceding paragraph preserves normal weight and `<br>` breaks while rendering
+ *   a clean `<hr>` divider.
+ * - For `=` underlines or 1–2 dashes (`-`, `--`), escapes the leading marker so it
+ *   renders faithfully as plain text.
+ * - Fenced code blocks (` ``` ` / ` ~~~ `) are never modified.
+ */
+export function neutralizeSetextHeadings(md: string): string {
+  if (!md || (!md.includes('-') && !md.includes('='))) return md
+  const hasCrlf = md.includes('\r\n')
+  const lines = md.split(/\r\n|\n/)
+  const inFence = new Array<boolean>(lines.length).fill(false)
+
+  let openFence: { char: '`' | '~'; length: number } | null = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (!openFence) {
+      const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/)
+      if (openMatch) {
+        const marker = openMatch[1]!
+        const info = openMatch[2] ?? ''
+        if (!(marker[0] === '`' && info.includes('`'))) {
+          openFence = { char: marker[0] as '`' | '~', length: marker.length }
+          inFence[i] = true
+        }
+      }
+    } else {
+      inFence[i] = true
+      const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
+      if (closeMatch) {
+        const marker = closeMatch[1]!
+        if (marker[0] === openFence.char && marker.length >= openFence.length) {
+          openFence = null
+        }
+      }
+    }
+  }
+
+  let changed = false
+  const out: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (i > 0 && !inFence[i] && !inFence[i - 1]) {
+      const match = line.match(SETEXT_UNDERLINE_RE)
+      if (match) {
+        const bqPrefix = match[1]!
+        const indent = match[2]!
+        const marker = match[3]!
+        const prevLine = lines[i - 1]!
+        const prevContent =
+          bqPrefix.length > 0 ? prevLine.replace(/^ {0,3}(?:>[ \t]?)+/, '') : prevLine
+        const prevMatchesQuote =
+          bqPrefix.length === 0 ? prevLine.trim() !== '' : /^ {0,3}>/.test(prevLine) && prevContent.trim() !== ''
+        if (prevMatchesQuote) {
+          changed = true
+          if (marker[0] === '-' && marker.length >= 3) {
+            out.push(bqPrefix.length > 0 ? bqPrefix.trimEnd() : '')
+            out.push(line)
+          } else {
+            out.push(`${bqPrefix}${indent}\\${marker}`)
+          }
+          continue
+        }
+      }
+    }
+    out.push(line)
+  }
+
+  return changed ? out.join(hasCrlf ? '\r\n' : '\n') : md
 }
 
 /**
@@ -1114,7 +1198,8 @@ export function renderSafeMarkdownHtml(
   md: string,
   opts?: RenderSafeMarkdownOptions
 ): string {
-  const normalizedMd = normalizeOrderedListMarkdown(md)
+  const withoutSetext = opts?.disableSetextHeadings ? neutralizeSetextHeadings(md) : md
+  const normalizedMd = normalizeOrderedListMarkdown(withoutSetext)
   const needsTokensInspection = Boolean(opts?.streaming && hasUnclosedTrailingFence(normalizedMd))
   const highlightPromptTokens = Boolean(opts?.highlightPromptTokens)
   if (!needsTokensInspection && !opts?.expandedCodeBlocks) {

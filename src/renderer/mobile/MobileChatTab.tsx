@@ -160,8 +160,16 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
       [msg.content, parsedQuestions]
     )
     const html = useMemo(
-      () => (displayContent ? renderSafeMarkdownHtml(displayContent) : ''),
-      [displayContent]
+      () =>
+        displayContent
+          ? renderSafeMarkdownHtml(
+              displayContent,
+              msg.role === 'user'
+                ? { highlightPromptTokens: true, disableSetextHeadings: true }
+                : undefined
+            )
+          : '',
+      [displayContent, msg.role]
     )
     const keyedWarnings = useMemo(() => {
       if (!msg.warnings || msg.warnings.length === 0) return []

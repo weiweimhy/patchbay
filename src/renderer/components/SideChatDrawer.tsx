@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUp,
@@ -7,7 +7,9 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   CornerDownRight,
   FileDiff,
@@ -32,6 +34,8 @@ import { transport } from '../transport/ElectronIpcTransport'
 import {
   classifySessionDiffRefreshTrigger,
   LIVE_DIFF_REFRESH_DEBOUNCE_MS,
+  SIDE_USER_BUBBLE_COLLAPSED_MAX_HEIGHT,
+  shouldCollapseUserBubble,
   summarizePendingSessionDiffs
 } from '../utils/chatPaneHelpers'
 import {
@@ -149,14 +153,88 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
     onCopy,
     onQuoteToMain
   }) => {
-    const html = useMemo(() => renderSafeMarkdownHtml(msg.content), [msg.content])
+    const html = useMemo(
+      () =>
+        renderSafeMarkdownHtml(
+          msg.content,
+          msg.role === 'user'
+            ? { highlightPromptTokens: true, disableSetextHeadings: true }
+            : undefined
+        ),
+      [msg.content, msg.role]
+    )
+    const userInnerRef = useRef<HTMLDivElement | null>(null)
+    const [userExpanded, setUserExpanded] = useState(false)
+    const [userCollapsible, setUserCollapsible] = useState(false)
+
+    useLayoutEffect(() => {
+      if (msg.role !== 'user') {
+        setUserCollapsible(false)
+        return
+      }
+      const el = userInnerRef.current
+      if (!el) {
+        setUserCollapsible(false)
+        return
+      }
+      const measure = () => {
+        const next = shouldCollapseUserBubble(el.scrollHeight, SIDE_USER_BUBBLE_COLLAPSED_MAX_HEIGHT)
+        setUserCollapsible((prev) => (prev === next ? prev : next))
+      }
+      measure()
+      if (typeof ResizeObserver === 'undefined') return
+      const ro = new ResizeObserver(() => measure())
+      ro.observe(el)
+      return () => ro.disconnect()
+    }, [msg.role, html])
+
+    const handleCollapsedClick = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        if (!userCollapsible || userExpanded) return
+        const target = e.target as HTMLElement | null
+        if (target?.closest('a, button, input, textarea')) return
+        const selection = window.getSelection?.()
+        if (selection && selection.toString().trim().length > 0) return
+        setUserExpanded(true)
+      },
+      [userCollapsible, userExpanded]
+    )
 
     if (msg.role === 'user') {
+      const isCollapsed = userCollapsible && !userExpanded
+      const isExpanded = userCollapsible && userExpanded
       return (
         <div className="side-msg-row user">
-          <div className="side-msg-bubble-user">
-            <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
+          <div
+            className={`side-msg-bubble-user${userCollapsible ? ' is-collapsible' : ''}${
+              isCollapsed ? ' is-collapsed' : ''
+            }${isExpanded ? ' is-expanded' : ''}`}
+            onClick={isCollapsed ? handleCollapsedClick : undefined}
+          >
+            <div
+              className={`side-msg-user-content${userCollapsible ? ' is-collapsible' : ''}${
+                isCollapsed ? ' is-collapsed' : ''
+              }${isExpanded ? ' is-expanded' : ''}`}
+            >
+              <div
+                ref={userInnerRef}
+                className="md-body"
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+            </div>
           </div>
+          {userCollapsible && (
+            <button
+              type="button"
+              className={`msg-user-expand-btn side-msg-user-expand-btn${userExpanded ? ' is-expanded' : ''}`}
+              aria-expanded={userExpanded}
+              title={userExpanded ? '收起消息内容' : '展开全部消息内容'}
+              onClick={() => setUserExpanded((v) => !v)}
+            >
+              {userExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+              <span>{userExpanded ? '收起' : '展开'}</span>
+            </button>
+          )}
         </div>
       )
     }
