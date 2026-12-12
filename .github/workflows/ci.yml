@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   verify-windows:
-    name: Windows Typecheck, Test & Build
+    name: Windows Lint, Typecheck, Test & Build
     runs-on: windows-latest
     defaults:
       run:
@@ -35,6 +35,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint
+        run: npm run lint
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -45,4 +48,6 @@ jobs:
         run: npm run build
 
       - name: Verify built main/preload/renderer artifacts
+        env:
+          PATCHBAY_REQUIRE_BUILD_ARTIFACTS: "1"
         run: npm run test:run -- tests/security-and-build-smoke.test.ts

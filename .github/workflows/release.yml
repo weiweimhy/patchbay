@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Optional tag name when creating a draft release via workflow_dispatch (defaults to v<pkg.version>-draft-<sha>)"
+        description: "Optional tag name when creating a draft release via workflow_dispatch (must match v<pkg.version> if set; omit for v<pkg.version>-draft-<sha>)"
         type: string
         default: ""
 
@@ -29,6 +29,48 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate release tag matches package.json version
+        id: version_gate
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath package.json).Path, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+          $pkgVersion = if ($null -ne $pkg.version) { ([string]$pkg.version).Trim() } else { '' }
+          if ([string]::IsNullOrWhiteSpace($pkgVersion)) {
+            throw "package.json version is missing or empty."
+          }
+
+          $expectedTag = "v$pkgVersion"
+          $validatedExplicitTag = $false
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            $pushTag = $env:GITHUB_REF_NAME
+            if ($pushTag -cne $expectedTag) {
+              throw "Push tag '$pushTag' must strictly match package.json version tag '$expectedTag'."
+            }
+            Write-Host "Validated push tag '$pushTag' == '$expectedTag'."
+            $validatedExplicitTag = $true
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+            $manualTag = $env:INPUT_RELEASE_TAG.Trim()
+            if ($manualTag -cne $expectedTag) {
+              throw "Manual release_tag '$manualTag' must strictly match package.json version tag '$expectedTag'."
+            }
+            Write-Host "Validated manual release_tag '$manualTag' == '$expectedTag'."
+            $validatedExplicitTag = $true
+          }
+          if (-not $validatedExplicitTag) {
+            Write-Host "Manual workflow_dispatch without explicit release_tag; draft tag will default to $expectedTag-draft-<sha>."
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "version=$pkgVersion`nexpected_tag=$expectedTag`n", $utf8NoBom)
+          }
+
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
@@ -38,28 +80,38 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run verification gate
-        run: |
-          npm run typecheck
-          npm run test:run
+      - name: Lint
+        run: npm run lint
 
-      - name: Build Windows NSIS & Portable installers
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm run test:run
+
+      - name: Build Windows NSIS & Portable installers and checksums
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run dist:win
 
-      - name: Generate SHA256SUMS.txt
-        run: npm run checksums:win
+      - name: Verify built main/preload/renderer artifacts
+        env:
+          PATCHBAY_REQUIRE_BUILD_ARTIFACTS: "1"
+        run: npm run test:run -- tests/security-and-build-smoke.test.ts
+
+      - name: Check packaged licenses, SQLite and ConPTY under Electron
+        run: node scripts/smoke-packaged-win.cjs
 
       - name: List packaged artifacts
-        run: Get-ChildItem -Path release -File | Select-Object Name, Length
+        run: Get-ChildItem -LiteralPath release -File | Select-Object Name, Length
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: patchbay-win-x64-${{ github.ref_name }}
           path: |
-            release/*.exe
+            release/Patchbay-${{ steps.version_gate.outputs.version }}-win-x64-setup.exe
+            release/Patchbay-${{ steps.version_gate.outputs.version }}-win-x64-portable.exe
             release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -71,18 +123,31 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
+          PKG_VERSION: ${{ steps.version_gate.outputs.version }}
+          EXPECTED_TAG: ${{ steps.version_gate.outputs.expected_tag }}
         run: |
-          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
             $tag = $env:GITHUB_REF_NAME
+            if ($tag -cne $env:EXPECTED_TAG) {
+              throw "Push tag '$tag' must strictly match '$($env:EXPECTED_TAG)'."
+            }
           } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
             $tag = $env:INPUT_RELEASE_TAG.Trim()
+            if ($tag -cne $env:EXPECTED_TAG) {
+              throw "Manual release_tag '$tag' must strictly match '$($env:EXPECTED_TAG)'."
+            }
           } else {
-            $pkgVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version
             $shortSha = $env:GITHUB_SHA.Substring(0, 7)
-            $tag = "v$pkgVersion-draft-$shortSha"
+            $tag = "v$($env:PKG_VERSION)-draft-$shortSha"
           }
 
-          $files = @(Get-ChildItem -Path release -File | Where-Object { $_.Extension -eq '.exe' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object { $_.FullName })
+          $files = @(
+            (Resolve-Path -LiteralPath "release/Patchbay-$($env:PKG_VERSION)-win-x64-portable.exe").Path
+            (Resolve-Path -LiteralPath "release/Patchbay-$($env:PKG_VERSION)-win-x64-setup.exe").Path
+            (Resolve-Path -LiteralPath "release/SHA256SUMS.txt").Path
+          )
+
           $notes = @(
             "Draft release for **Patchbay $tag** (Windows x64)."
             ""
@@ -97,3 +162,6 @@ jobs:
             --target $env:GITHUB_SHA `
             --title "Patchbay $tag" `
             --notes $notes
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed with exit code $LASTEXITCODE"
+          }

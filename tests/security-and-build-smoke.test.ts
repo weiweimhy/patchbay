@@ -473,6 +473,10 @@ describe('P3.2.4 Build Entry & Electron Loading Consistency Smoke', () => {
 
     if (process.env.PATCHBAY_REQUIRE_BUILD_ARTIFACTS === '1') {
       expect(fs.existsSync(mainOut), 'Missing out/main/index.js under PATCHBAY_REQUIRE_BUILD_ARTIFACTS=1').toBe(true)
+      const notices = fs.readFileSync(path.join(repoRoot, 'out/renderer/THIRD-PARTY-NOTICES.txt'), 'utf8')
+      for (const name of ['react', '@codemirror/view', 'lucide-react', 'better-sqlite3', '@lydell/node-pty', 'ws']) {
+        expect(notices).toContain(`${name}@`)
+      }
     }
     if (!fs.existsSync(mainOut)) {
       return

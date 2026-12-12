@@ -1,4 +1,6 @@
+import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import type { Plugin } from 'vite'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
@@ -32,6 +34,38 @@ export function resolveRendererChunkFileName(chunkInfo: {
     return 'assets/mobile-shell-[hash].js'
   }
   return 'assets/[name]-[hash].js'
+}
+
+// Renderer libraries are bundled from devDependencies; npm --omit=dev misses them.
+function distributionNotices(): Plugin {
+  return {
+    name: 'patchbay-distribution-notices',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const packages = new Set([
+        'node_modules/better-sqlite3',
+        'node_modules/ws',
+        'node_modules/@lydell/node-pty',
+        `node_modules/@lydell/node-pty-${process.platform}-${process.arch}`
+      ])
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue
+        for (const id of Object.keys(chunk.modules)) {
+          const root = id.replace(/^\0/, '').replaceAll('\\', '/')
+            .match(/^(.+\/node_modules\/(?:@[^/]+\/)?[^/]+)/)?.[1]
+          if (root) packages.add(root)
+        }
+      }
+      const notices = [...packages].map(dir => {
+        const { name, version } = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'))
+        const file = readdirSync(dir).find(f => /^licen[cs]e(\.(md|txt))?$/i.test(f))
+        if (!file) throw new Error(`Missing license for ${name}@${version}`)
+        return `${name}@${version}\n\n${readFileSync(resolve(dir, file), 'utf8').trim()}`
+      })
+      this.emitFile({ type: 'asset', fileName: 'THIRD-PARTY-NOTICES.txt',
+        source: notices.sort().join('\n\n----------------------------------------\n\n') + '\n' })
+    }
+  }
 }
 
 export default defineConfig({
@@ -68,7 +102,7 @@ export default defineConfig({
         '@renderer': resolve('src/renderer')
       }
     },
-    plugins: [react()],
+    plugins: [react(), distributionNotices()],
     build: {
       minify: 'esbuild',
       cssMinify: true,

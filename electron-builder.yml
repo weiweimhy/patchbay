@@ -5,6 +5,10 @@ directories:
   buildResources: resources
   output: release
 asar: true
+extraFiles:
+  - LICENSE
+  - from: out/renderer/THIRD-PARTY-NOTICES.txt
+    to: THIRD-PARTY-NOTICES.txt
 npmRebuild: false
 buildDependenciesFromSource: false
 files:

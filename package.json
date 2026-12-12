@@ -35,11 +35,12 @@
     "test": "vitest",
     "test:run": "vitest run",
     "sync:codex-types": "pwsh -NoProfile -File scripts/sync-codex-types.ps1",
-    "pack:dir": "npm run build && electron-builder --win --dir --config electron-builder.yml",
-    "dist:win": "npm run build && electron-builder --win nsis portable --x64 --config electron-builder.yml",
-    "dist:win:nsis": "npm run build && electron-builder --win nsis --x64 --config electron-builder.yml",
-    "dist:win:portable": "npm run build && electron-builder --win portable --x64 --config electron-builder.yml",
-    "checksums:win": "pwsh -NoProfile -File scripts/generate-sha256sums.ps1"
+    "pack:dir": "npm run build && electron-builder --win --dir --publish never --config electron-builder.yml",
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64 --publish never --config electron-builder.yml && npm run checksums:win && npm run checksums:win:verify",
+    "dist:win:nsis": "npm run build && electron-builder --win nsis --x64 --publish never --config electron-builder.yml",
+    "dist:win:portable": "npm run build && electron-builder --win portable --x64 --publish never --config electron-builder.yml",
+    "checksums:win": "pwsh -NoProfile -File scripts/generate-sha256sums.ps1",
+    "checksums:win:verify": "pwsh -NoProfile -File scripts/verify-sha256sums.ps1"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.18",
