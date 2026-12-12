@@ -483,7 +483,9 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
         aliveRef.current = false
         term.options.disableStdin = true
         term.options.cursorBlink = false
-        term.writeln(`\r\n[终端已退出, code=${evt.exitCode ?? 0}]`)
+        if (evt.exitCode !== 0) {
+          term.writeln(`\r\n[终端已退出, code=${evt.exitCode ?? 0}]`)
+        }
       }
     }
     let setForId = liveTerminalListeners.get(terminal.terminalId)
@@ -934,6 +936,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       }
       return changed ? next : prev
     })
+    setRenamingTerminalId((prev) => (prev && !projectIds.has(prev) ? null : prev))
+    if (terminals.length === 0) {
+      setSearchOpen(false)
+    }
   }, [terminals])
 
   const handleOscTitleChange = useCallback(

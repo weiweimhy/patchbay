@@ -505,6 +505,78 @@ describe('P6.7 VcsPanel & TerminalPanel Upgrade', () => {
       expect(p1Reentered?.terminalId).toBe('t-auto-2')
       expect(store.getState().byProject.p1.terminals).toHaveLength(1)
     })
+
+    it('auto-closes terminal tab on graceful exit (exitCode === 0) while keeping non-zero exited tabs for restart', async () => {
+      const storeModule = '@renderer/stores/workbenchStore'
+      const { createWorkbenchStore } = await import(storeModule)
+
+      const makeTerm = (id: string, createdAt: number): TerminalTabInfo => ({
+        terminalId: id,
+        projectId: 'p1',
+        title: `终端 ${createdAt}`,
+        cwd: 'D:/repo',
+        shell: 'powershell.exe',
+        alive: true,
+        createdAt
+      })
+
+      const t1 = makeTerm('t-1', 1)
+      const t2 = makeTerm('t-2', 2)
+      const t3 = makeTerm('t-3', 3)
+      const createTerminal = vi
+        .fn()
+        .mockResolvedValueOnce(t1)
+        .mockResolvedValueOnce(t2)
+        .mockResolvedValueOnce(t3)
+
+      const store = createWorkbenchStore({
+        listDirectory: vi.fn(async () => []),
+        readProjectFile: vi.fn(),
+        getFileDiff: vi.fn(),
+        getVcsKind: vi.fn(async () => 'git' as const),
+        getVcsStatus: vi.fn(async () => []),
+        getVcsLog: vi.fn(async () => []),
+        getVcsCommitDiff: vi.fn(async () => []),
+        getVcsBlame: vi.fn(async () => []),
+        listTerminals: vi.fn(async () => []),
+        createTerminal,
+        closeTerminal: vi.fn(async () => {})
+      })
+
+      await store.getState().createTerminal('p1')
+      await store.getState().createTerminal('p1')
+      await store.getState().createTerminal('p1')
+      store.getState().setTerminalTitleOverride('p1', 't-2', '构建终端')
+      store.getState().setActiveTerminal('p1', 't-2')
+
+      // 1) Graceful exit on active middle tab closes it, cleans title override, and falls back to neighbor t-1
+      store.getState().markTerminalExited('p1', 't-2', 0)
+      expect(
+        store.getState().byProject.p1.terminals.map((t: TerminalTabInfo) => t.terminalId)
+      ).toEqual(['t-1', 't-3'])
+      expect(store.getState().byProject.p1.activeTerminalId).toBe('t-1')
+      expect(store.getState().byProject.p1.terminalTitleOverrides['t-2']).toBeUndefined()
+      expect(store.getState().byProject.p1.terminalExitCodes['t-2']).toBeUndefined()
+
+      // 2) Graceful exit on non-active tab closes it without disturbing activeTerminalId
+      store.getState().markTerminalExited('p1', 't-3', 0)
+      expect(
+        store.getState().byProject.p1.terminals.map((t: TerminalTabInfo) => t.terminalId)
+      ).toEqual(['t-1'])
+      expect(store.getState().byProject.p1.activeTerminalId).toBe('t-1')
+
+      // 3) Late non-zero exit event for an already-closed terminal does not leak orphan exit codes
+      store.getState().markTerminalExited('p1', 't-2', 1)
+      expect(store.getState().byProject.p1.terminalExitCodes['t-2']).toBeUndefined()
+
+      // 4) Graceful exit on the last tab clears terminals & activeTerminalId without resurrecting on refresh
+      store.getState().markTerminalExited('p1', 't-1', 0)
+      expect(store.getState().byProject.p1.terminals).toEqual([])
+      expect(store.getState().byProject.p1.activeTerminalId).toBeNull()
+
+      await store.getState().refreshTerminals('p1')
+      expect(store.getState().byProject.p1.terminals).toEqual([])
+    })
   })
 
   describe('P6.7 structural & narrow-width CSS regressions', () => {

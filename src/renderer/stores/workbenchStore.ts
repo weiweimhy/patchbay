@@ -394,6 +394,45 @@ export function createWorkbenchStore(
     return next
   }
 
+  const removeTerminalFromProjectState = (
+    prev: ProjectWorkbenchState,
+    terminalId: string
+  ): ProjectWorkbenchState => {
+    const removedIdx = prev.terminals.findIndex((t) => t.terminalId === terminalId)
+    const hasOverride = terminalId in prev.terminalTitleOverrides
+    const hasExitCode = terminalId in prev.terminalExitCodes
+    if (removedIdx < 0 && !hasOverride && !hasExitCode && prev.activeTerminalId !== terminalId) {
+      return prev
+    }
+    const terminals =
+      removedIdx >= 0 ? prev.terminals.filter((t) => t.terminalId !== terminalId) : prev.terminals
+    const nextOverrides = hasOverride ? { ...prev.terminalTitleOverrides } : prev.terminalTitleOverrides
+    if (hasOverride) {
+      delete nextOverrides[terminalId]
+    }
+    const nextExitCodes = hasExitCode ? { ...prev.terminalExitCodes } : prev.terminalExitCodes
+    if (hasExitCode) {
+      delete nextExitCodes[terminalId]
+    }
+    let nextActiveTerminalId = prev.activeTerminalId
+    if (prev.activeTerminalId === terminalId) {
+      if (terminals.length > 0) {
+        const fallbackIdx =
+          removedIdx >= 0 ? Math.min(Math.max(0, removedIdx - 1), terminals.length - 1) : 0
+        nextActiveTerminalId = terminals[fallbackIdx]?.terminalId ?? null
+      } else {
+        nextActiveTerminalId = null
+      }
+    }
+    return {
+      ...prev,
+      terminals,
+      activeTerminalId: nextActiveTerminalId,
+      terminalTitleOverrides: nextOverrides,
+      terminalExitCodes: nextExitCodes
+    }
+  }
+
   const closeTabsMatching = (
     prev: ProjectWorkbenchState,
     shouldClose: (tab: WorkbenchTab, index: number) => boolean
@@ -1958,6 +1997,13 @@ export function createWorkbenchStore(
 
       markTerminalExited(projectId, terminalId, exitCode) {
         updateProjectState(projectId, (prev) => {
+          // Graceful shell exit (e.g. user typed `exit`, exitCode === 0): auto-close the tab
+          if (exitCode === 0) {
+            return removeTerminalFromProjectState(prev, terminalId)
+          }
+          if (!prev.terminals.some((t) => t.terminalId === terminalId)) {
+            return prev
+          }
           let changed = false
           const terminals = prev.terminals.map((t) => {
             if (t.terminalId === terminalId && t.alive) {
@@ -2002,23 +2048,7 @@ export function createWorkbenchStore(
           }
         }
         if (gen !== storeGeneration) return
-        updateProjectState(projectId, (prev) => {
-          const terminals = prev.terminals.filter((t) => t.terminalId !== terminalId)
-          const nextOverrides = { ...prev.terminalTitleOverrides }
-          delete nextOverrides[terminalId]
-          const nextExitCodes = { ...prev.terminalExitCodes }
-          delete nextExitCodes[terminalId]
-          return {
-            ...prev,
-            terminals,
-            activeTerminalId:
-              prev.activeTerminalId === terminalId
-                ? terminals[0]?.terminalId ?? null
-                : prev.activeTerminalId,
-            terminalTitleOverrides: nextOverrides,
-            terminalExitCodes: nextExitCodes
-          }
-        })
+        updateProjectState(projectId, (prev) => removeTerminalFromProjectState(prev, terminalId))
       }
     }
   })

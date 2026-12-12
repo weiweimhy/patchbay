@@ -23,7 +23,11 @@ import {
   type ViewportViewOverride
 } from './mobile/mobileViewport'
 import { RemotePairingGate } from './mobile/RemotePairingGate'
-import { clearGlobalTerminalBuffers, dispatchGlobalTerminalEvent } from './utils/terminalEventBus'
+import {
+  clearGlobalTerminalBuffers,
+  dispatchGlobalTerminalEvent,
+  terminalBuffers
+} from './utils/terminalEventBus'
 
 const CliHistoryImportModal = lazy(() =>
   import('./components/CliHistoryImportModal').then((m) => ({
@@ -914,6 +918,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     return transport.subscribeTerminalEvents((evt) => {
       dispatchGlobalTerminalEvent(evt, (projectId, terminalId, exitCode) => {
         useWorkbenchStore.getState().markTerminalExited(projectId, terminalId, exitCode)
+        if (exitCode === 0) {
+          terminalBuffers.delete(terminalId)
+        }
       })
     })
   }, [shouldSubscribeTerminal])
