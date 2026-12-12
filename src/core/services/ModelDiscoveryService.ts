@@ -1,4 +1,6 @@
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import type { EngineId, ModelOption, ModelServiceTierOption } from '@shared/events'
 import { asRecord } from '@shared/runtimeGuards'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
@@ -30,6 +32,48 @@ export function parseAgyModelsOutput(stdout: string): ModelOption[] {
     })
   }
   return models
+}
+
+/**
+ * Reads the configured default `model` preference from `~/.gemini/antigravity-cli/settings.json`
+ * (best-effort, non-secret preference key only).
+ */
+export function readAgyCliConfiguredModel(settingsPath?: string | null): string | null {
+  if (settingsPath === null) return null
+  const targetPath =
+    settingsPath ?? path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json')
+  try {
+    if (!fs.existsSync(targetPath)) return null
+    const raw = fs.readFileSync(targetPath, 'utf8')
+    const parsed = asRecord(JSON.parse(raw))
+    return typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Marks the effective default AGY model on a parsed model list:
+ * prefers an exact match (by ID or display label) against CLI settings.json if present & valid,
+ * otherwise falls back to the first model returned by `agy models`.
+ * Live `agy acp` `session/new` responses later override this with the server-confirmed `currentModelId`.
+ */
+export function markAgyDefaultModel(
+  models: ModelOption[],
+  configuredModel?: string | null
+): ModelOption[] {
+  if (models.length === 0) return models
+  const cleanConfigured = configuredModel?.trim().toLowerCase() ?? ''
+  let defaultIdx = -1
+  if (cleanConfigured) {
+    defaultIdx = models.findIndex(
+      (m) => m.id.toLowerCase() === cleanConfigured || m.label.toLowerCase() === cleanConfigured
+    )
+  }
+  if (defaultIdx < 0) {
+    defaultIdx = 0
+  }
+  return models.map((m, idx) => (idx === defaultIdx ? { ...m, isDefault: true } : m))
 }
 
 /**
@@ -104,6 +148,7 @@ export function parseCodexModelListResult(raw: unknown): ModelOption[] {
       id,
       label,
       description,
+      ...(rec.isDefault === true ? { isDefault: true } : {}),
       thoughtLevels: efforts.length > 0 ? efforts : undefined,
       defaultThoughtLevel,
       ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
@@ -128,6 +173,7 @@ async function defaultAgyCommandRunner(
 
 export interface ModelDiscoveryServiceOptions {
   agyRunner?: ProbeCommandRunner
+  agySettingsPath?: string | null
   codexClientOptions?: JsonRpcStdioClientOptions
   cacheTtlMs?: number
   agyTimeoutMs?: number
@@ -145,6 +191,7 @@ interface CachedEngineModels {
  */
 export class ModelDiscoveryService {
   private readonly agyRunner: ProbeCommandRunner
+  private readonly agySettingsPath?: string | null
   private readonly codexClientOptions?: JsonRpcStdioClientOptions
   private readonly cacheTtlMs: number
   private readonly agyTimeoutMs: number
@@ -157,6 +204,7 @@ export class ModelDiscoveryService {
 
   constructor(options: ModelDiscoveryServiceOptions = {}) {
     this.agyRunner = options.agyRunner ?? defaultAgyCommandRunner
+    this.agySettingsPath = options.agySettingsPath
     this.codexClientOptions = options.codexClientOptions
     this.cacheTtlMs = options.cacheTtlMs ?? 10 * 60_000
     this.agyTimeoutMs = options.agyTimeoutMs ?? 15_000
@@ -234,7 +282,7 @@ export class ModelDiscoveryService {
     if (res.exitCode !== 0 && parsed.length === 0) {
       throw new Error(res.stderr.trim() || `agy models failed (exitCode=${res.exitCode})`)
     }
-    return parsed
+    return markAgyDefaultModel(parsed, readAgyCliConfiguredModel(this.agySettingsPath))
   }
 
   private async discoverCodex(): Promise<ModelOption[]> {

@@ -159,6 +159,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
   private readonly learnedThoughtLevelsByModel = new Map<string, AgyThoughtLevelConfig>()
+  private discoveredDefaultModelId: string | null = null
   private lastKnownSupportsNativeFork: boolean | null = null
   private readonly idleReaper: IdleRuntimeReaper
 
@@ -471,11 +472,14 @@ export class AgyAcpAdapter implements IAgentAdapter {
       const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
         resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
       const activeModelId = extractAgyCurrentModelId(sessionResult)
+      if (!params.externalSessionId && activeModelId) {
+        this.discoveredDefaultModelId = activeModelId
+      }
       const thoughtLevelConfig = extractAgyThoughtLevelConfig(sessionResult)
       if (thoughtLevelConfig && activeModelId) {
         this.learnThoughtLevelConfig(activeModelId, thoughtLevelConfig)
       }
-      const models = this.extractAvailableModels(sessionResult)
+      const models = this.extractAvailableModels(sessionResult, this.discoveredDefaultModelId)
 
       const runtime: AgySessionRuntime = {
         sessionId: params.sessionId,
@@ -520,10 +524,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
               secondary: sessionRateLimit?.secondary ?? initRateLimit?.secondary
             }
           : undefined
-      if (models.length > 0 || mergedRateLimit) {
+      if (models.length > 0 || mergedRateLimit || activeModelId) {
         callbacks.onEvent(params.sessionId, {
           type: 'session.meta',
           models: models.length > 0 ? models : undefined,
+          ...(activeModelId ? { activeModel: activeModelId } : {}),
           rateLimit: mergedRateLimit
         })
       }
@@ -662,10 +667,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
         callbacks.onEvent(params.sessionId, { type: 'usage.updated', usage })
       }
 
+      const completedModel = runtime.confirmedModel ?? resolvedModel ?? undefined
       callbacks.onEvent(params.sessionId, {
         type: 'turn.completed',
         turnId,
         usage,
+        ...(completedModel ? { model: completedModel } : {}),
         stopReason: typeof res.stopReason === 'string' ? res.stopReason : 'end_turn'
       })
     } catch (err) {
@@ -1033,6 +1040,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
         })
       )
       runtime.confirmedModel = modelId
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'session.meta',
+        activeModel: modelId
+      })
       const updatedConfig = extractAgyThoughtLevelConfig(res)
       if (updatedConfig) {
         this.applyLearnedConfigUpdate(runtime, modelId, updatedConfig)
@@ -1340,11 +1351,19 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       case 'config_option_update':
       case 'config_options_update': {
+        const updatedModelId = extractAgyCurrentModelId(update)
+        if (updatedModelId && updatedModelId !== runtime.confirmedModel) {
+          runtime.confirmedModel = updatedModelId
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'session.meta',
+            activeModel: updatedModelId
+          })
+        }
         const updatedConfig = extractAgyThoughtLevelConfig(update)
         if (updatedConfig) {
           this.applyLearnedConfigUpdate(
             runtime,
-            extractAgyCurrentModelId(update) ?? runtime.confirmedModel,
+            updatedModelId ?? runtime.confirmedModel,
             updatedConfig
           )
         }
@@ -1664,7 +1683,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
     return result
   }
 
-  private extractAvailableModels(sessionResult: Record<string, unknown>): ModelOption[] {
+  private extractAvailableModels(
+    sessionResult: Record<string, unknown>,
+    defaultModelId?: string | null
+  ): ModelOption[] {
     const modelsObj = asRecord(sessionResult.models)
     const list = Array.isArray(modelsObj.availableModels)
       ? modelsObj.availableModels
@@ -1689,6 +1711,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         id,
         label: typeof rec.name === 'string' ? rec.name : id,
         description: typeof rec.description === 'string' ? rec.description : undefined,
+        ...(defaultModelId && id === defaultModelId ? { isDefault: true } : {}),
         ...(inlineLevels.length > 0 ? { thoughtLevels: inlineLevels } : {}),
         ...(inlineDefault ? { defaultThoughtLevel: inlineDefault } : {})
       })

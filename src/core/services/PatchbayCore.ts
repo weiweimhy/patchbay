@@ -199,6 +199,7 @@ function mergeModelOptionsWithThoughtLevels(
     }))
   }
   const existingById = new Map(existing.map((m) => [m.id, m]))
+  const incomingHasExplicitDefault = incoming.some((m) => m.isDefault === true)
   return incoming.map((m) => {
     const prev = existingById.get(m.id)
     const thoughtLevels =
@@ -215,8 +216,13 @@ function mergeModelOptionsWithThoughtLevels(
           ? prev.serviceTiers.map((t) => ({ ...t }))
           : undefined
     const defaultServiceTier = m.defaultServiceTier ?? prev?.defaultServiceTier
+    const isDefault = incomingHasExplicitDefault
+      ? m.isDefault === true
+      : prev?.isDefault === true
+    const { isDefault: _ignoredDefault, ...restIncoming } = m
     return {
-      ...m,
+      ...restIncoming,
+      ...(isDefault ? { isDefault: true } : {}),
       ...(thoughtLevels ? { thoughtLevels } : {}),
       ...(defaultThoughtLevel ? { defaultThoughtLevel } : {}),
       ...(serviceTiers ? { serviceTiers } : {}),

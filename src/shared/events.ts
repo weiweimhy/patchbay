@@ -47,6 +47,7 @@ export interface ModelOption {
   id: string
   label: string
   description?: string
+  isDefault?: boolean
   thoughtLevels?: string[]
   defaultThoughtLevel?: string
   serviceTiers?: ModelServiceTierOption[]
@@ -135,6 +136,7 @@ export type UnifiedEvent =
       title?: string
       tags?: string[]
       models?: ModelOption[]
+      activeModel?: string
       rateLimit?: RateLimitInfo
       commands?: EngineCommandOption[]
       messagesRewound?: boolean
@@ -205,7 +207,7 @@ export type UnifiedEvent =
       triggerReason: string
       createdAt: number
     }
-  | { type: 'turn.completed'; turnId: string; usage?: UnifiedUsage; stopReason: string }
+  | { type: 'turn.completed'; turnId: string; usage?: UnifiedUsage; stopReason: string; model?: string }
   | {
       type: 'error'
       message: string

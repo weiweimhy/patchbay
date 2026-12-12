@@ -5,9 +5,15 @@ import fs from 'node:fs'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ModelOption, UnifiedEvent } from '@shared/events'
+import { AgyAcpAdapter } from '@core/adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '@core/adapters/codex/CodexAppServerAdapter'
 import type { JsonRpcMessage, JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
-import { ModelDiscoveryService, parseAgyModelsOutput } from '@core/services/ModelDiscoveryService'
+import {
+  markAgyDefaultModel,
+  ModelDiscoveryService,
+  parseAgyModelsOutput,
+  parseCodexModelListResult
+} from '@core/services/ModelDiscoveryService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   formatModelEffortSpec,
@@ -458,5 +464,399 @@ describe('Codex model/list & engine-level model cache', () => {
       model: 'gpt-6.2-sol',
       thoughtLevel: 'xhigh'
     })
+  })
+
+  it('marks default models and displays concrete default model name in picker helpers', () => {
+    const agyList = parseAgyModelsOutput(
+      [
+        'gemini-4-neon-high\tGemini 4 Neon (High)',
+        'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)'
+      ].join('\n')
+    )
+
+    // Valid CLI setting overrides first-item fallback
+    const configured = markAgyDefaultModel(agyList, 'Gemini 4 Hydrogen (High)')
+    expect(configured.find((m) => m.isDefault)?.id).toBe('gemini-4-hydrogen-high')
+
+    // Stale/unknown setting cleanly falls back to first item
+    const fallback = markAgyDefaultModel(agyList, 'Gemini 3.8 Flash (High)')
+    expect(fallback.find((m) => m.isDefault)?.id).toBe('gemini-4-neon-high')
+
+    // Codex model/list preserves isDefault
+    const codexParsed = parseCodexModelListResult({
+      data: [
+        { id: 'm1', model: 'gpt-5.4-mini', displayName: 'GPT-5.4 Mini', isDefault: false },
+        { id: 'm2', model: 'gpt-5.4', displayName: 'GPT-5.4', isDefault: true }
+      ]
+    })
+    expect(codexParsed.find((m) => m.isDefault)?.id).toBe('gpt-5.4')
+
+    // Picker helpers show resolved default model label
+    expect(resolveModelDisplay(null, fallback, 'agy')).toEqual({
+      primary: '默认模型',
+      secondary: 'Gemini 4 Neon (High)',
+      isDefault: true,
+      isCustom: false,
+      defaultModelLabel: 'Gemini 4 Neon (High)'
+    })
+    const groups = buildModelPickerGroups(null, fallback, 'agy', '')
+    const defaultGroup = groups.find((g) => g.kind === 'default')
+    expect(defaultGroup).toMatchObject({
+      primary: '默认模型',
+      displayedTier: 'Gemini 4 Neon (High)',
+      description: '当前默认：Gemini 4 Neon (High)（跟随 AGY CLI）'
+    })
+    const entries = buildModelPickerEntries(null, fallback, 'agy', 'neon')
+    expect(entries.some((e) => e.kind === 'default' && e.secondary === 'Gemini 4 Neon (High)')).toBe(true)
+  })
+
+  it('AgyAcpAdapter reports server-confirmed default model via session.meta and turn.completed', async () => {
+    class AgyDefaultModelPeer extends EventEmitter implements JsonRpcStdioChildProcess {
+      readonly pid = 42425
+      exitCode: number | null = null
+      readonly stdin = new PassThrough()
+      readonly stdout = new PassThrough()
+      readonly stderr = new PassThrough()
+
+      constructor() {
+        super()
+        this.stdin.on('data', (chunk: Buffer) => {
+          for (const line of chunk.toString().split('\n')) {
+            if (!line.trim()) continue
+            const msg = JSON.parse(line) as JsonRpcMessage
+            if (msg.id === undefined || !msg.method) continue
+            if (msg.method === 'initialize') {
+              this.stdout.write(JSON.stringify({ id: msg.id, result: { protocolVersion: 1 } }) + '\n')
+            } else if (msg.method === 'session/new') {
+              this.stdout.write(
+                JSON.stringify({
+                  id: msg.id,
+                  result: {
+                    sessionId: 'agy-ext-1',
+                    models: {
+                      currentModelId: 'gemini-4-neon-high',
+                      availableModels: [
+                        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                        { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' }
+                      ]
+                    }
+                  }
+                }) + '\n'
+              )
+            } else if (msg.method === 'session/set_mode') {
+              this.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\n')
+            } else if (msg.method === 'session/prompt') {
+              this.stdout.write(
+                JSON.stringify({
+                  id: msg.id,
+                  result: {
+                    stopReason: 'end_turn',
+                    usage: { inputTokens: 120, outputTokens: 40, totalTokens: 160 }
+                  }
+                }) + '\n'
+              )
+            }
+          }
+        })
+      }
+
+      kill = vi.fn(() => {
+        this.exitCode = 0
+        this.emit('exit', 0, null)
+        return true
+      })
+    }
+
+    const peer = new AgyDefaultModelPeer()
+    const adapter = new AgyAcpAdapter({
+      clientOptions: {
+        spawnFn: () => peer,
+        killProcessTree: async (_pid, fallback) => {
+          fallback?.()
+        },
+        killProcessTreeSync: (_pid, fallback) => {
+          fallback?.()
+        }
+      }
+    })
+    onTestFinished(() => adapter.disposeAll())
+
+    const events: UnifiedEvent[] = []
+    await adapter.sendPrompt(
+      {
+        sessionId: 'agy-s1',
+        cwd: os.tmpdir(),
+        text: 'hello',
+        mode: 'approve-edits',
+        model: null
+      },
+      { onEvent: (_sid, event) => events.push(event) }
+    )
+
+    const meta = events.find((e) => e.type === 'session.meta')
+    expect(meta).toMatchObject({
+      type: 'session.meta',
+      activeModel: 'gemini-4-neon-high'
+    })
+    if (meta && meta.type === 'session.meta') {
+      expect(meta.models?.find((m) => m.id === 'gemini-4-neon-high')?.isDefault).toBe(true)
+      expect(meta.models?.find((m) => m.id === 'gemini-4-carbon-medium')?.isDefault).toBeUndefined()
+    }
+    const completed = events.find((e) => e.type === 'turn.completed')
+    expect(completed).toMatchObject({
+      type: 'turn.completed',
+      model: 'gemini-4-neon-high'
+    })
+  })
+
+  it('CodexAppServerAdapter reports resolved thread default model via session.meta and turn.completed', async () => {
+    class CodexDefaultModelPeer extends EventEmitter implements JsonRpcStdioChildProcess {
+      readonly pid = 42426
+      exitCode: number | null = null
+      readonly stdin = new PassThrough()
+      readonly stdout = new PassThrough()
+      readonly stderr = new PassThrough()
+
+      constructor() {
+        super()
+        this.stdin.on('data', (chunk: Buffer) => {
+          for (const line of chunk.toString().split('\n')) {
+            if (!line.trim()) continue
+            const msg = JSON.parse(line) as JsonRpcMessage
+            if (msg.id === undefined || !msg.method) continue
+            if (msg.method === 'initialize') {
+              this.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\n')
+            } else if (msg.method === 'thread/start') {
+              this.stdout.write(
+                JSON.stringify({
+                  id: msg.id,
+                  result: {
+                    thread: { id: 'thread-default-1' },
+                    model: 'gpt-5.4'
+                  }
+                }) + '\n'
+              )
+            } else if (msg.method === 'model/list') {
+              this.stdout.write(
+                JSON.stringify({
+                  id: msg.id,
+                  result: {
+                    data: [{ id: 'gpt-5.4', model: 'gpt-5.4', displayName: 'GPT-5.4', isDefault: true }]
+                  }
+                }) + '\n'
+              )
+            } else if (msg.method === 'turn/start') {
+              this.stdout.write(
+                JSON.stringify({ id: msg.id, result: { turn: { id: 'turn-1' } } }) + '\n'
+              )
+              setTimeout(() => {
+                this.stdout.write(
+                  JSON.stringify({
+                    method: 'turn/completed',
+                    params: { turn: { id: 'turn-1', status: 'completed' } }
+                  }) + '\n'
+                )
+              }, 10)
+            }
+          }
+        })
+      }
+
+      kill = vi.fn(() => {
+        this.exitCode = 0
+        this.emit('exit', 0, null)
+        return true
+      })
+    }
+
+    const peer = new CodexDefaultModelPeer()
+    const adapter = new CodexAppServerAdapter({
+      clientOptions: {
+        spawnFn: () => peer,
+        killProcessTree: async (_pid, fallback) => {
+          fallback?.()
+        },
+        killProcessTreeSync: (_pid, fallback) => {
+          fallback?.()
+        }
+      }
+    })
+    onTestFinished(() => adapter.disposeAll())
+
+    const events: UnifiedEvent[] = []
+    await adapter.sendPrompt(
+      {
+        sessionId: 'codex-s1',
+        cwd: os.tmpdir(),
+        text: 'hello',
+        mode: 'approve-edits',
+        model: null
+      },
+      { onEvent: (_sid, event) => events.push(event) }
+    )
+
+    expect(events.some((e) => e.type === 'session.meta' && e.activeModel === 'gpt-5.4')).toBe(true)
+    expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+      type: 'turn.completed',
+      model: 'gpt-5.4'
+    })
+  })
+
+  it('records resolved backend model in usage_records instead of default and preserves effort / mid-turn snapshot', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-usage-model-'))
+    const repoDir = path.join(tempDir, 'repo')
+    fs.mkdirSync(repoDir, { recursive: true })
+
+    let modeBehavior: 'default-model' | 'effort-spec' | 'mid-turn-switch' | 'backend-fallback' =
+      'default-model'
+    let onMidTurnHook: (() => void) | null = null
+
+    const stubAgyAdapter = {
+      engine: 'agy' as const,
+      supportsSteer: false,
+      ensureSession: vi.fn(async () => 'ext-1'),
+      sendPrompt: vi.fn(async (params, callbacks) => {
+        callbacks.onEvent(params.sessionId, {
+          type: 'session.meta',
+          models: [
+            { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', isDefault: true },
+            { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+          ],
+          activeModel: 'gemini-4-neon-high'
+        })
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't-1' })
+        if (onMidTurnHook) onMidTurnHook()
+        const usage = {
+          engine: 'agy' as const,
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 150
+        }
+        if (modeBehavior === 'default-model') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'turn.completed',
+            turnId: 't-1',
+            usage,
+            model: 'gemini-4-neon-high',
+            stopReason: 'end_turn'
+          })
+        } else if (modeBehavior === 'effort-spec') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'turn.completed',
+            turnId: 't-1',
+            usage,
+            model: 'gpt-5.4',
+            stopReason: 'end_turn'
+          })
+        } else if (modeBehavior === 'mid-turn-switch') {
+          callbacks.onEvent(params.sessionId, {
+            type: 'turn.completed',
+            turnId: 't-1',
+            usage,
+            model: 'gemini-4-neon-high',
+            stopReason: 'end_turn'
+          })
+        } else {
+          callbacks.onEvent(params.sessionId, {
+            type: 'turn.completed',
+            turnId: 't-1',
+            usage,
+            model: 'gemini-4-carbon-medium',
+            stopReason: 'end_turn'
+          })
+        }
+      }),
+      setMode: vi.fn(async () => {}),
+      respondApproval: vi.fn(async () => {}),
+      abortTurn: vi.fn(async () => {}),
+      compactSession: vi.fn(async () => ({ method: 'none' })),
+      closeSession: vi.fn(async () => {}),
+      disposeAll: vi.fn(async () => {})
+    }
+
+    const core = new PatchbayCore({
+      dataRoot: path.join(tempDir, 'userdata'),
+      inMemoryDb: true,
+      adapters: { agy: stubAgyAdapter }
+    })
+    onTestFinished(async () => {
+      await core.dispose()
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    })
+
+    const project = core.createProject({ rootPath: repoDir, defaultEngine: 'agy' })
+
+    // 1. Default session (model: null) records actual backend model instead of 'default'
+    const s1 = core.createSession({ projectId: project.id, engine: 'agy', mode: 'approve-edits', model: null })
+    modeBehavior = 'default-model'
+    await core.sendPrompt({ sessionId: s1.id, text: 'turn 1' })
+
+    const report1 = core.getUsageReport({ sessionId: s1.id })
+    expect(report1.byEngineModel).toHaveLength(1)
+    expect(report1.byEngineModel[0]).toMatchObject({
+      engine: 'agy',
+      model: 'gemini-4-neon-high',
+      totalTokens: 150
+    })
+
+    // 2. Explicit model::effort spec keeps effort suffix when backend reports matching baseModel
+    const s2 = core.createSession({
+      projectId: project.id,
+      engine: 'agy',
+      mode: 'approve-edits',
+      model: 'gpt-5.4::high'
+    })
+    modeBehavior = 'effort-spec'
+    await core.sendPrompt({ sessionId: s2.id, text: 'turn 2' })
+    const report2 = core.getUsageReport({ sessionId: s2.id })
+    expect(report2.byEngineModel[0]?.model).toBe('gpt-5.4::high')
+
+    // 3. Mid-turn session.model switch does not corrupt the in-flight turn's usage record
+    const s3 = core.createSession({
+      projectId: project.id,
+      engine: 'agy',
+      mode: 'approve-edits',
+      model: 'gemini-4-neon-high'
+    })
+    modeBehavior = 'mid-turn-switch'
+    onMidTurnHook = () => {
+      core.updateSession(s3.id, { model: 'claude-opus-5-5-high' })
+    }
+    await core.sendPrompt({ sessionId: s3.id, text: 'turn 3' })
+    onMidTurnHook = null
+    const report3 = core.getUsageReport({ sessionId: s3.id })
+    expect(report3.byEngineModel[0]?.model).toBe('gemini-4-neon-high')
+
+    // 4. Backend fallback to a different actual model overrides requested model in ledger
+    const s4 = core.createSession({
+      projectId: project.id,
+      engine: 'agy',
+      mode: 'approve-edits',
+      model: 'claude-opus-5-5-high'
+    })
+    modeBehavior = 'backend-fallback'
+    await core.sendPrompt({ sessionId: s4.id, text: 'turn 4' })
+    const report4 = core.getUsageReport({ sessionId: s4.id })
+    expect(report4.byEngineModel[0]?.model).toBe('gemini-4-carbon-medium')
+
+    // 5. Merging newer models with explicit isDefault clears stale isDefault flag
+    ;(
+      core as unknown as {
+        handleAdapterEvent: (p: typeof project, sid: string, ev: UnifiedEvent) => void
+      }
+    ).handleAdapterEvent(project, s1.id, {
+      type: 'session.meta',
+      models: [
+        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', isDefault: true }
+      ]
+    })
+    const mergedModels = core.getSessionRuntime(s1.id).models
+    expect(mergedModels.filter((m) => m.isDefault).map((m) => m.id)).toEqual([
+      'gemini-4-carbon-medium'
+    ])
   })
 })

@@ -50,6 +50,11 @@ export interface FormattedModelDisplay {
   secondary: string | null
   isDefault: boolean
   isCustom: boolean
+  defaultModelLabel?: string
+}
+
+export function resolveDefaultModelOption(models: readonly ModelOption[]): ModelOption | null {
+  return models.find((m) => m.isDefault === true) ?? null
 }
 
 const TRAILING_TIER_PARENS_RE = /^(.+?)\s*\(([^()]{1,24})\)$/
@@ -90,6 +95,17 @@ export function resolveModelDisplay(
   engine: EngineId
 ): FormattedModelDisplay {
   if (!selectedModelId) {
+    const defaultOpt = resolveDefaultModelOption(models)
+    if (defaultOpt) {
+      const defaultLabel = defaultOpt.label || defaultOpt.id
+      return {
+        primary: '默认模型',
+        secondary: defaultLabel,
+        isDefault: true,
+        isCustom: false,
+        defaultModelLabel: defaultLabel
+      }
+    }
     return {
       primary: '默认模型',
       secondary: engine === 'agy' ? 'AGY' : 'Codex',
@@ -170,19 +186,25 @@ export function buildModelPickerEntries(
   const engineName = engine === 'agy' ? 'AGY' : 'Codex'
   const entries: ModelPickerEntry[] = []
 
+  const defaultOpt = resolveDefaultModelOption(models)
+  const defaultLabel = defaultOpt ? defaultOpt.label || defaultOpt.id : null
   const defaultMatches =
     !q ||
     '默认模型'.includes(q) ||
     'default'.includes(q) ||
-    engineName.toLowerCase().includes(q)
+    engineName.toLowerCase().includes(q) ||
+    (defaultOpt !== null &&
+      (defaultOpt.id.toLowerCase().includes(q) || (defaultLabel?.toLowerCase().includes(q) ?? false)))
 
   if (defaultMatches) {
     entries.push({
       kind: 'default',
       id: null,
       primary: '默认模型',
-      secondary: engineName,
-      description: `跟随 ${engineName} CLI 默认配置`,
+      secondary: defaultLabel ?? engineName,
+      description: defaultLabel
+        ? `当前默认：${defaultLabel}（跟随 ${engineName} CLI）`
+        : `跟随 ${engineName} CLI 默认配置`,
       selected: selectedModelId === null
     })
   }
@@ -520,25 +542,31 @@ export function buildModelPickerGroups(
   }
 
   // CLI Default option (placed at bottom below real models so real models stay front-and-center)
+  const defaultOpt = resolveDefaultModelOption(models)
+  const defaultLabel = defaultOpt ? defaultOpt.label || defaultOpt.id : null
   const defaultMatches =
     !q ||
     '默认模型'.includes(q) ||
     'default'.includes(q) ||
-    engineName.toLowerCase().includes(q)
+    engineName.toLowerCase().includes(q) ||
+    (defaultOpt !== null &&
+      (defaultOpt.id.toLowerCase().includes(q) || (defaultLabel?.toLowerCase().includes(q) ?? false)))
   if (defaultMatches) {
     groups.push({
       key: 'default',
       kind: 'default',
       brand: 'default',
       primary: '默认模型',
-      displayedTier: engineName,
+      displayedTier: defaultLabel ?? engineName,
       directSelectId: null,
-      description: `跟随 ${engineName} CLI 默认配置`,
+      description: defaultLabel
+        ? `当前默认：${defaultLabel}（跟随 ${engineName} CLI）`
+        : `跟随 ${engineName} CLI 默认配置`,
       selected: selectedModelId === null,
       variants: [
         {
           id: null,
-          tierLabel: engineName,
+          tierLabel: defaultLabel ?? engineName,
           rawId: null,
           selected: selectedModelId === null
         }

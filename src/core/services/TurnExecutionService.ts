@@ -85,6 +85,8 @@ export interface ActiveTurnBuffer {
   isRemoteTriggered?: boolean
   forceApproval?: boolean
   mode: UnifiedMode
+  requestedModel: string | null
+  actualModel?: string
   assistantMessageId: string
   externalTurnId?: string
   startedAt: number
@@ -180,6 +182,7 @@ export class TurnExecutionService {
   private readonly pendingModeUpdates = new Map<string, Promise<unknown>>()
   private readonly abortingTurns = new Map<string, Promise<void>>()
   private readonly activeTurns = new Map<string, ActiveTurnBuffer>()
+  private readonly activeModelBySession = new Map<string, string>()
   private readonly recoverableErrorsBySession = new Map<string, SessionRecoverableError>()
   private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
   private readonly modeVersionBySession = new Map<string, number>()
@@ -300,12 +303,14 @@ export class TurnExecutionService {
 
   clearSessionState(sessionId: string): void {
     this.activeTurns.delete(sessionId)
+    this.activeModelBySession.delete(sessionId)
     this.modeVersionBySession.delete(sessionId)
     this.recoverableErrorsBySession.delete(sessionId)
   }
 
   clearCachesOnRestore(): void {
     this.recoverableErrorsBySession.clear()
+    this.activeModelBySession.clear()
     this.modeVersionBySession.clear()
   }
 
@@ -759,6 +764,7 @@ export class TurnExecutionService {
       }
     }
 
+    const effectiveModel = input.model !== undefined ? input.model : session.model
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
     const turnBuffer: ActiveTurnBuffer = {
       baselineToken: crypto.randomUUID(),
@@ -766,6 +772,7 @@ export class TurnExecutionService {
       isRemoteTriggered: opts?.isRemoteTriggered === true,
       forceApproval: opts?.forceApproval === true,
       mode: input.mode ?? session.mode,
+      requestedModel: effectiveModel,
       assistantMessageId: crypto.randomUUID(),
       startedAt: Date.now(),
       text: '',
@@ -782,7 +789,6 @@ export class TurnExecutionService {
 
     try {
       let effectiveMode = input.mode ?? session.mode
-      const effectiveModel = input.model !== undefined ? input.model : session.model
       const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       const newUserMessage: ChatMessage = {
         id: crypto.randomUUID(),
@@ -1070,7 +1076,8 @@ export class TurnExecutionService {
     turn: ActiveTurnBuffer | undefined,
     stopReason: string,
     turnId: string,
-    eventUsage?: UnifiedUsage
+    eventUsage?: UnifiedUsage,
+    eventModel?: string
   ): boolean {
     if (turn?.finalized) return false
     if (turn) turn.finalized = true
@@ -1121,11 +1128,31 @@ export class TurnExecutionService {
     }
 
     if (session && usage && project) {
+      const reportedModel =
+        eventModel?.trim() ||
+        turn?.actualModel?.trim() ||
+        this.activeModelBySession.get(sessionId) ||
+        null
+      const requestedModel = turn ? turn.requestedModel : session.model
+      let recordedModel: string | null = requestedModel
+      if (!recordedModel) {
+        recordedModel = reportedModel
+      } else if (reportedModel) {
+        const parsedReq = parseModelEffortSpec(requestedModel)
+        const parsedRep = parseModelEffortSpec(reportedModel)
+        if (
+          parsedReq.baseModel &&
+          parsedRep.baseModel &&
+          parsedReq.baseModel !== parsedRep.baseModel
+        ) {
+          recordedModel = reportedModel
+        }
+      }
       this.deps.repo.insertUsageRecord({
         sessionId: session.id,
         projectId: project.id,
         engine: session.engine,
-        model: session.model,
+        model: recordedModel,
         turnId,
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
@@ -1495,6 +1522,11 @@ export class TurnExecutionService {
         break
       }
       case 'session.meta': {
+        const cleanActiveModel = event.activeModel?.trim()
+        if (cleanActiveModel) {
+          this.activeModelBySession.set(sessionId, cleanActiveModel)
+          if (turn) turn.actualModel = cleanActiveModel
+        }
         if (event.commands && event.commands.length > 0) {
           const session = this.deps.repo.getSession(sessionId)
           if (session) {
@@ -1515,10 +1547,11 @@ export class TurnExecutionService {
             const titled = this.deps.repo.updateSession(sessionId, { title: event.title })
             this.deps.messageStore.writeMeta(titled)
           } else {
-            if (event.models || event.rateLimit) {
+            if (event.models || event.rateLimit || cleanActiveModel) {
               this.deps.emitSessionEvent(sessionId, {
                 type: 'session.meta',
                 models: event.models,
+                ...(cleanActiveModel ? { activeModel: cleanActiveModel } : {}),
                 rateLimit: event.rateLimit
               })
             }
@@ -1649,7 +1682,15 @@ export class TurnExecutionService {
         const usage = event.usage ?? turn?.latestUsage
         const hasPendingQuestions =
           !isFailedOrCancelled && Boolean(turn && turn.questions.length > 0)
-        this.finalizeTurnOnce(project, sessionId, turn, event.stopReason, event.turnId, event.usage)
+        this.finalizeTurnOnce(
+          project,
+          sessionId,
+          turn,
+          event.stopReason,
+          event.turnId,
+          event.usage,
+          event.model
+        )
 
         if (session) {
           if (session.handoffPath) {

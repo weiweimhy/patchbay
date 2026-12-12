@@ -1684,7 +1684,9 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   title={
                     quickModel
                       ? `当前模型：${modelDisplay.primary}${modelDisplay.secondary ? ` ${modelDisplay.secondary}` : ''}`
-                      : '选择模型'
+                      : modelDisplay.defaultModelLabel
+                        ? `默认模型：${modelDisplay.defaultModelLabel}（点击切换）`
+                        : '选择模型'
                   }
                   onClick={() => setOpenPopover((cur) => (cur === 'model' ? null : 'model'))}
                 >
@@ -1694,9 +1696,10 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                     <Cpu size={12} />
                   )}
                   <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
-                  {modelDisplay.secondary && !modelDisplay.isDefault && (
-                    <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
-                  )}
+                  {modelDisplay.secondary &&
+                    (!modelDisplay.isDefault || Boolean(modelDisplay.defaultModelLabel)) && (
+                      <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
+                    )}
                   <ChevronDown
                     size={11}
                     className={`composer-picker-chevron${openPopover === 'model' ? ' open' : ''}`}

@@ -144,6 +144,8 @@ interface CodexSessionRuntime {
   client: JsonRpcStdioClient
   threadId: string
   mode: UnifiedMode
+  confirmedModel: string | null
+  activeTurnModel: string | null
   activeTurnId: string | null
   activeTurnForceApproval?: boolean
   startingTurnPromise?: Promise<void>
@@ -714,6 +716,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         })
       }
 
+      let confirmedModel: string | null = null
       if (params.externalSessionId) {
         try {
           const baseResumeParams: ThreadResumeParams = {
@@ -747,6 +750,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           }
           const resumed = asRecord(resumedRaw)
           const threadObj = asRecord(resumed.thread)
+          if (typeof resumed.model === 'string' && resumed.model.trim()) {
+            confirmedModel = resumed.model.trim()
+          } else if (typeof threadObj.model === 'string' && threadObj.model.trim()) {
+            confirmedModel = threadObj.model.trim()
+          }
           threadId =
             typeof threadObj.id === 'string'
               ? threadObj.id
@@ -794,6 +802,13 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         }
         const started = asRecord(startedRaw)
         const threadObj = asRecord(started.thread)
+        if (typeof started.model === 'string' && started.model.trim()) {
+          confirmedModel = started.model.trim()
+        } else if (typeof threadObj.model === 'string' && threadObj.model.trim()) {
+          confirmedModel = threadObj.model.trim()
+        } else if (resolvedModel) {
+          confirmedModel = resolvedModel
+        }
         threadId =
           typeof threadObj.id === 'string'
             ? threadObj.id
@@ -808,6 +823,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         client,
         threadId,
         mode: params.mode,
+        confirmedModel,
+        activeTurnModel: null,
         activeTurnId: null,
         activeTurnForceApproval: false,
         turnUsageByTurnId: new Map(),
@@ -834,6 +851,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         runtime.mode = pendingMode
       }
       callbacks.onExternalSessionId?.(params.sessionId, threadId)
+      if (confirmedModel) {
+        callbacks.onEvent(params.sessionId, {
+          type: 'session.meta',
+          activeModel: confirmedModel
+        })
+      }
       void this.fetchAvailableModels(runtime)
       return threadId
     } catch (err) {
@@ -899,6 +922,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       params.model,
       params.thoughtLevel
     )
+    runtime.activeTurnModel = resolvedModel ?? runtime.confirmedModel
+    if (resolvedModel) {
+      runtime.confirmedModel = resolvedModel
+    }
     const normalizedServiceTier = normalizeCodexServiceTier(params.serviceTier)
     const normalizedReasoningSummary = normalizeCodexReasoningSummary(params.reasoningSummary)
     const turnParams: TurnStartParams = {
@@ -922,6 +949,22 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         if (!runtime.pendingTurnResolve || runtime.activeTurnId) return
         const started = asRecord(result)
         const turnObj = asRecord(started.turn)
+        const turnModel =
+          typeof turnObj.model === 'string' && turnObj.model.trim()
+            ? turnObj.model.trim()
+            : typeof started.model === 'string' && started.model.trim()
+              ? started.model.trim()
+              : null
+        if (turnModel) {
+          runtime.activeTurnModel = turnModel
+          if (turnModel !== runtime.confirmedModel) {
+            runtime.confirmedModel = turnModel
+            callbacks.onEvent(params.sessionId, {
+              type: 'session.meta',
+              activeModel: turnModel
+            })
+          }
+        }
         const turnId = typeof turnObj.id === 'string' ? turnObj.id
           : typeof started.turnId === 'string' ? started.turnId : crypto.randomUUID()
         runtime.activeTurnId = turnId
@@ -945,6 +988,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       this.cancelPendingTurnRequests(runtime)
       runtime.startingTurnPromise = undefined
       runtime.activeTurnId = null
+      runtime.activeTurnModel = null
       runtime.activeTurnForceApproval = false
       runtime.client.stopHeartbeat()
       if (this.sessions.get(params.sessionId) === runtime) {
@@ -1957,6 +2001,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const stopReason = typeof turn.status === 'string' ? turn.status : 'completed'
         const completedUsage = runtime.turnUsageByTurnId.get(turnId)
         runtime.turnUsageByTurnId.delete(turnId)
+        const completedModel =
+          (typeof turn.model === 'string' && turn.model.trim() ? turn.model.trim() : null) ??
+          runtime.activeTurnModel ??
+          runtime.confirmedModel ??
+          undefined
+        if (completedModel) {
+          runtime.confirmedModel = completedModel
+        }
+        runtime.activeTurnModel = null
         runtime.toolMutations?.clear()
         this.clearTurnReviewState(runtime)
         this.cancelPendingTurnRequests(runtime)
@@ -1970,6 +2023,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
             type: 'turn.completed',
             turnId,
             usage: completedUsage,
+            ...(completedModel ? { model: completedModel } : {}),
             stopReason
           })
         } finally {
@@ -2159,9 +2213,14 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       if (this.sessions.get(runtime.sessionId) !== runtime) return
       const models = parseCodexModelListResult(res)
       if (models.length > 0) {
+        const defaultModel = models.find((m) => m.isDefault)?.id ?? null
+        if (!runtime.confirmedModel && defaultModel) {
+          runtime.confirmedModel = defaultModel
+        }
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'session.meta',
-          models
+          models,
+          ...(runtime.confirmedModel ? { activeModel: runtime.confirmedModel } : {})
         })
       }
     } catch {

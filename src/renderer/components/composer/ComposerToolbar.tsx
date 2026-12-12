@@ -1000,7 +1000,10 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           aria-haspopup="listbox"
           aria-expanded={modelPopoverOpen}
           title={
-            `切换模型（当前：${session.model ?? `默认模型 (${session.engine.toUpperCase()})`}` +
+            `切换模型（当前：${
+              session.model ??
+              `默认模型 (${modelDisplay.defaultModelLabel ?? session.engine.toUpperCase()})`
+            }` +
             (session.engine === 'codex' && reasoningSummary
               ? ` · 思考摘要：${formatReasoningSummaryLabel(reasoningSummary)}`
               : '') +
@@ -1020,7 +1023,8 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           )}
           <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
           {modelDisplay.secondary &&
-            !((canSwitchEngineDirectly || onOpenSwitchEngine) && modelDisplay.isDefault) && (
+            (!((canSwitchEngineDirectly || onOpenSwitchEngine) && modelDisplay.isDefault) ||
+              Boolean(modelDisplay.defaultModelLabel)) && (
               <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
             )}
           {modelPendingNextTurn && (
