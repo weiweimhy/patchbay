@@ -95,24 +95,48 @@ const BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS = new Set([
   '.exe',
   '.msi',
   '.msp',
+  '.msix',
+  '.appx',
+  '.appxbundle',
+  '.msixbundle',
   '.com',
   '.scr',
   '.pif',
   '.cpl',
   '.hta',
   '.lnk',
+  '.url',
   '.reg',
   '.dll',
   '.sys',
+  '.drv',
+  '.ocx',
   '.bat',
   '.cmd',
   '.ps1',
   '.psm1',
+  '.psd1',
+  '.ps1xml',
+  '.psc1',
   '.vbs',
   '.vbe',
+  '.js',
   '.jse',
   '.wsf',
-  '.wsh'
+  '.wsh',
+  '.jar',
+  '.msc',
+  '.chm',
+  '.inf',
+  '.scf',
+  '.settingcontent-ms',
+  '.library-ms',
+  '.search-ms',
+  '.gadget',
+  '.app',
+  '.command',
+  '.action',
+  '.workflow'
 ])
 
 /**
@@ -121,7 +145,11 @@ const BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS = new Set([
  * `shell.showItemInFolder` for these extensions instead.
  */
 export function isBlockedLocalOpenExecutable(absPath: string): boolean {
-  const cleaned = absPath.trim().replace(/[.\s]+$/g, '').toLowerCase()
+  const trimmed = absPath.trim()
+  if (trimmed.replace(/^[a-z]:/i, '').includes(':')) {
+    return true
+  }
+  const cleaned = trimmed.replace(/[.\s]+$/g, '').toLowerCase()
   const dotIdx = cleaned.lastIndexOf('.')
   if (dotIdx <= 0) return false
   const slashIdx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'))

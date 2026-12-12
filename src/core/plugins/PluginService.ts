@@ -655,12 +655,19 @@ export class PluginService {
       return { allowed: true, pluginId: plugin.id }
     }
 
-    // target.kind === 'https': http-localhost plugins stay pinned to their registered origin
-    if (expected.kind === 'http-localhost') {
+    // target.kind === 'https': require registered HTTPS plugin pinned to its registered origin
+    if (expected.kind !== 'https') {
       return {
         allowed: false,
         pluginId: plugin.id,
-        reason: '本地回环 HTTP 插件仅允许在已注册同源地址内导航。'
+        reason: '仅已注册 HTTPS 插件允许在同源地址内导航，禁止本地或回环插件跳往外部 HTTPS 页面。'
+      }
+    }
+    if (new URL(target.resolvedEntryUrl).origin !== new URL(expected.resolvedEntryUrl).origin) {
+      return {
+        allowed: false,
+        pluginId: plugin.id,
+        reason: 'HTTPS 插件仅允许在已注册同源地址内导航。'
       }
     }
 

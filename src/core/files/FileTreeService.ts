@@ -10,6 +10,7 @@ import type {
   StagedAttachment
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
+import { isCredentialBlacklistedPath } from '../security/credentialPaths'
 import { mapWithConcurrency, pathExists, safeLstat, safeStat } from '../utils/asyncFs'
 
 const SEARCH_IGNORED_DIRS = new Set([
@@ -131,12 +132,22 @@ function findNearestExistingPath(targetPath: string): string {
   return cur
 }
 
-export function resolveSafeProjectPath(rootPath: string, relPath: string): string {
+function normalizeAndValidateLexicalProjectInput(relPath: string): string {
   const input = stripLocalNamespace(relPath).replace(/\\/g, '/')
-  if (input.includes('\0') || input.startsWith('//') || /^[a-z]:(?!\/)/i.test(input) ||
-      (process.platform !== 'win32' && /^[a-z]:/i.test(input))) {
+  if (
+    input.includes('\0') ||
+    input.startsWith('//') ||
+    /^[a-z]:(?!\/)/i.test(input) ||
+    (process.platform !== 'win32' && /^[a-z]:/i.test(input)) ||
+    input.replace(/^[a-z]:/i, '').includes(':')
+  ) {
     throw new Error('Invalid project path')
   }
+  return input
+}
+
+export function resolveSafeProjectPath(rootPath: string, relPath: string): string {
+  const input = normalizeAndValidateLexicalProjectInput(relPath)
   const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
   const target = path.resolve(resolvedRoot, input)
   const lexicalRel = path.relative(resolvedRoot, target)
@@ -533,7 +544,7 @@ function extractNormalizedLinkTarget(rawHref: string): ExtractedLinkTarget {
   let isAbsoluteInput = /^(?:file:|\/|[a-z]:[\\/])/i.test(trimmed)
   if (/^file:/i.test(pathPart)) {
     if (!/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(pathPart)) return { kind: 'denied' }
-    pathPart = pathPart.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:\/)/i, '')
+    pathPart = pathPart.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:[\\/])/i, '')
     isAbsoluteInput = true
   } else if (
     /^[a-z][a-z0-9+.-]*:/i.test(pathPart) &&
@@ -721,15 +732,7 @@ async function findNearestExistingPathAsync(targetPath: string): Promise<string>
 }
 
 export async function resolveSafeProjectPathAsync(rootPath: string, relPath: string): Promise<string> {
-  const input = stripLocalNamespace(relPath).replace(/\\/g, '/')
-  if (
-    input.includes('\0') ||
-    input.startsWith('//') ||
-    /^[a-z]:(?!\/)/i.test(input) ||
-    (process.platform !== 'win32' && /^[a-z]:/i.test(input))
-  ) {
-    throw new Error('Invalid project path')
-  }
+  const input = normalizeAndValidateLexicalProjectInput(relPath)
   const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
   const target = path.resolve(resolvedRoot, input)
   const lexicalRel = path.relative(resolvedRoot, target)
@@ -986,6 +989,9 @@ export class FileTreeService {
       throw new Error(`无效的本地文件路径：${rawHref}`)
     }
     const { absPath, normalizedPath, startLine, endLine } = parsed
+    if (isCredentialBlacklistedPath(absPath)) {
+      throw new Error(`安全策略已拦截敏感凭证文件读取：${absPath}`)
+    }
     let st: fs.Stats
     try {
       st = await fs.promises.stat(absPath)
@@ -1001,6 +1007,16 @@ export class FileTreeService {
     }
     if (!st.isFile()) {
       throw new Error(`目标不是可读取的普通文件：${absPath}`)
+    }
+    try {
+      const realPath = await fs.promises.realpath(absPath)
+      if (isCredentialBlacklistedPath(realPath)) {
+        throw new Error(`安全策略已拦截敏感凭证文件读取：${absPath}`)
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('安全策略已拦截')) {
+        throw err
+      }
     }
 
     const truncated = st.size > MAX_PREVIEW_BYTES

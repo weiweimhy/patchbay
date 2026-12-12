@@ -84,7 +84,7 @@ describe('Windows project and link boundaries', () => {
     fs.symlinkSync(outside, path.join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(() => resolveSafeProjectPath(root, 'link/nonexistent/a.txt')).toThrow(/symlink|junction/)
     expect(parseWorkspaceLink(root, 'link/new.md')).toEqual({ isWorkspaceFile: false })
-    for (const input of ['..', '../sibling', '\\\\server\\share', '//server/share', 'c:foo', 'a\0b']) {
+    for (const input of ['..', '../sibling', '\\\\server\\share', '//server/share', 'c:foo', 'a\0b', 'file.txt::$DATA']) {
       expect(() => resolveSafeProjectPath(root, input)).toThrow()
     }
     expect(resolveSafeProjectPath(root, '...config.json')).toBe(path.join(root, '...config.json'))
@@ -101,6 +101,10 @@ describe('Windows project and link boundaries', () => {
     }
     expect(() => resolveSafeProjectPath(dir, other + '\\Windows\\win.ini')).toThrow()
     expect(parseWorkspaceLink(dir, 'file:///' + other + '/secret.txt')).toEqual({ isWorkspaceFile: false })
+    expect(parseWorkspaceLink(dir, 'file:///' + dir.slice(0, 2) + '%5C' + path.relative(dir.slice(0, 3), abs).replace(/\\/g, '%5C'))).toEqual({
+      isWorkspaceFile: true,
+      relPath: '..foo.txt'
+    })
   })
 
   it('detects deep Git/SVN roots and bounds private trash filenames for Discard and Undo', async () => {

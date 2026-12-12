@@ -119,6 +119,8 @@ export interface PluginSecurityGuardOptions {
    * All popups are still strictly denied ({ action: 'deny' }) inside Electron.
    */
   onExternalLink?: (url: string) => void
+  /** Optional clock provider for deterministic popup rate-limit testing. */
+  now?: () => number
   /** Optional hook for diagnostics/auditing when an attachment, navigation, popup, or permission is blocked. */
   onBlocked?: (detail: {
     kind: 'attach' | 'navigate' | 'popup' | 'permission'
@@ -126,6 +128,9 @@ export interface PluginSecurityGuardOptions {
     reason: string
   }) => void
 }
+
+const MAX_GUEST_POPUPS_PER_WINDOW = 3
+const GUEST_POPUP_WINDOW_MS = 5000
 
 const PARTITION_STORAGE_PATH_RE = /[\\/]Partitions[\\/]plugin-([a-zA-Z0-9_-]{1,80})[\\/]?$/i
 const hardenedSessions = new WeakSet<object>()
@@ -280,6 +285,16 @@ function defaultAuthorizeNavigation(
         if (currentProto === 'file:' && target.kind === 'http-localhost') {
           return { allowed: false, reason: '禁止本地 HTML 插件跳转至本机回环 HTTP 服务。' }
         }
+        if (currentProto === 'file:' && target.kind === 'https') {
+          return { allowed: false, reason: '禁止本地 HTML 插件在容器内跳往外部 HTTPS 页面。' }
+        }
+        if (
+          currentProto === 'https:' &&
+          (target.kind !== 'https' ||
+            new URL(target.resolvedEntryUrl).origin !== currentParsed.origin)
+        ) {
+          return { allowed: false, reason: 'HTTPS 插件仅允许在同源地址内导航。' }
+        }
         if (
           currentProto === 'http:' &&
           (target.kind !== 'http-localhost' ||
@@ -308,10 +323,24 @@ export function attachGuestWebContentsGuard(
   // Defense-in-depth: harden the guest's session permissions if present
   hardenPluginPartitionSession(guestContents.session, options)
 
-  // Always deny creating new Electron windows; safely delegate only http(s) links to OS browser
+  // Always deny creating new Electron windows; safely delegate only http(s) links to OS browser (rate-limited per guest)
+  const popupTimestamps: number[] = []
   guestContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) {
-      options?.onExternalLink?.(new URL(url.trim()).toString())
+      const now = options?.now ? options.now() : Date.now()
+      while (popupTimestamps.length > 0 && now - popupTimestamps[0] >= GUEST_POPUP_WINDOW_MS) {
+        popupTimestamps.shift()
+      }
+      if (popupTimestamps.length >= MAX_GUEST_POPUPS_PER_WINDOW) {
+        options?.onBlocked?.({
+          kind: 'popup',
+          url,
+          reason: `插件外链弹窗过于频繁（${GUEST_POPUP_WINDOW_MS / 1000}s 内超过 ${MAX_GUEST_POPUPS_PER_WINDOW} 次），已节流拦截。`
+        })
+      } else {
+        popupTimestamps.push(now)
+        options?.onExternalLink?.(new URL(url.trim()).toString())
+      }
     } else {
       options?.onBlocked?.({
         kind: 'popup',

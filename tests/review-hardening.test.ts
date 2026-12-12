@@ -42,6 +42,28 @@ describe('Cross-Review Hardening Regressions (P0 & P1)', () => {
     expect(html).toContain('href="src/app.ts#L10"')
   })
 
+  it('P0-1b: neutralizes backslash-escaped HTML and unsafe Attached file / prompt tokens', () => {
+    const backslashPayload = '\\<img src=x onerror=alert(1)> and \\<script>alert(2)\\</script>'
+    for (const highlightPromptTokens of [false, true]) {
+      const html = renderSafeMarkdownHtml(backslashPayload, { highlightPromptTokens })
+      expect(html).not.toContain('<img ')
+      expect(html).not.toContain('<script>')
+      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    }
+
+    const promptPayload = [
+      '/git-workflow \\<svg onload=alert(1)>',
+      '[Attached file: "<img src=x>" ("javascript:alert(1)")]'
+    ].join('\n\n')
+    const promptHtml = renderSafeMarkdownHtml(promptPayload, { highlightPromptTokens: true })
+    expect(promptHtml).toContain('md-prompt-token-skill')
+    expect(promptHtml).not.toContain('<svg onload')
+    expect(promptHtml).not.toContain('<img ')
+    expect(promptHtml).not.toContain('href="javascript:')
+    expect(promptHtml).toContain('&lt;svg onload=alert(1)&gt;')
+    expect(promptHtml).toContain('&lt;img src=x&gt;')
+  })
+
   it('P0-2 & P0-4: blocks cross-project Diff mutation and refuses Revert All when baseline is unavailable', async () => {
     const dataRoot = makeTempDir('patchbay-hard-data-')
     const projADir = makeTempDir('patchbay-hard-a-')

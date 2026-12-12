@@ -445,6 +445,12 @@ describe('P2.3a PluginService, Allowlist Validation, Hibernation & Electron Sand
     expect(httpsGuest.triggerWindowOpen('javascript:alert(1)')).toEqual({ action: 'deny' })
     expect(httpsGuest.triggerWindowOpen('file:///C:/Windows/win.ini')).toEqual({ action: 'deny' })
     expect(externalOpened).toEqual(['https://docs.example.com/help'])
+    // Burst popup protection denies excessive window.open floods in same guest
+    httpsGuest.triggerWindowOpen('https://docs.example.com/a')
+    httpsGuest.triggerWindowOpen('https://docs.example.com/b')
+    httpsGuest.triggerWindowOpen('https://docs.example.com/overflow')
+    expect(externalOpened).toHaveLength(3)
+    expect(blockedEvents.some((b) => b.kind === 'popup' && b.url.includes('/overflow'))).toBe(true)
 
     // HTTPS guest cannot escalate to file:// or navigate to non-localhost http:// or javascript:
     expect(
@@ -689,6 +695,28 @@ describe('P2.3a PluginService, Allowlist Validation, Hibernation & Electron Sand
       ).allowed
     ).toBe(false)
     service.updateGlobalPlugin(httpsPlugin.id, { enabled: true })
+    expect(
+      service.authorizeGuestNavigation(
+        'https://panel.example.com/app',
+        'https://panel.example.com/next',
+        httpsPartition
+      ).allowed
+    ).toBe(true)
+    // Cross-origin HTTPS plugin navigation and local-html -> HTTPS escalation are blocked
+    expect(
+      service.authorizeGuestNavigation(
+        'https://panel.example.com/app',
+        'https://attacker.example.com/phish',
+        httpsPartition
+      ).allowed
+    ).toBe(false)
+    expect(
+      service.authorizeGuestNavigation(
+        pathToFileURL(entryA).toString(),
+        'https://attacker.example.com/exfil',
+        localPartitionA
+      ).allowed
+    ).toBe(false)
 
     // 2. RV-002 Electron guard: will-redirect, will-frame-navigate, deterministic session binding & permission denial
     const sessionsByPartition = new Map<

@@ -30,42 +30,8 @@ export const DEFAULT_CLI_HISTORY_MAX_SCAN_DEPTH = 6
 export const DEFAULT_CLI_HISTORY_MAX_SCAN_FILES = 500
 export const IMPORTED_SESSION_TAG = 'imported'
 
-const CREDENTIAL_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.kube', '.docker'])
-
-const CREDENTIAL_EXACT_FILENAMES = new Set([
-  'auth.json',
-  'oauth_creds.json',
-  'cookies.txt',
-  'cookies.sqlite',
-  'credentials.json',
-  'application_default_credentials.json',
-  'token.json',
-  'tokens.json',
-  'secret.json',
-  'secrets.json',
-  'keychain.json',
-  'id_rsa',
-  'id_rsa.pub',
-  'id_ed25519',
-  'id_ed25519.pub',
-  'id_ecdsa',
-  'id_ecdsa.pub',
-  'id_dsa',
-  'authorized_keys',
-  'known_hosts',
-  '.netrc',
-  '_netrc',
-  '.npmrc',
-  '.pypirc',
-  '.git-credentials'
-])
-
-const CREDENTIAL_BASENAME_PATTERNS: RegExp[] = [
-  /^\.env(?:\..+)?$/i,
-  /^auth[._-].+\.json$/i,
-  /^oauth[._-].+\.json$/i,
-  /\.(?:pem|key|p12|pfx|ppk|jks|keystore|kdbx|crt|cer|der)$/i
-]
+import { isCredentialBlacklistedPath } from '../security/credentialPaths'
+export { isCredentialBlacklistedPath } from '../security/credentialPaths'
 
 const SYSTEM_REMINDER_OPEN_RE =
   /<(system[-_]reminder|system[-_]instruction|system[-_]message)(?=\s|>|\/)(?:[^>]*)>/gi
@@ -240,23 +206,6 @@ export function mergeCleanupStats(
  * Strictly checks whether a path refers to a credential / secret / key file or sensitive directory.
  * Checked BEFORE opening or reading any bytes from disk.
  */
-export function isCredentialBlacklistedPath(targetPath: string): boolean {
-  const normalized = targetPath.replace(/\\/g, '/')
-  const segments = normalized.split('/').filter(Boolean)
-  for (const seg of segments) {
-    if (CREDENTIAL_DIR_SEGMENTS.has(seg.toLowerCase())) {
-      return true
-    }
-  }
-  const base = path.basename(targetPath).toLowerCase()
-  if (!base) return false
-  if (CREDENTIAL_EXACT_FILENAMES.has(base)) return true
-  for (const re of CREDENTIAL_BASENAME_PATTERNS) {
-    if (re.test(base)) return true
-  }
-  return false
-}
-
 function pickString(obj: Record<string, unknown> | null, keys: string[]): string | null {
   if (!obj) return null
   for (const key of keys) {

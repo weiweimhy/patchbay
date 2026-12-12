@@ -957,10 +957,15 @@ const PROMPT_TOKEN_ICONS = {
 
 const ATTACHED_FILE_TOKEN_RE = /\[Attached file:\s*([^\]]+?)\s+at\s+([^\]]+?)\]/g
 
-function renderSingleAttachedFileToken(full: string, rawName: string, rawAbs: string): string {
+function renderSingleAttachedFileToken(
+  full: string,
+  rawName: string,
+  rawAbs: string,
+  escapePlainText: (plain: string) => string
+): string {
   const absPath = rawAbs.trim()
   const fileName = rawName.trim() || absPath.split(/[\\/]/).pop() || 'file'
-  if (!absPath || !isSafeHref(absPath)) return full
+  if (!absPath || !isSafeHref(absPath)) return escapePlainText(full)
   const fileMeta = resolveMarkdownFileLinkMeta(absPath)
   const kind = fileMeta?.kind ?? 'file'
   const iconHtml = fileMeta?.iconHtml ?? FILE_ICON_SVGS.file
@@ -975,17 +980,20 @@ function renderSingleAttachedFileToken(full: string, rawName: string, rawAbs: st
   )
 }
 
-function renderPromptTokensOnly(rawText: string): string {
+function renderPromptTokensOnly(
+  rawText: string,
+  escapePlainText: (plain: string) => string
+): string {
   if (!rawText || (!rawText.includes('/') && !rawText.includes('@') && !rawText.includes('$'))) {
-    return rawText
+    return escapePlainText(rawText)
   }
   const segments = tokenizePromptText(rawText)
   if (!segments.some((seg) => seg.kind !== 'text')) {
-    return rawText
+    return escapePlainText(rawText)
   }
   return segments
     .map((seg) => {
-      if (seg.kind === 'text') return seg.text
+      if (seg.kind === 'text') return escapePlainText(seg.text)
       const safeLabel = escapeHtml(seg.text)
       if (seg.kind === 'file' && seg.target && isSafeHref(seg.target)) {
         const fileMeta = resolveMarkdownFileLinkMeta(seg.target)
@@ -1018,10 +1026,13 @@ function renderPromptTokensOnly(rawText: string): string {
     .join('')
 }
 
-function renderHighlightedPromptText(rawText: string): string {
+function renderHighlightedPromptText(
+  rawText: string,
+  escapePlainText: (plain: string) => string
+): string {
   if (!rawText) return rawText
   if (!rawText.includes('[Attached file:')) {
-    return renderPromptTokensOnly(rawText)
+    return renderPromptTokensOnly(rawText, escapePlainText)
   }
   let out = ''
   let cursor = 0
@@ -1029,16 +1040,21 @@ function renderHighlightedPromptText(rawText: string): string {
   let match: RegExpExecArray | null
   while ((match = re.exec(rawText)) !== null) {
     if (match.index > cursor) {
-      out += renderPromptTokensOnly(rawText.slice(cursor, match.index))
+      out += renderPromptTokensOnly(rawText.slice(cursor, match.index), escapePlainText)
     }
-    out += renderSingleAttachedFileToken(match[0], match[1] ?? '', match[2] ?? '')
+    out += renderSingleAttachedFileToken(
+      match[0],
+      match[1] ?? '',
+      match[2] ?? '',
+      escapePlainText
+    )
     cursor = match.index + match[0].length
   }
   if (cursor === 0) {
-    return renderPromptTokensOnly(rawText)
+    return renderPromptTokensOnly(rawText, escapePlainText)
   }
   if (cursor < rawText.length) {
-    out += renderPromptTokensOnly(rawText.slice(cursor))
+    out += renderPromptTokensOnly(rawText.slice(cursor), escapePlainText)
   }
   return out
 }
@@ -1066,7 +1082,6 @@ const safeMarked = new Marked({
     }
   },
   renderer: {
-    // Completely disable raw HTML injection to prevent persistent XSS from LLM outputs
     html(token: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(token.text)
     },
@@ -1074,10 +1089,24 @@ const safeMarked = new Marked({
       if ('tokens' in token && token.tokens) {
         return this.parser.parseInline(token.tokens)
       }
-      if (activeRenderContext?.highlightPromptTokens && (activeRenderContext.inLinkDepth ?? 0) === 0) {
-        return renderHighlightedPromptText(token.text)
+      if ('escaped' in token && token.escaped) {
+        return token.text
       }
-      return token.text
+      const escapePlainText = (plain: string): string =>
+        Renderer.prototype.text.call(this, {
+          type: 'text',
+          raw: plain,
+          text: plain,
+          escaped: false
+        })
+      if (
+        token.type !== 'escape' &&
+        activeRenderContext?.highlightPromptTokens &&
+        (activeRenderContext.inLinkDepth ?? 0) === 0
+      ) {
+        return renderHighlightedPromptText(token.text, escapePlainText)
+      }
+      return escapePlainText(token.text)
     },
     blockquote(token: Tokens.Blockquote): string {
       const alert = parseGfmAlertBlockquote(token)

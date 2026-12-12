@@ -97,6 +97,10 @@ describe('External non-workspace local file reading & security boundaries', () =
     expect(parseExternalLocalFileHref('src/relative.ts')).toBeNull()
     await expect(tree.readExternalFile(extDir)).rejects.toThrow(/文件夹/)
     await expect(tree.readExternalFile(path.join(extDir, 'missing.md'))).rejects.toThrow(/不存在/)
+
+    const envSecret = path.join(extDir, '.env')
+    fs.writeFileSync(envSecret, 'API_KEY=secret\n', 'utf8')
+    await expect(tree.readExternalFile(envSecret)).rejects.toThrow(/安全策略已拦截/)
   })
 
   it('blocks dangerous executable extensions from direct shell.openPath execution', () => {
@@ -104,6 +108,10 @@ describe('External non-workspace local file reading & security boundaries', () =
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\run.bat ')).toBe(true)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\script.ps1.')).toBe(true)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\shortcut.lnk')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\Downloads\\app.msix')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\Downloads\\payload.js')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\Downloads\\link.url')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\Downloads\\innocent.txt::$DATA')).toBe(true)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\report.pdf')).toBe(false)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\notes.md')).toBe(false)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\photo.png')).toBe(false)

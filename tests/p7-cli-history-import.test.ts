@@ -101,6 +101,8 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     expect(isCredentialBlacklistedPath('D:\\repo\\.env.production')).toBe(true)
     expect(isCredentialBlacklistedPath('C:\\Users\\demo\\.ssh\\id_rsa')).toBe(true)
     expect(isCredentialBlacklistedPath('D:\\certs\\private.pem')).toBe(true)
+    expect(isCredentialBlacklistedPath('C:\\Users\\demo\\.codex\\auth.json::$DATA')).toBe(true)
+    expect(isCredentialBlacklistedPath('C:\\Users\\demo\\.config\\gh\\hosts.yml.')).toBe(true)
     expect(isCredentialBlacklistedPath('C:\\Users\\demo\\.codex\\sessions\\2026\\rollout.jsonl')).toBe(
       false
     )
