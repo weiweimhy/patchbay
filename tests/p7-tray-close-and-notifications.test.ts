@@ -945,41 +945,63 @@ describe('Windows toast identity & session-level focus tracking', () => {
 })
 
 describe('P7.1 Web Audio notification chime & UI/Main wiring invariants', () => {
-  it('synthesizes gentle Web Audio tones cleanly and degrades safely when AudioContext is unavailable', () => {
+  it('synthesizes crisp additive Web Audio chimes and degrades safely when AudioContext is unavailable', () => {
     expect(playDesktopNotificationSound('completed', () => null)).toBe(false)
 
-    const oscillatorsStarted: number[] = []
+    const scheduled: Array<{ freqHz: number; start: number; stop: number }> = []
     const mockCtx: AudioContextLike = {
       currentTime: 1.0,
       state: 'suspended',
       destination: {},
       resume: vi.fn(),
-      createOscillator: (): OscillatorNodeLike => ({
-        type: 'sine',
-        frequency: {
-          setValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn()
-        },
-        connect: vi.fn(),
-        start: vi.fn((when?: number) => {
-          oscillatorsStarted.push(when ?? 0)
-        }),
-        stop: vi.fn()
-      }),
+      createOscillator: (): OscillatorNodeLike => {
+        const entry = { freqHz: 0, start: 0, stop: 0 }
+        scheduled.push(entry)
+        return {
+          type: 'sine',
+          frequency: {
+            setValueAtTime: vi.fn((val: number) => {
+              entry.freqHz = val
+            }),
+            exponentialRampToValueAtTime: vi.fn()
+          },
+          connect: vi.fn(),
+          start: vi.fn((when?: number) => {
+            entry.start = when ?? 0
+          }),
+          stop: vi.fn((when?: number) => {
+            entry.stop = when ?? 0
+          })
+        }
+      },
       createGain: (): GainNodeLike => ({
         gain: {
           setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
           exponentialRampToValueAtTime: vi.fn()
         },
         connect: vi.fn()
       })
     }
 
-    expect(playDesktopNotificationSound('approval', () => mockCtx)).toBe(true)
+    // Completed uses 3 rising notes x 4 crystal-bell partials = 12 oscillators
     expect(playDesktopNotificationSound('completed', () => mockCtx)).toBe(true)
+    const completedOscs = scheduled.splice(0, scheduled.length)
+    expect(completedOscs.length).toBe(12)
+    expect(Math.max(...completedOscs.map((o) => o.freqHz))).toBeGreaterThan(2000)
+    expect(Math.max(...completedOscs.map((o) => o.stop - o.start))).toBeGreaterThan(0.5)
+
+    // Approval (2 x 3 = 6), Error (2 x 2 = 4), Security (3 x 3 = 9)
+    expect(playDesktopNotificationSound('approval', () => mockCtx)).toBe(true)
+    expect(scheduled.splice(0, scheduled.length).length).toBe(6)
+
     expect(playDesktopNotificationSound('error', () => mockCtx)).toBe(true)
-    expect(oscillatorsStarted.length).toBe(6)
-    expect(mockCtx.resume).toHaveBeenCalledTimes(3)
+    expect(scheduled.splice(0, scheduled.length).length).toBe(4)
+
+    expect(playDesktopNotificationSound('security', () => mockCtx)).toBe(true)
+    expect(scheduled.splice(0, scheduled.length).length).toBe(9)
+
+    expect(mockCtx.resume).toHaveBeenCalledTimes(4)
   })
 
   it('tracks desktop guard & notification settings in SettingsModal dirty checks without triggering CLI/IDE probes', () => {
