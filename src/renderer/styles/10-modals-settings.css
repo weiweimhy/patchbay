@@ -957,6 +957,12 @@
   border-radius: var(--radius-sm);
   background: var(--bg-0);
   border: 1px solid var(--border);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.cli-import-search-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .cli-import-search-icon {
@@ -967,15 +973,21 @@
 .cli-import-search-input {
   flex: 1;
   min-width: 0;
-  border: none;
-  background: transparent;
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
   color: var(--text-0);
   font-size: 12px;
-  padding: 0;
+  padding: 0 !important;
+  outline: none;
 }
 
-.cli-import-search-input:focus {
-  outline: none;
+.cli-import-search-input:focus,
+.cli-import-search-input:focus-visible {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .cli-import-summary-bar {
@@ -1502,21 +1514,33 @@
   border: 1px solid var(--border);
   background: var(--bg-0);
   color: var(--text-2);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .settings-shortcut-filter-wrap:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
   color: var(--text-0);
 }
 
 .settings-shortcut-filter-input {
   flex: 1;
+  min-width: 0;
   border: none !important;
+  border-radius: 0;
   background: transparent !important;
+  box-shadow: none !important;
   padding: 0 !important;
   font-size: 12px;
   color: var(--text-0);
   outline: none;
+}
+
+.settings-shortcut-filter-input:focus,
+.settings-shortcut-filter-input:focus-visible {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .settings-shortcut-conflict-pill {

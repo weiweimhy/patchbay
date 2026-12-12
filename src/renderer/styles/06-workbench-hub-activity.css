@@ -1993,11 +1993,12 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg-0) 75%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
 }
 
 .workbench-hub-search-box:focus-within {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 2px var(--accent-soft);
   background: var(--bg-0);
 }
 
@@ -2009,12 +2010,22 @@
 .workbench-hub-search-input {
   flex: 1;
   min-width: 0;
-  border: none;
+  border: none !important;
+  border-radius: 0;
   outline: none;
-  background: transparent;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
   color: var(--text-0);
   font-size: 13px;
   line-height: 1.4;
+}
+
+.workbench-hub-search-input:focus,
+.workbench-hub-search-input:focus-visible {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .workbench-hub-search-input::placeholder {

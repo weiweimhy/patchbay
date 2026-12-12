@@ -132,10 +132,12 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0 4px 0 8px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .chat-search-input-wrap:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .chat-search-icon {
@@ -148,16 +150,21 @@
   flex: 1;
   min-width: 0;
   height: 26px;
-  border: none;
-  background: transparent;
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
   color: var(--text-0);
   font-size: 12px;
   padding: 2px 4px;
   outline: none;
 }
 
+.chat-search-input:focus,
 .chat-search-input:focus-visible {
-  outline: none;
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .chat-search-count {
@@ -3338,8 +3345,10 @@
   min-height: 38px;
   max-height: 160px;
   padding: 6px 0;
-  border: none;
-  background: transparent;
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
   color: var(--text-0);
   font-family: inherit;
   font-size: 12.5px;
@@ -3348,8 +3357,11 @@
   outline: none;
 }
 
+.side-chat-textarea:focus,
 .side-chat-textarea:focus-visible {
-  outline: none;
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .side-chat-textarea::placeholder {

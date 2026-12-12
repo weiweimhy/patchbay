@@ -286,10 +286,12 @@
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-1);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .cm-find-input-wrap:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .cm-find-icon {
@@ -300,13 +302,22 @@
 .cm-find-input {
   flex: 1;
   min-width: 0;
-  border: none;
-  background: transparent;
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
   color: var(--text-0);
   font-family: var(--mono);
   font-size: 12px;
   outline: none;
-  padding: 0;
+  padding: 0 !important;
+}
+
+.cm-find-input:focus,
+.cm-find-input:focus-visible {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .cm-find-status {
