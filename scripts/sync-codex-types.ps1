@@ -14,7 +14,9 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $outDir = Join-Path $repoRoot 'src\core\adapters\codex\generated'
-$stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("patchbay-codex-types-" + [guid]::NewGuid().ToString('N'))
+$outParent = Split-Path $outDir -Parent
+$stageDir = Join-Path $outParent (".codex-types-stage-" + [guid]::NewGuid().ToString('N'))
+$backupDir = Join-Path $outParent (".codex-types-bak-" + [guid]::NewGuid().ToString('N'))
 
 $codexCmd = Get-Command codex -ErrorAction SilentlyContinue
 if (-not $codexCmd) {
@@ -43,8 +45,7 @@ Do not hand-edit files in this directory; re-run ``npm run sync:codex-types`` af
 "@
   [System.IO.File]::WriteAllText($bannerPath, $banner, [System.Text.UTF8Encoding]::new($false))
 
-  # Atomic swap only after staging generation verified
-  $backupDir = "$outDir.bak"
+  # Atomic same-volume swap only after staging generation verified
   if (Test-Path $backupDir) {
     Remove-Item -LiteralPath $backupDir -Recurse -Force
   }
@@ -87,5 +88,8 @@ Do not hand-edit files in this directory; re-run ``npm run sync:codex-types`` af
 } finally {
   if (Test-Path $stageDir) {
     Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if ((Test-Path $outDir) -and (Test-Path $backupDir)) {
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

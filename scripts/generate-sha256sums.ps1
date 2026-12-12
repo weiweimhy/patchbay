@@ -10,7 +10,7 @@ if (-not (Test-Path -LiteralPath $ReleaseDir)) {
 }
 
 $artifacts = Get-ChildItem -LiteralPath $ReleaseDir -File |
-  Where-Object { $_.Extension -in @('.exe', '.zip', '.msi', '.blockmap') -and $_.Name -notlike '*.blockmap' } |
+  Where-Object { $_.Extension -in @('.exe', '.zip', '.msi') } |
   Sort-Object Name
 
 if ($artifacts.Count -eq 0) {

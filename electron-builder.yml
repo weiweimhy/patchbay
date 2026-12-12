@@ -17,6 +17,7 @@ files:
   - "!node_modules/better-sqlite3/prebuilds/win32-arm64.node"
   - "!node_modules/better-sqlite3/deps/**"
   - "!node_modules/better-sqlite3/src/**"
+  - "!node_modules/node-addon-api/**"
   - "!node_modules/@lydell/node-pty-win32-x64/prebuilds/**/*.pdb"
   - "!**/*.map"
   - "!**/*.tsbuildinfo"

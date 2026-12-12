@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.node.json",
+  "compilerOptions": {
+    "types": ["node", "vitest/globals"]
+  },
+  "include": [
+    "electron.vite.config.ts",
+    "vitest.config.ts",
+    "src/shared/**/*",
+    "src/core/**/*",
+    "src/main/**/*",
+    "src/preload/**/*",
+    "src/renderer/utils/**/*",
+    "tests/**/*"
+  ]
+}

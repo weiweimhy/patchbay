@@ -1,7 +1,10 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PENDING_RESTORE_SETTINGS_FILENAME } from '@core/backup/DataBackupService'
+import { PENDING_RESTORE_DB_FILENAME } from '@core/db/Database'
+import { SessionMessageStore } from '@core/services/SessionMessageStore'
 import type { IAgentAdapter } from '@core/adapters/types'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { createPatchbayPaths } from '@core/paths'
@@ -9,9 +12,15 @@ import { PatchbayCore } from '@core/services/PatchbayCore'
 import { GitProvider } from '@core/vcs/GitProvider'
 import { SvnProvider } from '@core/vcs/SvnProvider'
 import { VcsService } from '@core/vcs/VcsService'
+import { EventRingBuffer } from '@core/adapters/EventRingBuffer'
+import { resolveTrustedExecutableAsync, clearResolvedExecutableCache } from '@core/utils/resolveExecutable'
+import { isLoopbackHostname } from '@shared/gatewayUrl'
+import { decodeApprovalCountSig, encodeApprovalCountSig } from '@shared/runtimeGuards'
+import { deriveDefaultHostAlias } from '@renderer/utils/remoteHostHelpers'
 import { renderSafeMarkdownHtml } from '@renderer/utils/safeMarkdown'
 
 const tempDirs: string[] = []
+const activeCores: PatchbayCore[] = []
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -19,7 +28,11 @@ function makeTempDir(prefix: string): string {
   return dir
 }
 
-afterEach(() => {
+afterEach(async () => {
+  vi.restoreAllMocks()
+  while (activeCores.length > 0) {
+    await activeCores.pop()!.dispose()
+  }
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
   }
@@ -265,5 +278,345 @@ describe('Cross-Review Hardening Regressions (P0 & P1)', () => {
     expect(closedSessions).toContain(sess.id)
 
     await core.dispose()
+  })
+
+  it('S1-1: neutralizes inRawBlock XSS payloads (pre/code/script) and keeps streaming prefix cache equivalent', () => {
+    const rawBlockPayloads = [
+      'x <pre> <img/src=x onerror=alert(1)>',
+      'inline <code><svg onload=alert(1)></code> test',
+      'open <kbd><iframe src="javascript:alert(1)"></iframe></kbd>',
+      '<script> <img src=x onerror=alert(2)>'
+    ]
+    for (const payload of rawBlockPayloads) {
+      for (const highlightPromptTokens of [false, true]) {
+        const html = renderSafeMarkdownHtml(payload, { highlightPromptTokens })
+        expect(html).not.toContain('<img')
+        expect(html).not.toContain('<svg')
+        expect(html).not.toContain('<iframe')
+        expect(html).not.toContain('<script>')
+        expect(html).not.toContain('<pre>')
+        expect(html).not.toContain('<code><')
+      }
+    }
+    expect(renderSafeMarkdownHtml('x <pre> <img/src=x onerror=alert(1)>')).toContain('&lt;img/src=x onerror=alert(1)&gt;')
+
+    const longDoc = [
+      '# Section One',
+      '',
+      'Intro paragraph with [safe](src/main.ts#L12) and inline `const a = 1` repeated to exceed cache threshold. ' +
+        'Padding text here for block cache coverage.',
+      '',
+      '```ts',
+      'export function greet(name: string): string {',
+      '  return `hello ${name}`',
+      '}',
+      '```',
+      '',
+      'Second paragraph after fence explaining the next step in sufficient detail.',
+      '',
+      '| ColA | ColB |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '',
+      'Final streaming tail with ```ts\nconst pending = true'
+    ].join('\n')
+
+    for (let cut = 180; cut < longDoc.length; cut += 45) {
+      renderSafeMarkdownHtml(longDoc.slice(0, cut), { streaming: true })
+    }
+    const streamedFinal = renderSafeMarkdownHtml(longDoc, { streaming: true })
+    const uncachedReference = renderSafeMarkdownHtml(longDoc.replace('# Section One', '# Section ONE'), {
+      streaming: true
+    }).replace('# Section ONE', '# Section One').replace('Section ONE', 'Section One')
+    expect(streamedFinal).toBe(uncachedReference)
+  })
+
+  it('S2: preserves EventRingBuffer monotonic seq on clearAll and resolves Windows executables in non-ASCII PATH dirs', async () => {
+    const ring = new EventRingBuffer(10)
+    const e1 = ring.push('s1', { type: 'text.delta', text: 'a' })
+    const e2 = ring.push('s1', { type: 'text.delta', text: 'b' })
+    expect(e2.seq).toBe(e1.seq + 1)
+    ring.clearAll()
+    const meta = ring.replayWithMeta('s1', 0)
+    expect(meta.latestSeq).toBe(2)
+    expect(meta.truncated).toBe(true)
+    const e3 = ring.push('s1', { type: 'text.delta', text: 'c' })
+    expect(e3.seq).toBe(3)
+
+    if (process.platform === 'win32') {
+      const unicodeDir = path.join(makeTempDir('patchbay-中文路径-'), '工具')
+      fs.mkdirSync(unicodeDir, { recursive: true })
+      const fakeExe = path.join(unicodeDir, 'patchbay-dummy-cli.exe')
+      fs.writeFileSync(fakeExe, '')
+      const prevPath = process.env.PATH
+      clearResolvedExecutableCache()
+      process.env.PATH = `${unicodeDir};${prevPath ?? ''}`
+      try {
+        const resolved = await resolveTrustedExecutableAsync('patchbay-dummy-cli')
+        expect(resolved.resolvedPath.toLowerCase()).toBe(fakeExe.toLowerCase())
+        expect(fs.existsSync(resolved.resolvedPath)).toBe(true)
+      } finally {
+        process.env.PATH = prevPath
+        clearResolvedExecutableCache()
+      }
+    }
+  })
+
+  it('S4-S5: unifies loopback [::1] alias, approval count signatures, and TS/ESLint/packaging guardrails', () => {
+    expect(isLoopbackHostname('localhost')).toBe(true)
+    expect(isLoopbackHostname('127.0.0.1')).toBe(true)
+    expect(isLoopbackHostname('[::1]')).toBe(true)
+    expect(isLoopbackHostname('example.com')).toBe(false)
+    expect(deriveDefaultHostAlias('http://[::1]:39281')).toBe('隧道主机 ([::1]:39281)')
+
+    const sig = encodeApprovalCountSig({ s1: [{}, {}], empty: [], s2: [{}] })
+    const decoded = decodeApprovalCountSig(sig)
+    expect(decoded.s1).toHaveLength(2)
+    expect(decoded.s2).toHaveLength(1)
+    expect(decoded.empty).toBeUndefined()
+
+    const repoRoot = path.resolve(__dirname, '..')
+    const nodeTsconfig = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'tsconfig.node.json'), 'utf8')
+    ) as { compilerOptions: { types?: string[] }; include?: string[] }
+    expect(nodeTsconfig.compilerOptions.types ?? []).not.toContain('vitest/globals')
+    expect(nodeTsconfig.include ?? []).not.toContain('tests/**/*')
+    expect(fs.existsSync(path.join(repoRoot, 'tsconfig.test.json'))).toBe(true)
+
+    const eslintCfg = fs.readFileSync(path.join(repoRoot, 'eslint.config.mjs'), 'utf8')
+    expect(eslintCfg).toContain("'./tsconfig.test.json'")
+    expect(eslintCfg).toContain("'@typescript-eslint/no-misused-promises': 'error'")
+
+    const builderYml = fs.readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')
+    expect(builderYml).toContain('!node_modules/node-addon-api/**')
+  })
+
+  it('R2-P1-1: serializes concurrent async SessionMessageStore writes and reconciles interleaved sync mutations', async () => {
+    const dataRoot = makeTempDir('patchbay-r2-msgstore-')
+    const paths = createPatchbayPaths(dataRoot)
+    const store = new SessionMessageStore(paths)
+    const session = {
+      id: 'sess-concurrent-1',
+      projectId: 'proj-1',
+      groupId: null,
+      title: 'Concurrent Session',
+      engine: 'codex' as const,
+      externalSessionId: null,
+      model: null,
+      mode: 'approve-edits' as const,
+      status: 'idle' as const,
+      unread: false,
+      pinned: false,
+      neverExpire: false,
+      sortOrder: 0,
+      tags: [],
+      lastActiveAt: Date.now(),
+      archivedAt: null,
+      createdAt: Date.now(),
+      parentSessionId: null,
+      handoffPath: null
+    }
+
+    store.saveMessages(session.id, [
+      { id: 'm0', sessionId: session.id, role: 'assistant', content: 'seed', createdAt: 100 }
+    ])
+    store.writeMeta(session, { thoughtLevel: 'low' })
+
+    // Parallel async appends + meta patches must preserve every update
+    await Promise.all([
+      store.appendMessageAsync(session.id, {
+        id: 'm1',
+        sessionId: session.id,
+        role: 'user',
+        content: 'one',
+        createdAt: 101
+      }),
+      store.appendMessageAsync(session.id, {
+        id: 'm2',
+        sessionId: session.id,
+        role: 'assistant',
+        content: 'two',
+        createdAt: 102
+      }),
+      store.appendMessageAsync(session.id, {
+        id: 'm3',
+        sessionId: session.id,
+        role: 'user',
+        content: 'three',
+        createdAt: 103
+      }),
+      store.writeMetaAsync(session, { serviceTier: 'fast' }),
+      store.writeMetaAsync(session, { reasoningSummary: 'detailed' })
+    ])
+
+    expect(store.readMessages(session.id).map((m) => m.id)).toEqual(['m0', 'm1', 'm2', 'm3'])
+    expect(store.readMeta(session.id)).toMatchObject({
+      thoughtLevel: 'low',
+      serviceTier: 'fast',
+      reasoningSummary: 'detailed'
+    })
+
+    // Sync updateMessageFeedback & writeMeta arriving mid-await must not be overwritten
+    const origWriteFile = fs.promises.writeFile.bind(fs.promises)
+    let injectedMsgSync = false
+    let injectedMetaSync = false
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation((async (
+      targetPath: fs.PathLike,
+      data: unknown,
+      options?: unknown
+    ) => {
+      const targetStr = String(targetPath)
+      if (!injectedMsgSync && targetStr.includes('messages.json')) {
+        injectedMsgSync = true
+        store.updateMessageFeedback(session.id, 'm0', 'up')
+      }
+      if (!injectedMetaSync && targetStr.includes('meta.json')) {
+        injectedMetaSync = true
+        store.writeMeta(session, { snoozedUntil: 987654 })
+      }
+      return origWriteFile(targetPath, data as string, options as never)
+    }) as typeof fs.promises.writeFile)
+
+    await Promise.all([
+      store.appendMessageAsync(session.id, {
+        id: 'm4',
+        sessionId: session.id,
+        role: 'assistant',
+        content: 'four',
+        createdAt: 104
+      }),
+      store.writeMetaAsync(session, { thoughtLevel: 'xhigh' })
+    ])
+    vi.restoreAllMocks()
+
+    const msgsAfter = store.readMessages(session.id)
+    expect(msgsAfter.map((m) => m.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4'])
+    expect(msgsAfter[0]?.feedback).toBe('up')
+    expect(store.readMeta(session.id)).toMatchObject({
+      thoughtLevel: 'xhigh',
+      serviceTier: 'fast',
+      reasoningSummary: 'detailed',
+      snoozedUntil: 987654
+    })
+  })
+
+  it('R2-P1-2: deletes SQLite diff_baselines rows before unlinking blobs during maxDiskBytes LRU eviction', async () => {
+    const dataRoot = makeTempDir('patchbay-r2-ttl-')
+    const projDir = makeTempDir('patchbay-r2-ttl-proj-')
+    const core = new PatchbayCore({ dataRoot })
+    activeCores.push(core)
+
+    const proj = core.createProject({ rootPath: projDir })
+    const sess = core.createSession({ projectId: proj.id, engine: 'codex' })
+    const blobDir = core.paths.sessionBaselinesDir(sess.id)
+    fs.mkdirSync(blobDir, { recursive: true })
+    const blobPath = path.join(blobDir, 'target.blob')
+    fs.writeFileSync(blobPath, Buffer.alloc(4096, 0x78))
+    core.repo.upsertDiffBaseline({
+      sessionId: sess.id,
+      relPath: 'src/app.ts',
+      baselineBlobPath: blobPath,
+      status: 'accepted',
+      updatedAt: Date.now() - 1000
+    })
+
+    let dbRowCountAtUnlink: number | null = null
+    const origUnlink = fs.promises.unlink.bind(fs.promises)
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (targetPath) => {
+      if (path.resolve(String(targetPath)) === path.resolve(blobPath)) {
+        dbRowCountAtUnlink = core.repo.listDiffBaselines(sess.id).length
+      }
+      return origUnlink(targetPath)
+    })
+
+    const res = await core.ttl.runCleanup({
+      tmpAndTrashDays: 7,
+      acceptedBaselinesDays: 7,
+      pendingBaselinesDays: 14,
+      checkpointsAndHandoffDays: 60,
+      maxDiskBytes: 128
+    })
+
+    expect(res.lruEvictedBytes).toBeGreaterThanOrEqual(4096)
+    expect(dbRowCountAtUnlink).toBe(0)
+    expect(core.repo.listDiffBaselines(sess.id)).toEqual([])
+    expect(fs.existsSync(blobPath)).toBe(false)
+  })
+
+  it('R2-P1-3: cleans pending-restore.db.settings.json on failed verification and clears stale staged files after hotReloaded restore', async () => {
+    const dataRoot = makeTempDir('patchbay-r2-pending-restore-')
+    const projDir = makeTempDir('patchbay-r2-pending-proj-')
+    const paths = createPatchbayPaths(dataRoot)
+    const core1 = new PatchbayCore({ dataRoot })
+    activeCores.push(core1)
+    core1.updateSettings({ defaultModel: 'keep-me' })
+    core1.createProject({ name: 'KeepProject', rootPath: projDir })
+    const cleanBackup = await core1.createBackupNow()
+    await core1.dispose()
+    activeCores.pop()
+
+    // Case 1: Invalid pending-restore.db must delete pending-restore.db.settings.json and never overwrite settings
+    fs.mkdirSync(paths.backupsDir, { recursive: true })
+    const stagedDbPath = path.join(paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
+    const stagedSettingsPath = path.join(paths.backupsDir, PENDING_RESTORE_SETTINGS_FILENAME)
+    fs.writeFileSync(stagedDbPath, 'not-a-valid-sqlite-db', 'utf8')
+    fs.writeFileSync(stagedSettingsPath, JSON.stringify({ defaultModel: 'corrupt-model' }), 'utf8')
+
+    const core2 = new PatchbayCore({ dataRoot })
+    activeCores.push(core2)
+    expect(core2.database.appliedStagedRestore).toBe(false)
+    expect(fs.existsSync(stagedDbPath)).toBe(false)
+    expect(fs.existsSync(stagedSettingsPath)).toBe(false)
+    expect(core2.getSettings().defaultModel).toBe('keep-me')
+
+    // Case 2: Subsequent hot-reloaded restore clears stale pending-restore artifacts before next boot
+    core2.updateSettings({ defaultModel: 'mutated-before-restore' })
+    const staleProjDir = makeTempDir('patchbay-r2-pending-stale-proj-')
+    core2.createProject({ name: 'StaleProject', rootPath: staleProjDir })
+    await core2.database.backupToFile(stagedDbPath)
+    fs.writeFileSync(
+      stagedSettingsPath,
+      JSON.stringify({ defaultModel: 'stale-staged-model' }),
+      'utf8'
+    )
+    const restoreRes = await core2.restoreBackupArchive({ fileName: cleanBackup.fileName })
+    expect(restoreRes.hotReloaded).toBe(true)
+    expect(fs.existsSync(stagedDbPath)).toBe(false)
+    expect(fs.existsSync(stagedSettingsPath)).toBe(false)
+    await core2.dispose()
+    activeCores.pop()
+
+    const core3 = new PatchbayCore({ dataRoot })
+    activeCores.push(core3)
+    expect(core3.getSettings().defaultModel).toBe('keep-me')
+    expect(core3.getWorkspace().projects.map((p) => p.name)).toEqual(['KeepProject'])
+  })
+
+  it('R2-P1-4/P2-1: bundles lightbox CSS for MobilePwaShell and declares 09-home-approvals-workflow.css on lazy modals', () => {
+    const repoRoot = path.resolve(__dirname, '..')
+    const mobileShell = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/mobile/MobilePwaShell.tsx'),
+      'utf8'
+    )
+    const handoffDrawer = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/HandoffDrawer.tsx'),
+      'utf8'
+    )
+    const switchModal = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/SwitchEngineModal.tsx'),
+      'utf8'
+    )
+    const lightboxCss = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/styles/04a-lightbox.css'),
+      'utf8'
+    )
+    const stylesEntry = fs.readFileSync(path.join(repoRoot, 'src/renderer/styles.css'), 'utf8')
+
+    expect(mobileShell).toContain("import '../styles/04a-lightbox.css'")
+    expect(handoffDrawer).toContain("import '../styles/09-home-approvals-workflow.css'")
+    expect(switchModal).toContain("import '../styles/09-home-approvals-workflow.css'")
+    expect(stylesEntry).toContain("@import './styles/04a-lightbox.css';")
+    expect(lightboxCss).toContain('.composer-lightbox-card')
+    expect(lightboxCss).toContain('.composer-lightbox-img')
   })
 })

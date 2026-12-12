@@ -5,7 +5,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ES2023"],
-    "types": ["node", "vitest/globals"],
+    "types": ["node"],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
@@ -24,12 +24,9 @@
   },
   "include": [
     "electron.vite.config.ts",
-    "vitest.config.ts",
     "src/shared/**/*",
     "src/core/**/*",
     "src/main/**/*",
-    "src/preload/**/*",
-    "src/renderer/utils/**/*",
-    "tests/**/*"
+    "src/preload/**/*"
   ]
 }
