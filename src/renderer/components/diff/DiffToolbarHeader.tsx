@@ -159,6 +159,12 @@ export const DiffToolbarHeader: React.FC<DiffToolbarHeaderProps> = ({
   onScrollToHunk,
   onHeaderContextMenu
 }) => {
+  const showBaselineControls = !readOnlyCommitDiff && Boolean(onChangeBaselineSource)
+  const showSessionHint =
+    !readOnlyCommitDiff && view.baselineSource === 'session' && Boolean(sessionTitle)
+  const showSecondaryLeft = showBaselineControls || showSessionHint
+  const showHunkJumpStrip = !shouldSkipEditor && view.hunks.length > 0
+
   return (
     <div
       className="diff-toolbar"
@@ -466,53 +472,54 @@ export const DiffToolbarHeader: React.FC<DiffToolbarHeaderProps> = ({
       </div>
 
       {/* Row 2: Baseline switcher, session context & compact quick-jump hunk pills */}
-      {((!readOnlyCommitDiff && onChangeBaselineSource) ||
-        (!shouldSkipEditor && view.hunks.length > 0)) && (
+      {(showSecondaryLeft || showHunkJumpStrip) && (
         <div className="diff-toolbar-row diff-toolbar-row--secondary">
-          <div className="diff-toolbar-left">
-            {!readOnlyCommitDiff && onChangeBaselineSource && (
-              <div className="mode-lock diff-baseline-switch">
-                <button
-                  type="button"
-                  className={view.baselineSource === 'session' ? 'active' : ''}
-                  disabled={busy || !sessionId}
-                  title={
-                    sessionId
-                      ? sessionTitle
-                        ? `对比归属会话「${sessionTitle}」的 Session Baseline`
-                        : '对比本会话 Baseline'
-                      : '需选中会话才能使用 Session Baseline'
-                  }
-                  onClick={() => {
-                    if (busy || !sessionId || view.baselineSource === 'session') return
-                    onChangeBaselineSource('session')
-                  }}
-                >
-                  Session Baseline
-                </button>
-                <button
-                  type="button"
-                  className={view.baselineSource === 'vcs' ? 'active' : ''}
-                  disabled={busy}
-                  title="对比 VCS HEAD / BASE"
-                  onClick={() => {
-                    if (busy || view.baselineSource === 'vcs') return
-                    onChangeBaselineSource('vcs')
-                  }}
-                >
-                  VCS HEAD/BASE
-                </button>
-              </div>
-            )}
+          {showSecondaryLeft && (
+            <div className="diff-toolbar-left">
+              {showBaselineControls && onChangeBaselineSource && (
+                <div className="mode-lock diff-baseline-switch">
+                  <button
+                    type="button"
+                    className={view.baselineSource === 'session' ? 'active' : ''}
+                    disabled={busy || !sessionId}
+                    title={
+                      sessionId
+                        ? sessionTitle
+                          ? `对比归属会话「${sessionTitle}」的 Session Baseline`
+                          : '对比本会话 Baseline'
+                        : '需选中会话才能使用 Session Baseline'
+                    }
+                    onClick={() => {
+                      if (busy || !sessionId || view.baselineSource === 'session') return
+                      onChangeBaselineSource('session')
+                    }}
+                  >
+                    Session Baseline
+                  </button>
+                  <button
+                    type="button"
+                    className={view.baselineSource === 'vcs' ? 'active' : ''}
+                    disabled={busy}
+                    title="对比 VCS HEAD / BASE"
+                    onClick={() => {
+                      if (busy || view.baselineSource === 'vcs') return
+                      onChangeBaselineSource('vcs')
+                    }}
+                  >
+                    VCS HEAD/BASE
+                  </button>
+                </div>
+              )}
 
-            {!readOnlyCommitDiff && view.baselineSource === 'session' && sessionTitle && (
-              <span className="diff-session-hint ellipsis" title={`归属会话：${sessionTitle}`}>
-                会话：{sessionTitle}
-              </span>
-            )}
-          </div>
+              {showSessionHint && (
+                <span className="diff-session-hint ellipsis" title={`归属会话：${sessionTitle}`}>
+                  会话：{sessionTitle}
+                </span>
+              )}
+            </div>
+          )}
 
-          {!shouldSkipEditor && view.hunks.length > 0 && (
+          {showHunkJumpStrip && (
             <div
               ref={hunkStripRef}
               className="diff-hunk-jump-strip"

@@ -409,7 +409,17 @@
 .diff-toolbar-row--secondary {
   padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  column-gap: 10px;
+  row-gap: 6px;
+}
+
+.diff-toolbar-row--secondary > .diff-toolbar-left {
+  flex: 0 1 auto;
   flex-wrap: nowrap;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .diff-toolbar-left,
@@ -568,7 +578,9 @@
 }
 
 .diff-session-hint {
-  max-width: 140px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
   font-size: 11px;
   color: var(--text-2);
 }
@@ -646,7 +658,9 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  flex: 1 1 200px;
   min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
   padding: 1px 0;
@@ -660,6 +674,7 @@
   font-size: 11px;
   color: var(--text-2);
   white-space: nowrap;
+  flex-shrink: 0;
   margin-right: 1px;
 }
 
@@ -833,10 +848,6 @@
 }
 
 @media (max-width: 780px) {
-  .diff-toolbar-row--secondary {
-    flex-wrap: wrap;
-  }
-
   .diff-footer-hint {
     display: none;
   }
