@@ -11,7 +11,8 @@ import {
   isLongAssistantMessage,
   resolveApprovalRiskMeta,
   resolveInheritedFoldOnSettle,
-  shouldShowScrollToBottom
+  shouldShowScrollToBottom,
+  shouldShowScrollToTop
 } from '@renderer/utils/chatPaneHelpers'
 import { CODE_BLOCK_COLLAPSE_LINES, renderSafeMarkdownHtml } from '@renderer/utils/safeMarkdown'
 import { computeScrollTopCompensation, computeVariableVirtualRange } from '@renderer/utils/virtualList'
@@ -273,6 +274,16 @@ describe('P5.4 ChatPane: approval risk grading, payload formatting & UI helpers'
       false
     )
     expect(shouldShowScrollToBottom({ scrollHeight: 640, scrollTop: 0, clientHeight: 600 })).toBe(
+      false
+    )
+
+    expect(shouldShowScrollToTop({ scrollHeight: 1600, scrollTop: 320, clientHeight: 600 })).toBe(
+      true
+    )
+    expect(shouldShowScrollToTop({ scrollHeight: 1600, scrollTop: 120, clientHeight: 600 })).toBe(
+      false
+    )
+    expect(shouldShowScrollToTop({ scrollHeight: 800, scrollTop: 200, clientHeight: 600 })).toBe(
       false
     )
 

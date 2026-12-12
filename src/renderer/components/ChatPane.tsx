@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -1204,15 +1205,31 @@ export const ChatPane: React.FC = () => {
               />
             )}
 
-            {scrollCtl.showScrollBottom && (
-              <button
-                type="button"
-                className="scroll-to-bottom-btn"
-                title="滚动到最新消息"
-                onClick={scrollCtl.scrollToBottom}
-              >
-                <ArrowDown size={15} />
-              </button>
+            {(scrollCtl.showScrollTop || scrollCtl.showScrollBottom) && (
+              <div className="chat-scroll-actions">
+                {scrollCtl.showScrollTop && (
+                  <button
+                    type="button"
+                    className="scroll-to-top-btn"
+                    title="滚动到对话顶部"
+                    aria-label="滚动到对话顶部"
+                    onClick={scrollCtl.scrollToTop}
+                  >
+                    <ArrowUp size={15} />
+                  </button>
+                )}
+                {scrollCtl.showScrollBottom && (
+                  <button
+                    type="button"
+                    className="scroll-to-bottom-btn"
+                    title="滚动到最新消息"
+                    aria-label="滚动到最新消息"
+                    onClick={scrollCtl.scrollToBottom}
+                  >
+                    <ArrowDown size={15} />
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

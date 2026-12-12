@@ -312,6 +312,22 @@ export function shouldShowScrollToBottom(metrics: {
 }
 
 /**
+ * Real container overflow predicate for showing the floating scroll-to-top button
+ * once the user has scrolled meaningfully down a long conversation.
+ */
+export function shouldShowScrollToTop(metrics: {
+  scrollHeight: number
+  scrollTop: number
+  clientHeight: number
+  threshold?: number
+}): boolean {
+  const threshold = metrics.threshold ?? 240
+  const overflow = metrics.scrollHeight - metrics.clientHeight
+  if (!Number.isFinite(overflow) || overflow <= threshold) return false
+  return metrics.scrollTop > threshold
+}
+
+/**
  * Determines whether an assistant message is long enough to merit a bottom copy action.
  */
 export function isLongAssistantMessage(content: string): boolean {

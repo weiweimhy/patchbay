@@ -25,6 +25,7 @@ import {
   searchChatMessages,
   SessionScrollAnchorCache,
   shouldShowScrollToBottom,
+  shouldShowScrollToTop,
   stepChatSearchIndex,
   updateMessageFoldStateMap,
   type InheritedFoldPreference
@@ -92,6 +93,7 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
   const selectSession = useWorkspaceStore((s) => s.selectSession)
 
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [showScrollTop, setShowScrollTop] = useState(false)
   const [activeOutlineMessageId, setActiveOutlineMessageId] = useState<string | null>(null)
 
   const scrollAnchorBySessionRef = useRef(new SessionScrollAnchorCache(MAX_SCROLL_ANCHOR_SESSIONS))
@@ -375,6 +377,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     lastScrollTopRef.current = el.scrollTop
     syncVirtualScrollNow()
     setShowScrollBottom(false)
+    setShowScrollTop(
+      shouldShowScrollToTop({
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight
+      })
+    )
     if (activeSessionId) {
       scrollAnchorBySessionRef.current.set(activeSessionId, {
         atBottom: true,
@@ -420,6 +429,7 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
       pendingRestoreSessionRef.current = null
       jumpBottomLockUntilRef.current = 0
       setShowScrollBottom(false)
+      setShowScrollTop(false)
     }
   }, [activeSessionId, cancelScrollAnimations, isNearBottomRef, resetMessageMeasurements])
 
@@ -482,6 +492,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
             clientHeight: container.clientHeight
           })
         )
+        setShowScrollTop(
+          shouldShowScrollToTop({
+            scrollHeight: container.scrollHeight,
+            scrollTop: container.scrollTop,
+            clientHeight: container.clientHeight
+          })
+        )
         restoreScrollRafRef.current = window.requestAnimationFrame(() => {
           restoreScrollRafRef.current = null
           programmaticScrollRef.current = false
@@ -494,6 +511,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
       syncVirtualScrollNow()
       setShowScrollBottom(
         shouldShowScrollToBottom({
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight
+        })
+      )
+      setShowScrollTop(
+        shouldShowScrollToTop({
           scrollHeight: el.scrollHeight,
           scrollTop: el.scrollTop,
           clientHeight: el.clientHeight
@@ -535,6 +559,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     } else {
       setShowScrollBottom(
         shouldShowScrollToBottom({
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight
+        })
+      )
+      setShowScrollTop(
+        shouldShowScrollToTop({
           scrollHeight: el.scrollHeight,
           scrollTop: el.scrollTop,
           clientHeight: el.clientHeight
@@ -614,6 +645,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
         twoStageBottomActiveRef.current = false
         programmaticScrollRef.current = false
         setShowScrollBottom(false)
+        setShowScrollTop(
+          shouldShowScrollToTop({
+            scrollHeight: container.scrollHeight,
+            scrollTop: container.scrollTop,
+            clientHeight: container.clientHeight
+          })
+        )
         if (activeSessionId) {
           scrollAnchorBySessionRef.current.set(activeSessionId, {
             atBottom: true,
@@ -629,6 +667,54 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     activeSessionId,
     cancelScrollAnimations,
     isNearBottomRef,
+    scrollRef,
+    syncVirtualScrollNow,
+    turnOutlineItems
+  ])
+
+  const scrollToTop = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    cancelScrollAnimations()
+    jumpBottomLockUntilRef.current = 0
+    pendingRestoreSessionRef.current = null
+    isNearBottomRef.current = false
+    programmaticScrollRef.current = true
+    el.scrollTop = 0
+    lastScrollTopRef.current = 0
+    syncVirtualScrollNow()
+    setShowScrollTop(false)
+    setShowScrollBottom(
+      shouldShowScrollToBottom({
+        scrollHeight: el.scrollHeight,
+        scrollTop: 0,
+        clientHeight: el.clientHeight
+      })
+    )
+    if (turnOutlineItems.length > 0) {
+      const firstTurnId = turnOutlineItems[0]!.messageId
+      setActiveOutlineMessageId((prev) => (prev === firstTurnId ? prev : firstTurnId))
+    }
+    if (activeSessionId) {
+      scrollAnchorBySessionRef.current.set(activeSessionId, {
+        atBottom: false,
+        topMessageId: messages[0]?.id ?? null,
+        topOffsetPx: 0,
+        scrollTop: 0
+      })
+    }
+    if (programmaticResetRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticResetRafRef.current)
+    }
+    programmaticResetRafRef.current = window.requestAnimationFrame(() => {
+      programmaticResetRafRef.current = null
+      programmaticScrollRef.current = false
+    })
+  }, [
+    activeSessionId,
+    cancelScrollAnimations,
+    isNearBottomRef,
+    messages,
     scrollRef,
     syncVirtualScrollNow,
     turnOutlineItems
@@ -796,6 +882,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
             lastScrollTopRef.current = el.scrollTop
             setShowScrollBottom(
               shouldShowScrollToBottom({
+                scrollHeight: el.scrollHeight,
+                scrollTop: el.scrollTop,
+                clientHeight: el.clientHeight
+              })
+            )
+            setShowScrollTop(
+              shouldShowScrollToTop({
                 scrollHeight: el.scrollHeight,
                 scrollTop: el.scrollTop,
                 clientHeight: el.clientHeight
@@ -1174,6 +1267,13 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
             clientHeight: el.clientHeight
           })
         )
+        setShowScrollTop(
+          shouldShowScrollToTop({
+            scrollHeight: el.scrollHeight,
+            scrollTop: curTop,
+            clientHeight: el.clientHeight
+          })
+        )
         captureScrollAnchor(activeSessionId)
         scheduleSyncActiveOutlineTurn()
       }
@@ -1201,6 +1301,8 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     bottomSpacerHeight,
     showScrollBottom,
     scrollToBottom,
+    showScrollTop,
+    scrollToTop,
     handleMessagesWheel,
     handleMessagesTouchStart,
     handleMessagesScroll,
