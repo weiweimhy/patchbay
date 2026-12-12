@@ -313,7 +313,6 @@ function putLruCache<T>(map: Map<string, StatCacheEntry<T>>, key: string, value:
 
 export class SubagentInspectorService {
   private readonly agyBrainDir: string
-  private readonly codexSessionsDir: string
   private readonly now: () => number
   private readonly parentCache = new Map<string, StatCacheEntry<ParsedAgyParentTranscript>>()
   private readonly childCache = new Map<string, StatCacheEntry<ParsedAgyChildTranscript>>()
@@ -321,7 +320,6 @@ export class SubagentInspectorService {
   constructor(options: SubagentInspectorOptions = {}) {
     const home = options.homeDir ?? os.homedir()
     this.agyBrainDir = options.agyBrainDir ?? path.join(home, '.gemini', 'antigravity-cli', 'brain')
-    this.codexSessionsDir = options.codexSessionsDir ?? path.join(home, '.codex', 'sessions')
     this.now = options.now ?? (() => Date.now())
   }
 
@@ -749,10 +747,6 @@ export class SubagentInspectorService {
     }
 
     return [...byId.values()].sort((a, b) => a.startedAt - b.startedAt)
-  }
-
-  getCodexSessionsDir(): string {
-    return this.codexSessionsDir
   }
 }
 

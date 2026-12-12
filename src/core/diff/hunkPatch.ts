@@ -2,28 +2,6 @@ import { createHash } from 'node:crypto'
 import type { DiffHunk } from '@shared/types'
 import { stripUtf8Bom } from '../files/FileTreeService'
 
-export function splitLinesNormalized(text: string): { lines: string[]; trailingNewline: boolean } {
-  const normalized = stripUtf8Bom(text).replace(/\r\n/g, '\n')
-  if (!normalized) return { lines: [], trailingNewline: false }
-  const trailingNewline = normalized.endsWith('\n')
-  const raw = trailingNewline ? normalized.slice(0, -1) : normalized
-  return {
-    lines: raw.length === 0 ? [''] : raw.split('\n'),
-    trailingNewline
-  }
-}
-
-export function joinLinesWithEnding(
-  lines: string[],
-  lineEnding: 'CRLF' | 'LF',
-  trailingNewline: boolean
-): string {
-  if (lines.length === 0) return ''
-  const sep = lineEnding === 'CRLF' ? '\r\n' : '\n'
-  const joined = lines.join(sep)
-  return trailingNewline ? `${joined}${sep}` : joined
-}
-
 interface DiffOp {
   kind: 'equal' | 'delete' | 'insert'
   oldIndex: number

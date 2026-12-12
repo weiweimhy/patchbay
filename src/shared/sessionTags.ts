@@ -28,10 +28,6 @@ const RECOMMENDED_TAG_MAP = new Map<string, RecommendedSessionTag>(
   RECOMMENDED_SESSION_TAGS.map((item) => [item.id, item])
 )
 
-export function getRecommendedSessionTag(tag: string): RecommendedSessionTag | undefined {
-  return RECOMMENDED_TAG_MAP.get(tag)
-}
-
 export function formatSessionTagTooltip(tag: string): string {
   const preset = RECOMMENDED_TAG_MAP.get(tag)
   return preset ? `#${tag} · ${preset.label}（${preset.description}）` : `#${tag}`

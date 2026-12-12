@@ -39,16 +39,6 @@ export function assertSafeHandoffFileName(fileName: string): string {
   return cleaned
 }
 
-export function buildDefaultStepOutputFileName(stepIndex: number, stepId: string): string {
-  const nn = String(stepIndex + 1).padStart(2, '0')
-  const safeId = stepId
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64)
-  return assertSafeHandoffFileName(`step-${nn}-${safeId || 'step'}.md`)
-}
-
 /**
  * Isolated storage for session handoff Markdown files under:
  *   %APPDATA%\patchbay\sessions\<sessionId>\handoff\
