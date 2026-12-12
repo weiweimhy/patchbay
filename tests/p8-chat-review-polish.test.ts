@@ -28,9 +28,11 @@ import {
   COLD_START_RECOVERY_WINDOW_MS,
   COMPACTING_STEER_QUEUE_TOAST,
   filterVisibleInterruptedSessions,
+  filterWarningsDedupedWithRootCause,
   formatInterruptedRecoverySummary,
   hasMessageProcessDetails,
   isCompactingSteerError,
+  isUserAbortedWarning,
   resolveMessageProcessVisibility,
   resolveSearchAutoExpandPatch,
   searchChatMessages
@@ -795,6 +797,65 @@ describe('P8.6a Item 3: Process detail collapse, failed/rate-limit auto-fold & C
       searchForceExpand: stepPatch
     })
     expect(visStep.stepsOpen).toBe(true)
+  })
+
+  it('does not treat manual user-aborted turns as failed root-cause banners and deduplicates promoted warnings', () => {
+    const userAbortedMsg: ChatMessage = {
+      id: 'msg-abort-1',
+      sessionId: 's1',
+      role: 'assistant',
+      content: '',
+      thinking: 'Target instruction reiterates a strict workflow...',
+      warnings: ['本回合已被用户中止，已保留已生成的部分内容。'],
+      createdAt: 3000
+    }
+
+    expect(isUserAbortedWarning(userAbortedMsg.warnings![0]!)).toBe(true)
+    const abortAnalysis = analyzeFailedOrRateLimitedTurn(userAbortedMsg)
+    expect(abortAnalysis.isFailedOrRateLimited).toBe(false)
+    expect(abortAnalysis.kind).toBeNull()
+    expect(abortAnalysis.rootCauseSummary).toBeNull()
+
+    // Remaining non-duplicate warning still shows once when no root-cause banner is active
+    expect(
+      filterWarningsDedupedWithRootCause(
+        userAbortedMsg.warnings,
+        abortAnalysis.isFailedOrRateLimited ? abortAnalysis.rootCauseSummary : null
+      )
+    ).toEqual(['本回合已被用户中止，已保留已生成的部分内容。'])
+
+    // If a real tool failure occurred before user abort, keep surfacing the tool error while preserving the abort warning
+    const abortWithToolErrMsg: ChatMessage = {
+      ...userAbortedMsg,
+      id: 'msg-abort-tool-err',
+      toolCalls: [
+        {
+          callId: 'tc-err-abort',
+          name: 'run_command',
+          argsPreview: '{"cmd":"git push"}',
+          status: 'error',
+          outputPreview: 'remote rejected'
+        }
+      ]
+    }
+    const toolErrAnalysis = analyzeFailedOrRateLimitedTurn(abortWithToolErrMsg)
+    expect(toolErrAnalysis.isFailedOrRateLimited).toBe(true)
+    expect(toolErrAnalysis.kind).toBe('tool-error')
+
+    // When a warning is already promoted to the top root-cause banner (e.g. rate-limit / warning-error),
+    // deduplicate it from the lower warning box so the same sentence is not rendered twice.
+    expect(
+      filterWarningsDedupedWithRootCause(
+        ['已触达 5 小时滚动限额，请稍后再试', '其他补充告警'],
+        '已触达 5 小时滚动限额，请稍后再试'
+      )
+    ).toEqual(['其他补充告警'])
+    expect(
+      filterWarningsDedupedWithRootCause(
+        ['  网络请求超时  '],
+        '网络请求超时'
+      )
+    ).toEqual([])
   })
 })
 
