@@ -218,6 +218,7 @@ export interface ChatState {
 
   loadSession(sessionId: string): Promise<void>
   loadEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
+  clearSessionEngineCache(sessionId: string): void
   setSessionCodexPrefs(
     sessionId: string,
     patch: { serviceTier?: string | null; reasoningSummary?: ReasoningSummaryLevel | null }
@@ -530,6 +531,18 @@ export function createChatStore(deps: ChatStoreDeps) {
     supportsSteerBySession: {},
     serviceTierBySession: {},
     reasoningSummaryBySession: {},
+
+    clearSessionEngineCache(sessionId) {
+      if (!sessionId) return
+      const target = new Set([sessionId])
+      set((state) => ({
+        modelsBySession: removeSessionKeys(state.modelsBySession, target),
+        rateLimitBySession: removeSessionKeys(state.rateLimitBySession, target),
+        supportsSteerBySession: removeSessionKeys(state.supportsSteerBySession, target),
+        serviceTierBySession: removeSessionKeys(state.serviceTierBySession, target),
+        reasoningSummaryBySession: removeSessionKeys(state.reasoningSummaryBySession, target)
+      }))
+    },
 
     setSessionCodexPrefs(sessionId, patch) {
       set((state) => ({

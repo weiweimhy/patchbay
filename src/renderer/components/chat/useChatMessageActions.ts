@@ -210,6 +210,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     activeSessionSupportsSteerRaw,
     activeServiceTier,
     activeReasoningSummary,
+    clearSessionEngineCache,
     setSessionCodexPrefs,
     loadSession,
     loadEngineModels,
@@ -231,6 +232,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       activeReasoningSummary: activeSessionId
         ? s.reasoningSummaryBySession[activeSessionId] ?? null
         : null,
+      clearSessionEngineCache: s.clearSessionEngineCache,
       setSessionCodexPrefs: s.setSessionCodexPrefs,
       loadSession: s.loadSession,
       loadEngineModels: s.loadEngineModels,
@@ -1992,6 +1994,8 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     }
     try {
       await switchEmptySessionEngine(activeSession.id, targetEngine)
+      clearSessionEngineCache(activeSession.id)
+      void loadEngineModels(targetEngine)
       bumpFocusSignal()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)

@@ -55,7 +55,6 @@ import {
   type PromptStashItem
 } from '../../utils/promptStashStore'
 import { pushModalEscape } from '../../utils/modalEscapeStack'
-import { formatTokenCompact } from '../../utils/usageReportHelpers'
 import { ComposerPlusMenu } from '../ComposerPlusMenu'
 import { ModelBrandIcon, ModelPickerPopover } from '../ModelPickerPopover'
 import type { ComposerContextViewModel } from './ComposerTokenSpeedCap'
@@ -375,6 +374,11 @@ export interface ComposerToolbarPopoversProps {
   onTriggerAt: () => void
   onTriggerSlash: () => void
   onTriggerSkill: () => void
+  onOpenTemplates?: () => void
+  promptTemplateCount?: number
+  onOpenPinnedSkills?: () => void
+  onStashDraft?: () => void
+  canStashDraft?: boolean
   onInsertVcsChanges?: () => void
   onTogglePlanMode: () => void
   onCompactContext?: () => void | Promise<void>
@@ -421,6 +425,11 @@ export const ComposerToolbarPopovers: React.FC<ComposerToolbarPopoversProps> = (
   onTriggerAt,
   onTriggerSlash,
   onTriggerSkill,
+  onOpenTemplates,
+  promptTemplateCount = 0,
+  onOpenPinnedSkills,
+  onStashDraft,
+  canStashDraft = false,
   onInsertVcsChanges,
   onTogglePlanMode,
   onCompactContext,
@@ -789,6 +798,12 @@ export const ComposerToolbarPopovers: React.FC<ComposerToolbarPopoversProps> = (
           onTriggerAt={onTriggerAt}
           onTriggerSlash={onTriggerSlash}
           onTriggerSkill={onTriggerSkill}
+          onOpenTemplates={onOpenTemplates}
+          promptTemplateCount={promptTemplateCount}
+          onOpenPinnedSkills={onPinnedSkillChange ? onOpenPinnedSkills : undefined}
+          pinnedSkillLabel={pinnedSkill ? pinnedSkill.label || pinnedSkill.name : null}
+          onStashDraft={onStashDraft}
+          canStashDraft={canStashDraft}
           onInsertVcsChanges={vcsFilesCount > 0 ? onInsertVcsChanges : undefined}
           onTogglePlanMode={onTogglePlanMode}
           onCompactContext={onCompactContext ? () => void onCompactContext() : undefined}
@@ -827,11 +842,9 @@ export interface ComposerToolbarProps {
   onToggleModelPopover: () => void
   onToggleSkillPopover: () => void
   onToggleModePopover: () => void
-  onToggleContextPopover: () => void
   isAutoModeDegraded: boolean
   degradedModeReason: string
   contextMetrics: ComposerContextViewModel
-  onCompactContext?: () => void | Promise<void>
   isSending: boolean
   isCompacting: boolean
   isCompactAndSending: boolean
@@ -887,11 +900,9 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
   onToggleModelPopover,
   onToggleSkillPopover,
   onToggleModePopover,
-  onToggleContextPopover,
   isAutoModeDegraded,
   degradedModeReason,
   contextMetrics,
-  onCompactContext,
   isSending,
   isCompacting,
   isCompactAndSending,
@@ -930,7 +941,6 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
   const modelPopoverOpen = openPopover === 'model'
   const skillPopoverOpen = openPopover === 'skills'
   const modePopoverOpen = openPopover === 'mode'
-  const contextPopoverOpen = openPopover === 'context'
   const sendPopoverOpen = openPopover === 'send'
 
   const modelDisplay = useMemo(
@@ -946,23 +956,23 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
   )
   const modeMeta = useMemo(() => getComposerModeMeta(session.mode), [session.mode])
 
-  const {
-    contextSeverity,
-    contextTooltip,
-    ringRadius,
-    ringCircumference,
-    ringOffset,
-    contextPillLabel,
-    hasKnownWindow,
-    contextPct,
-    usage,
-    compactAndSendHint
-  } = contextMetrics
+  const { contextPct, compactAndSendHint } = contextMetrics
+  const hasEngineSwitcher = Boolean(canSwitchEngineDirectly || onOpenSwitchEngine)
+  const modelTriggerPrimary =
+    modelDisplay.isDefault && modelDisplay.defaultModelLabel
+      ? modelDisplay.defaultModelLabel
+      : modelDisplay.primary
+  const modelTriggerSecondary =
+    modelDisplay.isDefault && modelDisplay.defaultModelLabel
+      ? '默认'
+      : modelDisplay.secondary && !(hasEngineSwitcher && modelDisplay.isDefault)
+        ? modelDisplay.secondary
+        : null
 
   return (
     <div className="composer-toolbar">
       <div className="composer-toolbar-left">
-        {/* Unified + Action Menu (Image / @Context / /Commands / Skills / Plan Mode) */}
+        {/* Unified + Action Menu (Image / @Context / /Commands / Templates / Skills / Plan Mode) */}
         <button
           type="button"
           className={`composer-tool-btn composer-tool-icon composer-plus-btn${
@@ -977,10 +987,10 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           <Plus size={15} strokeWidth={2.1} />
         </button>
 
-        {/* Dedicated Quick Prompt Templates Picker Trigger (Ctrl+/) */}
+        {/* Compact Icon-Only Quick Prompt Templates Trigger (Ctrl+/) */}
         <button
           type="button"
-          className={`composer-tool-btn composer-template-trigger-btn${
+          className={`composer-tool-btn composer-tool-icon composer-template-trigger-btn${
             templatesPopoverOpen ? ' active' : ''
           }`}
           aria-haspopup="dialog"
@@ -997,119 +1007,156 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           }}
           onClick={onToggleTemplatesPopover}
         >
-          <FileText size={13} />
-          <span className="composer-template-trigger-label">模板</span>
+          <FileText size={13.5} />
         </button>
 
-        {/* Inline Engine Trigger (direct switch on empty session; handoff switch after first turn) */}
-        {(canSwitchEngineDirectly || onOpenSwitchEngine) && (
+        {/* Compact Always-on Skill Selector (icon-only when unpinned; badge when pinned) */}
+        {onPinnedSkillChange && (
           <button
             type="button"
-            className={`composer-picker-trigger composer-engine-trigger engine-${session.engine}${
-              enginePopoverOpen ? ' open' : ''
-            }`}
-            aria-haspopup={canSwitchEngineDirectly ? 'listbox' : 'dialog'}
-            aria-expanded={canSwitchEngineDirectly ? enginePopoverOpen : undefined}
-            disabled={isSending || isCompacting}
-            title={
-              canSwitchEngineDirectly
-                ? `切换引擎（当前：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}，首条消息前可直接更改）`
-                : `当前引擎：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}（点击通过交接包切换引擎）`
+            className={`${
+              pinnedSkill
+                ? 'composer-picker-trigger composer-skill-trigger has-pinned-skill'
+                : 'composer-tool-btn composer-tool-icon composer-skill-trigger'
+            }${skillPopoverOpen ? ' open active' : ''}`}
+            aria-haspopup="dialog"
+            aria-expanded={skillPopoverOpen}
+            aria-label={
+              pinnedSkill
+                ? `常驻技能：${pinnedSkill.label || pinnedSkill.name}`
+                : '设置当前会话常驻技能'
             }
-            onClick={onToggleEnginePopover}
+            title={
+              pinnedSkill
+                ? `常驻技能：${pinnedSkillCommand} · 点击切换或解除`
+                : '设置当前会话常驻技能（单轮模式请直接输入 /）'
+            }
+            onClick={onToggleSkillPopover}
           >
-            <span className="composer-engine-dot" aria-hidden="true" />
-            <span className="composer-picker-primary">
-              {session.engine === 'agy' ? 'AGY' : 'Codex'}
-            </span>
-            {canSwitchEngineDirectly ? (
-              <ChevronDown
-                size={11}
-                className={`composer-picker-chevron${enginePopoverOpen ? ' open' : ''}`}
-                aria-hidden="true"
-              />
-            ) : (
-              <ArrowLeftRight size={11} className="composer-picker-chevron" aria-hidden="true" />
+            <Pin size={12.5} aria-hidden="true" />
+            {pinnedSkill && (
+              <span className="composer-skill-label">
+                {pinnedSkill.label || pinnedSkill.name}
+              </span>
             )}
           </button>
         )}
 
-        {/* Inline Model Picker Trigger */}
-        <button
-          type="button"
-          className={`composer-picker-trigger composer-model-trigger${
-            modelPopoverOpen ? ' open' : ''
-          }${modelPendingNextTurn ? ' is-next-turn-pending' : ''}`}
-          aria-haspopup="listbox"
-          aria-expanded={modelPopoverOpen}
-          title={
-            `切换模型（当前：${
-              session.model ??
-              `默认模型 (${modelDisplay.defaultModelLabel ?? session.engine.toUpperCase()})`
-            }` +
-            (session.engine === 'codex' && reasoningSummary
-              ? ` · 思考摘要：${formatReasoningSummaryLabel(reasoningSummary)}`
-              : '') +
-            (modelPendingNextTurn ? ' · 已切换，将在下一回合生效' : '') +
-            '）'
-          }
-          onClick={onToggleModelPopover}
+        {/* Merged Engine + Model Segmented Trigger */}
+        <div
+          className={`composer-engine-model-group${hasEngineSwitcher ? ' has-engine' : ''}${
+            enginePopoverOpen || modelPopoverOpen ? ' is-open' : ''
+          }`}
         >
-          {session.model ? (
-            <ModelBrandIcon brand={modelTriggerBrand} size={13} />
-          ) : (
-            <Sparkles
-              size={13}
-              className={`composer-model-sparkle ${session.engine}`}
+          {hasEngineSwitcher && (
+            <>
+              <button
+                type="button"
+                className={`composer-picker-trigger composer-engine-trigger engine-${session.engine}${
+                  enginePopoverOpen ? ' open' : ''
+                }`}
+                aria-haspopup={canSwitchEngineDirectly ? 'listbox' : 'dialog'}
+                aria-expanded={canSwitchEngineDirectly ? enginePopoverOpen : undefined}
+                disabled={isSending || isCompacting}
+                title={
+                  canSwitchEngineDirectly
+                    ? `切换引擎（当前：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}，首条消息前可直接更改）`
+                    : `当前引擎：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}（点击通过交接包切换引擎）`
+                }
+                onClick={onToggleEnginePopover}
+              >
+                <span className="composer-engine-dot" aria-hidden="true" />
+                <span className="composer-picker-primary composer-engine-name">
+                  {session.engine === 'agy' ? 'AGY' : 'Codex'}
+                </span>
+                {canSwitchEngineDirectly ? (
+                  <ChevronDown
+                    size={10.5}
+                    className={`composer-picker-chevron${enginePopoverOpen ? ' open' : ''}`}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ArrowLeftRight size={10.5} className="composer-picker-chevron" aria-hidden="true" />
+                )}
+              </button>
+              <span className="composer-engine-model-sep" aria-hidden="true" />
+            </>
+          )}
+
+          {/* Inline Model Picker Trigger */}
+          <button
+            type="button"
+            className={`composer-picker-trigger composer-model-trigger${
+              modelPopoverOpen ? ' open' : ''
+            }${modelPendingNextTurn ? ' is-next-turn-pending' : ''}`}
+            aria-haspopup="listbox"
+            aria-expanded={modelPopoverOpen}
+            title={
+              `切换模型（当前：${
+                session.model ??
+                `默认模型 (${modelDisplay.defaultModelLabel ?? session.engine.toUpperCase()})`
+              }` +
+              (session.engine === 'codex' && reasoningSummary
+                ? ` · 思考摘要：${formatReasoningSummaryLabel(reasoningSummary)}`
+                : '') +
+              (modelPendingNextTurn ? ' · 已切换，将在下一回合生效' : '') +
+              '）'
+            }
+            onClick={onToggleModelPopover}
+          >
+            {session.model ? (
+              <ModelBrandIcon brand={modelTriggerBrand} size={13} />
+            ) : (
+              <Sparkles
+                size={13}
+                className={`composer-model-sparkle ${session.engine}`}
+                aria-hidden="true"
+              />
+            )}
+            <span className="composer-picker-primary ellipsis">{modelTriggerPrimary}</span>
+            {modelTriggerSecondary && (
+              <span className="composer-picker-secondary ellipsis">{modelTriggerSecondary}</span>
+            )}
+            {modelPendingNextTurn && (
+              <span
+                className="composer-model-next-turn-badge"
+                title="当前回合继续使用原模型，新模型将在下一回合生效"
+              >
+                下回合生效
+              </span>
+            )}
+            <ChevronDown
+              size={11.5}
+              className={`composer-picker-chevron${modelPopoverOpen ? ' open' : ''}`}
               aria-hidden="true"
             />
-          )}
-          <span className="composer-picker-primary ellipsis">{modelDisplay.primary}</span>
-          {modelDisplay.secondary &&
-            (!((canSwitchEngineDirectly || onOpenSwitchEngine) && modelDisplay.isDefault) ||
-              Boolean(modelDisplay.defaultModelLabel)) && (
-              <span className="composer-picker-secondary">{modelDisplay.secondary}</span>
-            )}
-          {modelPendingNextTurn && (
-            <span
-              className="composer-model-next-turn-badge"
-              title="当前回合继续使用原模型，新模型将在下一回合生效"
-            >
-              下回合生效
-            </span>
-          )}
-          <ChevronDown
-            size={12}
-            className={`composer-picker-chevron${modelPopoverOpen ? ' open' : ''}`}
-            aria-hidden="true"
-          />
-        </button>
+          </button>
+        </div>
 
-        {/* Lightweight Codex Service Tier Quick Switcher (shown when model exposes serviceTiers) */}
+        {/* Codex Service Tier Badge (only shown when non-default tier is active; full picker lives in Model Popover) */}
         {session.engine === 'codex' &&
           onServiceTierChange &&
+          serviceTier &&
           (() => {
-            const { tiers, defaultServiceTier } = resolveModelServiceTiers(session.model, models)
+            const { tiers } = resolveModelServiceTiers(session.model, models)
             if (tiers.length === 0) return null
             const activeTier = tiers.find((t) => t.id === serviceTier) ?? null
             const isHighCost = isHighCostServiceTier(serviceTier, activeTier?.name)
-            const tierLabel = serviceTier ? formatServiceTierLabel(serviceTier, tiers) : '默认速度'
+            const tierLabel = formatServiceTierLabel(serviceTier, tiers)
             const cycleOrder: Array<string | null> = [null, ...tiers.map((t) => t.id)]
-            const curIdx = cycleOrder.indexOf(serviceTier ?? null)
+            const curIdx = cycleOrder.indexOf(serviceTier)
             const nextTier = cycleOrder[(curIdx + 1) % cycleOrder.length] ?? null
             return (
               <button
                 type="button"
-                className={`composer-picker-trigger composer-tier-trigger${
-                  serviceTier ? ' is-active' : ''
-                }${isHighCost ? ' is-high-cost' : ''}`}
+                className={`composer-picker-trigger composer-tier-trigger is-active${
+                  isHighCost ? ' is-high-cost' : ''
+                }`}
                 title={[
-                  `Codex 速度档位：${tierLabel}${
-                    !serviceTier && defaultServiceTier ? `（${defaultServiceTier}）` : ''
-                  }`,
+                  `Codex 速度档位：${tierLabel}`,
                   activeTier?.description ?? '',
                   isHighCost ? '高消耗提示：高速档位会加速额度与消费消耗' : '',
-                  '点击快速切换档位（或在模型面板精细调整）'
+                  '点击快速切换档位（或在模型面板还原默认）'
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -1121,29 +1168,6 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
               </button>
             )
           })()}
-
-        {/* Lightweight Always-on Skill Selector (single-turn modes live under / completion) */}
-        {onPinnedSkillChange && (
-          <button
-            type="button"
-            className={`composer-picker-trigger composer-skill-trigger${
-              pinnedSkill ? ' has-pinned-skill' : ''
-            }${skillPopoverOpen ? ' open' : ''}`}
-            aria-haspopup="dialog"
-            aria-expanded={skillPopoverOpen}
-            title={
-              pinnedSkill
-                ? `常驻技能：${pinnedSkillCommand} · 点击切换或解除`
-                : '设置当前会话常驻技能（单轮模式请直接输入 /）'
-            }
-            onClick={onToggleSkillPopover}
-          >
-            <Pin size={12} aria-hidden="true" />
-            <span className="composer-skill-label">
-              {pinnedSkill ? pinnedSkill.label || pinnedSkill.name : '技能'}
-            </span>
-          </button>
-        )}
       </div>
 
       <div className="composer-toolbar-right">
@@ -1163,7 +1187,18 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           onClick={onToggleModePopover}
         >
           {renderModeIcon(session.mode, 13)}
-          <span className="composer-picker-primary">{modeMeta.label}</span>
+          <span
+            className={`composer-picker-primary${
+              modeMeta.label !== modeMeta.compactLabel ? ' composer-mode-label-full' : ''
+            }`}
+          >
+            {modeMeta.label}
+          </span>
+          {modeMeta.label !== modeMeta.compactLabel && (
+            <span className="composer-picker-primary composer-mode-label-compact">
+              {modeMeta.compactLabel}
+            </span>
+          )}
           {isAutoModeDegraded && (
             <span className="composer-mode-degraded-badge">
               <Lock size={10} aria-hidden="true" />
@@ -1177,67 +1212,21 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
           />
         </button>
 
-        {/* Session-Level Context Window & Usage Pill */}
-        <button
-          type="button"
-          className={`composer-context-pill ${contextSeverity} ${contextPopoverOpen ? 'open' : ''}`}
-          title={contextTooltip}
-          onClick={onToggleContextPopover}
-        >
-          <svg className="context-ring" viewBox="0 0 16 16" aria-hidden="true">
-            <circle className="context-ring-track" cx="8" cy="8" r={ringRadius} />
-            <circle
-              className={`context-ring-fill ${contextSeverity}`}
-              cx="8"
-              cy="8"
-              r={ringRadius}
-              strokeDasharray={ringCircumference}
-              strokeDashoffset={ringOffset}
-            />
-          </svg>
-          <span className="composer-context-text">{contextPillLabel}</span>
-          {hasKnownWindow && <span className="composer-context-pct">{contextPct}%</span>}
-          {!hasKnownWindow && (usage?.totalTokens ?? 0) > 0 && (
-            <span className="composer-context-pct">
-              ↑{formatTokenCompact(usage?.inputTokens)} ↓{formatTokenCompact(usage?.outputTokens)}
-            </span>
-          )}
-        </button>
-
-        {(contextSeverity !== 'normal' || isCompacting) && onCompactContext && (
+        {/* Conditional Icon-Only Stash Draft Trigger (shown only when draft/attachments exist) */}
+        {onStashDraft && !hasEditResendState && hasStashableContent && (
           <button
             type="button"
-            className={`composer-compact-quick-btn${isCompacting ? ' is-compacting' : ''}`}
-            disabled={isSending || isCompacting}
-            title={
-              isCompacting
-                ? '正在压缩上下文并生成 Checkpoint…'
-                : '上下文接近上限，一键压缩释放窗口 (/compact)'
-            }
-            onClick={() => void onCompactContext()}
-          >
-            {isCompacting ? <Loader2 size={12} className="spin" /> : <Minimize2 size={12} />}
-            <span className="composer-compact-label">{isCompacting ? '压缩中…' : '压缩'}</span>
-          </button>
-        )}
-
-        {onStashDraft && !hasEditResendState && (
-          <button
-            type="button"
-            className="composer-hint-btn composer-stash-trigger"
-            disabled={!hasStashableContent || stagingCount > 0}
+            className="composer-tool-btn composer-tool-icon composer-stash-trigger"
+            disabled={stagingCount > 0}
             title={
               stashedItems.length >= MAX_STASH_ITEMS_PER_SESSION
                 ? `暂存箱已满（${stashedItems.length}/${MAX_STASH_ITEMS_PER_SESSION}），请先恢复或删除旧暂存`
-                : hasStashableContent
-                  ? `暂存当前草稿到暂存箱（保留缩进与附件，当前 ${stashedItems.length}/${MAX_STASH_ITEMS_PER_SESSION}）`
-                  : '输入草稿或添加附件后可一键暂存'
+                : `暂存当前草稿到暂存箱（保留缩进与附件，当前 ${stashedItems.length}/${MAX_STASH_ITEMS_PER_SESSION}）`
             }
             aria-label="暂存当前草稿"
             onClick={onStashDraft}
           >
-            <Archive size={11} />
-            <span>暂存</span>
+            <Archive size={13.5} />
           </button>
         )}
 

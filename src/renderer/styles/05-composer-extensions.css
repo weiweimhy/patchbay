@@ -85,6 +85,26 @@
   stroke: var(--red);
 }
 
+.composer-context-pill.is-cap {
+  height: 22px;
+  padding: 0 6px 0 5px;
+  border-radius: 7px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.composer-context-pill.is-cap .context-ring {
+  width: 13px;
+  height: 13px;
+}
+
+.composer-cap-context-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .composer-compact-quick-btn {
   height: 27px;
   padding: 0 8px;
@@ -95,6 +115,14 @@
   font-size: 11px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.composer-compact-quick-btn.is-cap {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  gap: 3px;
 }
 
 .composer-compact-quick-btn:hover:not(:disabled) {
@@ -1168,6 +1196,20 @@
 .composer-telemetry-quota.is-low-quota {
   background: var(--tone-danger-bg);
   box-shadow: inset 0 0 0 1px var(--tone-danger-border);
+}
+
+.composer-cap-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.composer-cap-right .composer-telemetry-quota.composer-cap-quota {
+  margin-left: 0;
 }
 
 .composer-telemetry-quota.composer-cap-quota {
@@ -2754,7 +2796,6 @@
 
 .composer-skill-trigger {
   flex-shrink: 0;
-  max-width: 156px;
   gap: 5px;
   color: var(--text-2);
 }
@@ -2765,6 +2806,8 @@
 }
 
 .composer-skill-trigger.has-pinned-skill {
+  max-width: 124px;
+  padding: 0 7px;
   background: rgba(20, 184, 166, 0.14);
   border-color: rgba(45, 212, 191, 0.45);
   color: var(--tone-teal-text);
@@ -2792,8 +2835,7 @@
 .composer-template-trigger-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 8px;
+  justify-content: center;
 }
 
 .composer-template-trigger-btn svg,
@@ -2802,15 +2844,99 @@
   flex-shrink: 0;
 }
 
-@container (max-width: 520px) {
-  .composer-template-trigger-btn {
+/* 3-Tier Progressive Container Queries for Composer Top Telemetry Cap & Bottom Toolbar */
+@container (max-width: 680px) {
+  .composer-model-trigger {
+    max-width: 176px;
+  }
+
+  .composer-skill-trigger.has-pinned-skill {
     width: 27px;
     padding: 0;
     justify-content: center;
   }
 
-  .composer-template-trigger-label {
+  .composer-skill-trigger.has-pinned-skill .composer-skill-label {
     display: none;
+  }
+
+  .composer-mode-label-full {
+    display: none;
+  }
+
+  .composer-mode-label-compact {
+    display: inline;
+  }
+
+  .composer-mode-trigger {
+    padding: 0 7px;
+  }
+
+  .composer-context-pill.is-cap .composer-context-text.has-pct-fallback {
+    display: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .composer-toolbar {
+    gap: 5px;
+    padding: 5px 8px 7px;
+  }
+
+  .composer-template-trigger-btn,
+  .composer-skill-trigger:not(.has-pinned-skill),
+  .composer-stash-trigger {
+    display: none;
+  }
+
+  .composer-engine-model-group.has-engine .composer-engine-trigger,
+  .composer-engine-model-group.has-engine .composer-model-trigger {
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .composer-model-trigger {
+    max-width: 138px;
+  }
+
+  .composer-model-trigger .composer-picker-secondary {
+    display: none;
+  }
+
+  .composer-tier-trigger {
+    padding: 0 5px;
+  }
+
+  .composer-tier-trigger .composer-tier-label {
+    display: none;
+  }
+
+  .composer-context-pill.is-cap .composer-context-text {
+    display: none;
+  }
+
+  .composer-telemetry-divider-metrics {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .composer-engine-trigger .composer-engine-name {
+    display: none;
+  }
+
+  .composer-model-trigger {
+    max-width: 112px;
+  }
+
+  .composer-mode-trigger .composer-mode-label-compact,
+  .composer-mode-trigger .composer-picker-primary {
+    display: none;
+  }
+
+  .composer-mode-trigger {
+    padding: 0 6px;
+    gap: 3px;
   }
 }
 

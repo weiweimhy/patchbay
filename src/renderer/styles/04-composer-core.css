@@ -754,9 +754,52 @@
   color: var(--text-0);
 }
 
+.composer-engine-model-group {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 8px;
+}
+
+.composer-engine-model-group.has-engine {
+  height: 27px;
+  background: rgba(var(--ink-rgb), 0.032);
+  border: 1px solid rgba(var(--ink-rgb), 0.075);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.composer-engine-model-group.has-engine:hover,
+.composer-engine-model-group.has-engine.is-open {
+  border-color: rgba(var(--ink-rgb), 0.14);
+  background: rgba(var(--ink-rgb), 0.045);
+}
+
+.composer-engine-model-group.has-engine .composer-engine-trigger {
+  height: 25px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 7px 0 0 7px;
+}
+
+.composer-engine-model-group.has-engine .composer-model-trigger {
+  height: 25px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 0 7px 7px 0;
+}
+
+.composer-engine-model-sep {
+  width: 1px;
+  height: 13px;
+  background: rgba(var(--ink-rgb), 0.12);
+  flex-shrink: 0;
+}
+
 .composer-engine-trigger {
   flex-shrink: 0;
-  padding: 0 8px;
+  padding: 0 7px;
+  gap: 4px;
 }
 
 .composer-engine-dot {
@@ -773,7 +816,7 @@
 
 .composer-model-trigger {
   max-width: 240px;
-  flex-shrink: 1;
+  flex: 0 1 auto;
 }
 
 .composer-model-sparkle {
@@ -787,15 +830,18 @@
 
 .composer-picker-primary {
   min-width: 0;
+  flex: 0 1 auto;
   color: inherit;
   font-weight: 500;
 }
 
 .composer-picker-secondary {
+  min-width: 0;
+  max-width: 96px;
   color: var(--text-2);
   font-size: 11px;
   font-weight: 400;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 
 .composer-picker-chevron {
@@ -816,7 +862,12 @@
 .composer-mode-trigger {
   flex-shrink: 0;
   border-radius: 999px;
-  padding: 0 9px;
+  padding: 0 8px;
+  gap: 4px;
+}
+
+.composer-mode-label-compact {
+  display: none;
 }
 
 .composer-mode-trigger.tone-readonly {

@@ -485,7 +485,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       : (autoModeReason ?? '远端策略禁止自动模式，当前执行已降级锁定，建议切换为「审批」或「只读」')
 
   const showTokenSpeedCap = Boolean(hasConversation)
-  const showContextCap = !showTokenSpeedCap && Boolean(hostContext || project)
+  const showContextCap = !showTokenSpeedCap
   const hasCap = showTokenSpeedCap || showContextCap
 
   return (
@@ -554,6 +554,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           onTriggerSkill={() =>
             completions.triggerTokenFromMenu(session.engine === 'codex' ? '$' : '/')
           }
+          onOpenTemplates={templatePicker.toggleTemplatesPopover}
+          promptTemplateCount={promptTemplates?.length ?? 0}
+          onOpenPinnedSkills={onPinnedSkillChange ? popovers.toggleSkillPopover : undefined}
+          onStashDraft={onStashDraft && !hasEditResendState ? onStashDraft : undefined}
+          canStashDraft={Boolean(
+            onStashDraft && !hasEditResendState && draft.hasStashableContent && stagingCount === 0
+          )}
           onInsertVcsChanges={completions.handleInsertVcsChangesFromMenu}
           onTogglePlanMode={popovers.handleTogglePlanModeFromMenu}
           onCompactContext={onCompactContext}
@@ -623,12 +630,17 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   sessionId={session.id}
                   engine={session.engine}
                   isSending={isSending}
+                  isCompacting={isCompacting}
                   source={tokenSpeedSource}
                   rateLimit={rateLimit}
                   totalOutputTokens={contextMetrics.usage?.outputTokens ?? 0}
                   speedPopoverOpen={popovers.speedPopoverOpen}
                   onToggleSpeedPopover={popovers.toggleSpeedPopover}
                   onOpenGlobalUsage={onOpenGlobalUsage}
+                  contextMetrics={contextMetrics}
+                  contextPopoverOpen={popovers.contextPopoverOpen}
+                  onToggleContextPopover={popovers.toggleContextPopover}
+                  onCompactContext={onCompactContext}
                 />
               ) : (
                 <ComposerContextCap
@@ -638,6 +650,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   resolvedVcsBranch={completions.resolvedVcsBranch}
                   vcsDirtyCount={vcsDirtyCount}
                   rateLimit={rateLimit}
+                  contextMetrics={contextMetrics}
+                  contextPopoverOpen={popovers.contextPopoverOpen}
+                  onToggleContextPopover={popovers.toggleContextPopover}
+                  onCompactContext={onCompactContext}
+                  isSending={isSending}
+                  isCompacting={isCompacting}
                   onOpenRemoteHost={onOpenRemoteHost}
                   onCopyProjectPath={onCopyProjectPath}
                   onOpenVcsPanel={onOpenVcsPanel}
@@ -894,11 +912,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               onToggleModelPopover={popovers.toggleModelPopover}
               onToggleSkillPopover={popovers.toggleSkillPopover}
               onToggleModePopover={popovers.toggleModePopover}
-              onToggleContextPopover={popovers.toggleContextPopover}
               isAutoModeDegraded={isAutoModeDegraded}
               degradedModeReason={degradedModeReason}
               contextMetrics={contextMetrics}
-              onCompactContext={onCompactContext}
               isSending={isSending}
               isCompacting={isCompacting}
               isCompactAndSending={isCompactAndSending}

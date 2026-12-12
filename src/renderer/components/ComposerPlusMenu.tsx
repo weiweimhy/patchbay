@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
+  Archive,
   ArrowLeftRight,
   AtSign,
   Check,
   Download,
+  FileText,
   GitBranch,
   ImagePlus,
   Loader2,
   Minimize2,
+  Pin,
   Shield,
   Sparkles,
   Terminal
@@ -23,6 +26,12 @@ export interface ComposerPlusMenuProps {
   onTriggerAt: () => void
   onTriggerSlash: () => void
   onTriggerSkill: () => void
+  onOpenTemplates?: () => void
+  promptTemplateCount?: number
+  onOpenPinnedSkills?: () => void
+  pinnedSkillLabel?: string | null
+  onStashDraft?: () => void
+  canStashDraft?: boolean
   onInsertVcsChanges?: () => void
   onTogglePlanMode: () => void
   onCompactContext?: () => void
@@ -56,6 +65,12 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
   onTriggerAt,
   onTriggerSlash,
   onTriggerSkill,
+  onOpenTemplates,
+  promptTemplateCount = 0,
+  onOpenPinnedSkills,
+  pinnedSkillLabel = null,
+  onStashDraft,
+  canStashDraft = false,
   onInsertVcsChanges,
   onTogglePlanMode,
   onCompactContext,
@@ -100,8 +115,8 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
         id: 'slash',
         group: 'context',
         icon: <Terminal size={14} />,
-        label: '快捷提示词与斜杠命令',
-        description: `插入全局快捷提示词模板、${engine === 'agy' ? 'Antigravity' : 'Codex'} 原生命令与工作台指令`,
+        label: '斜杠命令与快捷操作',
+        description: `搜索 ${engine === 'agy' ? 'Antigravity' : 'Codex'} 原生命令、工作台指令与提示词`,
         hint: '/',
         onSelect: () => {
           onClose()
@@ -124,6 +139,53 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
         }
       }
     ]
+
+    if (onOpenTemplates) {
+      list.splice(2, 0, {
+        id: 'templates',
+        group: 'context',
+        icon: <FileText size={14} />,
+        label: '快捷提示词模板',
+        description:
+          promptTemplateCount > 0
+            ? `按用途快速检索并插入模板（共 ${promptTemplateCount} 条）`
+            : '打开提示词模板选择器或前往配置',
+        hint: 'Ctrl+/',
+        onSelect: () => {
+          onOpenTemplates()
+        }
+      })
+    }
+
+    if (onOpenPinnedSkills) {
+      list.push({
+        id: 'pinned-skill',
+        group: 'actions',
+        icon: <Pin size={14} />,
+        label: pinnedSkillLabel ? `常驻技能：${pinnedSkillLabel}` : '设置会话常驻技能',
+        description: pinnedSkillLabel
+          ? '点击切换或解除当前会话持久绑定的技能'
+          : '为当前会话跨轮固定一个本地技能（严格服从权限锁）',
+        active: Boolean(pinnedSkillLabel),
+        onSelect: () => {
+          onOpenPinnedSkills()
+        }
+      })
+    }
+
+    if (onStashDraft && canStashDraft) {
+      list.push({
+        id: 'stash-draft',
+        group: 'actions',
+        icon: <Archive size={14} />,
+        label: '暂存当前草稿',
+        description: '将当前输入框草稿与附件存入会话暂存箱，随时一键恢复',
+        onSelect: () => {
+          onClose()
+          onStashDraft()
+        }
+      })
+    }
 
     if (hasProject && vcsDirtyCount > 0 && onInsertVcsChanges) {
       list.push({
@@ -213,6 +275,12 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
     onTriggerAt,
     onTriggerSlash,
     onTriggerSkill,
+    onOpenTemplates,
+    promptTemplateCount,
+    onOpenPinnedSkills,
+    pinnedSkillLabel,
+    onStashDraft,
+    canStashDraft,
     onInsertVcsChanges,
     onTogglePlanMode,
     onCompactContext,

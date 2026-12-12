@@ -28,6 +28,7 @@ import {
   resolveModelDisplay,
   splitModelLabel
 } from '../src/renderer/utils/composerPickerHelpers'
+import { createChatStore } from '../src/renderer/utils/chatStoreFactory'
 
 class ModelListRpcPeer extends EventEmitter implements JsonRpcStdioChildProcess {
   readonly pid = 42424
@@ -858,5 +859,92 @@ describe('Codex model/list & engine-level model cache', () => {
     expect(mergedModels.filter((m) => m.isDefault).map((m) => m.id)).toEqual([
       'gemini-4-carbon-medium'
     ])
+  })
+
+  it('exposes compact permission labels for narrow composer toolbar layouts', () => {
+    expect(COMPOSER_MODES.map((m) => [m.id, m.label, m.compactLabel])).toEqual([
+      ['read-only', '只读', '只读'],
+      ['approve-edits', '审批', '审批'],
+      ['auto', '自动', '自动'],
+      ['turbo', '完全权限', '全权']
+    ])
+  })
+
+  it('clears stale session-scoped engine caches on empty-session engine switch', () => {
+    const emptyRuntime = {
+      sessionId: 's-switch',
+      status: 'idle' as const,
+      pendingApprovals: [],
+      models: [],
+      latestSeq: 0
+    }
+    const store = createChatStore({
+      transport: {
+        getSessionMessages: vi.fn(async () => []),
+        getSessionRuntime: vi.fn(async () => emptyRuntime),
+        getSessionUsageSummary: vi.fn(async () => ({
+          sessionId: 's-switch',
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cacheHitRate: 0,
+          turnCount: 0,
+          latestContextUsed: null,
+          latestContextWindow: null
+        })),
+        sendPrompt: vi.fn(async () => undefined),
+        setSessionMode: vi.fn(async () => ({
+          id: 's-switch',
+          projectId: 'p1',
+          groupId: null,
+          title: 'test',
+          engine: 'codex' as const,
+          model: null,
+          mode: 'approve-edits' as const,
+          status: 'idle' as const,
+          externalSessionId: null,
+          pinned: false,
+          neverExpire: false,
+          unread: false,
+          tags: [],
+          sortOrder: 0,
+          parentSessionId: null,
+          handoffPath: null,
+          archivedAt: null,
+          createdAt: 0,
+          lastActiveAt: 0
+        })),
+        respondApproval: vi.fn(async () => undefined),
+        abortTurn: vi.fn(async () => undefined),
+        resumeSession: vi.fn(async () => emptyRuntime),
+        triggerCompact: vi.fn(async () => undefined)
+      },
+      refreshWorkspace: vi.fn(async () => undefined)
+    })
+
+    store.setState({
+      modelsBySession: {
+        's-switch': [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', isDefault: true }],
+        's-other': [{ id: 'gpt-5.4', label: 'GPT-5.4', isDefault: true }]
+      },
+      rateLimitBySession: {
+        's-switch': { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 0 } }
+      },
+      supportsSteerBySession: { 's-switch': true },
+      serviceTierBySession: { 's-switch': 'fast' },
+      reasoningSummaryBySession: { 's-switch': 'detailed' }
+    })
+
+    store.getState().clearSessionEngineCache('s-switch')
+    const after = store.getState()
+    expect(after.modelsBySession['s-switch']).toBeUndefined()
+    expect(after.rateLimitBySession['s-switch']).toBeUndefined()
+    expect(after.supportsSteerBySession['s-switch']).toBeUndefined()
+    expect(after.serviceTierBySession['s-switch']).toBeUndefined()
+    expect(after.reasoningSummaryBySession['s-switch']).toBeUndefined()
+    expect(after.modelsBySession['s-other']).toHaveLength(1)
   })
 })

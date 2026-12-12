@@ -10,6 +10,7 @@ import { formatEffortLabel, formatModelEffortSpec, parseModelEffortSpec } from '
 export interface ComposerModeMeta {
   id: UnifiedMode
   label: string
+  compactLabel: string
   shortDescription: string
   tone: 'readonly' | 'approve' | 'auto' | 'turbo'
 }
@@ -18,24 +19,28 @@ export const COMPOSER_MODES: readonly ComposerModeMeta[] = [
   {
     id: 'read-only',
     label: '只读',
+    compactLabel: '只读',
     shortDescription: '仅阅读分析，拦截写入与命令执行',
     tone: 'readonly'
   },
   {
     id: 'approve-edits',
     label: '审批',
+    compactLabel: '审批',
     shortDescription: '修改文件或执行命令前弹窗确认',
     tone: 'approve'
   },
   {
     id: 'auto',
     label: '自动',
+    compactLabel: '自动',
     shortDescription: '工作区内自动放行文件修改与常规命令',
     tone: 'auto'
   },
   {
     id: 'turbo',
     label: '完全权限',
+    compactLabel: '全权',
     shortDescription: '无沙箱跳过全部审批，直接执行',
     tone: 'turbo'
   }

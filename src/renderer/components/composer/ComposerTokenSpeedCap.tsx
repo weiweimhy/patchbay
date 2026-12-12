@@ -283,16 +283,105 @@ export function useComposerContextMetrics(params: {
   }
 }
 
+export interface ComposerContextCapIndicatorProps {
+  contextMetrics: ComposerContextViewModel
+  contextPopoverOpen: boolean
+  onToggleContextPopover: () => void
+  onCompactContext?: () => void | Promise<void>
+  isSending: boolean
+  isCompacting: boolean
+}
+
+export const ComposerContextCapIndicator: React.FC<ComposerContextCapIndicatorProps> = ({
+  contextMetrics,
+  contextPopoverOpen,
+  onToggleContextPopover,
+  onCompactContext,
+  isSending,
+  isCompacting
+}) => {
+  const {
+    contextSeverity,
+    contextTooltip,
+    ringRadius,
+    ringCircumference,
+    ringOffset,
+    contextPillLabel,
+    hasKnownWindow,
+    contextPct,
+    usage
+  } = contextMetrics
+
+  return (
+    <div className="composer-cap-context-group">
+      <button
+        type="button"
+        className={`composer-context-pill is-cap ${contextSeverity}${contextPopoverOpen ? ' open' : ''}`}
+        title={contextTooltip}
+        aria-haspopup="dialog"
+        aria-expanded={contextPopoverOpen}
+        aria-label={contextTooltip}
+        onClick={onToggleContextPopover}
+      >
+        <svg className="context-ring" viewBox="0 0 16 16" aria-hidden="true">
+          <circle className="context-ring-track" cx="8" cy="8" r={ringRadius} />
+          <circle
+            className={`context-ring-fill ${contextSeverity}`}
+            cx="8"
+            cy="8"
+            r={ringRadius}
+            strokeDasharray={ringCircumference}
+            strokeDashoffset={ringOffset}
+          />
+        </svg>
+        <span
+          className={`composer-context-text${hasKnownWindow ? ' has-pct-fallback' : ''}`}
+        >
+          {contextPillLabel}
+        </span>
+        {hasKnownWindow && <span className="composer-context-pct">{contextPct}%</span>}
+        {!hasKnownWindow && (usage?.totalTokens ?? 0) > 0 && (
+          <span className="composer-context-pct">
+            ↑{formatTokenCompact(usage?.inputTokens)} ↓{formatTokenCompact(usage?.outputTokens)}
+          </span>
+        )}
+      </button>
+
+      {(contextSeverity !== 'normal' || isCompacting) && onCompactContext && (
+        <button
+          type="button"
+          className={`composer-compact-quick-btn is-cap${isCompacting ? ' is-compacting' : ''}`}
+          disabled={isSending || isCompacting}
+          title={
+            isCompacting
+              ? '正在压缩上下文并生成 Checkpoint…'
+              : '上下文接近上限，一键压缩释放窗口 (/compact)'
+          }
+          onClick={() => void onCompactContext()}
+        >
+          {isCompacting ? <Loader2 size={11} className="spin" /> : <Minimize2 size={11} />}
+          <span className="composer-compact-label">{isCompacting ? '压缩中…' : '压缩'}</span>
+        </button>
+      )}
+    </div>
+  )
+}
+
 export interface ComposerTokenSpeedCapProps {
   sessionId: string
   engine: EngineId
   isSending: boolean
+  isCompacting?: boolean
   source?: ComposerTokenSpeedSource | null
   rateLimit?: RateLimitInfo | null
   totalOutputTokens: number
   speedPopoverOpen: boolean
   onToggleSpeedPopover: () => void
   onOpenGlobalUsage?: () => void
+  contextMetrics?: ComposerContextViewModel
+  contextPopoverOpen?: boolean
+  onToggleContextPopover?: () => void
+  onCompactContext?: () => void | Promise<void>
 }
 
 export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React.memo(
@@ -300,12 +389,17 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
     sessionId,
     engine,
     isSending,
+    isCompacting = false,
     source,
     rateLimit,
     totalOutputTokens,
     speedPopoverOpen,
     onToggleSpeedPopover,
-    onOpenGlobalUsage
+    onOpenGlobalUsage,
+    contextMetrics,
+    contextPopoverOpen = false,
+    onToggleContextPopover,
+    onCompactContext
   }) => {
     const storeLiveSpeed = useChatStore((s) =>
       isSending ? s.liveSpeedBySession[sessionId] : undefined
@@ -713,6 +807,22 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
               </button>
             )}
 
+            {contextMetrics && onToggleContextPopover && (
+              <>
+                {secondaryMetrics.length > 0 && (
+                  <span className="composer-telemetry-divider composer-telemetry-divider-metrics" aria-hidden="true" />
+                )}
+                <ComposerContextCapIndicator
+                  contextMetrics={contextMetrics}
+                  contextPopoverOpen={contextPopoverOpen}
+                  onToggleContextPopover={onToggleContextPopover}
+                  onCompactContext={onCompactContext}
+                  isSending={isSending}
+                  isCompacting={isCompacting}
+                />
+              </>
+            )}
+
             {(quotaWindows.length > 0 || hasSpendControlAlert) && (
               <>
                 <span className="composer-telemetry-divider" aria-hidden="true" />
@@ -751,6 +861,12 @@ export interface ComposerContextCapProps {
   resolvedVcsBranch: string | null
   vcsDirtyCount: number
   rateLimit?: RateLimitInfo | null
+  contextMetrics?: ComposerContextViewModel
+  contextPopoverOpen?: boolean
+  onToggleContextPopover?: () => void
+  onCompactContext?: () => void | Promise<void>
+  isSending?: boolean
+  isCompacting?: boolean
   onOpenRemoteHost?: () => void
   onCopyProjectPath?: () => void | Promise<void>
   onOpenVcsPanel?: () => void
@@ -764,11 +880,27 @@ export const ComposerContextCap: React.FC<ComposerContextCapProps> = ({
   resolvedVcsBranch,
   vcsDirtyCount,
   rateLimit,
+  contextMetrics,
+  contextPopoverOpen = false,
+  onToggleContextPopover,
+  onCompactContext,
+  isSending = false,
+  isCompacting = false,
   onOpenRemoteHost,
   onCopyProjectPath,
   onOpenVcsPanel,
   onOpenGlobalUsage
 }) => {
+  const hasQuota = Boolean(
+    rateLimit &&
+      (rateLimit.primary ||
+        rateLimit.secondary ||
+        rateLimit.spendControlReached === true ||
+        rateLimit.ordinaryUsageAllowed === false ||
+        Boolean(rateLimit.groups?.some((g) => g.spendControlReached === true)))
+  )
+  const showContextIndicator = Boolean(contextMetrics && onToggleContextPopover)
+
   return (
     <>
       {hostContext &&
@@ -862,99 +994,114 @@ export const ComposerContextCap: React.FC<ComposerContextCapProps> = ({
           )
         })()}
 
-      {rateLimit &&
-        (rateLimit.primary ||
-          rateLimit.secondary ||
-          rateLimit.spendControlReached === true ||
-          rateLimit.ordinaryUsageAllowed === false ||
-          Boolean(rateLimit.groups?.some((g) => g.spendControlReached === true))) &&
-        (() => {
-          const spendAlert =
-            rateLimit.spendControlReached === true ||
-            rateLimit.ordinaryUsageAllowed === false ||
-            Boolean(rateLimit.groups?.some((g) => g.spendControlReached === true))
-          const emptyWins = [
-            { key: 'primary', win: rateLimit.primary },
-            { key: 'secondary', win: rateLimit.secondary }
-          ]
-            .filter((x): x is { key: string; win: RateLimitWindow } => Boolean(x.win))
-            .map(({ key, win }) => {
-              const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
-              return {
-                key,
-                label: formatCompactQuotaWindowLabel(win.windowDurationMins),
-                usedPct,
-                remainingPct,
-                tone: evaluateQuotaWindowTone(win.usedPercent, spendAlert),
-                resetsAt: win.resetsAt,
-                countdown: formatResetCountdown(win.resetsAt)
+      {(showContextIndicator || hasQuota) && (
+        <div className="composer-cap-right">
+          {showContextIndicator && contextMetrics && onToggleContextPopover && (
+            <ComposerContextCapIndicator
+              contextMetrics={contextMetrics}
+              contextPopoverOpen={contextPopoverOpen}
+              onToggleContextPopover={onToggleContextPopover}
+              onCompactContext={onCompactContext}
+              isSending={isSending}
+              isCompacting={isCompacting}
+            />
+          )}
+
+          {showContextIndicator && hasQuota && (
+            <span className="composer-telemetry-divider" aria-hidden="true" />
+          )}
+
+          {hasQuota &&
+            rateLimit &&
+            (() => {
+              const spendAlert =
+                rateLimit.spendControlReached === true ||
+                rateLimit.ordinaryUsageAllowed === false ||
+                Boolean(rateLimit.groups?.some((g) => g.spendControlReached === true))
+              const emptyWins = [
+                { key: 'primary', win: rateLimit.primary },
+                { key: 'secondary', win: rateLimit.secondary }
+              ]
+                .filter((x): x is { key: string; win: RateLimitWindow } => Boolean(x.win))
+                .map(({ key, win }) => {
+                  const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+                  return {
+                    key,
+                    label: formatCompactQuotaWindowLabel(win.windowDurationMins),
+                    usedPct,
+                    remainingPct,
+                    tone: evaluateQuotaWindowTone(win.usedPercent, spendAlert),
+                    resetsAt: win.resetsAt,
+                    countdown: formatResetCountdown(win.resetsAt)
+                  }
+                })
+              const lowWarn = isQuotaLowWatermark(rateLimit)
+              const groupLines =
+                rateLimit.groups && rateLimit.groups.length > 1
+                  ? buildQuotaGroupSummaryLines(rateLimit)
+                  : []
+              const engineLabel = engine === 'codex' ? 'Codex' : 'Antigravity'
+              const tipParts = emptyWins.map(
+                (w) =>
+                  `${w.label} 剩余 ${w.remainingPct}%（已用 ${w.usedPct}%${
+                    w.resetsAt > 0
+                      ? ` · 重置 ${formatResetTime(w.resetsAt)}${w.countdown ? `（${w.countdown}）` : ''}`
+                      : ''
+                  }）`
+              )
+              if (rateLimit.spendControlReached === true) tipParts.push('已达消费限额')
+              if (rateLimit.ordinaryUsageAllowed === false) tipParts.push('常规额度受限')
+              if (
+                spendAlert &&
+                rateLimit.spendControlReached !== true &&
+                rateLimit.ordinaryUsageAllowed !== false
+              ) {
+                tipParts.push('已达分组消费限额')
               }
-            })
-          const lowWarn = isQuotaLowWatermark(rateLimit)
-          const groupLines =
-            rateLimit.groups && rateLimit.groups.length > 1
-              ? buildQuotaGroupSummaryLines(rateLimit)
-              : []
-          const engineLabel = engine === 'codex' ? 'Codex' : 'Antigravity'
-          const tipParts = emptyWins.map(
-            (w) =>
-              `${w.label} 剩余 ${w.remainingPct}%（已用 ${w.usedPct}%${
-                w.resetsAt > 0
-                  ? ` · 重置 ${formatResetTime(w.resetsAt)}${w.countdown ? `（${w.countdown}）` : ''}`
-                  : ''
-              }）`
-          )
-          if (rateLimit.spendControlReached === true) tipParts.push('已达消费限额')
-          if (rateLimit.ordinaryUsageAllowed === false) tipParts.push('常规额度受限')
-          if (
-            spendAlert &&
-            rateLimit.spendControlReached !== true &&
-            rateLimit.ordinaryUsageAllowed !== false
-          ) {
-            tipParts.push('已达分组消费限额')
-          }
-          const headLine =
-            tipParts.length > 0 ? `${engineLabel} 配额：${tipParts.join(' · ')}` : `${engineLabel} 配额`
-          const tip = `${headLine}${
-            groupLines.length > 0 ? `\n${groupLines.join('\n')}` : ''
-          }${onOpenGlobalUsage ? '\n（点击查看用量与配额）' : ''}`
-          const inner = (
-            <>
-              <span className={`composer-telemetry-dot engine-${engine}`} aria-hidden="true" />
-              {emptyWins.map((w) => (
-                <span key={w.key} className="composer-telemetry-window">
-                  <span className="composer-telemetry-window-label">{w.label}</span>
-                  <span className={`composer-telemetry-window-pct tone-${w.tone}`}>
-                    {w.remainingPct}%
-                  </span>
+              const headLine =
+                tipParts.length > 0 ? `${engineLabel} 配额：${tipParts.join(' · ')}` : `${engineLabel} 配额`
+              const tip = `${headLine}${
+                groupLines.length > 0 ? `\n${groupLines.join('\n')}` : ''
+              }${onOpenGlobalUsage ? '\n（点击查看用量与配额）' : ''}`
+              const inner = (
+                <>
+                  <span className={`composer-telemetry-dot engine-${engine}`} aria-hidden="true" />
+                  {emptyWins.map((w) => (
+                    <span key={w.key} className="composer-telemetry-window">
+                      <span className="composer-telemetry-window-label">{w.label}</span>
+                      <span className={`composer-telemetry-window-pct tone-${w.tone}`}>
+                        {w.remainingPct}%
+                      </span>
+                    </span>
+                  ))}
+                  {spendAlert && (
+                    <span className="composer-telemetry-alert">
+                      {rateLimit.spendControlReached === true ? '消费限额' : '额度受限'}
+                    </span>
+                  )}
+                </>
+              )
+              return onOpenGlobalUsage ? (
+                <button
+                  type="button"
+                  className={`composer-telemetry-quota composer-cap-quota${lowWarn ? ' is-low-quota' : ''}`}
+                  title={tip}
+                  aria-label={tip}
+                  onClick={onOpenGlobalUsage}
+                >
+                  {inner}
+                </button>
+              ) : (
+                <span
+                  className={`composer-telemetry-quota composer-cap-quota is-static${lowWarn ? ' is-low-quota' : ''}`}
+                  title={tip}
+                >
+                  {inner}
                 </span>
-              ))}
-              {spendAlert && (
-                <span className="composer-telemetry-alert">
-                  {rateLimit.spendControlReached === true ? '消费限额' : '额度受限'}
-                </span>
-              )}
-            </>
-          )
-          return onOpenGlobalUsage ? (
-            <button
-              type="button"
-              className={`composer-telemetry-quota composer-cap-quota${lowWarn ? ' is-low-quota' : ''}`}
-              title={tip}
-              aria-label={tip}
-              onClick={onOpenGlobalUsage}
-            >
-              {inner}
-            </button>
-          ) : (
-            <span
-              className={`composer-telemetry-quota composer-cap-quota is-static${lowWarn ? ' is-low-quota' : ''}`}
-              title={tip}
-            >
-              {inner}
-            </span>
-          )
-        })()}
+              )
+            })()}
+        </div>
+      )}
     </>
   )
 }
