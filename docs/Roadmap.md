@@ -7,16 +7,16 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`立项、P0–P9、R 发布审查与阶段 G 全仓架构治理（共 116 / 116 自动阶段）已全部闭环并归档；桌面端人工实机验收全部完成（15 项），仅余 3 项移动端真机待测`
-- **最新交接与治理基线**：[handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
-- **下一步直接执行**：当前无待执行自动阶段；按需完成 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 中剩余 3 项移动端真机实测（`M-P4.3b` / `M-P5.2` / `M-P6.2`），或直接推送远程并推进 `v0.1.0` 发版 / 规划 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md)。
+- **当前阶段**：立项至 G 的 116 项自动阶段已归档；Windows v0.1.0 本地 RC 构建及自动验证完成，尚未正式发布。
+- **最新交接与治理基线**：[Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
+- **下一步直接执行**：按 [RC 交接](handoff/V0.1-RC.md) 复核工具链告警、公开前检查与远程 CI，按 [人工清单](roadmap/02-人工实机核验清单.md) 验收最终双包及移动端；发布操作另行授权。
 
 ## 细分专题索引（`docs/roadmap/`）
 
 | 细分文档 | 职责与内容 |
 |---|---|
 | [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）、`P0`–`P9`、`R` 与 `G` 共 116 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
-| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测完成 15 项含全部桌面端，待核验 3 项仅剩移动端真机；独立于自动队列） |
+| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测 15 项，待核验 1 项最终双包、3 项移动端真机；独立于自动队列） |
 | [03-核心痛点与任务对照.md](roadmap/03-核心痛点与任务对照.md) | 立项 15 项核心痛点与各里程碑/施工图模块落点对照矩阵 |
 | [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) | `v0.2.0` / `P10` 候选方向（Worktree 托管、多目录项目、FTS5 等，不进入当前自动队列） |
 

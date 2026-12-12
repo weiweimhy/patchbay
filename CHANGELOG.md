@@ -2,9 +2,9 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [0.1.0] - 2026-12-10
+## [0.1.0] - 待发布（Unreleased）
 
-Patchbay 首个开源版本（Windows x64 优先），完成从双引擎底座到审阅批注、运行守护、远程协同（Beta）与两轮全仓发布审查的完整闭环。
+Patchbay 首个开源版本（Windows x64 优先，尚待正式发布），完成从双引擎底座到审阅批注、运行守护、远程协同（Beta）与两轮全仓发布审查的完整闭环。
 
 ### Added
 
@@ -31,7 +31,7 @@ Patchbay 首个开源版本（Windows x64 优先），完成从双引擎底座�
   - 全面硬化 Windows 边界：中文空格/长路径/跨盘符/盘符相对路径防护、CRLF/LF 与 UTF-8 BOM 保真、SVN 缺失降级、PowerShell 无 BOM UTF-8 初始化与核心层只读模式纵深防御。
   - 新增 `electron-builder` Windows NSIS 安装包与 Portable 便携版打包配置、应用图标、首启环境引导向导、GitHub Actions CI/Release 工作流、`SHA256SUMS.txt` 校验脚本与 MIT 开源治理文档。
 - **P4 远程访问安全网关与移动端 PWA（Beta）**：
-  - 实现本地安全网关、配对码设备认证与吊销、远端策略门禁（`RemotePolicyGuard`）、WebSocket `seq` 断线追帧与多主机切换，配套轻量移动端 PWA 伴侣页与私网隧道指引。
+  - 实现本地安全网关、配对码设备认证与吊销、远端策略门禁（`RemotePolicyGuard`）、WebSocket `seq` 断线追帧与多主机切换，配套轻量移动端 PWA 伴侣页与私网隧道指引（注：移动端真机配对与设备吊销尚未完成实机核验，当前不推荐在日常/敏感环境启用）。
 - **P5 & P6 全工作台体验精修与状态稳定性治理**：
   - 统一深/浅色 Design Token 与交互原语（键盘快捷键、模态 Esc 栈、右键菜单与防裁切布局）；
   - 强化会话内搜索、流式长代码渲染与回到底部吸底、右栏会话变更总览、文件内搜索/跳行与未改行折叠、窄宽 Blame 与终端查找/字号持久，修复多项跨面板异步竞态。

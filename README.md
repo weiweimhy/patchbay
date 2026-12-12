@@ -1,10 +1,71 @@
 # Patchbay
 
-**Patchbay** 是一个面向多项目重度开发者的开源**跨 Agent 编排与审阅桌面工作台**（Windows x64 优先，MIT 开源协议）。
+简体中文 | [English](README.en.md)
 
-它不试图重造全功能 IDE / LSP / 调试器，而是把本机已有的 CLI Coding Agent（Google Antigravity `agy`、OpenAI `codex`）插在同一块“跳线盘”上，补齐官方客户端在**多项目并发总控、全文内联逐块 Diff 与批注闭环、Git/SVN 双版本控制与历史追溯、Token/Context 与配额精准观测、长程运行守护及常驻插件栏**上的核心短板。
+**Patchbay** 是一个面向多项目开发者的开源**跨 Agent 编排与审阅桌面工作台**（Windows x64 优先，MIT License）。
 
-> 当前版本：**`v0.1.0`**（已完成 `P0`–`P9` 全功能建设与 `R` 阶段两轮全仓代码审查收敛，路线图见 [docs/Roadmap.md](docs/Roadmap.md)）。
+它不试图重造全功能 IDE / LSP / 调试器，而是把本机已有的 CLI Coding Agent（Google Antigravity `agy`、OpenAI `codex`，**只需安装并登录其一即可使用**）插在同一块“跳线盘”上，补齐官方客户端在**多项目并发总控、全文内联逐块 Diff 与批注闭环、Git/SVN 双版本控制与历史追溯、Token/Context 与配额精准观测、长程运行守护及常驻插件栏**上的核心短板。
+
+> **发布状态**：**`v0.1.0` 尚待正式发布**（目标平台 **Windows 10/11 x64**）。当前仓库已完成 `P0`–`P9` 全功能建设、`R` 阶段两轮全仓代码审查收敛与桌面端核心链路实机核验，预编译安装包尚未在 GitHub Releases 上架；发布前请从源码本地构建体验。进度与实机核验边界见 [docs/Roadmap.md](docs/Roadmap.md) 与 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)。
+
+## 三步上手（仅需一个 CLI，首轮建议只读）
+
+你**无需**同时配置 `agy` 与 `codex`；仅安装并登录其中任意一个 CLI 即可跑通完整审阅流程（Git 与 SVN 均为可选）。
+
+1. **准备单一 CLI 并启动**：确认本机已安装并登录 `agy` 或 `codex`（任选其一且已加入 `PATH`）。首次启动 Patchbay 时会弹出**环境首启向导**，自动检测本机 CLI、Git/SVN 与外部 IDE 就绪状态（后续可随时在设置页运行 **Patchbay Doctor** 脱敏自检）。
+2. **添加项目，主动切换到只读**：在左侧添加项目并新建会话。出厂默认是审批模式（`approve-edits`），请在发送第一条消息前选择「只读」（`read-only`）。会话权限不限制你在独立终端里手动执行的命令。
+3. **首轮对话与右侧审阅**：先发送一条代码阅读或问题排查指令，在右侧独立工作台浏览文件树、只读预览、Git/SVN 改动或终端；熟悉交互后再按需切至 **`✋ 审批（Approval）`** 模式执行受控改动与全文内联逐块 Diff 审阅。
+
+## 安装渠道、可信来源与校验（Windows x64）
+
+- **官方可信来源**：请**仅**通过官方仓库获取源码或后续发布的预编译产物，切勿从第三方镜像或搬运站下载未校验文件：
+  - 官方仓库：[https://github.com/weiweimhy/patchbay](https://github.com/weiweimhy/patchbay)
+  - 官方发布页（`v0.1.0` 正式发布后上架）：[https://github.com/weiweimhy/patchbay/releases](https://github.com/weiweimhy/patchbay/releases)
+- **计划发布的 Windows x64 双包产物**（当前 `v0.1.0` 待发布；正式上架前请参见下方「源码开发与本地打包」）：
+  - **安装包（NSIS）**：`Patchbay-0.1.0-win-x64-setup.exe`（支持自定义安装路径，卸载默认保留 `%APPDATA%\patchbay\` 下的历史配置与 Token 账本）
+  - **免安装便携版（Portable）**：`Patchbay-0.1.0-win-x64-portable.exe`（数据同样隔离在 `%APPDATA%\patchbay\`，不污染业务目录）
+- **双包 SHA-256 校验**：正式发布后，下载产物时请务必将所下载的 NSIS 安装包与/或 Portable 便携版与同版本官方 `SHA256SUMS.txt` 逐字符核对一致：
+
+```powershell
+# 核对 NSIS 安装包与 Portable 便携版的 SHA-256（如仅下载其一，仅保留对应文件名即可）
+Get-FileHash -Algorithm SHA256 .\Patchbay-0.1.0-win-x64-setup.exe, .\Patchbay-0.1.0-win-x64-portable.exe
+Get-Content .\SHA256SUMS.txt
+```
+
+- **未签名二进制风险与 Windows SmartScreen 说明**：
+  - `v0.1.0` 开源首版尚未配备商业代码签名证书，操作系统无法通过商业发布者证书链验证二进制身份，首次运行时 **Windows SmartScreen** 或安全软件可能发出未签名拦截警告。
+  - **请勿盲目忽略或绕过系统安全警告**。除坚持仅从官方 GitHub Releases 下载并核对 `SHA256SUMS.txt` 外，如果你的安全策略或使用环境不接受未签名可执行文件，请直接审查本仓库源码并在本地自行构建（`npm ci` 后执行 `npm run dev` 或 `npm run dist:win`）。
+
+## 数据流与隐私边界
+
+- **本地数据隔离与零业务仓污染**：会话历史、Diff 基线快照、跨 Agent 交接包、软删回收区（`trash/`）与 SQLite 账本（`usage_records`）全部隔离在本机 `%APPDATA%\patchbay\`，**不向用户业务代码仓库写入任何临时文件**。
+- **零内置遥测**：Patchbay 自身不收集用户源码、对话或 Token 数据，无内置云端统计与遥测上传；**Patchbay Doctor** 诊断输出经过脱敏，分享前仍请检查输出。
+- **外部通信透明说明**：
+  - **模型对话与上下文**：由你本机已登录的外部 CLI（`agy` / `codex`）按其各自的本机账号配置与上游服务商（Google / OpenAI）隐私条款发送至对应服务端；
+  - **插件栏（Global Plugin Dock）**：仅在你主动固定第三方网页插件时，由硬沙箱独立分区的 `<webview>` 与对应网页服务方通信；
+  - **远端安全网关**：默认关闭，仅在你显式启用并自行配置私网或隧道时监听访问。
+- 完整安全边界、只读锁纵深防御与漏洞私密上报方式见 [SECURITY.md](SECURITY.md)。
+
+## 移动端与远程访问状态（Beta — 当前不推荐启用）
+
+> **实验性警告**：远端安全网关与移动端 PWA 目前仍为 **Beta** 状态。截至当前，**移动端真机配对、私网隧道端到端连通与设备吊销演练（`M-P4.3b` / `M-P5.2` / `M-P6.2`）尚未完成实机核验**（详见 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)）。
+>
+> **当前不推荐在日常工作或含敏感代码的环境中启用该功能**，且切勿直接暴露至公网；仅建议开发者在受控本地/私网测试环境中按需试验。
+
+## 四区界面架构
+
+```text
++--------------------+------------------------------------------+------------------------------------+----+
+| [跨项目活跃/Pin看板] | [引擎:AGY|模型|思考档] [Context 15.8k/1M] | [Diff:a.ts][Diff:b.cs][VCS][终端]  | 固 |
+| ● [游戏客户端] 修UI  | [Token: ↑15k ↓38 | 缓存62%] [导出MD]     | ---------------------------------- | 定 |
+| ⏳ [后端API] 审PR   | ---------------------------------------- | a.ts  [✓全部接受] [↩全部回撤] [Undo]| 插 |
+| ------------------ |           对话与编排主画布                |  41   const x = 1;                 | 件 |
+| [项目树-单层固定序]  |   (中文路径Markdown链接拦截 → 右侧打开)   |  42 - const y = oldCall();         | 栏 |
+| ▾ [工作业务]         |                                          |  42 + const y = newCall(); [✓][↩]  |    |
+|   ▸ 游戏客户端 [SVN] | ---------------------------------------- |                                    | [P1]|
+|   ▸ 后端API [Git]   | [🔒只读 | ✋审批 | ⚡自动] [编排模板 ▾]     |  (无会话时亦可独立浏览文件/VCS/终端) | [P2]|
++--------------------+------------------------------------------+------------------------------------+----+
+```
 
 ## 核心特性
 
@@ -26,23 +87,8 @@
 - **长程运行守护、配额观测与数据维护**：
   - 支持运行中关窗保护与系统托盘最小化、失焦 OS 原生通知、看门狗卡死检测、Workflow 预算熔断、免会话双引擎配额查询与 `≤ 20%` 低水位预警；
   - `usage_records` 永久落库 SQLite 并提供多维可视化报表与 CSV/JSON 导出，配套双阈值自动上下文压缩、分级 TTL 清理、`.patchbay-backup.json.gz` 备份/安全还原、本机 CLI 历史扫描导入、零凭证 Patchbay Doctor 自检面板及全工作台外部 IDE（VS Code / Antigravity IDE / Rider / 自定义）`file:line:col` 直达。
-- **远端安全网关与移动端 PWA（Beta）**：
-  - 支持本地安全网关、配对码鉴权、设备吊销、远端只读/强审批/强杀 Force Stop、防休眠守护（`PowerAwakeGuard`）与轻量移动端 PWA 伴侣页（通过私网/隧道按需接入）。
-
-## 四区界面架构
-
-```text
-+--------------------+------------------------------------------+------------------------------------+----+
-| [跨项目活跃/Pin看板] | [引擎:AGY|模型|思考档] [Context 15.8k/1M] | [Diff:a.ts][Diff:b.cs][VCS][终端]  | 固 |
-| ● [游戏客户端] 修UI  | [Token: ↑15k ↓38 | 缓存62%] [导出MD]     | ---------------------------------- | 定 |
-| ⏳ [后端API] 审PR   | ---------------------------------------- | a.ts  [✓全部接受] [↩全部回撤] [Undo]| 插 |
-| ------------------ |           对话与编排主画布                |  41   const x = 1;                 | 件 |
-| [项目树-单层固定序]  |   (中文路径Markdown链接拦截 → 右侧打开)   |  42 - const y = oldCall();         | 栏 |
-| ▾ [工作业务]         |                                          |  42 + const y = newCall(); [✓][↩]  |    |
-|   ▸ 游戏客户端 [SVN] | ---------------------------------------- |                                    | [P1]|
-|   ▸ 后端API [Git]   | [🔒只读 | ✋审批 | ⚡自动] [编排模板 ▾]     |  (无会话时亦可独立浏览文件/VCS/终端) | [P2]|
-+--------------------+------------------------------------------+------------------------------------+----+
-```
+- **远端安全网关与移动端 PWA（Beta，真机配对与吊销尚未核验，当前不推荐启用）**：
+  - 实现本地安全网关、配对码鉴权、设备吊销、远端只读/强审批/强杀 Force Stop、防休眠守护（`PowerAwakeGuard`）与轻量移动端 PWA 伴侣页（默认关闭，仅建议受控测试环境通过私网/隧道评估）。
 
 ## 前置依赖（Windows）
 
@@ -55,36 +101,19 @@
 
 首次启动应用时将弹出**环境首启向导**，自动探测以上工具就绪状态并引导完成默认引擎、SVN 路径与外部 IDE 快捷配置；后续也可在设置页随时打开 **Patchbay Doctor** 执行一键脱敏环境自检。
 
-## 安装与校验（Release 产物）
-
-从 GitHub Releases 下载 Windows x64 产物：
-
-- **安装包（NSIS）**：`Patchbay-0.1.0-win-x64-setup.exe`（支持自定义安装路径，卸载默认保留 `%APPDATA%\patchbay\` 下的历史配置与 Token 账本）
-- **免安装便携版（Portable）**：`Patchbay-0.1.0-win-x64-portable.exe`（数据同样隔离在 `%APPDATA%\patchbay\`，不污染业务目录）
-
-下载后建议核对 `SHA256SUMS.txt`：
-
-```powershell
-Get-FileHash -Algorithm SHA256 .\Patchbay-0.1.0-win-x64-setup.exe
-Get-Content .\SHA256SUMS.txt
-```
-
-> **平台与已知说明**：
-> - **Windows SmartScreen 说明**：`v0.1.0` 开源首版尚未配备商业代码签名证书。首次运行安装程序或便携版时，Windows SmartScreen 可能会提示「Windows 已保护你的电脑」；核对 `SHA256SUMS.txt` 一致后点击「更多信息 → 仍要运行」即可。
-> - **目标平台**：当前首版以 **Windows 10/11 x64** 为主目标平台并经完整打包验证；远程安全网关与移动端 PWA 标注为 **Beta**。
-
 ## 源码开发与本地打包
 
-需要 **Node.js 24+**（匹配 Electron 45 运行时 ABI）与 npm：
+推荐使用与 CI 一致的 **Node.js 24** 和 npm。Windows 打包与门禁测试需要 PowerShell 7.2+（`pwsh`）。
 
 ```powershell
 # 1. 安装依赖
-npm install
+npm ci
 
 # 2. 启动 Electron 开发模式
 npm run dev
 
 # 3. 类型检查、单元测试与生产构建
+npm run lint
 npm run typecheck
 npm run test:run
 npm run build
@@ -92,7 +121,8 @@ npm run build
 # 4. 生成 Windows 解压态冒烟目录 / NSIS + Portable 安装包与校验和
 npm run pack:dir
 npm run dist:win
-npm run checksums:win
+npm run checksums:win:verify
+node scripts/smoke-packaged-win.cjs
 ```
 
 常用维护脚本：
@@ -113,13 +143,15 @@ npm run checksums:win
 
 | 文档 | 说明 |
 |---|---|
+| [README.en.md](README.en.md) | 英文简洁快速开始（English Quickstart） |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南、开发规范、提交格式与核心架构红线 |
 | [SECURITY.md](SECURITY.md) | 安全边界、沙箱策略与漏洞私密上报流程 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [AGENTS.md](AGENTS.md) | 面向 AI 协作的项目基座、系统不变量与实测避坑指南 |
 | [docs/Roadmap.md](docs/Roadmap.md) | 统筹薄索引与活跃阶段推进队列（归档/实机核验/痛点对照/远期 Backlog 细分于 `docs/roadmap/`） |
+| [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md) | 桌面端已签收项与移动端真机待核验清单 |
 | [docs/architecture.md](docs/architecture.md) | 全局架构契约（四区布局、Adapter、Diff 状态机、VCS、缓存/TTL、SQLite Schema） |
-| [docs/specs/](docs/specs/01-背景与需求边界.md) | 立项需求边界、CLI 协议 PoC 与各阶段施工图（`docs/handoff/` 与 `docs/reviews/` 为各阶段开发与全仓审查过程归档） |
+| [docs/specs/01-背景与需求边界.md](docs/specs/01-背景与需求边界.md) | 立项需求边界、CLI 协议 PoC 与各阶段施工图（`docs/handoff/` 与 `docs/reviews/` 为各阶段开发与全仓审查过程归档） |
 
 ## 许可证
 
