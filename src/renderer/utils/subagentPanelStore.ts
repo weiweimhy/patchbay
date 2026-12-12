@@ -9,6 +9,22 @@ export const SUBAGENT_PANEL_DEFAULT_WIDTH = 420
 
 const SUBAGENT_PANEL_WIDTH_STORAGE_KEY = 'patchbay.subagentPanel.width.v1'
 const ACTIVITY_POPOVER_PINNED_STORAGE_KEY = 'patchbay.activityPopover.pinned.v1'
+const ACTIVITY_SECTIONS_COLLAPSED_STORAGE_KEY = 'patchbay.activitySections.collapsed.v1'
+
+export type RightActivitySectionKey =
+  | 'hubSubagents'
+  | 'hubBackgroundTasks'
+  | 'activitySubagents'
+  | 'activityBackgroundTasks'
+
+export type RightActivityCollapsedSections = Record<RightActivitySectionKey, boolean>
+
+const DEFAULT_COLLAPSED_SECTIONS: RightActivityCollapsedSections = {
+  hubSubagents: false,
+  hubBackgroundTasks: false,
+  activitySubagents: false,
+  activityBackgroundTasks: false
+}
 
 export type ActivitySelectionTarget =
   | { kind: 'subagent'; id: string }
@@ -58,6 +74,36 @@ function saveStoredPopoverPinned(storage: StorageLike | null, pinned: boolean): 
   if (!storage) return
   try {
     storage.setItem(ACTIVITY_POPOVER_PINNED_STORAGE_KEY, pinned ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadStoredCollapsedSections(storage: StorageLike | null): RightActivityCollapsedSections {
+  if (!storage) return { ...DEFAULT_COLLAPSED_SECTIONS }
+  try {
+    const raw = storage.getItem(ACTIVITY_SECTIONS_COLLAPSED_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_COLLAPSED_SECTIONS }
+    const parsed = JSON.parse(raw) as Partial<Record<RightActivitySectionKey, unknown>> | null
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_COLLAPSED_SECTIONS }
+    return {
+      hubSubagents: parsed.hubSubagents === true,
+      hubBackgroundTasks: parsed.hubBackgroundTasks === true,
+      activitySubagents: parsed.activitySubagents === true,
+      activityBackgroundTasks: parsed.activityBackgroundTasks === true
+    }
+  } catch {
+    return { ...DEFAULT_COLLAPSED_SECTIONS }
+  }
+}
+
+function saveStoredCollapsedSections(
+  storage: StorageLike | null,
+  sections: RightActivityCollapsedSections
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(ACTIVITY_SECTIONS_COLLAPSED_STORAGE_KEY, JSON.stringify(sections))
   } catch {
     // ignore storage errors
   }
@@ -158,11 +204,14 @@ function defaultSessionPanelState(): SessionSubagentPanelState {
 export interface SubagentPanelStoreState {
   width: number
   popoverPinned: boolean
+  collapsedSections: RightActivityCollapsedSections
   pendingToolJump: PendingToolJumpRequest | null
   bySession: Record<string, SessionSubagentPanelState>
   setWidth: (width: number, persist?: boolean) => void
   setPopoverPinned: (pinned: boolean) => void
   togglePopoverPinned: () => boolean
+  setSectionCollapsed: (section: RightActivitySectionKey, collapsed: boolean) => void
+  toggleSectionCollapsed: (section: RightActivitySectionKey) => boolean
   openPanel: (
     sessionId: string,
     opts?: { subagentId?: string | null; callId?: string | null }
@@ -190,6 +239,7 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
   return create<SubagentPanelStoreState>((set, get) => ({
     width: loadStoredPanelWidth(storage),
     popoverPinned: loadStoredPopoverPinned(storage),
+    collapsedSections: loadStoredCollapsedSections(storage),
     pendingToolJump: null,
     bySession: {},
 
@@ -209,6 +259,20 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
       saveStoredPopoverPinned(storage, next)
       set({ popoverPinned: next })
       return next
+    },
+
+    setSectionCollapsed: (section, collapsed) => {
+      const prev = get().collapsedSections
+      if (prev[section] === collapsed) return
+      const next: RightActivityCollapsedSections = { ...prev, [section]: collapsed }
+      saveStoredCollapsedSections(storage, next)
+      set({ collapsedSections: next })
+    },
+
+    toggleSectionCollapsed: (section) => {
+      const nextValue = !get().collapsedSections[section]
+      get().setSectionCollapsed(section, nextValue)
+      return nextValue
     },
 
     openPanel: (sessionId, opts) => {

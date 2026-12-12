@@ -1,6 +1,17 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { EventEnvelope } from '@shared/events'
-import type { ChatMessage, ChatToolCallItem, FileContentResult, FileDiffView, TerminalTabInfo, VcsKind } from '@shared/types'
+import type {
+  ChatMessage,
+  ChatToolCallItem,
+  FileContentResult,
+  FileDiffView,
+  Project,
+  Session,
+  TerminalTabInfo,
+  VcsKind
+} from '@shared/types'
 import {
   deriveSessionBackgroundTasks,
   filterVisibleBackgroundTasks,
@@ -342,6 +353,168 @@ describe('subagentPanelStore activity targets, popover pin, and cross-pane jump 
 
     store.getState().clearToolCallJump(jump?.nonce)
     expect(store.getState().pendingToolJump).toBeNull()
+  })
+
+  it('persists independent collapse states for right-workbench subagent and background task sections and recovers from corrupted storage', () => {
+    const storage = makeMemoryStorage()
+    const store = createSubagentPanelStore(storage)
+
+    expect(store.getState().collapsedSections).toEqual({
+      hubSubagents: false,
+      hubBackgroundTasks: false,
+      activitySubagents: false,
+      activityBackgroundTasks: false
+    })
+
+    expect(store.getState().toggleSectionCollapsed('hubSubagents')).toBe(true)
+    expect(store.getState().toggleSectionCollapsed('activityBackgroundTasks')).toBe(true)
+    store.getState().setSectionCollapsed('hubBackgroundTasks', true)
+
+    const reloaded = createSubagentPanelStore(storage)
+    expect(reloaded.getState().collapsedSections).toEqual({
+      hubSubagents: true,
+      hubBackgroundTasks: true,
+      activitySubagents: false,
+      activityBackgroundTasks: true
+    })
+
+    // Corrupted JSON falls back cleanly to expanded defaults
+    storage.setItem('patchbay.activitySections.collapsed.v1', '{not-json')
+    const recovered = createSubagentPanelStore(storage)
+    expect(recovered.getState().collapsedSections).toEqual({
+      hubSubagents: false,
+      hubBackgroundTasks: false,
+      activitySubagents: false,
+      activityBackgroundTasks: false
+    })
+  })
+})
+
+describe('Right workbench collapsible subagent and background task sections', () => {
+  it('wires both WorkbenchHubView and WorkbenchActivityView subagent and background task groups as collapsible buttons with chevron indicators', async () => {
+    const repoRoot = path.resolve(__dirname, '..')
+    const hubSrc = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/WorkbenchHubView.tsx'),
+      'utf8'
+    )
+    const activitySrc = fs.readFileSync(
+      path.join(repoRoot, 'src/renderer/components/WorkbenchActivityView.tsx'),
+      'utf8'
+    )
+
+    // Hub view wires independent collapse toggles & aria-expanded for both sections
+    expect(hubSrc).toContain("toggleSectionCollapsed('hubSubagents')")
+    expect(hubSrc).toContain("toggleSectionCollapsed('hubBackgroundTasks')")
+    expect(hubSrc).toContain('aria-expanded={!subagentsCollapsed}')
+    expect(hubSrc).toContain('aria-expanded={!backgroundTasksCollapsed}')
+    expect(hubSrc).toContain('{!subagentsCollapsed && (')
+    expect(hubSrc).toContain('{!backgroundTasksCollapsed && (')
+
+    // Activity view wires independent collapse toggles & aria-expanded for both rail groups
+    expect(activitySrc).toContain("toggleSectionCollapsed('activitySubagents')")
+    expect(activitySrc).toContain("toggleSectionCollapsed('activityBackgroundTasks')")
+    expect(activitySrc).toContain('aria-expanded={!subagentsCollapsed}')
+    expect(activitySrc).toContain('aria-expanded={!backgroundTasksCollapsed}')
+
+    // Render smoke test via dynamic imports (keeps tsconfig.node.json free of DOM/React ambient types)
+    const reactMod = 'react'
+    const reactDomServerMod = 'react-dom/server'
+    const React = (await import(reactMod)) as {
+      createElement: (comp: unknown, props: Record<string, unknown>) => unknown
+    }
+    const { renderToStaticMarkup } = (await import(reactDomServerMod)) as {
+      renderToStaticMarkup: (element: unknown) => string
+    }
+    const { WorkbenchHubView } = await vi.importActual<{
+      WorkbenchHubView: unknown
+    }>('../src/renderer/components/WorkbenchHubView')
+    const { WorkbenchActivityView } = await vi.importActual<{
+      WorkbenchActivityView: unknown
+    }>('../src/renderer/components/WorkbenchActivityView')
+
+    const project: Project = {
+      id: 'proj-collapse',
+      groupId: null,
+      name: 'Patchbay',
+      rootPath: 'D:\\WorkSapce\\apps\\patchbay',
+      vcsType: 'git',
+      sortOrder: 0,
+      defaultEngine: 'agy',
+      defaultModel: null,
+      defaultMode: null,
+      createdAt: 1000
+    }
+    const session: Session = {
+      id: 'session-collapse-test',
+      projectId: project.id,
+      groupId: null,
+      title: 'Collapse Test Session',
+      engine: 'agy',
+      externalSessionId: null,
+      model: null,
+      mode: 'auto',
+      status: 'running',
+      unread: false,
+      pinned: false,
+      neverExpire: false,
+      sortOrder: 0,
+      tags: [],
+      lastActiveAt: 2000,
+      archivedAt: null,
+      createdAt: 1000,
+      parentSessionId: null,
+      handoffPath: null
+    }
+    const terminals: TerminalTabInfo[] = [
+      {
+        terminalId: 'term-1',
+        projectId: project.id,
+        title: 'Dev Server Terminal',
+        cwd: project.rootPath,
+        shell: 'pwsh.exe',
+        alive: true,
+        createdAt: 1000
+      }
+    ]
+
+    const hubHtml = renderToStaticMarkup(
+      React.createElement(WorkbenchHubView, {
+        project,
+        scopedSession: session,
+        sessionDiffs: [],
+        vcsKind: 'git',
+        vcsBranch: 'main',
+        vcsStatus: [],
+        pendingReviewCommentCount: 0,
+        terminals,
+        terminalTitleOverrides: {},
+        terminalExitCodes: {},
+        enabledPluginCount: 0,
+        showDetachedPopout: false,
+        onOpenReview: () => {},
+        onOpenFiles: () => {},
+        onOpenVcs: () => {},
+        onOpenTerminal: () => {},
+        onOpenPlugins: () => {},
+        onOpenActivity: () => {},
+        onOpenFilePreview: () => {},
+        onOpenFileDiff: () => {},
+        onOpenDetachedPopout: () => {},
+        onRefreshWorkspace: () => {}
+      })
+    )
+    expect(hubHtml).toContain('class="workbench-hub-section-header"')
+    expect(hubHtml).toContain('aria-expanded="true"')
+    expect(hubHtml).toContain('fold-chevron open')
+    expect(hubHtml).toContain('Dev Server Terminal')
+
+    const activityHtml = renderToStaticMarkup(
+      React.createElement(WorkbenchActivityView, {
+        scopedSession: session,
+        onBackToHub: () => {}
+      })
+    )
+    expect(activityHtml).toContain('data-testid="workbench-activity-view"')
   })
 })
 

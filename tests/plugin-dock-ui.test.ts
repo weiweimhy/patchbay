@@ -489,6 +489,11 @@ describe('P2.3b GlobalPluginDock Settings, Helpers & Persistent Lifecycle', () =
     expect(hubSource).not.toContain('getSessionSubagents')
     expect(appSource).toContain('<SessionSubagentPoller />')
 
+    // Hub background tasks only track current-session agent tasks and project terminals, never sibling sessions
+    expect(hubSource).not.toContain('projectSessions')
+    expect(hubSource).not.toContain('onSelectSession')
+    expect(hubSource).not.toContain("kind: 'session'")
+
     // TitleBar & App.tsx align plugin toggle with RightWorkbench's selectedProjectId priority
     expect(titleBarSource).toContain(
       'const targetPluginProjectId = selectedProjectId ?? activeSession?.projectId ?? null'

@@ -968,11 +968,29 @@
 .workbench-activity-group-label {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 4px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-2);
   white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.workbench-activity-group-label:hover:not(:disabled) {
+  background: rgba(var(--ink-rgb), 0.06);
+  border-color: transparent;
+  color: var(--text-0);
+}
+
+.workbench-activity-group.is-collapsed .workbench-activity-group-label {
+  border-color: var(--border-subtle);
+  background: var(--bg-1);
 }
 
 .workbench-activity-group-items {
@@ -1280,7 +1298,17 @@
   }
 
   .workbench-activity-group-label {
-    padding: 0 4px;
+    width: 100%;
+    padding: 4px 6px;
+  }
+
+  .workbench-activity-group.is-collapsed .workbench-activity-group-label {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .workbench-activity-group.is-collapsed .workbench-activity-group-label:hover:not(:disabled) {
+    background: rgba(var(--ink-rgb), 0.06);
   }
 
   .workbench-activity-group-items {
@@ -2191,8 +2219,27 @@
 .workbench-hub-section-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 6px 2px;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.workbench-hub-section-header:hover:not(:disabled) {
+  background: rgba(var(--ink-rgb), 0.055);
+  border-color: transparent;
+  color: var(--text-0);
+}
+
+.workbench-hub-section-header:hover .workbench-hub-section-title {
+  color: var(--text-0);
 }
 
 .workbench-hub-section-title {
@@ -2214,6 +2261,10 @@
   color: var(--text-1);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+}
+
+.workbench-hub-section-badge.is-muted {
+  opacity: 0.72;
 }
 
 .workbench-hub-section-list {

@@ -456,6 +456,11 @@ export const WorkbenchActivityView: React.FC<WorkbenchActivityViewProps> = ({
   const panelState = useSubagentPanelStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const selectActivityTarget = useSubagentPanelStore((s) => s.selectActivityTarget)
   const requestToolCallJump = useSubagentPanelStore((s) => s.requestToolCallJump)
+  const subagentsCollapsed = useSubagentPanelStore((s) => s.collapsedSections.activitySubagents)
+  const backgroundTasksCollapsed = useSubagentPanelStore(
+    (s) => s.collapsedSections.activityBackgroundTasks
+  )
+  const toggleSectionCollapsed = useSubagentPanelStore((s) => s.toggleSectionCollapsed)
 
   const backgroundTasks = useVisibleBackgroundTasks(sessionId)
   const snapshot = panelState?.snapshot ?? null
@@ -675,92 +680,126 @@ export const WorkbenchActivityView: React.FC<WorkbenchActivityViewProps> = ({
             </button>
           </div>
 
-          <div className="workbench-activity-rail-scroll" role="tablist" aria-label="监控对象列表">
+          <div className="workbench-activity-rail-scroll" aria-label="监控对象列表">
             {subagents.length > 0 && (
-              <div className="workbench-activity-group">
-                <div className="workbench-activity-group-label">
+              <div className={`workbench-activity-group${subagentsCollapsed ? ' is-collapsed' : ''}`}>
+                <button
+                  type="button"
+                  className="workbench-activity-group-label"
+                  aria-expanded={!subagentsCollapsed}
+                  title={subagentsCollapsed ? '展开子 Agent 列表' : '收起子 Agent 列表'}
+                  onClick={() => toggleSectionCollapsed('activitySubagents')}
+                >
+                  <ChevronRight
+                    size={11}
+                    className={`fold-chevron${subagentsCollapsed ? '' : ' open'}`}
+                  />
                   <Bot size={11} />
                   <span>子 Agent ({subagents.length})</span>
-                </div>
-                <div className="workbench-activity-group-items">
-                  {subagents.map((item) => {
-                    const isSelected =
-                      resolvedSelection?.kind === 'subagent' &&
-                      resolvedSelection.item.id === item.id
-                    const endTs =
-                      item.status === 'running' || item.status === 'starting'
-                        ? Math.max(nowTick, item.updatedAt)
-                        : item.completedAt ?? item.updatedAt
-                    const elapsed = formatDurationCompact(endTs - item.startedAt)
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isSelected}
-                        className={`workbench-activity-nav-item${isSelected ? ' is-selected' : ''} status-${item.status}`}
-                        title={item.currentActivity ? `${item.role} — ${item.currentActivity}` : item.role}
-                        onClick={() => handleSelectTarget({ kind: 'subagent', id: item.id })}
-                      >
-                        <SubagentStatusIcon status={item.status} size={13} />
-                        <div className="workbench-activity-nav-body">
-                          <div className="workbench-activity-nav-title ellipsis">{item.role}</div>
-                          <div className="workbench-activity-nav-meta">
-                            <span>{formatSubagentStatusLabel(item.status)}</span>
-                            <span>·</span>
-                            <span>{elapsed}</span>
-                            {item.toolCallCount > 0 && (
-                              <>
-                                <span>·</span>
-                                <span>{item.toolCallCount} 工具</span>
-                              </>
-                            )}
+                </button>
+                {!subagentsCollapsed && (
+                  <div
+                    className="workbench-activity-group-items"
+                    role="tablist"
+                    aria-label="子 Agent 列表"
+                  >
+                    {subagents.map((item) => {
+                      const isSelected =
+                        resolvedSelection?.kind === 'subagent' &&
+                        resolvedSelection.item.id === item.id
+                      const endTs =
+                        item.status === 'running' || item.status === 'starting'
+                          ? Math.max(nowTick, item.updatedAt)
+                          : item.completedAt ?? item.updatedAt
+                      const elapsed = formatDurationCompact(endTs - item.startedAt)
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          className={`workbench-activity-nav-item${isSelected ? ' is-selected' : ''} status-${item.status}`}
+                          title={item.currentActivity ? `${item.role} — ${item.currentActivity}` : item.role}
+                          onClick={() => handleSelectTarget({ kind: 'subagent', id: item.id })}
+                        >
+                          <SubagentStatusIcon status={item.status} size={13} />
+                          <div className="workbench-activity-nav-body">
+                            <div className="workbench-activity-nav-title ellipsis">{item.role}</div>
+                            <div className="workbench-activity-nav-meta">
+                              <span>{formatSubagentStatusLabel(item.status)}</span>
+                              <span>·</span>
+                              <span>{elapsed}</span>
+                              {item.toolCallCount > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>{item.toolCallCount} 工具</span>
+                                </>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
             {backgroundTasks.length > 0 && (
-              <div className="workbench-activity-group">
-                <div className="workbench-activity-group-label">
+              <div
+                className={`workbench-activity-group${backgroundTasksCollapsed ? ' is-collapsed' : ''}`}
+              >
+                <button
+                  type="button"
+                  className="workbench-activity-group-label"
+                  aria-expanded={!backgroundTasksCollapsed}
+                  title={backgroundTasksCollapsed ? '展开后台任务列表' : '收起后台任务列表'}
+                  onClick={() => toggleSectionCollapsed('activityBackgroundTasks')}
+                >
+                  <ChevronRight
+                    size={11}
+                    className={`fold-chevron${backgroundTasksCollapsed ? '' : ' open'}`}
+                  />
                   <Terminal size={11} />
                   <span>后台任务 ({backgroundTasks.length})</span>
-                </div>
-                <div className="workbench-activity-group-items">
-                  {backgroundTasks.map((task) => {
-                    const isSelected =
-                      resolvedSelection?.kind === 'task' && resolvedSelection.item.id === task.id
-                    const endTs = isBackgroundTaskActive(task.status)
-                      ? Math.max(nowTick, task.updatedAt)
-                      : task.completedAt ?? task.updatedAt
-                    const elapsed = formatDurationCompact(endTs - task.startedAt)
-                    return (
-                      <button
-                        key={task.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isSelected}
-                        className={`workbench-activity-nav-item${isSelected ? ' is-selected' : ''} status-${task.status}`}
-                        title={task.commandOrTarget ? `${task.title} — ${task.commandOrTarget}` : task.title}
-                        onClick={() => handleSelectTarget({ kind: 'task', id: task.id })}
-                      >
-                        <BackgroundTaskIcon kind={task.kind} status={task.status} size={13} />
-                        <div className="workbench-activity-nav-body">
-                          <div className="workbench-activity-nav-title ellipsis">{task.title}</div>
-                          <div className="workbench-activity-nav-meta">
-                            <span>{formatBackgroundTaskStatusLabel(task.status)}</span>
-                            <span>·</span>
-                            <span>{elapsed}</span>
+                </button>
+                {!backgroundTasksCollapsed && (
+                  <div
+                    className="workbench-activity-group-items"
+                    role="tablist"
+                    aria-label="后台任务列表"
+                  >
+                    {backgroundTasks.map((task) => {
+                      const isSelected =
+                        resolvedSelection?.kind === 'task' && resolvedSelection.item.id === task.id
+                      const endTs = isBackgroundTaskActive(task.status)
+                        ? Math.max(nowTick, task.updatedAt)
+                        : task.completedAt ?? task.updatedAt
+                      const elapsed = formatDurationCompact(endTs - task.startedAt)
+                      return (
+                        <button
+                          key={task.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          className={`workbench-activity-nav-item${isSelected ? ' is-selected' : ''} status-${task.status}`}
+                          title={task.commandOrTarget ? `${task.title} — ${task.commandOrTarget}` : task.title}
+                          onClick={() => handleSelectTarget({ kind: 'task', id: task.id })}
+                        >
+                          <BackgroundTaskIcon kind={task.kind} status={task.status} size={13} />
+                          <div className="workbench-activity-nav-body">
+                            <div className="workbench-activity-nav-title ellipsis">{task.title}</div>
+                            <div className="workbench-activity-nav-meta">
+                              <span>{formatBackgroundTaskStatusLabel(task.status)}</span>
+                              <span>·</span>
+                              <span>{elapsed}</span>
+                            </div>
                           </div>
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>

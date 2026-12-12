@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Bot,
   CheckCircle2,
   ChevronRight,
   ExternalLink,
@@ -47,7 +46,6 @@ import {
 export interface WorkbenchHubViewProps {
   project: Project
   scopedSession: Session | null
-  projectSessions: readonly Session[]
   sessionDiffs: readonly FileDiffSummary[]
   vcsKind: VcsKind
   vcsBranch: string | null
@@ -67,7 +65,6 @@ export interface WorkbenchHubViewProps {
   onOpenActivity: (target?: ActivitySelectionTarget) => void
   onOpenFilePreview: (relPath: string) => void
   onOpenFileDiff: (relPath: string) => void
-  onSelectSession: (sessionId: string) => void
   onOpenDetachedPopout: () => void
   onRefreshWorkspace: () => void
 }
@@ -102,19 +99,17 @@ function formatDurationShort(ms?: number): string {
 
 interface BackgroundTaskItem {
   id: string
-  kind: 'agent-task' | 'terminal' | 'session'
+  kind: 'agent-task' | 'terminal'
   title: string
   subtitle?: string
-  status: 'running' | 'waiting' | 'exited'
+  status: 'running' | 'exited'
   agentTask?: SessionBackgroundTask
   terminalId?: string
-  sessionId?: string
 }
 
 export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   project,
   scopedSession,
-  projectSessions,
   sessionDiffs,
   vcsKind,
   vcsBranch,
@@ -134,7 +129,6 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   onOpenActivity,
   onOpenFilePreview,
   onOpenFileDiff,
-  onSelectSession,
   onOpenDetachedPopout,
   onRefreshWorkspace
 }) => {
@@ -152,6 +146,11 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   const subagentState = useSubagentPanelStore((s) =>
     scopedSessionId ? s.bySession[scopedSessionId] ?? null : null
   )
+  const subagentsCollapsed = useSubagentPanelStore((s) => s.collapsedSections.hubSubagents)
+  const backgroundTasksCollapsed = useSubagentPanelStore(
+    (s) => s.collapsedSections.hubBackgroundTasks
+  )
+  const toggleSectionCollapsed = useSubagentPanelStore((s) => s.toggleSectionCollapsed)
   const sessionBackgroundTasks = useVisibleBackgroundTasks(
     !isDetachedWindow ? scopedSessionId : null
   )
@@ -262,31 +261,13 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
       else exited.push(item)
     }
 
-    if (!isDetachedWindow) {
-      for (const sess of projectSessions) {
-        if (sess.id === scopedSessionId) continue
-        if (sess.status !== 'running' && sess.status !== 'waiting-approval') continue
-        active.push({
-          id: `sess:${sess.id}`,
-          kind: 'session',
-          title: sess.title || '未命名会话',
-          subtitle: `${sess.engine === 'agy' ? 'AGY' : 'Codex'} · ${
-            sess.status === 'waiting-approval' ? '等待审批' : '运行中'
-          }`,
-          status: sess.status === 'waiting-approval' ? 'waiting' : 'running',
-          sessionId: sess.id
-        })
-      }
-    }
     return { activeBackgroundTasks: active, exitedTerminalTasks: exited }
   }, [
     isDetachedWindow,
     sessionBackgroundTasks,
     terminals,
     terminalExitCodes,
-    terminalTitleOverrides,
-    projectSessions,
-    scopedSessionId
+    terminalTitleOverrides
   ])
 
   const filteredDiffMatches = useMemo(() => {
@@ -596,149 +577,178 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
 
             {/* Dynamic Section 1: Subagents (opens directly in RightWorkbench Activity View) */}
             {!isDetachedWindow && subagents.length > 0 && (
-              <section className="workbench-hub-section" aria-label="子 Agent 列表">
-                <div className="workbench-hub-section-header">
+              <section
+                className={`workbench-hub-section${subagentsCollapsed ? ' is-collapsed' : ''}`}
+                aria-label="子 Agent 列表"
+              >
+                <button
+                  type="button"
+                  className="workbench-hub-section-header"
+                  aria-expanded={!subagentsCollapsed}
+                  title={subagentsCollapsed ? '展开子 Agent 列表' : '收起子 Agent 列表'}
+                  onClick={() => toggleSectionCollapsed('hubSubagents')}
+                >
+                  <ChevronRight
+                    size={13}
+                    className={`fold-chevron${subagentsCollapsed ? '' : ' open'}`}
+                  />
                   <span className="workbench-hub-section-title">子 Agent</span>
                   <span className="workbench-hub-section-badge">{subagents.length}</span>
-                </div>
-                <div className="workbench-hub-section-list">
-                  {visibleSubagents.map((item) => {
-                    const durationMs =
-                      item.startedAt > 0
-                        ? Math.max(
-                            0,
-                            (item.completedAt ?? item.updatedAt ?? item.startedAt) - item.startedAt
-                          )
-                        : 0
-                    const duration = formatDurationShort(durationMs)
-                    const label = item.role || item.promptPreview || item.id
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className="workbench-hub-item-row"
-                        title={item.promptPreview ? `${label} — ${item.promptPreview}` : label}
-                        onClick={() => onOpenActivity({ kind: 'subagent', id: item.id })}
-                      >
-                        {renderSubagentStatusIcon(item.status)}
-                        <span className="workbench-hub-item-title ellipsis">{label}</span>
-                        {duration && <span className="workbench-hub-item-meta">{duration}</span>}
-                      </button>
-                    )
-                  })}
-                  {subagents.length > HUB_LIST_PREVIEW_LIMIT && (
-                    <button
-                      type="button"
-                      className="workbench-hub-see-all"
-                      onClick={() => onOpenActivity()}
-                    >
-                      查看全部 ({subagents.length})
-                    </button>
-                  )}
-                </div>
-              </section>
-            )}
-
-            {/* Dynamic Section 2: Background Tasks (Session Agent Tasks + Active Terminals + Parallel Running Sessions) */}
-            {(activeBackgroundTasks.length > 0 || exitedTerminalTasks.length > 0) && (
-              <section className="workbench-hub-section" aria-label="后台任务列表">
-                <div className="workbench-hub-section-header">
-                  <span className="workbench-hub-section-title">后台任务</span>
-                  {activeBackgroundTasks.length > 0 && (
-                    <span className="workbench-hub-section-badge">
-                      {activeBackgroundTasks.length}
-                    </span>
-                  )}
-                </div>
-                <div className="workbench-hub-section-list">
-                  {visibleBackground.map((task) => (
-                    <button
-                      key={task.id}
-                      type="button"
-                      className="workbench-hub-item-row"
-                      title={task.subtitle ? `${task.title} (${task.subtitle})` : task.title}
-                      onClick={() => {
-                        if (task.kind === 'agent-task' && task.agentTask) {
-                          onOpenActivity({ kind: 'task', id: task.agentTask.id })
-                        } else if (task.kind === 'terminal' && task.terminalId) {
-                          onOpenTerminal(task.terminalId)
-                        } else if (task.kind === 'session' && task.sessionId) {
-                          onSelectSession(task.sessionId)
-                        }
-                      }}
-                    >
-                      {task.kind === 'agent-task' && task.agentTask ? (
-                        <BackgroundTaskIcon
-                          kind={task.agentTask.kind}
-                          status={task.agentTask.status}
-                          size={14}
-                        />
-                      ) : task.kind === 'terminal' ? (
-                        <Terminal
-                          size={14}
-                          className={`workbench-hub-status-icon ${
-                            task.status === 'running' ? 'is-running' : 'is-idle'
-                          }`}
-                        />
-                      ) : (
-                        <Bot
-                          size={14}
-                          className={`workbench-hub-status-icon ${
-                            task.status === 'waiting' ? 'is-warn' : 'is-running'
-                          }`}
-                        />
-                      )}
-                      <span className="workbench-hub-item-title ellipsis">{task.title}</span>
-                      {task.subtitle && (
-                        <span className="workbench-hub-item-meta">{task.subtitle}</span>
-                      )}
-                    </button>
-                  ))}
-
-                  {activeBackgroundTasks.length > HUB_LIST_PREVIEW_LIMIT && (
-                    <button
-                      type="button"
-                      className="workbench-hub-see-all"
-                      onClick={() => setShowAllBackground((v) => !v)}
-                    >
-                      {showAllBackground
-                        ? '收起部分'
-                        : `展开全部 (${activeBackgroundTasks.length})`}
-                    </button>
-                  )}
-
-                  {exitedTerminalTasks.length > 0 && (
-                    <>
+                </button>
+                {!subagentsCollapsed && (
+                  <div className="workbench-hub-section-list">
+                    {visibleSubagents.map((item) => {
+                      const durationMs =
+                        item.startedAt > 0
+                          ? Math.max(
+                              0,
+                              (item.completedAt ?? item.updatedAt ?? item.startedAt) -
+                                item.startedAt
+                            )
+                          : 0
+                      const duration = formatDurationShort(durationMs)
+                      const label = item.role || item.promptPreview || item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="workbench-hub-item-row"
+                          title={item.promptPreview ? `${label} — ${item.promptPreview}` : label}
+                          onClick={() => onOpenActivity({ kind: 'subagent', id: item.id })}
+                        >
+                          {renderSubagentStatusIcon(item.status)}
+                          <span className="workbench-hub-item-title ellipsis">{label}</span>
+                          {duration && <span className="workbench-hub-item-meta">{duration}</span>}
+                        </button>
+                      )
+                    })}
+                    {subagents.length > HUB_LIST_PREVIEW_LIMIT && (
                       <button
                         type="button"
                         className="workbench-hub-see-all"
-                        onClick={() => setShowExitedTerminals((v) => !v)}
+                        onClick={() => onOpenActivity()}
                       >
-                        {showExitedTerminals
-                          ? `隐藏已退出终端 (${exitedTerminalTasks.length})`
-                          : `已退出终端 (${exitedTerminalTasks.length})`}
+                        查看全部 ({subagents.length})
                       </button>
-                      {showExitedTerminals &&
-                        exitedTerminalTasks.map((task) => (
-                          <button
-                            key={task.id}
-                            type="button"
-                            className="workbench-hub-item-row is-exited"
-                            title={task.subtitle ? `${task.title} (${task.subtitle})` : task.title}
-                            onClick={() => {
-                              if (task.terminalId) onOpenTerminal(task.terminalId)
-                            }}
-                          >
-                            <Terminal size={14} className="workbench-hub-status-icon is-idle" />
-                            <span className="workbench-hub-item-title ellipsis">{task.title}</span>
-                            {task.subtitle && (
-                              <span className="workbench-hub-item-meta">{task.subtitle}</span>
-                            )}
-                          </button>
-                        ))}
-                    </>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Dynamic Section 2: Background Tasks (Session Agent Tasks + Active Terminals) */}
+            {(activeBackgroundTasks.length > 0 || exitedTerminalTasks.length > 0) && (
+              <section
+                className={`workbench-hub-section${backgroundTasksCollapsed ? ' is-collapsed' : ''}`}
+                aria-label="后台任务列表"
+              >
+                <button
+                  type="button"
+                  className="workbench-hub-section-header"
+                  aria-expanded={!backgroundTasksCollapsed}
+                  title={backgroundTasksCollapsed ? '展开后台任务列表' : '收起后台任务列表'}
+                  onClick={() => toggleSectionCollapsed('hubBackgroundTasks')}
+                >
+                  <ChevronRight
+                    size={13}
+                    className={`fold-chevron${backgroundTasksCollapsed ? '' : ' open'}`}
+                  />
+                  <span className="workbench-hub-section-title">后台任务</span>
+                  {activeBackgroundTasks.length > 0 ? (
+                    <span className="workbench-hub-section-badge">
+                      {activeBackgroundTasks.length}
+                    </span>
+                  ) : (
+                    <span
+                      className="workbench-hub-section-badge is-muted"
+                      title={`${exitedTerminalTasks.length} 个已退出终端`}
+                    >
+                      {exitedTerminalTasks.length}
+                    </span>
                   )}
-                </div>
+                </button>
+                {!backgroundTasksCollapsed && (
+                  <div className="workbench-hub-section-list">
+                    {visibleBackground.map((task) => (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className="workbench-hub-item-row"
+                        title={task.subtitle ? `${task.title} (${task.subtitle})` : task.title}
+                        onClick={() => {
+                          if (task.kind === 'agent-task' && task.agentTask) {
+                            onOpenActivity({ kind: 'task', id: task.agentTask.id })
+                          } else if (task.kind === 'terminal' && task.terminalId) {
+                            onOpenTerminal(task.terminalId)
+                          }
+                        }}
+                      >
+                        {task.kind === 'agent-task' && task.agentTask ? (
+                          <BackgroundTaskIcon
+                            kind={task.agentTask.kind}
+                            status={task.agentTask.status}
+                            size={14}
+                          />
+                        ) : (
+                          <Terminal
+                            size={14}
+                            className={`workbench-hub-status-icon ${
+                              task.status === 'running' ? 'is-running' : 'is-idle'
+                            }`}
+                          />
+                        )}
+                        <span className="workbench-hub-item-title ellipsis">{task.title}</span>
+                        {task.subtitle && (
+                          <span className="workbench-hub-item-meta">{task.subtitle}</span>
+                        )}
+                      </button>
+                    ))}
+
+                    {activeBackgroundTasks.length > HUB_LIST_PREVIEW_LIMIT && (
+                      <button
+                        type="button"
+                        className="workbench-hub-see-all"
+                        onClick={() => setShowAllBackground((v) => !v)}
+                      >
+                        {showAllBackground
+                          ? '收起部分'
+                          : `展开全部 (${activeBackgroundTasks.length})`}
+                      </button>
+                    )}
+
+                    {exitedTerminalTasks.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="workbench-hub-see-all"
+                          onClick={() => setShowExitedTerminals((v) => !v)}
+                        >
+                          {showExitedTerminals
+                            ? `隐藏已退出终端 (${exitedTerminalTasks.length})`
+                            : `已退出终端 (${exitedTerminalTasks.length})`}
+                        </button>
+                        {showExitedTerminals &&
+                          exitedTerminalTasks.map((task) => (
+                            <button
+                              key={task.id}
+                              type="button"
+                              className="workbench-hub-item-row is-exited"
+                              title={task.subtitle ? `${task.title} (${task.subtitle})` : task.title}
+                              onClick={() => {
+                                if (task.terminalId) onOpenTerminal(task.terminalId)
+                              }}
+                            >
+                              <Terminal size={14} className="workbench-hub-status-icon is-idle" />
+                              <span className="workbench-hub-item-title ellipsis">{task.title}</span>
+                              {task.subtitle && (
+                                <span className="workbench-hub-item-meta">{task.subtitle}</span>
+                              )}
+                            </button>
+                          ))}
+                      </>
+                    )}
+                  </div>
+                )}
               </section>
             )}
           </>

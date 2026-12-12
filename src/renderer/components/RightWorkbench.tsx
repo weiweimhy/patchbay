@@ -93,8 +93,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     selectedProjectId,
     activeSessionId,
     settings,
-    updateSettings,
-    selectSession
+    updateSettings
   } = useWorkspaceStore(
     useShallow((s) => ({
       projects: s.projects,
@@ -102,8 +101,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       selectedProjectId: s.selectedProjectId,
       activeSessionId: s.activeSessionId,
       settings: s.settings,
-      updateSettings: s.updateSettings,
-      selectSession: s.selectSession
+      updateSettings: s.updateSettings
     }))
   )
   const { enabledPluginCount, pluginDockCollapsed, setPluginDockCollapsed } = usePluginDockStore(
@@ -342,10 +340,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     activeTab?.kind === 'diff-hub' || activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
   const activeSectionId = isDiffSectionActive ? 'builtin:diff' : activeTab?.id ?? 'builtin:hub'
 
-  const projectSessions = useMemo(
-    () => (selectedProject ? sessions.filter((s) => s.projectId === selectedProject.id) : []),
-    [sessions, selectedProject]
-  )
   const scopedSession = useMemo(
     () =>
       projectScopedSessionId
@@ -636,7 +630,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           key={selectedProject.id}
           project={selectedProject}
           scopedSession={scopedSession}
-          projectSessions={projectSessions}
           sessionDiffs={sessionDiffs}
           vcsKind={projectState?.vcsKind ?? selectedProject.vcsType}
           vcsBranch={projectState?.vcsBranch ?? null}
@@ -666,7 +659,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               source: projectScopedSessionId ? 'session' : 'vcs'
             })
           }
-          onSelectSession={(sessionId) => void selectSession(sessionId)}
           onOpenDetachedPopout={handleOpenDetachedWindow}
           onRefreshWorkspace={() => {
             void refreshDirectoryTree(selectedProject.id)
