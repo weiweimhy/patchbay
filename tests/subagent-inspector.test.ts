@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CodexAppServerAdapter } from '@core/adapters/codex/CodexAppServerAdapter'
 import type { JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
@@ -384,7 +384,8 @@ describe('SubagentInspectorService (Agy live transcript + security)', () => {
     })
 
     // Traversal target must never be read
-    const safeChild = snap.subagents.find((s) => s.id === 'safe-child-9999')!
+    const safeChild = snap.subagents.find((s) => s.id === 'safe-child-9999')
+    expect(safeChild).toBeDefined()
     expect(JSON.stringify(safeChild)).not.toContain('should-never-be-read')
 
     // When externalSessionId has no transcript yet, fallback card appears immediately
@@ -411,6 +412,154 @@ describe('SubagentInspectorService (Agy live transcript + security)', () => {
     expect(earlySnap.subagents[0]?.role).toBe('Early Researcher')
     expect(earlySnap.subagents[0]?.status).toBe('starting')
     expect(earlySnap.subagents[0]?.callId).toBe('tc-early-2')
+  })
+
+  it('reads Agy parent/child transcripts when agyBrainDir is accessed via an alias/8.3-style path while still blocking outside symlinks', async () => {
+    const realBrainDir = makeTempDir('patchbay-agy-real-brain-')
+    const aliasHostDir = makeTempDir('patchbay-agy-alias-host-')
+    const aliasBrainDir = path.join(aliasHostDir, 'RUNNER~1-brain')
+    fs.symlinkSync(realBrainDir, aliasBrainDir, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const outsideDir = makeTempDir('patchbay-agy-outside-link-')
+    const outsideTranscript = path.join(outsideDir, 'transcript.jsonl')
+    fs.writeFileSync(
+      outsideTranscript,
+      `${JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:02Z',
+        content: 'OUTSIDE_SECRET_LEAK'
+      })}\n`,
+      'utf8'
+    )
+
+    const parentId = 'parent-alias-1001'
+    const childId = 'child-alias-2002'
+    const escapedChildId = 'child-escape-3003'
+
+    const realChildLogPath = writeTranscript(realBrainDir, childId, [
+      {
+        step_index: 0,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:01Z',
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-10T10:00:01Z sender=${parentId} content=检查路径规范化\n</SYSTEM_MESSAGE>`
+      },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:02Z',
+        model: 'gemini-4-hydrogen-tiered-high',
+        input_tokens: 400,
+        cache_read_tokens: 100,
+        output_tokens: 50,
+        thinking: 'Checking canonical realpath boundary.',
+        tool_calls: [{ name: 'read_file', args: { Path: '"src/core/services/SubagentInspectorService.ts"' } }]
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:03Z',
+        content: 'Showing lines 1-20'
+      }
+    ])
+
+    // Create a junction inside brainDir pointing outside brainDir to verify containment still blocks it
+    const escapedLogsParent = path.join(realBrainDir, escapedChildId, '.system_generated')
+    fs.mkdirSync(escapedLogsParent, { recursive: true })
+    fs.symlinkSync(
+      outsideDir,
+      path.join(escapedLogsParent, 'logs'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
+
+    writeTranscript(realBrainDir, parentId, [
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:00Z',
+        tool_calls: [
+          {
+            name: 'invoke_subagent',
+            args: {
+              TypeName: '"research"',
+              Role: '"Alias Path Auditor"',
+              Model: '"flash"',
+              Prompt: '"检查路径规范化"'
+            }
+          },
+          {
+            name: 'invoke_subagent',
+            args: {
+              TypeName: '"research"',
+              Role: '"Escaped Junction"',
+              Model: '"flash"',
+              Prompt: '"越界测试"'
+            }
+          }
+        ]
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:01Z',
+        content: `Created the following subagent:\n${JSON.stringify({
+          conversationId: childId,
+          logAbsoluteUri: pathToFileURL(realChildLogPath).href
+        })}`
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:01Z',
+        content: `Created the following subagent:\n${JSON.stringify({
+          conversationId: escapedChildId,
+          logAbsoluteUri: pathToFileURL(
+            path.join(aliasBrainDir, escapedChildId, '.system_generated', 'logs', 'transcript.jsonl')
+          ).href
+        })}`
+      }
+    ])
+
+    const service = new SubagentInspectorService({
+      agyBrainDir: aliasBrainDir,
+      now: () => Date.parse('2026-12-10T10:00:10Z')
+    })
+
+    const snap = await service.inspectSessionSubagents({
+      sessionId: 'sess-alias',
+      engine: 'agy',
+      externalSessionId: parentId,
+      isSessionRunning: true,
+      sessionToolCalls: []
+    })
+
+    expect(snap.subagents).toHaveLength(2)
+    const auditor = snap.subagents.find((s) => s.id === childId)
+    expect(auditor).toBeDefined()
+    expect(auditor?.role).toBe('Alias Path Auditor')
+    expect(auditor?.model).toBe('gemini-4-hydrogen-tiered-high')
+    expect(auditor?.toolCallCount).toBe(1)
+    expect(auditor?.usage?.totalTokens).toBe(550)
+    expect(auditor?.entries.some((e) => e.kind === 'step' && e.thinking?.includes('canonical realpath'))).toBe(true)
+
+    const escaped = snap.subagents.find((s) => s.id === escapedChildId)
+    expect(escaped).toBeDefined()
+    expect(escaped?.toolCallCount).toBe(0)
+    expect(JSON.stringify(escaped)).not.toContain('OUTSIDE_SECRET_LEAK')
   })
 })
 
@@ -532,8 +681,13 @@ describe('CodexAppServerAdapter subagent tracking & child-thread isolation', () 
       turn: { id: 'sub-turn-1', status: 'completed' }
     })
 
-    // Allow stdout PassThrough flush
-    await new Promise((r) => setTimeout(r, 20))
+    // Wait deterministically for stdout PassThrough notifications to settle
+    await vi.waitFor(
+      () => {
+        expect(adapter.getTrackedSubagents('codex-sess-1')[0]?.status).toBe('completed')
+      },
+      { timeout: 2000 }
+    )
 
     // Main stream MUST NOT receive child text/thinking/command/turn.completed
     expect(mainEvents.some((e) => e.type === 'text.delta')).toBe(false)

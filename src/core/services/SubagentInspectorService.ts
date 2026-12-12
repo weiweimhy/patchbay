@@ -353,14 +353,26 @@ export class SubagentInspectorService {
     this.now = options.now ?? (() => Date.now())
   }
 
-  private resolveSafeAgyTranscriptPath(conversationId: string, candidatePath?: string | null): string | null {
+  private async resolveRealBrainDir(): Promise<string | null> {
+    try {
+      return await fs.realpath(this.agyBrainDir)
+    } catch {
+      return null
+    }
+  }
+
+  private resolveSafeAgyTranscriptPath(
+    conversationId: string,
+    candidatePath: string | null | undefined,
+    realBrainDir: string | null
+  ): string | null {
     if (!SAFE_EXTERNAL_ID_RE.test(conversationId)) return null
     const canonical = path.join(this.agyBrainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl')
     if (candidatePath) {
       const resolved = path.resolve(candidatePath)
       if (
         !isCredentialBlacklistedPath(resolved) &&
-        isPathInsideDir(resolved, this.agyBrainDir) &&
+        (isPathInsideDir(resolved, this.agyBrainDir) || (realBrainDir && isPathInsideDir(resolved, realBrainDir))) &&
         path.basename(resolved).toLowerCase() === 'transcript.jsonl'
       ) {
         return resolved
@@ -372,43 +384,54 @@ export class SubagentInspectorService {
     return canonical
   }
 
-  private async statSafeTranscript(filePath: string): Promise<{ mtimeMs: number; size: number } | null> {
-    if (isCredentialBlacklistedPath(filePath) || !isPathInsideDir(filePath, this.agyBrainDir)) {
+  private async statSafeTranscript(
+    filePath: string,
+    resolvedBrainDir: string | null
+  ): Promise<{ mtimeMs: number; size: number; realPath: string } | null> {
+    if (!resolvedBrainDir) return null
+    if (
+      isCredentialBlacklistedPath(filePath) ||
+      (!isPathInsideDir(filePath, this.agyBrainDir) && !isPathInsideDir(filePath, resolvedBrainDir))
+    ) {
       return null
     }
     try {
       const lst = await fs.lstat(filePath)
       if (lst.isSymbolicLink()) return null
       const realPath = await fs.realpath(filePath)
-      if (isCredentialBlacklistedPath(realPath) || !isPathInsideDir(realPath, this.agyBrainDir)) {
+      if (isCredentialBlacklistedPath(realPath) || !isPathInsideDir(realPath, resolvedBrainDir)) {
         return null
       }
       const stat = await fs.stat(realPath)
       if (!stat.isFile()) return null
-      return { mtimeMs: stat.mtimeMs, size: stat.size }
+      return { mtimeMs: stat.mtimeMs, size: stat.size, realPath }
     } catch {
       return null
     }
   }
 
-  private async readParsedAgyParentTranscript(filePath: string): Promise<ParsedAgyParentTranscript | null> {
-    const stat = await this.statSafeTranscript(filePath)
+  private async readParsedAgyParentTranscript(
+    filePath: string,
+    realBrainDir: string | null
+  ): Promise<ParsedAgyParentTranscript | null> {
+    const stat = await this.statSafeTranscript(filePath, realBrainDir)
     if (!stat) return null
-    const cached = this.parentCache.get(filePath)
+    const cacheKey = stat.realPath
+    const cached = this.parentCache.get(cacheKey)
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       return cached.data
     }
 
     let lines: string[]
     try {
-      const result = await readBoundedUtf8Lines(filePath)
+      const result = await readBoundedUtf8Lines(stat.realPath)
       lines = result.lines
     } catch {
       return null
     }
 
     const parsed = parseAgyParentTranscriptLines(lines, this.now())
-    putLruCache(this.parentCache, filePath, {
+    putLruCache(this.parentCache, cacheKey, {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
       data: parsed
@@ -417,11 +440,13 @@ export class SubagentInspectorService {
   }
 
   private async readParsedAgyChildTranscript(
-    filePath: string
+    filePath: string,
+    realBrainDir: string | null
   ): Promise<{ parsed: ParsedAgyChildTranscript; mtimeMs: number } | null> {
-    const stat = await this.statSafeTranscript(filePath)
+    const stat = await this.statSafeTranscript(filePath, realBrainDir)
     if (!stat) return null
-    const cached = this.childCache.get(filePath)
+    const cacheKey = stat.realPath
+    const cached = this.childCache.get(cacheKey)
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       return { parsed: cached.data, mtimeMs: stat.mtimeMs }
     }
@@ -429,7 +454,7 @@ export class SubagentInspectorService {
     let lines: string[]
     let truncatedHead = false
     try {
-      const result = await readBoundedUtf8Lines(filePath)
+      const result = await readBoundedUtf8Lines(stat.realPath)
       lines = result.lines
       truncatedHead = result.truncatedHead
     } catch {
@@ -437,7 +462,7 @@ export class SubagentInspectorService {
     }
 
     const parsed = parseAgyChildTranscriptLines(lines, truncatedHead, this.now())
-    putLruCache(this.childCache, filePath, {
+    putLruCache(this.childCache, cacheKey, {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
       data: parsed
@@ -471,11 +496,12 @@ export class SubagentInspectorService {
     now: number
   ): Promise<SubagentWorkItem[]> {
     const invokeToolCalls = input.sessionToolCalls.filter(isAgySubagentInvokeToolCall)
+    const realBrainDir = await this.resolveRealBrainDir()
     const parentTranscriptPath = input.externalSessionId
-      ? this.resolveSafeAgyTranscriptPath(input.externalSessionId)
+      ? this.resolveSafeAgyTranscriptPath(input.externalSessionId, null, realBrainDir)
       : null
     const parentData = parentTranscriptPath
-      ? await this.readParsedAgyParentTranscript(parentTranscriptPath)
+      ? await this.readParsedAgyParentTranscript(parentTranscriptPath, realBrainDir)
       : null
 
     const items: SubagentWorkItem[] = []
@@ -507,10 +533,11 @@ export class SubagentInspectorService {
 
         const childTranscriptPath = this.resolveSafeAgyTranscriptPath(
           spawn.conversationId,
-          spawn.logPath
+          spawn.logPath,
+          realBrainDir
         )
         const childLoaded = childTranscriptPath
-          ? await this.readParsedAgyChildTranscript(childTranscriptPath)
+          ? await this.readParsedAgyChildTranscript(childTranscriptPath, realBrainDir)
           : null
 
         const killedAt = Math.max(

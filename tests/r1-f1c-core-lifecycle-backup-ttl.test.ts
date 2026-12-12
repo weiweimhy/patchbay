@@ -392,9 +392,9 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
           summary: 'npm run build',
           rawPayload: { command: 'npm run build' }
         })
-        approvalEmitted()
         await new Promise<void>((resolve) => {
           releasePrompt = resolve
+          approvalEmitted()
         })
       }
     })
@@ -437,6 +437,10 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
 
     // Also test abortTurn right after a normal turn.completed already finalized the turn -> zero duplicate turn.completed
     let holdPostComplete!: () => void
+    let markPostCompleteReached!: () => void
+    const postCompleteReached = new Promise<void>((resolve) => {
+      markPostCompleteReached = resolve
+    })
     const agyRace = createScriptedAdapter('agy', {
       async sendPrompt(params, callbacks) {
         callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't-race' })
@@ -448,6 +452,7 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
         })
         await new Promise<void>((resolve) => {
           holdPostComplete = resolve
+          markPostCompleteReached()
         })
       }
     })
@@ -458,7 +463,7 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
     core2.subscribeSessionEvents((env) => events2.push(env))
 
     const pSend = core2.sendPrompt({ sessionId: s2.id, text: 'hi' })
-    await new Promise((r) => setTimeout(r, 20))
+    await postCompleteReached
     await core2.abortTurn(s2.id)
     holdPostComplete()
     await pSend
@@ -524,6 +529,10 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
     fs.writeFileSync(filePath, 'export const v = 1\n', 'utf8')
 
     let releaseTurn1!: () => void
+    let markTurn1Holding!: () => void
+    const turn1Holding = new Promise<void>((resolve) => {
+      markTurn1Holding = resolve
+    })
     let releaseTurn2!: () => void
     let turn2Started!: () => void
     const turn2Ready = new Promise<void>((resolve) => {
@@ -546,13 +555,14 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
           })
           await new Promise<void>((resolve) => {
             releaseTurn1 = resolve
+            markTurn1Holding()
           })
           return
         }
         callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 't2' })
-        turn2Started()
         await new Promise<void>((resolve) => {
           releaseTurn2 = resolve
+          turn2Started()
         })
         // Turn 2 modifies app.ts AFTER Turn 1's finally has already executed!
         fs.writeFileSync(filePath, 'export const v = 2\n', 'utf8')
@@ -577,7 +587,7 @@ describe('R1.F1c Core lifecycle, watchdog, backup restore & pinnedSkill regressi
     const session = core.createSession({ projectId: project.id, engine: 'agy', title: '跨回合基线' })
 
     const p1 = core.sendPrompt({ sessionId: session.id, text: 'turn 1' })
-    await new Promise((r) => setTimeout(r, 30))
+    await turn1Holding
 
     // Start Turn 2 immediately while Turn 1 sendPrompt is still pending unwind
     const p2 = core.sendPrompt({ sessionId: session.id, text: 'turn 2' })

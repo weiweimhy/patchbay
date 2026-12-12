@@ -31,6 +31,18 @@ interface DiscardMetadata {
   afterDiskSha256: string | null
 }
 
+// Match promises.realpath used at Discard, including Windows 8.3 paths.
+// Compare filesystem-resolved names, not lowercased strings (case-sensitive directories exist).
+function isSameRepoPath(recordedRepo: string, currentRepoPath: string): boolean {
+  if (!path.isAbsolute(recordedRepo)) return false
+  try {
+    const current = fs.realpathSync.native(currentRepoPath)
+    return recordedRepo === current || fs.realpathSync.native(recordedRepo) === current
+  } catch {
+    return false
+  }
+}
+
 function fingerprint(file: string): string {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat) return 'MISSING'
@@ -240,8 +252,8 @@ export class VcsService {
     if (!fs.existsSync(resolvedTrash) || !fs.statSync(resolvedTrash).isFile()) {
       throw new Error('Trash backup file not found')
     }
-    const realSessionsDir = fs.realpathSync(this.paths.sessionsDir)
-    const realTrash = fs.realpathSync(resolvedTrash)
+    const realSessionsDir = fs.realpathSync.native(this.paths.sessionsDir)
+    const realTrash = fs.realpathSync.native(resolvedTrash)
     const relToSessions = path.relative(realSessionsDir, realTrash).replace(/\\/g, '/')
     const parts = relToSessions.split('/')
     const isInsideAllowedTrash =
@@ -282,7 +294,7 @@ export class VcsService {
       throw new Error('回收元数据格式无效，已拒绝恢复。')
     }
     const meta = rawMeta as DiscardMetadata
-    if (meta.repo !== fs.realpathSync(repoPath) || meta.rel !== rel) throw new Error('回收备份不属于此项目文件')
+    if (!isSameRepoPath(meta.repo, repoPath) || meta.rel !== rel) throw new Error('回收备份不属于此项目文件')
 
     const checkDiskSync = () => {
       if (fingerprint(targetAbs) !== meta.afterDiskSha256) {

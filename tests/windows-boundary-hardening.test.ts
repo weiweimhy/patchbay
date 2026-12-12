@@ -134,6 +134,73 @@ describe('Windows project and link boundaries', () => {
     await vcs.restoreFromTrash(deep, name, discard.trashPath!)
     expect(fs.readFileSync(file, 'utf8')).toBe('第二次\n')
   })
+
+  it('unifies Discard/Undo repo and trash realpath across aliases, Windows case/extended paths, legacy meta, and preserves ownership guard', async () => {
+    const realDataRoot = tempRoot()
+    const aliasDataRoot = path.join(tempRoot(), 'DATA~1-alias')
+    fs.symlinkSync(realDataRoot, aliasDataRoot, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const realRepo = path.join(tempRoot(), 'RealRepoCase')
+    const otherRepo = path.join(tempRoot(), 'OtherRepoCase')
+    fs.mkdirSync(realRepo, { recursive: true })
+    fs.mkdirSync(otherRepo, { recursive: true })
+    for (const dir of [realRepo, otherRepo]) {
+      const gitDir = path.join(dir, '.git')
+      fs.mkdirSync(path.join(gitDir, 'objects'), { recursive: true })
+      fs.mkdirSync(path.join(gitDir, 'refs'))
+      fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n')
+    }
+
+    const aliasRepo = path.join(tempRoot(), 'REPO~1-alias')
+    fs.symlinkSync(realRepo, aliasRepo, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const paths = createPatchbayPaths(aliasDataRoot)
+    const settings = new SettingsStore(paths)
+    const vcs = new VcsService(paths, settings)
+
+    const rel = 'note.txt'
+    const fileAbs = path.join(realRepo, rel)
+    fs.writeFileSync(fileAbs, 'v1\n', 'utf8')
+
+    // 1. Discard via aliasRepo (writes canonical realRepo in .meta.json), Undo via aliasRepo + canonical trashPath
+    const [firstDiscard] = await vcs.safeRevertFiles(aliasRepo, [rel])
+    expect(fs.existsSync(fileAbs)).toBe(false)
+    const canonicalTrashPath = fs.realpathSync.native(firstDiscard.trashPath!)
+    await vcs.restoreFromTrash(aliasRepo, rel, canonicalTrashPath)
+    expect(fs.readFileSync(fileAbs, 'utf8')).toBe('v1\n')
+
+    // 2. Ownership guard must still reject different repo, different file, or non-absolute/nonexistent repo
+    fs.writeFileSync(fileAbs, 'v2\n', 'utf8')
+    const [secondDiscard] = await vcs.safeRevertFiles(realRepo, [rel])
+    expect(() => vcs.restoreFromTrash(otherRepo, rel, secondDiscard.trashPath!)).toThrow(/回收备份不属于此项目文件/)
+    expect(() => vcs.restoreFromTrash(realRepo, 'other.txt', secondDiscard.trashPath!)).toThrow(/回收备份不属于此项目文件/)
+
+    // 3. Legacy .meta.json written with alias path (simulating old fs.realpathSync 8.3 short path) must still Undo
+    const metaPath = `${secondDiscard.trashPath!}.meta.json`
+    const origMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+      repo: string
+      rel: string
+      existed: boolean
+      afterDiskSha256: string
+    }
+    fs.writeFileSync(metaPath, JSON.stringify({ ...origMeta, repo: '.' }), 'utf8')
+    expect(() => vcs.restoreFromTrash(realRepo, rel, secondDiscard.trashPath!)).toThrow(/回收备份不属于此项目文件/)
+
+    fs.writeFileSync(metaPath, JSON.stringify({ ...origMeta, repo: aliasRepo }), 'utf8')
+    await vcs.restoreFromTrash(realRepo, rel, secondDiscard.trashPath!)
+    expect(fs.readFileSync(fileAbs, 'utf8')).toBe('v2\n')
+
+    // 4. On Windows, case differences and \\?\ extended paths must also match cleanly
+    if (process.platform === 'win32') {
+      fs.writeFileSync(fileAbs, 'v3\n', 'utf8')
+      const [winDiscard] = await vcs.safeRevertFiles(realRepo.toLowerCase(), [rel])
+      const winMetaPath = `${winDiscard.trashPath!}.meta.json`
+      const winMeta = JSON.parse(fs.readFileSync(winMetaPath, 'utf8')) as typeof origMeta
+      fs.writeFileSync(winMetaPath, JSON.stringify({ ...winMeta, repo: realRepo.toLowerCase() }), 'utf8')
+      await vcs.restoreFromTrash(path.toNamespacedPath(realRepo), rel, winDiscard.trashPath!)
+      expect(fs.readFileSync(fileAbs, 'utf8')).toBe('v3\n')
+    }
+  })
 })
 
 describe('UTF-8 and line endings', () => {
