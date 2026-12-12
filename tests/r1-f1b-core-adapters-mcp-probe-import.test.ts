@@ -1162,6 +1162,7 @@ describe('R1.F1b RV-027: ModelDiscoveryService stale fallback, seedCache epoch &
     let callCount = 0
     const service = new ModelDiscoveryService({
       cacheTtlMs: 10,
+      agySettingsPath: null,
       agyRunner: async () => {
         callCount += 1
         if (callCount === 1) {
@@ -1172,7 +1173,7 @@ describe('R1.F1b RV-027: ModelDiscoveryService stale fallback, seedCache epoch &
     })
 
     const initial = await service.discover('agy')
-    expect(initial).toEqual([{ id: 'gemini-neon', label: 'Gemini Neon' }])
+    expect(initial).toEqual([{ id: 'gemini-neon', label: 'Gemini Neon', isDefault: true }])
 
     // Wait past TTL so cache expires
     await new Promise((r) => setTimeout(r, 25))
@@ -1180,7 +1181,7 @@ describe('R1.F1b RV-027: ModelDiscoveryService stale fallback, seedCache epoch &
 
     // Second discovery fails -> must fall back to stale cache instead of returning []
     const fallback = await service.discover('agy')
-    expect(fallback).toEqual([{ id: 'gemini-neon', label: 'Gemini Neon' }])
+    expect(fallback).toEqual([{ id: 'gemini-neon', label: 'Gemini Neon', isDefault: true }])
   })
 
   it('prevents slow discovery from overwriting fresher seedCache models and avoids reusing non-forced inFlight on refresh: true', async () => {
@@ -1217,6 +1218,7 @@ describe('R1.F1b RV-027: ModelDiscoveryService stale fallback, seedCache epoch &
     let resolveNonForced!: (res: { stdout: string; stderr: string; exitCode: number }) => void
     let calls2 = 0
     const service2 = new ModelDiscoveryService({
+      agySettingsPath: null,
       agyRunner: () => {
         calls2 += 1
         if (calls2 === 1) {
@@ -1233,11 +1235,13 @@ describe('R1.F1b RV-027: ModelDiscoveryService stale fallback, seedCache epoch &
     expect(calls2).toBe(2)
 
     const forcedRes = await forcedP
-    expect(forcedRes).toEqual([{ id: 'forced-model', label: 'Forced Model' }])
+    expect(forcedRes).toEqual([{ id: 'forced-model', label: 'Forced Model', isDefault: true }])
 
     // Even when older non-forced probe finishes later, it must NOT overwrite newer forced cache
     resolveNonForced({ stdout: 'older-model\tOlder Model\n', stderr: '', exitCode: 0 })
     await nonForcedP
-    expect(service2.getCached('agy')).toEqual([{ id: 'forced-model', label: 'Forced Model' }])
+    expect(service2.getCached('agy')).toEqual([
+      { id: 'forced-model', label: 'Forced Model', isDefault: true }
+    ])
   })
 })
