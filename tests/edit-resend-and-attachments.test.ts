@@ -114,7 +114,7 @@ describe('PatchbayCore edit-resend with rewindFromMessageId', () => {
       const project = core.createProject({ name: 'Demo', rootPath: projectRoot })
       const session = core.createSession({ projectId: project.id, engine: 'agy', title: 'Rewind Test' })
 
-      const img = core.stageImageAttachment({
+      const img = await core.stageImageAttachment({
         sessionId: session.id,
         fileName: 'shot.png',
         mimeType: 'image/png',

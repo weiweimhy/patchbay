@@ -53,7 +53,7 @@ describe('P1.6 Dual-Threshold Auto-Compact, Tiered TTL & P1.2 GFM Export', () =>
     expect(overridden.shouldCompact).toBe(false)
   })
 
-  it('writes numbered checkpoints and enforces TTL exemptions while keeping usage_records intact', () => {
+  it('writes numbered checkpoints and enforces TTL exemptions while keeping usage_records intact', async () => {
     const dataRoot = makeTempDir('patchbay-ttl-data-')
     const projDir = makeTempDir('patchbay-ttl-proj-')
     const paths = createPatchbayPaths(dataRoot)
@@ -117,7 +117,7 @@ describe('P1.6 Dual-Threshold Auto-Compact, Tiered TTL & P1.2 GFM Export', () =>
     expect(ckpt.checkpointId).toBe('ckpt-001')
     expect(fs.existsSync(ckpt.filePath)).toBe(true)
 
-    const cleanupRes = ttl.runCleanup(DEFAULT_TTL_POLICY, { now })
+    const cleanupRes = await ttl.runCleanup(DEFAULT_TTL_POLICY, { now })
     expect(fs.existsSync(oldTmp)).toBe(false)
     expect(fs.existsSync(pinnedTmp)).toBe(true) // Pinned exempt!
     expect(fs.existsSync(ckpt.filePath)).toBe(true) // Checkpoints kept 60 days!
@@ -159,7 +159,7 @@ describe('P1.6 Dual-Threshold Auto-Compact, Tiered TTL & P1.2 GFM Export', () =>
     database.close()
   })
 
-  it('RV-043: 2GB LRU evicts _vcs_trash and orphan dirs before healthy DB sessions, protects active sessions & referenced tmp attachments, and prunes diff_baselines across drive-letter case', () => {
+  it('RV-043: 2GB LRU evicts _vcs_trash and orphan dirs before healthy DB sessions, protects active sessions & referenced tmp attachments, and prunes diff_baselines across drive-letter case', async () => {
     const dataRoot = makeTempDir('patchbay-ttl-rv043-data-')
     const projDir = makeTempDir('patchbay-ttl-rv043-proj-')
     const paths = createPatchbayPaths(dataRoot)
@@ -241,7 +241,7 @@ describe('P1.6 Dual-Threshold Auto-Compact, Tiered TTL & P1.2 GFM Export', () =>
     })
 
     // First verify forceTmpAndTrash protects active session tmp/baselines & message-referenced tmp
-    const forceRes = ttl.runCleanup(DEFAULT_TTL_POLICY, {
+    const forceRes = await ttl.runCleanup(DEFAULT_TTL_POLICY, {
       now,
       forceTmpAndTrash: true,
       activeSessionIds: new Set([active.id])
@@ -264,8 +264,8 @@ describe('P1.6 Dual-Threshold Auto-Compact, Tiered TTL & P1.2 GFM Export', () =>
     fs.utimesSync(orphanBlob, new Date(daysAgo(2)), new Date(daysAgo(2)))
 
     // Cap disk budget tightly so only the 2KB of orphan + _vcs_trash needs eviction while healthy + active remain untouched
-    const healthyAndActiveBytes = ttl.getCacheStats(DEFAULT_TTL_POLICY).totalBytes - 2048
-    const lruRes = ttl.runCleanup(
+    const healthyAndActiveBytes = (await ttl.getCacheStats(DEFAULT_TTL_POLICY)).totalBytes - 2048
+    const lruRes = await ttl.runCleanup(
       { ...DEFAULT_TTL_POLICY, maxDiskBytes: healthyAndActiveBytes + 64 },
       { now, activeSessionIds: new Set([active.id]) }
     )

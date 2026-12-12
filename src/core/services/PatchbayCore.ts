@@ -1033,23 +1033,23 @@ export class PatchbayCore {
     return this.turnExecution.triggerCompact(sessionId, reason)
   }
 
-  stageImageAttachment(input: {
+  async stageImageAttachment(input: {
     sessionId: string
     fileName: string
     mimeType: string
     base64Data: string
-  }): StagedAttachment {
+  }): Promise<StagedAttachment> {
     if (!input || typeof input.sessionId !== 'string' || !this.repo.getSession(input.sessionId)) {
       throw new Error(`Session not found: ${input?.sessionId}`)
     }
     return this.files.stageImageAttachment(input)
   }
 
-  readSessionAttachment(input: {
+  async readSessionAttachment(input: {
     sessionId: string
     absPath: string
     mimeType?: string
-  }): { dataUrl: string; mimeType: string; size: number } | null {
+  }): Promise<{ dataUrl: string; mimeType: string; size: number } | null> {
     if (!input || typeof input.sessionId !== 'string' || typeof input.absPath !== 'string') {
       return null
     }
@@ -1073,20 +1073,20 @@ export class PatchbayCore {
 
   // ---------------- Files & Link Interception ----------------
 
-  listDirectory(projectId: string, relDir = ''): FileTreeEntry[] {
+  async listDirectory(projectId: string, relDir = ''): Promise<FileTreeEntry[]> {
     return this.files.listDirectory(this.sessionLifecycle.requireProject(projectId).rootPath, relDir)
   }
 
-  readProjectFile(projectId: string, relPath: string): FileContentResult {
+  async readProjectFile(projectId: string, relPath: string): Promise<FileContentResult> {
     return this.files.readFile(this.sessionLifecycle.requireProject(projectId).rootPath, relPath)
   }
 
-  searchProjectFiles(
+  async searchProjectFiles(
     projectId: string,
     query: string,
     limit = 40,
     options?: { includeDirectories?: boolean }
-  ): FileSearchMatch[] {
+  ): Promise<FileSearchMatch[]> {
     return this.files.searchFiles(
       this.sessionLifecycle.requireProject(projectId).rootPath,
       query,
@@ -1095,11 +1095,11 @@ export class PatchbayCore {
     )
   }
 
-  resolveWorkspaceLink(projectId: string, rawHref: string) {
+  async resolveWorkspaceLink(projectId: string, rawHref: string) {
     return this.files.resolveLink(this.sessionLifecycle.requireProject(projectId).rootPath, rawHref)
   }
 
-  readExternalFile(rawHref: string): ExternalFileContentResult {
+  async readExternalFile(rawHref: string): Promise<ExternalFileContentResult> {
     return this.files.readExternalFile(rawHref)
   }
 
@@ -1266,11 +1266,11 @@ export class PatchbayCore {
 
   // ---------------- TTL & Cache ----------------
 
-  getCacheStats(): CacheStats {
+  getCacheStats(): Promise<CacheStats> {
     return this.ttl.getCacheStats(this.settings.get().ttl)
   }
 
-  runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): TtlCleanupResult {
+  runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): Promise<TtlCleanupResult> {
     const activeSessionIds = new Set<string>()
     this.sessionLifecycle.collectActiveSessionIds(activeSessionIds)
     this.turnExecution.collectActiveSessionIds(activeSessionIds)
@@ -1472,7 +1472,7 @@ export class PatchbayCore {
 
   // ---------------- External IDE Deep-Link Launch (P2.5) ----------------
 
-  listExternalIdePresets(): ExternalIdePresetInfo[] {
+  listExternalIdePresets(): Promise<ExternalIdePresetInfo[]> {
     return this.externalIde.listPresets()
   }
 
@@ -1487,12 +1487,12 @@ export class PatchbayCore {
 
   // ---------------- Local Data Backup, Integrity Check & Safe Restore (P7.6) ----------------
 
-  getBackupStatus(): BackupStatus {
+  getBackupStatus(): Promise<BackupStatus> {
     this.assertNotClosing()
     return this.backup.getStatus()
   }
 
-  listBackups(): BackupArchiveInfo[] {
+  listBackups(): Promise<BackupArchiveInfo[]> {
     this.assertNotClosing()
     return this.backup.listBackups()
   }
@@ -1569,12 +1569,12 @@ export class PatchbayCore {
 
   // ---------------- Local CLI History Read-Only Scan & Clean Import (P7.7) ----------------
 
-  scanCliHistory(input?: CliHistoryScanInput): CliHistoryScanResult {
+  scanCliHistory(input?: CliHistoryScanInput): Promise<CliHistoryScanResult> {
     this.assertNotClosing()
     return this.cliHistoryImport.scan(input)
   }
 
-  importCliHistory(input: CliHistoryImportInput): CliHistoryImportResult {
+  importCliHistory(input: CliHistoryImportInput): Promise<CliHistoryImportResult> {
     this.assertNotClosing()
     return this.cliHistoryImport.importSessions(input)
   }
@@ -1666,7 +1666,8 @@ export class PatchbayCore {
             () => this.terminals.disposeAllAsync(),
             () => this.adapters.agy.disposeAll(),
             () => this.adapters.codex.disposeAll(),
-            () => this.backup.waitForIdle()
+            () => this.backup.waitForIdle(),
+            () => this.ttl.waitForIdle()
           ].map(async (cleanup) => cleanup())
         )
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)

@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import type {
   ExternalIdeConfig,
   ExternalIdePresetId,
@@ -12,7 +13,11 @@ import {
   DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET,
   type SettingsStore
 } from '../config/SettingsStore'
-import { resolveSafeReadableProjectPath } from '../files/FileTreeService'
+import { resolveSafeReadableProjectPathAsync } from '../files/FileTreeService'
+import { pathExists, safeStat } from '../utils/asyncFs'
+
+const execFileAsync = promisify(execFile)
+const DEFAULT_WHERE_LOOKUP_TIMEOUT_MS = 4_000
 
 export interface ExternalIdePresetDefinition {
   id: ExternalIdePresetId
@@ -80,7 +85,8 @@ export interface ExternalIdeServiceDeps {
   existsSync?: (targetPath: string) => boolean
   statSync?: (targetPath: string) => { isFile(): boolean; isDirectory(): boolean }
   readdirSync?: (dirPath: string) => string[]
-  whereLookup?: (command: string) => string[]
+  whereLookup?: (command: string) => string[] | Promise<string[]>
+  whereLookupTimeoutMs?: number
   spawnProcess?: IdeSpawnFn
 }
 
@@ -204,30 +210,91 @@ export function resolveNativeIdeExecutable(
   return resolved
 }
 
-function defaultWhereLookup(
+async function resolveNativeIdeExecutableAsync(
+  candidatePath: string,
+  existsAsync: (targetPath: string) => Promise<boolean>,
+  platform: NodeJS.Platform = process.platform
+): Promise<string> {
+  const trimmed = candidatePath.trim()
+  if (!trimmed) return trimmed
+  if (platform !== 'win32') return trimmed
+
+  const resolved = path.win32.resolve(trimmed)
+  if (/\.exe$/i.test(resolved)) {
+    return resolved
+  }
+
+  const dir = path.win32.dirname(resolved)
+  const baseLower = path.win32.basename(resolved).toLowerCase()
+  const parentDir = path.win32.dirname(dir)
+  const stem = baseLower.replace(/\.(cmd|bat|sh)$/i, '')
+
+  const siblingCandidates: string[] = []
+  if (stem === 'code' || stem === 'code-insiders') {
+    siblingCandidates.push(
+      path.win32.join(parentDir, 'Code.exe'),
+      path.win32.join(parentDir, 'Code - Insiders.exe'),
+      path.win32.join(dir, 'Code.exe')
+    )
+  } else if (stem === 'cursor') {
+    siblingCandidates.push(
+      path.win32.join(parentDir, 'Cursor.exe'),
+      path.win32.join(dir, 'Cursor.exe')
+    )
+  } else if (stem === 'antigravity') {
+    siblingCandidates.push(
+      path.win32.join(parentDir, 'Antigravity.exe'),
+      path.win32.join(dir, 'Antigravity.exe')
+    )
+  } else if (stem === 'rider' || stem === 'rider64') {
+    siblingCandidates.push(
+      path.win32.join(dir, 'rider64.exe'),
+      path.win32.join(parentDir, 'bin', 'rider64.exe'),
+      path.win32.join(parentDir, 'rider64.exe')
+    )
+  } else if (WINDOWS_SCRIPT_SHIM_REGEX.test(resolved)) {
+    siblingCandidates.push(
+      path.win32.join(dir, `${stem}.exe`),
+      path.win32.join(parentDir, `${stem}.exe`)
+    )
+  }
+
+  for (const candidate of siblingCandidates) {
+    if (await existsAsync(candidate)) {
+      return candidate
+    }
+  }
+
+  return resolved
+}
+
+async function defaultWhereLookupAsync(
   command: string,
   platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv
-): string[] {
+  env: NodeJS.ProcessEnv,
+  timeoutMs = DEFAULT_WHERE_LOOKUP_TIMEOUT_MS
+): Promise<string[]> {
   if (!command || /[&|<>^%!"'`$;]/.test(command)) return []
   try {
     if (platform === 'win32') {
       const safeCwd = env.SystemRoot || 'C:\\Windows'
-      const out = execFileSync('where.exe', [command], {
+      const { stdout } = await execFileAsync('where.exe', [command], {
         cwd: safeCwd,
         windowsHide: true,
-        encoding: 'utf8'
+        encoding: 'utf8',
+        timeout: timeoutMs
       })
-      return out
+      return stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line.length > 0)
     }
 
-    const out = execFileSync('which', [command], {
-      encoding: 'utf8'
+    const { stdout } = await execFileAsync('which', [command], {
+      encoding: 'utf8',
+      timeout: timeoutMs
     })
-    return out
+    return stdout
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0)
@@ -247,12 +314,15 @@ function defaultSpawnProcess(
 export class ExternalIdeService {
   private readonly platform: NodeJS.Platform
   private readonly env: NodeJS.ProcessEnv
-  private readonly existsSync: (targetPath: string) => boolean
-  private readonly statSync: (targetPath: string) => { isFile(): boolean; isDirectory(): boolean }
-  private readonly readdirSync: (dirPath: string) => string[]
-  private readonly whereLookup: (command: string) => string[]
+  private readonly existsAsync: (targetPath: string) => Promise<boolean>
+  private readonly statAsync: (
+    targetPath: string
+  ) => Promise<{ isFile(): boolean; isDirectory(): boolean } | null>
+  private readonly readdirAsync: (dirPath: string) => Promise<string[]>
+  private readonly whereLookup: (command: string) => Promise<string[]>
   private readonly spawnProcess: IdeSpawnFn
   private presetCache: { expiresAt: number; items: ExternalIdePresetInfo[] } | null = null
+  private inFlightPresets: Promise<ExternalIdePresetInfo[]> | null = null
   private static readonly PRESET_CACHE_TTL_MS = 30_000
 
   constructor(
@@ -261,27 +331,52 @@ export class ExternalIdeService {
   ) {
     this.platform = deps?.platform ?? process.platform
     this.env = deps?.env ?? process.env
-    this.existsSync = deps?.existsSync ?? fs.existsSync
-    this.statSync = deps?.statSync ?? fs.statSync
-    this.readdirSync =
-      deps?.readdirSync ??
-      ((dirPath: string) => {
-        try {
-          return fs.readdirSync(dirPath)
-        } catch {
-          return []
+    this.existsAsync = deps?.existsSync
+      ? async (targetPath) => deps.existsSync!(targetPath)
+      : pathExists
+    this.statAsync = deps?.statSync
+      ? async (targetPath) => {
+          try {
+            return deps.statSync!(targetPath)
+          } catch {
+            return null
+          }
         }
-      })
-    this.whereLookup =
-      deps?.whereLookup ?? ((cmd) => defaultWhereLookup(cmd, this.platform, this.env))
+      : safeStat
+    this.readdirAsync = deps?.readdirSync
+      ? async (dirPath) => {
+          try {
+            return deps.readdirSync!(dirPath)
+          } catch {
+            return []
+          }
+        }
+      : async (dirPath) => {
+          try {
+            return await fs.promises.readdir(dirPath)
+          } catch {
+            return []
+          }
+        }
+    const whereTimeoutMs = deps?.whereLookupTimeoutMs ?? DEFAULT_WHERE_LOOKUP_TIMEOUT_MS
+    this.whereLookup = deps?.whereLookup
+      ? async (cmd) => {
+          try {
+            return await deps.whereLookup!(cmd)
+          } catch {
+            return []
+          }
+        }
+      : (cmd) => defaultWhereLookupAsync(cmd, this.platform, this.env, whereTimeoutMs)
     this.spawnProcess = deps?.spawnProcess ?? defaultSpawnProcess
   }
 
   clearPresetCache(): void {
     this.presetCache = null
+    this.inFlightPresets = null
   }
 
-  listPresets(forceRefresh = false): ExternalIdePresetInfo[] {
+  async listPresets(forceRefresh = false): Promise<ExternalIdePresetInfo[]> {
     const now = Date.now()
     if (!forceRefresh && this.presetCache && now < this.presetCache.expiresAt) {
       return this.presetCache.items.map((item) => ({
@@ -289,35 +384,55 @@ export class ExternalIdeService {
         defaultArgsTemplate: [...item.defaultArgsTemplate]
       }))
     }
-    const items = EXTERNAL_IDE_PRESETS.map((preset) => {
-      const detectedPath = preset.id === 'custom' ? null : this.detectPresetPath(preset.id)
-      return {
-        id: preset.id,
-        label: preset.label,
-        defaultArgsTemplate: [...preset.defaultArgsTemplate],
-        detectedPath,
-        available: Boolean(detectedPath)
-      }
-    })
-    this.presetCache = {
-      expiresAt: now + ExternalIdeService.PRESET_CACHE_TTL_MS,
-      items
+    if (!forceRefresh && this.inFlightPresets) {
+      const items = await this.inFlightPresets
+      return items.map((item) => ({
+        ...item,
+        defaultArgsTemplate: [...item.defaultArgsTemplate]
+      }))
     }
-    return items.map((item) => ({
-      ...item,
-      defaultArgsTemplate: [...item.defaultArgsTemplate]
-    }))
+
+    const loadPromise = Promise.all(
+      EXTERNAL_IDE_PRESETS.map(async (preset) => {
+        const detectedPath = preset.id === 'custom' ? null : await this.detectPresetPath(preset.id)
+        return {
+          id: preset.id,
+          label: preset.label,
+          defaultArgsTemplate: [...preset.defaultArgsTemplate],
+          detectedPath,
+          available: Boolean(detectedPath)
+        }
+      })
+    )
+    if (!forceRefresh) {
+      this.inFlightPresets = loadPromise
+    }
+    try {
+      const items = await loadPromise
+      this.presetCache = {
+        expiresAt: Date.now() + ExternalIdeService.PRESET_CACHE_TTL_MS,
+        items
+      }
+      return items.map((item) => ({
+        ...item,
+        defaultArgsTemplate: [...item.defaultArgsTemplate]
+      }))
+    } finally {
+      if (this.inFlightPresets === loadPromise) {
+        this.inFlightPresets = null
+      }
+    }
   }
 
-  detectPresetPath(presetId: ExternalIdePresetId): string | null {
+  async detectPresetPath(presetId: ExternalIdePresetId): Promise<string | null> {
     if (presetId === 'custom') return null
 
     const candidates: string[] = []
     const pathLib = this.platform === 'win32' ? path.win32 : path.posix
 
-    const appendWhere = (commands: string[]) => {
+    const appendWhere = async (commands: string[]): Promise<void> => {
       for (const cmd of commands) {
-        for (const hit of this.whereLookup(cmd)) {
+        for (const hit of await this.whereLookup(cmd)) {
           candidates.push(hit)
         }
       }
@@ -336,7 +451,7 @@ export class ExternalIdeService {
           pathLib.join(programFiles, 'Microsoft VS Code', 'Code.exe'),
           pathLib.join(programFilesX86, 'Microsoft VS Code', 'Code.exe')
         )
-        appendWhere(['code.exe', 'code'])
+        await appendWhere(['code.exe', 'code'])
       } else if (presetId === 'cursor') {
         if (localAppData) {
           candidates.push(
@@ -348,7 +463,7 @@ export class ExternalIdeService {
           pathLib.join(programFiles, 'Cursor', 'Cursor.exe'),
           pathLib.join(programFilesX86, 'Cursor', 'Cursor.exe')
         )
-        appendWhere(['cursor.exe', 'cursor'])
+        await appendWhere(['cursor.exe', 'cursor'])
       } else if (presetId === 'antigravity') {
         if (localAppData) {
           candidates.push(pathLib.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'))
@@ -357,7 +472,7 @@ export class ExternalIdeService {
           pathLib.join(programFiles, 'Antigravity', 'Antigravity.exe'),
           pathLib.join(programFilesX86, 'Antigravity', 'Antigravity.exe')
         )
-        appendWhere(['antigravity.exe', 'antigravity'])
+        await appendWhere(['antigravity.exe', 'antigravity'])
       } else if (presetId === 'rider') {
         if (localAppData) {
           candidates.push(
@@ -365,34 +480,38 @@ export class ExternalIdeService {
             pathLib.join(localAppData, 'Programs', 'Rider 2', 'bin', 'rider64.exe')
           )
           const toolboxCh0 = pathLib.join(localAppData, 'JetBrains', 'Toolbox', 'apps', 'Rider', 'ch-0')
-          for (const versionDir of this.listSubdirsDescending(toolboxCh0)) {
+          for (const versionDir of await this.listSubdirsDescending(toolboxCh0)) {
             candidates.push(pathLib.join(toolboxCh0, versionDir, 'bin', 'rider64.exe'))
           }
           const installationsDir = pathLib.join(localAppData, 'JetBrains', 'Installations')
-          for (const dir of this.listSubdirsDescending(installationsDir)) {
+          for (const dir of await this.listSubdirsDescending(installationsDir)) {
             if (/^rider/i.test(dir)) {
               candidates.push(pathLib.join(installationsDir, dir, 'bin', 'rider64.exe'))
             }
           }
         }
         const jetbrainsDir = pathLib.join(programFiles, 'JetBrains')
-        for (const dir of this.listSubdirsDescending(jetbrainsDir)) {
+        for (const dir of await this.listSubdirsDescending(jetbrainsDir)) {
           if (/rider/i.test(dir)) {
             candidates.push(pathLib.join(jetbrainsDir, dir, 'bin', 'rider64.exe'))
           }
         }
-        appendWhere(['rider64.exe', 'rider'])
+        await appendWhere(['rider64.exe', 'rider'])
       }
     } else {
-      if (presetId === 'vscode') appendWhere(['code'])
-      if (presetId === 'cursor') appendWhere(['cursor'])
-      if (presetId === 'antigravity') appendWhere(['antigravity'])
-      if (presetId === 'rider') appendWhere(['rider'])
+      if (presetId === 'vscode') await appendWhere(['code'])
+      if (presetId === 'cursor') await appendWhere(['cursor'])
+      if (presetId === 'antigravity') await appendWhere(['antigravity'])
+      if (presetId === 'rider') await appendWhere(['rider'])
     }
 
     for (const rawCandidate of candidates) {
-      const normalized = resolveNativeIdeExecutable(rawCandidate, this.existsSync, this.platform)
-      if (this.isLaunchableNativeFile(normalized)) {
+      const normalized = await resolveNativeIdeExecutableAsync(
+        rawCandidate,
+        this.existsAsync,
+        this.platform
+      )
+      if (await this.isLaunchableNativeFile(normalized)) {
         return normalized
       }
     }
@@ -408,10 +527,10 @@ export class ExternalIdeService {
     // Enforce project root (or enclosing VCS root for subdirectory projects) boundary
     // strictly before inspecting executable or launching
     const absTarget = trimmedRel
-      ? resolveSafeReadableProjectPath(resolvedRoot, trimmedRel).absPath
+      ? (await resolveSafeReadableProjectPathAsync(resolvedRoot, trimmedRel)).absPath
       : resolvedRoot
 
-    if (!this.existsSync(absTarget)) {
+    if (!(await this.existsAsync(absTarget))) {
       return {
         launched: false,
         executablePath: config.executablePath ?? '',
@@ -420,7 +539,7 @@ export class ExternalIdeService {
       }
     }
 
-    const exeCheck = this.resolveConfiguredExecutable(config)
+    const exeCheck = await this.resolveConfiguredExecutable(config)
     if (!exeCheck.ok) {
       return {
         launched: false,
@@ -430,7 +549,7 @@ export class ExternalIdeService {
       }
     }
 
-    const isDirectory = this.safeIsDirectory(absTarget)
+    const isDirectory = await this.safeIsDirectory(absTarget)
     const line = normalizeOneBasedPosition(input.line)
     const col = normalizeOneBasedPosition(input.column)
 
@@ -495,7 +614,7 @@ export class ExternalIdeService {
       }
     }
 
-    const exeCheck = this.resolveConfiguredExecutable({
+    const exeCheck = await this.resolveConfiguredExecutable({
       preset,
       executablePath,
       argsTemplate
@@ -512,9 +631,11 @@ export class ExternalIdeService {
     return this.spawnDetachedIde(exeCheck.executablePath, [], '外部 IDE 测试唤起成功')
   }
 
-  private resolveConfiguredExecutable(
+  private async resolveConfiguredExecutable(
     config: ExternalIdeConfig
-  ): { ok: true; executablePath: string } | { ok: false; executablePath: string; error: string } {
+  ): Promise<
+    { ok: true; executablePath: string } | { ok: false; executablePath: string; error: string }
+  > {
     const manual = config.executablePath?.trim() || null
     if (manual) {
       if (manual.includes('\0')) {
@@ -524,8 +645,14 @@ export class ExternalIdeService {
           error: '外部 IDE 可执行文件路径包含非法空字节'
         }
       }
-      const normalized = resolveNativeIdeExecutable(manual, this.existsSync, this.platform)
-      if (!this.existsSync(normalized) || !this.safeIsFile(normalized)) {
+      const normalized = await resolveNativeIdeExecutableAsync(
+        manual,
+        this.existsAsync,
+        this.platform
+      )
+      const isFile =
+        (await this.existsAsync(normalized)) && Boolean((await this.statAsync(normalized))?.isFile())
+      if (!isFile) {
         return {
           ok: false,
           executablePath: normalized,
@@ -557,7 +684,7 @@ export class ExternalIdeService {
       }
     }
 
-    const detected = this.detectPresetPath(config.preset)
+    const detected = await this.detectPresetPath(config.preset)
     if (!detected) {
       const label =
         EXTERNAL_IDE_PRESETS.find((p) => p.id === config.preset)?.label ?? config.preset
@@ -667,34 +794,29 @@ export class ExternalIdeService {
     }
   }
 
-  private isLaunchableNativeFile(targetPath: string): boolean {
-    if (!targetPath || !this.existsSync(targetPath)) return false
-    if (!this.safeIsFile(targetPath)) return false
+  private async isLaunchableNativeFile(targetPath: string): Promise<boolean> {
+    if (!targetPath || !(await this.existsAsync(targetPath))) return false
+    if (!(await this.safeIsFile(targetPath))) return false
     if (this.platform === 'win32') {
       return WINDOWS_NATIVE_EXE_REGEX.test(targetPath)
     }
     return true
   }
 
-  private safeIsFile(targetPath: string): boolean {
-    try {
-      return this.statSync(targetPath).isFile()
-    } catch {
-      return false
-    }
+  private async safeIsFile(targetPath: string): Promise<boolean> {
+    const st = await this.statAsync(targetPath)
+    return Boolean(st?.isFile())
   }
 
-  private safeIsDirectory(targetPath: string): boolean {
-    try {
-      return this.statSync(targetPath).isDirectory()
-    } catch {
-      return false
-    }
+  private async safeIsDirectory(targetPath: string): Promise<boolean> {
+    const st = await this.statAsync(targetPath)
+    return Boolean(st?.isDirectory())
   }
 
-  private listSubdirsDescending(dirPath: string): string[] {
-    if (!this.existsSync(dirPath)) return []
-    return [...this.readdirSync(dirPath)].sort((a, b) =>
+  private async listSubdirsDescending(dirPath: string): Promise<string[]> {
+    if (!(await this.existsAsync(dirPath))) return []
+    const entries = await this.readdirAsync(dirPath)
+    return [...entries].sort((a, b) =>
       b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' })
     )
   }

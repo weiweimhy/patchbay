@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import Database from 'better-sqlite3'
 import { sortKeysDeep } from '@shared/runtimeGuards'
@@ -25,6 +26,12 @@ import {
   sanitizeAndVerifyRestoreDatabaseFile
 } from '../db/Database'
 import type { PatchbayPaths } from '../paths'
+import { mapWithConcurrency, pathExists, runWithConcurrency, safeStat } from '../utils/asyncFs'
+
+const gzipAsync = promisify(zlib.gzip)
+const gunzipAsync = promisify(zlib.gunzip)
+const BACKUP_STAT_CONCURRENCY = 16
+const BACKUP_PRUNE_CONCURRENCY = 8
 
 export const BACKUP_ARCHIVE_FORMAT_VERSION = 1 as const
 export const BACKUP_ARCHIVE_EXTENSION = '.patchbay-backup.json.gz'
@@ -117,36 +124,40 @@ function formatDateSlug(ts: number): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
-function safeRemoveFileAndSidecars(filePath: string): void {
-  for (const target of [filePath, `${filePath}-wal`, `${filePath}-shm`]) {
-    try {
-      fs.rmSync(target, { force: true })
-    } catch {
-      // ignore cleanup failures
-    }
-  }
+async function safeRemoveFileAndSidecars(filePath: string): Promise<void> {
+  await Promise.all(
+    [filePath, `${filePath}-wal`, `${filePath}-shm`].map(async (target) => {
+      try {
+        await fs.promises.rm(target, { force: true })
+      } catch {
+        // ignore cleanup failures
+      }
+    })
+  )
 }
 
-function writeFileAtomicCrossDevice(destPath: string, content: Buffer): void {
+async function writeFileAtomicCrossDevice(destPath: string, content: Buffer): Promise<void> {
   const dir = path.dirname(destPath)
-  fs.mkdirSync(dir, { recursive: true })
+  await fs.promises.mkdir(dir, { recursive: true })
   const tmpPath = path.join(dir, `.patchbay-tmp-${crypto.randomUUID()}.tmp`)
   try {
-    fs.writeFileSync(tmpPath, content, { mode: 0o600 })
+    await fs.promises.writeFile(tmpPath, content, { mode: 0o600 })
     try {
-      fs.renameSync(tmpPath, destPath)
+      await fs.promises.rename(tmpPath, destPath)
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code
       if (code === 'EXDEV' || code === 'EPERM' || code === 'EEXIST') {
-        fs.copyFileSync(tmpPath, destPath)
-        fs.rmSync(tmpPath, { force: true })
+        await fs.promises.copyFile(tmpPath, destPath)
+        await fs.promises.rm(tmpPath, { force: true })
       } else {
         throw err
       }
     }
   } finally {
     try {
-      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true })
+      if (await pathExists(tmpPath)) {
+        await fs.promises.rm(tmpPath, { force: true })
+      }
     } catch {
       // ignore
     }
@@ -219,41 +230,50 @@ export class DataBackupService {
     return `patchbay-backup-${formatDateSlug(this.now())}${BACKUP_ARCHIVE_EXTENSION}`
   }
 
-  listBackups(): BackupArchiveInfo[] {
+  async listBackups(): Promise<BackupArchiveInfo[]> {
     const dir = this.paths.backupsDir
-    if (!fs.existsSync(dir)) return []
-    const entries = fs.readdirSync(dir, { withFileTypes: true })
-    const list: BackupArchiveInfo[] = []
-    for (const entry of entries) {
-      if (!entry.isFile()) continue
-      if (!entry.name.endsWith(BACKUP_ARCHIVE_EXTENSION)) continue
-      const absPath = path.join(dir, entry.name)
-      try {
-        const stat = fs.statSync(absPath)
-        list.push({
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const archiveEntries = entries.filter(
+      (entry) => entry.isFile() && entry.name.endsWith(BACKUP_ARCHIVE_EXTENSION)
+    )
+    const probed = await mapWithConcurrency(
+      archiveEntries,
+      BACKUP_STAT_CONCURRENCY,
+      async (entry): Promise<BackupArchiveInfo | null> => {
+        const absPath = path.join(dir, entry.name)
+        const stat = await safeStat(absPath)
+        if (!stat) return null
+        return {
           fileName: entry.name,
           absPath,
           kind: parseKindFromFileName(entry.name),
           sizeBytes: stat.size,
           createdAt: parseCreatedAtFromFileName(entry.name, stat.mtimeMs),
           appVersion: null
-        })
-      } catch {
-        // Skip disappearing/unreadable entry
+        }
       }
-    }
+    )
+    const list = probed.filter((item): item is BackupArchiveInfo => item !== null)
     list.sort((a, b) => b.createdAt - a.createdAt || b.fileName.localeCompare(a.fileName))
     return list
   }
 
-  getStatus(): BackupStatus {
+  async getStatus(): Promise<BackupStatus> {
     const checkedAt = this.now()
     const check = this.database.runQuickIntegrityCheck()
-    const backups = this.listBackups()
+    const stagedPath = path.join(this.paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
+    const [backups, hasPendingRestore] = await Promise.all([
+      this.listBackups(),
+      pathExists(stagedPath)
+    ])
     const totalBytes = backups.reduce((sum, item) => sum + item.sizeBytes, 0)
     const latest = backups[0] ?? null
     const cfg = this.settings.get().backup ?? DEFAULT_BACKUP_SETTINGS
-    const stagedPath = path.join(this.paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
     return {
       backupsDir: this.paths.backupsDir,
       integrity: {
@@ -268,7 +288,7 @@ export class DataBackupService {
       autoEnabled: cfg.autoEnabled,
       keepCount: cfg.keepCount,
       intervalHours: cfg.intervalHours,
-      pendingRestorePath: fs.existsSync(stagedPath) ? stagedPath : null
+      pendingRestorePath: hasPendingRestore ? stagedPath : null
     }
   }
 
@@ -281,14 +301,14 @@ export class DataBackupService {
       const cfg = this.settings.get().backup ?? DEFAULT_BACKUP_SETTINGS
       if (!opts?.force && !cfg.autoEnabled) return null
       const nowTs = this.now()
-      const existing = this.listBackups().filter((b) => b.kind !== 'pre-restore')
+      const existing = (await this.listBackups()).filter((b) => b.kind !== 'pre-restore')
       const latest = existing[0] ?? null
       const intervalMs = cfg.intervalHours * 60 * 60 * 1000
       if (!opts?.force && latest && nowTs - latest.createdAt < intervalMs) {
         return null
       }
       const created = await this.createBackupInternal('auto')
-      this.pruneRotatedBackups(cfg.keepCount)
+      await this.pruneRotatedBackups(cfg.keepCount)
       return created
     })
   }
@@ -297,7 +317,7 @@ export class DataBackupService {
     return this.enqueue(async () => {
       const resolvedDest = path.resolve(destPath)
       const built = await this.buildArchiveBuffer()
-      writeFileAtomicCrossDevice(resolvedDest, built.buffer)
+      await writeFileAtomicCrossDevice(resolvedDest, built.buffer)
       return {
         canceled: false,
         fileName: path.basename(resolvedDest),
@@ -311,29 +331,29 @@ export class DataBackupService {
   restoreFromArchive(source: RestoreBackupSource): Promise<RestoreBackupResult> {
     return this.enqueue(async () => {
       const archivePath = this.resolveRestoreSourcePath(source)
-      const verified = this.readAndVerifyArchive(archivePath)
+      const verified = await this.readAndVerifyArchive(archivePath)
       const tmpDir = path.join(this.paths.backupsDir, '.tmp')
-      fs.mkdirSync(tmpDir, { recursive: true })
+      await fs.promises.mkdir(tmpDir, { recursive: true })
       const tmpVerifyDbPath = path.join(tmpDir, `restore-verify-${crypto.randomUUID()}.db`)
 
       try {
-        fs.writeFileSync(tmpVerifyDbPath, verified.dbBuffer, { mode: 0o600 })
+        await fs.promises.writeFile(tmpVerifyDbPath, verified.dbBuffer, { mode: 0o600 })
         this.verifyRestoredSqliteFile(tmpVerifyDbPath)
 
         // Step 1: Take mandatory pre-restore emergency backup of current running state BEFORE mutating anything
         let preRestoreBackup: BackupArchiveInfo | null = null
         try {
           preRestoreBackup = await this.createBackupInternal('pre-restore')
-          this.prunePreRestoreBackups()
+          await this.prunePreRestoreBackups()
         } catch {
           // If the currently running DB is already corrupt and cannot online-backup, preserve raw file best-effort
-          if (!this.database.inMemory && fs.existsSync(this.paths.dbPath)) {
+          if (!this.database.inMemory && (await pathExists(this.paths.dbPath))) {
             const rawEmergency = path.join(
               this.paths.backupsDir,
               `pre-restore-raw-${formatDateSlug(this.now())}-${this.now()}.db`
             )
             try {
-              fs.copyFileSync(this.paths.dbPath, rawEmergency)
+              await fs.promises.copyFile(this.paths.dbPath, rawEmergency)
             } catch {
               // ignore best-effort raw copy failure
             }
@@ -355,9 +375,9 @@ export class DataBackupService {
             throw liveRestoreErr
           }
           // tmpVerifyDbPath was already verified, FK-checked, stripped of paired_devices/remote_devices, and VACUUMed
-          const sanitizedStagedBuffer = fs.readFileSync(tmpVerifyDbPath)
+          const sanitizedStagedBuffer = await fs.promises.readFile(tmpVerifyDbPath)
           const stagedDbPath = path.join(this.paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
-          writeFileAtomicCrossDevice(stagedDbPath, sanitizedStagedBuffer)
+          await writeFileAtomicCrossDevice(stagedDbPath, sanitizedStagedBuffer)
           this.settings.replaceAll(restoredSettings)
           return {
             restored: true,
@@ -384,7 +404,7 @@ export class DataBackupService {
             : '已安全还原备份并完成完整性自检。'
         }
       } finally {
-        safeRemoveFileAndSidecars(tmpVerifyDbPath)
+        await safeRemoveFileAndSidecars(tmpVerifyDbPath)
       }
     })
   }
@@ -394,9 +414,8 @@ export class DataBackupService {
    * where `paired_devices` / `remote_devices` rows have been deleted and VACUUMed out.
    */
   async createSanitizedDbSnapshotBuffer(): Promise<Buffer> {
-    this.paths.ensureBaseDirs()
     const tmpDir = path.join(this.paths.backupsDir, '.tmp')
-    fs.mkdirSync(tmpDir, { recursive: true })
+    await fs.promises.mkdir(tmpDir, { recursive: true })
     const tmpDbPath = path.join(tmpDir, `snap-${crypto.randomUUID()}.db`)
     try {
       await this.database.backupToFile(tmpDbPath)
@@ -418,9 +437,9 @@ export class DataBackupService {
       } finally {
         snapDb.close()
       }
-      return fs.readFileSync(tmpDbPath)
+      return await fs.promises.readFile(tmpDbPath)
     } finally {
-      safeRemoveFileAndSidecars(tmpDbPath)
+      await safeRemoveFileAndSidecars(tmpDbPath)
     }
   }
 
@@ -438,17 +457,17 @@ export class DataBackupService {
       dbBase64: dbBuffer.toString('base64')
     }
     const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf8')
-    const gzBuf = zlib.gzipSync(jsonBuf, { level: 6 })
+    const gzBuf = await gzipAsync(jsonBuf, { level: 6 })
     return { buffer: gzBuf, createdAt }
   }
 
   private async createBackupInternal(kind: BackupRecordKind): Promise<BackupArchiveInfo> {
-    this.paths.ensureBaseDirs()
+    await fs.promises.mkdir(this.paths.backupsDir, { recursive: true })
     const built = await this.buildArchiveBuffer()
     const rand = crypto.randomBytes(3).toString('hex')
     const fileName = `${kind}-${formatDateSlug(built.createdAt)}-${built.createdAt}-${rand}${BACKUP_ARCHIVE_EXTENSION}`
     const absPath = path.join(this.paths.backupsDir, fileName)
-    writeFileAtomicCrossDevice(absPath, built.buffer)
+    await writeFileAtomicCrossDevice(absPath, built.buffer)
     return {
       fileName,
       absPath,
@@ -459,29 +478,33 @@ export class DataBackupService {
     }
   }
 
-  private pruneRotatedBackups(keepCount: number): void {
-    const autoBackups = this.listBackups().filter((b) => b.kind === 'auto')
+  private async pruneRotatedBackups(keepCount: number): Promise<void> {
+    const autoBackups = (await this.listBackups()).filter((b) => b.kind === 'auto')
     if (autoBackups.length <= keepCount) return
     const toRemove = autoBackups.slice(keepCount)
-    for (const old of toRemove) {
+    await runWithConcurrency(toRemove, BACKUP_PRUNE_CONCURRENCY, async (old) => {
       try {
-        fs.rmSync(old.absPath, { force: true })
+        await fs.promises.rm(old.absPath, { force: true })
       } catch {
         // Ignore individual prune error
       }
-    }
+    })
   }
 
-  private prunePreRestoreBackups(): void {
-    const preBackups = this.listBackups().filter((b) => b.kind === 'pre-restore')
+  private async prunePreRestoreBackups(): Promise<void> {
+    const preBackups = (await this.listBackups()).filter((b) => b.kind === 'pre-restore')
     if (preBackups.length <= MAX_PRE_RESTORE_KEEP) return
-    for (const old of preBackups.slice(MAX_PRE_RESTORE_KEEP)) {
-      try {
-        fs.rmSync(old.absPath, { force: true })
-      } catch {
-        // ignore
+    await runWithConcurrency(
+      preBackups.slice(MAX_PRE_RESTORE_KEEP),
+      BACKUP_PRUNE_CONCURRENCY,
+      async (old) => {
+        try {
+          await fs.promises.rm(old.absPath, { force: true })
+        } catch {
+          // ignore
+        }
       }
-    }
+    )
   }
 
   private resolveRestoreSourcePath(source: RestoreBackupSource): string {
@@ -500,14 +523,14 @@ export class DataBackupService {
     throw new Error('未指定待还原的备份文件。')
   }
 
-  private readAndVerifyArchive(archivePath: string): {
+  private async readAndVerifyArchive(archivePath: string): Promise<{
     payload: PatchbayBackupArchivePayload
     dbBuffer: Buffer
     settings: PatchbaySettings
-  } {
+  }> {
     let stat: fs.Stats
     try {
-      stat = fs.statSync(archivePath)
+      stat = await fs.promises.stat(archivePath)
     } catch {
       throw new Error(`找不到备份文件：${archivePath}`)
     }
@@ -518,10 +541,10 @@ export class DataBackupService {
       throw new Error(`备份文件体积超过安全上限（${Math.round(MAX_ARCHIVE_BYTES / (1024 * 1024))} MB）。`)
     }
 
-    const compressed = fs.readFileSync(archivePath)
+    const compressed = await fs.promises.readFile(archivePath)
     let decompressed: Buffer
     try {
-      decompressed = zlib.gunzipSync(compressed, { maxOutputLength: MAX_DECOMPRESSED_BYTES })
+      decompressed = await gunzipAsync(compressed, { maxOutputLength: MAX_DECOMPRESSED_BYTES })
     } catch {
       throw new Error('备份归档解压失败：文件损坏或非有效的 gzip 归档。')
     }

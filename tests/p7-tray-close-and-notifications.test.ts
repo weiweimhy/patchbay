@@ -751,7 +751,7 @@ describe('P7.1 DesktopNotificationService: focus gating, DND, per-event toggles,
 })
 
 describe('Windows toast identity & session-level focus tracking', () => {
-  it('materializes icon idempotently and registers HKCU AppUserModelId DisplayName & IconUri on win32', () => {
+  it('materializes icon idempotently and registers HKCU AppUserModelId DisplayName & IconUri on win32', async () => {
     const tmpDir = makeTempDir('patchbay-win-identity-')
     const srcIcon = path.join(tmpDir, 'resources', 'icon.png')
     const targetIcon = path.join(tmpDir, 'appdata', 'app-icon.png')
@@ -777,7 +777,7 @@ describe('Windows toast identity & session-level focus tracking', () => {
       return ''
     })
 
-    const first = ensureWindowsToastIdentity({
+    const first = await ensureWindowsToastIdentity({
       platform: 'win32',
       sourceIconPath: srcIcon,
       targetIconPath: targetIcon,
@@ -792,7 +792,7 @@ describe('Windows toast identity & session-level focus tracking', () => {
 
     // Second run with matching registry values performs zero reg add writes
     regCalls.length = 0
-    const second = ensureWindowsToastIdentity({
+    const second = await ensureWindowsToastIdentity({
       platform: 'win32',
       sourceIconPath: srcIcon,
       targetIconPath: targetIcon,
@@ -803,7 +803,7 @@ describe('Windows toast identity & session-level focus tracking', () => {
 
     // Non-win32 platforms never invoke reg.exe
     regCalls.length = 0
-    const darwin = ensureWindowsToastIdentity({
+    const darwin = await ensureWindowsToastIdentity({
       platform: 'darwin',
       sourceIconPath: srcIcon,
       targetIconPath: targetIcon,

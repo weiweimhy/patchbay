@@ -255,7 +255,7 @@ describe('Auto compact and cache lifetime', () => {
     expect(fs.readFileSync(second.filePath, 'utf8')).toContain('second')
   })
 
-  it('applies 7/12/14/60 day boundaries to disk and SQLite and exempts neverExpire', () => {
+  it('applies 7/12/14/60 day boundaries to disk and SQLite and exempts neverExpire', async () => {
     const { paths, repo, project, id, baselines } = fixture()
     const now = Math.trunc(Date.now() / 1000) * 1000
     const days = (n: number) => n * 86400000
@@ -282,7 +282,7 @@ describe('Auto compact and cache lifetime', () => {
     const ckpt = create(path.join(paths.sessionCheckpointsDir(id), 'ckpt'), 7)
     const handoff = create(path.join(paths.sessionHandoffDir(id), 'memo'), 7)
     const run = (futureDays: number) => ttl.runCleanup(DEFAULT_TTL_POLICY, { now: now + days(futureDays) })
-    const first = run(0)
+    const first = await run(0)
     expect(first.pendingBaselineWarnings).toMatchObject([{ sessionId: pendingId, ageDays: 12 }])
     expect(fs.existsSync(pending)).toBe(true)
     expect(repo.getDiffBaseline(pendingId, 'later')).not.toBeNull()
@@ -290,16 +290,16 @@ describe('Auto compact and cache lifetime', () => {
     expect(repo.getDiffBaseline(id, 'ok')).toBeNull()
     expect(fs.existsSync(trash)).toBe(false)
     expect(fs.existsSync(current)).toBe(true)
-    run(2)
+    await run(2)
     expect(fs.existsSync(pending)).toBe(false)
     expect(repo.getDiffBaseline(pendingId, 'later')).toBeNull()
-    run(52)
+    await run(52)
     expect([ckpt, handoff].map(f => fs.existsSync(f))).toEqual([true, true])
-    run(53)
+    await run(53)
     expect([ckpt, handoff, keep].map(f => fs.existsSync(f))).toEqual([false, false, true])
   })
 
-  it('uses LRU only above budget, evicts the oldest active cache first, never the token ledger', () => {
+  it('uses LRU only above budget, evicts the oldest active cache first, never the token ledger', async () => {
     const { paths, repo, project, session } = fixture()
     const newer = repo.createSession({ projectId: project.id, engine: 'agy' })
     repo.updateSession(session.id, { lastActiveAt: Date.now() - 10000 })
@@ -316,8 +316,8 @@ describe('Auto compact and cache lifetime', () => {
     const ttl = new TtlCleanupService(paths, repo)
     // Scale only the configurable byte limit, not the filesystem or LRU implementation.
     const run = (maxDiskBytes: number) => ttl.runCleanup({ ...DEFAULT_TTL_POLICY, maxDiskBytes })
-    expect(run(128).lruEvictedBytes).toBe(0)
-    expect(run(127).lruEvictedBytes).toBe(64)
+    expect((await run(128)).lruEvictedBytes).toBe(0)
+    expect((await run(127)).lruEvictedBytes).toBe(64)
     expect(files.map(f => fs.existsSync(f))).toEqual([false, true])
     expect(repo.listUsageRecords(session.id)).toMatchObject([{ turnId: 'permanent', totalTokens: 3 }])
   })

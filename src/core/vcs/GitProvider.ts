@@ -7,7 +7,7 @@ import {
   normalizeRelPath,
   resolveProjectFile
 } from '../files/FileTreeService'
-import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import { resolveTrustedExecutableAsync } from '../utils/resolveExecutable'
 import { runBoundedVcsCommand } from './runVcsCommand'
 import type { IVcsProvider } from './types'
 
@@ -49,7 +49,7 @@ export type GitRunner = (repoPath: string, args: string[]) => Promise<GitCommand
 
 async function defaultGitRunner(repoPath: string, args: string[]): Promise<GitCommandResult> {
   try {
-    const spec = resolveTrustedExecutable('git')
+    const spec = await resolveTrustedExecutableAsync('git')
     const timeoutMs = args.includes('commit') ? GIT_COMMIT_TIMEOUT_MS : GIT_DEFAULT_TIMEOUT_MS
     const res = await runBoundedVcsCommand({
       command: spec.command,

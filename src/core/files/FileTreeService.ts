@@ -10,6 +10,7 @@ import type {
   StagedAttachment
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
+import { mapWithConcurrency, pathExists, safeLstat, safeStat } from '../utils/asyncFs'
 
 const SEARCH_IGNORED_DIRS = new Set([
   '.git',
@@ -705,35 +706,232 @@ export function scoreFileSearchCandidate(
   return 0
 }
 
+async function findNearestExistingPathAsync(targetPath: string): Promise<string> {
+  let cur = targetPath
+  while (!(await pathExists(cur))) {
+    // A dangling link is not a safe ancestor for a subsequent write.
+    if ((await safeLstat(cur))?.isSymbolicLink()) {
+      throw new Error('Unresolved project symlink/junction')
+    }
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return cur
+}
+
+export async function resolveSafeProjectPathAsync(rootPath: string, relPath: string): Promise<string> {
+  const input = stripLocalNamespace(relPath).replace(/\\/g, '/')
+  if (
+    input.includes('\0') ||
+    input.startsWith('//') ||
+    /^[a-z]:(?!\/)/i.test(input) ||
+    (process.platform !== 'win32' && /^[a-z]:/i.test(input))
+  ) {
+    throw new Error('Invalid project path')
+  }
+  const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
+  const target = path.resolve(resolvedRoot, input)
+  const lexicalRel = path.relative(resolvedRoot, target)
+  if (escapesRoot(lexicalRel)) {
+    throw new Error(`Path escapes project root: ${relPath}`)
+  }
+
+  // Realpath check blocks Windows junctions and symlinks pointing outside project root
+  if (await pathExists(resolvedRoot)) {
+    const realRoot = await fs.promises.realpath(resolvedRoot)
+    const existingAnchor = await findNearestExistingPathAsync(target)
+    if (await pathExists(existingAnchor)) {
+      const realAnchor = await fs.promises.realpath(existingAnchor)
+      const tail = path.relative(existingAnchor, target)
+      const realTarget = tail ? path.resolve(realAnchor, tail) : realAnchor
+      const realRel = path.relative(realRoot, realTarget)
+      if (escapesRoot(realRel)) {
+        throw new Error(`Path escapes project root via symlink/junction: ${relPath}`)
+      }
+    }
+  }
+
+  return target
+}
+
+export async function resolveProjectFileAsync(
+  rootPath: string,
+  input: string
+): Promise<{ absPath: string; relPath: string }> {
+  const absPath = await resolveSafeProjectPathAsync(rootPath, input)
+  return { absPath, relPath: normalizeRelPath(path.relative(stripLocalNamespace(rootPath), absPath)) }
+}
+
+async function isSensitiveEnclosingVcsPathAsync(vcsRoot: string, absPath: string): Promise<boolean> {
+  const resolvedVcsRoot = path.resolve(stripLocalNamespace(vcsRoot))
+  const resolvedAbs = path.resolve(stripLocalNamespace(absPath))
+  const lexicalRel = normalizeRelPath(path.relative(resolvedVcsRoot, resolvedAbs))
+  if (hasSensitiveVcsSegments(lexicalRel)) {
+    return true
+  }
+
+  if (await pathExists(resolvedVcsRoot)) {
+    try {
+      const realVcsRoot = await fs.promises.realpath(resolvedVcsRoot)
+      const existingAnchor = await findNearestExistingPathAsync(resolvedAbs)
+      if (await pathExists(existingAnchor)) {
+        const realAnchor = await fs.promises.realpath(existingAnchor)
+        const tail = path.relative(existingAnchor, resolvedAbs)
+        const realTarget = tail ? path.resolve(realAnchor, tail) : realAnchor
+        const realRel = normalizeRelPath(path.relative(realVcsRoot, realTarget))
+        if (hasSensitiveVcsSegments(realRel)) {
+          return true
+        }
+      }
+    } catch {
+      return true
+    }
+  }
+
+  return false
+}
+
+async function findEnclosingVcsRootAsync(projectRoot: string): Promise<string | null> {
+  const resolvedRoot = path.resolve(stripLocalNamespace(projectRoot))
+  let homeDir: string | null = null
+  try {
+    const rawHome = os.homedir()
+    homeDir = rawHome ? path.resolve(stripLocalNamespace(rawHome)) : null
+  } catch {
+    homeDir = null
+  }
+  let cur = resolvedRoot
+  for (let i = 0; i <= 64; i++) {
+    const parent = path.dirname(cur)
+    const isFsRoot = parent === cur
+    const isHomeRoot = homeDir !== null && isSameNormalizedPath(cur, homeDir)
+    if (cur !== resolvedRoot && (isFsRoot || isHomeRoot)) {
+      break
+    }
+    if ((await pathExists(path.join(cur, '.git'))) || (await pathExists(path.join(cur, '.svn')))) {
+      return cur === resolvedRoot ? null : cur
+    }
+    if (isFsRoot) break
+    cur = parent
+  }
+  return null
+}
+
+export async function resolveSafeReadableProjectPathAsync(
+  rootPath: string,
+  relPath: string
+): Promise<{ absPath: string; relPath: string; scope: 'project' | 'vcs-root' }> {
+  try {
+    const resolved = await resolveProjectFileAsync(rootPath, relPath)
+    return { ...resolved, scope: 'project' }
+  } catch (projectErr) {
+    const input = stripLocalNamespace(relPath).replace(/\\/g, '/')
+    if (
+      !input ||
+      input.includes('\0') ||
+      input.startsWith('//') ||
+      /^[a-z]:(?!\/)/i.test(input) ||
+      (process.platform !== 'win32' && /^[a-z]:/i.test(input))
+    ) {
+      throw projectErr
+    }
+    const resolvedRoot = path.resolve(stripLocalNamespace(rootPath))
+    const target = path.resolve(resolvedRoot, input)
+    if (!escapesRoot(path.relative(resolvedRoot, target))) {
+      throw projectErr
+    }
+    const vcsRoot = await findEnclosingVcsRootAsync(resolvedRoot)
+    if (!vcsRoot) {
+      throw projectErr
+    }
+    const safeAbs = await resolveSafeProjectPathAsync(vcsRoot, target)
+    if (await isSensitiveEnclosingVcsPathAsync(vcsRoot, safeAbs)) {
+      throw projectErr
+    }
+    const normalizedRel = normalizeRelPath(path.relative(resolvedRoot, safeAbs))
+    return { absPath: safeAbs, relPath: normalizedRel, scope: 'vcs-root' }
+  }
+}
+
+async function parseWorkspaceLinkAsync(
+  projectRoot: string,
+  rawHref: string
+): Promise<ResolvedWorkspaceLink> {
+  const denied = { isWorkspaceFile: false }
+  const extracted = extractNormalizedLinkTarget(rawHref)
+  if (extracted.kind === 'denied') return denied
+  if (extracted.kind === 'external') {
+    return { isWorkspaceFile: false, externalUrl: extracted.externalUrl }
+  }
+  try {
+    const { relPath } = await resolveProjectFileAsync(projectRoot, extracted.pathPart)
+    return relPath
+      ? {
+          isWorkspaceFile: true,
+          relPath,
+          startLine: extracted.startLine,
+          endLine: extracted.endLine
+        }
+      : denied
+  } catch {
+    return denied
+  }
+}
+
+const FILE_TREE_STAT_CONCURRENCY = 32
+const FILE_TREE_SEARCH_DIR_CONCURRENCY = 16
+
+async function readPreviewBytesAsync(absPath: string, fileSize: number): Promise<Buffer> {
+  const readLen = Math.min(fileSize, MAX_PREVIEW_BYTES)
+  if (readLen <= 0) return Buffer.alloc(0)
+  const fh = await fs.promises.open(absPath, 'r')
+  try {
+    const buf = Buffer.alloc(readLen)
+    const { bytesRead } = await fh.read(buf, 0, readLen, 0)
+    return bytesRead === readLen ? buf : buf.subarray(0, bytesRead)
+  } finally {
+    await fh.close()
+  }
+}
+
 export class FileTreeService {
   constructor(private readonly paths: PatchbayPaths) {}
 
-  listDirectory(projectRoot: string, relDir = ''): FileTreeEntry[] {
-    const absDir = relDir ? resolveSafeProjectPath(projectRoot, relDir) : path.resolve(projectRoot)
-    if (!fs.existsSync(absDir)) return []
-    const entries = fs.readdirSync(absDir, { withFileTypes: true })
-    const result: FileTreeEntry[] = []
-
-    for (const entry of entries) {
-      const fullPath = path.join(absDir, entry.name)
-      const relPath = normalizeRelPath(path.relative(path.resolve(projectRoot), fullPath))
-      let size = 0
-      let mtimeMs = 0
-      try {
-        const st = fs.statSync(fullPath)
-        size = st.size
-        mtimeMs = st.mtimeMs
-      } catch {
-        // skip unreadable stat
-      }
-      result.push({
-        name: entry.name,
-        relPath,
-        isDirectory: entry.isDirectory(),
-        size,
-        mtimeMs
-      })
+  async listDirectory(projectRoot: string, relDir = ''): Promise<FileTreeEntry[]> {
+    const absDir = relDir
+      ? await resolveSafeProjectPathAsync(projectRoot, relDir)
+      : path.resolve(projectRoot)
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(absDir, { withFileTypes: true })
+    } catch {
+      return []
     }
+
+    const resolvedRoot = path.resolve(projectRoot)
+    const result = await mapWithConcurrency(
+      entries,
+      FILE_TREE_STAT_CONCURRENCY,
+      async (entry): Promise<FileTreeEntry> => {
+        const fullPath = path.join(absDir, entry.name)
+        const relPath = normalizeRelPath(path.relative(resolvedRoot, fullPath))
+        let size = 0
+        let mtimeMs = 0
+        const st = await safeStat(fullPath)
+        if (st) {
+          size = st.size
+          mtimeMs = st.mtimeMs
+        }
+        return {
+          name: entry.name,
+          relPath,
+          isDirectory: entry.isDirectory(),
+          size,
+          mtimeMs
+        }
+      }
+    )
 
     result.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
@@ -742,21 +940,14 @@ export class FileTreeService {
     return result
   }
 
-  readFile(projectRoot: string, relPath: string): FileContentResult {
-    const { absPath, relPath: safeRelPath } = resolveSafeReadableProjectPath(projectRoot, relPath)
-    const st = fs.statSync(absPath)
+  async readFile(projectRoot: string, relPath: string): Promise<FileContentResult> {
+    const { absPath, relPath: safeRelPath } = await resolveSafeReadableProjectPathAsync(
+      projectRoot,
+      relPath
+    )
+    const st = await fs.promises.stat(absPath)
     const truncated = st.size > MAX_PREVIEW_BYTES
-    const fd = fs.openSync(absPath, 'r')
-    let buf: Buffer
-    try {
-      const readLen = Math.min(st.size, MAX_PREVIEW_BYTES)
-      buf = Buffer.alloc(readLen)
-      if (readLen > 0) {
-        fs.readSync(fd, buf, 0, readLen, 0)
-      }
-    } finally {
-      fs.closeSync(fd)
-    }
+    const buf = await readPreviewBytesAsync(absPath, st.size)
 
     const decoded = decodeTextBuffer(buf, truncated)
     if (decoded.isBinary) {
@@ -789,16 +980,22 @@ export class FileTreeService {
     }
   }
 
-  readExternalFile(rawHref: string): ExternalFileContentResult {
+  async readExternalFile(rawHref: string): Promise<ExternalFileContentResult> {
     const parsed = parseExternalLocalFileHref(rawHref)
     if (!parsed) {
       throw new Error(`无效的本地文件路径：${rawHref}`)
     }
     const { absPath, normalizedPath, startLine, endLine } = parsed
-    if (!fs.existsSync(absPath)) {
-      throw new Error(`文件不存在：${absPath}`)
+    let st: fs.Stats
+    try {
+      st = await fs.promises.stat(absPath)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw new Error(`文件不存在：${absPath}`)
+      }
+      throw err
     }
-    const st = fs.statSync(absPath)
     if (st.isDirectory()) {
       throw new Error(`目标是文件夹而非文件：${absPath}`)
     }
@@ -807,17 +1004,7 @@ export class FileTreeService {
     }
 
     const truncated = st.size > MAX_PREVIEW_BYTES
-    const fd = fs.openSync(absPath, 'r')
-    let buf: Buffer
-    try {
-      const readLen = Math.min(st.size, MAX_PREVIEW_BYTES)
-      buf = Buffer.alloc(readLen)
-      if (readLen > 0) {
-        fs.readSync(fd, buf, 0, readLen, 0)
-      }
-    } finally {
-      fs.closeSync(fd)
-    }
+    const buf = await readPreviewBytesAsync(absPath, st.size)
 
     const decoded = decodeTextBuffer(buf, truncated)
     if (decoded.isBinary) {
@@ -856,52 +1043,68 @@ export class FileTreeService {
     }
   }
 
-  searchFiles(
+  async searchFiles(
     projectRoot: string,
     query: string,
     limit = 40,
     options?: { includeDirectories?: boolean }
-  ): FileSearchMatch[] {
+  ): Promise<FileSearchMatch[]> {
     const resolvedRoot = path.resolve(projectRoot)
-    if (!fs.existsSync(resolvedRoot)) return []
+    if (!(await pathExists(resolvedRoot))) return []
     const needle = query.trim().toLowerCase().replace(/\\/g, '/')
     const includeDirectories = options?.includeDirectories === true
     const matches: Array<FileSearchMatch & { score: number; depth: number }> = []
-    const queue: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }]
-    let head = 0
+    let currentLevel: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }]
     let visited = 0
     const maxVisited = 6000
 
-    while (head < queue.length && visited < maxVisited) {
-      const { dir, depth } = queue[head++]!
-      let dirents: fs.Dirent[]
-      try {
-        dirents = fs.readdirSync(dir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const d of dirents) {
-        visited++
-        if (d.isDirectory()) {
-          if (SEARCH_IGNORED_DIRS.has(d.name)) continue
-          const fullDir = path.join(dir, d.name)
-          queue.push({ dir: fullDir, depth: depth + 1 })
-          if (includeDirectories) {
-            const relPath = normalizeRelPath(path.relative(resolvedRoot, fullDir))
-            const score = scoreFileSearchCandidate(d.name, relPath, needle, true, depth)
-            if (score > 0) {
-              matches.push({ relPath, name: d.name, isDirectory: true, score, depth })
-            }
+    while (currentLevel.length > 0 && visited < maxVisited) {
+      const batch = currentLevel.slice(0, FILE_TREE_SEARCH_DIR_CONCURRENCY)
+      const remaining = currentLevel.slice(FILE_TREE_SEARCH_DIR_CONCURRENCY)
+      const nextLevel: Array<{ dir: string; depth: number }> = []
+
+      const batchResults = await mapWithConcurrency(
+        batch,
+        FILE_TREE_SEARCH_DIR_CONCURRENCY,
+        async (item) => {
+          try {
+            const dirents = await fs.promises.readdir(item.dir, { withFileTypes: true })
+            return { item, dirents }
+          } catch {
+            return { item, dirents: null }
           }
-          continue
         }
-        const fullPath = path.join(dir, d.name)
-        const relPath = normalizeRelPath(path.relative(resolvedRoot, fullPath))
-        const score = scoreFileSearchCandidate(d.name, relPath, needle, false, depth)
-        if (score > 0) {
-          matches.push({ relPath, name: d.name, score, depth })
+      )
+
+      for (const { item, dirents } of batchResults) {
+        if (!dirents) continue
+        if (visited >= maxVisited) break
+        for (const d of dirents) {
+          if (visited >= maxVisited) break
+          visited++
+          if (d.isDirectory()) {
+            if (SEARCH_IGNORED_DIRS.has(d.name)) continue
+            const fullDir = path.join(item.dir, d.name)
+            nextLevel.push({ dir: fullDir, depth: item.depth + 1 })
+            if (includeDirectories) {
+              const relPath = normalizeRelPath(path.relative(resolvedRoot, fullDir))
+              const score = scoreFileSearchCandidate(d.name, relPath, needle, true, item.depth)
+              if (score > 0) {
+                matches.push({ relPath, name: d.name, isDirectory: true, score, depth: item.depth })
+              }
+            }
+            continue
+          }
+          const fullPath = path.join(item.dir, d.name)
+          const relPath = normalizeRelPath(path.relative(resolvedRoot, fullPath))
+          const score = scoreFileSearchCandidate(d.name, relPath, needle, false, item.depth)
+          if (score > 0) {
+            matches.push({ relPath, name: d.name, score, depth: item.depth })
+          }
         }
       }
+
+      currentLevel = remaining.length > 0 ? [...remaining, ...nextLevel] : nextLevel
     }
 
     matches.sort(
@@ -918,7 +1121,7 @@ export class FileTreeService {
       )
   }
 
-  resolveLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
+  async resolveLink(projectRoot: string, rawHref: string): Promise<ResolvedWorkspaceLink> {
     const extracted = extractNormalizedLinkTarget(rawHref)
     if (extracted.kind === 'denied') {
       return { isWorkspaceFile: false }
@@ -928,13 +1131,13 @@ export class FileTreeService {
     }
 
     const resolvedProjectRoot = path.resolve(stripLocalNamespace(projectRoot))
-    const parsed = parseWorkspaceLink(projectRoot, rawHref)
+    const parsed = await parseWorkspaceLinkAsync(projectRoot, rawHref)
 
     // Step 1: Strict match inside projectRoot (exact file, then bare/partial suffix search)
     if (parsed.isWorkspaceFile && parsed.relPath) {
       try {
-        const exactAbs = resolveSafeProjectPath(projectRoot, parsed.relPath)
-        if (fs.existsSync(exactAbs) && fs.statSync(exactAbs).isFile()) {
+        const exactAbs = await resolveSafeProjectPathAsync(projectRoot, parsed.relPath)
+        if ((await safeStat(exactAbs))?.isFile()) {
           return parsed
         }
       } catch {
@@ -943,15 +1146,15 @@ export class FileTreeService {
 
       if (!extracted.isAbsoluteInput) {
         const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
-        const candidates = this.searchFiles(projectRoot, needle, 40)
+        const candidates = await this.searchFiles(projectRoot, needle, 40)
         const exactMatch = candidates.find((c) => {
           const lowerRel = c.relPath.toLowerCase()
           return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
         })
         if (exactMatch) {
           try {
-            const matchedAbs = resolveSafeProjectPath(projectRoot, exactMatch.relPath)
-            if (fs.existsSync(matchedAbs) && fs.statSync(matchedAbs).isFile()) {
+            const matchedAbs = await resolveSafeProjectPathAsync(projectRoot, exactMatch.relPath)
+            if ((await safeStat(matchedAbs))?.isFile()) {
               return {
                 ...parsed,
                 relPath: exactMatch.relPath
@@ -966,7 +1169,7 @@ export class FileTreeService {
 
     // Step 2: Enclosing VCS repository root fallback (e.g. Unity `Y:\repo\Assets` under `Y:\repo\.svn`
     // or monorepo package under `<repo>/.git`), strictly requiring an existing file inside vcsRoot.
-    const vcsRoot = findEnclosingVcsRoot(resolvedProjectRoot)
+    const vcsRoot = await findEnclosingVcsRootAsync(resolvedProjectRoot)
     if (vcsRoot) {
       const normalizedInput = stripLocalNamespace(extracted.pathPart).replace(/\\/g, '/')
       const validInput =
@@ -990,11 +1193,10 @@ export class FileTreeService {
         // 2a. Explicit absolute / file:/// / `../` path resolved from projectRoot into vcsRoot
         if (!lexicallyInsideProject) {
           try {
-            const safeAbs = resolveSafeProjectPath(vcsRoot, targetFromProject)
+            const safeAbs = await resolveSafeProjectPathAsync(vcsRoot, targetFromProject)
             if (
-              !isSensitiveEnclosingVcsPath(vcsRoot, safeAbs) &&
-              fs.existsSync(safeAbs) &&
-              fs.statSync(safeAbs).isFile()
+              !(await isSensitiveEnclosingVcsPathAsync(vcsRoot, safeAbs)) &&
+              (await safeStat(safeAbs))?.isFile()
             ) {
               const relFromProject = normalizeRelPath(
                 path.relative(resolvedProjectRoot, safeAbs)
@@ -1017,11 +1219,10 @@ export class FileTreeService {
         // or bare partial path `pm-svn/SKILL.md`)
         if (!extracted.isAbsoluteInput) {
           try {
-            const exactVcsAbs = resolveSafeProjectPath(vcsRoot, normalizedInput)
+            const exactVcsAbs = await resolveSafeProjectPathAsync(vcsRoot, normalizedInput)
             if (
-              !isSensitiveEnclosingVcsPath(vcsRoot, exactVcsAbs) &&
-              fs.existsSync(exactVcsAbs) &&
-              fs.statSync(exactVcsAbs).isFile()
+              !(await isSensitiveEnclosingVcsPathAsync(vcsRoot, exactVcsAbs)) &&
+              (await safeStat(exactVcsAbs))?.isFile()
             ) {
               const relFromProject = normalizeRelPath(
                 path.relative(resolvedProjectRoot, exactVcsAbs)
@@ -1041,18 +1242,17 @@ export class FileTreeService {
 
           if (parsed.isWorkspaceFile && parsed.relPath) {
             const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
-            const vcsCandidates = this.searchFiles(vcsRoot, needle, 40)
+            const vcsCandidates = await this.searchFiles(vcsRoot, needle, 40)
             const vcsExactMatch = vcsCandidates.find((c) => {
               const lowerRel = c.relPath.toLowerCase()
               return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
             })
             if (vcsExactMatch) {
               try {
-                const matchedAbs = resolveSafeProjectPath(vcsRoot, vcsExactMatch.relPath)
+                const matchedAbs = await resolveSafeProjectPathAsync(vcsRoot, vcsExactMatch.relPath)
                 if (
-                  !isSensitiveEnclosingVcsPath(vcsRoot, matchedAbs) &&
-                  fs.existsSync(matchedAbs) &&
-                  fs.statSync(matchedAbs).isFile()
+                  !(await isSensitiveEnclosingVcsPathAsync(vcsRoot, matchedAbs)) &&
+                  (await safeStat(matchedAbs))?.isFile()
                 ) {
                   const relFromProject = normalizeRelPath(
                     path.relative(resolvedProjectRoot, matchedAbs)
@@ -1078,14 +1278,14 @@ export class FileTreeService {
     return parsed
   }
 
-  stageImageAttachment(input: {
+  async stageImageAttachment(input: {
     sessionId: string
     fileName: string
     mimeType: string
     base64Data: string
-  }): StagedAttachment {
-    this.paths.ensureSessionDirs(input.sessionId)
+  }): Promise<StagedAttachment> {
     const tmpDir = this.paths.sessionTmpDir(input.sessionId)
+    await fs.promises.mkdir(tmpDir, { recursive: true })
     const id = crypto.randomUUID()
     const safeFileNameInput = (typeof input.fileName === 'string' ? input.fileName : '')
       .replace(/[\x00-\x1f\x7f]/g, '')
@@ -1102,7 +1302,7 @@ export class FileTreeService {
     const absPath = path.join(tmpDir, safeName)
     const cleaned = input.base64Data.replace(/^data:[^;]+;base64,/, '')
     const buf = Buffer.from(cleaned, 'base64')
-    fs.writeFileSync(absPath, buf, { flag: 'wx' })
+    await fs.promises.writeFile(absPath, buf, { flag: 'wx' })
     const safeMime = resolveSafeRasterImageMime(absPath, input.mimeType) ?? 'application/octet-stream'
 
     return {
@@ -1114,34 +1314,28 @@ export class FileTreeService {
     }
   }
 
-  readSessionAttachment(input: {
+  async readSessionAttachment(input: {
     sessionId: string
     absPath: string
     mimeType?: string
-  }): { dataUrl: string; mimeType: string; size: number } | null {
+  }): Promise<{ dataUrl: string; mimeType: string; size: number } | null> {
     if (!input.sessionId || !input.absPath || !path.isAbsolute(input.absPath)) {
       return null
     }
     const tmpDir = this.paths.sessionTmpDir(input.sessionId)
     let safePath: string
     try {
-      safePath = resolveSafeProjectPath(tmpDir, input.absPath)
+      safePath = await resolveSafeProjectPathAsync(tmpDir, input.absPath)
     } catch {
       return null
     }
-    if (!fs.existsSync(safePath)) return null
-    let stat: fs.Stats
-    try {
-      stat = fs.statSync(safePath)
-    } catch {
-      return null
-    }
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_ATTACHMENT_READ_BYTES) {
+    const stat = await safeStat(safePath)
+    if (!stat || !stat.isFile() || stat.size <= 0 || stat.size > MAX_ATTACHMENT_READ_BYTES) {
       return null
     }
     const mimeType = resolveSafeRasterImageMime(safePath, input.mimeType)
     if (!mimeType) return null
-    const buf = fs.readFileSync(safePath)
+    const buf = await fs.promises.readFile(safePath)
     return {
       dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
       mimeType,

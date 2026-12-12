@@ -668,7 +668,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
     }, undefined, clientOptions)
 
-    client.start()
+    if (client.needsAsyncSpecResolution()) {
+      const resolvedSpec = await client.resolveSpecAsync()
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Codex session closed or adapter disposed during start')
+      }
+      client.start(resolvedSpec)
+    } else {
+      client.start()
+    }
     this.clients.add(client)
     this.startingClients.set(params.sessionId, client)
 
@@ -1292,7 +1300,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       undefined,
       clientOptions
     )
-    tempClient.start()
+    if (tempClient.needsAsyncSpecResolution()) {
+      const resolvedSpec = await tempClient.resolveSpecAsync()
+      if (this.disposed) {
+        return null
+      }
+      tempClient.start(resolvedSpec)
+    } else {
+      tempClient.start()
+    }
     this.clients.add(tempClient)
     try {
       // Invariant #4: Always pin capabilities.experimentalApi = false

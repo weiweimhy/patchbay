@@ -6,7 +6,11 @@ import {
   type OutputRingBufferOptions,
   type OutputRingBufferStats
 } from '../utils/OutputRingBuffer'
-import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import {
+  resolveTrustedExecutable,
+  resolveTrustedExecutableAsync,
+  type ResolvedExecutable
+} from '../utils/resolveExecutable'
 
 export const DEFAULT_MAX_STDOUT_LINE_BYTES = 32 * 1024 * 1024 // 32 MiB
 export const DEFAULT_MAX_STDERR_LINE_BYTES = 64 * 1024 // 64 KiB
@@ -239,7 +243,23 @@ export class JsonRpcStdioClient {
     this.stderrRing = new OutputRingBuffer(stderrOptions)
   }
 
-  start(): void {
+  needsAsyncSpecResolution(): boolean {
+    return !this.options.spawnFn
+  }
+
+  async resolveSpecAsync(): Promise<ResolvedExecutable | undefined> {
+    if (this.options.spawnFn) return undefined
+    return resolveTrustedExecutableAsync(this.command)
+  }
+
+  async startAsync(): Promise<void> {
+    if (this.child) return
+    const spec = await this.resolveSpecAsync()
+    if (this.child) return
+    this.start(spec)
+  }
+
+  start(preResolvedSpec?: ResolvedExecutable): void {
     if (this.child) return
     const spawnOptions: SpawnOptionsWithoutStdio = {
       cwd: this.cwd,
@@ -251,7 +271,7 @@ export class JsonRpcStdioClient {
     }
     const spec = this.options.spawnFn
       ? { command: this.command, argsPrefix: [] }
-      : resolveTrustedExecutable(this.command)
+      : (preResolvedSpec ?? resolveTrustedExecutable(this.command))
     const child = (this.options.spawnFn ?? spawn)(spec.command, [...spec.argsPrefix, ...this.args], spawnOptions)
     this.child = child
     this.closed = false

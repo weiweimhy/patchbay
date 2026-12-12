@@ -81,7 +81,7 @@ describe('P2.5 ExternalIdeService: Presets, Safe Argv Expansion & Launch Guards'
     expect(() => expandIdeArgsTemplate(['--goto', '{file}\0'], vars)).toThrow(/非法空字节/)
   })
 
-  it('maps Windows .cmd/.bat shims to native sibling .exe and detects presets cleanly', () => {
+  it('maps Windows .cmd/.bat shims to native sibling .exe and detects presets cleanly', async () => {
     const existingFiles = new Set([
       'D:\\Scoop\\apps\\vscode\\current\\bin\\code.cmd',
       'D:\\Scoop\\apps\\vscode\\current\\Code.exe',
@@ -126,7 +126,7 @@ describe('P2.5 ExternalIdeService: Presets, Safe Argv Expansion & Launch Guards'
         cmd === 'code' ? ['D:\\Scoop\\apps\\vscode\\current\\bin\\code.cmd'] : []
     })
 
-    const presets = service.listPresets()
+    const presets = await service.listPresets()
     expect(presets.map((p) => p.id)).toEqual(['vscode', 'cursor', 'antigravity', 'rider', 'custom'])
 
     const vscode = presets.find((p) => p.id === 'vscode')!
@@ -306,19 +306,27 @@ describe('P2.5 ExternalIdeService: Presets, Safe Argv Expansion & Launch Guards'
       const fakeExe = path.join(fakeIdeDir, 'Code.exe')
       fs.writeFileSync(fakeExe, '', 'utf8')
 
+      let onSpawned!: () => void
+      const spawnedPromise = new Promise<void>((resolve) => {
+        onSpawned = resolve
+      })
       const emitter = new EventEmitter()
       const settings = new SettingsStore(createPatchbayPaths(dataRoot))
       settings.init()
       const service = new ExternalIdeService(settings, {
         platform: 'win32',
-        spawnProcess: () => ({
-          unref: () => undefined,
-          once: emitter.once.bind(emitter),
-          removeListener: emitter.removeListener.bind(emitter)
-        })
+        spawnProcess: () => {
+          onSpawned()
+          return {
+            unref: () => undefined,
+            once: emitter.once.bind(emitter),
+            removeListener: emitter.removeListener.bind(emitter)
+          }
+        }
       })
 
       const launchPromise = service.testLaunch({ preset: 'vscode', executablePath: fakeExe })
+      await spawnedPromise
       await vi.advanceTimersByTimeAsync(450)
       const res = await launchPromise
       expect(res.launched).toBe(true)

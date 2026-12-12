@@ -153,7 +153,7 @@ describe('Markdown workspace file link icons', () => {
     }
   })
 
-  it('resolves bare filenames and partial paths in FileTreeService.resolveLink while preserving line ranges and security bounds', () => {
+  it('resolves bare filenames and partial paths in FileTreeService.resolveLink while preserving line ranges and security bounds', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-resolve-link-'))
     try {
       fs.mkdirSync(path.join(tmpRoot, 'src', 'renderer', 'utils'), { recursive: true })
@@ -162,25 +162,25 @@ describe('Markdown workspace file link icons', () => {
       fs.writeFileSync(path.join(tmpRoot, 'tests', 'p6-chat.test.ts'), 'export const y = 2\n')
 
       const tree = new FileTreeService(createPatchbayPaths(path.join(tmpRoot, '.appdata')))
-      expect(tree.resolveLink(tmpRoot, 'chatPaneHelpers.ts')).toEqual({
+      expect(await tree.resolveLink(tmpRoot, 'chatPaneHelpers.ts')).toEqual({
         isWorkspaceFile: true,
         relPath: 'src/renderer/utils/chatPaneHelpers.ts',
         startLine: undefined,
         endLine: undefined
       })
-      expect(tree.resolveLink(tmpRoot, 'chatPaneHelpers.ts:12-20')).toEqual({
+      expect(await tree.resolveLink(tmpRoot, 'chatPaneHelpers.ts:12-20')).toEqual({
         isWorkspaceFile: true,
         relPath: 'src/renderer/utils/chatPaneHelpers.ts',
         startLine: 12,
         endLine: 20
       })
-      expect(tree.resolveLink(tmpRoot, 'utils/chatPaneHelpers.ts#L5')).toEqual({
+      expect(await tree.resolveLink(tmpRoot, 'utils/chatPaneHelpers.ts#L5')).toEqual({
         isWorkspaceFile: true,
         relPath: 'src/renderer/utils/chatPaneHelpers.ts',
         startLine: 5,
         endLine: 5
       })
-      expect(tree.resolveLink(tmpRoot, '../../secret.ts')).toEqual({
+      expect(await tree.resolveLink(tmpRoot, '../../secret.ts')).toEqual({
         isWorkspaceFile: false
       })
     } finally {

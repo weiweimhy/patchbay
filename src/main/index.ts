@@ -594,7 +594,7 @@ if (!hasSingleInstanceLock) {
   })
 
   app.whenReady()
-    .then(() => {
+    .then(async () => {
       installProductionRendererCsp(
         session.defaultSession,
         Boolean(process.env['ELECTRON_RENDERER_URL'])
@@ -681,7 +681,7 @@ if (!hasSingleInstanceLock) {
 
     cleanupOwnedElectronShortcut()
 
-    const toastIdentity = ensureWindowsToastIdentity({
+    const toastIdentity = await ensureWindowsToastIdentity({
       appUserModelId: WINDOWS_APP_USER_MODEL_ID,
       displayName: APP_DISPLAY_NAME,
       sourceIconPath: resolveNotificationIconSourcePath(),
@@ -802,10 +802,10 @@ if (!hasSingleInstanceLock) {
 
     // Startup idle-time tiered TTL cleanup & automatic rotating backup patrol
     idleTtlTimer = setTimeout(() => {
-      try {
-        core?.runTtlCleanup()
-      } catch {
-        // ignore non-critical background GC error
+      if (core) {
+        void core.runTtlCleanup().catch(() => {
+          // ignore non-critical background GC error
+        })
       }
       try {
         core?.startBackupMaintenance()

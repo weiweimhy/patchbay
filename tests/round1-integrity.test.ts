@@ -117,7 +117,7 @@ it.each(['{', '{}'])('R1-13 preserves malformed/non-array history exactly (%s)',
 it('R1-17 both acceptance paths reject attachments staged for a different session', async () => {
   const { core, project, id } = fixture()
   const other = core.createSession({ projectId: project.id, engine: 'agy' })
-  const attachment = core.stageImageAttachment({ sessionId: other.id, base64Data: 'YQ==', fileName: 'x.png', mimeType: 'image/png' })
+  const attachment = await core.stageImageAttachment({ sessionId: other.id, base64Data: 'YQ==', fileName: 'x.png', mimeType: 'image/png' })
   const input = { sessionId: id, text: 'wrong session', attachments: [attachment] }
   await expect(core.sendPrompt(input)).rejects.toThrow()
   await expect(core.startPromptAsync(input)).rejects.toThrow()

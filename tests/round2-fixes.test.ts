@@ -205,17 +205,17 @@ describe('Round 2 Audit Fixes (R2-01 ~ R2-29)', () => {
     db.close()
   })
 
-  it('R2-26: same-millisecond stageImageAttachment calls create distinct non-overwriting files', () => {
+  it('R2-26: same-millisecond stageImageAttachment calls create distinct non-overwriting files', async () => {
     const paths = createPatchbayPaths(makeTempDir('pb-r2-img-'))
     const files = new FileTreeService(paths)
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000000)
-    const a1 = files.stageImageAttachment({
+    const a1 = await files.stageImageAttachment({
       sessionId: 'sess-1',
       fileName: 'shot.png',
       mimeType: 'image/png',
       base64Data: Buffer.from('first').toString('base64')
     })
-    const a2 = files.stageImageAttachment({
+    const a2 = await files.stageImageAttachment({
       sessionId: 'sess-1',
       fileName: 'shot.png',
       mimeType: 'image/png',

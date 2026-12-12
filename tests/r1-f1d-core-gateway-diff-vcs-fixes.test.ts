@@ -400,7 +400,7 @@ describe('R1.F1d Core Gateway, Policy, Attachment & Audit Fixes (RV-033, RV-036,
     client.ws.close()
   })
 
-  it('hardens paths.assertSafeSegment, PatchbayCore.stageImageAttachment session check, and safe image extension/MIME sanitization (RV-037)', () => {
+  it('hardens paths.assertSafeSegment, PatchbayCore.stageImageAttachment session check, and safe image extension/MIME sanitization (RV-037)', async () => {
     const dataRoot = makeTempDir('patchbay-r1f1d-att-')
     const paths = createPatchbayPaths(dataRoot)
 
@@ -411,18 +411,18 @@ describe('R1.F1d Core Gateway, Policy, Attachment & Audit Fixes (RV-033, RV-036,
 
     // PatchbayCore.stageImageAttachment rejects nonexistent sessionId
     const core = makeCore()
-    expect(() =>
+    await expect(
       core.stageImageAttachment({
         sessionId: 'nonexistent-session-id',
         fileName: 'shot.png',
         mimeType: 'image/png',
         base64Data: 'YQ=='
       })
-    ).toThrow(/Session not found/)
+    ).rejects.toThrow(/Session not found/)
 
     // FileTreeService sanitizes executable/HTML extensions and rejects injected MIME hints
     const files = new FileTreeService(paths)
-    const stagedExe = files.stageImageAttachment({
+    const stagedExe = await files.stageImageAttachment({
       sessionId: 'sess-valid-1',
       fileName: 'evil.exe',
       mimeType: 'application/octet-stream',
@@ -430,7 +430,7 @@ describe('R1.F1d Core Gateway, Policy, Attachment & Audit Fixes (RV-033, RV-036,
     })
     expect(path.extname(stagedExe.absPath)).toBe('.bin')
 
-    const stagedBatWithPngMime = files.stageImageAttachment({
+    const stagedBatWithPngMime = await files.stageImageAttachment({
       sessionId: 'sess-valid-1',
       fileName: 'payload.bat\r\n',
       mimeType: 'image/png',
@@ -440,7 +440,7 @@ describe('R1.F1d Core Gateway, Policy, Attachment & Audit Fixes (RV-033, RV-036,
 
     // Injected MIME hint with parameters/newlines must not be accepted on non-raster .bin file
     expect(
-      files.readSessionAttachment({
+      await files.readSessionAttachment({
         sessionId: 'sess-valid-1',
         absPath: stagedExe.absPath,
         mimeType: 'image/png; charset=utf-8; evil=1'

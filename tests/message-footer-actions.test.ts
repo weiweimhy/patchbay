@@ -163,7 +163,7 @@ describe('PatchbayCore message feedback & forkSessionFromMessage', () => {
       title: '排查内存泄漏'
     })
 
-    const staged = core.stageImageAttachment({
+    const staged = await core.stageImageAttachment({
       sessionId: source.id,
       fileName: 'heap.png',
       mimeType: 'image/png',

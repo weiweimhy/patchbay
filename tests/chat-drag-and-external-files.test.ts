@@ -52,7 +52,7 @@ afterEach(() => {
 })
 
 describe('External non-workspace local file reading & security boundaries', () => {
-  it('parses and reads external text/binary files with line ranges while blocking UNC, ADS, and non-file schemes', () => {
+  it('parses and reads external text/binary files with line ranges while blocking UNC, ADS, and non-file schemes', async () => {
     const dataDir = makeTempDir('patchbay-ext-data-')
     const extDir = makeTempDir('patchbay-ext-files-')
     const mdFile = path.join(extDir, '外部 笔记.md')
@@ -62,7 +62,7 @@ describe('External non-workspace local file reading & security boundaries', () =
 
     const tree = new FileTreeService(createPatchbayPaths(dataDir))
 
-    const viaFileUrl = tree.readExternalFile(`${pathToFileURL(mdFile).href}#L2-L3`)
+    const viaFileUrl = await tree.readExternalFile(`${pathToFileURL(mdFile).href}#L2-L3`)
     expect(viaFileUrl.isExternal).toBe(true)
     expect(viaFileUrl.isBinary).toBe(false)
     expect(viaFileUrl.content).toContain('# 外部文档')
@@ -70,12 +70,12 @@ describe('External non-workspace local file reading & security boundaries', () =
     expect(viaFileUrl.endLine).toBe(3)
     expect(viaFileUrl.absPath).toBe(path.resolve(mdFile))
 
-    const viaPlainPath = tree.readExternalFile(`${mdFile}:2`)
+    const viaPlainPath = await tree.readExternalFile(`${mdFile}:2`)
     expect(viaPlainPath.isExternal).toBe(true)
     expect(viaPlainPath.startLine).toBe(2)
     expect(viaPlainPath.endLine).toBe(2)
 
-    const viaBin = tree.readExternalFile(binFile)
+    const viaBin = await tree.readExternalFile(binFile)
     expect(viaBin.isExternal).toBe(true)
     expect(viaBin.isBinary).toBe(true)
 
@@ -95,8 +95,8 @@ describe('External non-workspace local file reading & security boundaries', () =
     expect(parseExternalLocalFileHref('javascript:alert(1)')).toBeNull()
     expect(parseExternalLocalFileHref('C:\\tmp\\file.txt::$DATA')).toBeNull()
     expect(parseExternalLocalFileHref('src/relative.ts')).toBeNull()
-    expect(() => tree.readExternalFile(extDir)).toThrow(/文件夹/)
-    expect(() => tree.readExternalFile(path.join(extDir, 'missing.md'))).toThrow(/不存在/)
+    await expect(tree.readExternalFile(extDir)).rejects.toThrow(/文件夹/)
+    await expect(tree.readExternalFile(path.join(extDir, 'missing.md'))).rejects.toThrow(/不存在/)
   })
 
   it('blocks dangerous executable extensions from direct shell.openPath execution', () => {

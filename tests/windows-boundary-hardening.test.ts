@@ -47,24 +47,24 @@ function fixture() {
 }
 
 describe('Windows project and link boundaries', () => {
-  it('opens Chinese/space paths from the tree, search and multiply encoded Markdown', () => {
+  it('opens Chinese/space paths from the tree, search and multiply encoded Markdown', async () => {
     const { paths, root } = fixture()
     const tree = new FileTreeService(paths)
     const rel = '资料 空间/..中文 文件.md'
     const abs = path.join(root, rel)
     fs.mkdirSync(path.dirname(abs))
     fs.writeFileSync(abs, '正常\n')
-    expect(tree.listDirectory(root, '资料 空间')[0].relPath).toBe(rel)
-    expect(tree.readFile(root, rel)).toMatchObject({ content: '正常\n', encoding: 'utf-8' })
-    expect(tree.searchFiles(root, '中文 文件')).toEqual([{ relPath: rel, name: '..中文 文件.md' }])
+    expect((await tree.listDirectory(root, '资料 空间'))[0].relPath).toBe(rel)
+    expect(await tree.readFile(root, rel)).toMatchObject({ content: '正常\n', encoding: 'utf-8' })
+    expect(await tree.searchFiles(root, '中文 文件')).toEqual([{ relPath: rel, name: '..中文 文件.md' }])
     for (const href of [encodeURI(rel), encodeURIComponent(encodeURI(rel)),
       pathToFileURL(abs).href, pathToFileURL(abs).href.replace('file:///', 'file://localhost/')]) {
-      expect(tree.resolveLink(root, href + '#L2-L7')).toEqual({
+      expect(await tree.resolveLink(root, href + '#L2-L7')).toEqual({
         isWorkspaceFile: true, relPath: rel, startLine: 2, endLine: 7
       })
     }
     for (const url of ['https://example.org/', 'http://localhost/', 'mailto:a@example.org']) {
-      expect(tree.resolveLink(root, url)).toEqual({ isWorkspaceFile: false, externalUrl: url })
+      expect(await tree.resolveLink(root, url)).toEqual({ isWorkspaceFile: false, externalUrl: url })
     }
   })
 
@@ -161,7 +161,7 @@ describe('UTF-8 and line endings', () => {
     fs.writeFileSync(file, oldBytes)
     diff.captureBaseline(id, root, rel)
     fs.writeFileSync(file, editedBytes)
-    expect(new FileTreeService(paths).readFile(root, rel)).toMatchObject({ content: edited, encoding: 'utf-8-bom' })
+    expect(await new FileTreeService(paths).readFile(root, rel)).toMatchObject({ content: edited, encoding: 'utf-8-bom' })
     const view = await diff.getFileDiff(root, rel, { source: 'session', sessionId: id })
     expect(view).toMatchObject({ diskContent: edited, baselineContent: old,
       hunks: [{ oldStart: 1, newStart: 1, oldLines: removed, newLines: added }] })

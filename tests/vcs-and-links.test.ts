@@ -111,7 +111,7 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
 
     // 1. file:/// URL pointing to enclosing SVN repo root (.agents/skills/pm-svn/SKILL.md)
     const skillFileUrl = `${pathToFileURL(skillPath).href}#L2-L5`
-    expect(tree.resolveLink(projectRoot, skillFileUrl)).toEqual({
+    expect(await tree.resolveLink(projectRoot, skillFileUrl)).toEqual({
       isWorkspaceFile: true,
       relPath: '../.agents/skills/pm-svn/SKILL.md',
       startLine: 2,
@@ -119,13 +119,13 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     })
 
     // 2. Repo-root-relative path & bare partial suffix fallback
-    expect(tree.resolveLink(projectRoot, '.agents/skills/pm-svn/SKILL.md')).toEqual({
+    expect(await tree.resolveLink(projectRoot, '.agents/skills/pm-svn/SKILL.md')).toEqual({
       isWorkspaceFile: true,
       relPath: '../.agents/skills/pm-svn/SKILL.md',
       startLine: undefined,
       endLine: undefined
     })
-    expect(tree.resolveLink(projectRoot, 'pm-svn/SKILL.md')).toEqual({
+    expect(await tree.resolveLink(projectRoot, 'pm-svn/SKILL.md')).toEqual({
       isWorkspaceFile: true,
       relPath: '../.agents/skills/pm-svn/SKILL.md',
       startLine: undefined,
@@ -133,7 +133,7 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     })
 
     // 3. Files inside projectRoot still resolve directly to projectRoot-relative paths
-    expect(tree.resolveLink(projectRoot, pathToFileURL(assetsDocPath).href)).toEqual({
+    expect(await tree.resolveLink(projectRoot, pathToFileURL(assetsDocPath).href)).toEqual({
       isWorkspaceFile: true,
       relPath: 'Docs~/guide.md',
       startLine: undefined,
@@ -141,7 +141,7 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     })
 
     // 4. Read-only preview works for enclosing VCS root file
-    const readRes = tree.readFile(projectRoot, '../.agents/skills/pm-svn/SKILL.md')
+    const readRes = await tree.readFile(projectRoot, '../.agents/skills/pm-svn/SKILL.md')
     expect(readRes.relPath).toBe('../.agents/skills/pm-svn/SKILL.md')
     expect(readRes.content).toContain('# pm-svn skill')
 
@@ -174,12 +174,12 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     expect(opened).toEqual(['../.agents/skills/pm-svn/references/view-contracts.md'])
 
     // 6. Strict security invariants remain intact
-    expect(tree.resolveLink(projectRoot, pathToFileURL(outsideSecretPath).href)).toEqual({
+    expect(await tree.resolveLink(projectRoot, pathToFileURL(outsideSecretPath).href)).toEqual({
       isWorkspaceFile: false
     })
-    expect(tree.resolveLink(projectRoot, '../../outside.txt')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, '../nonexistent.md')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, 'escape-link/secret.txt')).toEqual({
+    expect(await tree.resolveLink(projectRoot, '../../outside.txt')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, '../nonexistent.md')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, 'escape-link/secret.txt')).toEqual({
       isWorkspaceFile: false
     })
     expect(() => resolveSafeReadableProjectPath(projectRoot, '../../outside.txt')).toThrow()
@@ -195,12 +195,12 @@ describe('P1.2 & P1.5 Markdown Link Interceptor, Git Chinese Path & SVN XML Pars
     expect(() => resolveSafeReadableProjectPath(projectRoot, '../.env::$DATA')).toThrow()
     expect(() => resolveSafeReadableProjectPath(projectRoot, '../.git/config::$DATA')).toThrow()
     expect(() => resolveSafeReadableProjectPath(projectRoot, '../docs-git-link/config')).toThrow()
-    expect(tree.resolveLink(projectRoot, '../.git/config')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, '../.svn/wc.db')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, '../.env')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, '../.env::$DATA')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, '../.git./config')).toEqual({ isWorkspaceFile: false })
-    expect(tree.resolveLink(projectRoot, '../docs-git-link/config')).toEqual({
+    expect(await tree.resolveLink(projectRoot, '../.git/config')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, '../.svn/wc.db')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, '../.env')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, '../.env::$DATA')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, '../.git./config')).toEqual({ isWorkspaceFile: false })
+    expect(await tree.resolveLink(projectRoot, '../docs-git-link/config')).toEqual({
       isWorkspaceFile: false
     })
     // Safe template files like .env.example remain readable

@@ -32,7 +32,7 @@ afterEach(() => {
 })
 
 describe('FileTreeService.searchFiles fuzzy + directory support', () => {
-  it('uses BFS shallow-first order, supports optional directories, and matches fuzzy queries', () => {
+  it('uses BFS shallow-first order, supports optional directories, and matches fuzzy queries', async () => {
     const root = makeTempDir('patchbay-ft-search-')
     const dataRoot = makeTempDir('patchbay-ft-data-')
     fs.mkdirSync(path.join(root, 'src', 'renderer', 'components'), { recursive: true })
@@ -48,16 +48,16 @@ describe('FileTreeService.searchFiles fuzzy + directory support', () => {
     const svc = new FileTreeService(createPatchbayPaths(dataRoot))
 
     // Default (includeDirectories omitted): files only, shallow root files first
-    const filesOnly = svc.searchFiles(root, '', 10)
+    const filesOnly = await svc.searchFiles(root, '', 10)
     expect(filesOnly.some((m) => m.isDirectory)).toBe(false)
     expect(filesOnly.slice(0, 2).map((m) => m.name).sort()).toEqual(['AGENTS.md', 'README.md'])
 
     // includeDirectories: true includes workspace folders
-    const withDirs = svc.searchFiles(root, 'components', 10, { includeDirectories: true })
+    const withDirs = await svc.searchFiles(root, 'components', 10, { includeDirectories: true })
     expect(withDirs.some((m) => m.relPath === 'src/renderer/components' && m.isDirectory)).toBe(true)
 
     // Fuzzy subsequence matching (e.g. "pcomp" -> PromptComposer.tsx)
-    const fuzzy = svc.searchFiles(root, 'pcomp', 10, { includeDirectories: true })
+    const fuzzy = await svc.searchFiles(root, 'pcomp', 10, { includeDirectories: true })
     expect(fuzzy[0]?.relPath).toBe('src/renderer/components/PromptComposer.tsx')
   })
 })

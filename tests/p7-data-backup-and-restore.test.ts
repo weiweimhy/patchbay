@@ -82,7 +82,7 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
     })
 
     const core = makeCore({ dataRoot })
-    const status = core.getBackupStatus()
+    const status = await core.getBackupStatus()
     expect(status.integrity.ok).toBe(true)
     expect(status.integrity.details).toEqual(['ok'])
     expect(status.backupsDir).toBe(paths.backupsDir)
@@ -127,7 +127,7 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
     }
 
     // Only keepCount=3 newest auto backups remain
-    const listed = core.listBackups()
+    const listed = await core.listBackups()
     expect(listed).toHaveLength(3)
     expect(listed.map((item) => item.fileName)).toEqual([
       createdNames[4],
@@ -297,7 +297,7 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
 
     // Live data and backups list remain untouched (no pre-restore backup created on failed validation)
     expect(core.getWorkspace().projects.map((p) => p.id)).toEqual([project.id])
-    expect(core.listBackups().filter((b) => b.kind === 'pre-restore')).toHaveLength(0)
+    expect((await core.listBackups()).filter((b) => b.kind === 'pre-restore')).toHaveLength(0)
   })
 
   it('captures pre-restore emergency snapshot before restoring and achieves full round-trip consistency', async () => {
@@ -371,7 +371,7 @@ describe('P7.6 Local Data Backup, SQLite Integrity Self-Check & Safe Restore', (
     expect(core.getSettings().defaultEngine).toBe('codex')
     expect(core.getSettings().defaultMode).toBe('read-only')
     expect(core.getSettings().svnPath).toBe('C:\\Tools\\svn.exe')
-    expect(core.getBackupStatus().integrity.ok).toBe(true)
+    expect((await core.getBackupStatus()).integrity.ok).toBe(true)
 
     // Undo restore by restoring from the auto-generated pre-restore snapshot by fileName
     clock += 60_000

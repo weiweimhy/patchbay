@@ -171,7 +171,7 @@ describe('Core runtime performance optimizations', () => {
     )
   })
 
-  it('caches ExternalIdeService.listPresets within TTL and supports forceRefresh', () => {
+  it('caches ExternalIdeService.listPresets within TTL and supports forceRefresh', async () => {
     const whereLookup = vi.fn(() => [])
     const service = new ExternalIdeService({} as unknown as SettingsStore, {
       platform: 'win32',
@@ -182,14 +182,14 @@ describe('Core runtime performance optimizations', () => {
       whereLookup
     })
 
-    service.listPresets()
+    await service.listPresets()
     const firstCallCount = whereLookup.mock.calls.length
     expect(firstCallCount).toBeGreaterThan(0)
 
-    service.listPresets()
+    await service.listPresets()
     expect(whereLookup.mock.calls.length).toBe(firstCallCount)
 
-    service.listPresets(true)
+    await service.listPresets(true)
     expect(whereLookup.mock.calls.length).toBe(firstCallCount * 2)
   })
 })

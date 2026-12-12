@@ -120,6 +120,19 @@ export class SessionMessageStore {
     }
   }
 
+  async readMetaAsync(sessionId: string): Promise<SessionMetaFile | null> {
+    const filePath = this.paths.sessionMetaPath(sessionId)
+    try {
+      const raw = await fs.promises.readFile(filePath, 'utf8')
+      const parsed = JSON.parse(stripUtf8Bom(raw))
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as SessionMetaFile)
+        : null
+    } catch {
+      return null
+    }
+  }
+
   readSnoozedUntil(sessionId: string): number | null {
     const meta = this.readMeta(sessionId)
     return normalizeSnoozedUntil(meta?.snoozedUntil)

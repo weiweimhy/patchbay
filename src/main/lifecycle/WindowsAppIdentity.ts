@@ -1,6 +1,10 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+const DEFAULT_REG_TIMEOUT_MS = 3_000
 
 export const APP_DISPLAY_NAME = 'Patchbay'
 export const WINDOWS_APP_USER_MODEL_ID = 'dev.patchbay.desktop'
@@ -40,7 +44,9 @@ export interface EnsureWindowsToastIdentityOptions {
   targetIconPath?: string
   platform?: NodeJS.Platform
   fsOps?: WindowsIdentityFsOps
-  runReg?: (args: string[]) => string
+  runReg?: (args: string[]) => string | Promise<string>
+  regTimeoutMs?: number
+  signal?: AbortSignal
 }
 
 export interface EnsureWindowsToastIdentityResult {
@@ -64,13 +70,53 @@ const DEFAULT_FS_OPS: WindowsIdentityFsOps = {
   }
 }
 
-function defaultRunReg(args: string[]): string {
-  return execFileSync('reg.exe', args, {
+async function defaultRunRegAsync(
+  args: string[],
+  timeoutMs = DEFAULT_REG_TIMEOUT_MS,
+  signal?: AbortSignal
+): Promise<string> {
+  const { stdout } = await execFileAsync('reg.exe', args, {
     encoding: 'utf8',
     windowsHide: true,
-    timeout: 3000,
-    stdio: ['ignore', 'pipe', 'pipe']
+    timeout: timeoutMs,
+    signal
   })
+  return stdout
+}
+
+async function materializeNotificationIconAsync(
+  sourceIconPath: string | undefined,
+  targetIconPath: string | undefined
+): Promise<string | undefined> {
+  if (!sourceIconPath) return undefined
+
+  let sourceBytes: Buffer
+  try {
+    sourceBytes = await fs.promises.readFile(sourceIconPath)
+    if (sourceBytes.length === 0) return undefined
+  } catch {
+    return undefined
+  }
+
+  if (!targetIconPath) {
+    return sourceIconPath
+  }
+
+  try {
+    try {
+      const existing = await fs.promises.readFile(targetIconPath)
+      if (existing.equals(sourceBytes)) {
+        return targetIconPath
+      }
+    } catch {
+      // Target does not exist or is unreadable; write fresh copy below
+    }
+    await fs.promises.mkdir(path.dirname(targetIconPath), { recursive: true })
+    await fs.promises.writeFile(targetIconPath, sourceBytes)
+    return targetIconPath
+  } catch {
+    return sourceIconPath
+  }
 }
 
 /**
@@ -125,14 +171,16 @@ function parseRegQueryValue(output: string, valueName: string): string | null {
  * so native Toast notifications display "Patchbay" and the Patchbay icon even in dev mode or
  * portable builds without an NSIS Start Menu shortcut.
  */
-export function ensureWindowsToastIdentity(
+export async function ensureWindowsToastIdentity(
   options: EnsureWindowsToastIdentityOptions = {}
-): EnsureWindowsToastIdentityResult {
+): Promise<EnsureWindowsToastIdentityResult> {
   const appUserModelId = options.appUserModelId ?? WINDOWS_APP_USER_MODEL_ID
   const displayName = options.displayName ?? APP_DISPLAY_NAME
   const platform = options.platform ?? process.platform
-  const fsOps = options.fsOps ?? DEFAULT_FS_OPS
-  const runReg = options.runReg ?? defaultRunReg
+  const runReg =
+    options.runReg ??
+    ((args: string[]) =>
+      defaultRunRegAsync(args, options.regTimeoutMs ?? DEFAULT_REG_TIMEOUT_MS, options.signal))
 
   if (platform !== 'win32') {
     return {
@@ -143,16 +191,14 @@ export function ensureWindowsToastIdentity(
     }
   }
 
-  const iconPath = materializeNotificationIcon(
-    options.sourceIconPath,
-    options.targetIconPath,
-    fsOps
-  )
+  const iconPath = options.fsOps
+    ? materializeNotificationIcon(options.sourceIconPath, options.targetIconPath, options.fsOps)
+    : await materializeNotificationIconAsync(options.sourceIconPath, options.targetIconPath)
 
   const regKey = `HKCU\\Software\\Classes\\AppUserModelId\\${appUserModelId}`
   let currentOutput = ''
   try {
-    currentOutput = runReg(['query', regKey])
+    currentOutput = await runReg(['query', regKey])
   } catch {
     currentOutput = ''
   }
@@ -172,7 +218,7 @@ export function ensureWindowsToastIdentity(
       continue
     }
     try {
-      runReg(['add', regKey, '/v', name, '/t', 'REG_SZ', '/d', expected, '/f'])
+      await runReg(['add', regKey, '/v', name, '/t', 'REG_SZ', '/d', expected, '/f'])
       registryUpdated = true
     } catch {
       // Never block desktop startup if HKCU registry write is restricted

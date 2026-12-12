@@ -221,7 +221,7 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
       diff.captureBaseline(session.id, repoRoot, rel)
       fs.writeFileSync(abs, gbDisk)
 
-      const preview = fileTree.readFile(repoRoot, rel)
+      const preview = await fileTree.readFile(repoRoot, rel)
       expect(preview).toMatchObject({
         isBinary: false,
         encoding: 'gb18030',
@@ -554,7 +554,7 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
   })
 
   describe('6. CliHistoryImportService fault isolation on mixed bad directories', () => {
-    it('isolates 0-byte, binary, corrupt, blacklisted, and unreadable files without aborting valid imports', () => {
+    it('isolates 0-byte, binary, corrupt, blacklisted, and unreadable files without aborting valid imports', async () => {
       const { repo, messageStore, project } = createFixture()
       const scanDir = makeTempDir('patchbay-p86b-import-mixed-')
 
@@ -596,21 +596,24 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
       const secretFile = path.join(scanDir, 'auth.json')
       fs.writeFileSync(secretFile, '{"token":"never-read"}', 'utf8')
 
-      const realReadFileSync = fs.readFileSync.bind(fs)
-      vi.spyOn(fs, 'readFileSync').mockImplementation(((filePath: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      const realReadFile = fs.promises.readFile.bind(fs.promises)
+      vi.spyOn(fs.promises, 'readFile').mockImplementation((async (
+        filePath: fs.PathLike | fs.promises.FileHandle,
+        ...rest: unknown[]
+      ) => {
         if (typeof filePath === 'string' && path.resolve(filePath) === path.resolve(eaccesFile)) {
           const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException
           err.code = 'EACCES'
           throw err
         }
-        return (realReadFileSync as (...args: unknown[]) => unknown)(filePath, ...rest)
-      }) as typeof fs.readFileSync)
+        return (realReadFile as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest)
+      }) as typeof fs.promises.readFile)
 
       const importer = new CliHistoryImportService(repo, messageStore, {
         defaultRoots: [{ path: scanDir, engineHint: 'codex' }]
       })
 
-      const scanRes = importer.scan()
+      const scanRes = await importer.scan()
       expect(scanRes.candidates).toHaveLength(1)
       expect(scanRes.candidates[0]).toMatchObject({
         sourcePath: path.resolve(validFile),
@@ -636,7 +639,7 @@ describe('P8.6b Git/Windows Resilience, 200-Row Pagination & Fault Isolation', (
       )
 
       // Batch import isolates bad entries and still imports valid entry
-      const importRes = importer.importSessions({
+      const importRes = await importer.importSessions({
         items: [
           { sourcePath: eaccesFile, projectId: project.id },
           { sourcePath: binaryFile, projectId: project.id },

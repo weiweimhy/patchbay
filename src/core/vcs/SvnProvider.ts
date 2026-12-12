@@ -8,7 +8,7 @@ import {
   resolveProjectFile,
   resolveSafeProjectPath
 } from '../files/FileTreeService'
-import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import { resolveTrustedExecutableAsync } from '../utils/resolveExecutable'
 import { runBoundedVcsCommand } from './runVcsCommand'
 import type { IVcsProvider } from './types'
 
@@ -54,7 +54,7 @@ async function defaultSvnRunner(
   args: string[]
 ): Promise<SvnCommandResult> {
   try {
-    const spec = resolveTrustedExecutable(svnExecutable)
+    const spec = await resolveTrustedExecutableAsync(svnExecutable)
     const timeoutMs = args[0] === 'commit' ? SVN_COMMIT_TIMEOUT_MS : SVN_DEFAULT_TIMEOUT_MS
     const res = await runBoundedVcsCommand({
       command: spec.command,

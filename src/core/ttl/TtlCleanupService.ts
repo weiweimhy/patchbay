@@ -8,8 +8,12 @@ import type {
 } from '@shared/types'
 import type { PatchbayRepository } from '../db/repositories'
 import type { PatchbayPaths } from '../paths'
+import { mapWithConcurrency, pathExists, runWithConcurrency, safeStat } from '../utils/asyncFs'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
+const TTL_STAT_CONCURRENCY = 32
+const TTL_SESSION_CONCURRENCY = 8
+const TTL_DELETE_CONCURRENCY = 16
 
 interface DirFileEntry {
   absPath: string
@@ -22,11 +26,10 @@ function normalizeComparablePath(filePath: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
-function collectReferencedAttachmentPaths(messagesPath: string): Set<string> {
+async function collectReferencedAttachmentPaths(messagesPath: string): Promise<Set<string>> {
   const referenced = new Set<string>()
-  if (!fs.existsSync(messagesPath)) return referenced
   try {
-    const raw = fs.readFileSync(messagesPath, 'utf8')
+    const raw = await fs.promises.readFile(messagesPath, 'utf8')
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return referenced
     for (const msg of parsed) {
@@ -42,51 +45,63 @@ function collectReferencedAttachmentPaths(messagesPath: string): Set<string> {
       }
     }
   } catch {
-    // Ignore unreadable or corrupt messages.json
+    // Ignore missing, unreadable, or corrupt messages.json
   }
   return referenced
 }
 
-function pruneEmptyDirsBottomUp(rootDir: string, removeRootIfEmpty: boolean): void {
-  if (!fs.existsSync(rootDir)) return
+async function pruneEmptyDirsBottomUp(rootDir: string, removeRootIfEmpty: boolean): Promise<void> {
+  if (!(await pathExists(rootDir))) return
   try {
-    const entries = fs.readdirSync(rootDir, { withFileTypes: true })
+    const entries = await fs.promises.readdir(rootDir, { withFileTypes: true })
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        pruneEmptyDirsBottomUp(path.join(rootDir, entry.name), true)
+        await pruneEmptyDirsBottomUp(path.join(rootDir, entry.name), true)
       }
     }
-    if (removeRootIfEmpty && fs.readdirSync(rootDir).length === 0) {
-      fs.rmdirSync(rootDir)
+    if (removeRootIfEmpty) {
+      const remaining = await fs.promises.readdir(rootDir)
+      if (remaining.length === 0) {
+        await fs.promises.rmdir(rootDir)
+      }
     }
   } catch {
     // ignore cleanup failures
   }
 }
 
-function walkFiles(dirPath: string): DirFileEntry[] {
-  if (!fs.existsSync(dirPath)) return []
+async function walkFiles(dirPath: string): Promise<DirFileEntry[]> {
+  if (!(await pathExists(dirPath))) return []
   const result: DirFileEntry[] = []
   const stack = [dirPath]
   while (stack.length > 0) {
     const cur = stack.pop()!
     let entries: fs.Dirent[]
     try {
-      entries = fs.readdirSync(cur, { withFileTypes: true })
+      entries = await fs.promises.readdir(cur, { withFileTypes: true })
     } catch {
       continue
     }
+    const filePaths: string[] = []
     for (const d of entries) {
       const full = path.join(cur, d.name)
       if (d.isDirectory()) {
         stack.push(full)
       } else if (d.isFile()) {
-        try {
-          const st = fs.statSync(full)
-          result.push({ absPath: full, size: st.size, mtimeMs: st.mtimeMs })
-        } catch {
-          // ignore
+        filePaths.push(full)
+      }
+    }
+    if (filePaths.length > 0) {
+      const statted = await mapWithConcurrency(
+        filePaths,
+        TTL_STAT_CONCURRENCY,
+        async (full): Promise<DirFileEntry | null> => {
+          const st = await safeStat(full)
+          return st ? { absPath: full, size: st.size, mtimeMs: st.mtimeMs } : null
         }
+      )
+      for (const entry of statted) {
+        if (entry) result.push(entry)
       }
     }
   }
@@ -94,13 +109,33 @@ function walkFiles(dirPath: string): DirFileEntry[] {
 }
 
 export class TtlCleanupService {
+  private opChain: Promise<unknown> = Promise.resolve()
+
   constructor(
     private readonly paths: PatchbayPaths,
     private readonly repo: PatchbayRepository
   ) {}
 
-  getCacheStats(policy: TtlPolicyConfig): CacheStats {
-    this.paths.ensureBaseDirs()
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(task, task)
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  async waitForIdle(): Promise<void> {
+    await this.opChain
+  }
+
+  async getCacheStats(policy: TtlPolicyConfig): Promise<CacheStats> {
+    await Promise.all([
+      fs.promises.mkdir(this.paths.dataRoot, { recursive: true }),
+      fs.promises.mkdir(this.paths.logsDir, { recursive: true }),
+      fs.promises.mkdir(this.paths.backupsDir, { recursive: true }),
+      fs.promises.mkdir(this.paths.sessionsDir, { recursive: true })
+    ])
     const sessions = this.repo.listSessions()
     const pinnedOrExemptCount = sessions.filter((s) => s.pinned || s.neverExpire).length
 
@@ -113,13 +148,26 @@ export class TtlCleanupService {
       other: { bytes: 0, fileCount: 0 }
     }
 
-    const sessionDirs = fs.existsSync(this.paths.sessionsDir)
-      ? fs.readdirSync(this.paths.sessionsDir, { withFileTypes: true }).filter((d) => d.isDirectory())
-      : []
+    let sessionDirs: fs.Dirent[] = []
+    try {
+      const entries = await fs.promises.readdir(this.paths.sessionsDir, { withFileTypes: true })
+      sessionDirs = entries.filter((d) => d.isDirectory())
+    } catch {
+      sessionDirs = []
+    }
 
-    for (const dir of sessionDirs) {
-      const sRoot = path.join(this.paths.sessionsDir, dir.name)
-      for (const file of walkFiles(sRoot)) {
+    const perSessionFiles = await mapWithConcurrency(
+      sessionDirs,
+      TTL_SESSION_CONCURRENCY,
+      async (dir) => {
+        const sRoot = path.join(this.paths.sessionsDir, dir.name)
+        const files = await walkFiles(sRoot)
+        return { sRoot, files }
+      }
+    )
+
+    for (const { sRoot, files } of perSessionFiles) {
+      for (const file of files) {
         const rel = path.relative(sRoot, file.absPath).replace(/\\/g, '/')
         const top = rel.split('/')[0]
         const key: CacheCategoryUsage['category'] =
@@ -167,7 +215,18 @@ export class TtlCleanupService {
       forceTmpAndTrash?: boolean
       activeSessionIds?: ReadonlySet<string>
     }
-  ): TtlCleanupResult {
+  ): Promise<TtlCleanupResult> {
+    return this.enqueue(() => this.runCleanupInternal(policy, options))
+  }
+
+  private async runCleanupInternal(
+    policy: TtlPolicyConfig,
+    options?: {
+      now?: number
+      forceTmpAndTrash?: boolean
+      activeSessionIds?: ReadonlySet<string>
+    }
+  ): Promise<TtlCleanupResult> {
     const now = options?.now ?? Date.now()
     const sessions = this.repo.listSessions()
     const sessionById = new Map(sessions.map((s) => [s.id, s]))
@@ -185,9 +244,9 @@ export class TtlCleanupService {
     let skippedSessions = 0
     const pendingBaselineWarnings: TtlCleanupResult['pendingBaselineWarnings'] = []
 
-    const removeFile = (f: DirFileEntry): boolean => {
+    const removeFile = async (f: DirFileEntry): Promise<boolean> => {
       try {
-        fs.unlinkSync(f.absPath)
+        await fs.promises.unlink(f.absPath)
         removedFiles++
         freedBytes += f.size
         return true
@@ -197,10 +256,15 @@ export class TtlCleanupService {
       }
     }
 
-    if (fs.existsSync(this.paths.sessionsDir)) {
-      const dirs = fs
-        .readdirSync(this.paths.sessionsDir, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
+    if (await pathExists(this.paths.sessionsDir)) {
+      let dirs: fs.Dirent[] = []
+      try {
+        dirs = (await fs.promises.readdir(this.paths.sessionsDir, { withFileTypes: true })).filter(
+          (d) => d.isDirectory()
+        )
+      } catch {
+        dirs = []
+      }
 
       for (const dir of dirs) {
         const sessionId = dir.name
@@ -208,12 +272,13 @@ export class TtlCleanupService {
 
         // Handle _vcs_trash separately with tmpAndTrashDays TTL
         if (sessionId === '_vcs_trash') {
-          for (const f of walkFiles(sRoot)) {
-            const ageDays = (now - f.mtimeMs) / MS_PER_DAY
-            if (options?.forceTmpAndTrash || ageDays >= policy.tmpAndTrashDays) {
-              removeFile(f)
-            }
-          }
+          const trashFiles = await walkFiles(sRoot)
+          const toDelete = trashFiles.filter(
+            (f) => options?.forceTmpAndTrash || (now - f.mtimeMs) / MS_PER_DAY >= policy.tmpAndTrashDays
+          )
+          await runWithConcurrency(toDelete, TTL_DELETE_CONCURRENCY, async (f) => {
+            await removeFile(f)
+          })
           continue
         }
 
@@ -231,11 +296,13 @@ export class TtlCleanupService {
         //    non-expired tmp/ attachments referenced by persisted messages are preserved during forceTmpAndTrash.
         const referencedTmpPaths =
           options?.forceTmpAndTrash && session && !sessionIsActive
-            ? collectReferencedAttachmentPaths(this.paths.sessionMessagesPath(session.id))
+            ? await collectReferencedAttachmentPaths(this.paths.sessionMessagesPath(session.id))
             : null
         for (const sub of ['tmp', 'trash'] as const) {
           if (sub === 'tmp' && sessionIsActive) continue
-          for (const f of walkFiles(path.join(sRoot, sub))) {
+          const subFiles = await walkFiles(path.join(sRoot, sub))
+          const toDelete: DirFileEntry[] = []
+          for (const f of subFiles) {
             const ageDays = Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY)
             const expired = ageDays >= policy.tmpAndTrashDays
             if (
@@ -247,9 +314,12 @@ export class TtlCleanupService {
               continue
             }
             if (options?.forceTmpAndTrash || expired) {
-              removeFile(f)
+              toDelete.push(f)
             }
           }
+          await runWithConcurrency(toDelete, TTL_DELETE_CONCURRENCY, async (f) => {
+            await removeFile(f)
+          })
         }
 
         // 2. baselines/ -> accepted: 7 days; pending: warn >= 12 days, clean >= 14 days (skipped for active sessions)
@@ -258,7 +328,7 @@ export class TtlCleanupService {
           const hasPending = baselines.some(
             (b) => b.status === 'modified' || b.status === 'added' || b.status === 'deleted'
           )
-          const baselineFiles = walkFiles(path.join(sRoot, 'baselines'))
+          const baselineFiles = await walkFiles(path.join(sRoot, 'baselines'))
           const pruneDbBaselineByBlob = (blobPath: string): void => {
             if (!session) return
             const targetKey = normalizeComparablePath(blobPath)
@@ -270,12 +340,14 @@ export class TtlCleanupService {
           }
           if (baselineFiles.length > 0) {
             if (!hasPending) {
-              for (const f of baselineFiles) {
-                const ageDays = Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY)
-                if (ageDays >= policy.acceptedBaselinesDays) {
-                  if (removeFile(f)) pruneDbBaselineByBlob(f.absPath)
-                }
-              }
+              const expiredBaselines = baselineFiles.filter(
+                (f) =>
+                  Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY) >=
+                  policy.acceptedBaselinesDays
+              )
+              await runWithConcurrency(expiredBaselines, TTL_DELETE_CONCURRENCY, async (f) => {
+                if (await removeFile(f)) pruneDbBaselineByBlob(f.absPath)
+              })
             } else {
               if (
                 session &&
@@ -289,9 +361,9 @@ export class TtlCleanupService {
                 })
               }
               if (sessionAgeDays >= policy.pendingBaselinesDays) {
-                for (const f of baselineFiles) {
-                  if (removeFile(f)) pruneDbBaselineByBlob(f.absPath)
-                }
+                await runWithConcurrency(baselineFiles, TTL_DELETE_CONCURRENCY, async (f) => {
+                  if (await removeFile(f)) pruneDbBaselineByBlob(f.absPath)
+                })
               }
             }
           }
@@ -299,12 +371,15 @@ export class TtlCleanupService {
 
         // 3. checkpoints/ and handoff/ -> 60 days
         for (const sub of ['checkpoints', 'handoff']) {
-          for (const f of walkFiles(path.join(sRoot, sub))) {
-            const ageDays = Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY)
-            if (ageDays >= policy.checkpointsAndHandoffDays) {
-              removeFile(f)
-            }
-          }
+          const subFiles = await walkFiles(path.join(sRoot, sub))
+          const expired = subFiles.filter(
+            (f) =>
+              Math.min(sessionAgeDays, (now - f.mtimeMs) / MS_PER_DAY) >=
+              policy.checkpointsAndHandoffDays
+          )
+          await runWithConcurrency(expired, TTL_DELETE_CONCURRENCY, async (f) => {
+            await removeFile(f)
+          })
         }
       }
     }
@@ -313,20 +388,25 @@ export class TtlCleanupService {
     //    Priority 1: orphan session dirs & _vcs_trash (oldest mtime first)
     //    Priority 2: non-exempt, non-active DB sessions (oldest lastActiveAt first)
     let lruEvictedBytes = 0
-    const statsAfter = this.getCacheStats(policy)
+    const statsAfter = await this.getCacheStats(policy)
     if (statsAfter.totalBytes > policy.maxDiskBytes) {
       let excess = statsAfter.totalBytes - policy.maxDiskBytes
 
-      if (fs.existsSync(this.paths.sessionsDir) && excess > 0) {
+      if ((await pathExists(this.paths.sessionsDir)) && excess > 0) {
         const orphanAndVcsTrashFiles: DirFileEntry[] = []
         const orphanDirPaths: string[] = []
-        const dirs = fs
-          .readdirSync(this.paths.sessionsDir, { withFileTypes: true })
-          .filter((d) => d.isDirectory())
+        let dirs: fs.Dirent[] = []
+        try {
+          dirs = (await fs.promises.readdir(this.paths.sessionsDir, { withFileTypes: true })).filter(
+            (d) => d.isDirectory()
+          )
+        } catch {
+          dirs = []
+        }
         for (const dir of dirs) {
           if (dir.name === '_vcs_trash' || !sessionById.has(dir.name)) {
             const targetRoot = path.join(this.paths.sessionsDir, dir.name)
-            orphanAndVcsTrashFiles.push(...walkFiles(targetRoot))
+            orphanAndVcsTrashFiles.push(...(await walkFiles(targetRoot)))
             if (dir.name !== '_vcs_trash') {
               orphanDirPaths.push(targetRoot)
             }
@@ -335,13 +415,13 @@ export class TtlCleanupService {
         orphanAndVcsTrashFiles.sort((a, b) => a.mtimeMs - b.mtimeMs)
         for (const f of orphanAndVcsTrashFiles) {
           if (excess <= 0) break
-          if (removeFile(f)) {
+          if (await removeFile(f)) {
             lruEvictedBytes += f.size
             excess -= f.size
           }
         }
         for (const orphanRoot of orphanDirPaths) {
-          pruneEmptyDirsBottomUp(orphanRoot, true)
+          await pruneEmptyDirsBottomUp(orphanRoot, true)
         }
       }
 
@@ -356,9 +436,10 @@ export class TtlCleanupService {
           const sBaselines = this.repo.listDiffBaselines(s.id)
           for (const sub of ['tmp', 'trash', 'baselines', 'checkpoints', 'handoff']) {
             if (excess <= 0) break
-            for (const f of walkFiles(path.join(sRoot, sub))) {
+            const subFiles = await walkFiles(path.join(sRoot, sub))
+            for (const f of subFiles) {
               if (excess <= 0) break
-              if (removeFile(f)) {
+              if (await removeFile(f)) {
                 if (sub === 'baselines') {
                   const targetKey = normalizeComparablePath(f.absPath)
                   for (const rec of sBaselines) {

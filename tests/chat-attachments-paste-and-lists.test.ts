@@ -35,20 +35,20 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
   })
 
   describe('1. Session image attachment reading, caching, and clipboard copy', () => {
-    it('reads staged raster attachments within the owning session tmp dir and blocks traversal or cross-session reads', () => {
+    it('reads staged raster attachments within the owning session tmp dir and blocks traversal or cross-session reads', async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-att-read-'))
       tmpRoots.push(root)
       const paths = createPatchbayPaths(root)
       const files = new FileTreeService(paths)
 
-      const staged = files.stageImageAttachment({
+      const staged = await files.stageImageAttachment({
         sessionId: 'sess-a',
         fileName: 'shot.png',
         mimeType: 'image/png',
         base64Data: `data:image/png;base64,${TINY_PNG_BASE64}`
       })
 
-      const loaded = files.readSessionAttachment({
+      const loaded = await files.readSessionAttachment({
         sessionId: 'sess-a',
         absPath: staged.absPath,
         mimeType: staged.mimeType
@@ -60,7 +60,7 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
 
       // Cross-session access must be denied
       expect(
-        files.readSessionAttachment({
+        await files.readSessionAttachment({
           sessionId: 'sess-b',
           absPath: staged.absPath,
           mimeType: staged.mimeType
@@ -71,7 +71,7 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
       const secretFile = path.join(root, 'secret.png')
       fs.writeFileSync(secretFile, Buffer.from(TINY_PNG_BASE64, 'base64'))
       expect(
-        files.readSessionAttachment({
+        await files.readSessionAttachment({
           sessionId: 'sess-a',
           absPath: secretFile,
           mimeType: 'image/png'
@@ -82,7 +82,7 @@ describe('Chat image attachments, clipboard deduplication, and ordered markdown 
       const svgPath = path.join(paths.sessionTmpDir('sess-a'), 'evil.svg')
       fs.writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8')
       expect(
-        files.readSessionAttachment({
+        await files.readSessionAttachment({
           sessionId: 'sess-a',
           absPath: svgPath,
           mimeType: 'image/svg+xml'

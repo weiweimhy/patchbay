@@ -2,13 +2,13 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { TunnelProbeResult, TunnelProviderInfo } from '@shared/gateway'
 import type { ProbeCommandRunner } from '../services/ProbeService'
-import { resolveTrustedExecutable } from '../utils/resolveExecutable'
+import { resolveTrustedExecutableAsync } from '../utils/resolveExecutable'
 
 export type TunnelCommandRunner = ProbeCommandRunner
 
 const execFileAsync = promisify(execFile)
 const runCommand: TunnelCommandRunner = async (name, args) => {
-  const executable = resolveTrustedExecutable(name)
+  const executable = await resolveTrustedExecutableAsync(name)
   const { stdout, stderr } = await execFileAsync(executable.command, [...executable.argsPrefix, ...args], {
     shell: false, windowsHide: true, timeout: 4_000, encoding: 'utf8'
   })

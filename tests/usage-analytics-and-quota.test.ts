@@ -357,7 +357,7 @@ describe('P2.4 Multi-Dimensional Usage Analytics, Quota Cache & Export', () => {
     fs.utimesSync(tmpFile, new Date(oldTs), new Date(oldTs))
 
     const before = core.getUsageReport()
-    const cleanup = core.runTtlCleanup({ forceTmpAndTrash: true })
+    const cleanup = await core.runTtlCleanup({ forceTmpAndTrash: true })
     expect(cleanup.removedFiles).toBeGreaterThanOrEqual(1)
     expect(fs.existsSync(tmpFile)).toBe(false)
 

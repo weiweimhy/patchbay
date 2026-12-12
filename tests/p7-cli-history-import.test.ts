@@ -93,7 +93,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     expect(stats.strippedToolSchemaBlocks).toBe(2)
   })
 
-  it('blacklists credential files and sensitive directories without reading them and skips oversized files', () => {
+  it('blacklists credential files and sensitive directories without reading them and skips oversized files', async () => {
     expect(isCredentialBlacklistedPath('C:\\Users\\demo\\.codex\\auth.json')).toBe(true)
     expect(isCredentialBlacklistedPath('C:\\Users\\demo\\.gemini\\oauth_creds.json')).toBe(true)
     expect(isCredentialBlacklistedPath('/home/u/cookies.txt')).toBe(true)
@@ -141,9 +141,10 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     )
 
     const core = makeCore({ maxFileBytes: 2048 })
-    const readSpy = vi.spyOn(fs, 'readFileSync')
+    const readSyncSpy = vi.spyOn(fs, 'readFileSync')
+    const readAsyncSpy = vi.spyOn(fs.promises, 'readFile')
 
-    const scanRes = core.scanCliHistory({ customDir: scanDir })
+    const scanRes = await core.scanCliHistory({ customDir: scanDir })
     expect(scanRes.candidates).toHaveLength(1)
     expect(scanRes.candidates[0].sourcePath).toBe(path.resolve(goodPath))
 
@@ -153,14 +154,17 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
       true
     )
 
-    // Verify fs.readFileSync was NEVER invoked on any credential path or oversized file
-    const readTargets = readSpy.mock.calls.map((call) => String(call[0]))
+    // Verify neither fs.readFileSync nor fs.promises.readFile was invoked on any credential path or oversized file
+    const readTargets = [
+      ...readSyncSpy.mock.calls.map((call) => String(call[0])),
+      ...readAsyncSpy.mock.calls.map((call) => String(call[0]))
+    ]
     for (const f of [...credFiles, path.join(sshDir, 'session.jsonl'), hugePath]) {
       expect(readTargets.some((t) => path.resolve(t) === path.resolve(f))).toBe(false)
     }
 
     // Even if directly passed via customFile, credential blacklist refuses to read
-    const directRes = core.scanCliHistory({ customFile: credFiles[0] })
+    const directRes = await core.scanCliHistory({ customFile: credFiles[0] })
     expect(directRes.candidates).toHaveLength(0)
     expect(directRes.skipped[0]?.reason).toBe('credential-blacklist')
   })
@@ -299,7 +303,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     )
 
     // Auto-scan default roots (missing roots like ~/.antigravity/sessions are silently skipped)
-    const scan1 = core.scanCliHistory()
+    const scan1 = await core.scanCliHistory()
     expect(scan1.candidates).toHaveLength(2)
 
     const codexCand = scan1.candidates.find((c) => c.engine === 'codex')!
@@ -323,7 +327,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     expect(agyCand.title).toContain('梳理 P7 架构边界')
 
     // Import both sessions (one archived, one unarchived)
-    const importRes = core.importCliHistory({
+    const importRes = await core.importCliHistory({
       items: [
         {
           sourcePath: codexCand.sourcePath,
@@ -380,7 +384,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     )
 
     // Re-scan must mark both as alreadyImported
-    const scan2 = core.scanCliHistory()
+    const scan2 = await core.scanCliHistory()
     expect(scan2.candidates.every((c) => c.alreadyImported)).toBe(true)
     expect(
       scan2.candidates.find((c) => c.importSourceHash === codexCand.importSourceHash)
@@ -388,7 +392,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     ).toBe(codexSessionId)
 
     // Re-importing same files must deduplicate cleanly
-    const dupRes = core.importCliHistory({
+    const dupRes = await core.importCliHistory({
       items: [
         { sourcePath: codexCand.sourcePath, projectId: projectAlpha.id },
         { sourcePath: agyCand.sourcePath, projectId: projectBeta.id }
@@ -400,7 +404,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
 
     // Deleting the imported session allows re-importing cleanly
     await core.deleteSession(codexSessionId)
-    const reimportRes = core.importCliHistory({
+    const reimportRes = await core.importCliHistory({
       items: [{ sourcePath: codexCand.sourcePath, projectId: projectAlpha.id }]
     })
     expect(reimportRes.importedCount).toBe(1)
@@ -412,7 +416,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     expect(fs.readdirSync(projectBetaDir)).toEqual([])
   })
 
-  it('supports generic custom .jsonl import with manual target project mapping', () => {
+  it('supports generic custom .jsonl import with manual target project mapping', async () => {
     const customDir = makeTempDir('patchbay-p77-generic-')
     const genericPath = path.join(customDir, 'notes-chat.jsonl')
     fs.writeFileSync(
@@ -429,13 +433,13 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     const projDir = makeTempDir('patchbay-p77-target-')
     const targetProject = core.createProject({ name: 'TargetRepo', rootPath: projDir })
 
-    const scanRes = core.scanCliHistory({ customFile: genericPath })
+    const scanRes = await core.scanCliHistory({ customFile: genericPath })
     expect(scanRes.candidates).toHaveLength(1)
     expect(scanRes.candidates[0].matchedProjectId).toBeNull()
     expect(scanRes.candidates[0].sourceFormat).toBe('generic-jsonl')
     expect(scanRes.candidates[0].cleanupStats.droppedNoiseRecords).toBe(1)
 
-    const imp = core.importCliHistory({
+    const imp = await core.importCliHistory({
       items: [
         {
           sourcePath: genericPath,
@@ -456,7 +460,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     ])
   })
 
-  it('parses real Antigravity step-log transcripts (USER_INPUT / PLANNER_RESPONSE), skips chunks/, and extracts UUID from brain path', () => {
+  it('parses real Antigravity step-log transcripts (USER_INPUT / PLANNER_RESPONSE), skips chunks/, and extracts UUID from brain path', async () => {
     const fakeHome = makeTempDir('patchbay-p77-agy-steplog-')
     const convUuidA = '091f6e5e-3b4a-4a3d-a3ec-24a106470e28'
     const convUuidB = '1037f671-c37a-407e-84b9-ebcf9eda3f2c'
@@ -570,7 +574,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     const core = makeCore({ homeDir: fakeHome })
     const proj = core.createProject({ name: 'Repo', rootPath: makeTempDir('patchbay-p77-agy-repo-') })
 
-    const scanRes = core.scanCliHistory()
+    const scanRes = await core.scanCliHistory()
     // Exactly 2 sessions; transcript_full.jsonl and chunks/ must be skipped cleanly
     expect(scanRes.candidates).toHaveLength(2)
     expect(scanRes.skipped).toHaveLength(0)
@@ -590,7 +594,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
     expect(candB.engine).toBe('agy')
     expect(candB.messageCount).toBe(2)
 
-    const imp = core.importCliHistory({
+    const imp = await core.importCliHistory({
       items: [
         { sourcePath: candA.sourcePath, projectId: proj.id },
         { sourcePath: candB.sourcePath, projectId: proj.id }
@@ -623,7 +627,7 @@ describe('P7.7 Local CLI History Read-Only Scan & Clean Import', () => {
       })}`,
       'utf8'
     )
-    const rescan = core.scanCliHistory()
+    const rescan = await core.scanCliHistory()
     const candAAfter = rescan.candidates.find((c) => c.externalSessionId === convUuidA)!
     expect(candAAfter.importSourceHash).toBe(candA.importSourceHash)
     expect(candAAfter.alreadyImported).toBe(true)

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessByStdio, type SpawnOptions } from 'node:child_process'
 import type { Readable } from 'node:stream'
 import { terminateProcessTree } from './processTree'
-import { resolveTrustedExecutable } from './resolveExecutable'
+import { resolveTrustedExecutableAsync } from './resolveExecutable'
 
 export const DEFAULT_BOUNDED_CMD_TIMEOUT_MS = 10_000
 export const DEFAULT_BOUNDED_STDOUT_BYTES = 2 * 1024 * 1024 // 2 MiB
@@ -57,7 +57,7 @@ export async function runBoundedCommand(
     spec = { command, argsPrefix: [] }
   } else {
     try {
-      spec = resolveTrustedExecutable(command)
+      spec = await resolveTrustedExecutableAsync(command)
     } catch (err: unknown) {
       return {
         stdout: '',

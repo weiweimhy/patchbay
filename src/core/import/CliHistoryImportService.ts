@@ -20,6 +20,10 @@ import type {
 import type { PatchbayRepository } from '../db/repositories'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type { SessionMessageStore } from '../services/SessionMessageStore'
+import { mapWithConcurrency, pathExists } from '../utils/asyncFs'
+
+const CLI_HISTORY_META_CONCURRENCY = 16
+const CLI_HISTORY_PARSE_CONCURRENCY = 8
 
 export const DEFAULT_CLI_HISTORY_MAX_FILE_BYTES = 20 * 1024 * 1024 // 20 MB
 export const DEFAULT_CLI_HISTORY_MAX_SCAN_DEPTH = 6
@@ -1136,25 +1140,33 @@ export class CliHistoryImportService {
     return roots
   }
 
-  private buildImportedHashIndex(): Map<string, string> {
+  private async buildImportedHashIndex(): Promise<Map<string, string>> {
     const map = new Map<string, string>()
-    for (const session of this.repo.listSessions()) {
-      const meta = this.messageStore.readMeta(session.id)
+    const sessions = this.repo.listSessions()
+    const metas = await mapWithConcurrency(
+      sessions,
+      CLI_HISTORY_META_CONCURRENCY,
+      async (session) => ({
+        sessionId: session.id,
+        meta: await this.messageStore.readMetaAsync(session.id)
+      })
+    )
+    for (const { sessionId, meta } of metas) {
       if (meta?.importSourceHash) {
-        map.set(meta.importSourceHash, session.id)
+        map.set(meta.importSourceHash, sessionId)
       }
     }
     return map
   }
 
-  private collectFilesFromRoot(
+  private async collectFilesFromRoot(
     targetPath: string,
     engineHint: EngineId | undefined,
     skipped: CliHistoryScanSkippedItem[],
     collected: Array<{ filePath: string; engineHint?: EngineId }>,
     visitedDirs: Set<string>,
     depth: number
-  ): void {
+  ): Promise<void> {
     if (collected.length >= this.maxScanFiles || depth > this.maxScanDepth) return
 
     const resolved = path.resolve(targetPath)
@@ -1169,7 +1181,7 @@ export class CliHistoryImportService {
 
     let lstat: fs.Stats
     try {
-      lstat = fs.lstatSync(resolved)
+      lstat = await fs.promises.lstat(resolved)
     } catch (err) {
       skipped.push({
         path: resolved,
@@ -1182,7 +1194,7 @@ export class CliHistoryImportService {
     if (lstat.isSymbolicLink()) {
       let realPath: string
       try {
-        realPath = fs.realpathSync(resolved)
+        realPath = await fs.promises.realpath(resolved)
       } catch (err) {
         skipped.push({
           path: resolved,
@@ -1200,7 +1212,7 @@ export class CliHistoryImportService {
         return
       }
       try {
-        lstat = fs.statSync(realPath)
+        lstat = await fs.promises.stat(realPath)
       } catch (err) {
         skipped.push({
           path: resolved,
@@ -1232,7 +1244,7 @@ export class CliHistoryImportService {
 
     let entries: fs.Dirent[]
     try {
-      entries = fs.readdirSync(resolved, { withFileTypes: true })
+      entries = await fs.promises.readdir(resolved, { withFileTypes: true })
     } catch (err) {
       skipped.push({
         path: resolved,
@@ -1268,7 +1280,7 @@ export class CliHistoryImportService {
           if (hasTranscriptLog && lowerName === 'chunks') {
             continue
           }
-          this.collectFilesFromRoot(
+          await this.collectFilesFromRoot(
             childPath,
             engineHint,
             skipped,
@@ -1282,7 +1294,7 @@ export class CliHistoryImportService {
         if (entry.isSymbolicLink()) {
           let realChild: string
           try {
-            realChild = fs.realpathSync(childPath)
+            realChild = await fs.promises.realpath(childPath)
           } catch (err) {
             skipped.push({
               path: childPath,
@@ -1300,7 +1312,14 @@ export class CliHistoryImportService {
             continue
           }
           if (lowerName.endsWith('.jsonl')) {
-            this.collectFilesFromRoot(childPath, engineHint, skipped, collected, visitedDirs, depth + 1)
+            await this.collectFilesFromRoot(
+              childPath,
+              engineHint,
+              skipped,
+              collected,
+              visitedDirs,
+              depth + 1
+            )
           }
           continue
         }
@@ -1314,7 +1333,7 @@ export class CliHistoryImportService {
 
         let stat: fs.Stats
         try {
-          stat = fs.statSync(childPath)
+          stat = await fs.promises.stat(childPath)
         } catch (err) {
           skipped.push({
             path: childPath,
@@ -1344,12 +1363,13 @@ export class CliHistoryImportService {
     }
   }
 
-  private readAndParseSingleFile(
+  private async readAndParseSingleFile(
     filePath: string,
     engineHint?: EngineId
-  ):
+  ): Promise<
     | { ok: true; parsed: ParsedCliHistoryFile }
-    | { ok: false; skip: CliHistoryScanSkippedItem } {
+    | { ok: false; skip: CliHistoryScanSkippedItem }
+  > {
     const resolved = path.resolve(filePath)
     if (isCredentialBlacklistedPath(resolved)) {
       return {
@@ -1364,9 +1384,9 @@ export class CliHistoryImportService {
 
     let lstat: fs.Stats
     try {
-      lstat = fs.lstatSync(resolved)
+      lstat = await fs.promises.lstat(resolved)
       if (lstat.isSymbolicLink()) {
-        const real = fs.realpathSync(resolved)
+        const real = await fs.promises.realpath(resolved)
         if (isCredentialBlacklistedPath(real)) {
           return {
             ok: false,
@@ -1377,7 +1397,7 @@ export class CliHistoryImportService {
             }
           }
         }
-        lstat = fs.statSync(real)
+        lstat = await fs.promises.stat(real)
       }
     } catch (err) {
       return {
@@ -1425,7 +1445,7 @@ export class CliHistoryImportService {
 
     let rawBuf: Buffer
     try {
-      rawBuf = fs.readFileSync(resolved)
+      rawBuf = await fs.promises.readFile(resolved)
     } catch (err) {
       return {
         ok: false,
@@ -1496,7 +1516,7 @@ export class CliHistoryImportService {
   /**
    * Read-only scan of default local CLI history directories or a user-specified directory/file.
    */
-  scan(input?: CliHistoryScanInput): CliHistoryScanResult {
+  async scan(input?: CliHistoryScanInput): Promise<CliHistoryScanResult> {
     const scannedAt = this.now()
     const scannedRoots: string[] = []
     const skipped: CliHistoryScanSkippedItem[] = []
@@ -1508,21 +1528,21 @@ export class CliHistoryImportService {
 
     if (customFile || customDir) {
       const target = path.resolve(customFile ?? customDir!)
-      if (!isCredentialBlacklistedPath(target) && !fs.existsSync(target)) {
+      if (!isCredentialBlacklistedPath(target) && !(await pathExists(target))) {
         throw new Error(`指定的历史会话路径不存在：${target}`)
       }
       scannedRoots.push(target)
-      this.collectFilesFromRoot(target, undefined, skipped, collected, visitedDirs, 0)
+      await this.collectFilesFromRoot(target, undefined, skipped, collected, visitedDirs, 0)
     } else {
       for (const root of this.getDefaultRoots()) {
         const resolved = path.resolve(root.path)
         try {
-          if (!fs.existsSync(resolved)) {
+          if (!(await pathExists(resolved))) {
             // Missing default CLI directories are silently skipped without errors
             continue
           }
           scannedRoots.push(resolved)
-          this.collectFilesFromRoot(resolved, root.engineHint, skipped, collected, visitedDirs, 0)
+          await this.collectFilesFromRoot(resolved, root.engineHint, skipped, collected, visitedDirs, 0)
         } catch (err) {
           skipped.push({
             path: resolved,
@@ -1534,58 +1554,74 @@ export class CliHistoryImportService {
     }
 
     const projects = this.repo.listProjects()
-    const importedByHash = this.buildImportedHashIndex()
+    const importedByHash = await this.buildImportedHashIndex()
     const seenHashes = new Set<string>()
     const candidates: CliHistoryCandidate[] = []
 
-    for (const item of collected) {
-      try {
-        const res = this.readAndParseSingleFile(item.filePath, item.engineHint)
-        if (!res.ok) {
-          skipped.push(res.skip)
-          continue
+    const parsedItems = await mapWithConcurrency(
+      collected,
+      CLI_HISTORY_PARSE_CONCURRENCY,
+      async (item) => {
+        try {
+          return {
+            filePath: item.filePath,
+            res: await this.readAndParseSingleFile(item.filePath, item.engineHint)
+          }
+        } catch (err) {
+          return {
+            filePath: item.filePath,
+            res: {
+              ok: false as const,
+              skip: {
+                path: item.filePath,
+                reason: 'unreadable' as const,
+                detail: err instanceof Error ? err.message : String(err)
+              }
+            }
+          }
         }
-        const parsed = res.parsed
-        if (seenHashes.has(parsed.importSourceHash)) {
-          continue
-        }
-        seenHashes.add(parsed.importSourceHash)
-
-        const matchedProject = matchProjectByCwd(parsed.cwd, projects)
-        const importedSessionId = importedByHash.get(parsed.importSourceHash) ?? null
-        const userMessageCount = parsed.messages.filter((m) => m.role === 'user').length
-        const assistantMessageCount = parsed.messages.length - userMessageCount
-
-        candidates.push({
-          importSourceHash: parsed.importSourceHash,
-          engine: parsed.engine,
-          sourceFormat: parsed.sourceFormat,
-          sourcePath: parsed.sourcePath,
-          fileName: parsed.fileName,
-          fileSizeBytes: parsed.fileSizeBytes,
-          externalSessionId: parsed.externalSessionId,
-          title: parsed.title,
-          previewText: parsed.previewText,
-          cwd: parsed.cwd,
-          model: parsed.model,
-          messageCount: parsed.messages.length,
-          userMessageCount,
-          assistantMessageCount,
-          startedAt: parsed.startedAt,
-          updatedAt: parsed.updatedAt,
-          matchedProjectId: matchedProject?.id ?? null,
-          matchedProjectName: matchedProject?.name ?? null,
-          alreadyImported: importedSessionId !== null,
-          importedSessionId,
-          cleanupStats: parsed.cleanupStats
-        })
-      } catch (err) {
-        skipped.push({
-          path: item.filePath,
-          reason: 'unreadable',
-          detail: err instanceof Error ? err.message : String(err)
-        })
       }
+    )
+
+    for (const { res } of parsedItems) {
+      if (!res.ok) {
+        skipped.push(res.skip)
+        continue
+      }
+      const parsed = res.parsed
+      if (seenHashes.has(parsed.importSourceHash)) {
+        continue
+      }
+      seenHashes.add(parsed.importSourceHash)
+
+      const matchedProject = matchProjectByCwd(parsed.cwd, projects)
+      const importedSessionId = importedByHash.get(parsed.importSourceHash) ?? null
+      const userMessageCount = parsed.messages.filter((m) => m.role === 'user').length
+      const assistantMessageCount = parsed.messages.length - userMessageCount
+
+      candidates.push({
+        importSourceHash: parsed.importSourceHash,
+        engine: parsed.engine,
+        sourceFormat: parsed.sourceFormat,
+        sourcePath: parsed.sourcePath,
+        fileName: parsed.fileName,
+        fileSizeBytes: parsed.fileSizeBytes,
+        externalSessionId: parsed.externalSessionId,
+        title: parsed.title,
+        previewText: parsed.previewText,
+        cwd: parsed.cwd,
+        model: parsed.model,
+        messageCount: parsed.messages.length,
+        userMessageCount,
+        assistantMessageCount,
+        startedAt: parsed.startedAt,
+        updatedAt: parsed.updatedAt,
+        matchedProjectId: matchedProject?.id ?? null,
+        matchedProjectName: matchedProject?.name ?? null,
+        alreadyImported: importedSessionId !== null,
+        importedSessionId,
+        cleanupStats: parsed.cleanupStats
+      })
     }
 
     candidates.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -1602,10 +1638,10 @@ export class CliHistoryImportService {
    * Imports selected CLI history files into Patchbay as clean, deduplicated read-only reference sessions.
    * Never mutates source CLI files or target project workspaces.
    */
-  importSessions(input: CliHistoryImportInput): CliHistoryImportResult {
+  async importSessions(input: CliHistoryImportInput): Promise<CliHistoryImportResult> {
     const items = Array.isArray(input?.items) ? input.items : []
     const archiveByDefault = input?.archiveByDefault !== false
-    const importedByHash = this.buildImportedHashIndex()
+    const importedByHash = await this.buildImportedHashIndex()
     const results: CliHistoryImportedItemResult[] = []
 
     let importedCount = 0
@@ -1639,7 +1675,7 @@ export class CliHistoryImportService {
           continue
         }
 
-        const parsedRes = this.readAndParseSingleFile(sourcePath, item.engine)
+        const parsedRes = await this.readAndParseSingleFile(sourcePath, item.engine)
         if (!parsedRes.ok) {
           errorCount += 1
           results.push({
