@@ -163,6 +163,15 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
       () => (displayContent ? renderSafeMarkdownHtml(displayContent) : ''),
       [displayContent]
     )
+    const keyedWarnings = useMemo(() => {
+      if (!msg.warnings || msg.warnings.length === 0) return []
+      const seen = new Map<string, number>()
+      return msg.warnings.map((text) => {
+        const count = (seen.get(text) ?? 0) + 1
+        seen.set(text, count)
+        return { key: `${msg.id}:warn:${text}:${count}`, text }
+      })
+    }, [msg.id, msg.warnings])
     const [copied, setCopied] = useState(false)
     const copyTimerRef = useRef<number | null>(null)
     const [attPreviews, setAttPreviews] = useState<Record<string, string | null | undefined>>(
@@ -344,11 +353,11 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
           onExpandPendingDock={onExpandQuestionDock}
         />
       )}
-      {msg.warnings && msg.warnings.length > 0 && (
+      {keyedWarnings.length > 0 && (
         <div className="mobile-warn-list">
-          {msg.warnings.map((w, idx) => (
-            <div key={idx} className="mobile-warn-item">
-              ⚠ {w}
+          {keyedWarnings.map((item) => (
+            <div key={item.key} className="mobile-warn-item">
+              ⚠ {item.text}
             </div>
           ))}
         </div>

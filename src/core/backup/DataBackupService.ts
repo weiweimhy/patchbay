@@ -17,6 +17,7 @@ import type {
 import {
   DEFAULT_BACKUP_SETTINGS,
   DEFAULT_REMOTE_GATEWAY,
+  normalizePatchbaySettings,
   SettingsStore
 } from '../config/SettingsStore'
 import {
@@ -598,10 +599,21 @@ export class DataBackupService {
       throw new Error('备份归档中的数据库文件头无效（非 SQLite 3 格式）。')
     }
 
+    const normalizedSettings = normalizePatchbaySettings(parsed.settings)
+    const payload: PatchbayBackupArchivePayload = {
+      formatVersion: BACKUP_ARCHIVE_FORMAT_VERSION,
+      createdAt: parsed.createdAt,
+      appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : '0.0.0',
+      dbSha256: parsed.dbSha256,
+      settingsSha256: parsed.settingsSha256,
+      settings: normalizedSettings,
+      dbBase64: parsed.dbBase64
+    }
+
     return {
-      payload: parsed as unknown as PatchbayBackupArchivePayload,
+      payload,
       dbBuffer,
-      settings: parsed.settings as unknown as PatchbaySettings
+      settings: normalizedSettings
     }
   }
 

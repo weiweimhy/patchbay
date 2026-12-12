@@ -611,6 +611,14 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
   }
 }
 
+export function normalizePatchbaySettings(raw: unknown): PatchbaySettings {
+  const input =
+    raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Partial<PatchbaySettings>)
+      : null
+  return mergeSettings(input)
+}
+
 export class SettingsStore {
   private cached: PatchbaySettings | null = null
 

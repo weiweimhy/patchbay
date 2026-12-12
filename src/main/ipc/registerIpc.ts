@@ -31,7 +31,7 @@ import type {
   UsageExportFormat
 } from '@shared/types'
 
-const ALLOWED_CORE_METHODS = new Set<string>([
+const ALLOWED_CORE_METHOD_LIST = [
   'probeEnvironment',
   'runDoctorDiagnostics',
   'listEngineModels',
@@ -143,7 +143,50 @@ const ALLOWED_CORE_METHODS = new Set<string>([
   'revokePairedDevice',
   'probeTunnels',
   'listRemoteAuditLogs'
-])
+] as const satisfies readonly (keyof PatchbayCore)[]
+
+type AllowedCoreMethod = (typeof ALLOWED_CORE_METHOD_LIST)[number]
+const ALLOWED_CORE_METHODS: ReadonlySet<string> = new Set<string>(ALLOWED_CORE_METHOD_LIST)
+
+function isAllowedCoreMethod(method: string): method is AllowedCoreMethod {
+  return ALLOWED_CORE_METHODS.has(method)
+}
+
+function wrapWsRemoteSocket(ws: WebSocket): RemoteSocketLike {
+  return {
+    get readyState() {
+      return ws.readyState
+    },
+    on(
+      event: 'open' | 'message' | 'error' | 'close',
+      listener:
+        | (() => void)
+        | ((data: Buffer | string | ArrayBuffer | Buffer[]) => void)
+        | ((err: unknown) => void)
+        | ((code: number, reason: Buffer | string) => void)
+    ) {
+      if (event === 'open') {
+        return ws.on('open', listener as () => void)
+      }
+      if (event === 'message') {
+        return ws.on('message', listener as (data: WebSocket.RawData) => void)
+      }
+      if (event === 'error') {
+        return ws.on('error', listener as (err: Error) => void)
+      }
+      return ws.on('close', listener as (code: number, reason: Buffer) => void)
+    },
+    send(data: string) {
+      ws.send(data)
+    },
+    close() {
+      ws.close()
+    },
+    terminate() {
+      ws.terminate()
+    }
+  }
+}
 
 export interface RegisterIpcWindowSource {
   listAliveWindows(): BrowserWindow[]
@@ -196,7 +239,7 @@ export function registerIpcBridge(
 ): () => void {
   const fetchImpl = options.fetchImpl ?? fetch
   const createWebSocket =
-    options.createWebSocket ?? ((url, opts) => new WebSocket(url, opts) as unknown as RemoteSocketLike)
+    options.createWebSocket ?? ((url, opts) => wrapWsRemoteSocket(new WebSocket(url, opts)))
   const openExternal = options.openExternal ?? ((url) => shell.openExternal(url))
   const openPath = options.openPath ?? ((absPath) => shell.openPath(absPath))
   const showItemInFolder = options.showItemInFolder ?? ((absPath) => shell.showItemInFolder(absPath))
@@ -837,11 +880,11 @@ export function registerIpcBridge(
           return { ok: true, data: { opened: true, mode: 'open', absPath: parsed.absPath } }
         }
 
-        if (!ALLOWED_CORE_METHODS.has(method)) {
+        if (!isAllowedCoreMethod(method)) {
           return { ok: false, error: `Unknown IPC method: ${method}` }
         }
 
-        const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method]
+        const fn = core[method]
         if (typeof fn !== 'function') {
           return { ok: false, error: `Method not callable on core: ${method}` }
         }
@@ -849,7 +892,7 @@ export function registerIpcBridge(
         const data =
           method === 'sendPrompt'
             ? await core.startPromptAsync(args[0] as Parameters<PatchbayCore['sendPrompt']>[0])
-            : await fn.apply(core, Array.isArray(args) ? args : [])
+            : await (fn as (...a: unknown[]) => unknown).apply(core, Array.isArray(args) ? args : [])
         return { ok: true, data }
       } catch (err) {
         return {

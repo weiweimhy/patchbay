@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { asRecord, toNum } from '@shared/runtimeGuards'
+import { asRecord, asRecordOrNull, toNum } from '@shared/runtimeGuards'
 import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
@@ -541,8 +541,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         break
       }
       case 'thread/tokenUsage/updated': {
-        const notif = params as unknown as ThreadTokenUsageUpdatedNotification
-        const src = notif?.tokenUsage?.total ?? notif?.tokenUsage?.last
+        const tokenUsage = asRecordOrNull(asRecordOrNull(params)?.tokenUsage)
+        const src = asRecordOrNull(tokenUsage?.total) ?? asRecordOrNull(tokenUsage?.last)
         if (src) {
           tracked.usage = {
             inputTokens: toNum(src.inputTokens),

@@ -3,10 +3,12 @@ import http from 'node:http'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import WebSocket, { WebSocketServer } from 'ws'
+import type { EngineId, UnifiedMode } from '@shared/events'
 import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
+import type { SwitchSessionEngineInput } from '@shared/types'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
 import type { PatchbayCore } from '../services/PatchbayCore'
@@ -53,6 +55,36 @@ function send(ws: WebSocket, frame: GatewayServerFrame): void {
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isEngineId(value: unknown): value is EngineId {
+  return value === 'agy' || value === 'codex'
+}
+
+function isUnifiedMode(value: unknown): value is UnifiedMode {
+  return (
+    value === 'read-only' ||
+    value === 'approve-edits' ||
+    value === 'auto' ||
+    value === 'turbo'
+  )
+}
+
+function parseSwitchSessionEngineInput(raw: Record<string, unknown>): SwitchSessionEngineInput {
+  if (raw.targetEngine !== undefined && !isEngineId(raw.targetEngine)) {
+    throw new Error('Invalid switchSessionEngine targetEngine')
+  }
+  const parsed: SwitchSessionEngineInput = {
+    sourceSessionId: typeof raw.sourceSessionId === 'string' ? raw.sourceSessionId : '',
+    targetEngine: isEngineId(raw.targetEngine) ? raw.targetEngine : 'agy',
+    handoffMarkdown: typeof raw.handoffMarkdown === 'string' ? raw.handoffMarkdown : ''
+  }
+  if (typeof raw.title === 'string') parsed.title = raw.title
+  if (typeof raw.model === 'string' || raw.model === null) parsed.model = raw.model
+  if (isUnifiedMode(raw.mode)) parsed.mode = raw.mode
+  if (typeof raw.initialPrompt === 'string') parsed.initialPrompt = raw.initialPrompt
+  if (typeof raw.autoSend === 'boolean') parsed.autoSend = raw.autoSend
+  return parsed
 }
 
 export class LocalGatewayServer {
@@ -429,9 +461,7 @@ export class LocalGatewayServer {
             { isRemoteTriggered: true, forceApproval: this.config.forceApprovalForRemote }
           )
         } else if (method === 'switchSessionEngine') {
-          data = await core.switchSessionEngineFromRemote(
-            input as unknown as Parameters<PatchbayCore['switchSessionEngine']>[0]
-          )
+          data = await core.switchSessionEngineFromRemote(parseSwitchSessionEngineInput(input))
         } else {
           data = await invoke.apply(core, args)
         }

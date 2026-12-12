@@ -38,6 +38,7 @@ import type { HandoffStore } from '../handoff/HandoffStore'
 import type { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import type { PatchbayPaths } from '../paths'
 import type { TerminalManager } from '../terminal/TerminalManager'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 import type { VcsService } from '../vcs/VcsService'
 import type { ApprovalPolicyService } from './ApprovalPolicyService'
 import type { SessionDiffCoordinator } from './SessionDiffCoordinator'
@@ -127,6 +128,7 @@ export interface SessionLifecycleServiceDeps {
   clearSessionRateLimitCache: (sessionId: string) => void
   clearAllSessionRuntimeCaches: () => void
   sendPrompt: (input: SendPromptInput, opts?: SendPromptOptions) => Promise<void>
+  diagnostics?: DiagnosticLogger
 }
 
 /**
@@ -238,8 +240,12 @@ export class SessionLifecycleService {
         this.snoozedUntilBySession.set(session.id, null)
         try {
           this.deps.messageStore.writeMeta(session, { snoozedUntil: null })
-        } catch {
-          // Ignore non-fatal meta cleanup failures at startup
+        } catch (err) {
+          this.deps.diagnostics?.debugThrottled(
+            'session.meta-write.error',
+            { sessionId: session.id, phase: 'init-snooze', ...formatDiagnosticError(err) },
+            `session.meta-write.error:${session.id}`
+          )
         }
       } else {
         this.snoozedUntilBySession.set(session.id, until)
@@ -274,8 +280,12 @@ export class SessionLifecycleService {
       this.snoozedUntilBySession.set(session.id, null)
       try {
         this.deps.messageStore.writeMeta(session, { snoozedUntil: null })
-      } catch {
-        // Ignore meta cleanup failure during read hydration
+      } catch (err) {
+        this.deps.diagnostics?.debugThrottled(
+          'session.meta-write.error',
+          { sessionId: session.id, phase: 'hydrate-snooze', ...formatDiagnosticError(err) },
+          `session.meta-write.error:${session.id}`
+        )
       }
       this.rescheduleSnoozeWakeTimer()
       return session
@@ -294,8 +304,12 @@ export class SessionLifecycleService {
     if (session) {
       try {
         this.deps.messageStore.writeMeta(session, { snoozedUntil: null })
-      } catch {
-        // Ignore non-fatal meta write failure on auto-wake
+      } catch (err) {
+        this.deps.diagnostics?.debugThrottled(
+          'session.meta-write.error',
+          { sessionId: session.id, phase: 'clear-snooze', ...formatDiagnosticError(err) },
+          `session.meta-write.error:${session.id}`
+        )
       }
     }
     this.rescheduleSnoozeWakeTimer()
@@ -318,8 +332,12 @@ export class SessionLifecycleService {
         this.snoozedUntilBySession.set(session.id, null)
         try {
           this.deps.messageStore.writeMeta(session, { snoozedUntil: null })
-        } catch {
-          // Ignore non-fatal meta cleanup failure on expiry
+        } catch (err) {
+          this.deps.diagnostics?.debugThrottled(
+            'session.meta-write.error',
+            { sessionId: session.id, phase: 'reconcile-snooze', ...formatDiagnosticError(err) },
+            `session.meta-write.error:${session.id}`
+          )
         }
         wokenIds.push(session.id)
         this.deps.emitSessionEvent(session.id, { type: 'session.meta', snoozedUntil: null })
@@ -353,8 +371,12 @@ export class SessionLifecycleService {
             if (this.deps.messageStore.readMeta(session.id)) {
               this.deps.messageStore.writeMeta(reconciled)
             }
-          } catch {
-            // Ignore meta write failures during cold-start reconciliation
+          } catch (err) {
+            this.deps.diagnostics?.debugThrottled(
+              'session.meta-write.error',
+              { sessionId: session.id, phase: 'cold-start-waiting-input', ...formatDiagnosticError(err) },
+              `session.meta-write.error:${session.id}`
+            )
           }
         }
         continue
@@ -366,8 +388,12 @@ export class SessionLifecycleService {
         if (this.deps.messageStore.readMeta(session.id)) {
           this.deps.messageStore.writeMeta(reconciled)
         }
-      } catch {
-        // Ignore meta write failures during cold-start reconciliation
+      } catch (err) {
+        this.deps.diagnostics?.debugThrottled(
+          'session.meta-write.error',
+          { sessionId: session.id, phase: 'cold-start-interrupted', ...formatDiagnosticError(err) },
+          `session.meta-write.error:${session.id}`
+        )
       }
       const project = projectsById.get(session.projectId)
       const ageMs = now - session.lastActiveAt

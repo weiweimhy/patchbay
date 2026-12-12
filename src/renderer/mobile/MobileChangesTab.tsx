@@ -134,8 +134,11 @@ const MobileDiffPreview: React.FC<MobileDiffPreviewProps> = ({
               </div>
               <pre className={`mobile-diff-code ${wrapLines ? 'is-wrapped' : ''}`}>
                 <div className="mobile-diff-code-inner">
-                  {hunk.lines.map((line, idx) => (
-                    <div key={idx} className={`mobile-diff-line ${line.kind}`}>
+                  {hunk.lines.map((line) => (
+                    <div
+                      key={`${hunk.id}:${line.kind}:${line.oldLine ?? ''}:${line.newLine ?? ''}`}
+                      className={`mobile-diff-line ${line.kind}`}
+                    >
                       <span className="mobile-diff-lineno" aria-hidden="true">
                         {line.oldLine ?? ''}
                       </span>
@@ -788,10 +791,13 @@ export const MobileChangesTab: React.FC<MobileChangesTabProps> = ({
                               {diff.previewText && (
                                 <pre className={`mobile-diff-code ${wrapLines ? 'is-wrapped' : ''}`}>
                                   <div className="mobile-diff-code-inner">
-                                    {diff.previewText.split(/\r\n|\n/).map((line, idx) => {
+                                    {diff.previewText.split(/\r\n|\n/).map((line, lineIdx) => {
                                       const kind = classifyCommitPatchLine(line)
                                       return (
-                                        <div key={idx} className={`mobile-diff-line ${kind}`}>
+                                        <div
+                                          key={`${commit.rev}:${diff.relPath}:${kind}:L${lineIdx + 1}`}
+                                          className={`mobile-diff-line ${kind}`}
+                                        >
                                           <span className="mobile-diff-text">{line}</span>
                                         </div>
                                       )

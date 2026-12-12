@@ -1,4 +1,8 @@
-import { spawn, type ChildProcessByStdio, type SpawnOptions } from 'node:child_process'
+import {
+  spawn,
+  type SpawnOptions,
+  type SpawnOptionsWithStdioTuple
+} from 'node:child_process'
 import type { Readable } from 'node:stream'
 import { terminateProcessTree } from './processTree'
 import { resolveTrustedExecutableAsync } from './resolveExecutable'
@@ -78,7 +82,7 @@ export async function runBoundedCommand(
 
     let child: BoundedCommandChild
     try {
-      const spawnOptions: SpawnOptions = {
+      const spawnOptions: SpawnOptionsWithStdioTuple<'ignore', 'pipe', 'pipe'> = {
         ...(options.cwd ? { cwd: options.cwd } : {}),
         ...(options.env ? { env: options.env } : {}),
         windowsHide: true,
@@ -88,11 +92,7 @@ export async function runBoundedCommand(
       }
       child = options.spawnFn
         ? options.spawnFn(spec.command, [...spec.argsPrefix, ...args], spawnOptions)
-        : (spawn(
-            spec.command,
-            [...spec.argsPrefix, ...args],
-            spawnOptions
-          ) as unknown as ChildProcessByStdio<null, Readable, Readable>)
+        : spawn(spec.command, [...spec.argsPrefix, ...args], spawnOptions)
     } catch (err: unknown) {
       resolve({
         stdout: '',

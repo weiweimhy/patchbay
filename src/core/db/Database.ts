@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import type { PatchbayPaths } from '../paths'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 
 export const PENDING_RESTORE_DB_FILENAME = 'pending-restore.db'
 export const REQUIRED_RESTORE_CORE_TABLES = ['projects', 'sessions', 'usage_records'] as const
@@ -132,7 +133,7 @@ export function sanitizeAndVerifyRestoreDatabaseFile(
   }
 }
 
-function applyStagedPendingRestore(paths: PatchbayPaths): void {
+function applyStagedPendingRestore(paths: PatchbayPaths, diagnostics?: DiagnosticLogger): void {
   const stagedPath = path.join(paths.backupsDir, PENDING_RESTORE_DB_FILENAME)
   if (!fs.existsSync(stagedPath)) return
 
@@ -144,7 +145,12 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
   // Step 1: Copy staged DB into same directory as live DB before touching live DB or its WAL/SHM.
   try {
     fs.copyFileSync(stagedPath, tempPath)
-  } catch {
+  } catch (err) {
+    diagnostics?.debugThrottled(
+      'db.staged-restore.error',
+      { step: 'copy', ...formatDiagnosticError(err) },
+      'db.staged-restore.error:copy'
+    )
     try {
       fs.rmSync(tempPath, { force: true })
     } catch {
@@ -157,7 +163,12 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
   // Step 2: Verify integrity, foreign keys, and strip any paired_devices/remote_devices rows on temp copy.
   try {
     sanitizeAndVerifyRestoreDatabaseFile(tempPath, REQUIRED_RESTORE_CORE_TABLES)
-  } catch {
+  } catch (err) {
+    diagnostics?.debugThrottled(
+      'db.staged-restore.error',
+      { step: 'verify', ...formatDiagnosticError(err) },
+      'db.staged-restore.error:verify'
+    )
     try {
       fs.rmSync(tempPath, { force: true })
     } catch {
@@ -209,7 +220,12 @@ function applyStagedPendingRestore(paths: PatchbayPaths): void {
         }
       }
     }
-  } catch {
+  } catch (err) {
+    diagnostics?.debugThrottled(
+      'db.staged-restore.error',
+      { step: 'swap', ...formatDiagnosticError(err) },
+      'db.staged-restore.error:swap'
+    )
     if (movedTempToLive && fs.existsSync(paths.dbPath)) {
       try {
         fs.renameSync(paths.dbPath, tempPath)
@@ -380,17 +396,20 @@ CREATE INDEX IF NOT EXISTS idx_projects_group_sort ON projects(group_id, sort_or
 CREATE INDEX IF NOT EXISTS idx_sessions_project_sort ON sessions(project_id, group_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_usage_records_session ON usage_records(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_records_project ON usage_records(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records(created_at DESC);
 `
 
 export class PatchbayDatabase {
   public readonly db: Database.Database
   public readonly inMemory: boolean
+  private readonly diagnostics?: DiagnosticLogger
 
-  constructor(paths: PatchbayPaths, inMemory = false) {
+  constructor(paths: PatchbayPaths, inMemory = false, diagnostics?: DiagnosticLogger) {
     this.inMemory = inMemory
+    this.diagnostics = diagnostics
     if (!inMemory) {
       paths.ensureBaseDirs()
-      applyStagedPendingRestore(paths)
+      applyStagedPendingRestore(paths, diagnostics)
     }
     this.db = new Database(inMemory ? ':memory:' : paths.dbPath)
     this.db.pragma('foreign_keys = ON')
@@ -495,8 +514,12 @@ export class PatchbayDatabase {
     if (!this.inMemory) {
       try {
         this.db.pragma('wal_checkpoint(TRUNCATE)')
-      } catch {
-        // Non-fatal WAL checkpoint hint
+      } catch (err) {
+        this.diagnostics?.debugThrottled(
+          'db.wal-checkpoint.error',
+          formatDiagnosticError(err),
+          'db.wal-checkpoint.error'
+        )
       }
     }
   }

@@ -1,13 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, session, shell, Tray } from 'electron'
+import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
 import type { ColorMode, OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
 import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
-import { DiagnosticLogger } from './lifecycle/DiagnosticLogger'
+import { DiagnosticLogger, formatDiagnosticError } from './lifecycle/DiagnosticLogger'
 import { PowerAwakeGuard } from './lifecycle/PowerAwakeGuard'
 import { ShutdownCoordinator } from './lifecycle/ShutdownCoordinator'
 import {
@@ -600,23 +601,26 @@ if (!hasSingleInstanceLock) {
         Boolean(process.env['ELECTRON_RENDERER_URL'])
       )
 
-      core = new PatchbayCore({
-      gatewayStaticDir: path.join(__dirname, '../renderer'),
-      appVersion: app.getVersion()
-    })
-
-    diagnosticLogger = new DiagnosticLogger({
-      logsDir: core.paths.logsDir,
-      getSnapshot: () => ({
-        windows: BrowserWindow.getAllWindows().length,
-        ...(core ? core.getRuntimeDiagnostics() : {})
+      const defaultPaths = createPatchbayPaths()
+      diagnosticLogger = new DiagnosticLogger({
+        logsDir: defaultPaths.logsDir,
+        getSnapshot: () => ({
+          windows: BrowserWindow.getAllWindows().length,
+          ...(core ? core.getRuntimeDiagnostics() : {})
+        })
       })
-    })
-    diagnosticLogger.startEventLoopMonitor()
-    diagnosticLogger.logWithSnapshot('INFO', 'app.ready', {
-      version: app.getVersion(),
-      platform: process.platform
-    })
+
+      core = new PatchbayCore({
+        gatewayStaticDir: path.join(__dirname, '../renderer'),
+        appVersion: app.getVersion(),
+        diagnosticLogger
+      })
+
+      diagnosticLogger.startEventLoopMonitor()
+      diagnosticLogger.logWithSnapshot('INFO', 'app.ready', {
+        version: app.getVersion(),
+        platform: process.platform
+      })
     app.on('child-process-gone', (_event, details) => {
       diagnosticLogger?.logWithSnapshot('ERROR', 'child-process.gone', {
         type: details.type,
@@ -803,14 +807,22 @@ if (!hasSingleInstanceLock) {
     // Startup idle-time tiered TTL cleanup & automatic rotating backup patrol
     idleTtlTimer = setTimeout(() => {
       if (core) {
-        void core.runTtlCleanup().catch(() => {
-          // ignore non-critical background GC error
+        void core.runTtlCleanup().catch((err) => {
+          diagnosticLogger?.debugThrottled(
+            'main.idle-ttl.error',
+            formatDiagnosticError(err),
+            'main.idle-ttl.error'
+          )
         })
       }
       try {
         core?.startBackupMaintenance()
-      } catch {
-        // ignore non-critical background backup patrol error
+      } catch (err) {
+        diagnosticLogger?.debugThrottled(
+          'main.backup-patrol.error',
+          formatDiagnosticError(err),
+          'main.backup-patrol.error'
+        )
       }
     }, 8000)
 

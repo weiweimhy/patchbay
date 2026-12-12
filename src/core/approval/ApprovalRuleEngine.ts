@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import type { ApprovalAuditEntry } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 
 export {
   deriveQuickApprovalRuleDraft,
@@ -27,12 +28,14 @@ const DEFAULT_MAX_AUDIT_BYTES = 5 * 1024 * 1024
  */
 export class ApprovalAuditLogger {
   private readonly maxBytes: number
+  private readonly diagnostics?: DiagnosticLogger
 
   constructor(
     private readonly paths: PatchbayPaths,
-    options?: { maxAuditFileBytes?: number }
+    options?: { maxAuditFileBytes?: number; diagnostics?: DiagnosticLogger }
   ) {
     this.maxBytes = options?.maxAuditFileBytes ?? DEFAULT_MAX_AUDIT_BYTES
+    this.diagnostics = options?.diagnostics
   }
 
   private auditFile(index: number): string {
@@ -69,13 +72,23 @@ export class ApprovalAuditLogger {
             fs.renameSync(prev1, prev2)
           }
           fs.renameSync(current, prev1)
-        } catch {
+        } catch (err) {
           // Windows AV/indexer file lock during rotation must not break approval auto-allow.
+          this.diagnostics?.debugThrottled(
+            'approval.audit-rotate.error',
+            formatDiagnosticError(err),
+            'approval.audit-rotate.error'
+          )
         }
       }
       fs.appendFileSync(current, `${JSON.stringify(safe)}\n`, { encoding: 'utf8', mode: 0o600 })
-    } catch {
+    } catch (err) {
       // Best-effort audit logging: never abort approval execution on log I/O fault.
+      this.diagnostics?.debugThrottled(
+        'approval.audit-write.error',
+        { sessionId: entry.sessionId, ...formatDiagnosticError(err) },
+        'approval.audit-write.error'
+      )
     }
   }
 

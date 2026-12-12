@@ -1,9 +1,16 @@
 import fs from 'node:fs'
 import type { PatchbayPaths } from '../paths'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
+import { asRecordOrNull } from '@shared/runtimeGuards'
 import type { PatchbaySettings } from '@shared/types'
 import type { UnifiedMode } from '@shared/events'
 import type {
-  RemoteAuditEntry, RemoteDeviceKind, RemoteEffectivePolicy, RemoteGatewayConfig, RemotePermissionLevel
+  RemoteAuditEntry,
+  RemoteAuditEventType,
+  RemoteDeviceKind,
+  RemoteEffectivePolicy,
+  RemoteGatewayConfig,
+  RemotePermissionLevel
 } from '@shared/gateway'
 
 const readOnly = new Set([
@@ -92,6 +99,62 @@ export interface RemotePolicyGuardOptions {
   searchRateLimitMax?: number
   searchRateLimitWindowMs?: number
   now?: () => number
+  diagnostics?: DiagnosticLogger
+}
+
+const VALID_AUDIT_EVENTS = new Set<RemoteAuditEventType>([
+  'pair.created',
+  'pair.success',
+  'pair.failed',
+  'pair.rate_limited',
+  'auth.ok',
+  'auth.err',
+  'device.revoked',
+  'security.alert',
+  'rpc',
+  'sub'
+])
+
+function isRemoteAuditEventType(value: unknown): value is RemoteAuditEventType {
+  return typeof value === 'string' && VALID_AUDIT_EVENTS.has(value as RemoteAuditEventType)
+}
+
+function isRemoteDeviceKind(value: unknown): value is RemoteDeviceKind {
+  return value === 'mobile-pwa' || value === 'remote-desktop'
+}
+
+function isRemotePermissionLevel(value: unknown): value is RemotePermissionLevel {
+  return value === 'L0' || value === 'L1' || value === 'L2' || value === 'L3'
+}
+
+function parseRemoteAuditEntry(raw: unknown): RemoteAuditEntry | null {
+  const item = asRecordOrNull(raw)
+  if (!item || typeof item.ts !== 'number' || typeof item.allowed !== 'boolean') return null
+  if (!isRemoteAuditEventType(item.event)) return null
+  const entry: RemoteAuditEntry = {
+    ts: item.ts,
+    event: item.event,
+    allowed: item.allowed
+  }
+  if (typeof item.deviceId === 'string' || item.deviceId === null) entry.deviceId = item.deviceId
+  if (typeof item.deviceName === 'string' || item.deviceName === null) {
+    entry.deviceName = item.deviceName
+  }
+  if (isRemoteDeviceKind(item.deviceKind) || item.deviceKind === null) {
+    entry.deviceKind = item.deviceKind
+  }
+  if (typeof item.method === 'string') entry.method = item.method
+  if (isRemotePermissionLevel(item.level)) entry.level = item.level
+  if (typeof item.reason === 'string') entry.reason = item.reason
+  if (typeof item.sessionId === 'string') entry.sessionId = item.sessionId
+  if (item.decision === 'allow' || item.decision === 'deny') entry.decision = item.decision
+  if (typeof item.remoteAddr === 'string' || item.remoteAddr === null) {
+    entry.remoteAddr = item.remoteAddr
+  }
+  if (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)) {
+    entry.durationMs = item.durationMs
+  }
+  return entry
 }
 
 export class RemotePolicyGuard {
@@ -495,13 +558,23 @@ export class RemotePolicyGuard {
             fs.renameSync(prev1, prev2)
           }
           fs.renameSync(current, prev1)
-        } catch {
+        } catch (err) {
           // Windows AV/indexer file lock during rotation must not abort completed RPCs.
+          this.options.diagnostics?.debugThrottled(
+            'remote.audit-rotate.error',
+            formatDiagnosticError(err),
+            'remote.audit-rotate.error'
+          )
         }
       }
       fs.appendFileSync(current, JSON.stringify(safe) + '\n', { encoding: 'utf8', mode: 0o600 })
-    } catch {
+    } catch (err) {
       // Best-effort audit logging: never break RPC/auth response on log I/O failure.
+      this.options.diagnostics?.debugThrottled(
+        'remote.audit-write.error',
+        { event: entry.event, ...formatDiagnosticError(err) },
+        'remote.audit-write.error'
+      )
     }
   }
 
@@ -518,8 +591,8 @@ export class RemotePolicyGuard {
       }
       for (const line of content.trimEnd().split('\n').reverse()) {
         try {
-          const item = JSON.parse(line)
-          if (record(item) && typeof item.ts === 'number' && typeof item.allowed === 'boolean') entries.push(item as unknown as RemoteAuditEntry)
+          const parsed = parseRemoteAuditEntry(JSON.parse(line))
+          if (parsed) entries.push(parsed)
         } catch { /* Ignore an incomplete line after an unclean shutdown. */ }
         if (entries.length >= limit) break
       }

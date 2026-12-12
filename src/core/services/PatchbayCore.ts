@@ -130,6 +130,7 @@ import {
   type CliHistoryImportServiceOptions
 } from '../import/CliHistoryImportService'
 import { createPatchbayPaths, type PatchbayPaths } from '../paths'
+import { DiagnosticLogger, formatDiagnosticError } from '../utils/DiagnosticLogger'
 import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
@@ -183,6 +184,7 @@ export interface PatchbayCoreOptions {
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
   subagentInspectorService?: SubagentInspectorService
+  diagnosticLogger?: DiagnosticLogger
 }
 
 function mergeModelOptionsWithThoughtLevels(
@@ -263,6 +265,8 @@ export class PatchbayCore {
   public readonly cliHistoryImport: CliHistoryImportService
   public readonly hostMcp: PatchbayHostMcpServer
   public readonly subagentInspector: SubagentInspectorService
+  public readonly diagnostics: DiagnosticLogger
+  private readonly ownsDiagnostics: boolean
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
@@ -295,13 +299,17 @@ export class PatchbayCore {
     this.appVersion = options?.appVersion ?? '0.1.0'
     this.paths = createPatchbayPaths(options?.dataRoot)
     this.paths.ensureBaseDirs()
+    this.diagnostics =
+      options?.diagnosticLogger ??
+      new DiagnosticLogger({ logsDir: this.paths.logsDir, now: this.nowFn })
+    this.ownsDiagnostics = !options?.diagnosticLogger
     this.settings = new SettingsStore(this.paths)
     this.settings.init()
 
-    this.database = new PatchbayDatabase(this.paths, options?.inMemoryDb ?? false)
+    this.database = new PatchbayDatabase(this.paths, options?.inMemoryDb ?? false, this.diagnostics)
     this.pairing = new DevicePairingService(this.database.db)
-    this.remotePolicy = new RemotePolicyGuard(this.paths)
-    this.approvalAudit = new ApprovalAuditLogger(this.paths)
+    this.remotePolicy = new RemotePolicyGuard(this.paths, { diagnostics: this.diagnostics })
+    this.approvalAudit = new ApprovalAuditLogger(this.paths, { diagnostics: this.diagnostics })
     this.gateway = new LocalGatewayServer({
       core: this,
       pairing: this.pairing,
@@ -316,8 +324,12 @@ export class PatchbayCore {
         for (const listener of this.gatewayStatusListeners) {
           try {
             listener(enriched)
-          } catch {
-            // Isolate listener errors
+          } catch (err) {
+            this.diagnostics.debugThrottled(
+              'core.gateway-status-listener.error',
+              formatDiagnosticError(err),
+              'core.gateway-status-listener.error'
+            )
           }
         }
       },
@@ -331,14 +343,22 @@ export class PatchbayCore {
             allowed: true,
             reason: event.kind
           })
-        } catch {
-          // Never fail pairing/auth on audit write failure
+        } catch (err) {
+          this.diagnostics.debugThrottled(
+            'core.remote-security-audit.error',
+            { kind: event.kind, ...formatDiagnosticError(err) },
+            'core.remote-security-audit.error'
+          )
         }
         for (const listener of this.remoteSecurityListeners) {
           try {
             listener(event)
-          } catch {
-            // Isolate listener errors
+          } catch (err) {
+            this.diagnostics.debugThrottled(
+              'core.remote-security-listener.error',
+              { kind: event.kind, ...formatDiagnosticError(err) },
+              'core.remote-security-listener.error'
+            )
           }
         }
       }
@@ -565,7 +585,8 @@ export class PatchbayCore {
         this.modelsBySession.clear()
         this.rateLimitBySession.clear()
       },
-      sendPrompt: (input, opts) => this.sendPrompt(input, opts)
+      sendPrompt: (input, opts) => this.sendPrompt(input, opts),
+      diagnostics: this.diagnostics
     })
 
     this.sessionLifecycle.reconcileColdStartInterruptedSessions()
@@ -621,8 +642,13 @@ export class PatchbayCore {
     let keepAwakeActive = false
     try {
       keepAwakeActive = this.powerAwakeStateProvider() === true
-    } catch {
+    } catch (err) {
       keepAwakeActive = false
+      this.diagnostics.debugThrottled(
+        'core.power-awake-provider.error',
+        formatDiagnosticError(err),
+        'core.power-awake-provider.error'
+      )
     }
     return { ...status, keepAwakeActive }
   }
@@ -709,8 +735,13 @@ export class PatchbayCore {
     for (const listener of [...this.sessionListeners]) {
       try {
         listener(envelope)
-      } catch {
+      } catch (err) {
         // Isolate subscriber exceptions so remaining windows/transports and adapter callbacks never break
+        this.diagnostics.debugThrottled(
+          'core.session-listener.error',
+          { sessionId, eventType: event.type, ...formatDiagnosticError(err) },
+          'core.session-listener.error'
+        )
       }
     }
     return envelope
@@ -780,8 +811,13 @@ export class PatchbayCore {
     for (const listener of this.settingsListeners) {
       try {
         listener(structuredClone(updated))
-      } catch {
+      } catch (err) {
         // Ignore subscriber errors during settings broadcast
+        this.diagnostics.debugThrottled(
+          'core.settings-listener.error',
+          formatDiagnosticError(err),
+          'core.settings-listener.error'
+        )
       }
     }
     return updated
@@ -1542,8 +1578,13 @@ export class PatchbayCore {
       for (const listener of this.settingsListeners) {
         try {
           listener(refreshedSettings)
-        } catch {
+        } catch (err) {
           // Ignore individual listener failures
+          this.diagnostics.debugThrottled(
+            'core.settings-listener.error',
+            { phase: 'restore-backup', ...formatDiagnosticError(err) },
+            'core.settings-listener.error'
+          )
         }
       }
     }
@@ -1555,8 +1596,13 @@ export class PatchbayCore {
     const runIfIdle = (): void => {
       if (this.disposePromise || this.dbClosed) return
       if (this.getActiveTaskSummary().totalActiveCount > 0) return
-      void this.runAutoBackupIfDue().catch(() => {
+      void this.runAutoBackupIfDue().catch((err) => {
         // Non-critical background backup failure never interrupts user workflow
+        this.diagnostics.debugThrottled(
+          'core.auto-backup.error',
+          formatDiagnosticError(err),
+          'core.auto-backup.error'
+        )
       })
     }
     runIfIdle()
@@ -1672,6 +1718,9 @@ export class PatchbayCore {
         )
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
         this.closeDatabase()
+        if (this.ownsDiagnostics) {
+          this.diagnostics.dispose()
+        }
       })
     }
     return this.disposePromise
@@ -1702,6 +1751,9 @@ export class PatchbayCore {
     }
     this.sessionDiffCoordinator.clearAllState()
     this.closeDatabase()
+    if (this.ownsDiagnostics) {
+      this.diagnostics.dispose()
+    }
   }
 
   private closeDatabase(): void {
