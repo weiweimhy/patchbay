@@ -6,6 +6,7 @@ import type {
   AgentStepItem,
   AgentStepStatus,
   ApprovalDiffPreview,
+  ModelOption,
   RateLimitInfo,
   RateLimitWindow,
   ToolAutoReviewInfo,
@@ -1221,4 +1222,64 @@ export function extractAgyRateLimitInfo(raw: unknown): RateLimitInfo | undefined
     primary,
     secondary
   }
+}
+
+export function parseAgyAvailableModes(sessionResult: Record<string, unknown>): string[] {
+  const modesObj = asRecord(sessionResult.modes)
+  const list = Array.isArray(modesObj.availableModes)
+    ? modesObj.availableModes
+    : Array.isArray(sessionResult.availableModes)
+      ? sessionResult.availableModes
+      : []
+  const result: string[] = []
+  for (const item of list) {
+    const rec = asRecord(item)
+    const id =
+      typeof rec.id === 'string'
+        ? rec.id
+        : typeof rec.modeId === 'string'
+          ? rec.modeId
+          : ''
+    if (id && !result.includes(id)) result.push(id)
+  }
+  return result
+}
+
+export function parseAgyAvailableModels(
+  sessionResult: Record<string, unknown>,
+  defaultModelId?: string | null
+): ModelOption[] {
+  const modelsObj = asRecord(sessionResult.models)
+  const list = Array.isArray(modelsObj.availableModels)
+    ? modelsObj.availableModels
+    : Array.isArray(sessionResult.availableModels)
+      ? sessionResult.availableModels
+      : []
+  const result: ModelOption[] = []
+  for (const item of list) {
+    const rec = asRecord(item)
+    const id = typeof rec.modelId === 'string' ? rec.modelId : String(rec.id ?? '')
+    if (!id) continue
+    const inlineLevels: string[] = []
+    collectConfigOptionValues(
+      rec.thoughtLevels ??
+        rec.thought_levels ??
+        rec.supportedThoughtLevels ??
+        rec.supportedReasoningEfforts,
+      inlineLevels
+    )
+    const inlineDefault =
+      toNonEmptyString(rec.defaultThoughtLevel) ??
+      toNonEmptyString(rec.default_thought_level) ??
+      toNonEmptyString(rec.defaultReasoningEffort)
+    result.push({
+      id,
+      label: typeof rec.name === 'string' ? rec.name : id,
+      description: typeof rec.description === 'string' ? rec.description : undefined,
+      ...(defaultModelId && id === defaultModelId ? { isDefault: true } : {}),
+      ...(inlineLevels.length > 0 ? { thoughtLevels: inlineLevels } : {}),
+      ...(inlineDefault ? { defaultThoughtLevel: inlineDefault } : {})
+    })
+  }
+  return result
 }

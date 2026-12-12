@@ -338,20 +338,42 @@ export class JsonRpcStdioClient {
         this.lastActivityAt = Date.now()
         const trimmed = line.trim()
         if (!trimmed) return
-        let msg: JsonRpcMessage
+        let rawParsed: unknown
         try {
-          msg = JSON.parse(trimmed) as JsonRpcMessage
+          rawParsed = JSON.parse(trimmed)
         } catch {
           this.pushStderr(`[non-json stdout] ${trimmed}`)
           return
         }
+        if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+          this.pushStderr(`[non-object json stdout] ${trimmed}`)
+          return
+        }
+        const msg = rawParsed as JsonRpcMessage
 
         if (msg.method && msg.id !== undefined) {
-          this.handlers.onServerRequest(msg.id, msg.method, msg.params)
+          try {
+            this.handlers.onServerRequest(msg.id, msg.method, msg.params)
+          } catch (err) {
+            this.pushStderr(
+              `[onServerRequest error] ${msg.method}: ${err instanceof Error ? err.message : String(err)}`
+            )
+            this.respondError(
+              msg.id,
+              -32603,
+              err instanceof Error ? err.message : 'Internal server request handler error'
+            )
+          }
           return
         }
         if (msg.method && msg.id === undefined) {
-          this.handlers.onNotification(msg.method, msg.params)
+          try {
+            this.handlers.onNotification(msg.method, msg.params)
+          } catch (err) {
+            this.pushStderr(
+              `[onNotification error] ${msg.method}: ${err instanceof Error ? err.message : String(err)}`
+            )
+          }
           return
         }
         if (msg.id !== undefined) {
@@ -359,17 +381,23 @@ export class JsonRpcStdioClient {
           if (!entry) return
           this.pending.delete(msg.id)
           if (entry.timer) clearTimeout(entry.timer)
-          if (msg.error) {
-            const errCode = typeof msg.error.code === 'number' ? msg.error.code : -1
-            entry.reject(
-              new JsonRpcError(
-                msg.error.message || `JSON-RPC error (${errCode})`,
-                errCode,
-                msg.error.data
+          try {
+            if (msg.error) {
+              const errCode = typeof msg.error.code === 'number' ? msg.error.code : -1
+              entry.reject(
+                new JsonRpcError(
+                  msg.error.message || `JSON-RPC error (${errCode})`,
+                  errCode,
+                  msg.error.data
+                )
               )
+            } else {
+              entry.resolve(msg.result)
+            }
+          } catch (err) {
+            this.pushStderr(
+              `[rpc settlement error] ${err instanceof Error ? err.message : String(err)}`
             )
-          } else {
-            entry.resolve(msg.result)
           }
         }
       },

@@ -55,7 +55,8 @@ export class EventRingBuffer {
   }
 
   clearAll(): void {
+    // Preserve seqBySession monotonicity under the same hostEpochId so reconnecting
+    // remote clients never mistake fresh post-restore events for old sequence numbers.
     this.bufferBySession.clear()
-    this.seqBySession.clear()
   }
 }

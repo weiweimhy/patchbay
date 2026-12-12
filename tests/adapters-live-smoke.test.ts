@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventRingBuffer } from '@core/adapters/EventRingBuffer'
 import { AgyAcpAdapter, mapModeToAgyAcp } from '@core/adapters/agy/AgyAcpAdapter'
 import {
@@ -13,6 +13,7 @@ import { PatchbayCore } from '@core/services/PatchbayCore'
 import type { EventEnvelope } from '@shared/events'
 
 const tempDirs: string[] = []
+const activeCores: PatchbayCore[] = []
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -20,7 +21,10 @@ function makeTempDir(prefix: string): string {
   return dir
 }
 
-afterEach(() => {
+afterEach(async () => {
+  while (activeCores.length > 0) {
+    await activeCores.pop()!.dispose()
+  }
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
   }
@@ -102,6 +106,7 @@ describe('P0.4 Adapters, EventEnvelope(seq) & PatchbayCore Orchestration', () =>
       dataRoot,
       adapters: { codex: fakeAdapter }
     })
+    activeCores.push(core)
 
     const envelopes: EventEnvelope[] = []
     core.subscribeSessionEvents((env) => envelopes.push(env))
@@ -110,8 +115,8 @@ describe('P0.4 Adapters, EventEnvelope(seq) & PatchbayCore Orchestration', () =>
     const sess = core.createSession({ projectId: proj.id, engine: 'codex', mode: 'read-only' })
 
     await core.sendPrompt({ sessionId: sess.id, text: 'Reply OK' })
-    // Give microtask for async auto-compact triggered at turn boundary
-    await new Promise((r) => setTimeout(r, 50))
+    // Wait for async auto-compact triggered at turn boundary
+    await vi.waitFor(() => expect(compactCalled).toBe(true), { timeout: 5000 })
 
     expect(compactCalled).toBe(true)
     const seqs = envelopes.map((e) => e.seq)
@@ -130,6 +135,7 @@ describe('P0.4 Adapters, EventEnvelope(seq) & PatchbayCore Orchestration', () =>
     expect(msgs.some((m) => m.role === 'checkpoint')).toBe(true)
 
     await core.dispose()
+    activeCores.pop()
   })
 
   const runLiveSmoke = process.env.PATCHBAY_LIVE_CLI_SMOKE === '1'

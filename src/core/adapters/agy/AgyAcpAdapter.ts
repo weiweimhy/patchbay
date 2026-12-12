@@ -37,7 +37,6 @@ import {
   buildAgyAutoFallbackModes,
   buildAgyPromptBlocks,
   classifyAgyRpcError,
-  collectConfigOptionValues,
   extractAgyApprovalDiffPreviews,
   extractAgyApprovalTargets,
   extractAgyAutoReview,
@@ -65,6 +64,8 @@ import {
   mapModeToAgyAcp,
   normalizeAgentStepStatus,
   normalizeAgyUsage,
+  parseAgyAvailableModels,
+  parseAgyAvailableModes,
   type AgyThoughtLevelConfig,
   type ClassifiedAgyError
 } from './agyPayloadParsers'
@@ -159,10 +160,26 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private readonly modeUpdateSeq = new Map<string, number>()
   private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
+  private readonly inFlightOps = new Map<string, number>()
   private readonly learnedThoughtLevelsByModel = new Map<string, AgyThoughtLevelConfig>()
   private discoveredDefaultModelId: string | null = null
   private lastKnownSupportsNativeFork: boolean | null = null
   private readonly idleReaper: IdleRuntimeReaper
+
+  private beginInFlightOp(sessionId: string): () => void {
+    this.inFlightOps.set(sessionId, (this.inFlightOps.get(sessionId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (this.inFlightOps.get(sessionId) ?? 0) - 1
+      if (next <= 0) {
+        this.inFlightOps.delete(sessionId)
+      } else {
+        this.inFlightOps.set(sessionId, next)
+      }
+    }
+  }
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {
     this.idleReaper = new IdleRuntimeReaper({
@@ -181,7 +198,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   private isSessionProtectedFromEviction(sessionId: string): boolean {
-    if (this.ensuringSessions.has(sessionId) || this.startingClients.has(sessionId)) return true
+    if (
+      this.ensuringSessions.has(sessionId) ||
+      this.startingClients.has(sessionId) ||
+      (this.inFlightOps.get(sessionId) ?? 0) > 0
+    ) {
+      return true
+    }
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return true
     return runtime.hasActiveTurn || runtime.approvals.size > 0
@@ -445,8 +468,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
           })
           sessionResult = asRecord(created)
         } catch (err) {
-          if (this.isStaleSession(params.sessionId, expectedGen)) throw err
-          if (!hostMcpAttached) throw err
+          if (
+            this.isStaleSession(params.sessionId, expectedGen) ||
+            !hostMcpAttached ||
+            !client.isRunning()
+          ) {
+            throw err
+          }
           const createdFallback = await client.request('session/new', {
             cwd: params.cwd,
             mcpServers: []
@@ -480,7 +508,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
       if (thoughtLevelConfig && activeModelId) {
         this.learnThoughtLevelConfig(activeModelId, thoughtLevelConfig)
       }
-      const models = this.extractAvailableModels(sessionResult, this.discoveredDefaultModelId)
+      const models = this.enrichModelsWithLearnedThoughtLevels(
+        parseAgyAvailableModels(sessionResult, this.discoveredDefaultModelId)
+      )
 
       const runtime: AgySessionRuntime = {
         sessionId: params.sessionId,
@@ -490,7 +520,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         mode: params.mode,
         turboProcess: wantTurbo,
         hostMcpAttached,
-        availableModes: this.extractAvailableModes(sessionResult),
+        availableModes: parseAgyAvailableModes(sessionResult),
         availableModels: models,
         supportsImagePrompt: extractAgyImagePromptCapability(initResult),
         supportsAutoReview,
@@ -505,12 +535,65 @@ export class AgyAcpAdapter implements IAgentAdapter {
         approvals: new Map()
       }
       runtimeHolder.current = runtime
-      this.sessions.set(params.sessionId, runtime)
-      this.idleReaper.touch(params.sessionId)
-      this.idleReaper.sweep()
+
+      // Sync mode, model, and thought level before exposing the runtime in `this.sessions`,
+      // and keep `startingClients` / `inFlightOps` active until configuration is settled so
+      // concurrent `setMode('turbo')` or eviction sweeps never act on an unready session.
+      const endStartupOp = this.beginInFlightOp(params.sessionId)
+      try {
+        await this.applyMode(runtime, params.mode)
+        if (this.isStaleSession(params.sessionId, expectedGen)) {
+          throw new Error('Agy session closed or adapter disposed during applyMode')
+        }
+
+        if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
+          await this.applyModel(runtime, resolvedModel)
+        }
+        if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
+          await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
+        }
+        if (this.isStaleSession(params.sessionId, expectedGen)) {
+          throw new Error('Agy session closed or adapter disposed after startup')
+        }
+
+        const pendingMode = this.pendingModes.get(params.sessionId)
+        if (pendingMode !== undefined) {
+          this.pendingModes.delete(params.sessionId)
+          if ((pendingMode === 'turbo') !== runtime.turboProcess) {
+            if (this.startingClients.get(params.sessionId) === client) {
+              this.startingClients.delete(params.sessionId)
+            }
+            runtimeHolder.current = null
+            await client.kill().catch(() => {})
+            this.clients.delete(client)
+            return this.ensureSessionInternal(
+              {
+                ...params,
+                mode: pendingMode,
+                model: runtime.confirmedModel,
+                thoughtLevel: runtime.confirmedThoughtLevel,
+                externalSessionId
+              },
+              callbacks
+            )
+          }
+          if (pendingMode !== runtime.mode) {
+            await this.applyMode(runtime, pendingMode)
+          }
+        }
+      } finally {
+        endStartupOp()
+      }
+
+      if (this.isStaleSession(params.sessionId, expectedGen)) {
+        throw new Error('Agy session closed or adapter disposed before commit')
+      }
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
+      this.sessions.set(params.sessionId, runtime)
+      this.idleReaper.touch(params.sessionId)
+      this.idleReaper.sweep()
       callbacks.onExternalSessionId?.(params.sessionId, externalSessionId)
 
       const initRateLimit = extractAgyRateLimitInfo(initResult)
@@ -525,49 +608,13 @@ export class AgyAcpAdapter implements IAgentAdapter {
               secondary: sessionRateLimit?.secondary ?? initRateLimit?.secondary
             }
           : undefined
-      if (models.length > 0 || mergedRateLimit || activeModelId) {
+      if (models.length > 0 || mergedRateLimit || runtime.confirmedModel) {
         callbacks.onEvent(params.sessionId, {
           type: 'session.meta',
           models: models.length > 0 ? models : undefined,
-          ...(activeModelId ? { activeModel: activeModelId } : {}),
+          ...(runtime.confirmedModel ? { activeModel: runtime.confirmedModel } : {}),
           rateLimit: mergedRateLimit
         })
-      }
-
-      // Sync mode lock immediately
-      await this.applyMode(runtime, params.mode)
-      if (this.isStaleSession(params.sessionId, expectedGen)) {
-        throw new Error('Agy session closed or adapter disposed during applyMode')
-      }
-
-      if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
-        await this.applyModel(runtime, resolvedModel)
-      }
-      if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
-        await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
-      }
-      if (this.isStaleSession(params.sessionId, expectedGen)) {
-        throw new Error('Agy session closed or adapter disposed after startup')
-      }
-
-      const pendingMode = this.pendingModes.get(params.sessionId)
-      if (pendingMode !== undefined) {
-        this.pendingModes.delete(params.sessionId)
-        if ((pendingMode === 'turbo') !== runtime.turboProcess) {
-          return this.ensureSessionInternal(
-            {
-              ...params,
-              mode: pendingMode,
-              model: runtime.confirmedModel,
-              thoughtLevel: runtime.confirmedThoughtLevel,
-              externalSessionId
-            },
-            callbacks
-          )
-        }
-        if (pendingMode !== runtime.mode) {
-          await this.applyMode(runtime, pendingMode)
-        }
       }
 
       return externalSessionId
@@ -828,6 +875,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (!runtime || !runtime.client.isRunning()) {
       return { method: 'checkpoint-handoff-ready' }
     }
+    const endOp = this.beginInFlightOp(sessionId)
     const startGen = this.closedGenerations.get(sessionId) ?? 0
     try {
       const compactRes = asRecord(
@@ -892,6 +940,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
         60_000
       )
       return { method: 'agy:clean-session-handoff', newExternalSessionId: newExtId }
+    } finally {
+      endOp()
     }
   }
 
@@ -910,6 +960,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (sourceRuntime && sourceRuntime.client.isRunning()) {
       if (!sourceRuntime.supportsNativeFork) return null
       if (!sourceRuntime.hasActiveTurn) {
+        const endOp = this.beginInFlightOp(params.sourceSessionId)
         try {
           const res = asRecord(
             await sourceRuntime.client.request(
@@ -929,6 +980,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
           return forkedId ? { externalSessionId: forkedId } : null
         } catch {
           return null
+        } finally {
+          endOp()
         }
       }
     }
@@ -1692,62 +1745,5 @@ export class AgyAcpAdapter implements IAgentAdapter {
         ...(diffPreviews ? { diffCount: diffPreviews.length } : {})
       }
     })
-  }
-
-  private extractAvailableModes(sessionResult: Record<string, unknown>): string[] {
-    const modesObj = asRecord(sessionResult.modes)
-    const list = Array.isArray(modesObj.availableModes)
-      ? modesObj.availableModes
-      : Array.isArray(sessionResult.availableModes)
-        ? sessionResult.availableModes
-        : []
-    const result: string[] = []
-    for (const item of list) {
-      const rec = asRecord(item)
-      const id =
-        typeof rec.id === 'string'
-          ? rec.id
-          : typeof rec.modeId === 'string'
-            ? rec.modeId
-            : ''
-      if (id && !result.includes(id)) result.push(id)
-    }
-    return result
-  }
-
-  private extractAvailableModels(
-    sessionResult: Record<string, unknown>,
-    defaultModelId?: string | null
-  ): ModelOption[] {
-    const modelsObj = asRecord(sessionResult.models)
-    const list = Array.isArray(modelsObj.availableModels)
-      ? modelsObj.availableModels
-      : Array.isArray(sessionResult.availableModels)
-        ? sessionResult.availableModels
-        : []
-    const result: ModelOption[] = []
-    for (const item of list) {
-      const rec = asRecord(item)
-      const id = typeof rec.modelId === 'string' ? rec.modelId : String(rec.id ?? '')
-      if (!id) continue
-      const inlineLevels: string[] = []
-      collectConfigOptionValues(
-        rec.thoughtLevels ?? rec.thought_levels ?? rec.supportedThoughtLevels ?? rec.supportedReasoningEfforts,
-        inlineLevels
-      )
-      const inlineDefault =
-        toNonEmptyString(rec.defaultThoughtLevel) ??
-        toNonEmptyString(rec.default_thought_level) ??
-        toNonEmptyString(rec.defaultReasoningEffort)
-      result.push({
-        id,
-        label: typeof rec.name === 'string' ? rec.name : id,
-        description: typeof rec.description === 'string' ? rec.description : undefined,
-        ...(defaultModelId && id === defaultModelId ? { isDefault: true } : {}),
-        ...(inlineLevels.length > 0 ? { thoughtLevels: inlineLevels } : {}),
-        ...(inlineDefault ? { defaultThoughtLevel: inlineDefault } : {})
-      })
-    }
-    return this.enrichModelsWithLearnedThoughtLevels(result)
   }
 }
