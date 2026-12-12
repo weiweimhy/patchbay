@@ -1,8 +1,5 @@
-import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
 import crypto from 'node:crypto'
-import fs from 'node:fs'
 import path from 'node:path'
-import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type {
   EngineId,
   EventEnvelope,
@@ -14,10 +11,16 @@ import type {
   UnifiedEvent,
   UnifiedMode
 } from '@shared/events'
-import { parseModelEffortSpec } from '@shared/modelSpec'
 import type { WorkspaceSnapshot } from '@shared/transport'
-import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
-import type { PairedDeviceInfo, PairingTicketView, RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus, TunnelProbeResult } from '@shared/gateway'
+import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
+import type {
+  PairedDeviceInfo,
+  PairingTicketView,
+  RemoteAuditEntry,
+  RemoteDeviceSecurityEvent,
+  RemoteGatewayStatus,
+  TunnelProbeResult
+} from '@shared/gateway'
 import { TunnelProbeService } from '../gateway/TunnelProbeService'
 import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
@@ -111,18 +114,15 @@ import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
 import { ApprovalAuditLogger } from '../approval/ApprovalRuleEngine'
 import { AutoCompactService } from '../compact/AutoCompactService'
 import { DataBackupService } from '../backup/DataBackupService'
-import {
-  DEFAULT_WATCHDOG_SETTINGS,
-  SettingsStore,
-  upsertRecentProjectEntry
-} from '../config/SettingsStore'
+import { DEFAULT_WATCHDOG_SETTINGS, SettingsStore } from '../config/SettingsStore'
 import { PatchbayDatabase, runQuickCheckOnDatabase } from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
 import { DiffService } from '../diff/DiffService'
+import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
 import { FileTreeService } from '../files/FileTreeService'
-import { DEFAULT_CONTINUATION_PROMPT, HandoffPackService } from '../handoff/HandoffPackService'
+import { HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { ExternalIdeService, type ExternalIdeServiceDeps } from '../ide/ExternalIdeService'
 import {
@@ -134,21 +134,36 @@ import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { VcsService } from '../vcs/VcsService'
-import { ApprovalPolicyService } from './ApprovalPolicyService'
-import { ProbeService } from './ProbeService'
-import { ModelDiscoveryService } from './ModelDiscoveryService'
 import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
+import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
 import { ComposerCatalogService } from './ComposerCatalogService'
-import { normalizePinnedSkillBinding, SessionMessageStore } from './SessionMessageStore'
+import { ModelDiscoveryService } from './ModelDiscoveryService'
+import { ProbeService } from './ProbeService'
+import {
+  type ClosingBaselineEntry,
+  SessionDiffCoordinator,
+  type SessionDiffMutationOptions,
+  type SessionUndoDiffOptions,
+  type VcsDiffMutationOptions,
+  type VcsUndoDiffOptions
+} from './SessionDiffCoordinator'
+import {
+  type CreateProjectInput,
+  type CreateSessionInput,
+  SessionLifecycleService,
+  type UpdateProjectPatch,
+  type UpdateSessionPatch
+} from './SessionLifecycleService'
+import { SessionMessageStore } from './SessionMessageStore'
 import { SessionSearchService } from './SessionSearchService'
+import { SubagentInspectorService } from './SubagentInspectorService'
 import {
   normalizeSessionReasoningSummary,
   normalizeSessionServiceTier,
   TurnExecutionService
 } from './TurnExecutionService'
 import { TurnWatchdog } from './TurnWatchdog'
-import { SubagentInspectorService } from './SubagentInspectorService'
 
 export interface PatchbayCoreOptions {
   gatewayStaticDir?: string | null
@@ -169,8 +184,6 @@ export interface PatchbayCoreOptions {
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
   subagentInspectorService?: SubagentInspectorService
 }
-
-const COLD_START_INTERRUPTED_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function mergeModelOptionsWithThoughtLevels(
   existing: readonly ModelOption[] | undefined,
@@ -255,6 +268,8 @@ export class PatchbayCore {
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly approvalPolicy: ApprovalPolicyService
   private readonly turnExecution: TurnExecutionService
+  private readonly sessionDiffCoordinator: SessionDiffCoordinator
+  private readonly sessionLifecycle: SessionLifecycleService
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly settingsListeners = new Set<(settings: PatchbaySettings) => void>()
   private readonly gatewayStatusListeners = new Set<(status: RemoteGatewayStatus) => void>()
@@ -269,14 +284,8 @@ export class PatchbayCore {
     ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }]
   ])
   private readonly turnBaselines: TurnBaselineTracker
-  private readonly closingBaselines = new Map<string, { turnToken?: string; promise: Promise<void> }>()
-  private readonly deletingProjects = new Set<string>()
-  private readonly deletingSessions = new Set<string>()
-  private readonly switchingEngineSessions = new Set<string>()
+  private readonly closingBaselines = new Map<string, ClosingBaselineEntry>()
   private readonly coldStartInterruptedSessions = new Map<string, InterruptedSessionRecoveryItem>()
-  private readonly snoozedUntilBySession = new Map<string, number | null>()
-  private readonly pinnedSkillBySession = new Map<string, PinnedSkillBinding | null>()
-  private snoozeWakeTimer: NodeJS.Timeout | null = null
   private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
@@ -294,8 +303,13 @@ export class PatchbayCore {
     this.remotePolicy = new RemotePolicyGuard(this.paths)
     this.approvalAudit = new ApprovalAuditLogger(this.paths)
     this.gateway = new LocalGatewayServer({
-      core: this, pairing: this.pairing, policyGuard: this.remotePolicy, settings: this.settings,
-      hostEpochId: this.hostEpochId, version: options?.appVersion, staticDir: options?.gatewayStaticDir,
+      core: this,
+      pairing: this.pairing,
+      policyGuard: this.remotePolicy,
+      settings: this.settings,
+      hostEpochId: this.hostEpochId,
+      version: options?.appVersion,
+      staticDir: options?.gatewayStaticDir,
       authTimeoutMs: options?.gatewayAuthTimeoutMs,
       onStatusChanged: (status) => {
         const enriched = this.enrichGatewayStatus(status)
@@ -346,7 +360,8 @@ export class PatchbayCore {
     this.ttl = new TtlCleanupService(this.paths, this.repo)
     this.messageStore = new SessionMessageStore(this.paths)
     this.sessionSearch = new SessionSearchService(this.paths, this.repo)
-    this.subagentInspector = options?.subagentInspectorService ?? new SubagentInspectorService({ now: options?.now })
+    this.subagentInspector =
+      options?.subagentInspectorService ?? new SubagentInspectorService({ now: options?.now })
     this.events = new EventRingBuffer(500)
     this.handoffs = new HandoffStore(this.paths)
     this.handoffPack = new HandoffPackService({
@@ -418,7 +433,8 @@ export class PatchbayCore {
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp, isApprovalForced }),
-      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced })
+      codex:
+        options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced })
     }
 
     this.turnWatchdog = new TurnWatchdog({
@@ -446,9 +462,21 @@ export class PatchbayCore {
       updateSettings: (patch) => this.updateSettings(patch),
       emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
       clearSessionSnoozeIfActive: (sessionId, emitEvent) =>
-        this.clearSessionSnoozeIfActive(sessionId, emitEvent),
+        this.sessionLifecycle.clearSessionSnoozeIfActive(sessionId, emitEvent),
       hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
       getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId)
+    })
+
+    this.sessionDiffCoordinator = new SessionDiffCoordinator({
+      repo: this.repo,
+      vcs: this.vcs,
+      baselines: this.baselines,
+      diff: this.diff,
+      turnBaselines: this.turnBaselines,
+      closingBaselines: this.closingBaselines,
+      isDbClosed: () => this.dbClosed,
+      isDisposing: () => Boolean(this.disposePromise),
+      requireProject: (projectId) => this.sessionLifecycle.requireProject(projectId)
     })
 
     this.turnExecution = new TurnExecutionService({
@@ -468,19 +496,18 @@ export class PatchbayCore {
       isDbClosed: () => this.dbClosed,
       isDisposing: () => Boolean(this.disposePromise),
       assertNotClosing: () => this.assertNotClosing(),
-      assertSessionAvailable: (sessionId) => this.assertSessionAvailable(sessionId),
-      isDeletingSession: (sessionId) => this.deletingSessions.has(sessionId),
-      isDeletingProject: (projectId) => this.deletingProjects.has(projectId),
-      isSwitchingEngine: (sessionId) => this.switchingEngineSessions.has(sessionId),
-      getClosingBaseline: (sessionId) => this.closingBaselines.get(sessionId),
+      assertSessionAvailable: (sessionId) => this.sessionLifecycle.assertSessionAvailable(sessionId),
+      isDeletingSession: (sessionId) => this.sessionLifecycle.isDeletingSession(sessionId),
+      isDeletingProject: (projectId) => this.sessionLifecycle.isDeletingProject(projectId),
+      isSwitchingEngine: (sessionId) => this.sessionLifecycle.isSwitchingEngine(sessionId),
+      getClosingBaseline: (sessionId) => this.sessionDiffCoordinator.getClosingBaseline(sessionId),
       finalizeTurnBaselines: (sessionId, opts) => this.finalizeTurnBaselines(sessionId, opts),
       emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
-      getSessionPinnedSkill: (sessionId) => this.getSessionPinnedSkill(sessionId),
+      getSessionPinnedSkill: (sessionId) => this.sessionLifecycle.getSessionPinnedSkill(sessionId),
       clearSessionSnoozeIfActive: (sessionId, emitEvent) =>
-        this.clearSessionSnoozeIfActive(sessionId, emitEvent),
-      clearColdStartInterrupted: (sessionId) => {
-        this.coldStartInterruptedSessions.delete(sessionId)
-      },
+        this.sessionLifecycle.clearSessionSnoozeIfActive(sessionId, emitEvent),
+      clearColdStartInterrupted: (sessionId) =>
+        this.sessionLifecycle.clearColdStartInterrupted(sessionId),
       getSessionRuntime: (sessionId) => this.getSessionRuntime(sessionId),
       onSessionMetaModels: (sessionId, session, models) => {
         const mergedSessionModels = mergeModelOptionsWithThoughtLevels(
@@ -505,213 +532,54 @@ export class PatchbayCore {
       }
     })
 
-    this.reconcileColdStartInterruptedSessions()
-    this.bootstrapSnoozeTimers()
+    this.sessionLifecycle = new SessionLifecycleService({
+      paths: this.paths,
+      repo: this.repo,
+      settings: this.settings,
+      vcs: this.vcs,
+      terminals: this.terminals,
+      events: this.events,
+      hostMcp: this.hostMcp,
+      messageStore: this.messageStore,
+      sessionSearch: this.sessionSearch,
+      handoffs: this.handoffs,
+      handoffPack: this.handoffPack,
+      adapters: this.adapters,
+      approvalPolicy: this.approvalPolicy,
+      turnExecution: this.turnExecution,
+      diffCoordinator: this.sessionDiffCoordinator,
+      coldStartInterruptedSessions: this.coldStartInterruptedSessions,
+      nowFn: this.nowFn,
+      isDbClosed: () => this.dbClosed,
+      isDisposing: () => Boolean(this.disposePromise),
+      assertNotClosing: () => this.assertNotClosing(),
+      updateSettings: (patch) => this.updateSettings(patch),
+      emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
+      clearSessionModelCache: (sessionId) => {
+        this.modelsBySession.delete(sessionId)
+      },
+      clearSessionRateLimitCache: (sessionId) => {
+        this.rateLimitBySession.delete(sessionId)
+      },
+      clearAllSessionRuntimeCaches: () => {
+        this.modelsBySession.clear()
+        this.rateLimitBySession.clear()
+      },
+      sendPrompt: (input, opts) => this.sendPrompt(input, opts)
+    })
+
+    this.sessionLifecycle.reconcileColdStartInterruptedSessions()
+    this.sessionLifecycle.bootstrapSnoozeTimers()
   }
 
-  private normalizeSnoozedUntilValue(raw: unknown): number | null {
-    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null
-    return Math.floor(raw)
-  }
-
-  private getSessionSnoozedUntil(sessionId: string): number | null {
-    if (this.snoozedUntilBySession.has(sessionId)) {
-      return this.snoozedUntilBySession.get(sessionId) ?? null
-    }
-    const persisted = this.messageStore.readSnoozedUntil(sessionId)
-    this.snoozedUntilBySession.set(sessionId, persisted)
-    return persisted
-  }
-
-  private clearSnoozeWakeTimer(): void {
-    if (this.snoozeWakeTimer) {
-      clearTimeout(this.snoozeWakeTimer)
-      this.snoozeWakeTimer = null
-    }
-  }
-
-  private rescheduleSnoozeWakeTimer(): void {
-    this.clearSnoozeWakeTimer()
-    if (this.dbClosed || this.disposePromise) return
-    let earliest: number | null = null
-    for (const until of this.snoozedUntilBySession.values()) {
-      if (until !== null && (earliest === null || until < earliest)) {
-        earliest = until
-      }
-    }
-    if (earliest === null) return
-    const delayMs = Math.max(10, Math.min(2_147_483_647, earliest - this.nowFn()))
-    this.snoozeWakeTimer = setTimeout(() => {
-      this.snoozeWakeTimer = null
-      this.reconcileExpiredSnoozes()
-    }, delayMs)
-    this.snoozeWakeTimer.unref?.()
-  }
-
-  private bootstrapSnoozeTimers(): void {
-    if (this.dbClosed || this.disposePromise) return
-    this.snoozedUntilBySession.clear()
-    const now = this.nowFn()
-    for (const session of this.repo.listSessions()) {
-      if (session.archivedAt !== null) {
-        this.snoozedUntilBySession.set(session.id, null)
-        continue
-      }
-      const until = this.messageStore.readSnoozedUntil(session.id)
-      if (until !== null && until <= now) {
-        this.snoozedUntilBySession.set(session.id, null)
-        try {
-          this.messageStore.writeMeta(session, { snoozedUntil: null })
-        } catch {
-          // Ignore non-fatal meta cleanup failures at startup
-        }
-      } else {
-        this.snoozedUntilBySession.set(session.id, until)
-      }
-    }
-    this.rescheduleSnoozeWakeTimer()
-  }
+  // ---------------- Session Metadata & Snooze ----------------
 
   getSessionPinnedSkill(sessionId: string): PinnedSkillBinding | null {
-    if (this.pinnedSkillBySession.has(sessionId)) {
-      return this.pinnedSkillBySession.get(sessionId) ?? null
-    }
-    const persisted = this.messageStore.readPinnedSkill(sessionId)
-    this.pinnedSkillBySession.set(sessionId, persisted)
-    return persisted
-  }
-
-  private hydrateSessionMeta(session: Session, now = this.nowFn()): Session {
-    const withSnooze = this.hydrateSessionSnooze(session, now)
-    const pinnedSkill = this.getSessionPinnedSkill(session.id)
-    if (!pinnedSkill) return withSnooze
-    return { ...withSnooze, pinnedSkill }
-  }
-
-  private hydrateSessionSnooze(session: Session, now = this.nowFn()): Session {
-    if (session.archivedAt !== null) {
-      this.snoozedUntilBySession.set(session.id, null)
-      return session
-    }
-    const until = this.getSessionSnoozedUntil(session.id)
-    if (until !== null && until <= now) {
-      this.snoozedUntilBySession.set(session.id, null)
-      try {
-        this.messageStore.writeMeta(session, { snoozedUntil: null })
-      } catch {
-        // Ignore meta cleanup failure during read hydration
-      }
-      this.rescheduleSnoozeWakeTimer()
-      return session
-    }
-    if (until === null) {
-      return session
-    }
-    return { ...session, snoozedUntil: until }
-  }
-
-  private clearSessionSnoozeIfActive(sessionId: string, emitEvent = true): boolean {
-    const current = this.getSessionSnoozedUntil(sessionId)
-    if (current === null) return false
-    this.snoozedUntilBySession.set(sessionId, null)
-    const session = !this.dbClosed ? this.repo.getSession(sessionId) : null
-    if (session) {
-      try {
-        this.messageStore.writeMeta(session, { snoozedUntil: null })
-      } catch {
-        // Ignore non-fatal meta write failure on auto-wake
-      }
-    }
-    this.rescheduleSnoozeWakeTimer()
-    if (emitEvent && !this.dbClosed) {
-      this.emitSessionEvent(sessionId, { type: 'session.meta', snoozedUntil: null })
-    }
-    return true
+    return this.sessionLifecycle.getSessionPinnedSkill(sessionId)
   }
 
   reconcileExpiredSnoozes(now = this.nowFn()): string[] {
-    if (this.dbClosed || this.disposePromise) return []
-    const wokenIds: string[] = []
-    for (const session of this.repo.listSessions()) {
-      if (session.archivedAt !== null) {
-        this.snoozedUntilBySession.set(session.id, null)
-        continue
-      }
-      const until = this.getSessionSnoozedUntil(session.id)
-      if (until !== null && until <= now) {
-        this.snoozedUntilBySession.set(session.id, null)
-        try {
-          this.messageStore.writeMeta(session, { snoozedUntil: null })
-        } catch {
-          // Ignore non-fatal meta cleanup failure on expiry
-        }
-        wokenIds.push(session.id)
-        this.emitSessionEvent(session.id, { type: 'session.meta', snoozedUntil: null })
-      }
-    }
-    this.rescheduleSnoozeWakeTimer()
-    return wokenIds
-  }
-
-  private reconcileColdStartInterruptedSessions(): void {
-    const now = this.nowFn()
-    const projectsById = new Map(this.repo.listProjects().map((p) => [p.id, p]))
-    for (const session of this.repo.listSessions()) {
-      if (session.status === 'waiting-input') {
-        const msgs = this.messageStore.readMessages(session.id)
-        let hasPersistedPendingQuestions = false
-        for (let i = msgs.length - 1; i >= 0; i--) {
-          const msg = msgs[i]!
-          if (msg.role === 'system' || msg.role === 'checkpoint') continue
-          hasPersistedPendingQuestions =
-            msg.role === 'assistant' && Boolean(msg.questions && msg.questions.length > 0)
-          break
-        }
-        if (!hasPersistedPendingQuestions) {
-          const reconciled = this.repo.updateSession(session.id, { status: 'idle' })
-          try {
-            if (this.messageStore.readMeta(session.id)) {
-              this.messageStore.writeMeta(reconciled)
-            }
-          } catch {
-            // Ignore meta write failures during cold-start reconciliation
-          }
-        }
-        continue
-      }
-      if (session.status !== 'running' && session.status !== 'waiting-approval') continue
-      const previousStatus = session.status
-      const reconciled = this.repo.updateSession(session.id, { status: 'idle' })
-      try {
-        if (this.messageStore.readMeta(session.id)) {
-          this.messageStore.writeMeta(reconciled)
-        }
-      } catch {
-        // Ignore meta write failures during cold-start reconciliation
-      }
-      const project = projectsById.get(session.projectId)
-      const ageMs = now - session.lastActiveAt
-      const within24h =
-        Number.isFinite(session.lastActiveAt) &&
-        session.lastActiveAt > 0 &&
-        ageMs <= COLD_START_INTERRUPTED_WINDOW_MS
-      if (
-        project &&
-        within24h &&
-        session.archivedAt === null &&
-        !session.tags.includes(SIDE_CHAT_INTERNAL_TAG)
-      ) {
-        this.coldStartInterruptedSessions.set(session.id, {
-          sessionId: session.id,
-          projectId: project.id,
-          projectName: project.name,
-          title: session.title,
-          engine: session.engine,
-          previousStatus,
-          lastActiveAt: session.lastActiveAt
-        })
-      }
-    }
+    return this.sessionLifecycle.reconcileExpiredSnoozes(now)
   }
 
   // ---------------- Event Subscriptions ----------------
@@ -766,15 +634,12 @@ export class PatchbayCore {
   } {
     const waitingSessionIds = this.approvalPolicy.getWaitingApprovalSessionIds()
     const runningSessionIds = this.turnExecution.getRunningSessionIds(waitingSessionIds)
-
     const runningCount = runningSessionIds.size
     const waitingApprovalCount = waitingSessionIds.size
-    const totalActiveCount = runningCount + waitingApprovalCount
-
     return {
       runningCount,
       waitingApprovalCount,
-      totalActiveCount
+      totalActiveCount: runningCount + waitingApprovalCount
     }
   }
 
@@ -791,7 +656,9 @@ export class PatchbayCore {
   }
 
   probeTunnels(): Promise<TunnelProbeResult> {
-    return this.tunnelProbe.probeAll(this.gateway.getStatus().port ?? this.settings.get().remoteGateway?.port ?? 39281)
+    return this.tunnelProbe.probeAll(
+      this.gateway.getStatus().port ?? this.settings.get().remoteGateway?.port ?? 39281
+    )
   }
 
   async startGateway(): Promise<RemoteGatewayStatus> {
@@ -806,7 +673,8 @@ export class PatchbayCore {
 
   createPairingCode(): PairingTicketView {
     const status = this.gateway.getStatus()
-    const baseUrl = status.publicBaseUrl ?? status.baseUrl ?? 'http://127.0.0.1:' + this.settings.get().remoteGateway!.port
+    const baseUrl =
+      status.publicBaseUrl ?? status.baseUrl ?? 'http://127.0.0.1:' + this.settings.get().remoteGateway!.port
     const ticket = this.pairing.createPairingCode(baseUrl)
     this.remotePolicy.writeAudit({ event: 'pair.created', allowed: true })
     return ticket
@@ -818,10 +686,19 @@ export class PatchbayCore {
 
   revokePairedDevice(deviceId: string): void {
     const device = this.pairing.revokeDevice(deviceId)
-    if (device) this.remotePolicy.writeAudit({ event: 'device.revoked', deviceId, deviceKind: device.deviceKind, allowed: true })
+    if (device) {
+      this.remotePolicy.writeAudit({
+        event: 'device.revoked',
+        deviceId,
+        deviceKind: device.deviceKind,
+        allowed: true
+      })
+    }
   }
 
-  listRemoteAuditLogs(limit?: number): RemoteAuditEntry[] { return this.remotePolicy.listAuditLogs(limit) }
+  listRemoteAuditLogs(limit?: number): RemoteAuditEntry[] {
+    return this.remotePolicy.listAuditLogs(limit)
+  }
 
   subscribeTerminalEvents(listener: (event: TerminalEvent) => void): () => void {
     return this.terminals.subscribe(listener)
@@ -870,9 +747,7 @@ export class PatchbayCore {
   ): Promise<ModelOption[]> {
     const forceRefresh = options?.refresh === true
     const existing = this.modelsByEngine.get(engine)
-    if (!forceRefresh) {
-      if (existing && existing.length > 0) return existing
-    }
+    if (!forceRefresh && existing && existing.length > 0) return existing
     const discovered = await this.modelDiscovery.discover(engine, { refresh: forceRefresh })
     if (discovered.length > 0) {
       const merged = mergeModelOptionsWithThoughtLevels(existing, discovered)
@@ -915,29 +790,7 @@ export class PatchbayCore {
   // ---------------- Projects & Single-Layer Groups ----------------
 
   getWorkspace(): WorkspaceSnapshot {
-    const now = this.nowFn()
-    const sessions = this.repo.listSessions().map((s) => this.hydrateSessionMeta(s, now))
-    const sessionById = new Map(sessions.map((s) => [s.id, s]))
-    const interruptedSessions: InterruptedSessionRecoveryItem[] = []
-    for (const [sid, item] of this.coldStartInterruptedSessions.entries()) {
-      const latest = sessionById.get(sid)
-      if (!latest || latest.archivedAt !== null) {
-        this.coldStartInterruptedSessions.delete(sid)
-        continue
-      }
-      interruptedSessions.push({
-        ...item,
-        title: latest.title
-      })
-    }
-    interruptedSessions.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
-    return {
-      projectGroups: this.repo.listProjectGroups(),
-      projects: this.repo.listProjects(),
-      sessionGroups: this.repo.listSessionGroups(),
-      sessions,
-      interruptedSessions
-    }
+    return this.sessionLifecycle.getWorkspace()
   }
 
   createProjectGroup(input: { name: string; color?: string }): ProjectGroup {
@@ -952,113 +805,23 @@ export class PatchbayCore {
   }
 
   deleteProjectGroup(id: string): void {
-    this.repo.deleteProjectGroup(id)
-    const pinned = this.settings.get().pinnedProjectGroupIds ?? []
-    if (pinned.includes(id)) {
-      this.updateSettings({ pinnedProjectGroupIds: pinned.filter((gid) => gid !== id) })
-    }
+    this.sessionLifecycle.deleteProjectGroup(id)
   }
 
   reorderProjectGroups(orderedIds: string[]): void {
     this.repo.reorderProjectGroups(orderedIds)
   }
 
-  private recordRecentProject(project: Pick<Project, 'name' | 'rootPath' | 'vcsType'>): void {
-    const current = this.settings.get().recentProjects
-    const next = upsertRecentProjectEntry(current, {
-      name: project.name,
-      rootPath: project.rootPath,
-      vcsType: project.vcsType,
-      lastOpenedAt: Date.now()
-    })
-    this.updateSettings({ recentProjects: next })
+  createProject(input: CreateProjectInput): Project {
+    return this.sessionLifecycle.createProject(input)
   }
 
-  createProject(input: {
-    name?: string
-    rootPath: string
-    groupId?: string | null
-    defaultEngine?: EngineId
-    defaultModel?: string | null
-    defaultMode?: UnifiedMode | null
-  }): Project {
-    const resolved = path.resolve(input.rootPath)
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-      throw new Error(`Project directory does not exist: ${resolved}`)
-    }
-    const existing = this.repo.getProjectByRootPath(resolved)
-    if (existing) {
-      this.recordRecentProject(existing)
-      return existing
-    }
-    const vcsType = this.vcs.detectKind(resolved)
-    const name = input.name?.trim() || path.basename(resolved) || resolved
-    const created = this.repo.createProject({
-      name,
-      rootPath: resolved,
-      vcsType,
-      groupId: input.groupId ?? null,
-      defaultEngine: input.defaultEngine ?? this.settings.get().defaultEngine,
-      defaultModel: input.defaultModel,
-      defaultMode: input.defaultMode
-    })
-    this.recordRecentProject(created)
-    return created
-  }
-
-  updateProject(
-    id: string,
-    patch: Partial<
-      Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
-    >
-  ): Project {
-    const updated = this.repo.updateProject(id, patch)
-    if (patch.name !== undefined) {
-      this.recordRecentProject(updated)
-    }
-    return updated
+  updateProject(id: string, patch: UpdateProjectPatch): Project {
+    return this.sessionLifecycle.updateProject(id, patch)
   }
 
   async deleteProject(id: string): Promise<void> {
-    if (this.deletingProjects.has(id)) throw new Error('项目正在删除')
-    this.deletingProjects.add(id)
-    try {
-      const targetProject = this.repo.getProject(id)
-      for (const session of this.repo.listSessions(id)) await this.deleteSession(session.id)
-      for (const term of this.terminals.listByProject(id)) this.terminals.close(term.terminalId)
-      if (targetProject) {
-        this.diff.clearProject(targetProject.rootPath)
-      }
-      this.repo.deleteProject(id)
-      const currentSettings = this.settings.get()
-      const settingsPatch: Partial<PatchbaySettings> = {}
-      if (targetProject) {
-        settingsPatch.recentProjects = upsertRecentProjectEntry(currentSettings.recentProjects, {
-          name: targetProject.name,
-          rootPath: targetProject.rootPath,
-          vcsType: targetProject.vcsType,
-          lastOpenedAt: Date.now()
-        })
-      }
-      const existingRules = currentSettings.approvalRulesByProject ?? {}
-      if (id in existingRules) {
-        const nextRules = { ...existingRules }
-        delete nextRules[id]
-        settingsPatch.approvalRulesByProject = nextRules
-      }
-      if (Object.keys(settingsPatch).length > 0) {
-        this.updateSettings(settingsPatch)
-      }
-    } finally {
-      this.deletingProjects.delete(id)
-    }
-  }
-
-  private assertSessionAvailable(id: string): void {
-    const session = this.repo.getSession(id)
-    if (this.deletingSessions.has(id) || (session && this.deletingProjects.has(session.projectId))) {
-      throw new Error('会话所属项目或会话正在删除')
-    }
+    return this.sessionLifecycle.deleteProject(id)
   }
 
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
@@ -1075,232 +838,27 @@ export class PatchbayCore {
     id: string,
     patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>>
   ): SessionGroup {
-    const updated = this.repo.updateSessionGroup(id, patch)
-    if (updated.archivedAt !== null) {
-      const pinned = this.settings.get().pinnedSessionGroupIds ?? []
-      if (pinned.includes(id)) {
-        this.updateSettings({ pinnedSessionGroupIds: pinned.filter((gid) => gid !== id) })
-      }
-    }
-    return updated
+    return this.sessionLifecycle.updateSessionGroup(id, patch)
   }
 
   deleteSessionGroup(id: string): void {
-    this.repo.deleteSessionGroup(id)
-    const pinned = this.settings.get().pinnedSessionGroupIds ?? []
-    if (pinned.includes(id)) {
-      this.updateSettings({ pinnedSessionGroupIds: pinned.filter((gid) => gid !== id) })
-    }
+    this.sessionLifecycle.deleteSessionGroup(id)
   }
 
   reorderSessionGroups(projectId: string, orderedIds: string[]): void {
     this.repo.reorderSessionGroups(projectId, orderedIds)
   }
 
-  createSession(input: {
-    projectId: string
-    groupId?: string | null
-    title?: string
-    engine?: EngineId
-    model?: string | null
-    mode?: UnifiedMode
-  }): Session {
-    if (this.deletingProjects.has(input.projectId)) throw new Error('项目正在删除')
-    const project = this.repo.getProject(input.projectId)
-    if (!project) throw new Error(`Project not found: ${input.projectId}`)
-    const resolved = resolveProjectSessionDefaults(project, this.settings.get(), {
-      targetEngine: input.engine
-    })
-    const engine = input.engine ?? resolved.engine
-    if (engine !== 'agy' && engine !== 'codex') {
-      throw new Error(`不支持的目标引擎: ${String(engine)}`)
-    }
-    const session = this.repo.createSession({
-      ...input,
-      engine,
-      model: input.model !== undefined ? normalizeModelId(input.model) : resolved.model,
-      mode: input.mode ?? resolved.mode
-    })
-    this.messageStore.writeMeta(session)
-    return session
+  createSession(input: CreateSessionInput): Session {
+    return this.sessionLifecycle.createSession(input)
   }
 
   async switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(sessionId)
-    if (this.switchingEngineSessions.has(sessionId)) {
-      throw new Error('当前会话正在切换引擎，请稍候。')
-    }
-    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
-      throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
-    }
-    const existing = this.repo.getSession(sessionId)
-    if (!existing) throw new Error(`Session not found: ${sessionId}`)
-    if (existing.engine === targetEngine) return existing
-    if (this.turnExecution.isSessionBusy(sessionId)) {
-      throw new Error('当前会话正在运行，无法直接切换引擎。')
-    }
-    const hasMessages = this.messageStore.readMessages(sessionId).length > 0
-    const hasBaselines = this.repo.listDiffBaselines(sessionId).length > 0
-    if (existing.externalSessionId !== null || hasMessages || hasBaselines) {
-      throw new Error(
-        `会话引擎已锁定（${existing.engine}），当前会话已有对话或变更记录，请使用「切换引擎继续」创建关联续接会话。`
-      )
-    }
-    this.switchingEngineSessions.add(sessionId)
-    try {
-      try {
-        await this.adapters[existing.engine].closeSession(sessionId)
-      } catch {
-        // Ignore cleanup errors for an idle empty adapter session
-      }
-      this.assertNotClosing()
-      this.assertSessionAvailable(sessionId)
-      const fresh = this.repo.getSession(sessionId)
-      if (!fresh) throw new Error(`Session not found: ${sessionId}`)
-      if (
-        fresh.externalSessionId !== null ||
-        this.messageStore.readMessages(sessionId).length > 0 ||
-        this.repo.listDiffBaselines(sessionId).length > 0
-      ) {
-        throw new Error(
-          `会话引擎已锁定（${fresh.engine}），当前会话已有对话或变更记录，请使用「切换引擎继续」创建关联续接会话。`
-        )
-      }
-      this.modelsBySession.delete(sessionId)
-      const project = this.repo.getProject(fresh.projectId)
-      const resolved = resolveProjectSessionDefaults(project, this.settings.get(), {
-        targetEngine
-      })
-      const updated = this.repo.updateEmptySessionEngine(sessionId, targetEngine, resolved.model)
-      this.messageStore.writeMeta(updated)
-      return this.hydrateSessionMeta(updated)
-    } finally {
-      this.switchingEngineSessions.delete(sessionId)
-    }
+    return this.sessionLifecycle.switchEmptySessionEngine(sessionId, targetEngine)
   }
 
-  updateSession(
-    id: string,
-    patch: Partial<
-      Pick<
-        Session,
-        | 'title'
-        | 'groupId'
-        | 'model'
-        | 'mode'
-        | 'pinned'
-        | 'neverExpire'
-        | 'unread'
-        | 'tags'
-        | 'sortOrder'
-        | 'archivedAt'
-      >
-    > & {
-      thoughtLevel?: string | null
-      serviceTier?: string | null
-      reasoningSummary?: ReasoningSummaryLevel | null
-      snoozedUntil?: number | null
-      pinnedSkill?: PinnedSkillBinding | null
-      engine?: never
-      parentSessionId?: never
-      handoffPath?: never
-    }
-  ): Session {
-    const existing = this.repo.getSession(id)
-    const rawPatch = patch as Record<string, unknown>
-    if ('engine' in rawPatch && rawPatch.engine !== undefined) {
-      throw new Error(
-        `会话引擎已锁定${existing ? `（${existing.engine}）` : ''}，禁止直接改写 engine；请使用「切换引擎继续」创建关联续接会话。`
-      )
-    }
-    if (patch.mode !== undefined && existing && patch.mode !== existing.mode) {
-      throw new Error('请通过 setSessionMode 切换会话权限模式以确保底层引擎确认生效。')
-    }
-    const {
-      thoughtLevel: explicitThoughtLevel,
-      serviceTier: explicitServiceTier,
-      reasoningSummary: explicitReasoningSummary,
-      snoozedUntil: explicitSnoozedUntil,
-      pinnedSkill: explicitPinnedSkill,
-      ...repoPatch
-    } = patch
-    const statusReset =
-      repoPatch.unread === false && existing?.status === 'completed-unread'
-        ? { status: 'idle' as const }
-        : {}
-    const updated = this.repo.updateSession(id, { ...repoPatch, ...statusReset })
-    let nextThoughtLevel: string | null | undefined
-    if (explicitThoughtLevel !== undefined) {
-      nextThoughtLevel = explicitThoughtLevel?.trim() || null
-    } else if (repoPatch.model !== undefined) {
-      const parsed = parseModelEffortSpec(repoPatch.model)
-      if (parsed.effort !== null) {
-        nextThoughtLevel = parsed.effort
-      } else if (existing && parseModelEffortSpec(existing.model).effort !== null) {
-        nextThoughtLevel = null
-      }
-    }
-    const prevSnoozedUntil = this.getSessionSnoozedUntil(id)
-    const prevPinnedSkill = this.getSessionPinnedSkill(id)
-    const metaPatch: {
-      thoughtLevel?: string | null
-      serviceTier?: string | null
-      reasoningSummary?: ReasoningSummaryLevel | null
-      snoozedUntil?: number | null
-      pinnedSkill?: PinnedSkillBinding | null
-    } = {}
-    if (nextThoughtLevel !== undefined) {
-      metaPatch.thoughtLevel = nextThoughtLevel
-    }
-    if (explicitServiceTier !== undefined) {
-      metaPatch.serviceTier = normalizeSessionServiceTier(explicitServiceTier)
-    }
-    if (explicitReasoningSummary !== undefined) {
-      metaPatch.reasoningSummary = normalizeSessionReasoningSummary(explicitReasoningSummary)
-    }
-    let snoozeChanged = false
-    let nextSnoozedUntil = prevSnoozedUntil
-    if (updated.archivedAt !== null) {
-      if (prevSnoozedUntil !== null || explicitSnoozedUntil !== undefined) {
-        metaPatch.snoozedUntil = null
-        nextSnoozedUntil = null
-        snoozeChanged = prevSnoozedUntil !== null
-      }
-    } else if (explicitSnoozedUntil !== undefined) {
-      nextSnoozedUntil = this.normalizeSnoozedUntilValue(explicitSnoozedUntil)
-      metaPatch.snoozedUntil = nextSnoozedUntil
-      snoozeChanged = prevSnoozedUntil !== nextSnoozedUntil
-    }
-    let pinnedSkillChanged = false
-    let nextPinnedSkill = prevPinnedSkill
-    if (explicitPinnedSkill !== undefined) {
-      nextPinnedSkill = normalizePinnedSkillBinding(explicitPinnedSkill)
-      metaPatch.pinnedSkill = nextPinnedSkill
-      pinnedSkillChanged =
-        (prevPinnedSkill?.name ?? null) !== (nextPinnedSkill?.name ?? null) ||
-        (prevPinnedSkill?.label ?? null) !== (nextPinnedSkill?.label ?? null) ||
-        (prevPinnedSkill?.description ?? null) !== (nextPinnedSkill?.description ?? null)
-    }
-    this.messageStore.writeMeta(
-      updated,
-      Object.keys(metaPatch).length > 0 ? metaPatch : undefined
-    )
-    if (metaPatch.snoozedUntil !== undefined) {
-      this.snoozedUntilBySession.set(id, nextSnoozedUntil)
-      this.rescheduleSnoozeWakeTimer()
-    }
-    if (metaPatch.pinnedSkill !== undefined) {
-      this.pinnedSkillBySession.set(id, nextPinnedSkill)
-    }
-    if ((snoozeChanged || pinnedSkillChanged) && !this.dbClosed) {
-      this.emitSessionEvent(id, {
-        type: 'session.meta',
-        ...(snoozeChanged ? { snoozedUntil: nextSnoozedUntil } : {}),
-        ...(pinnedSkillChanged ? { pinnedSkill: nextPinnedSkill } : {})
-      })
-    }
-    return this.hydrateSessionMeta(updated)
+  updateSession(id: string, patch: UpdateSessionPatch): Session {
+    return this.sessionLifecycle.updateSession(id, patch)
   }
 
   reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
@@ -1308,68 +866,11 @@ export class PatchbayCore {
   }
 
   async batchSessions(action: SessionBatchAction): Promise<void> {
-    if (action.action === 'delete') {
-      for (const sessionId of action.sessionIds) {
-        await this.deleteSession(sessionId)
-      }
-      return
-    }
-    this.repo.batchSessions(action)
-    if (action.action === 'archive') {
-      for (const sessionId of action.sessionIds) {
-        this.clearSessionSnoozeIfActive(sessionId, false)
-      }
-    }
+    return this.sessionLifecycle.batchSessions(action)
   }
 
   async deleteSession(id: string): Promise<void> {
-    if (this.switchingEngineSessions.has(id)) {
-      throw new Error('当前会话正在切换引擎，请稍候重试。')
-    }
-    if (!this.repo.getSession(id)) return
-    this.deletingSessions.add(id)
-    this.closingBaselines.delete(id)
-    this.turnBaselines.end(id)
-    const hadActiveTurn = this.turnExecution.markTurnAbortedForDelete(id)
-    try {
-      await this.turnExecution.waitForInFlightBeforeAdapterClose(id)
-
-      const session = this.repo.getSession(id)
-      if (session) {
-        const adapter =
-          session.engine === 'agy' || session.engine === 'codex'
-            ? this.adapters[session.engine]
-            : undefined
-        if (adapter) {
-          try {
-            if (hadActiveTurn) await adapter.abortTurn(id)
-          } finally {
-            await adapter.closeSession(id)
-          }
-        }
-      }
-      const waitedCompacting = await this.turnExecution.waitForCompactingForDelete(id)
-      if (waitedCompacting && session && (session.engine === 'agy' || session.engine === 'codex')) {
-        await this.adapters[session.engine].closeSession(id)
-      }
-      this.events.clearSession(id)
-      this.hostMcp.revokeSessionEndpoint(id)
-      this.approvalPolicy.clearSessionOnDelete(id)
-      this.turnExecution.clearSessionState(id)
-      this.coldStartInterruptedSessions.delete(id)
-      this.snoozedUntilBySession.delete(id)
-      this.pinnedSkillBySession.delete(id)
-      this.rescheduleSnoozeWakeTimer()
-      this.repo.deleteSession(id)
-      this.diff.clearSession(id)
-      this.baselines.clearSession(id)
-      this.sessionSearch.invalidateSession(id)
-      fs.rmSync(this.paths.sessionMessagesPath(id), { force: true })
-      this.modelsBySession.delete(id)
-      this.rateLimitBySession.delete(id)
-    } finally {
-      this.deletingSessions.delete(id)
-    }
+    return this.sessionLifecycle.deleteSession(id)
   }
 
   // ---------------- Agent Conversation, Approvals, Usage, Auto-Compact ----------------
@@ -1389,7 +890,7 @@ export class PatchbayCore {
     messageId: string,
     feedback: ChatMessageFeedback | null
   ): ChatMessage {
-    this.assertSessionAvailable(sessionId)
+    this.sessionLifecycle.assertSessionAvailable(sessionId)
     if (feedback !== null && feedback !== 'up' && feedback !== 'down') {
       throw new Error(`Invalid message feedback: ${String(feedback)}`)
     }
@@ -1524,12 +1025,6 @@ export class PatchbayCore {
     return this.turnExecution.abortTurn(sessionId)
   }
 
-  /**
-   * Hard-kill fallback distinct from soft `abortTurn`:
-   * terminates the underlying CLI process tree (`closeSession`), clears in-memory run locks,
-   * pending approvals & compacting locks, and emits `force-stopped` completion so desktop & remote
-   * clients release UI locks and pause follow-up queues immediately.
-   */
   async forceStopSession(sessionId: string): Promise<void> {
     return this.turnExecution.forceStopSession(sessionId)
   }
@@ -1578,19 +1073,12 @@ export class PatchbayCore {
 
   // ---------------- Files & Link Interception ----------------
 
-  private requireProject(projectId: string): Project {
-    if (this.deletingProjects.has(projectId)) throw new Error('项目正在删除')
-    const p = this.repo.getProject(projectId)
-    if (!p) throw new Error(`Project not found: ${projectId}`)
-    return p
-  }
-
   listDirectory(projectId: string, relDir = ''): FileTreeEntry[] {
-    return this.files.listDirectory(this.requireProject(projectId).rootPath, relDir)
+    return this.files.listDirectory(this.sessionLifecycle.requireProject(projectId).rootPath, relDir)
   }
 
   readProjectFile(projectId: string, relPath: string): FileContentResult {
-    return this.files.readFile(this.requireProject(projectId).rootPath, relPath)
+    return this.files.readFile(this.sessionLifecycle.requireProject(projectId).rootPath, relPath)
   }
 
   searchProjectFiles(
@@ -1599,11 +1087,16 @@ export class PatchbayCore {
     limit = 40,
     options?: { includeDirectories?: boolean }
   ): FileSearchMatch[] {
-    return this.files.searchFiles(this.requireProject(projectId).rootPath, query, limit, options)
+    return this.files.searchFiles(
+      this.sessionLifecycle.requireProject(projectId).rootPath,
+      query,
+      limit,
+      options
+    )
   }
 
   resolveWorkspaceLink(projectId: string, rawHref: string) {
-    return this.files.resolveLink(this.requireProject(projectId).rootPath, rawHref)
+    return this.files.resolveLink(this.sessionLifecycle.requireProject(projectId).rootPath, rawHref)
   }
 
   readExternalFile(rawHref: string): ExternalFileContentResult {
@@ -1616,77 +1109,11 @@ export class PatchbayCore {
     sessionId: string,
     opts?: { interrupted?: boolean; turnToken?: string }
   ): Promise<void> {
-    if (this.dbClosed || this.disposePromise) {
-      return Promise.resolve()
-    }
-    const turnToken = opts?.turnToken
-    const existing = this.closingBaselines.get(sessionId)
-    if (turnToken !== undefined) {
-      const matchesExisting = existing !== undefined && existing.turnToken === turnToken
-      if (!matchesExisting && !this.turnBaselines.hasActiveTurnToken(sessionId, turnToken)) {
-        // Delayed cleanup from an earlier turn that was already finalized or replaced by a newer turn.
-        return Promise.resolve()
-      }
-    }
-    if (opts?.interrupted) {
-      this.turnBaselines.markInterrupted(sessionId, turnToken)
-    }
-    if (existing && (turnToken === undefined || existing.turnToken === turnToken)) {
-      if (!opts?.interrupted) return existing.promise
-      const entry: { turnToken?: string; promise: Promise<void> } = {
-        turnToken: existing.turnToken ?? turnToken,
-        promise: Promise.resolve()
-      }
-      entry.promise = existing.promise
-        .catch(() => {})
-        .then(() => {
-          if (this.dbClosed || this.disposePromise) return
-          return this.turnBaselines.discover(sessionId, {
-            allowUnverifiedFallback: true,
-            turnToken: entry.turnToken
-          })
-        })
-        .finally(() => {
-          if (this.closingBaselines.get(sessionId) === entry) {
-            this.closingBaselines.delete(sessionId)
-            this.turnBaselines.end(sessionId, entry.turnToken)
-          }
-        })
-      this.closingBaselines.set(sessionId, entry)
-      void entry.promise.catch(() => {})
-      return entry.promise
-    }
-    const entry: { turnToken?: string; promise: Promise<void> } = {
-      turnToken,
-      promise: Promise.resolve()
-    }
-    entry.promise = Promise.resolve()
-      .then(() => {
-        if (this.dbClosed || this.disposePromise) return
-        return this.turnBaselines.discover(sessionId, {
-          allowUnverifiedFallback: Boolean(opts?.interrupted),
-          turnToken
-        })
-      })
-      .finally(() => {
-        if (this.closingBaselines.get(sessionId) === entry) {
-          this.closingBaselines.delete(sessionId)
-          this.turnBaselines.end(sessionId, turnToken)
-        }
-      })
-    this.closingBaselines.set(sessionId, entry)
-    void entry.promise.catch(() => {})
-    return entry.promise
+    return this.sessionDiffCoordinator.finalizeTurnBaselines(sessionId, opts)
   }
 
   listSessionDiffs(sessionId: string): FileDiffSummary[] | Promise<FileDiffSummary[]> {
-    const session = this.repo.getSession(sessionId)
-    if (!session) return []
-    const project = this.repo.getProject(session.projectId)
-    if (!project) return []
-    const pending = this.closingBaselines.get(sessionId)?.promise ?? this.turnBaselines.discover(sessionId)
-    const list = () => (!this.dbClosed && this.repo.getSession(sessionId)) ? this.diff.listSessionDiffs(sessionId, project.rootPath) : []
-    return pending ? pending.then(list) : list()
+    return this.sessionDiffCoordinator.listSessionDiffs(sessionId)
   }
 
   async getFileDiff(
@@ -1694,221 +1121,107 @@ export class PatchbayCore {
     relPath: string,
     opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number }
   ): Promise<FileDiffView> {
-    const project = this.requireProject(projectId)
-    if (opts.sessionId) {
-      const session = this.repo.getSession(opts.sessionId)
-      if (!session || session.projectId !== projectId) {
-        throw new Error(
-          `跨项目读取 Diff 已拦截：会话 ${opts.sessionId} 不属于项目 ${projectId}`
-        )
-      }
-    }
-    return this.diff.getFileDiff(project.rootPath, relPath, {
-      sessionId: opts.sessionId,
-      source: opts.source,
-      maxFullBytes: opts.maxFullBytes,
-      vcsKind: project.vcsType
-    })
+    return this.sessionDiffCoordinator.getFileDiff(projectId, relPath, opts)
   }
 
   captureBaseline(sessionId: string, relPath: string): void {
-    const session = this.repo.getSession(sessionId)
-    if (!session) throw new Error(`Session not found: ${sessionId}`)
-    const project = this.requireProject(session.projectId)
-    this.diff.captureBaseline(sessionId, project.rootPath, relPath)
-  }
-
-  private requireSessionAndOwnedProject(
-    sessionId: string,
-    expectedProjectId?: string
-  ): { session: Session; project: Project } {
-    const session = this.repo.getSession(sessionId)
-    if (!session) throw new Error(`Session not found: ${sessionId}`)
-    if (expectedProjectId && session.projectId !== expectedProjectId) {
-      throw new Error(
-        `跨项目操作已拦截：会话 ${sessionId} 归属项目 ${session.projectId}，与当前工作台项目 ${expectedProjectId} 不一致`
-      )
-    }
-    const project = this.requireProject(session.projectId)
-    return { session, project }
+    this.sessionDiffCoordinator.captureBaseline(sessionId, relPath)
   }
 
   async acceptDiffHunk(
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
-    return this.diff.acceptHunk(
-      sessionId,
-      project.rootPath,
-      relPath,
-      hunkIndex,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedHunkId
-    )
+    return this.sessionDiffCoordinator.acceptDiffHunk(sessionId, relPath, hunkIndex, opts)
   }
 
   async revertDiffHunk(
     sessionId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
-    return this.diff.revertHunk(
-      sessionId,
-      project.rootPath,
-      relPath,
-      hunkIndex,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedHunkId
-    )
+    return this.sessionDiffCoordinator.revertDiffHunk(sessionId, relPath, hunkIndex, opts)
   }
 
   async acceptAllDiff(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
-    return this.diff.acceptAll(
-      sessionId,
-      project.rootPath,
-      relPath,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedHunkId
-    )
+    return this.sessionDiffCoordinator.acceptAllDiff(sessionId, relPath, opts)
   }
 
   async revertAllDiff(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
-    return this.diff.revertAll(
-      sessionId,
-      project.rootPath,
-      relPath,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedHunkId
-    )
+    return this.sessionDiffCoordinator.revertAllDiff(sessionId, relPath, opts)
   }
 
   async undoDiffAction(
     sessionId: string,
     relPath: string,
-    opts?: { expectedProjectId?: string; expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+    opts?: SessionUndoDiffOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
-    return this.diff.undoAction(
-      sessionId,
-      project.rootPath,
-      relPath,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedUndoId
-    )
+    return this.sessionDiffCoordinator.undoDiffAction(sessionId, relPath, opts)
   }
 
   async revertVcsDiffHunk(
     projectId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: VcsDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const project = this.requireProject(projectId)
-    return this.diff.revertVcsHunk(
-      project.rootPath,
-      relPath,
-      hunkIndex,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedHunkId
-    )
+    return this.sessionDiffCoordinator.revertVcsDiffHunk(projectId, relPath, hunkIndex, opts)
   }
 
   async revertAllVcsDiff(
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: VcsDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const project = this.requireProject(projectId)
-    return this.diff.revertAllVcs(
-      project.rootPath,
-      relPath,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedHunkId
-    )
+    return this.sessionDiffCoordinator.revertAllVcsDiff(projectId, relPath, opts)
   }
 
   async undoVcsDiffAction(
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+    opts?: VcsUndoDiffOptions
   ): Promise<DiffMutationResult> {
-    const project = this.requireProject(projectId)
-    return this.diff.undoVcsAction(
-      project.rootPath,
-      relPath,
-      project.vcsType,
-      opts?.expectedDiskSha256,
-      opts?.expectedBaselineSha256,
-      opts?.expectedUndoId
-    )
+    return this.sessionDiffCoordinator.undoVcsDiffAction(projectId, relPath, opts)
   }
 
   // ---------------- Unified VCS (Git & SVN) ----------------
 
   getVcsKind(projectId: string): VcsKind {
-    const project = this.requireProject(projectId)
-    const detected = this.vcs.detectKind(project.rootPath)
-    if (detected !== project.vcsType) {
-      this.repo.updateProject(projectId, { vcsType: detected })
-    }
-    return detected
+    return this.sessionDiffCoordinator.getVcsKind(projectId)
   }
 
   async getVcsStatus(projectId: string): Promise<VcsFileStatus[]> {
-    const project = this.requireProject(projectId)
-    return this.vcs.getStatus(project.rootPath, project.vcsType)
+    return this.sessionDiffCoordinator.getVcsStatus(projectId)
   }
 
   async getVcsBranch(projectId: string): Promise<string | null> {
-    const project = this.requireProject(projectId)
-    return this.vcs.getBranch(project.rootPath, project.vcsType)
+    return this.sessionDiffCoordinator.getVcsBranch(projectId)
   }
 
   async getVcsLog(
     projectId: string,
     opts: { limit: number; filePath?: string; offset?: number }
   ): Promise<VcsCommit[]> {
-    const project = this.requireProject(projectId)
-    return this.vcs.getLog(project.rootPath, opts, project.vcsType)
+    return this.sessionDiffCoordinator.getVcsLog(projectId, opts)
   }
 
   async getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]> {
-    const project = this.requireProject(projectId)
-    return this.vcs.getCommitDiff(project.rootPath, rev, project.vcsType)
+    return this.sessionDiffCoordinator.getVcsCommitDiff(projectId, rev)
   }
 
   async getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]> {
-    const project = this.requireProject(projectId)
-    return this.vcs.getBlame(project.rootPath, relPath, project.vcsType)
+    return this.sessionDiffCoordinator.getVcsBlame(projectId, relPath)
   }
 
   async vcsRevertFiles(
@@ -1916,24 +1229,15 @@ export class PatchbayCore {
     relPaths: string[],
     sessionId?: string | null
   ): Promise<VcsDiscardResult[]> {
-    const project = this.requireProject(projectId)
-    try {
-      return await this.vcs.safeRevertFiles(project.rootPath, relPaths, sessionId, project.vcsType)
-    } catch (err) {
-      const backups = (err as { backups?: VcsDiscardResult[] }).backups
-      if (!backups?.length) throw err
-      return backups.map(b => ({ ...b, rollbackError: String(err) }))
-    }
+    return this.sessionDiffCoordinator.vcsRevertFiles(projectId, relPaths, sessionId)
   }
 
   vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): void | Promise<void> {
-    const project = this.requireProject(projectId)
-    return this.vcs.restoreFromTrash(project.rootPath, relPath, trashPath)
+    return this.sessionDiffCoordinator.vcsRestoreTrash(projectId, relPath, trashPath)
   }
 
   async vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string> {
-    const project = this.requireProject(projectId)
-    return this.vcs.commit(project.rootPath, relPaths, message, project.vcsType)
+    return this.sessionDiffCoordinator.vcsCommit(projectId, relPaths, message)
   }
 
   // ---------------- Persistent Terminals (Project-Scoped) ----------------
@@ -1943,7 +1247,7 @@ export class PatchbayCore {
   }
 
   createTerminal(projectId: string, title?: string): TerminalTabInfo {
-    const project = this.requireProject(projectId)
+    const project = this.sessionLifecycle.requireProject(projectId)
     const shellPreset = this.settings.get().workbench?.terminalShell ?? 'auto'
     return this.terminals.create(projectId, project.rootPath, title, shellPreset)
   }
@@ -1967,7 +1271,8 @@ export class PatchbayCore {
   }
 
   runTtlCleanup(options?: { forceTmpAndTrash?: boolean }): TtlCleanupResult {
-    const activeSessionIds = new Set<string>(this.switchingEngineSessions.values())
+    const activeSessionIds = new Set<string>()
+    this.sessionLifecycle.collectActiveSessionIds(activeSessionIds)
     this.turnExecution.collectActiveSessionIds(activeSessionIds)
     this.approvalPolicy.collectActiveSessionIds(activeSessionIds)
     return this.ttl.runCleanup(this.settings.get().ttl, {
@@ -1976,55 +1281,28 @@ export class PatchbayCore {
     })
   }
 
-  // ---------------- Session Handoffs & Engine Switch ----------------
+  // ---------------- Session Handoffs, Engine Switch & Lineage (P2.2) ----------------
 
   listSessionHandoffs(sessionId: string): HandoffFileMeta[] {
-    if (!this.repo.getSession(sessionId)) {
-      return []
-    }
-    return this.handoffs.list(sessionId)
+    return this.sessionLifecycle.listSessionHandoffs(sessionId)
   }
 
   readSessionHandoff(sessionId: string, fileName: string): HandoffFileContent {
-    if (!this.repo.getSession(sessionId)) {
-      throw new Error(`Session not found: ${sessionId}`)
-    }
-    return this.handoffs.read(sessionId, fileName)
+    return this.sessionLifecycle.readSessionHandoff(sessionId, fileName)
   }
-
-  // ---------------- Session Engine Switch & Lineage (P2.2) ----------------
 
   async prepareEngineSwitchHandoff(
     sessionId: string,
     targetEngine: EngineId
   ): Promise<EngineSwitchPreview> {
-    return this.handoffPack.prepareEngineSwitchHandoff(sessionId, targetEngine)
+    return this.sessionLifecycle.prepareEngineSwitchHandoff(sessionId, targetEngine)
   }
 
   async switchSessionEngine(
     input: SwitchSessionEngineInput,
     opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
   ): Promise<SwitchSessionEngineResult> {
-    this.assertSessionAvailable(input.sourceSessionId)
-    const created = this.handoffPack.createSwitchedSession(input)
-    if (input.autoSend) {
-      const initialText = input.initialPrompt?.trim() || DEFAULT_CONTINUATION_PROMPT
-      await this.sendPrompt(
-        {
-          sessionId: created.newSession.id,
-          text: initialText,
-          mode: created.newSession.mode,
-          model: created.newSession.model
-        },
-        opts
-      )
-      const refreshed = this.repo.getSession(created.newSession.id) ?? created.newSession
-      return {
-        ...created,
-        newSession: refreshed
-      }
-    }
-    return created
+    return this.sessionLifecycle.switchSessionEngine(input, opts)
   }
 
   switchSessionEngineFromRemote(
@@ -2037,79 +1315,11 @@ export class PatchbayCore {
   }
 
   async forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult> {
-    this.assertNotClosing()
-    this.assertSessionAvailable(input.sourceSessionId)
-    const sourceSession = this.repo.getSession(input.sourceSessionId)
-    if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
-    const project = this.repo.getProject(sourceSession.projectId)
-    if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
-
-    const sourceMessages = this.messageStore.readMessages(sourceSession.id)
-    const targetIdx = sourceMessages.findIndex((m) => m.id === input.upToMessageId)
-    if (targetIdx < 0) {
-      throw new Error(`Message not found in source session: ${input.upToMessageId}`)
-    }
-
-    const targetEngine = input.targetEngine ?? sourceSession.engine
-    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
-      throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
-    }
-    const adapter = this.adapters[sourceSession.engine]
-    const canTryNative =
-      targetEngine === sourceSession.engine &&
-      Boolean(sourceSession.externalSessionId) &&
-      typeof adapter.forkExternalSession === 'function'
-
-    if (canTryNative) {
-      const newSessionId = crypto.randomUUID()
-      const isLatestMessage = targetIdx === sourceMessages.length - 1
-      const targetMessage = sourceMessages[targetIdx]!
-      const targetTurnId =
-        targetMessage.role === 'assistant' &&
-        typeof targetMessage.turnId === 'string' &&
-        targetMessage.turnId.trim()
-          ? targetMessage.turnId.trim()
-          : null
-      const sourceMeta = this.messageStore.readMeta(sourceSession.id)
-      try {
-        const nativeFork = await adapter.forkExternalSession!(
-          {
-            sourceSessionId: sourceSession.id,
-            targetSessionId: newSessionId,
-            cwd: project.rootPath,
-            mode: input.mode ?? sourceSession.mode,
-            model: sourceSession.model,
-            thoughtLevel: sourceMeta?.thoughtLevel ?? null,
-            serviceTier: normalizeSessionServiceTier(sourceMeta?.serviceTier),
-            reasoningSummary: normalizeSessionReasoningSummary(sourceMeta?.reasoningSummary),
-            sourceExternalSessionId: sourceSession.externalSessionId!,
-            isLatestMessage,
-            lastTurnId: targetTurnId
-          },
-          this.turnExecution.createAdapterCallbacks(project)
-        )
-        this.assertNotClosing()
-        if (nativeFork?.externalSessionId) {
-          return this.handoffPack.createNativeForkedSession({
-            input,
-            newSessionId,
-            externalSessionId: nativeFork.externalSessionId
-          })
-        }
-        this.hostMcp.revokeSessionEndpoint(newSessionId)
-      } catch (err) {
-        this.hostMcp.revokeSessionEndpoint(newSessionId)
-        if (this.dbClosed) throw err
-        // Fall through to HandoffPackService Markdown handoff fork
-      }
-    }
-
-    this.assertNotClosing()
-    return this.handoffPack.forkSessionFromMessage(input)
+    return this.sessionLifecycle.forkSessionFromMessage(input)
   }
 
   getSessionLineage(sessionId: string): SessionLineage {
-    return this.handoffPack.getSessionLineage(sessionId)
+    return this.sessionLifecycle.getSessionLineage(sessionId)
   }
 
   async getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot> {
@@ -2195,10 +1405,7 @@ export class PatchbayCore {
     return this.plugins.getPluginRuntimeStates()
   }
 
-  setPluginRuntimeStatus(
-    id: string,
-    status: 'active' | 'hibernated'
-  ): GlobalPluginState {
+  setPluginRuntimeStatus(id: string, status: 'active' | 'hibernated'): GlobalPluginState {
     return this.plugins.setPluginRuntimeStatus(id, status)
   }
 
@@ -2270,7 +1477,7 @@ export class PatchbayCore {
   }
 
   async openInExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult> {
-    const project = this.requireProject(input.projectId)
+    const project = this.sessionLifecycle.requireProject(input.projectId)
     return this.externalIde.open(project.rootPath, input)
   }
 
@@ -2313,7 +1520,7 @@ export class PatchbayCore {
     this.assertNotClosing()
     if (
       this.getActiveTaskSummary().totalActiveCount > 0 ||
-      this.switchingEngineSessions.size > 0 ||
+      this.sessionLifecycle.hasSwitchingEngineSessions() ||
       this.turnExecution.hasAnyInFlightLifecycleWork()
     ) {
       throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
@@ -2330,58 +1537,7 @@ export class PatchbayCore {
       await this.gateway.stop().catch(() => {
         this.gateway.forceStopSync()
       })
-
-      // Close all pre-restore & post-restore idle adapter sessions without disposing adapters,
-      // and revoke all previously issued host MCP session tokens so old processes cannot cross-talk.
-      const postRestoreSessions = this.repo.listSessions()
-      const sessionCloseTasks: Array<Promise<void>> = []
-      const seenEngineSessions = new Set<string>()
-      for (const s of [...preRestoreSessions, ...postRestoreSessions]) {
-        const key = `${s.engine}:${s.id}`
-        if (seenEngineSessions.has(key)) continue
-        seenEngineSessions.add(key)
-        const adapter =
-          s.engine === 'agy' || s.engine === 'codex' ? this.adapters[s.engine] : undefined
-        if (!adapter) continue
-        sessionCloseTasks.push(
-          adapter.closeSession(s.id).catch(() => {
-            // Ignore close errors for idle/nonexistent adapter sessions
-          })
-        )
-      }
-      for (const adapter of Object.values(this.adapters)) {
-        const bulkCloseAdapter = adapter as IAgentAdapter & { closeAllSessions?: () => Promise<void> }
-        if (typeof bulkCloseAdapter.closeAllSessions === 'function') {
-          sessionCloseTasks.push(bulkCloseAdapter.closeAllSessions().catch(() => {}))
-        }
-      }
-      await Promise.allSettled(sessionCloseTasks)
-
-      this.hostMcp.revokeAllSessionEndpoints()
-
-      // Close terminals belonging to projects that no longer exist or changed rootPath after restore
-      const restoredProjectsById = new Map(this.repo.listProjects().map((p) => [p.id, p]))
-      for (const term of this.terminals.listAll()) {
-        const restoredProject = restoredProjectsById.get(term.projectId)
-        if (!restoredProject || path.resolve(restoredProject.rootPath) !== path.resolve(term.cwd)) {
-          this.terminals.close(term.terminalId)
-        }
-      }
-
-      this.events.clearAll()
-      this.closingBaselines.clear()
-      this.turnBaselines.dispose()
-      this.diff.clearAll()
-      this.baselines.clearAll()
-      this.coldStartInterruptedSessions.clear()
-      this.modelsBySession.clear()
-      this.rateLimitBySession.clear()
-      this.approvalPolicy.clearAll()
-      this.turnExecution.clearCachesOnRestore()
-      this.pinnedSkillBySession.clear()
-      this.sessionSearch.clearCache()
-      this.reconcileColdStartInterruptedSessions()
-      this.bootstrapSnoozeTimers()
+      await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
       const refreshedSettings = this.settings.get()
       for (const listener of this.settingsListeners) {
         try {
@@ -2451,9 +1607,7 @@ export class PatchbayCore {
           ? { ...prev.secondary }
           : undefined,
       groups:
-        rateLimit.groups && rateLimit.groups.length > 0
-          ? rateLimit.groups
-          : prev?.groups,
+        rateLimit.groups && rateLimit.groups.length > 0 ? rateLimit.groups : prev?.groups,
       credits: rateLimit.credits !== undefined ? rateLimit.credits : prev?.credits,
       individualLimit:
         rateLimit.individualLimit !== undefined
@@ -2503,31 +1657,19 @@ export class PatchbayCore {
           clearInterval(this.backupPatrolTimer)
           this.backupPatrolTimer = null
         }
-        this.clearSnoozeWakeTimer()
+        this.sessionLifecycle.dispose()
         this.turnWatchdog.dispose()
         await this.gateway.stop()
         await this.hostMcp.stop()
-        await Promise.allSettled([
-          () => this.terminals.disposeAllAsync(),
-          () => this.adapters.agy.disposeAll(),
-          () => this.adapters.codex.disposeAll(),
-          () => this.backup.waitForIdle()
-        ].map(async (cleanup) => cleanup()))
-        // Drain any in-flight baseline finalizations before closing SQLite (bounded timeout so shutdown never hangs)
-        const pendingBaselines = [...this.closingBaselines.values()].map((entry) => entry.promise)
-        if (pendingBaselines.length > 0) {
-          await Promise.race([
-            Promise.allSettled(pendingBaselines),
-            new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, 2000)
-              timer.unref?.()
-            })
-          ])
-        }
-        this.closingBaselines.clear()
-        this.turnBaselines.dispose()
-        this.diff.clearAll()
-        this.baselines.clearAll()
+        await Promise.allSettled(
+          [
+            () => this.terminals.disposeAllAsync(),
+            () => this.adapters.agy.disposeAll(),
+            () => this.adapters.codex.disposeAll(),
+            () => this.backup.waitForIdle()
+          ].map(async (cleanup) => cleanup())
+        )
+        await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
         this.closeDatabase()
       })
     }
@@ -2539,7 +1681,7 @@ export class PatchbayCore {
       clearInterval(this.backupPatrolTimer)
       this.backupPatrolTimer = null
     }
-    this.clearSnoozeWakeTimer()
+    this.sessionLifecycle.dispose()
     this.turnWatchdog.dispose()
     this.gateway.forceStopSync()
     this.hostMcp.forceStopSync()
@@ -2551,12 +1693,13 @@ export class PatchbayCore {
       })
     ]
     for (const cleanup of cleanups) {
-      try { cleanup() } catch { /* Continue emergency cleanup of the remaining resources. */ }
+      try {
+        cleanup()
+      } catch {
+        /* Continue emergency cleanup of the remaining resources. */
+      }
     }
-    this.closingBaselines.clear()
-    this.turnBaselines.dispose()
-    this.diff.clearAll()
-    this.baselines.clearAll()
+    this.sessionDiffCoordinator.clearAllState()
     this.closeDatabase()
   }
 
@@ -2565,7 +1708,9 @@ export class PatchbayCore {
     try {
       this.database.close()
       this.dbClosed = true
-    } catch { /* Allow emergency cleanup to retry if closing failed. */ }
+    } catch {
+      /* Allow emergency cleanup to retry if closing failed. */
+    }
   }
 
   // ---------------- Internal Adapter Event Handling ----------------
