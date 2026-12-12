@@ -66,9 +66,11 @@ import {
   applyProductionCspHeaders,
   installMainProcessErrorGuards,
   installProductionRendererCsp,
+  isBlockedLocalOpenExecutable,
   isSafeWindowOpenUrl,
   normalizeSafeExternalHttpUrl,
   PRODUCTION_RENDERER_CSP,
+  resolveLocalOpenTargetDecision,
   sanitizeFatalMainError,
   type HeadersReceivedDetailsLike
 } from '../src/main/security/mainSecurityHelpers'
@@ -553,6 +555,33 @@ describe('R1.F1 registerIpcBridge hardening (RV-005, RV-006, RV-007)', () => {
     expect(setWindowActiveSession).toHaveBeenCalledTimes(1)
     expect(setWindowActiveSession).toHaveBeenCalledWith(win1, 'sess-valid')
 
+    // 5. Non-array args are rejected upfront before method branching, and direct restore filePath is blocked via IPC
+    const badArgsRes = await handler(validEvt, {
+      method: 'openExternalUrl',
+      args: 'https://example.com' as unknown as unknown[]
+    })
+    expect(badArgsRes.ok).toBe(false)
+    expect(badArgsRes.error).toContain('Invalid arguments')
+
+    const restoreByPathRes = await handler(validEvt, {
+      method: 'restoreBackupArchive',
+      args: [{ filePath: 'C:\\evil\\backup.patchbay-backup.json.gz' }]
+    })
+    expect(restoreByPathRes.ok).toBe(false)
+    expect(restoreByPathRes.error).toContain('禁止')
+
     dispose()
+  })
+
+  it('blocks UNC paths and expanded dangerous extensions in resolveLocalOpenTargetDecision (S1-3)', async () => {
+    const uncDecision = await resolveLocalOpenTargetDecision('\\\\attacker-smb\\share\\secret.txt')
+    expect(uncDecision.ok).toBe(false)
+    if (!uncDecision.ok) {
+      expect(uncDecision.error).toContain('UNC')
+    }
+    expect(isBlockedLocalOpenExecutable('C:\\tmp\\payload.py')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\tmp\\disk.iso')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\tmp\\clickonce.application')).toBe(true)
+    expect(isBlockedLocalOpenExecutable('C:\\tmp\\notes.md')).toBe(false)
   })
 })

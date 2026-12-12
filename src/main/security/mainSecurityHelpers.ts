@@ -1,4 +1,6 @@
+import fs from 'node:fs'
 import { isSafeExternalUrl } from '@core/plugins/PluginService'
+import { isCredentialBlacklistedPath } from '@core/security/credentialPaths'
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
@@ -136,8 +138,29 @@ const BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS = new Set([
   '.app',
   '.command',
   '.action',
-  '.workflow'
+  '.workflow',
+  '.appref-ms',
+  '.diagcab',
+  '.application',
+  '.py',
+  '.pyw',
+  '.sh',
+  '.iso',
+  '.img',
+  '.vhd',
+  '.vhdx',
+  '.website'
 ])
+
+function isUncOrDeviceNetworkPath(rawPath: string): boolean {
+  const trimmed = rawPath.trim()
+  return (
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('//') ||
+    /^\\\?\?\\UNC\\/i.test(trimmed) ||
+    /^\\\\\?\\UNC\\/i.test(trimmed)
+  )
+}
 
 /**
  * Prevents `shell.openPath` from directly executing binaries, installers, shortcuts,
@@ -155,6 +178,102 @@ export function isBlockedLocalOpenExecutable(absPath: string): boolean {
   const slashIdx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'))
   if (dotIdx < slashIdx) return false
   return BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS.has(cleaned.slice(dotIdx))
+}
+
+export type LocalOpenTargetDecision =
+  | { ok: true; mode: 'open' | 'reveal'; absPath: string; targetPath: string }
+  | { ok: false; error: string }
+
+/**
+ * Validates a local path asynchronously before Electron calls `shell.openPath` / `showItemInFolder`:
+ * blocks blacklisted credential paths (lexically and after symlink resolution) and forces reveal
+ * in folder when either the link or its canonical target is an executable/launcher.
+ */
+export async function resolveLocalOpenTargetDecision(
+  absPath: string,
+  opts?: { revealInFolder?: boolean }
+): Promise<LocalOpenTargetDecision> {
+  if (isUncOrDeviceNetworkPath(absPath)) {
+    return { ok: false, error: '已阻止访问远程网络 (UNC) 路径' }
+  }
+  if (isCredentialBlacklistedPath(absPath)) {
+    return { ok: false, error: `已阻止访问敏感凭证路径：${absPath}` }
+  }
+
+  let lstat: fs.Stats
+  try {
+    lstat = await fs.promises.lstat(absPath)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { ok: false, error: `目标不存在：${absPath}` }
+    }
+    return {
+      ok: false,
+      error: `无法访问目标路径：${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+
+  if (lstat.isSymbolicLink()) {
+    let linkTarget: string
+    try {
+      linkTarget = await fs.promises.readlink(absPath)
+    } catch (err) {
+      return {
+        ok: false,
+        error: `读取符号链接目标失败：${err instanceof Error ? err.message : String(err)}`
+      }
+    }
+    if (isUncOrDeviceNetworkPath(linkTarget)) {
+      return { ok: false, error: '已阻止访问指向远程网络 (UNC) 的符号链接' }
+    }
+  }
+
+  let realPath: string
+  try {
+    realPath = await fs.promises.realpath(absPath)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { ok: false, error: `目标不存在：${absPath}` }
+    }
+    return {
+      ok: false,
+      error: `解析目标路径失败：${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+
+  if (isUncOrDeviceNetworkPath(realPath)) {
+    return { ok: false, error: '已阻止访问远程网络 (UNC) 路径' }
+  }
+
+  if (isCredentialBlacklistedPath(realPath)) {
+    return { ok: false, error: `已阻止访问敏感凭证路径：${absPath}` }
+  }
+
+  let stat: fs.Stats
+  try {
+    stat = await fs.promises.stat(realPath)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { ok: false, error: `目标不存在：${absPath}` }
+    }
+    return {
+      ok: false,
+      error: `读取目标状态失败：${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+
+  const isExec =
+    !stat.isDirectory() &&
+    (isBlockedLocalOpenExecutable(absPath) ||
+      isBlockedLocalOpenExecutable(realPath) ||
+      (lstat.isSymbolicLink() && isBlockedLocalOpenExecutable(realPath)))
+  const mustReveal = opts?.revealInFolder === true || isExec
+  return {
+    ok: true,
+    mode: mustReveal ? 'reveal' : 'open',
+    absPath,
+    targetPath: mustReveal ? absPath : realPath
+  }
 }
 
 /**

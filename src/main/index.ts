@@ -799,8 +799,9 @@ if (!hasSingleInstanceLock) {
 
     // Auto-start loopback-only gateway if explicitly enabled in settings (never blocks startup)
     if (core.getSettings().remoteGateway?.enabled) {
-      void core.startGateway().catch(() => {
-        // Failure is recorded in gateway.getStatus().lastError
+      void core.startGateway().catch((err) => {
+        diagnosticLogger?.warn('main.gateway-autostart.error', formatDiagnosticError(err))
+        console.warn('[Patchbay] Failed to auto-start remote gateway:', err)
       })
     }
 

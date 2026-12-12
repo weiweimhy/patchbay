@@ -16,13 +16,14 @@ import {
 } from '@shared/ipc'
 import { parseExternalLocalFileHref } from '@core/files/FileTreeService'
 import {
+  getSessionMessagesAsync,
   listSessionDiffsAsync,
   searchSessionMessagesAsync
 } from '@core/services/coreAsyncDispatch'
 import type { PatchbayCore } from '@core/services/PatchbayCore'
 import {
-  isBlockedLocalOpenExecutable,
-  normalizeSafeExternalHttpUrl
+  normalizeSafeExternalHttpUrl,
+  resolveLocalOpenTargetDecision
 } from '../security/mainSecurityHelpers'
 import type {
   DiffReviewDispatchInput,
@@ -361,7 +362,18 @@ export function registerIpcBridge(
           return { ok: false, error: 'Unauthorized IPC sender or subframe' }
         }
         const dialogHost = BrowserWindow.fromWebContents(evt.sender) ?? win
-        const { method, args } = payload
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return { ok: false, error: 'Invalid IPC payload' }
+        }
+        const { method } = payload
+        if (typeof method !== 'string' || !method.trim()) {
+          return { ok: false, error: 'Invalid IPC method' }
+        }
+        const rawArgs = (payload as { args?: unknown }).args
+        if (rawArgs !== undefined && !Array.isArray(rawArgs)) {
+          return { ok: false, error: `Invalid arguments for IPC method: ${method}` }
+        }
+        const args = rawArgs ?? []
 
         if (method === 'remoteHostPair') {
           const [baseUrl, code, deviceName] = args.map(String)
@@ -576,7 +588,7 @@ export function registerIpcBridge(
               ? await dialog.showSaveDialog(dialogHost, saveOpts)
               : await dialog.showSaveDialog(saveOpts)
             if (!res.canceled && res.filePath) {
-              fs.writeFileSync(res.filePath, exported.markdown, 'utf8')
+              await fs.promises.writeFile(res.filePath, exported.markdown, 'utf8')
               return { ok: true, data: { ...exported, savedPath: res.filePath } }
             }
           }
@@ -603,7 +615,7 @@ export function registerIpcBridge(
               ? await dialog.showSaveDialog(dialogHost, saveOpts)
               : await dialog.showSaveDialog(saveOpts)
             if (!res.canceled && res.filePath) {
-              fs.writeFileSync(res.filePath, exported.content, 'utf8')
+              await fs.promises.writeFile(res.filePath, exported.content, 'utf8')
               return { ok: true, data: { ...exported, savedPath: res.filePath } }
             }
           }
@@ -642,9 +654,12 @@ export function registerIpcBridge(
 
         if (method === 'restoreBackupArchive') {
           const source = (args[0] ?? undefined) as RestoreBackupSource | undefined
-          if (source && (source.fileName || source.filePath)) {
-            const restored = await core.restoreBackupArchive(source)
+          if (source && typeof source === 'object' && typeof source.fileName === 'string' && source.fileName.trim()) {
+            const restored = await core.restoreBackupArchive({ fileName: source.fileName })
             return { ok: true, data: restored }
+          }
+          if (source && typeof source === 'object' && source.filePath !== undefined) {
+            return { ok: false, error: '安全策略禁止通过 IPC 直接传入任意备份文件路径，请使用系统文件选择器' }
           }
           const openOpts = {
             title: '选择 Patchbay 备份归档文件还原',
@@ -867,22 +882,19 @@ export function registerIpcBridge(
           if (!parsed) {
             return { ok: false, error: `无效的本地路径：${rawTarget}` }
           }
-          if (!fs.existsSync(parsed.absPath)) {
-            return { ok: false, error: `目标不存在：${parsed.absPath}` }
+          const decision = await resolveLocalOpenTargetDecision(parsed.absPath, opts)
+          if (!decision.ok) {
+            return { ok: false, error: decision.error }
           }
-          const stat = fs.statSync(parsed.absPath)
-          const mustReveal =
-            opts.revealInFolder === true ||
-            (!stat.isDirectory() && isBlockedLocalOpenExecutable(parsed.absPath))
-          if (mustReveal) {
-            showItemInFolder(parsed.absPath)
-            return { ok: true, data: { opened: true, mode: 'reveal', absPath: parsed.absPath } }
+          if (decision.mode === 'reveal') {
+            showItemInFolder(decision.targetPath)
+            return { ok: true, data: { opened: true, mode: 'reveal', absPath: decision.absPath } }
           }
-          const errMsg = await openPath(parsed.absPath)
+          const errMsg = await openPath(decision.targetPath)
           if (errMsg && errMsg.trim()) {
             return { ok: false, error: `打开本地文件失败：${errMsg.trim()}` }
           }
-          return { ok: true, data: { opened: true, mode: 'open', absPath: parsed.absPath } }
+          return { ok: true, data: { opened: true, mode: 'open', absPath: decision.absPath } }
         }
 
         if (!isAllowedCoreMethod(method)) {
@@ -904,10 +916,9 @@ export function registerIpcBridge(
                 )
               : method === 'listSessionDiffs'
                 ? await listSessionDiffsAsync(core, args[0] as string)
-                : await (fn as (...a: unknown[]) => unknown).apply(
-                    core,
-                    Array.isArray(args) ? args : []
-                  )
+                : method === 'getSessionMessages'
+                  ? await getSessionMessagesAsync(core, args[0] as string)
+                  : await (fn as (...a: unknown[]) => unknown).apply(core, args)
         return { ok: true, data }
       } catch (err) {
         return {
