@@ -1634,6 +1634,13 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   getUsageReport = (query?: Parameters<IPatchbayTransport['getUsageReport']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getUsageReport']>>>('getUsageReport', query)
+  scanLocalGlobalUsage = (
+    query?: Parameters<NonNullable<IPatchbayTransport['scanLocalGlobalUsage']>>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<NonNullable<IPatchbayTransport['scanLocalGlobalUsage']>>>>(
+      'scanLocalGlobalUsage',
+      query
+    )
   getEngineQuotas = (options?: Parameters<IPatchbayTransport['getEngineQuotas']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getEngineQuotas']>>>(
       'getEngineQuotas',

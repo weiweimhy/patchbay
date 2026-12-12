@@ -131,6 +131,7 @@ const ALLOWED_CORE_METHOD_LIST = [
   'getPluginRuntimeStates',
   'setPluginRuntimeStatus',
   'getUsageReport',
+  'scanLocalGlobalUsage',
   'getEngineQuotas',
   'listExternalIdePresets',
   'openInExternalIde',

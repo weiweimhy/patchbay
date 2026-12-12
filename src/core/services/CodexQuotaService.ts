@@ -16,7 +16,7 @@ import {
 import { cloneRateLimitInfo, type QuotaFetchResult } from './AgyQuotaService'
 
 const DEFAULT_CACHE_TTL_MS = 3 * 60_000
-const DEFAULT_TIMEOUT_MS = 12_000
+const DEFAULT_TIMEOUT_MS = 15_000
 
 function parseWindow(raw: unknown): RateLimitWindow | undefined {
   const rec = asRecord(raw)
@@ -298,7 +298,7 @@ export class CodexQuotaService {
       this.clientOptions
     )
 
-    client.start()
+    await client.startAsync()
     try {
       // Invariant #4: Always pin capabilities.experimentalApi = false
       const initParams: InitializeParams = {

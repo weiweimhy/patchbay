@@ -103,6 +103,9 @@ export interface RateLimitInfo {
   ordinaryUsageAllowed?: boolean | null
 }
 
+export type UsageCompleteness = 'exact' | 'lower-bound' | 'partial'
+export type UsageScope = 'turn' | 'compact'
+
 export interface UnifiedUsage {
   engine: EngineId
   inputTokens: number
@@ -113,6 +116,31 @@ export interface UnifiedUsage {
   totalTokens: number
   contextUsed?: number
   contextWindow?: number
+  /** True when this payload carries only context-window occupancy and MUST NOT be billed. */
+  contextOnly?: boolean
+  /** Optional turn attribution used to guard against cross-turn / stale usage leakage. */
+  turnId?: string
+  /** Precision indicator for delta-derived or partial usage snapshots. */
+  completeness?: UsageCompleteness
+  /** Billing scope: regular user turn (default) or standalone compaction call. */
+  scope?: UsageScope
+}
+
+/**
+ * Returns true iff `usage` represents genuine billable token consumption rather than
+ * a context-window-only probe or an empty/malformed placeholder.
+ */
+export function hasBillableUsage(usage?: UnifiedUsage | null): usage is UnifiedUsage {
+  if (!usage || usage.contextOnly) return false
+  const inp = Number.isFinite(usage.inputTokens) ? usage.inputTokens : 0
+  const out = Number.isFinite(usage.outputTokens) ? usage.outputTokens : 0
+  const cr = Number.isFinite(usage.cachedReadTokens) ? usage.cachedReadTokens : 0
+  const cw = Number.isFinite(usage.cachedWriteTokens) ? usage.cachedWriteTokens : 0
+  const reas = Number.isFinite(usage.reasoningTokens) ? usage.reasoningTokens : 0
+  const tot = Number.isFinite(usage.totalTokens) ? usage.totalTokens : 0
+  const componentSum = inp + out + cr + cw + reas
+  if (componentSum <= 0) return false
+  return tot > 0 || inp > 0 || out > 0
 }
 
 export type ToolMutationScope =

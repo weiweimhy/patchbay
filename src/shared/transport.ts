@@ -84,6 +84,8 @@ import type {
   SwitchSessionEngineResult,
   TerminalTabInfo,
   TtlCleanupResult,
+  LocalGlobalUsageQuery,
+  LocalGlobalUsageResult,
   UpdateGlobalPluginPatch,
   UsageAnalyticsQuery,
   UsageExportFormat,
@@ -405,6 +407,7 @@ export interface IPatchbayTransport {
 
   // Multi-Dimensional Usage Analytics & Quota (P2.4)
   getUsageReport(query?: UsageAnalyticsQuery): Promise<UsageReportResult>
+  scanLocalGlobalUsage?(query?: LocalGlobalUsageQuery): Promise<LocalGlobalUsageResult>
   getEngineQuotas(options?: EngineQuotaQueryOptions): Promise<EngineQuotaSnapshot[]>
   exportUsageReport(
     query: UsageAnalyticsQuery,

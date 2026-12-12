@@ -533,23 +533,11 @@ export function useChatShortcuts(params: UseChatShortcutsParams) {
     })
   }, [activeProject, activeSession, activeProjectReviewComments])
 
-  // Engine quota / rate limit tracking
+  // Engine quota / rate limit tracking — always defer to Core's canonical merged quota snapshot
+  // instead of comparing client-side render `Date.now()` against server timestamps.
   const [engineRateLimitByEngine, setEngineRateLimitByEngine] = useState<
     Partial<Record<EngineId, { rateLimit: RateLimitInfo | null; updatedAt: number }>>
   >({})
-  const sessionRateLimitUpdatedAtRef = useRef<
-    Record<string, { value: RateLimitInfo | undefined; at: number }>
-  >({})
-
-  if (activeSession) {
-    const prevEntry = sessionRateLimitUpdatedAtRef.current[activeSession.id]
-    if (!prevEntry || prevEntry.value !== activeSessionRateLimit) {
-      sessionRateLimitUpdatedAtRef.current[activeSession.id] = {
-        value: activeSessionRateLimit,
-        at: activeSessionRateLimit ? Date.now() : 0
-      }
-    }
-  }
 
   const quotaSessionId = activeSession?.id ?? null
   const quotaSessionEngine = activeSession?.engine ?? null
@@ -558,19 +546,21 @@ export function useChatShortcuts(params: UseChatShortcutsParams) {
     if (!quotaSessionId || !quotaSessionEngine) return
     let cancelled = false
     void transport
-      .getEngineQuotas()
+      .getEngineQuotas({ engines: [quotaSessionEngine] })
       .then((snapshots) => {
         if (cancelled) return
-        const next: Partial<
-          Record<EngineId, { rateLimit: RateLimitInfo | null; updatedAt: number }>
-        > = {}
-        for (const snap of snapshots) {
-          next[snap.engine] = {
-            rateLimit: snap.rateLimit ?? null,
-            updatedAt: snap.updatedAt ?? Date.now()
+        setEngineRateLimitByEngine((prev) => {
+          const next = { ...prev }
+          for (const snap of snapshots) {
+            if (snap.rateLimit || snap.engine === quotaSessionEngine) {
+              next[snap.engine] = {
+                rateLimit: snap.rateLimit ?? null,
+                updatedAt: snap.updatedAt ?? 0
+              }
+            }
           }
-        }
-        setEngineRateLimitByEngine(next)
+          return next
+        })
       })
       .catch(() => {
         // Non-fatal: quota display falls back gracefully when unavailable
@@ -583,18 +573,14 @@ export function useChatShortcuts(params: UseChatShortcutsParams) {
     quotaSessionEngine,
     usageSummaryTurnCount,
     isSending,
-    recoverableErrorOccurredAt
+    recoverableErrorOccurredAt,
+    activeSessionRateLimit
   ])
 
   const activeRateLimit = useMemo(() => {
     if (!activeSession) return null
-    const sessionRl = activeSessionRateLimit
-    const sessionAt = sessionRateLimitUpdatedAtRef.current[activeSession.id]?.at ?? 0
     const engineEntry = engineRateLimitByEngine[activeSession.engine]
-    if (sessionRl && engineEntry?.rateLimit) {
-      return engineEntry.updatedAt > sessionAt ? engineEntry.rateLimit : sessionRl
-    }
-    return sessionRl ?? engineEntry?.rateLimit ?? null
+    return engineEntry?.rateLimit ?? activeSessionRateLimit ?? null
   }, [activeSession, activeSessionRateLimit, engineRateLimitByEngine])
 
   return {

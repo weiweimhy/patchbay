@@ -49,7 +49,7 @@ const hostOnly = new Set([
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
-  'scanCliHistory', 'importCliHistory', 'openDetachedWindow', 'focusPrimaryWindow',
+  'scanCliHistory', 'importCliHistory', 'scanLocalGlobalUsage', 'openDetachedWindow', 'focusPrimaryWindow',
   'dispatchDiffReviewAction'
 ])
 const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])

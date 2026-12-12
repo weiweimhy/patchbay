@@ -1,22 +1,24 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type {
-  EngineId,
-  EventEnvelope,
-  ModelOption,
-  RateLimitInfo,
-  ReasoningSummaryLevel,
-  ToolAutoReviewInfo,
-  UnifiedEvent,
-  UnifiedMode,
-  UnifiedUsage
+import {
+  hasBillableUsage,
+  type EngineId,
+  type EventEnvelope,
+  type ModelOption,
+  type RateLimitInfo,
+  type ReasoningSummaryLevel,
+  type ToolAutoReviewInfo,
+  type UnifiedEvent,
+  type UnifiedMode,
+  type UnifiedUsage
 } from '@shared/events'
 import { parseModelEffortSpec } from '@shared/modelSpec'
 import { applyPinnedSkillToPrompt } from '@shared/pinnedSkill'
 import { deriveSessionTagFromPrompt, SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type {
   ChatMessage,
+  InFlightUsageItem,
   PinnedSkillBinding,
   Project,
   Session,
@@ -25,7 +27,8 @@ import type {
   SessionRuntimeState,
   StagedAttachment,
   SteerTurnInput,
-  SteerTurnResult
+  SteerTurnResult,
+  UsageAnalyticsQuery
 } from '@shared/types'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
@@ -78,6 +81,7 @@ export interface SendPromptOptions {
 
 export interface ActiveTurnBuffer {
   baselineToken: string
+  operationId: string
   aborted: boolean
   finalized?: boolean
   settled?: boolean
@@ -99,6 +103,10 @@ export interface ActiveTurnBuffer {
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
   latestUsage?: UnifiedUsage
+  latestContextUsage?: UnifiedUsage
+  latestBillableUsage?: UnifiedUsage
+  usagePersisted?: boolean
+  lateUsageDeadline?: number
 }
 
 export interface TurnExecutionServiceDeps {
@@ -187,6 +195,7 @@ export class TurnExecutionService {
   private readonly resumingSessions = new Map<string, Promise<SessionRuntimeInfo>>()
   private readonly modeVersionBySession = new Map<string, number>()
   private readonly compactingSessions = new Map<string, Promise<void>>()
+  private readonly compactUsageBySession = new Map<string, UnifiedUsage>()
   private readonly forceStoppingSessions = new Map<string, Promise<void>>()
 
   constructor(private readonly deps: TurnExecutionServiceDeps) {}
@@ -203,6 +212,52 @@ export class TurnExecutionService {
     const turn = this.activeTurns.get(sessionId)
     if (!turn) return null
     return { startedAt: turn.startedAt, toolCalls: turn.toolCalls }
+  }
+
+  /**
+   * Returns filtered live snapshots of unsettled in-flight turns for separate UI observation.
+   * Never persisted directly and excluded from settled ledger sums to prevent double counting.
+   */
+  listActiveTurnUsageSnapshots(
+    query?: UsageAnalyticsQuery,
+    settledIds?: ReadonlySet<string>
+  ): InFlightUsageItem[] {
+    const items: InFlightUsageItem[] = []
+    for (const [sessionId, turn] of this.activeTurns.entries()) {
+      if (turn.finalized || settledIds?.has(turn.operationId)) continue
+      const session = this.deps.repo.getSession(sessionId)
+      if (!session) continue
+      if (query?.projectId && session.projectId !== query.projectId) continue
+      if (query?.sessionId && session.id !== query.sessionId) continue
+      if (query?.engine && session.engine !== query.engine) continue
+      const effectiveModel =
+        turn.actualModel ?? turn.requestedModel ?? this.activeModelBySession.get(sessionId) ?? session.model ?? null
+      if (query?.model) {
+        if (query.model === 'default') {
+          if (effectiveModel && effectiveModel !== 'default') continue
+        } else if (effectiveModel !== query.model) {
+          continue
+        }
+      }
+      if (typeof query?.fromTs === 'number' && turn.startedAt < query.fromTs) continue
+      if (typeof query?.toTs === 'number' && turn.startedAt > query.toTs) continue
+      const project = this.deps.repo.getProject(session.projectId)
+      const billable = hasBillableUsage(turn.latestBillableUsage) ? { ...turn.latestBillableUsage } : null
+      items.push({
+        operationId: turn.operationId,
+        sessionId: session.id,
+        sessionTitle: session.title,
+        projectId: session.projectId,
+        projectName: project?.name ?? `项目 (${session.projectId.slice(0, 8)})`,
+        engine: session.engine,
+        model: effectiveModel,
+        startedAt: turn.startedAt,
+        usage: billable,
+        contextUsed: billable?.contextUsed ?? turn.latestContextUsage?.contextUsed ?? null,
+        contextWindow: billable?.contextWindow ?? turn.latestContextUsage?.contextWindow ?? null
+      })
+    }
+    return items
   }
 
   getTurnSecurityContext(sessionId: string): {
@@ -304,6 +359,7 @@ export class TurnExecutionService {
   clearSessionState(sessionId: string): void {
     this.activeTurns.delete(sessionId)
     this.activeModelBySession.delete(sessionId)
+    this.compactUsageBySession.delete(sessionId)
     this.modeVersionBySession.delete(sessionId)
     this.recoverableErrorsBySession.delete(sessionId)
   }
@@ -311,6 +367,7 @@ export class TurnExecutionService {
   clearCachesOnRestore(): void {
     this.recoverableErrorsBySession.clear()
     this.activeModelBySession.clear()
+    this.compactUsageBySession.clear()
     this.modeVersionBySession.clear()
   }
 
@@ -765,15 +822,17 @@ export class TurnExecutionService {
     }
 
     const effectiveModel = input.model !== undefined ? input.model : session.model
+    const assistantMessageId = crypto.randomUUID()
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
     const turnBuffer: ActiveTurnBuffer = {
       baselineToken: crypto.randomUUID(),
+      operationId: assistantMessageId,
       aborted: false,
       isRemoteTriggered: opts?.isRemoteTriggered === true,
       forceApproval: opts?.forceApproval === true,
       mode: input.mode ?? session.mode,
       requestedModel: effectiveModel,
-      assistantMessageId: crypto.randomUUID(),
+      assistantMessageId,
       startedAt: Date.now(),
       text: '',
       thinking: '',
@@ -1037,6 +1096,22 @@ export class TurnExecutionService {
       }
       // A crash event may already have retired this turn and started a recovery.
       if (this.activeTurns.get(session.id) === turnBuffer) {
+        // Persist any already-confirmed billable tokens before discarding the failed turn buffer
+        if (!turnBuffer.finalized && hasBillableUsage(turnBuffer.latestBillableUsage) && !this.deps.isDbClosed()) {
+          const latestSession = this.deps.repo.getSession(session.id)
+          if (latestSession) {
+            this.persistBillableUsageIdempotent({
+              operationId: turnBuffer.operationId,
+              session: latestSession,
+              projectId: project.id,
+              turn: turnBuffer,
+              turnId: turnBuffer.externalTurnId ?? turnBuffer.assistantMessageId,
+              billableUsage: turnBuffer.latestBillableUsage,
+              contextUsage: turnBuffer.latestContextUsage,
+              durationMs: Date.now() - turnBuffer.startedAt
+            })
+          }
+        }
         this.activeTurns.delete(session.id)
         this.deps.turnWatchdog.endTurn(session.id)
         void this.deps.finalizeTurnBaselines(session.id, {
@@ -1070,6 +1145,140 @@ export class TurnExecutionService {
 
   // ---------------- Finalization, Abort, Force Stop & Compact ----------------
 
+  private resolveRecordedModel(
+    session: Session,
+    turn: ActiveTurnBuffer | undefined,
+    eventModel?: string
+  ): string | null {
+    const reportedModel =
+      eventModel?.trim() ||
+      turn?.actualModel?.trim() ||
+      this.activeModelBySession.get(session.id) ||
+      null
+    const requestedModel = turn ? turn.requestedModel : session.model
+    let recordedModel: string | null = requestedModel
+    if (!recordedModel) {
+      recordedModel = reportedModel
+    } else if (reportedModel) {
+      const parsedReq = parseModelEffortSpec(requestedModel)
+      const parsedRep = parseModelEffortSpec(reportedModel)
+      if (
+        parsedReq.baseModel &&
+        parsedRep.baseModel &&
+        parsedReq.baseModel !== parsedRep.baseModel
+      ) {
+        recordedModel = reportedModel
+      }
+    }
+    return recordedModel
+  }
+
+  private persistBillableUsageIdempotent(params: {
+    operationId: string
+    session: Session
+    projectId: string
+    turn?: ActiveTurnBuffer
+    turnId: string
+    billableUsage: UnifiedUsage
+    contextUsage?: UnifiedUsage
+    eventModel?: string
+    durationMs: number | null
+  }): void {
+    const { operationId, session, projectId, turn, turnId, billableUsage, contextUsage, eventModel, durationMs } =
+      params
+    if (!hasBillableUsage(billableUsage)) return
+    const recordedModel = this.resolveRecordedModel(session, turn, eventModel)
+    const contextUsed = billableUsage.contextUsed ?? contextUsage?.contextUsed ?? null
+    const contextWindow = billableUsage.contextWindow ?? contextUsage?.contextWindow ?? null
+    this.deps.repo.insertUsageRecord({
+      id: operationId,
+      sessionId: session.id,
+      projectId,
+      engine: session.engine,
+      model: recordedModel,
+      turnId,
+      inputTokens: billableUsage.inputTokens,
+      outputTokens: billableUsage.outputTokens,
+      cachedReadTokens: billableUsage.cachedReadTokens,
+      cachedWriteTokens: billableUsage.cachedWriteTokens,
+      reasoningTokens: billableUsage.reasoningTokens,
+      totalTokens: billableUsage.totalTokens,
+      contextUsed,
+      contextWindow,
+      durationMs
+    })
+    if (turn) turn.usagePersisted = true
+  }
+
+  private recordTurnUsageSnapshot(turn: ActiveTurnBuffer, usage: UnifiedUsage): void {
+    // Reject cross-turn stale usage packets when both turn IDs are known and differ
+    if (usage.turnId && turn.externalTurnId && usage.turnId !== turn.externalTurnId) {
+      return
+    }
+    if (usage.contextUsed !== undefined || usage.contextWindow !== undefined) {
+      turn.latestContextUsage = {
+        engine: usage.engine,
+        contextOnly: true,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 0,
+        contextUsed: usage.contextUsed ?? turn.latestContextUsage?.contextUsed,
+        contextWindow: usage.contextWindow ?? turn.latestContextUsage?.contextWindow
+      }
+    }
+    if (hasBillableUsage(usage)) {
+      turn.latestBillableUsage = usage
+      turn.latestUsage = {
+        ...usage,
+        contextUsed: usage.contextUsed ?? turn.latestContextUsage?.contextUsed,
+        contextWindow: usage.contextWindow ?? turn.latestContextUsage?.contextWindow
+      }
+    } else if (!turn.latestBillableUsage && turn.latestContextUsage) {
+      turn.latestUsage = turn.latestContextUsage
+    }
+  }
+
+  private resolveFinalTurnUsage(
+    turn: ActiveTurnBuffer | undefined,
+    eventUsage?: UnifiedUsage
+  ): { billable?: UnifiedUsage; display?: UnifiedUsage; context?: UnifiedUsage } {
+    const context =
+      eventUsage && (eventUsage.contextUsed !== undefined || eventUsage.contextWindow !== undefined)
+        ? {
+            engine: eventUsage.engine,
+            contextOnly: true,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 0,
+            contextUsed: eventUsage.contextUsed ?? turn?.latestContextUsage?.contextUsed,
+            contextWindow: eventUsage.contextWindow ?? turn?.latestContextUsage?.contextWindow
+          }
+        : turn?.latestContextUsage
+    const billableRaw = hasBillableUsage(eventUsage)
+      ? eventUsage
+      : hasBillableUsage(turn?.latestBillableUsage)
+        ? turn?.latestBillableUsage
+        : undefined
+    const billable = billableRaw
+      ? {
+          ...billableRaw,
+          contextUsed: billableRaw.contextUsed ?? context?.contextUsed,
+          contextWindow: billableRaw.contextWindow ?? context?.contextWindow
+        }
+      : undefined
+    return {
+      billable,
+      context,
+      display: billable ?? context
+    }
+  }
+
   private finalizeTurnOnce(
     project: Project | null,
     sessionId: string,
@@ -1084,7 +1293,8 @@ export class TurnExecutionService {
 
     const session = this.deps.repo.getSession(sessionId)
     const durationMs = turn ? Date.now() - turn.startedAt : null
-    const usage = eventUsage ?? turn?.latestUsage
+    const resolved = this.resolveFinalTurnUsage(turn, eventUsage)
+    const messageUsage = resolved.billable
 
     if (turn) {
       const hasPartialOutput =
@@ -1116,7 +1326,7 @@ export class TurnExecutionService {
           questions: turn.questions.length > 0 ? turn.questions : undefined,
           toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
           warnings: warnings.length > 0 ? warnings : undefined,
-          usage,
+          usage: messageUsage,
           durationMs: durationMs ?? undefined,
           ...(persistedTurnId ? { turnId: persistedTurnId } : {}),
           createdAt: Date.now()
@@ -1127,41 +1337,16 @@ export class TurnExecutionService {
       }
     }
 
-    if (session && usage && project) {
-      const reportedModel =
-        eventModel?.trim() ||
-        turn?.actualModel?.trim() ||
-        this.activeModelBySession.get(sessionId) ||
-        null
-      const requestedModel = turn ? turn.requestedModel : session.model
-      let recordedModel: string | null = requestedModel
-      if (!recordedModel) {
-        recordedModel = reportedModel
-      } else if (reportedModel) {
-        const parsedReq = parseModelEffortSpec(requestedModel)
-        const parsedRep = parseModelEffortSpec(reportedModel)
-        if (
-          parsedReq.baseModel &&
-          parsedRep.baseModel &&
-          parsedReq.baseModel !== parsedRep.baseModel
-        ) {
-          recordedModel = reportedModel
-        }
-      }
-      this.deps.repo.insertUsageRecord({
-        sessionId: session.id,
+    if (session && resolved.billable && project) {
+      this.persistBillableUsageIdempotent({
+        operationId: turn?.operationId ?? (turnId && turnId.trim() ? turnId.trim() : crypto.randomUUID()),
+        session,
         projectId: project.id,
-        engine: session.engine,
-        model: recordedModel,
+        turn,
         turnId,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cachedReadTokens: usage.cachedReadTokens,
-        cachedWriteTokens: usage.cachedWriteTokens,
-        reasoningTokens: usage.reasoningTokens,
-        totalTokens: usage.totalTokens,
-        contextUsed: usage.contextUsed ?? null,
-        contextWindow: usage.contextWindow ?? null,
+        billableUsage: resolved.billable,
+        contextUsage: resolved.context,
+        eventModel,
         durationMs
       })
     }
@@ -1209,14 +1394,20 @@ export class TurnExecutionService {
             .catch(() => {})
         }
         if (turn) {
+          const finalUsage = this.resolveFinalTurnUsage(turn)
           const didFinalize = this.finalizeTurnOnce(
             project,
             sessionId,
             turn,
             'cancelled',
             turn.assistantMessageId,
-            turn.latestUsage
+            finalUsage.billable
           )
+          // Allow an authoritative post-cancel usage reply from the same prompt owner within 5s
+          // without blocking UI cancel release or stalling fake timers.
+          if (!turn.usagePersisted) {
+            turn.lateUsageDeadline = Date.now() + 5_000
+          }
           if (turn.settled && this.activeTurns.get(sessionId) === turn) {
             this.activeTurns.delete(sessionId)
           }
@@ -1225,7 +1416,7 @@ export class TurnExecutionService {
               type: 'turn.completed',
               turnId: turn.assistantMessageId,
               stopReason: 'cancelled',
-              usage: turn.latestUsage
+              usage: finalUsage.display
             })
           }
         }
@@ -1307,13 +1498,14 @@ export class TurnExecutionService {
             .catch(() => {})
         }
         if (turn) {
+          const finalUsage = this.resolveFinalTurnUsage(turn)
           this.finalizeTurnOnce(
             project,
             sessionId,
             turn,
             'force-stopped',
             turn.assistantMessageId,
-            turn.latestUsage
+            finalUsage.billable
           )
           if (this.activeTurns.get(sessionId) === turn) {
             this.activeTurns.delete(sessionId)
@@ -1327,6 +1519,7 @@ export class TurnExecutionService {
             !this.activeTurns.has(sessionId) ||
             (turn !== undefined && this.activeTurns.get(sessionId) === turn)
           if (noNewerActiveTurn) {
+            const finalDisplayUsage = turn ? this.resolveFinalTurnUsage(turn).display : undefined
             this.deps.emitSessionEvent(sessionId, {
               type: 'warning',
               message:
@@ -1336,7 +1529,7 @@ export class TurnExecutionService {
               type: 'turn.completed',
               turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
               stopReason: 'force-stopped',
-              usage: turn?.latestUsage
+              usage: finalDisplayUsage
             })
             if (this.deps.repo.getSession(sessionId)) {
               this.deps.repo.updateSession(sessionId, {
@@ -1432,6 +1625,8 @@ export class TurnExecutionService {
     })
 
     const callbacks = this.createAdapterCallbacks(project)
+    const compactStartedAt = Date.now()
+    this.compactUsageBySession.delete(sessionId)
     try {
       if (
         this.deps.isDeletingSession(sessionId) ||
@@ -1452,12 +1647,26 @@ export class TurnExecutionService {
         await this.deps.adapters[session.engine].closeSession(sessionId)
         return
       }
+      const compactUsage = this.compactUsageBySession.get(sessionId)
+      this.compactUsageBySession.delete(sessionId)
+      const latestSession = this.deps.repo.getSession(sessionId)
+      if (latestSession && hasBillableUsage(compactUsage)) {
+        this.persistBillableUsageIdempotent({
+          operationId: `compact:${checkpoint.checkpointId}`,
+          session: latestSession,
+          projectId: project.id,
+          turnId: `compact:${checkpoint.checkpointId}`,
+          billableUsage: compactUsage,
+          durationMs: Math.max(0, Date.now() - compactStartedAt)
+        })
+      }
       if (compactRes.newExternalSessionId && this.deps.repo.getSession(sessionId)) {
         this.deps.repo.updateSession(sessionId, {
           externalSessionId: compactRes.newExternalSessionId
         })
       }
     } catch (err) {
+      this.compactUsageBySession.delete(sessionId)
       if (
         this.deps.isDeletingSession(sessionId) ||
         this.deps.isDeletingProject(session.projectId) ||
@@ -1489,10 +1698,43 @@ export class TurnExecutionService {
         }
       },
       onEvent: (sid, event) => {
-        if (
-          owner?.aborted ||
-          (owner && this.activeTurns.has(sid) && this.activeTurns.get(sid) !== owner)
-        ) {
+        if (owner && this.activeTurns.has(sid) && this.activeTurns.get(sid) !== owner) {
+          return
+        }
+        if (owner?.aborted) {
+          // Stop streaming content/tools immediately, but allow authoritative post-cancel usage
+          // from this same owner to settle idempotently by stable `operationId` within the grace window.
+          if (event.type === 'usage.updated' || event.type === 'turn.completed') {
+            const incomingUsage = event.type === 'usage.updated' ? event.usage : event.usage
+            const incomingModel = event.type === 'turn.completed' ? event.model : undefined
+            if (incomingModel?.trim()) owner.actualModel = incomingModel.trim()
+            if (incomingUsage) {
+              this.recordTurnUsageSnapshot(owner, incomingUsage)
+              if (
+                owner.finalized &&
+                !owner.usagePersisted &&
+                owner.lateUsageDeadline !== undefined &&
+                Date.now() <= owner.lateUsageDeadline &&
+                hasBillableUsage(incomingUsage) &&
+                !this.deps.isDbClosed()
+              ) {
+                const latestSession = this.deps.repo.getSession(sid)
+                if (latestSession) {
+                  this.persistBillableUsageIdempotent({
+                    operationId: owner.operationId,
+                    session: latestSession,
+                    projectId: project.id,
+                    turn: owner,
+                    turnId: owner.externalTurnId ?? owner.assistantMessageId,
+                    billableUsage: incomingUsage,
+                    contextUsage: owner.latestContextUsage,
+                    eventModel: incomingModel,
+                    durationMs: Math.max(0, Date.now() - owner.startedAt)
+                  })
+                }
+              }
+            }
+          }
           return
         }
         if (owner && event.type === 'error') owner.errorEmitted = true
@@ -1660,7 +1902,13 @@ export class TurnExecutionService {
         break
       }
       case 'usage.updated': {
-        if (turn) turn.latestUsage = event.usage
+        if (event.usage.scope === 'compact' && this.compactingSessions.has(sessionId)) {
+          if (hasBillableUsage(event.usage)) {
+            this.compactUsageBySession.set(sessionId, event.usage)
+          }
+        } else if (turn) {
+          this.recordTurnUsageSnapshot(turn, event.usage)
+        }
         break
       }
       case 'turn.completed': {
@@ -1679,7 +1927,7 @@ export class TurnExecutionService {
           turnToken: turn?.baselineToken
         })
         const session = this.deps.repo.getSession(sessionId)
-        const usage = event.usage ?? turn?.latestUsage
+        const resolvedUsage = this.resolveFinalTurnUsage(turn, event.usage)
         const hasPendingQuestions =
           !isFailedOrCancelled && Boolean(turn && turn.questions.length > 0)
         this.finalizeTurnOnce(
@@ -1718,8 +1966,13 @@ export class TurnExecutionService {
             this.deps.emitSessionEvent(sessionId, { type: 'session.meta', snoozedUntil: null })
           }
 
-          if (!isFailedOrCancelled && usage) {
-            const evalRes = evaluateAutoCompact(this.deps.settings.get().autoCompact, updated, usage)
+          const compactEvalUsage = resolvedUsage.context ?? resolvedUsage.display
+          if (!isFailedOrCancelled && compactEvalUsage && compactEvalUsage.contextUsed !== undefined) {
+            const evalRes = evaluateAutoCompact(
+              this.deps.settings.get().autoCompact,
+              updated,
+              compactEvalUsage
+            )
             if (evalRes.shouldCompact && evalRes.reason) {
               void this.triggerCompact(sessionId, evalRes.reason).catch((err) => {
                 if (

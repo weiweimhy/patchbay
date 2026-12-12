@@ -522,12 +522,16 @@ export type QuotaAlertTone = 'ok' | 'warn' | 'danger'
 export const QUOTA_LOW_WATERMARK_USED_PCT = 80
 export const QUOTA_WARN_USED_PCT = 65
 
+export function formatRawQuotaUsedPercent(usedPercent: number): number {
+  const safe = Number.isFinite(usedPercent) ? usedPercent : 0
+  return Math.max(0, Math.round(safe))
+}
+
 export function formatQuotaWindowPercentages(usedPercent: number): {
   usedPct: number
   remainingPct: number
 } {
-  const safe = Number.isFinite(usedPercent) ? usedPercent : 0
-  const usedPct = Math.max(0, Math.min(100, Math.round(safe)))
+  const usedPct = Math.min(100, formatRawQuotaUsedPercent(usedPercent))
   return {
     usedPct,
     remainingPct: 100 - usedPct

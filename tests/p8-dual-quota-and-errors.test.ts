@@ -850,4 +850,220 @@ describe('P8.2 Dual-Engine Session-Free Quotas, Agy Error Classification & <=20%
     expect(usageModalSrc).toContain('isQuotaLowWatermark')
     expect(usageModalSrc).not.toContain('usedPct >= 85')
   })
+
+  it('supports single-engine quota refresh without blocking on sibling CLI, replaces stale full snapshots, and syncs sparse rolling updates into multi-bucket groups', async () => {
+    const dataRoot = makeTempDir('patchbay-codex-refresh-data-')
+    const projDir = makeTempDir('patchbay-codex-refresh-proj-')
+
+    let agyCalls = 0
+    let codexCalls = 0
+    let codexReadPhase = 1
+
+    const agyQuotaService = new AgyQuotaService({
+      cacheTtlMs: 180_000,
+      runner: async () => {
+        agyCalls += 1
+        return {
+          stdout: JSON.stringify({
+            command: {
+              data: {
+                groups: [
+                  {
+                    name: 'Gemini Models',
+                    buckets: [{ window: '5h', remaining_fraction: 0.7 }]
+                  }
+                ]
+              }
+            }
+          }),
+          stderr: '',
+          exitCode: 0
+        }
+      }
+    })
+
+    const codexQuotaService = new CodexQuotaService({
+      cacheTtlMs: 180_000,
+      clientOptions: {
+        killProcessTree: async (_pid, fallback) => {
+          fallback?.()
+        },
+        spawnFn: () =>
+          new FakeStdioChild((msg, c) => {
+            if (msg.method === 'initialize') {
+              c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: {} })
+            } else if (msg.method === 'account/rateLimits/read') {
+              codexCalls += 1
+              if (codexReadPhase === 1) {
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    ordinaryUsageAllowed: false,
+                    rateLimits: {
+                      limitId: 'codex',
+                      limitName: 'Codex Default',
+                      normalModelSlug: null,
+                      planType: 'plus',
+                      primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1796889440 },
+                      secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: 1797400000 },
+                      credits: null,
+                      individualLimit: null,
+                      spendControlReached: true,
+                      rateLimitReachedType: null
+                    },
+                    rateLimitsByLimitId: {
+                      codex: {
+                        limitId: 'codex',
+                        limitName: 'Codex Default',
+                        normalModelSlug: null,
+                        planType: 'plus',
+                        primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1796889440 },
+                        secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: 1797400000 },
+                        credits: null,
+                        individualLimit: null,
+                        spendControlReached: true,
+                        rateLimitReachedType: null
+                      },
+                      codex_spark: {
+                        limitId: 'codex_spark',
+                        limitName: 'Spark Fast',
+                        normalModelSlug: 'gpt-5.3-codex-spark',
+                        planType: 'plus',
+                        primary: { usedPercent: 15, windowDurationMins: 300, resetsAt: 1796889440 },
+                        secondary: null,
+                        credits: null,
+                        individualLimit: null,
+                        spendControlReached: false,
+                        rateLimitReachedType: null
+                      }
+                    },
+                    rateLimitResetCredits: null,
+                    accountId: null,
+                    rateLimitUpsell: null
+                  }
+                })
+              } else {
+                // Phase 2 full snapshot clears spendControlReached and collapses to single bucket
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    ordinaryUsageAllowed: true,
+                    rateLimits: {
+                      limitId: 'codex',
+                      limitName: 'Codex Default',
+                      normalModelSlug: null,
+                      planType: 'plus',
+                      primary: { usedPercent: 62, windowDurationMins: 300, resetsAt: 1796889999 },
+                      secondary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 1797400000 },
+                      credits: null,
+                      individualLimit: null,
+                      spendControlReached: false,
+                      rateLimitReachedType: null
+                    },
+                    rateLimitsByLimitId: null,
+                    rateLimitResetCredits: null,
+                    accountId: null,
+                    rateLimitUpsell: null
+                  }
+                })
+              }
+            }
+          })
+      }
+    })
+
+    let emitCodexEvent: ((sid: string, evt: UnifiedEvent) => void) | null = null
+    const codexStub: IAgentAdapter = {
+      engine: 'codex',
+      async ensureSession(p, cb) {
+        emitCodexEvent = cb.onEvent
+        return `ext-${p.sessionId}`
+      },
+      async sendPrompt(p, cb) {
+        emitCodexEvent = cb.onEvent
+        cb.onEvent(p.sessionId, { type: 'turn.started', turnId: 't1' })
+        cb.onEvent(p.sessionId, { type: 'turn.completed', turnId: 't1', stopReason: 'end_turn' })
+      },
+      async setMode() {},
+      async respondApproval() {},
+      async abortTurn() {},
+      async compactSession() {
+        return { method: 'noop' }
+      },
+      async closeSession() {},
+      async disposeAll() {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot,
+      adapters: { agy: { ...codexStub, engine: 'agy' }, codex: codexStub },
+      agyQuotaService,
+      codexQuotaService
+    })
+    coresToDispose.push(core)
+
+    // 1) Probing ONLY Codex must not invoke AGY CLI
+    const codexOnly = await core.getEngineQuotas({ forceRefresh: true, engines: ['codex'] })
+    expect(codexCalls).toBe(1)
+    expect(agyCalls).toBe(0)
+    const initialCodex = codexOnly.find((q) => q.engine === 'codex')!
+    expect(initialCodex.rateLimit?.primary?.usedPercent).toBe(40)
+    expect(initialCodex.rateLimit?.groups).toHaveLength(2)
+    expect(initialCodex.rateLimit?.spendControlReached).toBe(true)
+
+    // 2) Sparse rolling update (without groups) for primary bucket updates BOTH primary AND matching group
+    const proj = core.createProject({ name: 'Codex Refresh Proj', rootPath: projDir })
+    const sess = core.createSession({ projectId: proj.id, engine: 'codex', title: 'Codex' })
+    await core.sendPrompt({ sessionId: sess.id, text: 'hi' })
+    emitCodexEvent!(sess.id, {
+      type: 'session.meta',
+      rateLimit: {
+        limitId: 'codex',
+        primary: { usedPercent: 55, windowDurationMins: 300, resetsAt: 1796889440 },
+        secondary: { usedPercent: 11, windowDurationMins: 10080, resetsAt: 1797400000 }
+      }
+    })
+
+    const afterPrimaryRolling = await core.getEngineQuotas({ engines: ['codex'] })
+    const rlPrimaryRolling = afterPrimaryRolling.find((q) => q.engine === 'codex')!.rateLimit!
+    expect(rlPrimaryRolling.primary?.usedPercent).toBe(55)
+    expect(rlPrimaryRolling.groups?.find((g) => g.id === 'codex')?.primary?.usedPercent).toBe(55)
+    expect(rlPrimaryRolling.groups?.find((g) => g.id === 'codex_spark')?.primary?.usedPercent).toBe(15)
+
+    // 3) Sparse rolling update for secondary bucket updates ONLY that bucket without overwriting primary
+    emitCodexEvent!(sess.id, {
+      type: 'session.meta',
+      rateLimit: {
+        limitId: 'codex_spark',
+        primary: { usedPercent: 28, windowDurationMins: 300, resetsAt: 1796889440 }
+      }
+    })
+    const afterSecondaryRolling = await core.getEngineQuotas({ engines: ['codex'] })
+    const rlSecondaryRolling = afterSecondaryRolling.find((q) => q.engine === 'codex')!.rateLimit!
+    expect(rlSecondaryRolling.primary?.usedPercent).toBe(55)
+    expect(rlSecondaryRolling.groups?.find((g) => g.id === 'codex_spark')?.primary?.usedPercent).toBe(28)
+
+    // 4) Full forceRefresh replaces cleared alerts & stale multi-bucket groups cleanly
+    codexReadPhase = 2
+    const refreshed = await core.getEngineQuotas({ forceRefresh: true, engines: ['codex'] })
+    expect(codexCalls).toBe(2)
+    expect(agyCalls).toBe(0)
+    const rlRefreshed = refreshed.find((q) => q.engine === 'codex')!.rateLimit!
+    expect(rlRefreshed.primary?.usedPercent).toBe(62)
+    expect(rlRefreshed.spendControlReached).toBe(false)
+    expect(rlRefreshed.ordinaryUsageAllowed).toBe(true)
+    expect(rlRefreshed.groups).toBeUndefined()
+
+    // 5) UI guard: UsageReportModal decouples quota refresh from ledger query and probes engines independently
+    const usageModalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/UsageReportModal.tsx'),
+      'utf8'
+    )
+    expect(usageModalSrc).toContain('quotaSeqByEngineRef')
+    expect(usageModalSrc).toContain('engines: [targetEngine]')
+    expect(usageModalSrc).toContain('loadQuotas(!caps.isRemote)')
+    expect(usageModalSrc).toContain('usage-quota-refresh-btn')
+  })
 })

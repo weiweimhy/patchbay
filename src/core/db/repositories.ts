@@ -745,12 +745,14 @@ export class PatchbayRepository {
 
   // ---------------- Usage Records (Permanent Token Ledger) ----------------
 
-  insertUsageRecord(input: Omit<UsageRecord, 'id' | 'createdAt'> & { createdAt?: number }): UsageRecord {
-    const id = crypto.randomUUID()
+  insertUsageRecord(
+    input: Omit<UsageRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: number }
+  ): UsageRecord {
+    const id = input.id && input.id.trim() ? input.id.trim() : crypto.randomUUID()
     const createdAt = input.createdAt ?? Date.now()
     this.db
       .prepare(
-        `INSERT INTO usage_records (
+        `INSERT OR IGNORE INTO usage_records (
           id, session_id, project_id, engine, model, turn_id,
           input_tokens, output_tokens, cached_read_tokens, cached_write_tokens,
           reasoning_tokens, total_tokens, context_used, context_window,

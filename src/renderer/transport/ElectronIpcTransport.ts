@@ -426,6 +426,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getUsageReport = (query?: Parameters<IPatchbayTransport['getUsageReport']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['getUsageReport']>>('getUsageReport', query)
+  scanLocalGlobalUsage = (
+    query?: Parameters<NonNullable<IPatchbayTransport['scanLocalGlobalUsage']>>[0]
+  ) =>
+    invoke<ReturnType<NonNullable<IPatchbayTransport['scanLocalGlobalUsage']>>>(
+      'scanLocalGlobalUsage',
+      query
+    )
   getEngineQuotas = (options?: Parameters<IPatchbayTransport['getEngineQuotas']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['getEngineQuotas']>>('getEngineQuotas', options)
   exportUsageReport = (

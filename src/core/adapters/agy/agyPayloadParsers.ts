@@ -903,6 +903,12 @@ export function buildAgyAutoFallbackModes(availableModes: readonly string[]): st
   return candidates.length > 0 ? candidates : ['default']
 }
 
+function toSafeNonNegInt(raw: unknown): number {
+  const n = toNum(raw)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return Math.floor(Math.min(n, Number.MAX_SAFE_INTEGER))
+}
+
 /**
  * Normalizes `agy acp` `session/prompt` usage into Patchbay's unified inclusive-input convention
  * (matching OpenAI/Codex where `inputTokens` includes cached read/write input tokens).
@@ -912,6 +918,12 @@ export function buildAgyAutoFallbackModes(availableModes: readonly string[]): st
  * (with `thoughtTokens` already included in `outputTokens`). If a future `agy` release switches to
  * inclusive `inputTokens` (`raw.inputTokens + raw.outputTokens === raw.totalTokens`), this preserves
  * it without double-counting.
+ *
+ * Safety invariants:
+ * - Never fabricates billable tokens when `raw` has no token breakdown (emits `contextOnly: true`
+ *   if only context telemetry is available).
+ * - Never backfills `contextUsed` from cumulative `totalTokens` (which can exceed the window on
+ *   multi-step tool turns and falsely trigger auto-compact).
  */
 export function normalizeAgyUsage(
   raw: unknown,
@@ -919,36 +931,79 @@ export function normalizeAgyUsage(
   latestContextWindow?: number
 ): UnifiedUsage | undefined {
   const rawUsage = asRecord(raw)
-  const hasUsage = Object.keys(rawUsage).length > 0 || latestContextUsed !== undefined
-  if (!hasUsage) return undefined
+  const safeContextUsed =
+    typeof latestContextUsed === 'number' && Number.isFinite(latestContextUsed) && latestContextUsed >= 0
+      ? Math.floor(latestContextUsed)
+      : undefined
+  const safeContextWindow =
+    typeof latestContextWindow === 'number' && Number.isFinite(latestContextWindow) && latestContextWindow > 0
+      ? Math.floor(latestContextWindow)
+      : undefined
 
-  const rawInput = Math.max(0, toNum(rawUsage.inputTokens))
-  const outputTokens = Math.max(0, toNum(rawUsage.outputTokens))
-  const cachedReadTokens = Math.max(0, toNum(rawUsage.cachedReadTokens))
-  const cachedWriteTokens = Math.max(0, toNum(rawUsage.cachedWriteTokens))
-  const reasoningTokens = Math.max(0, toNum(rawUsage.thoughtTokens))
-  const rawTotal = Math.max(0, toNum(rawUsage.totalTokens))
+  const rawInput = toSafeNonNegInt(rawUsage.inputTokens)
+  const outputTokens = toSafeNonNegInt(rawUsage.outputTokens)
+  const cachedReadTokens = toSafeNonNegInt(rawUsage.cachedReadTokens)
+  const cachedWriteTokens = toSafeNonNegInt(rawUsage.cachedWriteTokens)
+  const reasoningTokens = toSafeNonNegInt(rawUsage.thoughtTokens)
+  const rawTotal = toSafeNonNegInt(rawUsage.totalTokens)
+
+  const hasBillableComponents =
+    rawInput > 0 || outputTokens > 0 || cachedReadTokens > 0 || cachedWriteTokens > 0 || reasoningTokens > 0
+
+  if (!hasBillableComponents) {
+    if (safeContextUsed === undefined && safeContextWindow === undefined) {
+      return undefined
+    }
+    return {
+      engine: 'agy',
+      contextOnly: true,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      contextUsed: safeContextUsed,
+      contextWindow: safeContextWindow
+    }
+  }
 
   const cachedTotal = cachedReadTokens + cachedWriteTokens
-  const alreadyInclusive =
-    cachedTotal > 0 &&
-    rawTotal > 0 &&
-    rawInput >= cachedTotal &&
-    rawInput + outputTokens === rawTotal
-  const inputTokens =
-    cachedTotal > 0 && !alreadyInclusive ? rawInput + cachedTotal : rawInput
-  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens
+  const effectiveOutput = Math.max(outputTokens, reasoningTokens)
+  let inputTokens: number
+  if (cachedTotal <= 0) {
+    inputTokens = rawInput
+  } else if (rawTotal > 0) {
+    if (rawInput >= cachedTotal && rawInput + effectiveOutput === rawTotal) {
+      // Already inclusive of cached read/write tokens
+      inputTokens = rawInput
+    } else if (rawInput + cachedTotal + effectiveOutput === rawTotal) {
+      // Verified exclusive agy format
+      inputTokens = rawInput + cachedTotal
+    } else if (rawInput >= cachedTotal && rawInput + outputTokens === rawTotal) {
+      inputTokens = rawInput
+    } else {
+      // Defensive fallback for inconsistent payloads: guarantee inputTokens >= cachedTotal
+      inputTokens = rawInput >= cachedTotal ? rawInput : rawInput + cachedTotal
+    }
+  } else {
+    // No totalTokens reported: live agy payloads report uncached inputTokens separately from cached tokens
+    inputTokens = rawInput + cachedTotal
+  }
+
+  const computedTotal = inputTokens + effectiveOutput
+  const totalTokens = rawTotal > 0 ? Math.max(rawTotal, computedTotal) : computedTotal
 
   return {
     engine: 'agy',
     inputTokens,
-    outputTokens,
+    outputTokens: effectiveOutput,
     cachedReadTokens,
     cachedWriteTokens,
     reasoningTokens,
     totalTokens,
-    contextUsed: latestContextUsed ?? (totalTokens > 0 ? totalTokens : undefined),
-    contextWindow: latestContextWindow
+    contextUsed: safeContextUsed,
+    contextWindow: safeContextWindow
   }
 }
 

@@ -862,6 +862,17 @@
   flex-wrap: wrap;
 }
 
+.usage-quota-refresh-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+.usage-quota-refresh-btn:hover:not(:disabled) {
+  color: var(--text-0);
+}
+
 .usage-quota-body {
   display: flex;
   flex-direction: column;

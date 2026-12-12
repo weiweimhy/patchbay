@@ -6,13 +6,14 @@ import {
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
-import type {
-  ApprovalDiffPreview,
-  ToolAutoReviewInfo,
-  ToolMutationScope,
-  UnifiedMode,
-  UnifiedUsage
+import {
+  hasBillableUsage,
+  type ApprovalDiffPreview,
+  type ToolAutoReviewInfo,
+  type ToolMutationScope,
+  type UnifiedMode
 } from '@shared/events'
+import { CodexThreadUsageTracker } from './codexUsageTracker'
 import { classifyCodexItem, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
 import {
   PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
@@ -136,6 +137,7 @@ const MAX_TRACKED_CODEX_SUBAGENT_ENTRIES = 160
 const MAX_CODEX_SUBAGENT_TEXT_CHARS = 8000
 const MAX_RETIRED_SUBAGENT_SESSIONS = 30
 const MAX_CACHED_PATCH_ITEMS = 64
+const MAX_PRE_RUNTIME_NOTIFICATIONS = 64
 
 interface CodexSessionRuntime {
   terminalErrorEmitted: boolean
@@ -149,7 +151,7 @@ interface CodexSessionRuntime {
   activeTurnId: string | null
   activeTurnForceApproval?: boolean
   startingTurnPromise?: Promise<void>
-  turnUsageByTurnId: Map<string, UnifiedUsage>
+  usageTracker: CodexThreadUsageTracker
   toolMutations?: Map<string, ToolMutationScope>
   toolAutoReviews?: Map<string, ToolAutoReviewInfo>
   toolSnapshots?: Map<string, CodexToolSnapshot>
@@ -633,11 +635,17 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       : this.options.clientOptions
 
     const runtimeHolder: { current: CodexSessionRuntime | null } = { current: null }
+    const preRuntimeNotifications: Array<{ method: string; rawParams: unknown }> = []
 
     const client = new JsonRpcStdioClient('codex', codexArgs, params.cwd, {
       onNotification: (method, rawParams) => {
         const rt = runtimeHolder.current
-        if (!rt) return
+        if (!rt) {
+          if (preRuntimeNotifications.length < MAX_PRE_RUNTIME_NOTIFICATIONS) {
+            preRuntimeNotifications.push({ method, rawParams })
+          }
+          return
+        }
         this.handleNotification(rt, method, rawParams)
       },
       onServerRequest: (rpcId, method, rawParams) => {
@@ -717,6 +725,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
 
       let confirmedModel: string | null = null
+      let isResumedThread = false
       if (params.externalSessionId) {
         try {
           const baseResumeParams: ThreadResumeParams = {
@@ -761,6 +770,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
               : typeof resumed.threadId === 'string'
                 ? resumed.threadId
                 : params.externalSessionId
+          isResumedThread = true
         } catch (err) {
           if (this.isStaleSession(params.sessionId, expectedGen)) throw err
           // Explicit recovery must not replace a failed resume with an empty conversation.
@@ -827,7 +837,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         activeTurnModel: null,
         activeTurnId: null,
         activeTurnForceApproval: false,
-        turnUsageByTurnId: new Map(),
+        usageTracker: new CodexThreadUsageTracker(threadId, isResumedThread),
         toolAutoReviews: new Map(),
         toolSnapshots: new Map(),
         escalationReasonsByItemId: new Map(),
@@ -840,6 +850,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       runtimeHolder.current = runtime
       this.sessions.set(params.sessionId, runtime)
+      if (preRuntimeNotifications.length > 0) {
+        const buffered = preRuntimeNotifications.splice(0, preRuntimeNotifications.length)
+        for (const notif of buffered) {
+          this.handleNotification(runtime, notif.method, notif.rawParams)
+        }
+      }
       this.idleReaper.touch(params.sessionId)
       this.idleReaper.sweep()
       if (this.startingClients.get(params.sessionId) === client) {
@@ -943,6 +959,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     }
 
     try {
+      runtime.usageTracker.onTurnStarting()
       // Register both rejection handlers before the start reply: the server can exit
       // (or complete a whole turn) before acknowledging turn/start.
       const start = runtime.client.request('turn/start', turnParams, 0).then((result) => {
@@ -968,6 +985,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const turnId = typeof turnObj.id === 'string' ? turnObj.id
           : typeof started.turnId === 'string' ? started.turnId : crypto.randomUUID()
         runtime.activeTurnId = turnId
+        runtime.usageTracker.onTurnStarted(turnId)
         if (this.abortRequested.has(params.sessionId)) void this.abortTurn(params.sessionId)
         callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
       })
@@ -986,6 +1004,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       throw err
     } finally {
       this.cancelPendingTurnRequests(runtime)
+      runtime.usageTracker.onTurnEndedWithoutCompletion()
       runtime.startingTurnPromise = undefined
       runtime.activeTurnId = null
       runtime.activeTurnModel = null
@@ -1212,15 +1231,23 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   async compactSession(
     sessionId: string,
     _checkpointMarkdown: string,
-    _callbacks: AgentAdapterCallbacks
+    callbacks: AgentAdapterCallbacks
   ): Promise<{ method: string; newExternalSessionId?: string }> {
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning()) {
       return { method: 'checkpoint-only' }
     }
     const params: ThreadCompactStartParams = { threadId: runtime.threadId }
-    await runtime.client.request('thread/compact/start', params)
-    return { method: 'codex:thread/compact/start' }
+    runtime.usageTracker.onCompactStarted()
+    try {
+      await runtime.client.request('thread/compact/start', params)
+      return { method: 'codex:thread/compact/start' }
+    } finally {
+      const compactUsage = runtime.usageTracker.onCompactFinished()
+      if (hasBillableUsage(compactUsage)) {
+        callbacks.onEvent(sessionId, { type: 'usage.updated', usage: compactUsage })
+      }
+    }
   }
 
   /**
@@ -1869,28 +1896,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         break
       }
       case 'thread/tokenUsage/updated': {
-        const notif = rawParams as ThreadTokenUsageUpdatedNotification
-        const last = notif?.tokenUsage?.last
-        const total = notif?.tokenUsage?.total
-        const src = last ?? total
-        if (src) {
-          const usage: UnifiedUsage = {
-            engine: 'codex',
-            inputTokens: toNum(src.inputTokens),
-            outputTokens: toNum(src.outputTokens),
-            cachedReadTokens: toNum(src.cachedInputTokens),
-            cachedWriteTokens: toNum((src as Record<string, unknown>).cacheWriteInputTokens),
-            reasoningTokens: toNum(src.reasoningOutputTokens),
-            totalTokens: toNum(src.totalTokens),
-            contextUsed: toNum(last?.totalTokens ?? src.totalTokens) || undefined,
-            contextWindow: notif.tokenUsage.modelContextWindow ?? undefined
-          }
-          const usageTurnId = notif.turnId || runtime.activeTurnId || ''
-          if (usageTurnId) {
-            runtime.turnUsageByTurnId.set(usageTurnId, usage)
-          }
-          runtime.callbacks.onEvent(runtime.sessionId, { type: 'usage.updated', usage })
-        }
+        const usage = runtime.usageTracker?.onTokenUsageUpdated(
+          rawParams as ThreadTokenUsageUpdatedNotification
+        )
+        if (usage) runtime.callbacks.onEvent(runtime.sessionId, { type: 'usage.updated', usage })
         break
       }
       case 'account/rateLimits/updated': {
@@ -1955,10 +1964,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         break
       }
       case 'model/rerouted': {
-        const warningMsg = formatCodexModelReroutedWarning(rawParams)
-        if (warningMsg) {
-          runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message: warningMsg })
+        const rerouted = [params.toModel, params.newModel, params.model].find(
+          (v): v is string => typeof v === 'string' && v.trim().length > 0
+        )
+        if (rerouted) {
+          runtime.activeTurnModel = rerouted.trim()
+          runtime.confirmedModel = rerouted.trim()
         }
+        const warningMsg = formatCodexModelReroutedWarning(rawParams)
+        if (warningMsg) runtime.callbacks.onEvent(runtime.sessionId, { type: 'warning', message: warningMsg })
         break
       }
       case 'configWarning':
@@ -1999,8 +2013,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         const turnId =
           typeof turn.id === 'string' ? turn.id : runtime.activeTurnId ?? crypto.randomUUID()
         const stopReason = typeof turn.status === 'string' ? turn.status : 'completed'
-        const completedUsage = runtime.turnUsageByTurnId.get(turnId)
-        runtime.turnUsageByTurnId.delete(turnId)
+        const completedUsage = runtime.usageTracker?.onTurnCompleted(turnId)
         const completedModel =
           (typeof turn.model === 'string' && turn.model.trim() ? turn.model.trim() : null) ??
           runtime.activeTurnModel ??

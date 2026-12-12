@@ -446,7 +446,7 @@ export function applyReportedUsageToLiveSpeed(
   usage: UnifiedUsage | undefined,
   turnStartedAt?: number
 ): LiveTokenSpeedSample | undefined {
-  if (!usage) return prev
+  if (!usage || usage.contextOnly) return prev
   const reported =
     usage.outputTokens > 0
       ? usage.outputTokens
@@ -468,7 +468,7 @@ export function applyReportedUsageToLiveSpeed(
 }
 
 export function extractReportedOutputTokens(usage?: UnifiedUsage | null): number {
-  if (!usage) return 0
+  if (!usage || usage.contextOnly) return 0
   if (usage.outputTokens > 0) return usage.outputTokens
   if (usage.reasoningTokens > 0) return usage.reasoningTokens
   return 0

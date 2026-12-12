@@ -93,6 +93,8 @@ import type {
   SwitchSessionEngineResult,
   TerminalTabInfo,
   TtlCleanupResult,
+  LocalGlobalUsageQuery,
+  LocalGlobalUsageResult,
   UpdateGlobalPluginPatch,
   UsageAnalyticsQuery,
   UsageExportFormat,
@@ -110,6 +112,7 @@ import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
 import type { IAgentAdapter } from '../adapters/types'
+import { LocalUsageScannerService } from '../analytics/LocalUsageScannerService'
 import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
 import { ApprovalAuditLogger } from '../approval/ApprovalRuleEngine'
 import { AutoCompactService } from '../compact/AutoCompactService'
@@ -265,6 +268,7 @@ export class PatchbayCore {
   public readonly handoffPack: HandoffPackService
   public readonly plugins: PluginService
   public readonly analytics: UsageAnalyticsService
+  public readonly localUsageScanner: LocalUsageScannerService
   public readonly externalIde: ExternalIdeService
   public readonly turnWatchdog: TurnWatchdog
   public readonly backup: DataBackupService
@@ -399,6 +403,7 @@ export class PatchbayCore {
     })
     this.plugins = new PluginService(this.repo)
     this.analytics = new UsageAnalyticsService(this.database.db)
+    this.localUsageScanner = new LocalUsageScannerService({ now: options?.now })
     this.externalIde =
       options?.externalIdeService ??
       new ExternalIdeService(this.settings, options?.externalIdeDeps)
@@ -1454,14 +1459,35 @@ export class PatchbayCore {
   // ---------------- Multi-Dimensional Usage Analytics & Engine Quotas (P2.4) ----------------
 
   getUsageReport(query?: UsageAnalyticsQuery): UsageReportResult {
-    return this.analytics.getReport(query)
+    const report = this.analytics.getReport(query)
+    const settledIds = new Set(report.records.map((r) => r.id))
+    return {
+      ...report,
+      inFlightTurns: this.turnExecution.listActiveTurnUsageSnapshots(query, settledIds)
+    }
+  }
+
+  scanLocalGlobalUsage(query?: LocalGlobalUsageQuery): Promise<LocalGlobalUsageResult> {
+    this.assertNotClosing()
+    return this.localUsageScanner.scan(query)
   }
 
   async getEngineQuotas(options?: EngineQuotaQueryOptions): Promise<EngineQuotaSnapshot[]> {
     const forceRefresh = options?.forceRefresh === true
+    const requestedEngines =
+      Array.isArray(options?.engines) && options.engines.length > 0
+        ? new Set<EngineId>(
+            options.engines.filter((e): e is EngineId => e === 'agy' || e === 'codex')
+          )
+        : null
+    const shouldQueryAgy = !requestedEngines || requestedEngines.has('agy')
+    const shouldQueryCodex = !requestedEngines || requestedEngines.has('codex')
+
     const [agyRes, codexRes] = await Promise.allSettled([
-      this.agyQuota.fetchQuotaWithMeta({ forceRefresh }),
-      this.codexQuota.fetchQuotaWithMeta({ forceRefresh })
+      shouldQueryAgy ? this.agyQuota.fetchQuotaWithMeta({ forceRefresh }) : Promise.resolve(null),
+      shouldQueryCodex
+        ? this.codexQuota.fetchQuotaWithMeta({ forceRefresh })
+        : Promise.resolve(null)
     ])
 
     const applyFetched = (
@@ -1485,13 +1511,14 @@ export class PatchbayCore {
           engine,
           fetched.rateLimit,
           existing?.sourceSessionId ?? null,
-          fetched.fetchedAt
+          fetched.fetchedAt,
+          'replace'
         )
       }
     }
 
-    applyFetched('agy', agyRes)
-    applyFetched('codex', codexRes)
+    if (shouldQueryAgy) applyFetched('agy', agyRes)
+    if (shouldQueryCodex) applyFetched('codex', codexRes)
 
     const engines: EngineId[] = ['agy', 'codex']
     return engines.map((engine) => {
@@ -1635,45 +1662,117 @@ export class PatchbayCore {
     engine: EngineId,
     rateLimit: RateLimitInfo,
     sourceSessionId: string | null,
-    updatedAt = Date.now()
+    updatedAt = Date.now(),
+    mode: 'merge' | 'replace' = 'merge'
   ): void {
     const prev = this.engineQuotas.get(engine)?.rateLimit ?? null
-    const hasWindowSnapshot = Boolean(rateLimit.primary || rateLimit.secondary)
-    const nextMerged: RateLimitInfo = {
-      limitId: rateLimit.limitId ?? prev?.limitId,
-      limitName: rateLimit.limitName ?? prev?.limitName,
-      planType: rateLimit.planType ?? prev?.planType,
-      tier: rateLimit.tier ?? prev?.tier,
-      primary: hasWindowSnapshot
-        ? rateLimit.primary
-          ? { ...rateLimit.primary }
-          : undefined
-        : prev?.primary
-          ? { ...prev.primary }
-          : undefined,
-      secondary: hasWindowSnapshot
-        ? rateLimit.secondary
-          ? { ...rateLimit.secondary }
-          : undefined
-        : prev?.secondary
-          ? { ...prev.secondary }
-          : undefined,
-      groups:
-        rateLimit.groups && rateLimit.groups.length > 0 ? rateLimit.groups : prev?.groups,
-      credits: rateLimit.credits !== undefined ? rateLimit.credits : prev?.credits,
-      individualLimit:
-        rateLimit.individualLimit !== undefined
-          ? rateLimit.individualLimit
-          : prev?.individualLimit,
-      spendControlReached:
-        rateLimit.spendControlReached !== undefined
-          ? rateLimit.spendControlReached
-          : prev?.spendControlReached,
-      ordinaryUsageAllowed:
-        rateLimit.ordinaryUsageAllowed !== undefined
-          ? rateLimit.ordinaryUsageAllowed
-          : prev?.ordinaryUsageAllowed
+    if (mode === 'replace') {
+      const nextReplaced: RateLimitInfo = {
+        ...cloneRateLimitInfo(rateLimit),
+        // Preserve supplementary session metadata (e.g. AGY tier) not returned by CLI usage probes
+        ...(rateLimit.tier === undefined && prev?.tier !== undefined ? { tier: prev.tier } : {})
+      }
+      this.engineQuotas.set(engine, {
+        engine,
+        rateLimit: cloneRateLimitInfo(nextReplaced),
+        updatedAt,
+        sourceSessionId
+      })
+      return
     }
+
+    let nextGroups =
+      rateLimit.groups && rateLimit.groups.length > 0 ? rateLimit.groups : prev?.groups
+    let isSecondaryBucketOnly = false
+
+    // When a sparse rolling update (e.g. Codex `account/rateLimits/updated`) omits `groups`,
+    // keep any cached multi-bucket `groups` in sync so multi-bucket cards reflect the latest window.
+    if ((!rateLimit.groups || rateLimit.groups.length === 0) && prev?.groups && prev.groups.length > 0) {
+      const targetId = rateLimit.limitId ?? prev.limitId
+      const targetIdx = targetId
+        ? prev.groups.findIndex((g) => g.id.toLowerCase() === targetId.toLowerCase())
+        : prev.groups.findIndex((g) => g.id.toLowerCase() === 'codex')
+      const resolvedIdx = targetIdx >= 0 ? targetIdx : !rateLimit.limitId ? 0 : -1
+      if (resolvedIdx >= 0) {
+        const prevGroup = prev.groups[resolvedIdx]!
+        if (
+          rateLimit.limitId &&
+          prev.limitId &&
+          rateLimit.limitId.toLowerCase() !== prev.limitId.toLowerCase()
+        ) {
+          isSecondaryBucketOnly = true
+        }
+        nextGroups = prev.groups.map((g, idx) =>
+          idx !== resolvedIdx
+            ? g
+            : {
+                ...g,
+                ...(rateLimit.limitName ? { name: rateLimit.limitName } : {}),
+                primary: rateLimit.primary
+                  ? { ...rateLimit.primary }
+                  : prevGroup.primary
+                    ? { ...prevGroup.primary }
+                    : undefined,
+                secondary: rateLimit.secondary
+                  ? { ...rateLimit.secondary }
+                  : prevGroup.secondary
+                    ? { ...prevGroup.secondary }
+                    : undefined,
+                credits: rateLimit.credits !== undefined ? rateLimit.credits : prevGroup.credits,
+                individualLimit:
+                  rateLimit.individualLimit !== undefined
+                    ? rateLimit.individualLimit
+                    : prevGroup.individualLimit,
+                spendControlReached:
+                  rateLimit.spendControlReached !== undefined
+                    ? rateLimit.spendControlReached
+                    : prevGroup.spendControlReached
+              }
+        )
+      }
+    }
+
+    const nextMerged: RateLimitInfo = isSecondaryBucketOnly && prev
+      ? {
+          ...prev,
+          planType: rateLimit.planType ?? prev.planType,
+          tier: rateLimit.tier ?? prev.tier,
+          groups: nextGroups,
+          ordinaryUsageAllowed:
+            rateLimit.ordinaryUsageAllowed !== undefined
+              ? rateLimit.ordinaryUsageAllowed
+              : prev.ordinaryUsageAllowed
+        }
+      : {
+          limitId: rateLimit.limitId ?? prev?.limitId,
+          limitName: rateLimit.limitName ?? prev?.limitName,
+          planType: rateLimit.planType ?? prev?.planType,
+          tier: rateLimit.tier ?? prev?.tier,
+          primary: rateLimit.primary
+            ? { ...rateLimit.primary }
+            : prev?.primary
+              ? { ...prev.primary }
+              : undefined,
+          secondary: rateLimit.secondary
+            ? { ...rateLimit.secondary }
+            : prev?.secondary
+              ? { ...prev.secondary }
+              : undefined,
+          groups: nextGroups,
+          credits: rateLimit.credits !== undefined ? rateLimit.credits : prev?.credits,
+          individualLimit:
+            rateLimit.individualLimit !== undefined
+              ? rateLimit.individualLimit
+              : prev?.individualLimit,
+          spendControlReached:
+            rateLimit.spendControlReached !== undefined
+              ? rateLimit.spendControlReached
+              : prev?.spendControlReached,
+          ordinaryUsageAllowed:
+            rateLimit.ordinaryUsageAllowed !== undefined
+              ? rateLimit.ordinaryUsageAllowed
+              : prev?.ordinaryUsageAllowed
+        }
     this.engineQuotas.set(engine, {
       engine,
       rateLimit: cloneRateLimitInfo(nextMerged),

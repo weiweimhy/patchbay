@@ -24,6 +24,7 @@ import {
   formatDurationMs,
   formatPercent,
   formatQuotaWindowPercentages,
+  formatRawQuotaUsedPercent,
   formatResetCountdown,
   formatResetTime,
   formatTimestampShort,
@@ -44,10 +45,24 @@ import {
   type SortDirection,
   type UsageDatePreset
 } from '../utils/usageReportHelpers'
+import { LocalGlobalUsagePanel } from './LocalGlobalUsagePanel'
 import { ModalShell } from './ModalShell'
 import { UsageTrendLineChart } from './UsageTrendLineChart'
 
 type ReportTab = 'projects' | 'models' | 'sessions' | 'records'
+type UsageViewScope = 'ledger' | 'local-global'
+
+const INITIAL_ENGINE_QUOTAS: EngineQuotaSnapshot[] = [
+  { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null },
+  { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }
+]
+
+const createEmptyQuotaSnapshot = (engine: EngineId): EngineQuotaSnapshot => ({
+  engine,
+  rateLimit: null,
+  updatedAt: null,
+  sourceSessionId: null
+})
 
 const EMPTY_USAGE_TOTALS: UsageReportResult['totals'] = {
   turnCount: 0,
@@ -81,6 +96,7 @@ const renderQuotaWindowBar = (
   keyOverride?: string
 ) => {
   const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+  const rawUsedPct = formatRawQuotaUsedPercent(win.usedPercent)
   const tone = evaluateQuotaWindowTone(win.usedPercent, spendControlReached)
   const barClass = tone === 'danger' ? 'danger' : tone === 'warn' ? 'warn' : ''
   const countdown = formatResetCountdown(win.resetsAt)
@@ -90,8 +106,11 @@ const renderQuotaWindowBar = (
         <span>
           {label}（{formatWindowDurationMins(win.windowDurationMins)}）
         </span>
-        <strong className={`usage-quota-pct${tone === 'danger' ? ' is-danger' : ''}`}>
-          已用 {usedPct}% · 剩余 {remainingPct}%
+        <strong
+          className={`usage-quota-pct${tone === 'danger' ? ' is-danger' : ''}`}
+          title={rawUsedPct > 100 ? `原生上报已用 ${rawUsedPct}%（进度条上限 100%）` : undefined}
+        >
+          已用 {rawUsedPct}% · 剩余 {remainingPct}%
         </strong>
       </div>
       <div className="usage-quota-track">
@@ -127,6 +146,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const caps = useRemoteCapabilities()
   const hostSessionKey = useRemoteHostStore((s) => `${s.mode}:${s.activeProfileId ?? 'local'}`)
 
+  const [viewScope, setViewScope] = useState<UsageViewScope>('ledger')
   const [datePreset, setDatePreset] = useState<UsageDatePreset>('all')
   const [customFromDate, setCustomFromDate] = useState('')
   const [customToDate, setCustomToDate] = useState('')
@@ -150,34 +170,45 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 
   const [report, setReport] = useState<UsageReportResult | null>(null)
   const [knownEngineModels, setKnownEngineModels] = useState<EngineModelPair[]>([])
-  const [quotas, setQuotas] = useState<EngineQuotaSnapshot[]>([])
-  const [loading, setLoading] = useState(false)
+  const [quotas, setQuotas] = useState<EngineQuotaSnapshot[]>(() => INITIAL_ENGINE_QUOTAS)
+  const [reportLoading, setReportLoading] = useState(false)
+  const [quotaLoadingByEngine, setQuotaLoadingByEngine] = useState<Record<EngineId, boolean>>({
+    agy: false,
+    codex: false
+  })
   const [exporting, setExporting] = useState<UsageExportFormat | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const requestSeqRef = useRef(0)
-  const quotaSeqRef = useRef(0)
+  const quotaSeqByEngineRef = useRef<Record<EngineId, number>>({ agy: 0, codex: 0 })
   const quotasLoadedRef = useRef(false)
   const mountedRef = useRef(true)
   const exportInFlightRef = useRef(false)
   const hostSessionKeyRef = useRef(hostSessionKey)
   hostSessionKeyRef.current = hostSessionKey
 
+  const isAnyQuotaLoading = quotaLoadingByEngine.agy || quotaLoadingByEngine.codex
+  const loading = reportLoading || isAnyQuotaLoading
+
   useEffect(() => {
+    const quotaSeqByEngine = quotaSeqByEngineRef.current
     mountedRef.current = true
     return () => {
       mountedRef.current = false
       requestSeqRef.current += 1
-      quotaSeqRef.current += 1
+      quotaSeqByEngine.agy += 1
+      quotaSeqByEngine.codex += 1
     }
   }, [])
 
   // Reset filters, known engine/model list, and cached report/quotas when switching remote host
   useEffect(() => {
     requestSeqRef.current += 1
-    quotaSeqRef.current += 1
+    quotaSeqByEngineRef.current.agy += 1
+    quotaSeqByEngineRef.current.codex += 1
     quotasLoadedRef.current = false
+    setViewScope('ledger')
     setDatePreset('all')
     setCustomFromDate('')
     setCustomToDate('')
@@ -188,8 +219,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     setPage(1)
     setReport(null)
     setKnownEngineModels([])
-    setQuotas([])
-    setLoading(false)
+    setQuotas(INITIAL_ENGINE_QUOTAS)
+    setReportLoading(false)
+    setQuotaLoadingByEngine({ agy: false, codex: false })
     setNotice(null)
     setError(null)
   }, [hostSessionKey])
@@ -218,106 +250,181 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       engine: engine || null,
       model: model.trim() || null,
       granularity,
+      tzOffsetMinutes: new Date().getTimezoneOffset(),
       page,
       pageSize
     }
   }, [datePreset, customFromDate, customToDate, projectId, sessionId, engine, model, granularity, page, pageSize])
 
-  const loadQuotas = useCallback(async (forceRefresh = false) => {
-    const qSeq = ++quotaSeqRef.current
-    const hostKey = hostSessionKeyRef.current
-    try {
-      const nextQuotas = await transport.getEngineQuotas(
-        forceRefresh ? { forceRefresh: true } : undefined
-      )
-      if (!mountedRef.current || qSeq !== quotaSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+  const loadQuotas = useCallback(
+    async (forceRefresh = false, targetEngines?: EngineId[]) => {
+      const hostKey = hostSessionKeyRef.current
+      const enginesToFetch: EngineId[] =
+        targetEngines && targetEngines.length > 0 ? targetEngines : ['codex', 'agy']
+
+      // Remote mode: host enforces TTL cache and strips getEngineQuotas args, so issue a single call
+      if (caps.isRemote) {
+        const seqs: Record<EngineId, number> = {
+          agy: ++quotaSeqByEngineRef.current.agy,
+          codex: ++quotaSeqByEngineRef.current.codex
+        }
+        setQuotaLoadingByEngine({ agy: true, codex: true })
+        try {
+          const nextQuotas = await transport.getEngineQuotas()
+          if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+          quotasLoadedRef.current = true
+          setQuotas((prev) =>
+            (['agy', 'codex'] as const).map((eng) => {
+              if (seqs[eng] !== quotaSeqByEngineRef.current[eng]) {
+                return prev.find((q) => q.engine === eng) ?? createEmptyQuotaSnapshot(eng)
+              }
+              return (
+                nextQuotas.find((q) => q.engine === eng) ??
+                prev.find((q) => q.engine === eng) ??
+                createEmptyQuotaSnapshot(eng)
+              )
+            })
+          )
+        } catch {
+          // Quota probe failure is non-blocking; never break SQLite usage ledger rendering
+        } finally {
+          if (mountedRef.current && hostKey === hostSessionKeyRef.current) {
+            setQuotaLoadingByEngine((prev) => ({
+              agy: seqs.agy === quotaSeqByEngineRef.current.agy ? false : prev.agy,
+              codex: seqs.codex === quotaSeqByEngineRef.current.codex ? false : prev.codex
+            }))
+          }
+        }
         return
       }
-      quotasLoadedRef.current = true
-      setQuotas(nextQuotas)
-    } catch {
-      // Quota probe failure is non-blocking; never break SQLite usage ledger rendering
+
+      // Local mode: probe each engine independently so fast Codex (~1.5s) renders immediately
+      // without being blocked by slower AGY CLI (~6-10s) or canceled by ledger filter changes.
+      const tasks = enginesToFetch.map(async (targetEngine) => {
+        const seq = ++quotaSeqByEngineRef.current[targetEngine]
+        setQuotaLoadingByEngine((prev) => ({ ...prev, [targetEngine]: true }))
+        try {
+          const snapshots = await transport.getEngineQuotas({
+            forceRefresh,
+            engines: [targetEngine]
+          })
+          if (
+            !mountedRef.current ||
+            seq !== quotaSeqByEngineRef.current[targetEngine] ||
+            hostKey !== hostSessionKeyRef.current
+          ) {
+            return
+          }
+          const matched = snapshots.find((s) => s.engine === targetEngine)
+          if (matched) {
+            quotasLoadedRef.current = true
+            setQuotas((prev) =>
+              (['agy', 'codex'] as const).map((eng) =>
+                eng === targetEngine
+                  ? matched
+                  : prev.find((q) => q.engine === eng) ??
+                    snapshots.find((s) => s.engine === eng) ??
+                    createEmptyQuotaSnapshot(eng)
+              )
+            )
+          }
+        } catch {
+          // Quota probe failure is non-blocking; never break the sibling engine or SQLite ledger
+        } finally {
+          if (
+            mountedRef.current &&
+            seq === quotaSeqByEngineRef.current[targetEngine] &&
+            hostKey === hostSessionKeyRef.current
+          ) {
+            setQuotaLoadingByEngine((prev) => ({ ...prev, [targetEngine]: false }))
+          }
+        }
+      })
+
+      await Promise.allSettled([...tasks])
+    },
+    [caps.isRemote]
+  )
+
+  const loadReport = useCallback(async () => {
+    if (dateRangeError) {
+      requestSeqRef.current += 1
+      setReportLoading(false)
+      setError(dateRangeError)
+      return
     }
-  }, [])
+    const reqSeq = ++requestSeqRef.current
+    const hostKey = hostSessionKeyRef.current
+    setReportLoading(true)
+    setError(null)
+    try {
+      const nextReport = await transport.getUsageReport(activeQuery)
+      if (!mountedRef.current || reqSeq !== requestSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
+      const clampedPage = clampPageToTotal(page, pageSize, nextReport.totalRecordCount)
+      if (nextReport.totalRecordCount > 0 && page > clampedPage) {
+        setPage(clampedPage)
+        return
+      }
+      setReport(nextReport)
+      setKnownEngineModels((prev) => {
+        const merged = new Map<string, EngineModelPair>()
+        for (const item of prev) {
+          merged.set(`${item.engine}:${item.model}`, item)
+        }
+        for (const row of nextReport.byEngineModel) {
+          if (row.model) {
+            merged.set(`${row.engine}:${row.model}`, { engine: row.engine, model: row.model })
+          }
+        }
+        return [...merged.values()]
+      })
+    } catch (err) {
+      if (!mountedRef.current || reqSeq !== requestSeqRef.current || hostKey !== hostSessionKeyRef.current) {
+        return
+      }
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (mountedRef.current && reqSeq === requestSeqRef.current && hostKey === hostSessionKeyRef.current) {
+        setReportLoading(false)
+      }
+    }
+  }, [activeQuery, dateRangeError, page, pageSize])
 
   const loadData = useCallback(
     async (forceQuotaRefresh = false) => {
-      if (dateRangeError) {
-        requestSeqRef.current += 1
-        setLoading(false)
-        setError(dateRangeError)
-        return
-      }
-      const reqSeq = ++requestSeqRef.current
-      const hostKey = hostSessionKeyRef.current
-      setLoading(true)
-      setError(null)
-      const shouldFetchQuotas = forceQuotaRefresh || !quotasLoadedRef.current
-      try {
-        const [reportSettled, quotaSettled] = await Promise.allSettled([
-          transport.getUsageReport(activeQuery),
-          shouldFetchQuotas
-            ? transport.getEngineQuotas(forceQuotaRefresh ? { forceRefresh: true } : undefined)
-            : Promise.resolve(null)
-        ])
-        if (!mountedRef.current || reqSeq !== requestSeqRef.current || hostKey !== hostSessionKeyRef.current) {
-          return
-        }
-        if (quotaSettled.status === 'fulfilled' && quotaSettled.value !== null) {
-          quotasLoadedRef.current = true
-          setQuotas(quotaSettled.value)
-        }
-        if (reportSettled.status === 'rejected') {
-          const reason = reportSettled.reason
-          setError(reason instanceof Error ? reason.message : String(reason))
-          return
-        }
-        const nextReport = reportSettled.value
-        const clampedPage = clampPageToTotal(page, pageSize, nextReport.totalRecordCount)
-        if (nextReport.totalRecordCount > 0 && page > clampedPage) {
-          setPage(clampedPage)
-          return
-        }
-        setReport(nextReport)
-        setKnownEngineModels((prev) => {
-          const merged = new Map<string, EngineModelPair>()
-          for (const item of prev) {
-            merged.set(`${item.engine}:${item.model}`, item)
-          }
-          for (const row of nextReport.byEngineModel) {
-            if (row.model) {
-              merged.set(`${row.engine}:${row.model}`, { engine: row.engine, model: row.model })
-            }
-          }
-          return [...merged.values()]
-        })
-      } catch (err) {
-        if (!mountedRef.current || reqSeq !== requestSeqRef.current || hostKey !== hostSessionKeyRef.current) {
-          return
-        }
-        setError(err instanceof Error ? err.message : String(err))
-      } finally {
-        if (mountedRef.current && reqSeq === requestSeqRef.current && hostKey === hostSessionKeyRef.current) {
-          setLoading(false)
-        }
-      }
+      await Promise.allSettled([
+        loadReport(),
+        forceQuotaRefresh || !quotasLoadedRef.current
+          ? loadQuotas(forceQuotaRefresh)
+          : Promise.resolve()
+      ])
     },
-    [activeQuery, dateRangeError, page, pageSize]
+    [loadReport, loadQuotas]
   )
 
   useEffect(() => {
     if (!active) {
       requestSeqRef.current += 1
-      quotaSeqRef.current += 1
-      quotasLoadedRef.current = false
-      setLoading(false)
+      setReportLoading(false)
       return
     }
-    void loadData()
-  }, [active, loadData])
+    void loadReport()
+  }, [active, hostSessionKey, loadReport])
 
-  // Keep standalone quota helper available if needed without lint warning
-  void loadQuotas
+  useEffect(() => {
+    if (!active) {
+      quotaSeqByEngineRef.current.agy += 1
+      quotaSeqByEngineRef.current.codex += 1
+      quotasLoadedRef.current = false
+      setQuotaLoadingByEngine({ agy: false, codex: false })
+      return
+    }
+    // Always fetch fresh quotas on opening the Usage view in local mode so Codex / AGY windows
+    // never stall on the 3-minute background TTL cache; remote hosts still enforce TTL via guard.
+    void loadQuotas(!caps.isRemote)
+  }, [active, hostSessionKey, caps.isRemote, loadQuotas])
 
   const mergedEngineModels = useMemo<EngineModelPair[]>(() => {
     const merged = new Map<string, EngineModelPair>()
@@ -661,12 +768,15 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h3 className="settings-section-title">全局用量与配额账本</h3>
-              <span className="badge" title="SQLite usage_records 永久保留，不受 TTL 清理影响">
-                永久账本
+              <span
+                className="badge"
+                title="仅统计 Patchbay 内已结算回合（SQLite usage_records 永久保留，不受 TTL 清理影响）"
+              >
+                Patchbay 已结算账本
               </span>
             </div>
             <p className="settings-section-desc">
-              跨项目、跨引擎的累计 Token 消耗、缓存命中率与订阅配额窗口统计；单会话实时上下文占用位于输入框工具栏。
+              跨项目、跨引擎的 Patchbay 已结算累计 Token 消耗、缓存命中率与订阅配额窗口统计；单会话实时上下文占用位于输入框工具栏。
             </p>
           </div>
           {headerActions}
@@ -676,8 +786,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <BarChart3 size={15} style={{ color: 'var(--accent)' }} />
             <strong>多维 Token 账本与配额观测</strong>
-            <span className="badge" title="SQLite usage_records 永久保留，不受 TTL 清理影响">
-              永久账本
+            <span
+              className="badge"
+              title="仅统计 Patchbay 内已结算回合（SQLite usage_records 永久保留，不受 TTL 清理影响）"
+            >
+              Patchbay 已结算账本
             </span>
           </div>
           {headerActions}
@@ -685,6 +798,50 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       )}
 
       <div className={embedded ? 'usage-embedded-body' : 'modal-body usage-modal-body'}>
+          <div
+            className="usage-filter-bar"
+            style={{ justifyContent: 'space-between', marginBottom: 8 }}
+          >
+            <div className="usage-filter-group" role="tablist" aria-label="统计视图来源切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewScope === 'ledger'}
+                className={viewScope === 'ledger' ? 'primary' : ''}
+                onClick={() => setViewScope('ledger')}
+              >
+                Patchbay 已结算账本
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewScope === 'local-global'}
+                className={viewScope === 'local-global' ? 'primary' : ''}
+                title="独立只读扫描本机 Antigravity CLI / Desktop 与 Codex CLI 全部日志（不与 Patchbay 账本混算）"
+                onClick={() => setViewScope('local-global')}
+              >
+                本机全局来源（只读）
+              </button>
+            </div>
+            {viewScope === 'local-global' && (
+              <div className="usage-filter-group">
+                <button
+                  type="button"
+                  className="ghost usage-unit-toggle"
+                  onClick={() =>
+                    setTokenUnitMode((prev) => (prev === 'compact' ? 'exact' : 'compact'))
+                  }
+                >
+                  {tokenUnitMode === 'compact' ? '单位：自动 (k/M/B)' : '单位：精确数值'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {viewScope === 'local-global' ? (
+            <LocalGlobalUsagePanel active={active} tokenUnitMode={tokenUnitMode} />
+          ) : (
+            <>
           {/* Filter Toolbar */}
           <div className="usage-filter-bar">
             <div className="usage-filter-group">
@@ -875,6 +1032,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           <div className="usage-quota-grid">
             {quotas.map((snap) => {
               const rl = snap.rateLimit
+              const cardRefreshing = quotaLoadingByEngine[snap.engine]
               const lowWatermark = isQuotaLowWatermark(rl)
               const spendReached =
                 rl?.spendControlReached === true ||
@@ -906,6 +1064,20 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                       ) : (
                         rl?.limitId && <span className="badge">{rl.limitId}</span>
                       )}
+                      <button
+                        type="button"
+                        className="icon-btn usage-quota-refresh-btn"
+                        disabled={cardRefreshing}
+                        title={
+                          cardRefreshing
+                            ? `正在刷新 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 配额...`
+                            : `刷新 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 配额`
+                        }
+                        aria-label={`刷新 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 配额`}
+                        onClick={() => void loadQuotas(true, [snap.engine])}
+                      >
+                        <RefreshCw size={12} className={cardRefreshing ? 'spin' : undefined} />
+                      </button>
                     </div>
                   </div>
                   {rl ? (
@@ -980,13 +1152,18 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                       )}
                       <div className="usage-quota-meta">
                         最近更新：{formatTimestampShort(snap.updatedAt)}
+                        {cardRefreshing ? ' · 正在刷新…' : ''}
                       </div>
                     </div>
                   ) : (
                     <div className="usage-quota-empty">
-                      {snap.engine === 'agy'
-                        ? '暂未获取到 AGY 配额（点击「刷新」重试，或确认本机已登录 agy CLI）'
-                        : '暂未获取到 Codex 配额（点击「刷新」重试，或确认本机已登录 codex CLI）'}
+                      {cardRefreshing
+                        ? snap.engine === 'agy'
+                          ? '正在读取 AGY 配额…'
+                          : '正在读取 Codex 配额…'
+                        : snap.engine === 'agy'
+                          ? '暂未获取到 AGY 配额（点击「刷新」重试，或确认本机已登录 agy CLI）'
+                          : '暂未获取到 Codex 配额（点击「刷新」重试，或确认本机已登录 codex CLI）'}
                     </div>
                   )}
                 </div>
@@ -1042,6 +1219,66 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               </div>
             </div>
           </div>
+
+          {report?.inFlightTurns && report.inFlightTurns.length > 0 && (
+            <div
+              className="usage-section-card"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--accent) 40%, var(--border))',
+                padding: '10px 12px'
+              }}
+            >
+              <div className="section-title" style={{ marginBottom: 6 }}>
+                <span>进行中回合（未结算 · {report.inFlightTurns.length}）</span>
+                <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                  仅展示实时观测，结算后自动计入上方永久账本（不重复累加）
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {report.inFlightTurns.map((item) => (
+                  <div
+                    key={item.operationId}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 12,
+                      color: 'var(--text-1)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span className={`badge ${item.engine}`}>
+                        {item.engine === 'agy' ? 'AGY' : 'CODEX'}
+                      </span>
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}
+                        title={`${item.projectName} · ${item.sessionTitle}`}
+                      >
+                        [{item.projectName}] {item.sessionTitle}
+                      </span>
+                      {item.model && (
+                        <span className="badge" style={{ fontSize: 10 }}>
+                          {item.model}
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, flexShrink: 0 }}>
+                      {item.usage && item.usage.totalTokens > 0
+                        ? `已确认 ${formatDisplayTokens(item.usage.totalTokens)} tok`
+                        : item.contextUsed !== null
+                          ? `上下文 ${formatContextUsageCell(item.contextUsed, item.contextWindow)}（待结算）`
+                          : '运行中（待回合结算）'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 6-Item Token Breakdown */}
           <div className="usage-section-card">
@@ -1612,6 +1849,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               )}
             </div>
           </div>
+            </>
+          )}
         </div>
     </>
   )

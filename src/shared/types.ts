@@ -915,8 +915,25 @@ export interface UsageAnalyticsQuery {
   engine?: EngineId | null
   model?: string | null
   granularity?: UsageTimeGranularity
+  /** Client timezone offset in minutes (same sign as Date#getTimezoneOffset: UTC+8 => -480). */
+  tzOffsetMinutes?: number | null
   page?: number
   pageSize?: number
+}
+
+export interface InFlightUsageItem {
+  operationId: string
+  sessionId: string
+  sessionTitle: string
+  projectId: string
+  projectName: string
+  engine: EngineId
+  model: string | null
+  startedAt: number
+  /** Confirmed billable delta accumulated so far (null when engine only reports at turn end, e.g. agy). */
+  usage: UnifiedUsage | null
+  contextUsed: number | null
+  contextWindow: number | null
 }
 
 export interface UsageTotals {
@@ -942,6 +959,7 @@ export interface UsageSessionBreakdown extends UsageTotals {
   projectId: string
   engine: EngineId
   model: string | null
+  distinctModelCount?: number
   lastUsedAt: number
 }
 
@@ -964,10 +982,49 @@ export interface UsageReportResult {
   trend: UsageTrendBucket[]
   records: UsageRecord[]
   totalRecordCount: number
+  /** Active in-flight turns shown separately from settled SQLite ledger totals (never summed together). */
+  inFlightTurns?: InFlightUsageItem[]
+}
+
+export type LocalUsageSourceId = 'agy-cli' | 'agy-desktop' | 'codex-cli'
+
+export interface LocalGlobalUsageQuery {
+  fromTs?: number | null
+  toTs?: number | null
+  sources?: LocalUsageSourceId[]
+  granularity?: UsageTimeGranularity
+  tzOffsetMinutes?: number | null
+  forceRescan?: boolean
+}
+
+export interface LocalGlobalUsageSourceSummary {
+  sourceId: LocalUsageSourceId
+  label: string
+  engine: EngineId
+  available: boolean
+  rootPath: string
+  sessionCount: number
+  eventCount: number
+  deduplicatedCount: number
+  skippedFiles: number
+  totals: UsageTotals
+}
+
+export interface LocalGlobalUsageResult {
+  query: LocalGlobalUsageQuery
+  scannedAt: number
+  durationMs: number
+  totals: UsageTotals
+  deduplicatedEvents: number
+  sources: LocalGlobalUsageSourceSummary[]
+  byModel: UsageEngineModelBreakdown[]
+  trend: UsageTrendBucket[]
 }
 
 export interface EngineQuotaQueryOptions {
   forceRefresh?: boolean
+  /** Optional subset of engines to probe; defaults to all engines (`['agy', 'codex']`). */
+  engines?: EngineId[]
 }
 
 export interface EngineQuotaSnapshot {

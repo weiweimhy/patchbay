@@ -1,19 +1,20 @@
 import crypto from 'node:crypto'
-import { asRecord, toNonEmptyString, toNum } from '@shared/runtimeGuards'
+import { asRecord, toNonEmptyString } from '@shared/runtimeGuards'
 import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
   TOOL_ARGS_CORE_MAX_CHARS,
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
-import type {
-  AgentQuestionItem,
-  AgentStepItem,
-  ModelOption,
-  RateLimitInfo,
-  ToolAutoReviewInfo,
-  ToolMutationScope,
-  UnifiedMode
+import {
+  hasBillableUsage,
+  type AgentQuestionItem,
+  type AgentStepItem,
+  type ModelOption,
+  type RateLimitInfo,
+  type ToolAutoReviewInfo,
+  type ToolMutationScope,
+  type UnifiedMode
 } from '@shared/events'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { classifyAgyToolCall, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
@@ -657,11 +658,18 @@ export class AgyAcpAdapter implements IAgentAdapter {
         )
       )
 
-      const usage = normalizeAgyUsage(
+      const normalizedUsage = normalizeAgyUsage(
         res.usage,
         runtime.latestContextUsed,
         runtime.latestContextWindow
       )
+      const usage = normalizedUsage
+        ? {
+            ...normalizedUsage,
+            turnId,
+            ...(hasBillableUsage(normalizedUsage) ? { completeness: 'exact' as const } : {})
+          }
+        : undefined
 
       if (usage) {
         callbacks.onEvent(params.sessionId, { type: 'usage.updated', usage })
@@ -822,14 +830,31 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
     const startGen = this.closedGenerations.get(sessionId) ?? 0
     try {
-      await runtime.client.request(
-        'session/prompt',
-        {
-          sessionId: runtime.externalSessionId,
-          prompt: [{ type: 'text', text: `/compact ${checkpointMarkdown.slice(0, 600)}` }]
-        },
-        60_000
+      const compactRes = asRecord(
+        await runtime.client.request(
+          'session/prompt',
+          {
+            sessionId: runtime.externalSessionId,
+            prompt: [{ type: 'text', text: `/compact ${checkpointMarkdown.slice(0, 600)}` }]
+          },
+          60_000
+        )
       )
+      const compactUsage = normalizeAgyUsage(
+        compactRes.usage,
+        runtime.latestContextUsed,
+        runtime.latestContextWindow
+      )
+      if (hasBillableUsage(compactUsage)) {
+        callbacks.onEvent(sessionId, {
+          type: 'usage.updated',
+          usage: {
+            ...compactUsage,
+            completeness: 'exact',
+            scope: 'compact'
+          }
+        })
+      }
       return { method: 'agy:/compact' }
     } catch (err) {
       // R2-07: Never respawn a continuation child process if the session was closed/deleted or adapter disposed
@@ -1290,24 +1315,31 @@ export class AgyAcpAdapter implements IAgentAdapter {
         break
       }
       case 'usage_update': {
-        const used = toNum(update.used)
-        const size = toNum(update.size)
-        if (used > 0) runtime.latestContextUsed = used
-        if (size > 0) runtime.latestContextWindow = size
-        runtime.callbacks.onEvent(runtime.sessionId, {
-          type: 'usage.updated',
-          usage: {
-            engine: 'agy',
-            inputTokens: 0,
-            outputTokens: 0,
-            cachedReadTokens: 0,
-            cachedWriteTokens: 0,
-            reasoningTokens: 0,
-            totalTokens: used,
-            contextUsed: runtime.latestContextUsed,
-            contextWindow: runtime.latestContextWindow
-          }
-        })
+        const rawUsed = update.used
+        const rawSize = update.size
+        const hasValidUsed =
+          typeof rawUsed === 'number' && Number.isFinite(rawUsed) && rawUsed >= 0
+        const hasValidSize =
+          typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0
+        if (hasValidUsed) runtime.latestContextUsed = Math.floor(rawUsed)
+        if (hasValidSize) runtime.latestContextWindow = Math.floor(rawSize)
+        if (hasValidUsed || hasValidSize) {
+          runtime.callbacks.onEvent(runtime.sessionId, {
+            type: 'usage.updated',
+            usage: {
+              engine: 'agy',
+              contextOnly: true,
+              inputTokens: 0,
+              outputTokens: 0,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 0,
+              contextUsed: runtime.latestContextUsed,
+              contextWindow: runtime.latestContextWindow
+            }
+          })
+        }
         break
       }
       case 'available_commands_update': {

@@ -1277,10 +1277,34 @@ export function createChatStore(deps: ChatStoreDeps) {
               event.usage,
               state.turnStartedAtBySession[sessionId]
             )
+            const prevLive = state.liveUsageBySession[sessionId]
+            const nextLiveUsage: UnifiedUsage = event.usage.contextOnly && prevLive && !prevLive.contextOnly
+              ? {
+                  ...prevLive,
+                  contextUsed:
+                    event.usage.contextUsed !== undefined
+                      ? event.usage.contextUsed
+                      : prevLive.contextUsed,
+                  contextWindow:
+                    event.usage.contextWindow !== undefined
+                      ? event.usage.contextWindow
+                      : prevLive.contextWindow
+                }
+              : {
+                  ...event.usage,
+                  contextUsed:
+                    event.usage.contextUsed !== undefined
+                      ? event.usage.contextUsed
+                      : prevLive?.contextUsed,
+                  contextWindow:
+                    event.usage.contextWindow !== undefined
+                      ? event.usage.contextWindow
+                      : prevLive?.contextWindow
+                }
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
-              liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: event.usage },
+              liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: nextLiveUsage },
               liveSpeedBySession:
                 updatedLiveSpeed !== state.liveSpeedBySession[sessionId]
                   ? { ...state.liveSpeedBySession, [sessionId]: updatedLiveSpeed }

@@ -57,7 +57,12 @@ export function evaluateAutoCompact(
     }
   }
 
-  const used = usage.contextUsed ?? usage.totalTokens
+  // Auto-compact MUST evaluate only trusted single-turn context occupancy (`contextUsed`),
+  // NEVER cumulative multi-step billing `totalTokens` (which can be 5x-50x larger than the window).
+  const used =
+    typeof usage.contextUsed === 'number' && Number.isFinite(usage.contextUsed)
+      ? usage.contextUsed
+      : null
   if (!used || used <= 0) {
     return {
       shouldCompact: false,

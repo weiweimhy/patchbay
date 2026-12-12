@@ -28,6 +28,7 @@ import {
   formatContextWindow,
   formatPercent,
   formatQuotaWindowPercentages,
+  formatRawQuotaUsedPercent,
   formatResetCountdown,
   formatResetTime,
   formatTokenCompact,
@@ -379,13 +380,14 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
       }> = []
       const pushWin = (key: string, win: RateLimitWindow | undefined) => {
         if (!win) return
-        const { usedPct, remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+        const { remainingPct } = formatQuotaWindowPercentages(win.usedPercent)
+        const rawUsedPct = formatRawQuotaUsedPercent(win.usedPercent)
         const tone = evaluateQuotaWindowTone(win.usedPercent, hasSpendControlAlert)
         list.push({
           key,
           label: formatCompactQuotaWindowLabel(win.windowDurationMins),
           remainingPct,
-          usedPct,
+          usedPct: rawUsedPct,
           tone,
           resetsAt: win.resetsAt,
           countdown: formatResetCountdown(win.resetsAt, effectiveNow)

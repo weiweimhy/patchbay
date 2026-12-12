@@ -38,6 +38,7 @@ interface SessionBreakdownRow extends TotalsAggRow {
   project_id: string
   engine: EngineId
   model: string | null
+  distinct_model_count: number
   last_used_at: number
 }
 
@@ -70,6 +71,7 @@ interface NormalizedUsageQuery {
   engine: EngineId | null
   model: string | null
   granularity: UsageTimeGranularity
+  tzOffsetMinutes: number | null
   page: number
   pageSize: number
 }
@@ -82,8 +84,45 @@ export function computeCacheHitRate(inputTokens: number, cachedReadTokens: numbe
 
 export function resolveTrendBucket(
   timestampMs: number,
-  granularity: UsageTimeGranularity
+  granularity: UsageTimeGranularity,
+  tzOffsetMinutes?: number | null
 ): { bucketKey: string; bucketStartTs: number } {
+  const hasExplicitTz =
+    typeof tzOffsetMinutes === 'number' &&
+    Number.isFinite(tzOffsetMinutes) &&
+    Math.abs(tzOffsetMinutes) <= 840
+
+  if (hasExplicitTz) {
+    const offsetMs = Math.round(tzOffsetMinutes) * 60_000
+    // Shift UTC clock by -offsetMs so UTC getters reflect the requested client timezone
+    const shifted = new Date(timestampMs - offsetMs)
+    const y = shifted.getUTCFullYear()
+    const m = shifted.getUTCMonth()
+    const day = shifted.getUTCDate()
+    const shiftedMidnightUtcMs = Date.UTC(y, m, day, 0, 0, 0, 0)
+
+    if (granularity === 'day') {
+      return {
+        bucketKey: `${y}-${pad2(m + 1)}-${pad2(day)}`,
+        bucketStartTs: shiftedMidnightUtcMs + offsetMs
+      }
+    }
+
+    const dayIdx = (new Date(shiftedMidnightUtcMs).getUTCDay() + 6) % 7 // Mon=0 .. Sun=6
+    const mondayUtcMs = Date.UTC(y, m, day - dayIdx, 0, 0, 0, 0)
+    const thursday = new Date(mondayUtcMs + 3 * 86_400_000)
+    const isoYear = thursday.getUTCFullYear()
+    const jan4UtcMs = Date.UTC(isoYear, 0, 4, 0, 0, 0, 0)
+    const jan4DayIdx = (new Date(jan4UtcMs).getUTCDay() + 6) % 7
+    const week1MondayUtcMs = Date.UTC(isoYear, 0, 4 - jan4DayIdx, 0, 0, 0, 0)
+    const weekNum = Math.round((mondayUtcMs - week1MondayUtcMs) / 604_800_000) + 1
+
+    return {
+      bucketKey: `${isoYear}-W${pad2(weekNum)}`,
+      bucketStartTs: mondayUtcMs + offsetMs
+    }
+  }
+
   const d = new Date(timestampMs)
   const localMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0)
 
@@ -181,6 +220,12 @@ function normalizeQuery(query?: UsageAnalyticsQuery): NormalizedUsageQuery {
   const model =
     typeof query?.model === 'string' && query.model.trim() ? query.model.trim() : null
   const granularity: UsageTimeGranularity = query?.granularity === 'week' ? 'week' : 'day'
+  const tzOffsetMinutes =
+    typeof query?.tzOffsetMinutes === 'number' &&
+    Number.isFinite(query.tzOffsetMinutes) &&
+    Math.abs(query.tzOffsetMinutes) <= 840
+      ? Math.round(query.tzOffsetMinutes)
+      : null
   const rawPage = typeof query?.page === 'number' && Number.isFinite(query.page) ? query.page : 1
   const rawPageSize =
     typeof query?.pageSize === 'number' && Number.isFinite(query.pageSize) ? query.pageSize : 50
@@ -193,6 +238,7 @@ function normalizeQuery(query?: UsageAnalyticsQuery): NormalizedUsageQuery {
     engine,
     model,
     granularity,
+    tzOffsetMinutes,
     page: Math.max(1, Math.floor(rawPage)),
     pageSize: Math.min(200, Math.max(1, Math.floor(rawPageSize)))
   }
@@ -302,7 +348,8 @@ export class UsageAnalyticsService {
            MAX(s.title) AS session_title,
            MAX(u.project_id) AS project_id,
            MAX(u.engine) AS engine,
-           COALESCE(MAX(s.model), MAX(u.model)) AS model,
+           COALESCE(MAX(u.model), MAX(s.model)) AS model,
+           COUNT(DISTINCT NULLIF(TRIM(u.model), '')) AS distinct_model_count,
            MAX(u.created_at) AS last_used_at,
            ${TOTALS_SELECT_SQL}
          FROM usage_records u
@@ -313,15 +360,23 @@ export class UsageAnalyticsService {
       )
       .all(...params) as SessionBreakdownRow[]
 
-    const bySession: UsageSessionBreakdown[] = sessionRows.map((row) => ({
-      ...mapTotals(row),
-      sessionId: row.session_id,
-      sessionTitle: row.session_title?.trim() || `已删除会话 (${row.session_id.slice(0, 8)})`,
-      projectId: row.project_id,
-      engine: row.engine,
-      model: row.model,
-      lastUsedAt: row.last_used_at
-    }))
+    const bySession: UsageSessionBreakdown[] = sessionRows.map((row) => {
+      const distinctCount = Number(row.distinct_model_count ?? 0)
+      const displayModel =
+        distinctCount > 1 && row.model
+          ? `${row.model} (+${distinctCount - 1})`
+          : row.model
+      return {
+        ...mapTotals(row),
+        sessionId: row.session_id,
+        sessionTitle: row.session_title?.trim() || `已删除会话 (${row.session_id.slice(0, 8)})`,
+        projectId: row.project_id,
+        engine: row.engine,
+        model: displayModel,
+        ...(distinctCount > 0 ? { distinctModelCount: distinctCount } : {}),
+        lastUsedAt: row.last_used_at
+      }
+    })
 
     const engineModelRows = this.db
       .prepare(
@@ -362,7 +417,11 @@ export class UsageAnalyticsService {
       )
       .all(...params) as TrendSourceRow[]
 
-    const trend = this.buildTrendBuckets(trendRows, normalized.granularity)
+    const trend = this.buildTrendBuckets(
+      trendRows,
+      normalized.granularity,
+      normalized.tzOffsetMinutes
+    )
 
     const offset = (normalized.page - 1) * normalized.pageSize
     const recordRows = this.db
@@ -496,7 +555,8 @@ export class UsageAnalyticsService {
 
   private buildTrendBuckets(
     rows: TrendSourceRow[],
-    granularity: UsageTimeGranularity
+    granularity: UsageTimeGranularity,
+    tzOffsetMinutes?: number | null
   ): UsageTrendBucket[] {
     const map = new Map<
       string,
@@ -516,7 +576,11 @@ export class UsageAnalyticsService {
     >()
 
     for (const row of rows) {
-      const { bucketKey, bucketStartTs } = resolveTrendBucket(row.created_at, granularity)
+      const { bucketKey, bucketStartTs } = resolveTrendBucket(
+        row.created_at,
+        granularity,
+        tzOffsetMinutes
+      )
       let acc = map.get(bucketKey)
       if (!acc) {
         acc = {
