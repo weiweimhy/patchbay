@@ -790,7 +790,7 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
     expect(composerSrc).toContain('SpeedMiniSparkBars')
     expect(composerSrc).toContain('ComposerSpeedPopover')
     expect(composerSrc).toContain('const showTokenSpeedCap = Boolean(hasConversation)')
-    expect(composerSrc).toContain('const showContextCap = !showTokenSpeedCap && Boolean(hostContext || project)')
+    expect(composerSrc).toContain('const showContextCap = !showTokenSpeedCap')
     expect(composerSrc).toContain('data-cap-mode={showTokenSpeedCap ? \'speed\' : \'context\'}')
     expect(chatPaneSrc).toContain('hasConversation={hasConversation}')
     expect(chatPaneSrc).toContain('tokenSpeedSource={composerTokenSpeedSource}')
