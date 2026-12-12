@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { BarChart3, Bell, BellOff, Monitor, Radio, Settings } from 'lucide-react'
+import { decodeTruthyIdSig, encodeTruthyIdSig } from '@shared/runtimeGuards'
 import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
@@ -33,7 +34,8 @@ export const StatusBar: React.FC = () => {
   const [togglingDnd, setTogglingDnd] = useState(false)
 
   const caps = useRemoteCapabilities()
-  const sendingBySession = useChatStore((s) => s.sendingBySession)
+  const runningSessionSig = useChatStore((s) => encodeTruthyIdSig(s.sendingBySession))
+  const sendingBySession = useMemo(() => decodeTruthyIdSig(runningSessionSig), [runningSessionSig])
   const profiles = useRemoteHostStore((s) => s.profiles)
   const activeProfileId = useRemoteHostStore((s) => s.activeProfileId)
   const connectionState = useRemoteHostStore((s) => s.connectionState)

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
   Square,
   X
 } from 'lucide-react'
+import { encodeTruthyIdSig } from '@shared/runtimeGuards'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import type { ChatMessage, PendingApproval, SessionLineage } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
@@ -31,12 +32,13 @@ import { useSideChatStore } from '../utils/sideChatStore'
 import { AgentQuestionDock } from './AgentQuestionDock'
 import { AgentStepsCard } from './AgentStepsCard'
 import { ChatSelectionToolbar } from './ChatSelectionToolbar'
-import { HandoffDrawer } from './HandoffDrawer'
 import { HomeStage } from './HomeStage'
 import { PromptComposer } from './PromptComposer'
-import { SideChatDrawer } from './SideChatDrawer'
-import { SwitchEngineModal } from './SwitchEngineModal'
 import { TurnMinimapRail } from './TurnMinimapRail'
+
+const HandoffDrawer = lazy(() => import('./HandoffDrawer').then((m) => ({ default: m.HandoffDrawer })))
+const SideChatDrawer = lazy(() => import('./SideChatDrawer').then((m) => ({ default: m.SideChatDrawer })))
+const SwitchEngineModal = lazy(() => import('./SwitchEngineModal').then((m) => ({ default: m.SwitchEngineModal })))
 import { type ApprovalRowCardProps } from './chat/ApprovalRowCard'
 import { ChatApprovalBanner } from './chat/ChatApprovalBanner'
 import { ChatEmptyState } from './chat/ChatEmptyState'
@@ -109,11 +111,12 @@ export const ChatPane: React.FC = () => {
     usageSummary,
     liveUsage,
     activeApprovalsFromStore,
-    sendingBySession,
+    runningSessionSig,
+    isSending,
     turnStartedAt,
     lastCompletedSpeed,
     isResuming,
-    compactingBySession,
+    isCompacting,
     isContextCompactedStale,
     sessionError,
     recoverableError,
@@ -125,11 +128,12 @@ export const ChatPane: React.FC = () => {
       usageSummary: activeSessionId ? s.usageSummaryBySession[activeSessionId] : undefined,
       liveUsage: activeSessionId ? s.liveUsageBySession[activeSessionId] : undefined,
       activeApprovalsFromStore: activeSessionId ? s.approvalsBySession[activeSessionId] : undefined,
-      sendingBySession: s.sendingBySession,
+      runningSessionSig: encodeTruthyIdSig(s.sendingBySession),
+      isSending: activeSessionId ? Boolean(s.sendingBySession[activeSessionId]) : false,
       turnStartedAt: activeSessionId ? s.turnStartedAtBySession[activeSessionId] : undefined,
       lastCompletedSpeed: activeSessionId ? s.lastTurnSpeedBySession[activeSessionId] ?? null : null,
       isResuming: activeSessionId ? Boolean(s.resumingBySession[activeSessionId]) : false,
-      compactingBySession: s.compactingBySession,
+      isCompacting: activeSessionId ? Boolean(s.compactingBySession[activeSessionId]) : false,
       isContextCompactedStale: activeSessionId
         ? Boolean(s.compactedContextStaleBySession[activeSessionId])
         : false,
@@ -163,6 +167,9 @@ export const ChatPane: React.FC = () => {
     )
   const isLocalElectron = hasLocalIpcBridge()
   const openHandoffDrawer = useHandoffStore((s) => s.openHandoffDrawer)
+  const isHandoffDrawerOpen = useHandoffStore((s) =>
+    Boolean(s.drawerHandoff || s.drawerTarget || s.drawerLoading || s.drawerError)
+  )
 
   const sideChatThread = useSideChatStore((s) =>
     activeSessionId ? s.byMainSession[activeSessionId] : undefined
@@ -171,7 +178,9 @@ export const ChatPane: React.FC = () => {
   const sideChatOpen = Boolean(sideChatThread?.open)
   const boundSideSessionId = sideChatThread?.sideSessionId ?? null
   const boundSideBaseCount = sideChatThread?.baseMessageCount ?? 0
-  const sideChatIsSending = boundSideSessionId ? Boolean(sendingBySession[boundSideSessionId]) : false
+  const sideChatIsSending = useChatStore((s) =>
+    boundSideSessionId ? Boolean(s.sendingBySession[boundSideSessionId]) : false
+  )
   const boundSideMessageLength = useChatStore((s) =>
     boundSideSessionId ? s.messagesBySession[boundSideSessionId]?.length ?? 0 : 0
   )
@@ -198,6 +207,12 @@ export const ChatPane: React.FC = () => {
   const [tagsOpen, setTagsOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [switchModalOpen, setSwitchModalOpen] = useState(false)
+  const [hasOpenedSideChat, setHasOpenedSideChat] = useState(sideChatOpen)
+  const [hasOpenedHandoff, setHasOpenedHandoff] = useState(isHandoffDrawerOpen)
+  useEffect(() => {
+    if (sideChatOpen) setHasOpenedSideChat(true)
+    if (isHandoffDrawerOpen) setHasOpenedHandoff(true)
+  }, [sideChatOpen, isHandoffDrawerOpen])
   const [focusSignal, setFocusSignal] = useState(0)
   const [sessionHydratedForId, setSessionHydratedForId] = useState<string | null>(null)
   const [chatNotice, setChatNotice] = useState<ChatNoticeState | null>(null)
@@ -255,8 +270,6 @@ export const ChatPane: React.FC = () => {
 
   const messages = activeMessagesFromStore ?? EMPTY_CHAT_MESSAGES
   const approvals = activeApprovalsFromStore ?? EMPTY_PENDING_APPROVALS
-  const isSending = activeSessionId ? Boolean(sendingBySession[activeSessionId]) : false
-  const isCompacting = activeSessionId ? Boolean(compactingBySession[activeSessionId]) : false
   const defaultExpandThinking = settings?.chatBehavior?.defaultExpandThinking === true
   const defaultExpandTools = settings?.chatBehavior?.defaultExpandTools === true
   const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
@@ -277,8 +290,7 @@ export const ChatPane: React.FC = () => {
     contextUsed,
     contextWindow,
     isContextCompactedStale,
-    sendingBySession,
-    compactingBySession,
+    runningSessionSig,
     isSending,
     isCompacting,
     caps,
@@ -1576,6 +1588,8 @@ export const ChatPane: React.FC = () => {
         </div>
 
         {/* Docked / Responsive Side Chat Drawer */}
+        {hasOpenedSideChat && (
+          <Suspense fallback={null}>
         <SideChatDrawer
           key={activeSession.id}
           mainSession={activeSession}
@@ -1586,6 +1600,8 @@ export const ChatPane: React.FC = () => {
           onMarkdownDragStart={streamingRender.handleChatDragStart}
           onMarkdownContextMenu={streamingRender.handleMarkdownContextMenu}
         />
+          </Suspense>
+        )}
 
         {/* Compact Toggleable Activity List Popover */}
         <ChatSubagentPanel
@@ -1596,24 +1612,19 @@ export const ChatPane: React.FC = () => {
         />
       </div>
 
-      {/* Single Unified Handoff Preview Drawer */}
-      <HandoffDrawer
-        onMarkdownLinkClick={streamingRender.handleHandoffMarkdownClick}
-        onMarkdownContextMenu={(e) =>
-          void streamingRender.handleMarkdownContextMenu(e, { closeHandoffOnWorkspace: true })
-        }
-      />
-
-      {/* Bidirectional Engine Switch Modal (P2.2) */}
-      <SwitchEngineModal
-        open={switchModalOpen}
-        session={activeSession}
-        targetEngineModels={msgActions.targetEngineModels}
-        onClose={() => setSwitchModalOpen(false)}
-        onSwitched={msgActions.handleEngineSwitched}
-        onMarkdownLinkClick={streamingRender.handleMarkdownClick}
-        onMarkdownContextMenu={streamingRender.handleMarkdownContextMenu}
-      />
+      {hasOpenedHandoff && (
+        <Suspense fallback={null}>
+          <HandoffDrawer
+            onMarkdownLinkClick={streamingRender.handleHandoffMarkdownClick}
+            onMarkdownContextMenu={(e) => void streamingRender.handleMarkdownContextMenu(e, { closeHandoffOnWorkspace: true })}
+          />
+        </Suspense>
+      )}
+      {switchModalOpen && (
+        <Suspense fallback={null}>
+          <SwitchEngineModal open={switchModalOpen} session={activeSession} targetEngineModels={msgActions.targetEngineModels} onClose={() => setSwitchModalOpen(false)} onSwitched={msgActions.handleEngineSwitched} onMarkdownLinkClick={streamingRender.handleMarkdownClick} onMarkdownContextMenu={streamingRender.handleMarkdownContextMenu} />
+        </Suspense>
+      )}
 
       {/* Sent Message Image Attachment Lightbox Preview */}
       <ChatImageLightbox

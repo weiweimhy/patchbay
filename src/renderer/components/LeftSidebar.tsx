@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Search
 } from 'lucide-react'
+import { decodeTruthyIdSig, encodeTruthyIdSig } from '@shared/runtimeGuards'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { Project, Session } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
@@ -75,8 +76,17 @@ export const LeftSidebar: React.FC = () => {
   const actions = useMemo(() => useWorkspaceStore.getState(), [])
 
   const caps = useRemoteCapabilities()
-  const sendingBySession = useChatStore((s) => s.sendingBySession)
-  const pendingQuestionBySession = useChatStore((s) => s.pendingQuestionBySession)
+  const runningSessionSig = useChatStore((s) => encodeTruthyIdSig(s.sendingBySession))
+  const pendingQuestionSig = useChatStore((s) =>
+    Object.keys(s.pendingQuestionBySession)
+      .filter((k) => Boolean(s.pendingQuestionBySession[k]))
+      .join('\0')
+  )
+  const sendingBySession = useMemo(() => decodeTruthyIdSig(runningSessionSig), [runningSessionSig])
+  const pendingQuestionBySession = useMemo(
+    () => decodeTruthyIdSig(pendingQuestionSig),
+    [pendingQuestionSig]
+  )
 
   const sidebarRef = useRef<HTMLElement | null>(null)
   const addMenuRef = useRef<HTMLDivElement | null>(null)

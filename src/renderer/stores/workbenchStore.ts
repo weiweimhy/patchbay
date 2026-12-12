@@ -379,6 +379,9 @@ export function createWorkbenchStore(
   const fileHistorySeqByProject = new Map<string, number>()
   const vcsRefreshSeqByProject = new Map<string, number>()
   const docOpenSeqByProject = new Map<string, number>()
+  const dirLoadSeqByKey = new Map<string, number>()
+  const treeRefreshSeqByProject = new Map<string, number>()
+  const previewSeqByKey = new Map<string, number>()
   const sessionDiffSeqBySession = new Map<string, number>()
   const sessionDiffInFlightBySession = new Map<string, Promise<FileDiffSummary[]>>()
   const ensureTerminalInFlightByProject = new Map<string, Promise<TerminalTabInfo | null>>()
@@ -391,6 +394,12 @@ export function createWorkbenchStore(
   const bumpDocOpenSeq = (projectId: string): number => {
     const next = (docOpenSeqByProject.get(projectId) ?? 0) + 1
     docOpenSeqByProject.set(projectId, next)
+    return next
+  }
+  const bumpPreviewSeq = (projectId: string, relPath: string): number => {
+    const key = `${projectId}\0${relPath}`
+    const next = (previewSeqByKey.get(key) ?? 0) + 1
+    previewSeqByKey.set(key, next)
     return next
   }
 
@@ -681,6 +690,9 @@ export function createWorkbenchStore(
         fileHistorySeqByProject.clear()
         vcsRefreshSeqByProject.clear()
         docOpenSeqByProject.clear()
+        dirLoadSeqByKey.clear()
+        treeRefreshSeqByProject.clear()
+        previewSeqByKey.clear()
         sessionDiffSeqBySession.clear()
         sessionDiffInFlightBySession.clear()
         ensureTerminalInFlightByProject.clear()
@@ -846,6 +858,9 @@ export function createWorkbenchStore(
 
       async loadDirectory(projectId, relDir = '') {
         const gen = storeGeneration
+        const dirKey = `${projectId}\0${relDir}`
+        const seq = (dirLoadSeqByKey.get(dirKey) ?? 0) + 1
+        dirLoadSeqByKey.set(dirKey, seq)
         updateProjectState(projectId, (prev) => {
           const nextErrors = { ...prev.dirErrors }
           delete nextErrors[relDir]
@@ -857,7 +872,7 @@ export function createWorkbenchStore(
         })
         try {
           const entries = await deps.listDirectory(projectId, relDir)
-          if (gen !== storeGeneration) return
+          if (gen !== storeGeneration || dirLoadSeqByKey.get(dirKey) !== seq) return
           updateProjectState(projectId, (prev) => {
             const nextLoading = { ...prev.loadingDirs }
             delete nextLoading[relDir]
@@ -871,7 +886,7 @@ export function createWorkbenchStore(
             }
           })
         } catch (err) {
-          if (gen !== storeGeneration) return
+          if (gen !== storeGeneration || dirLoadSeqByKey.get(dirKey) !== seq) return
           const message = err instanceof Error ? err.message : String(err)
           updateProjectState(projectId, (prev) => {
             const nextLoading = { ...prev.loadingDirs }
@@ -888,6 +903,8 @@ export function createWorkbenchStore(
 
       async refreshDirectoryTree(projectId) {
         const gen = storeGeneration
+        const treeSeq = (treeRefreshSeqByProject.get(projectId) ?? 0) + 1
+        treeRefreshSeqByProject.set(projectId, treeSeq)
         const current = get().ensureProject(projectId)
         const expandedKeys = Object.keys(current.expandedDirs)
           .filter((dir) => Boolean(current.expandedDirs[dir]) && dir !== '')
@@ -900,7 +917,7 @@ export function createWorkbenchStore(
             entries: await deps.listDirectory(projectId, dir)
           }))
         )
-        if (gen !== storeGeneration) return
+        if (gen !== storeGeneration || treeRefreshSeqByProject.get(projectId) !== treeSeq) return
 
         updateProjectState(projectId, (prev) => {
           const nextTreeByDir: Record<string, FileTreeEntry[]> = { ...prev.treeByDir }
@@ -1080,8 +1097,15 @@ export function createWorkbenchStore(
       async openFilePreview(projectId, relPath, opts) {
         const gen = storeGeneration
         const openSeq = bumpDocOpenSeq(projectId)
+        const previewSeq = bumpPreviewSeq(projectId, relPath)
         const content = await deps.readProjectFile(projectId, relPath)
-        if (gen !== storeGeneration || docOpenSeqByProject.get(projectId) !== openSeq) return
+        if (
+          gen !== storeGeneration ||
+          docOpenSeqByProject.get(projectId) !== openSeq ||
+          previewSeqByKey.get(`${projectId}\0${relPath}`) !== previewSeq
+        ) {
+          return
+        }
         const tabId = `preview:${relPath}`
         const fileName = relPath.split('/').pop() || relPath
         const hasLineTarget = opts?.startLine !== undefined && opts.startLine > 0
@@ -1190,6 +1214,8 @@ export function createWorkbenchStore(
 
       async refreshFilePreview(projectId, relPath, opts) {
         const gen = storeGeneration
+        const previewKey = `${projectId}\0${relPath}`
+        const previewSeq = bumpPreviewSeq(projectId, relPath)
         const isExternal =
           opts?.isExternal === true ||
           Boolean(
@@ -1204,7 +1230,7 @@ export function createWorkbenchStore(
                 throw new Error('当前环境不支持读取工作区外本地文件')
               })()
           : await deps.readProjectFile(projectId, relPath)
-        if (gen !== storeGeneration) return
+        if (gen !== storeGeneration || previewSeqByKey.get(previewKey) !== previewSeq) return
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedPreviewPaths(prev)
           pinned.add(relPath)
@@ -1232,6 +1258,8 @@ export function createWorkbenchStore(
         if (state.fileContentByPath[tab.relPath]) return
 
         const relPath = tab.relPath
+        const previewKey = `${projectId}\0${relPath}`
+        const previewSeq = bumpPreviewSeq(projectId, relPath)
         const content = tab.isExternal
           ? typeof deps.readExternalFile === 'function'
             ? await deps.readExternalFile(relPath)
@@ -1239,7 +1267,7 @@ export function createWorkbenchStore(
                 throw new Error('当前环境不支持读取工作区外本地文件')
               })()
           : await deps.readProjectFile(projectId, relPath)
-        if (gen !== storeGeneration) return
+        if (gen !== storeGeneration || previewSeqByKey.get(previewKey) !== previewSeq) return
         updateProjectState(projectId, (prev) => {
           if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedPreviewPaths(prev)

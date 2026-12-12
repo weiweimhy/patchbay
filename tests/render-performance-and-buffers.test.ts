@@ -6,6 +6,7 @@ import {
   TOOL_ARGS_CORE_MAX_CHARS, TOOL_OUTPUT_CORE_MAX_CHARS
 } from '@core/utils/OutputRingBuffer'
 import type { FileContentResult, FileDiffView, FileTreeEntry, VcsFileDiff } from '@shared/types'
+import { addBoundedSetEntry, setBoundedMapEntry } from '@shared/runtimeGuards'
 import {
   lruEvictOverflow, lruPut, lruRemove, lruTouch, makeCommitDiffViewKey, makeDiffViewKey
 } from '@renderer/utils/diffTabLru'
@@ -90,7 +91,10 @@ const commitFile: VcsFileDiff = {
 const project = 'project'
 const baseline = { source: 'session' as const, sessionId: 'original-session' }
 
-async function makeWorkbench() {
+async function makeWorkbench(overrides?: {
+  listDirectory?: (projectId: string, relDir?: string) => Promise<FileTreeEntry[]>
+  readProjectFile?: (projectId: string, relPath: string) => Promise<FileContentResult>
+}) {
   // Load the real Web TS project at runtime; the Node composite project excludes its IPC/DOM layer.
   const storeModule = '@renderer/stores/workbenchStore'
   const { createWorkbenchStore } = await import(storeModule)
@@ -100,15 +104,20 @@ async function makeWorkbench() {
     diskSha256: '', lineEnding: 'LF', hunks: [], externalConflict: false, canUndo: true, diskMtimeMs: null
   }))
   const getVcsCommitDiff = vi.fn(async () => [{ ...commitFile, relPath: 'other.ts' }, commitFile])
-  const readProjectFile = vi.fn(async (_project: string, relPath: string): Promise<FileContentResult> => ({
-    relPath, absPath: relPath, content: `file: ${relPath}`, encoding: 'utf8', lineEnding: 'LF',
-    isBinary: false, truncated: false, lineCount: 1, mtimeMs: 0
-  }))
-  const store = createWorkbenchStore({ getFileDiff, getVcsCommitDiff, readProjectFile }, {
+  const listDirectory = overrides?.listDirectory
+    ? vi.fn(overrides.listDirectory)
+    : vi.fn(async (): Promise<FileTreeEntry[]> => [])
+  const readProjectFile = overrides?.readProjectFile
+    ? vi.fn(overrides.readProjectFile)
+    : vi.fn(async (_project: string, relPath: string): Promise<FileContentResult> => ({
+        relPath, absPath: relPath, content: `file: ${relPath}`, encoding: 'utf8', lineEnding: 'LF',
+        isBinary: false, truncated: false, lineCount: 1, mtimeMs: 0
+      }))
+  const store = createWorkbenchStore({ getFileDiff, getVcsCommitDiff, readProjectFile, listDirectory }, {
     maxDiffCacheEntries: 5, maxPreviewCacheEntries: 8
   })
   return { actions: store.getState(), state: () => store.getState().byProject[project],
-    getFileDiff, getVcsCommitDiff, readProjectFile }
+    getFileDiff, getVcsCommitDiff, readProjectFile, listDirectory }
 }
 
 describe('workbench LRU', () => {
@@ -198,6 +207,67 @@ describe('workbench LRU', () => {
     expect(readProjectFile).toHaveBeenLastCalledWith(project, 'first')
     expect(state().fileContentByPath.first).toEqual(first)
     expect(Object.keys(state().fileContentByPath)).toHaveLength(8)
+  })
+
+  it('ignores stale out-of-order loadDirectory and refreshFilePreview responses', async () => {
+    let resolveSlowDir!: (entries: FileTreeEntry[]) => void
+    let dirCall = 0
+    let resolveSlowFile!: (res: FileContentResult) => void
+    let fileCall = 0
+
+    const { actions, state } = await makeWorkbench({
+      listDirectory: () => {
+        dirCall += 1
+        if (dirCall === 1) {
+          return new Promise<FileTreeEntry[]>((resolve) => {
+            resolveSlowDir = resolve
+          })
+        }
+        return Promise.resolve([{ name: 'fresh.ts', relPath: 'fresh.ts', isDirectory: false, size: 12, mtimeMs: 2 }])
+      },
+      readProjectFile: (_proj, relPath) => {
+        fileCall += 1
+        if (fileCall === 1) {
+          return new Promise<FileContentResult>((resolve) => {
+            resolveSlowFile = resolve
+          })
+        }
+        return Promise.resolve({
+          relPath, absPath: relPath, content: 'fresh-content', encoding: 'utf8',
+          lineEnding: 'LF', isBinary: false, truncated: false, lineCount: 1, mtimeMs: 2
+        })
+      }
+    })
+
+    const slowDirPromise = actions.loadDirectory(project, '')
+    await actions.loadDirectory(project, '')
+    resolveSlowDir([{ name: 'stale.ts', relPath: 'stale.ts', isDirectory: false, size: 12, mtimeMs: 1 }])
+    await slowDirPromise
+    expect(state().treeByDir['']).toEqual([{ name: 'fresh.ts', relPath: 'fresh.ts', isDirectory: false, size: 12, mtimeMs: 2 }])
+
+    const slowPreviewPromise = actions.refreshFilePreview(project, 'a.ts', { force: true })
+    await actions.refreshFilePreview(project, 'a.ts', { force: true })
+    resolveSlowFile({
+      relPath: 'a.ts', absPath: 'a.ts', content: 'stale-content', encoding: 'utf8',
+      lineEnding: 'LF', isBinary: false, truncated: false, lineCount: 1, mtimeMs: 1
+    })
+    await slowPreviewPromise
+    expect(state().fileContentByPath['a.ts']?.content).toBe('fresh-content')
+  })
+
+  it('bounds runtime Map and Set caches with oldest-entry eviction', () => {
+    const cache = new Map<string, number>()
+    setBoundedMapEntry(cache, 'a', 1, 2)
+    setBoundedMapEntry(cache, 'b', 2, 2)
+    setBoundedMapEntry(cache, 'a', 10, 2) // refresh existing moves to newest without evicting b
+    setBoundedMapEntry(cache, 'c', 3, 2) // evicts oldest b
+    expect([...cache.entries()]).toEqual([['a', 10], ['c', 3]])
+
+    const seen = new Set<string>()
+    addBoundedSetEntry(seen, 'x', 2)
+    addBoundedSetEntry(seen, 'y', 2)
+    addBoundedSetEntry(seen, 'z', 2)
+    expect([...seen]).toEqual(['y', 'z'])
   })
 })
 

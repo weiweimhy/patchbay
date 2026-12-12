@@ -666,9 +666,11 @@ describe('R1.F2b: RV-067 chatStore eviction/LRU & attachmentPreviewCache byte ca
     await store.getState().loadSession('s2')
     await store.getState().loadSession('s3')
 
-    // s2 (oldest inactive) is evicted; busy s1 and newest s3 remain
+    // s2 (oldest inactive) is evicted along with sibling per-session maps; busy s1 and newest s3 remain
     expect(store.getState().messagesBySession.s1).toHaveLength(1)
     expect(store.getState().messagesBySession.s2).toBeUndefined()
+    expect(store.getState().modelsBySession.s2).toBeUndefined()
+    expect(store.getState().usageSummaryBySession.s2).toBeUndefined()
     expect(store.getState().messagesBySession.s3).toHaveLength(1)
 
     // evictSessions / pruneSessions clean all per-session state maps

@@ -135,6 +135,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   private ws: WebSocketLike | null = null
   private disposed = false
   private manualDisconnect = false
+  private fatalAuthRejected = false
   private hasAuthenticatedOnce = false
   private readonly cursorEpochs = new Map<string, string>()
   private previousEpochId: string | null = null
@@ -297,6 +298,7 @@ export class WebSocketTransport implements IPatchbayTransport {
       )
     }
     this.manualDisconnect = false
+    this.fatalAuthRejected = false
     if (!this.readyPromise) {
       this.readyPromise = new Promise<WsConnectionState>((resolve, reject) => {
         this.resolveReady = resolve
@@ -508,7 +510,14 @@ export class WebSocketTransport implements IPatchbayTransport {
   // ---------------- Socket Lifecycle ----------------
 
   private openSocket(): void {
-    if (this.disposed || this.manualDisconnect || this.state.status === 'revoked') return
+    if (
+      this.disposed ||
+      this.manualDisconnect ||
+      this.state.status === 'revoked' ||
+      this.fatalAuthRejected
+    ) {
+      return
+    }
     this.stopHeartbeat()
 
     const prevSocket = this.ws
@@ -596,7 +605,7 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.stopHeartbeat()
 
     const isRevoked = this.state.status === 'revoked' || code === 4003
-    const isFatalAuth = this.state.status === 'error' && (code === 4001 || code === 4008)
+    const isFatalAuth = this.fatalAuthRejected || this.state.status === 'error'
 
     if (isRevoked) {
       const revokedReason = this.state.revokedReason ?? (reason || '设备已被主机吊销')
@@ -739,10 +748,15 @@ export class WebSocketTransport implements IPatchbayTransport {
       case 'auth.err': {
         const isRevoked = frame.code === 'REVOKED'
         const isFatal = frame.code === 'INVALID_TOKEN' || isRevoked
+        if (isFatal) {
+          this.fatalAuthRejected = true
+          this.clearReconnectTimer()
+        }
         this.updateState({
           status: isRevoked ? 'revoked' : isFatal ? 'error' : 'reconnecting',
           lastError: frame.message,
-          revokedReason: isRevoked ? frame.message : null
+          revokedReason: isRevoked ? frame.message : null,
+          ...(isFatal ? { nextRetryAt: null } : {})
         })
         if (isFatal) {
           this.settleReadyReject(new WebSocketRpcError(frame.code, frame.message))

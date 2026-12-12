@@ -364,44 +364,6 @@ export function createChatStore(deps: ChatStoreDeps) {
     messageVersions.set(sessionId, (messageVersions.get(sessionId) ?? 0) + 1)
   }
 
-  const touchMessageLru = (
-    messagesBySession: Record<string, ChatMessage[]>,
-    sessionId: string,
-    state: Pick<
-      ChatState,
-      | 'sendingBySession'
-      | 'streamingBySession'
-      | 'compactingBySession'
-      | 'resumingBySession'
-      | 'approvalsBySession'
-    >
-  ): Record<string, ChatMessage[]> => {
-    messageCacheOrder.delete(sessionId)
-    messageCacheOrder.add(sessionId)
-    if (messageCacheOrder.size <= maxCachedMessageSessions) {
-      return messagesBySession
-    }
-    let trimmed: Record<string, ChatMessage[]> | null = null
-    for (const candidateId of [...messageCacheOrder]) {
-      if (messageCacheOrder.size <= maxCachedMessageSessions) break
-      if (candidateId === sessionId) continue
-      const isBusy = Boolean(
-        state.sendingBySession[candidateId] ||
-          state.streamingBySession[candidateId] ||
-          state.compactingBySession[candidateId] ||
-          state.resumingBySession[candidateId] ||
-          (state.approvalsBySession[candidateId]?.length ?? 0) > 0
-      )
-      if (isBusy) continue
-      messageCacheOrder.delete(candidateId)
-      if (candidateId in (trimmed ?? messagesBySession)) {
-        if (!trimmed) trimmed = { ...messagesBySession }
-        delete trimmed[candidateId]
-      }
-    }
-    return trimmed ?? messagesBySession
-  }
-
   const removeSessionKeys = <T,>(
     record: Record<string, T>,
     toRemove: ReadonlySet<string>
@@ -416,6 +378,130 @@ export function createChatStore(deps: ChatStoreDeps) {
       }
     }
     return changed ? next : record
+  }
+
+  const clearModuleSessionTracking = (toRemove: ReadonlySet<string>): void => {
+    for (const id of toRemove) {
+      epochs.delete(id)
+      snapshotVersions.delete(id)
+      approvalVersions.delete(id)
+      messageVersions.delete(id)
+      loadSeqBySession.delete(id)
+      messageCacheOrder.delete(id)
+      localSendErrorBySession.delete(id)
+      toolTimingBySession.delete(id)
+    }
+  }
+
+  const stripSessionsFromMapFields = (
+    source: {
+      messagesBySession: ChatState['messagesBySession']
+      streamingBySession: ChatState['streamingBySession']
+      usageSummaryBySession: ChatState['usageSummaryBySession']
+      liveUsageBySession: ChatState['liveUsageBySession']
+      modelsBySession: ChatState['modelsBySession']
+      rateLimitBySession: ChatState['rateLimitBySession']
+      approvalsBySession: ChatState['approvalsBySession']
+      pendingQuestionBySession: ChatState['pendingQuestionBySession']
+      backgroundTasksBySession: ChatState['backgroundTasksBySession']
+      lastSeqBySession: ChatState['lastSeqBySession']
+      sendingBySession: ChatState['sendingBySession']
+      turnStartedAtBySession: ChatState['turnStartedAtBySession']
+      liveSpeedBySession: ChatState['liveSpeedBySession']
+      lastTurnSpeedBySession: ChatState['lastTurnSpeedBySession']
+      resumingBySession: ChatState['resumingBySession']
+      compactingBySession: ChatState['compactingBySession']
+      compactedContextStaleBySession: ChatState['compactedContextStaleBySession']
+      compactErrorBySession: ChatState['compactErrorBySession']
+      errorBySession: ChatState['errorBySession']
+      recoverableErrorBySession: ChatState['recoverableErrorBySession']
+      stalledBySession: ChatState['stalledBySession']
+      supportsSteerBySession: ChatState['supportsSteerBySession']
+      serviceTierBySession: ChatState['serviceTierBySession']
+      reasoningSummaryBySession: ChatState['reasoningSummaryBySession']
+    },
+    toRemove: ReadonlySet<string>
+  ) => ({
+    messagesBySession: removeSessionKeys(source.messagesBySession, toRemove),
+    streamingBySession: removeSessionKeys(source.streamingBySession, toRemove),
+    usageSummaryBySession: removeSessionKeys(source.usageSummaryBySession, toRemove),
+    liveUsageBySession: removeSessionKeys(source.liveUsageBySession, toRemove),
+    modelsBySession: removeSessionKeys(source.modelsBySession, toRemove),
+    rateLimitBySession: removeSessionKeys(source.rateLimitBySession, toRemove),
+    approvalsBySession: removeSessionKeys(source.approvalsBySession, toRemove),
+    pendingQuestionBySession: removeSessionKeys(source.pendingQuestionBySession, toRemove),
+    backgroundTasksBySession: removeSessionKeys(source.backgroundTasksBySession, toRemove),
+    lastSeqBySession: removeSessionKeys(source.lastSeqBySession, toRemove),
+    sendingBySession: removeSessionKeys(source.sendingBySession, toRemove),
+    turnStartedAtBySession: removeSessionKeys(source.turnStartedAtBySession, toRemove),
+    liveSpeedBySession: removeSessionKeys(source.liveSpeedBySession, toRemove),
+    lastTurnSpeedBySession: removeSessionKeys(source.lastTurnSpeedBySession, toRemove),
+    resumingBySession: removeSessionKeys(source.resumingBySession, toRemove),
+    compactingBySession: removeSessionKeys(source.compactingBySession, toRemove),
+    compactedContextStaleBySession: removeSessionKeys(
+      source.compactedContextStaleBySession,
+      toRemove
+    ),
+    compactErrorBySession: removeSessionKeys(source.compactErrorBySession, toRemove),
+    errorBySession: removeSessionKeys(source.errorBySession, toRemove),
+    recoverableErrorBySession: removeSessionKeys(source.recoverableErrorBySession, toRemove),
+    stalledBySession: removeSessionKeys(source.stalledBySession, toRemove),
+    supportsSteerBySession: removeSessionKeys(source.supportsSteerBySession, toRemove),
+    serviceTierBySession: removeSessionKeys(source.serviceTierBySession, toRemove),
+    reasoningSummaryBySession: removeSessionKeys(source.reasoningSummaryBySession, toRemove)
+  })
+
+  const touchMessageLruAndCollectEvictions = (
+    sessionId: string,
+    state: Pick<
+      ChatState,
+      | 'sendingBySession'
+      | 'streamingBySession'
+      | 'compactingBySession'
+      | 'resumingBySession'
+      | 'approvalsBySession'
+    >
+  ): Set<string> | null => {
+    messageCacheOrder.delete(sessionId)
+    messageCacheOrder.add(sessionId)
+    if (messageCacheOrder.size <= maxCachedMessageSessions) {
+      return null
+    }
+    const evicted = new Set<string>()
+    for (const candidateId of [...messageCacheOrder]) {
+      if (messageCacheOrder.size <= maxCachedMessageSessions) break
+      if (candidateId === sessionId) continue
+      const isBusy = Boolean(
+        state.sendingBySession[candidateId] ||
+          state.streamingBySession[candidateId] ||
+          state.compactingBySession[candidateId] ||
+          state.resumingBySession[candidateId] ||
+          (state.approvalsBySession[candidateId]?.length ?? 0) > 0
+      )
+      if (isBusy) continue
+      messageCacheOrder.delete(candidateId)
+      evicted.add(candidateId)
+    }
+    if (evicted.size === 0) return null
+    clearModuleSessionTracking(evicted)
+    return evicted
+  }
+
+  const withMessageLruEviction = (
+    baseState: ChatState,
+    sessionId: string,
+    nextMessagesMap: Record<string, ChatMessage[]>,
+    patch: Partial<ChatState>
+  ): Partial<ChatState> => {
+    const mergedState = { ...baseState, ...patch, messagesBySession: nextMessagesMap }
+    const evicted = touchMessageLruAndCollectEvictions(sessionId, mergedState)
+    if (!evicted) {
+      return { ...patch, messagesBySession: nextMessagesMap }
+    }
+    return {
+      ...patch,
+      ...stripSessionsFromMapFields(mergedState, evicted)
+    }
   }
   return create<ChatState>((set, get) => ({
     messagesBySession: {},
@@ -472,45 +558,8 @@ export function createChatStore(deps: ChatStoreDeps) {
         if (id) toRemove.add(id)
       }
       if (toRemove.size === 0) return
-      for (const id of toRemove) {
-        epochs.delete(id)
-        snapshotVersions.delete(id)
-        approvalVersions.delete(id)
-        messageVersions.delete(id)
-        loadSeqBySession.delete(id)
-        messageCacheOrder.delete(id)
-        localSendErrorBySession.delete(id)
-        toolTimingBySession.delete(id)
-      }
-      set((state) => ({
-        messagesBySession: removeSessionKeys(state.messagesBySession, toRemove),
-        streamingBySession: removeSessionKeys(state.streamingBySession, toRemove),
-        usageSummaryBySession: removeSessionKeys(state.usageSummaryBySession, toRemove),
-        liveUsageBySession: removeSessionKeys(state.liveUsageBySession, toRemove),
-        modelsBySession: removeSessionKeys(state.modelsBySession, toRemove),
-        rateLimitBySession: removeSessionKeys(state.rateLimitBySession, toRemove),
-        approvalsBySession: removeSessionKeys(state.approvalsBySession, toRemove),
-        pendingQuestionBySession: removeSessionKeys(state.pendingQuestionBySession, toRemove),
-        backgroundTasksBySession: removeSessionKeys(state.backgroundTasksBySession, toRemove),
-        lastSeqBySession: removeSessionKeys(state.lastSeqBySession, toRemove),
-        sendingBySession: removeSessionKeys(state.sendingBySession, toRemove),
-        turnStartedAtBySession: removeSessionKeys(state.turnStartedAtBySession, toRemove),
-        liveSpeedBySession: removeSessionKeys(state.liveSpeedBySession, toRemove),
-        lastTurnSpeedBySession: removeSessionKeys(state.lastTurnSpeedBySession, toRemove),
-        resumingBySession: removeSessionKeys(state.resumingBySession, toRemove),
-        compactingBySession: removeSessionKeys(state.compactingBySession, toRemove),
-        compactedContextStaleBySession: removeSessionKeys(
-          state.compactedContextStaleBySession,
-          toRemove
-        ),
-        compactErrorBySession: removeSessionKeys(state.compactErrorBySession, toRemove),
-        errorBySession: removeSessionKeys(state.errorBySession, toRemove),
-        recoverableErrorBySession: removeSessionKeys(state.recoverableErrorBySession, toRemove),
-        stalledBySession: removeSessionKeys(state.stalledBySession, toRemove),
-        supportsSteerBySession: removeSessionKeys(state.supportsSteerBySession, toRemove),
-        serviceTierBySession: removeSessionKeys(state.serviceTierBySession, toRemove),
-        reasoningSummaryBySession: removeSessionKeys(state.reasoningSummaryBySession, toRemove)
-      }))
+      clearModuleSessionTracking(toRemove)
+      set((state) => stripSessionsFromMapFields(state, toRemove))
     },
 
     pruneSessions(validSessionIds) {
@@ -672,13 +721,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         const nextMessages = state.sendingBySession[sessionId]
           ? mergeUnpersistedOptimisticMessages(state.messagesBySession[sessionId] ?? [], messages)
           : messages
-        const nextMessagesBySession = messagesStale
-          ? state.messagesBySession
-          : touchMessageLru(
-              { ...state.messagesBySession, [sessionId]: nextMessages },
-              sessionId,
-              state
-            )
+        const activeMessages = messagesStale ? state.messagesBySession[sessionId] : nextMessages
         const nextErrorBySession = recoverableError
           ? {
               ...state.errorBySession,
@@ -691,7 +734,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.pendingQuestionBySession,
           sessionId,
           computeSessionPendingQuestion(
-            nextMessagesBySession[sessionId],
+            activeMessages,
             state.streamingBySession[sessionId],
             Boolean(state.sendingBySession[sessionId])
           )
@@ -701,13 +744,12 @@ export function createChatStore(deps: ChatStoreDeps) {
           sessionId,
           recomputeSessionBackgroundTasks(
             sessionId,
-            nextMessagesBySession[sessionId],
+            activeMessages,
             state.streamingBySession[sessionId],
             Boolean(state.sendingBySession[sessionId])
           )
         )
-        return {
-          messagesBySession: nextMessagesBySession,
+        const patch: Partial<ChatState> = {
           pendingQuestionBySession: nextPendingQuestionBySession,
           backgroundTasksBySession: nextBackgroundTasksBySession,
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
@@ -757,6 +799,14 @@ export function createChatStore(deps: ChatStoreDeps) {
             : {}),
           errorBySession: nextErrorBySession
         }
+        return messagesStale
+          ? { ...patch, messagesBySession: state.messagesBySession }
+          : withMessageLruEviction(
+              state,
+              sessionId,
+              { ...state.messagesBySession, [sessionId]: nextMessages },
+              patch
+            )
       })
     },
 
@@ -777,11 +827,6 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.errorBySession[sessionId] != null
             ? { ...state.errorBySession, [sessionId]: null }
             : state.errorBySession
-        const nextMessagesBySession = touchMessageLru(
-          { ...state.messagesBySession, [sessionId]: messages },
-          sessionId,
-          state
-        )
         const isLiveStreamingTurn =
           status === 'running' ||
           status === 'waiting-approval' ||
@@ -789,83 +834,87 @@ export function createChatStore(deps: ChatStoreDeps) {
         const nextPendingQuestionBySession = updatePendingQuestionMap(
           state.pendingQuestionBySession,
           sessionId,
-          computeSessionPendingQuestion(nextMessagesBySession[sessionId], undefined, isLiveStreamingTurn)
+          computeSessionPendingQuestion(messages, undefined, isLiveStreamingTurn)
         )
         const nextBackgroundTasksBySession = updateBackgroundTasksMap(
           state.backgroundTasksBySession,
           sessionId,
           recomputeSessionBackgroundTasks(
             sessionId,
-            nextMessagesBySession[sessionId],
+            messages,
             undefined,
             isLiveStreamingTurn
           )
         )
-        return {
-          sendingBySession: { ...state.sendingBySession, [sessionId]: isLiveStreamingTurn },
-          pendingQuestionBySession: nextPendingQuestionBySession,
-          backgroundTasksBySession: nextBackgroundTasksBySession,
-          compactingBySession: { ...state.compactingBySession, [sessionId]: false },
-          turnStartedAtBySession: {
-            ...state.turnStartedAtBySession,
-            [sessionId]: isLiveStreamingTurn
-              ? state.turnStartedAtBySession[sessionId] ?? Date.now()
-              : undefined
-          },
-          lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
-          messagesBySession: nextMessagesBySession,
-          modelsBySession: runtime
-            ? { ...state.modelsBySession, [sessionId]: runtime.models }
-            : state.modelsBySession,
-          rateLimitBySession: runtime
-            ? { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit }
-            : state.rateLimitBySession,
-          approvalsBySession: runtime
-            ? { ...state.approvalsBySession, [sessionId]: runtime.pendingApprovals }
-            : state.approvalsBySession,
-          recoverableErrorBySession: {
-            ...state.recoverableErrorBySession,
-            [sessionId]: recoverableError
-          },
-          stalledBySession: {
-            ...state.stalledBySession,
-            [sessionId]:
-              (status === 'running' || status === 'waiting-approval') && runtime.stalledSince != null
-                ? {
-                    stalledSince: runtime.stalledSince,
-                    lastActivityLabel: runtime.lastActivityLabel ?? null,
-                    activeToolCount: runtime.activeToolCount ?? 0
+        return withMessageLruEviction(
+          state,
+          sessionId,
+          { ...state.messagesBySession, [sessionId]: messages },
+          {
+            sendingBySession: { ...state.sendingBySession, [sessionId]: isLiveStreamingTurn },
+            pendingQuestionBySession: nextPendingQuestionBySession,
+            backgroundTasksBySession: nextBackgroundTasksBySession,
+            compactingBySession: { ...state.compactingBySession, [sessionId]: false },
+            turnStartedAtBySession: {
+              ...state.turnStartedAtBySession,
+              [sessionId]: isLiveStreamingTurn
+                ? state.turnStartedAtBySession[sessionId] ?? Date.now()
+                : undefined
+            },
+            lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
+            modelsBySession: runtime
+              ? { ...state.modelsBySession, [sessionId]: runtime.models }
+              : state.modelsBySession,
+            rateLimitBySession: runtime
+              ? { ...state.rateLimitBySession, [sessionId]: runtime.rateLimit }
+              : state.rateLimitBySession,
+            approvalsBySession: runtime
+              ? { ...state.approvalsBySession, [sessionId]: runtime.pendingApprovals }
+              : state.approvalsBySession,
+            recoverableErrorBySession: {
+              ...state.recoverableErrorBySession,
+              [sessionId]: recoverableError
+            },
+            stalledBySession: {
+              ...state.stalledBySession,
+              [sessionId]:
+                (status === 'running' || status === 'waiting-approval') && runtime.stalledSince != null
+                  ? {
+                      stalledSince: runtime.stalledSince,
+                      lastActivityLabel: runtime.lastActivityLabel ?? null,
+                      activeToolCount: runtime.activeToolCount ?? 0
+                    }
+                  : null
+            },
+            ...(runtime.supportsSteer !== undefined
+              ? {
+                  supportsSteerBySession: {
+                    ...state.supportsSteerBySession,
+                    [sessionId]: runtime.supportsSteer
                   }
-                : null
-          },
-          ...(runtime.supportsSteer !== undefined
-            ? {
-                supportsSteerBySession: {
-                  ...state.supportsSteerBySession,
-                  [sessionId]: runtime.supportsSteer
                 }
-              }
-            : {}),
-          ...(runtime.serviceTier !== undefined
-            ? {
-                serviceTierBySession: {
-                  ...state.serviceTierBySession,
-                  [sessionId]: runtime.serviceTier
+              : {}),
+            ...(runtime.serviceTier !== undefined
+              ? {
+                  serviceTierBySession: {
+                    ...state.serviceTierBySession,
+                    [sessionId]: runtime.serviceTier
+                  }
                 }
-              }
-            : {}),
-          ...(runtime.reasoningSummary !== undefined
-            ? {
-                reasoningSummaryBySession: {
-                  ...state.reasoningSummaryBySession,
-                  [sessionId]: runtime.reasoningSummary
+              : {}),
+            ...(runtime.reasoningSummary !== undefined
+              ? {
+                  reasoningSummaryBySession: {
+                    ...state.reasoningSummaryBySession,
+                    [sessionId]: runtime.reasoningSummary
+                  }
                 }
-              }
-            : {}),
-          errorBySession: nextErrorBySession,
-          streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
-          liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined }
-        }
+              : {}),
+            errorBySession: nextErrorBySession,
+            streamingBySession: { ...state.streamingBySession, [sessionId]: undefined },
+            liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined }
+          }
+        )
       })
     },
 
@@ -1035,26 +1084,26 @@ export function createChatStore(deps: ChatStoreDeps) {
                 }
               : state.streamingBySession[sessionId]
 
-            return {
-              lastSeqBySession: nextLastSeq,
-              ...clearStallIfNeeded,
-              messagesBySession: touchMessageLru(
-                {
-                  ...state.messagesBySession,
-                  [sessionId]: nextMessages
-                },
-                sessionId,
-                state
-              ),
-              ...(hasPartialAssistant
-                ? {
-                    streamingBySession: {
-                      ...state.streamingBySession,
-                      [sessionId]: nextStreamState
+            return withMessageLruEviction(
+              state,
+              sessionId,
+              {
+                ...state.messagesBySession,
+                [sessionId]: nextMessages
+              },
+              {
+                lastSeqBySession: nextLastSeq,
+                ...clearStallIfNeeded,
+                ...(hasPartialAssistant
+                  ? {
+                      streamingBySession: {
+                        ...state.streamingBySession,
+                        [sessionId]: nextStreamState
+                      }
                     }
-                  }
-                : {})
-            }
+                  : {})
+              }
+            )
           }
           case 'text.delta': {
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
@@ -1523,34 +1572,34 @@ export function createChatStore(deps: ChatStoreDeps) {
             true
           )
         )
-        return {
-          messagesBySession: touchMessageLru(
-            {
-              ...state.messagesBySession,
-              [input.sessionId]: nextMessagesForSession
-            },
-            input.sessionId,
-            state
-          ),
-          pendingQuestionBySession: nextPendingQuestionBySession,
-          backgroundTasksBySession: nextBackgroundTasksBySession,
-          sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
-          turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: sentAt },
-          liveSpeedBySession: {
-            ...state.liveSpeedBySession,
-            [input.sessionId]: createLiveTokenSpeedSample(sentAt)
+        return withMessageLruEviction(
+          state,
+          input.sessionId,
+          {
+            ...state.messagesBySession,
+            [input.sessionId]: nextMessagesForSession
           },
-          ...(rewindFromMessageId
-            ? {
-                liveUsageBySession: { ...state.liveUsageBySession, [input.sessionId]: undefined },
-                approvalsBySession: { ...state.approvalsBySession, [input.sessionId]: [] },
-                streamingBySession: { ...state.streamingBySession, [input.sessionId]: undefined }
-              }
-            : {}),
-          errorBySession: { ...state.errorBySession, [input.sessionId]: null },
-          recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null },
-          stalledBySession: { ...state.stalledBySession, [input.sessionId]: null }
-        }
+          {
+            pendingQuestionBySession: nextPendingQuestionBySession,
+            backgroundTasksBySession: nextBackgroundTasksBySession,
+            sendingBySession: { ...state.sendingBySession, [input.sessionId]: true },
+            turnStartedAtBySession: { ...state.turnStartedAtBySession, [input.sessionId]: sentAt },
+            liveSpeedBySession: {
+              ...state.liveSpeedBySession,
+              [input.sessionId]: createLiveTokenSpeedSample(sentAt)
+            },
+            ...(rewindFromMessageId
+              ? {
+                  liveUsageBySession: { ...state.liveUsageBySession, [input.sessionId]: undefined },
+                  approvalsBySession: { ...state.approvalsBySession, [input.sessionId]: [] },
+                  streamingBySession: { ...state.streamingBySession, [input.sessionId]: undefined }
+                }
+              : {}),
+            errorBySession: { ...state.errorBySession, [input.sessionId]: null },
+            recoverableErrorBySession: { ...state.recoverableErrorBySession, [input.sessionId]: null },
+            stalledBySession: { ...state.stalledBySession, [input.sessionId]: null }
+          }
+        )
       })
       const request = generation
       try {

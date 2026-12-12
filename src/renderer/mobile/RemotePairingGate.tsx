@@ -1,5 +1,6 @@
 import { resetAllWorkspaceStores } from '../stores/remoteHostStore'
 import { clearPersistedDrafts } from '../hooks/useSessionComposer'
+import './mobile.css'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ClipboardPaste, Globe, Pencil, RefreshCw, ShieldAlert, Wifi, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'

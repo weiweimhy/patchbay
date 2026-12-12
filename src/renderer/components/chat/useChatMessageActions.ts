@@ -6,6 +6,7 @@ import type {
   ReasoningSummaryLevel,
   UnifiedMode
 } from '@shared/events'
+import { decodeTruthyIdSig } from '@shared/runtimeGuards'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   ChatMessage,
@@ -138,8 +139,7 @@ export interface UseChatMessageActionsParams {
   contextUsed: number | null
   contextWindow: number | null
   isContextCompactedStale: boolean
-  sendingBySession: Record<string, boolean>
-  compactingBySession: Record<string, boolean>
+  runningSessionSig: string
   isSending: boolean
   isCompacting: boolean
   caps: ChatCapabilitiesSlice
@@ -167,8 +167,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     contextUsed,
     contextWindow,
     isContextCompactedStale,
-    sendingBySession,
-    compactingBySession,
+    runningSessionSig,
     isSending,
     isCompacting,
     caps,
@@ -786,20 +785,40 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       bindSnapshotSync(nextTransport)
     })
 
+    const initialState = useChatStore.getState()
+    controller.syncRunningSessions(initialState.sendingBySession)
+    controller.syncCompactingSessions(initialState.compactingBySession)
+
+    const unsubChatMaps = useChatStore.subscribe((next, prev) => {
+      if (next.sendingBySession !== prev.sendingBySession) {
+        controller.syncRunningSessions(next.sendingBySession)
+        setPendingNextTurnModelBySession((cur) => {
+          const keys = Object.keys(cur)
+          if (keys.length === 0) return cur
+          let changed = false
+          const trimmed: Record<string, PendingNextTurnModelState> = {}
+          for (const sid of keys) {
+            if (next.sendingBySession[sid]) {
+              trimmed[sid] = cur[sid]!
+            } else {
+              changed = true
+            }
+          }
+          return changed ? trimmed : cur
+        })
+      }
+      if (next.compactingBySession !== prev.compactingBySession) {
+        controller.syncCompactingSessions(next.compactingBySession)
+      }
+    })
+
     return () => {
+      unsubChatMaps()
       unsubEvents()
       unsubTransportChange()
       unsubSnapshot?.()
     }
   }, [activeSessionIdRef])
-
-  useEffect(() => {
-    drainControllerRef.current?.syncRunningSessions(sendingBySession)
-  }, [sendingBySession])
-
-  useEffect(() => {
-    drainControllerRef.current?.syncCompactingSessions(compactingBySession)
-  }, [compactingBySession])
 
   useEffect(() => {
     setInterruptingQueueItemId(null)
@@ -814,23 +833,6 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const [pendingNextTurnModelBySession, setPendingNextTurnModelBySession] = useState<
     Record<string, PendingNextTurnModelState>
   >({})
-
-  useEffect(() => {
-    setPendingNextTurnModelBySession((prev) => {
-      const keys = Object.keys(prev)
-      if (keys.length === 0) return prev
-      let changed = false
-      const next: Record<string, PendingNextTurnModelState> = {}
-      for (const sid of keys) {
-        if (sendingBySession[sid]) {
-          next[sid] = prev[sid]!
-        } else {
-          changed = true
-        }
-      }
-      return changed ? next : prev
-    })
-  }, [sendingBySession])
 
   const activeModelPendingNextTurn = Boolean(
     activeSessionId && isSending && pendingNextTurnModelBySession[activeSessionId]
@@ -974,9 +976,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const nextActionableCandidate = useMemo(
     () =>
       selectNextActionableSession(sessions, activeSession?.id ?? null, {
-        sendingBySession
+        sendingBySession: decodeTruthyIdSig(runningSessionSig)
       }),
-    [sessions, activeSession?.id, sendingBySession]
+    [sessions, activeSession?.id, runningSessionSig]
   )
 
   const nextActionableLabel = useMemo(() => {
@@ -1886,7 +1888,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     if (!activeSession) return
     const sessionId = activeSession.id
     const switchDecision = computeNextTurnModelSwitchState({
-      isSending: Boolean(sendingBySession[sessionId]),
+      isSending: Boolean(useChatStore.getState().sendingBySession[sessionId]),
       currentModel: activeSession.model,
       nextModel: model,
       existingPending: pendingNextTurnModelBySession[sessionId] ?? null

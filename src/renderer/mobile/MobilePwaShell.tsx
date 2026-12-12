@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import './mobile.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
   FileDiff,
@@ -12,6 +13,8 @@ import {
 } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { useChatStore } from '../stores/chatStore'
+import { useFollowUpQueueStore } from '../utils/followUpQueueStore'
+import { usePromptStashStore } from '../utils/promptStashStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import { MobileBoardTab } from './MobileBoardTab'
@@ -128,6 +131,13 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   }, [activeTab])
 
   useEffect(() => bindMobileVisualViewportHeight(), [])
+
+  useEffect(() => {
+    const validIds = new Set(sessions.map((s) => s.id))
+    useFollowUpQueueStore.getState().pruneSessions(validIds)
+    usePromptStashStore.getState().pruneSessions(validIds)
+    useChatStore.getState().pruneSessions(validIds)
+  }, [sessions])
 
   const weakNet = useMemo(
     () =>

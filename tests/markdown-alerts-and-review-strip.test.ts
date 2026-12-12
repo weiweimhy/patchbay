@@ -338,7 +338,7 @@ describe('Session pending changes summary & shared workbenchStore sync', () => {
     expect(chatSrc).toContain('summarizePendingSessionDiffs')
     expect(wbSrc).toContain('sessionDiffsBySession')
     expect(sideSrc).toContain('renderSafeMarkdownHtml(throttledStreamingText, { streaming: true })')
-    expect(mobileSrc).toContain('renderSafeMarkdownHtml(streaming.text, { streaming: true })')
+    expect(mobileSrc).toContain('renderSafeMarkdownHtml(throttledStreamingText, {')
     expect(cssSrc).toContain('.md-body blockquote.md-alert-warning')
     expect(cssSrc).toContain('.md-body a.md-file-link')
     expect(cssSrc).toContain(".md-body li:has(> input[type='checkbox'])")

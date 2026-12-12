@@ -22,7 +22,11 @@ import {
   shouldUseMobileView,
   type ViewportViewOverride
 } from './mobile/mobileViewport'
-import { RemotePairingGate } from './mobile/RemotePairingGate'
+const RemotePairingGate = lazy(() =>
+  import('./mobile/RemotePairingGate').then((m) => ({
+    default: m.RemotePairingGate
+  }))
+)
 import {
   clearGlobalTerminalBuffers,
   dispatchGlobalTerminalEvent,
@@ -1194,19 +1198,21 @@ export const App: React.FC = () => {
   const isLocalElectron = hasLocalIpcBridge()
 
   const content = !isLocalElectron ? (
-    <RemotePairingGate>
-      {({ wsTransport, connectionState, credential, onSignOut }) => (
-        <WorkspaceRuntimeView
-          isLocalElectron={false}
-          browserConnectionState={connectionState}
-          browserCredential={credential}
-          onBrowserRetryReconnect={async () => {
-            await wsTransport.connect()
-          }}
-          onSignOut={onSignOut}
-        />
-      )}
-    </RemotePairingGate>
+    <Suspense fallback={<LazyViewFallback variant="shell" label="正在加载移动工作台…" />}>
+      <RemotePairingGate>
+        {({ wsTransport, connectionState, credential, onSignOut }) => (
+          <WorkspaceRuntimeView
+            isLocalElectron={false}
+            browserConnectionState={connectionState}
+            browserCredential={credential}
+            onBrowserRetryReconnect={async () => {
+              await wsTransport.connect()
+            }}
+            onSignOut={onSignOut}
+          />
+        )}
+      </RemotePairingGate>
+    </Suspense>
   ) : (
     <WorkspaceRuntimeView isLocalElectron={true} browserConnectionState={null} />
   )

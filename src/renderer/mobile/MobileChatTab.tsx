@@ -41,6 +41,7 @@ import {
 } from '../utils/attachmentPreviewCache'
 import { formatRelativeMessageTime, resolveTrailingRetryContext } from '../utils/chatPaneHelpers'
 import { resolveStreamingPhaseLabel } from '../utils/chatProcessSummary'
+import { useThrottledStreamingText } from '../components/chat/useChatStreamingRender'
 import { copyImageToClipboard, copyToClipboard } from '../utils/clipboard'
 import { shouldHideAttachmentChipName } from '../utils/composerHelpers'
 import { renderSafeMarkdownHtml } from '../utils/safeMarkdown'
@@ -117,6 +118,7 @@ interface MobileLightboxImage {
 
 interface MobileMessageCardProps {
   msg: ChatMessage
+  expandedCodeBlocks?: Record<number, boolean>
   relativeNow?: number
   readOnlyDegraded?: boolean
   isForking?: boolean
@@ -131,6 +133,7 @@ interface MobileMessageCardProps {
 const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
   ({
     msg,
+    expandedCodeBlocks,
     relativeNow,
     readOnlyDegraded = false,
     isForking = false,
@@ -165,11 +168,13 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
           ? renderSafeMarkdownHtml(
               displayContent,
               msg.role === 'user'
-                ? { highlightPromptTokens: true, disableSetextHeadings: true }
-                : undefined
+                ? { highlightPromptTokens: true, disableSetextHeadings: true, expandedCodeBlocks }
+                : expandedCodeBlocks
+                  ? { expandedCodeBlocks }
+                  : undefined
             )
           : '',
-      [displayContent, msg.role]
+      [displayContent, msg.role, expandedCodeBlocks]
     )
     const keyedWarnings = useMemo(() => {
       if (!msg.warnings || msg.warnings.length === 0) return []
@@ -252,7 +257,7 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
   }
 
   return (
-    <div className={`mobile-msg-card ${msg.role}`}>
+    <div className={`mobile-msg-card ${msg.role}`} data-mobile-msg-id={msg.id}>
       <div className="mobile-msg-meta">
         <strong>
           {msg.role === 'user' ? '我' : msg.role === 'assistant' ? 'Agent' : '系统'}
@@ -602,6 +607,9 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   const abortInFlightRef = useRef(false)
   const forceStopInFlightRef = useRef(false)
   const forkInFlightRef = useRef(false)
+  const [expandedCodeBlocksByMsg, setExpandedCodeBlocksByMsg] = useState<
+    Record<string, Record<number, boolean>>
+  >({})
   const prevApprovalCountRef = useRef(0)
   const pendingPrependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const isNearBottomRef = useRef(true)
@@ -627,6 +635,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     setAborting(false)
     setForceStopping(false)
     setArmedForceStop(false)
+    setExpandedCodeBlocksByMsg({})
     abortInFlightRef.current = false
     forceStopInFlightRef.current = false
     prevApprovalCountRef.current = 0
@@ -697,15 +706,27 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     [messages, visibleMessageCount]
   )
 
+  const throttledStreamingText = useThrottledStreamingText(streaming?.text ?? '')
+  const streamingExpandedCodeBlocks = expandedCodeBlocksByMsg.__streaming__
   const streamingHtml = useMemo(() => {
-    if (!streaming?.text) return ''
-    if (!streaming.questions?.length) {
-      return renderSafeMarkdownHtml(streaming.text, { streaming: true })
+    if (!throttledStreamingText) return ''
+    if (!streaming?.questions?.length) {
+      return renderSafeMarkdownHtml(throttledStreamingText, {
+        streaming: true,
+        expandedCodeBlocks: streamingExpandedCodeBlocks
+      })
     }
     const qList = normalizeQuestionItems(streaming.questions)
-    const cleaned = stripQuestionDumpFromContent(streaming.text, qList, { streaming: true })
-    return cleaned ? renderSafeMarkdownHtml(cleaned, { streaming: true }) : ''
-  }, [streaming?.text, streaming?.questions])
+    const cleaned = stripQuestionDumpFromContent(throttledStreamingText, qList, {
+      streaming: true
+    })
+    return cleaned
+      ? renderSafeMarkdownHtml(cleaned, {
+          streaming: true,
+          expandedCodeBlocks: streamingExpandedCodeBlocks
+        })
+      : ''
+  }, [throttledStreamingText, streaming?.questions, streamingExpandedCodeBlocks])
 
   const activePendingQuestions = useMemo(
     () =>
@@ -1044,7 +1065,22 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
     const collapseBtn = target.closest<HTMLButtonElement>('[data-toggle-code-collapse="1"]')
     if (collapseBtn) {
+      const msgCard = collapseBtn.closest<HTMLElement>('[data-mobile-msg-id]')
+      const msgKey = msgCard?.getAttribute('data-mobile-msg-id')
+      const idxRaw = collapseBtn.getAttribute('data-code-index')
+      const codeIndex = idxRaw !== null ? Number.parseInt(idxRaw, 10) : Number.NaN
       const block = collapseBtn.closest('.md-code-block')
+      if (msgKey && Number.isFinite(codeIndex) && codeIndex >= 0 && block) {
+        const nextExpanded = block.classList.contains('is-collapsed')
+        setExpandedCodeBlocksByMsg((prev) => ({
+          ...prev,
+          [msgKey]: {
+            ...(prev[msgKey] ?? {}),
+            [codeIndex]: nextExpanded
+          }
+        }))
+        return
+      }
       if (block) {
         const collapsed = block.classList.toggle('is-collapsed')
         collapseBtn.setAttribute('aria-expanded', String(!collapsed))
@@ -1062,10 +1098,11 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       const text = codeEl?.textContent ?? ''
       if (text) {
         void copyToClipboard(text).then((copied) => {
+          if (!mountedRef.current) return
           if (copied) {
             copyBtn.textContent = '已复制'
             window.setTimeout(() => {
-              copyBtn.textContent = '复制'
+              if (mountedRef.current) copyBtn.textContent = '复制'
             }, 1500)
           } else {
             copyBtn.textContent = '复制失败'
@@ -1073,7 +1110,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
               '当前环境无法自动写入剪贴板（HTTP 非安全上下文或权限受限），请长按代码块手动复制。'
             )
             window.setTimeout(() => {
-              copyBtn.textContent = '复制'
+              if (mountedRef.current) copyBtn.textContent = '复制'
             }, 1800)
           }
         })
@@ -1245,6 +1282,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             <MobileMessageCard
               key={msg.id}
               msg={msg}
+              expandedCodeBlocks={expandedCodeBlocksByMsg[msg.id]}
               relativeNow={relativeNow}
               readOnlyDegraded={readOnlyDegraded}
               isForking={forkingMessageId === msg.id}
@@ -1261,7 +1299,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           ))}
 
           {streaming && (
-            <div className="mobile-msg-card assistant streaming">
+            <div className="mobile-msg-card assistant streaming" data-mobile-msg-id="__streaming__">
               <div className="mobile-msg-meta">
                 <strong>Agent（{resolveStreamingPhaseLabel(streaming)}）</strong>
               </div>

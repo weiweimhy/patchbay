@@ -44,6 +44,7 @@ export default defineConfig({
       }
     },
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         external: ['better-sqlite3', '@lydell/node-pty', 'node:sqlite']
       }
@@ -51,6 +52,9 @@ export default defineConfig({
   },
   preload: {
     plugins: [externalizeDepsPlugin()],
+    build: {
+      minify: 'esbuild'
+    },
     resolve: {
       alias: {
         '@shared': resolve('src/shared')
@@ -66,6 +70,8 @@ export default defineConfig({
     },
     plugins: [react()],
     build: {
+      minify: 'esbuild',
+      cssMinify: true,
       rollupOptions: {
         output: {
           manualChunks: resolveRendererManualChunk,

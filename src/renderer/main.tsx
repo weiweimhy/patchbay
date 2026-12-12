@@ -1,7 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import './styles.css'
-import './mobile/mobile.css'
 import { App } from './App'
 import { installGlobalErrorGuards, RootErrorBoundary } from './components/RootErrorBoundary'
 import { pushToast } from './stores/toastStore'

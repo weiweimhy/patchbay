@@ -6,6 +6,7 @@ import {
   formatShortcutDisplay,
   sanitizeShortcutSettings
 } from '@shared/shortcuts'
+import { decodeApprovalCountSig } from '@shared/runtimeGuards'
 import { parseWindowLaunchParams } from '@shared/windowParams'
 import { BrandMark } from './BrandMark'
 import { useChatStore } from '../stores/chatStore'
@@ -55,7 +56,13 @@ export const TitleBar: React.FC = () => {
       settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
     [settings?.shortcuts]
   )
-  const approvalsBySession = useChatStore((s) => s.approvalsBySession)
+  const pendingApprovalSig = useChatStore((s) => {
+    const parts: string[] = []
+    for (const [id, list] of Object.entries(s.approvalsBySession)) {
+      if (list && list.length > 0) parts.push(`${id}\0${list.length}`)
+    }
+    return parts.join('\n')
+  })
   const {
     leftCollapsed,
     rightCollapsed,
@@ -122,11 +129,11 @@ export const TitleBar: React.FC = () => {
     () =>
       selectTitleBarPendingApprovals({
         sessions: visibleSessions,
-        approvalsBySession,
+        approvalsBySession: decodeApprovalCountSig(pendingApprovalSig),
         activeSessionId,
         leftCollapsed
       }),
-    [visibleSessions, approvalsBySession, activeSessionId, leftCollapsed]
+    [visibleSessions, pendingApprovalSig, activeSessionId, leftCollapsed]
   )
 
   const targetApprovalProjectName = useMemo(() => {

@@ -136,6 +136,13 @@ describe('Renderer performance architecture guardrails', () => {
     )
     expect(sideChat).toContain('useThrottledSideStreamingText')
     expect(sideChat).toContain('const SideChatMessageRow')
+
+    const mobileChat = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/mobile/MobileChatTab.tsx'),
+      'utf8'
+    )
+    expect(mobileChat).toContain('useThrottledStreamingText')
+    expect(mobileChat).toContain('expandedCodeBlocksByMsg')
   })
 })
 
