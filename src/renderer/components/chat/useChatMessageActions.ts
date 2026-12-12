@@ -136,8 +136,6 @@ export interface UseChatMessageActionsParams {
   messages: ChatMessage[]
   streaming: StreamingTurnState | undefined
   usageSummary: SessionUsageSummary | undefined
-  contextUsed: number | null
-  contextWindow: number | null
   isContextCompactedStale: boolean
   runningSessionSig: string
   isSending: boolean
@@ -153,6 +151,15 @@ export interface UseChatMessageActionsParams {
 }
 
 export function useChatMessageActions(params: UseChatMessageActionsParams) {
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const reuseSeqRef = useRef(0)
+
   const {
     activeSessionId,
     activeSessionIdRef,
@@ -164,8 +171,6 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     messages,
     streaming,
     usageSummary,
-    contextUsed,
-    contextWindow,
     isContextCompactedStale,
     runningSessionSig,
     isSending,
@@ -945,6 +950,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       activeSession.engine,
       activeSession.model
     )
+    const liveUsage = useChatStore.getState().liveUsageBySession[activeSession.id]
+    const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
+    const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
     const breakdown = computeSessionContextBreakdown({
       contextUsed,
       contextWindow,
@@ -966,8 +974,6 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   }, [
     activeSession,
     settings?.autoCompact,
-    contextUsed,
-    contextWindow,
     isContextCompactedStale,
     usageSummary,
     messages.length
@@ -1904,6 +1910,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         }
       }
       await updateSession(sessionId, { model, ...nextServiceTierPatch })
+      if (!mountedRef.current) return
       const stillSending = Boolean(useChatStore.getState().sendingBySession[sessionId])
       if (stillSending && switchDecision.pending) {
         setPendingNextTurnModelBySession((prev) => ({
@@ -1931,6 +1938,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         })
       }
     } catch (err) {
+      if (!mountedRef.current) return
       showChatNotice(
         'error',
         `切换模型失败：${err instanceof Error ? err.message : String(err)}`
@@ -2138,7 +2146,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     opts: { initialPrompt: string; autoSend: boolean }
   ) => {
     await refreshWorkspace()
+    if (!mountedRef.current) return
     await selectSession(result.newSession.id)
+    if (!mountedRef.current) return
     setSwitchModalOpen(false)
     if (opts.autoSend) {
       const promptToRun = opts.initialPrompt || DEFAULT_SWITCH_CONTINUATION_PROMPT
@@ -2148,6 +2158,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         mode: result.newSession.mode,
         model: result.newSession.model
       })
+      if (!mountedRef.current) return
       if (!ok) {
         setPromptText(promptToRun, result.newSession.id)
       }
@@ -2216,6 +2227,11 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     (msg: ChatMessage) => {
       const targetSessionId = activeSessionId
       if (!targetSessionId || msg.role !== 'user') return
+      const reuseSeq = ++reuseSeqRef.current
+      const isReuseStale = () =>
+        !mountedRef.current ||
+        reuseSeqRef.current !== reuseSeq ||
+        activeSessionIdRef.current !== targetSessionId
       void (async () => {
         const currentText = promptTextRef.current.trim()
         const currentAtts = attachmentsRef.current
@@ -2236,7 +2252,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
             cancelLabel: '保留当前草稿',
             tone: 'primary'
           })
-          if (!confirmed) return
+          if (!confirmed || isReuseStale()) return
         }
 
         const existingEdit = editResendBySessionRef.current[targetSessionId]
@@ -2320,9 +2336,11 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         if (reader && pendingImageLoads.length > 0) {
           for (const att of pendingImageLoads) {
             void loadSessionAttachmentPreview(targetSessionId, att, reader).then((dataUrl) => {
+              if (!mountedRef.current || reuseSeqRef.current !== reuseSeq) return
               if (typeof dataUrl === 'string' && dataUrl) {
                 setAttachmentPreview(att.id, dataUrl)
               } else if (dataUrl === null) {
+                if (activeSessionIdRef.current !== targetSessionId) return
                 const stillInComposer = attachmentsRef.current.some((item) => item.id === att.id)
                 if (stillInComposer) {
                   removeAttachment(att.id, targetSessionId)
@@ -2342,15 +2360,15 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
           drainControllerRef.current?.markManualAbort(targetSessionId)
           try {
             await abortTurn(targetSessionId)
-            if (msg.id.startsWith(OPTIMISTIC_USER_PREFIX)) {
+            if (mountedRef.current && msg.id.startsWith(OPTIMISTIC_USER_PREFIX)) {
               await loadSession(targetSessionId).catch(() => undefined)
             }
           } catch (err) {
             const errMsg = `中止当前回合失败：${err instanceof Error ? err.message : String(err)}`
-            if (activeSessionIdRef.current === targetSessionId) {
-              showChatNotice('error', errMsg)
-            } else {
+            if (!mountedRef.current || activeSessionIdRef.current !== targetSessionId) {
               pushToast({ tone: 'error', message: errMsg })
+            } else {
+              showChatNotice('error', errMsg)
             }
           }
         }
@@ -2405,7 +2423,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
           })
         } finally {
           forkingRef.current = false
-          setForkingMessageId(null)
+          if (mountedRef.current) {
+            setForkingMessageId(null)
+          }
         }
       })()
     },
@@ -2437,10 +2457,27 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   )
 
   const cleanupRemovedSessions = useCallback((removedIds: string[]) => {
+    if (removedIds.length === 0) return
     for (const removedId of removedIds) {
       evictSessionAttachmentPreviews(removedId)
       drainControllerRef.current?.resetSessionTracking(removedId)
     }
+    const omitRemoved = <T>(prev: Record<string, T>): Record<string, T> => {
+      let changed = false
+      const next: Record<string, T> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        if (removedIds.includes(k)) {
+          changed = true
+        } else {
+          next[k] = v
+        }
+      }
+      return changed ? next : prev
+    }
+    setQuotesBySession(omitRemoved)
+    setEditResendBySession(omitRemoved)
+    setCollaborationModeBySession(omitRemoved)
+    setPendingNextTurnModelBySession(omitRemoved)
   }, [])
 
   return {

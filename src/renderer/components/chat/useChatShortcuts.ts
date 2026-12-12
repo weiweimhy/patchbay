@@ -208,11 +208,13 @@ export function useChatShortcuts(params: UseChatShortcutsParams) {
     setSessionHydratedForId(null)
     if (activeSessionId) {
       const targetSid = activeSessionId
-      void loadSession(targetSid).finally(() => {
-        if (!cancelled) {
-          setSessionHydratedForId(targetSid)
-        }
-      })
+      void loadSession(targetSid)
+        .catch(() => undefined)
+        .finally(() => {
+          if (!cancelled) {
+            setSessionHydratedForId(targetSid)
+          }
+        })
       void loadSessionHandoffs(targetSid)
       closeHandoffDrawer()
       onResetShellPopovers()
@@ -248,6 +250,8 @@ export function useChatShortcuts(params: UseChatShortcutsParams) {
     useSideChatStore.getState().pruneMissingSessions(validIds)
     useSubagentPanelStore.getState().pruneMissingSessions(validIds)
     useChatStore.getState().pruneSessions(validIds)
+    const validProjectIds = new Set(useWorkspaceStore.getState().projects.map((p) => p.id))
+    useWorkbenchStore.getState().pruneEntities(validProjectIds, validIds)
     if (removedIds.length > 0) {
       cleanupRemovedSessions(removedIds)
     }

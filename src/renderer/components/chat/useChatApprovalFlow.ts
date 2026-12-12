@@ -213,13 +213,14 @@ export function useChatApprovalFlow(params: UseChatApprovalFlowParams) {
     [streaming?.questionRequestId, streamingParsedQuestions]
   )
 
+  const hasStreaming = Boolean(streaming)
   const activePendingQuestions = useMemo(
     () =>
       findActivePendingQuestions(messages, {
         isSending,
-        hasStreaming: Boolean(streaming)
+        hasStreaming
       }),
-    [messages, isSending, streaming]
+    [messages, isSending, hasStreaming]
   )
 
   const activeQuestionDockKey =

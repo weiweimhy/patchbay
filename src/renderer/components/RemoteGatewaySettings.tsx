@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/11-plugins-usage-remote.css'
 import {
   AlertTriangle,
   Check,

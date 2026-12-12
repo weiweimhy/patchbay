@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import '../styles/03-chat-markdown.css'
+import '../styles/04a-lightbox.css'
+import '../styles/10-modals-settings.css'
 import './mobile.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -12,9 +15,11 @@ import {
   X
 } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
+import { decodeApprovalCountSig, encodeApprovalCountSig } from '@shared/runtimeGuards'
 import { useChatStore } from '../stores/chatStore'
 import { useFollowUpQueueStore } from '../utils/followUpQueueStore'
 import { usePromptStashStore } from '../utils/promptStashStore'
+import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import { MobileBoardTab } from './MobileBoardTab'
@@ -77,7 +82,11 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
       selectSession: s.selectSession
     }))
   )
-  const approvalsBySession = useChatStore((s) => s.approvalsBySession)
+  const approvalCountSig = useChatStore((s) => encodeApprovalCountSig(s.approvalsBySession))
+  const approvalsBySession = useMemo(
+    () => decodeApprovalCountSig(approvalCountSig),
+    [approvalCountSig]
+  )
 
   const [activeTab, setActiveTab] = useState<MobileTabId>('board')
   const [visitedTabs, setVisitedTabs] = useState<Record<MobileTabId, boolean>>({
@@ -134,10 +143,12 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
 
   useEffect(() => {
     const validIds = new Set(sessions.map((s) => s.id))
+    const validProjectIds = new Set(projects.map((p) => p.id))
     useFollowUpQueueStore.getState().pruneSessions(validIds)
     usePromptStashStore.getState().pruneSessions(validIds)
     useChatStore.getState().pruneSessions(validIds)
-  }, [sessions])
+    useWorkbenchStore.getState().pruneEntities(validProjectIds, validIds)
+  }, [projects, sessions])
 
   const weakNet = useMemo(
     () =>

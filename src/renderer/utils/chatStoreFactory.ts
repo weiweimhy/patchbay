@@ -789,11 +789,21 @@ export function createChatStore(deps: ChatStoreDeps) {
                 }
               }
             : {}),
-          ...(runtime.reasoningSummary !== undefined
+          ...(runtime?.reasoningSummary !== undefined
             ? {
                 reasoningSummaryBySession: {
                   ...state.reasoningSummaryBySession,
                   [sessionId]: runtime.reasoningSummary
+                }
+              }
+            : {}),
+          ...(typeof runtime?.latestSeq === 'number' &&
+          Number.isFinite(runtime.latestSeq) &&
+          runtime.latestSeq > (state.lastSeqBySession[sessionId] ?? 0)
+            ? {
+                lastSeqBySession: {
+                  ...state.lastSeqBySession,
+                  [sessionId]: runtime.latestSeq
                 }
               }
             : {}),
@@ -959,7 +969,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               event.snoozedUntil !== undefined ||
               event.pinnedSkill !== undefined
             ) {
-              void refreshWorkspace()
+              void refreshWorkspace().catch(() => undefined)
             }
             if (event.messagesRewound) {
               bumpApprovalVersion(sessionId)
@@ -981,7 +991,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           }
           case 'turn.started': {
             localSendErrorBySession.delete(sessionId)
-            void refreshWorkspace()
+            void refreshWorkspace().catch(() => undefined)
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             const prevStartedAt = state.turnStartedAtBySession[sessionId]
             const startedAt =
@@ -1175,7 +1185,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               Boolean(event.requestId) ||
               (event.questions.length === 0 && Boolean(currentStream.questionRequestId))
             if (shouldRefreshWorkspace) {
-              void refreshWorkspace()
+              void refreshWorkspace().catch(() => undefined)
             }
             return {
               lastSeqBySession: nextLastSeq,
@@ -1279,7 +1289,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               eventTs,
               state.turnStartedAtBySession[sessionId]
             )
-            void refreshWorkspace()
+            void refreshWorkspace().catch(() => undefined)
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -1307,7 +1317,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               eventTs,
               state.turnStartedAtBySession[sessionId]
             )
-            void refreshWorkspace()
+            void refreshWorkspace().catch(() => undefined)
             return {
               lastSeqBySession: nextLastSeq,
               approvalsBySession: {
@@ -1365,7 +1375,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'checkpoint.created': {
-            void get().loadSession(sessionId)
+            void get().loadSession(sessionId).catch(() => undefined)
             return {
               lastSeqBySession: nextLastSeq,
               liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: undefined },
@@ -1376,8 +1386,8 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'turn.completed': {
-            void get().loadSession(sessionId)
-            void refreshWorkspace()
+            void get().loadSession(sessionId).catch(() => undefined)
+            void refreshWorkspace().catch(() => undefined)
             const completedAt = resolveEnvelopeTimestamp(envelope.timestamp)
             const completedSpeed = finalizeTurnSpeedRecord({
               live: state.liveSpeedBySession[sessionId],
@@ -1419,7 +1429,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               localSendErrorBySession.add(sessionId)
             }
             void get().loadSession(sessionId).catch(() => undefined)
-            void refreshWorkspace()
+            void refreshWorkspace().catch(() => undefined)
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -1737,7 +1747,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             pendingQuestionBySession: nextPendingQuestionBySession
           }
         })
-        void refreshWorkspace()
+        void refreshWorkspace().catch(() => undefined)
         return true
       } catch {
         return false

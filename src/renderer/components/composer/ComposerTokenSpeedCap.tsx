@@ -49,8 +49,8 @@ import {
 import { SpeedMiniSparkBars } from '../TokenSpeedChart'
 
 export interface SessionContextMetrics {
-  contextUsed: number | null
-  contextWindow: number | null
+  contextUsed?: number | null
+  contextWindow?: number | null
   contextCompactedStale?: boolean
   usageSummary?: SessionUsageSummary
   autoCompact?: AutoCompactConfig | null
@@ -110,9 +110,15 @@ export function useComposerContextMetrics(params: {
 }): ComposerContextViewModel {
   const { sessionContext, session, isCompacting, hasConversation } = params
 
+  const liveUsage = useChatStore((s) => (session.id ? s.liveUsageBySession[session.id] : undefined))
   const isContextStale = Boolean(sessionContext?.contextCompactedStale)
-  const rawCtxUsed = sessionContext?.contextUsed ?? null
-  const ctxWindow = sessionContext?.contextWindow ?? null
+  const rawCtxUsed =
+    liveUsage?.contextUsed ?? sessionContext?.contextUsed ?? sessionContext?.usageSummary?.latestContextUsed ?? null
+  const ctxWindow =
+    liveUsage?.contextWindow ??
+    sessionContext?.contextWindow ??
+    sessionContext?.usageSummary?.latestContextWindow ??
+    null
   const usage = sessionContext?.usageSummary
 
   const effectiveCompact = useMemo(

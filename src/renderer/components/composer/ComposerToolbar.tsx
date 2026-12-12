@@ -561,9 +561,15 @@ export const ComposerToolbarPopovers: React.FC<ComposerToolbarPopoversProps> = (
           loading={modelsLoading}
           ariaLabel="切换当前会话模型"
           selectedServiceTier={serviceTier}
-          onSelectServiceTier={onServiceTierChange}
+          onSelectServiceTier={
+            onServiceTierChange ? (tier) => void onServiceTierChange(tier) : undefined
+          }
           selectedReasoningSummary={reasoningSummary}
-          onSelectReasoningSummary={onReasoningSummaryChange}
+          onSelectReasoningSummary={
+            onReasoningSummaryChange
+              ? (summary) => void onReasoningSummaryChange(summary)
+              : undefined
+          }
           onSelect={selectModelId}
           onRefresh={onRefreshModels}
           onClose={() => {

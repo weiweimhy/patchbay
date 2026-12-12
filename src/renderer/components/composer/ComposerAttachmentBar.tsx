@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import '../../styles/04a-lightbox.css'
 import { splitRelPath } from '@shared/runtimeGuards'
 import {
   Check,

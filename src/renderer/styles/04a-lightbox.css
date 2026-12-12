@@ -1,0 +1,60 @@
+.composer-lightbox-card {
+  width: min(960px, 92vw);
+  max-height: 90vh;
+  max-height: min(90dvh, calc(var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px));
+}
+
+.composer-lightbox-header {
+  gap: 10px;
+}
+
+.composer-lightbox-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.composer-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-lightbox-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 3px 8px;
+}
+
+.composer-lightbox-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 3px 8px;
+}
+
+.composer-lightbox-body {
+  padding: 16px;
+  background: var(--bg-0);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  max-height: calc(90vh - 54px);
+  max-height: calc(min(90dvh, var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px) - 54px);
+}
+
+.composer-lightbox-img {
+  max-width: 100%;
+  max-height: calc(84vh - 80px);
+  max-height: calc(min(84dvh, var(--mobile-vvh, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px) - 80px);
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}

@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react'
+import '../../styles/04a-lightbox.css'
 import { Check, ChevronLeft, ChevronRight, Copy, X } from 'lucide-react'
 import { pushToast } from '../../stores/toastStore'
 import { copyImageToClipboard } from '../../utils/clipboard'

@@ -4,6 +4,12 @@ import { Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
+import {
+  decodeApprovalCountSig,
+  decodeTruthyIdSig,
+  encodeApprovalCountSig,
+  encodeTruthyIdSig
+} from '@shared/runtimeGuards'
 import type { Session } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -73,8 +79,13 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
       refreshWorkspace: s.refreshWorkspace
     }))
   )
-  const approvalsBySession = useChatStore((s) => s.approvalsBySession)
-  const sendingBySession = useChatStore((s) => s.sendingBySession)
+  const approvalCountSig = useChatStore((s) => encodeApprovalCountSig(s.approvalsBySession))
+  const sendingSig = useChatStore((s) => encodeTruthyIdSig(s.sendingBySession))
+  const approvalsBySession = useMemo(
+    () => decodeApprovalCountSig(approvalCountSig),
+    [approvalCountSig]
+  )
+  const sendingBySession = useMemo(() => decodeTruthyIdSig(sendingSig), [sendingSig])
 
   const [query, setQuery] = useState('')
   const [projectFilter, setProjectFilter] = useState<string>('all')

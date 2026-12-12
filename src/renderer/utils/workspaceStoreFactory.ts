@@ -190,6 +190,11 @@ export interface WorkspaceStoreDeps {
 export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
   let generation = 0
   let workspaceSyncSeq = 0
+  let selectSessionSeq = 0
+  let projectMutationSeq = 0
+  let sessionCreateSeq = 0
+  let probeSeq = 0
+  let settingsSeq = 0
 
   return create<WorkspaceState>((set, get) => ({
     projectGroups: [],
@@ -370,12 +375,18 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     },
 
     async refreshProbe() {
+      const request = generation
+      const seq = ++probeSeq
       const probe = await deps.transport.probeEnvironment()
+      if (request !== generation || seq !== probeSeq) return
       set({ probe })
     },
 
     async updateSettings(patch) {
+      const request = generation
+      const seq = ++settingsSeq
       const settings = await deps.transport.updateSettings(patch)
+      if (request !== generation || seq !== settingsSeq) return
       set({ settings })
     },
 
@@ -421,6 +432,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     },
 
     async selectSession(sessionId) {
+      const request = generation
+      const seq = ++selectSessionSeq
       if (!sessionId) {
         set({ activeSessionId: null })
         return
@@ -446,8 +459,10 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
       if (needsUnreadClear) {
         try {
           await deps.transport.updateSession(sessionId, { unread: false })
+          if (request !== generation || seq !== selectSessionSeq) return
           await get().refreshWorkspace()
         } catch (err) {
+          if (request !== generation || seq !== selectSessionSeq) return
           set({ error: err instanceof Error ? err.message : String(err) })
         }
       }
@@ -538,9 +553,13 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     },
 
     async addProject(rootPath, groupId) {
+      const request = generation
+      const seq = ++projectMutationSeq
       const project = await deps.transport.createProject({ rootPath, groupId })
       await get().refreshWorkspace()
-      set({ selectedProjectId: project.id })
+      if (request === generation && seq === projectMutationSeq) {
+        set({ selectedProjectId: project.id })
+      }
       return project
     },
 
@@ -624,9 +643,18 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     },
 
     async createSession(input) {
+      const request = generation
+      const seq = ++sessionCreateSeq
+      const startSelectSeq = selectSessionSeq
       const session = await deps.transport.createSession(input)
       await get().refreshWorkspace()
-      set({ selectedProjectId: session.projectId, activeSessionId: session.id })
+      if (
+        request === generation &&
+        seq === sessionCreateSeq &&
+        selectSessionSeq === startSelectSeq
+      ) {
+        set({ selectedProjectId: session.projectId, activeSessionId: session.id })
+      }
       return session
     },
 

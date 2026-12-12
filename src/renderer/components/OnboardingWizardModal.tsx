@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/10-modals-settings.css'
 import { useShallow } from 'zustand/react/shallow'
 import { Check, Copy, FolderPlus, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'

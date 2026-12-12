@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/09-home-approvals-workflow.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,

@@ -22,7 +22,12 @@ import {
 } from 'lucide-react'
 import type { UnifiedMode } from '@shared/events'
 import type { RemoteEffectivePolicy } from '@shared/gateway'
-import type { ChatMessage, ChatMessageFeedback, PendingApproval } from '@shared/types'
+import type {
+  ChatMessage,
+  ChatMessageFeedback,
+  PendingApproval,
+  SessionUsageSummary
+} from '@shared/types'
 import { AgentQuestionDock, AgentQuestionSummary } from '../components/AgentQuestionDock'
 import { AgentStepsCard } from '../components/AgentStepsCard'
 import {
@@ -445,6 +450,30 @@ MobileMessageCard.displayName = 'MobileMessageCard'
 const EMPTY_MOBILE_MESSAGES: ChatMessage[] = []
 const EMPTY_MOBILE_APPROVALS: PendingApproval[] = []
 
+const MobileContextUsageBadge: React.FC<{
+  sessionId: string
+  usageSummary?: SessionUsageSummary
+}> = React.memo(({ sessionId, usageSummary }) => {
+  const liveUsage = useChatStore((s) => s.liveUsageBySession[sessionId])
+  const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
+  const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
+  const contextPct =
+    contextUsed != null && contextWindow && contextWindow > 0
+      ? Math.min(100, Math.round((contextUsed / contextWindow) * 100))
+      : null
+  if (contextPct === null) return null
+  return (
+    <span
+      className="badge"
+      title={`上下文：${formatTokenExact(contextUsed)} / ${formatTokenExact(contextWindow)} tokens`}
+    >
+      Ctx {formatTokenCompact(contextUsed ?? 0)}/{formatContextWindow(contextWindow ?? 0)}{' '}
+      ({contextPct}%)
+    </span>
+  )
+})
+MobileContextUsageBadge.displayName = 'MobileContextUsageBadge'
+
 export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   policy = null,
   readOnlyDegraded = false,
@@ -465,7 +494,6 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     activeMessagesFromStore,
     streaming,
     usageSummary,
-    liveUsage,
     activeApprovalsFromStore,
     isSendingInStore,
     isResuming,
@@ -484,7 +512,6 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       activeMessagesFromStore: activeSessionId ? s.messagesBySession[activeSessionId] : undefined,
       streaming: activeSessionId ? s.streamingBySession[activeSessionId] : undefined,
       usageSummary: activeSessionId ? s.usageSummaryBySession[activeSessionId] : undefined,
-      liveUsage: activeSessionId ? s.liveUsageBySession[activeSessionId] : undefined,
       activeApprovalsFromStore: activeSessionId ? s.approvalsBySession[activeSessionId] : undefined,
       isSendingInStore: activeSessionId ? Boolean(s.sendingBySession[activeSessionId]) : false,
       isResuming: activeSessionId ? Boolean(s.resumingBySession[activeSessionId]) : false,
@@ -599,6 +626,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const composingRef = useRef(false)
   const blurTimerRef = useRef<number | null>(null)
+  const copyTimersRef = useRef<Set<number>>(new Set())
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   activeSessionIdRef.current = activeSessionId
   const mountedRef = useRef(true)
@@ -671,12 +699,17 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   // Ensure parent tabbar restores and pending blur timer cancels if component unmounts
   useEffect(() => {
     mountedRef.current = true
+    const copyTimers = copyTimersRef.current
     return () => {
       mountedRef.current = false
       if (blurTimerRef.current !== null) {
         window.clearTimeout(blurTimerRef.current)
         blurTimerRef.current = null
       }
+      for (const timer of copyTimers) {
+        window.clearTimeout(timer)
+      }
+      copyTimers.clear()
       onComposerFocusChange?.(false)
     }
   }, [onComposerFocusChange])
@@ -693,13 +726,6 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           approvals.length > 0
       )
     : false
-
-  const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
-  const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
-  const contextPct =
-    contextUsed != null && contextWindow && contextWindow > 0
-      ? Math.min(100, Math.round((contextUsed / contextWindow) * 100))
-      : null
 
   const paginatedMessages = useMemo(
     () => sliceVisibleChatMessages(messages, visibleMessageCount),
@@ -855,7 +881,11 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
   useEffect(() => {
     if (!isNearBottomRef.current || pendingPrependAnchorRef.current) return
-    bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+    const rafId = window.requestAnimationFrame(() => {
+      if (!mountedRef.current || !isNearBottomRef.current || pendingPrependAnchorRef.current) return
+      bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+    })
+    return () => window.cancelAnimationFrame(rafId)
   }, [
     messages.length,
     streaming?.text?.length,
@@ -1101,17 +1131,21 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           if (!mountedRef.current) return
           if (copied) {
             copyBtn.textContent = '已复制'
-            window.setTimeout(() => {
+            const timer = window.setTimeout(() => {
+              copyTimersRef.current.delete(timer)
               if (mountedRef.current) copyBtn.textContent = '复制'
             }, 1500)
+            copyTimersRef.current.add(timer)
           } else {
             copyBtn.textContent = '复制失败'
             setLocalError(
               '当前环境无法自动写入剪贴板（HTTP 非安全上下文或权限受限），请长按代码块手动复制。'
             )
-            window.setTimeout(() => {
+            const timer = window.setTimeout(() => {
+              copyTimersRef.current.delete(timer)
               if (mountedRef.current) copyBtn.textContent = '复制'
             }, 1800)
+            copyTimersRef.current.add(timer)
           }
         })
       }
@@ -1208,15 +1242,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
               )
             })}
           </div>
-          {contextPct !== null && (
-            <span
-              className="badge"
-              title={`上下文：${formatTokenExact(contextUsed)} / ${formatTokenExact(contextWindow)} tokens`}
-            >
-              Ctx {formatTokenCompact(contextUsed ?? 0)}/{formatContextWindow(contextWindow ?? 0)}{' '}
-              ({contextPct}%)
-            </span>
-          )}
+          <MobileContextUsageBadge sessionId={activeSession.id} usageSummary={usageSummary} />
         </div>
       </div>
 

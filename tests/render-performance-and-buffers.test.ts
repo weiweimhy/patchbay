@@ -255,6 +255,82 @@ describe('workbench LRU', () => {
     expect(state().fileContentByPath['a.ts']?.content).toBe('fresh-content')
   })
 
+  it('guards out-of-order refreshDiffTab responses and prunes deleted projects/sessions cleanly', async () => {
+    const storeModule = '@renderer/stores/workbenchStore'
+    const { createWorkbenchStore } = await import(storeModule)
+    let resolveSlowDiff!: (view: FileDiffView) => void
+    let diffCall = 0
+    const getFileDiff = vi.fn((_proj: string, relPath: string): Promise<FileDiffView> => {
+      diffCall += 1
+      if (diffCall === 2) {
+        return new Promise<FileDiffView>((resolve) => {
+          resolveSlowDiff = resolve
+        })
+      }
+      return Promise.resolve({
+        relPath,
+        baselineSource: 'session',
+        baselineState: 'snapshot',
+        baselineContent: 'old',
+        diskContent: `content-${diffCall}`,
+        baselineExists: true,
+        diskExists: true,
+        isBinary: false,
+        canMutate: true,
+        diskSha256: `sha-${diffCall}`,
+        lineEnding: 'LF',
+        hunks: [],
+        externalConflict: false,
+        canUndo: true,
+        diskMtimeMs: null
+      })
+    })
+    const store = createWorkbenchStore({
+      getFileDiff,
+      getVcsCommitDiff: async () => [],
+      readProjectFile: async (_p: string, relPath: string): Promise<FileContentResult> => ({
+        relPath, absPath: relPath, content: '', encoding: 'utf8', lineEnding: 'LF',
+        isBinary: false, truncated: false, lineCount: 0, mtimeMs: 0
+      }),
+      listDirectory: async () => []
+    })
+
+    await store.getState().openDiffTab(project, 'race.ts', baseline)
+    const slowRefresh = store.getState().refreshDiffTab(project, 'race.ts', baseline)
+    await store.getState().refreshDiffTab(project, 'race.ts', baseline)
+    resolveSlowDiff({
+      relPath: 'race.ts',
+      baselineSource: 'session',
+      baselineState: 'snapshot',
+      baselineContent: 'old',
+      diskContent: 'stale-diff',
+      baselineExists: true,
+      diskExists: true,
+      isBinary: false,
+      canMutate: true,
+      diskSha256: 'sha-stale',
+      lineEnding: 'LF',
+      hunks: [],
+      externalConflict: false,
+      canUndo: true,
+      diskMtimeMs: null
+    })
+    await slowRefresh
+
+    const tabMeta = store.getState().byProject[project]?.diffMetaByTabId['diff:race.ts']
+    const cachedKey = makeDiffViewKey('race.ts', baseline.source, baseline.sessionId)
+    expect(store.getState().byProject[project]?.diffViewByKey[cachedKey]?.diskContent).toBe('content-3')
+    expect(tabMeta?.hunkCount).toBe(0)
+
+    // pruneEntities clears removed project/session entries cleanly
+    store.getState().ensureProject('removed-proj')
+    await store.getState().openDiffTab('removed-proj', 'x.ts', baseline)
+    store.getState().pruneEntities(new Set([project]), new Set(['original-session']))
+    expect(store.getState().byProject['removed-proj']).toBeUndefined()
+    expect(store.getState().byProject[project]).toBeDefined()
+    store.getState().reset()
+  })
+
   it('bounds runtime Map and Set caches with oldest-entry eviction', () => {
     const cache = new Map<string, number>()
     setBoundedMapEntry(cache, 'a', 1, 2)

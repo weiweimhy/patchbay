@@ -273,6 +273,7 @@ export interface WorkbenchStoreState {
   toggleEditorLineWrap(): void
   toggleDiffCollapseUnchanged(): void
   setEditorPrefs(prefs: { editorLineWrap?: boolean; diffCollapseUnchanged?: boolean }): void
+  pruneEntities(validProjectIds: ReadonlySet<string>, validSessionIds: ReadonlySet<string>): void
   reset(): void
   refreshSessionDiffs(
     sessionId: string | null,
@@ -382,6 +383,7 @@ export function createWorkbenchStore(
   const dirLoadSeqByKey = new Map<string, number>()
   const treeRefreshSeqByProject = new Map<string, number>()
   const previewSeqByKey = new Map<string, number>()
+  const diffTabSeqByKey = new Map<string, number>()
   const sessionDiffSeqBySession = new Map<string, number>()
   const sessionDiffInFlightBySession = new Map<string, Promise<FileDiffSummary[]>>()
   const ensureTerminalInFlightByProject = new Map<string, Promise<TerminalTabInfo | null>>()
@@ -400,6 +402,12 @@ export function createWorkbenchStore(
     const key = `${projectId}\0${relPath}`
     const next = (previewSeqByKey.get(key) ?? 0) + 1
     previewSeqByKey.set(key, next)
+    return next
+  }
+  const bumpDiffTabSeq = (projectId: string, tabId: string): number => {
+    const key = `${projectId}\0${tabId}`
+    const next = (diffTabSeqByKey.get(key) ?? 0) + 1
+    diffTabSeqByKey.set(key, next)
     return next
   }
 
@@ -568,12 +576,14 @@ export function createWorkbenchStore(
       pendingPersistTimers.set(projectId, timer)
     }
 
+    let beforeUnloadHandler: (() => void) | null = null
     if (storage && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('beforeunload', () => {
+      beforeUnloadHandler = () => {
         for (const projectId of [...pendingPersistTimers.keys()]) {
           flushProjectPersist(projectId)
         }
-      })
+      }
+      window.addEventListener('beforeunload', beforeUnloadHandler)
     }
 
     const updateProjectState = (
@@ -681,8 +691,76 @@ export function createWorkbenchStore(
         })
       },
 
+      pruneEntities(validProjectIds, validSessionIds) {
+        for (const [projectId, timer] of pendingPersistTimers.entries()) {
+          if (!validProjectIds.has(projectId)) {
+            clearTimeout(timer)
+            pendingPersistTimers.delete(projectId)
+          }
+        }
+        for (const map of [
+          fileHistorySeqByProject,
+          vcsRefreshSeqByProject,
+          docOpenSeqByProject,
+          treeRefreshSeqByProject,
+          ensureTerminalInFlightByProject,
+          ensureTerminalShouldCreateByProject,
+          createTerminalInFlightCountByProject
+        ] as const) {
+          for (const projectId of map.keys()) {
+            if (!validProjectIds.has(projectId)) {
+              map.delete(projectId)
+            }
+          }
+        }
+        for (const map of [dirLoadSeqByKey, previewSeqByKey, diffTabSeqByKey] as const) {
+          for (const compositeKey of map.keys()) {
+            const sep = compositeKey.indexOf('\0')
+            const projectId = sep >= 0 ? compositeKey.slice(0, sep) : compositeKey
+            if (!validProjectIds.has(projectId)) {
+              map.delete(compositeKey)
+            }
+          }
+        }
+        for (const sessionId of sessionDiffSeqBySession.keys()) {
+          if (!validSessionIds.has(sessionId)) {
+            sessionDiffSeqBySession.delete(sessionId)
+            sessionDiffInFlightBySession.delete(sessionId)
+          }
+        }
+        set((state) => {
+          let projectsChanged = false
+          const nextByProject: Record<string, ProjectWorkbenchState> = {}
+          for (const [pid, pState] of Object.entries(state.byProject)) {
+            if (validProjectIds.has(pid)) {
+              nextByProject[pid] = pState
+            } else {
+              projectsChanged = true
+            }
+          }
+          let sessionsChanged = false
+          const nextSessionDiffs: Record<string, FileDiffSummary[]> = {}
+          for (const [sid, diffs] of Object.entries(state.sessionDiffsBySession)) {
+            if (validSessionIds.has(sid)) {
+              nextSessionDiffs[sid] = diffs
+            } else {
+              sessionsChanged = true
+            }
+          }
+          if (!projectsChanged && !sessionsChanged) return state
+          return {
+            ...(projectsChanged ? { byProject: nextByProject } : {}),
+            ...(sessionsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {})
+          }
+        })
+      },
+
       reset() {
         storeGeneration += 1
+        if (beforeUnloadHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('beforeunload', beforeUnloadHandler)
+          beforeUnloadHandler = null
+        }
         for (const timer of pendingPersistTimers.values()) {
           clearTimeout(timer)
         }
@@ -693,6 +771,7 @@ export function createWorkbenchStore(
         dirLoadSeqByKey.clear()
         treeRefreshSeqByProject.clear()
         previewSeqByKey.clear()
+        diffTabSeqByKey.clear()
         sessionDiffSeqBySession.clear()
         sessionDiffInFlightBySession.clear()
         ensureTerminalInFlightByProject.clear()
@@ -1291,11 +1370,12 @@ export function createWorkbenchStore(
       async openDiffTab(projectId, relPath, opts, entryHunk) {
         const gen = storeGeneration
         const openSeq = bumpDocOpenSeq(projectId)
+        const tabId = `diff:${relPath}`
+        bumpDiffTabSeq(projectId, tabId)
         const originTabId = get().byProject[projectId]?.activeTabId
         const view = await deps.getFileDiff(projectId, relPath, opts)
         if (gen !== storeGeneration || docOpenSeqByProject.get(projectId) !== openSeq) return
         if (entryHunk && get().byProject[projectId]?.activeTabId !== originTabId) return
-        const tabId = `diff:${relPath}`
         const fileName = relPath.split('/').pop() || relPath
         const key = makeDiffViewKey(relPath, opts.source, opts.sessionId)
         updateProjectState(projectId, (prev) => {
@@ -1399,9 +1479,11 @@ export function createWorkbenchStore(
 
       async refreshDiffTab(projectId, relPath, opts) {
         const gen = storeGeneration
-        const view = await deps.getFileDiff(projectId, relPath, opts)
-        if (gen !== storeGeneration) return
         const tabId = `diff:${relPath}`
+        const tabOpKey = `${projectId}\0${tabId}`
+        const tabOpSeq = bumpDiffTabSeq(projectId, tabId)
+        const view = await deps.getFileDiff(projectId, relPath, opts)
+        if (gen !== storeGeneration || diffTabSeqByKey.get(tabOpKey) !== tabOpSeq) return
         const key = makeDiffViewKey(relPath, opts.source, opts.sessionId)
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedDiffKeys(prev)
@@ -1441,6 +1523,8 @@ export function createWorkbenchStore(
 
       async rehydrateDiffTab(projectId, tabId, fallbackSessionId, opts) {
         const gen = storeGeneration
+        const tabOpKey = `${projectId}\0${tabId}`
+        const tabOpSeq = bumpDiffTabSeq(projectId, tabId)
         const state = get().byProject[projectId]
         const tab = state?.tabs.find((t) => t.id === tabId)
         if (!tab || tab.kind !== 'diff' || !tab.relPath) return null
@@ -1458,7 +1542,7 @@ export function createWorkbenchStore(
           }
 
           const diffs = await deps.getVcsCommitDiff(projectId, rev)
-          if (gen !== storeGeneration) return null
+          if (gen !== storeGeneration || diffTabSeqByKey.get(tabOpKey) !== tabOpSeq) return null
           const matched = diffs.find((d) => d.relPath === relPath)
           if (!matched) {
             throw new Error(`提交 ${rev.slice(0, 7)} 中未找到文件：${relPath}`)
@@ -1537,7 +1621,7 @@ export function createWorkbenchStore(
         }
 
         const view = await deps.getFileDiff(projectId, relPath, { sessionId, source })
-        if (gen !== storeGeneration) return null
+        if (gen !== storeGeneration || diffTabSeqByKey.get(tabOpKey) !== tabOpSeq) return null
         updateProjectState(projectId, (prev) => {
           if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedDiffKeys(prev)

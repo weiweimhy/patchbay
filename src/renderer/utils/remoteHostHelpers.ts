@@ -1,4 +1,4 @@
-import { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
+import { isLoopbackHostname, normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
 export { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
 import {
   formatPairingCodeInput,
@@ -184,7 +184,7 @@ export function detectDefaultDesktopDeviceName(userAgent?: string): string {
 export function deriveDefaultHostAlias(baseUrl: string): string {
   try {
     const parsed = new URL(baseUrl)
-    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+    if (isLoopbackHostname(parsed.hostname)) {
       return parsed.port ? `隧道主机 (${parsed.hostname}:${parsed.port})` : '本机回环隧道'
     }
     return parsed.host || parsed.hostname

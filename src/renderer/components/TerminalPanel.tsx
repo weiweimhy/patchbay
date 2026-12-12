@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/08-vcs-terminal.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowDownToLine,

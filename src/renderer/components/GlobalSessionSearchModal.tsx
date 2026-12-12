@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/10-modals-settings.css'
 import {
   Archive,
   Clock,

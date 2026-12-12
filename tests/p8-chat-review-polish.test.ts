@@ -651,6 +651,106 @@ describe('P8.6a Item 2: Cold-start 24h interrupted session reconciliation & non-
       )
     ).toEqual([])
   })
+
+  it('guards rapid selectSession error回写 and createSession focus hijacking in workspaceStoreFactory', async () => {
+    let rejectFirstUnread!: (err: Error) => void
+    let resolveCreateSession!: (session: Session) => void
+    const makeSession = (id: string, unread = false): Session => ({
+      id,
+      projectId: 'p1',
+      groupId: null,
+      title: id,
+      engine: 'codex',
+      externalSessionId: null,
+      model: null,
+      mode: 'approve-edits',
+      status: unread ? 'completed-unread' : 'idle',
+      unread,
+      pinned: false,
+      neverExpire: false,
+      sortOrder: 0,
+      tags: [],
+      lastActiveAt: 1000,
+      archivedAt: null,
+      createdAt: 1000,
+      parentSessionId: null,
+      handoffPath: null
+    })
+    const sA = makeSession('sA', true)
+    const sB = makeSession('sB', false)
+    const sCreated = makeSession('sNew', false)
+    const store = createWorkspaceStore({
+      getTransportMode: () => 'local-ipc',
+      transport: {
+        getWorkspace: async () => ({
+          projectGroups: [],
+          projects: [
+            {
+              id: 'p1',
+              groupId: null,
+              name: 'Demo',
+              rootPath: 'C:\\demo',
+              vcsType: 'git',
+              sortOrder: 0,
+              defaultEngine: 'codex',
+              defaultModel: null,
+              defaultMode: null,
+              createdAt: 1
+            }
+          ],
+          sessionGroups: [],
+          sessions: [sA, sB]
+        }),
+        getSettings: async () => ({ onboardingCompleted: true } as never),
+        probeEnvironment: async () =>
+          ({ checkedAt: 1, agy: { available: true }, codex: { available: true }, git: { available: true }, svn: { available: false } } as never),
+        updateSettings: async (p) => p as never,
+        pickDirectory: async () => null,
+        createProjectGroup: async () => ({} as never),
+        updateProjectGroup: async () => ({} as never),
+        deleteProjectGroup: async () => {},
+        reorderProjectGroups: async () => {},
+        createProject: async () => ({} as never),
+        updateProject: async () => ({} as never),
+        deleteProject: async () => {},
+        reorderProjects: async () => {},
+        createSessionGroup: async () => ({} as never),
+        updateSessionGroup: async () => ({} as never),
+        deleteSessionGroup: async () => {},
+        reorderSessionGroups: async () => {},
+        createSession: () =>
+          new Promise<Session>((resolve) => {
+            resolveCreateSession = resolve
+          }),
+        updateSession: (id) => {
+          if (id === 'sA') {
+            return new Promise<Session>((_resolve, reject) => {
+              rejectFirstUnread = reject
+            })
+          }
+          return Promise.resolve(sB)
+        },
+        reorderSessions: async () => {},
+        batchSessions: async () => ({ affectedIds: [] } as never),
+        deleteSession: async () => {}
+      }
+    })
+
+    await store.getState().bootstrap()
+    const selectAPromise = store.getState().selectSession('sA')
+    await store.getState().selectSession('sB')
+    expect(store.getState().activeSessionId).toBe('sB')
+    rejectFirstUnread(new Error('stale sA update failed'))
+    await selectAPromise
+    expect(store.getState().error).toBeNull()
+
+    // Selecting another session while createSession is pending prevents hijacking activeSessionId
+    const createPromise = store.getState().createSession({ projectId: 'p1', engine: 'codex' })
+    await store.getState().selectSession('sB')
+    resolveCreateSession(sCreated)
+    await createPromise
+    expect(store.getState().activeSessionId).toBe('sB')
+  })
 })
 
 describe('P8.6a Item 3: Process detail collapse, failed/rate-limit auto-fold & Ctrl+F auto-expand', () => {

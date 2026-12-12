@@ -7,7 +7,10 @@ import { createPatchbayPaths } from '@core/paths'
 import { FileTreeService, parseExternalLocalFileHref } from '@core/files/FileTreeService'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
 import { DEFAULT_SETTINGS } from '@core/config/SettingsStore'
-import { isBlockedLocalOpenExecutable } from '../src/main/security/mainSecurityHelpers'
+import {
+  isBlockedLocalOpenExecutable,
+  resolveLocalOpenTargetDecision
+} from '../src/main/security/mainSecurityHelpers'
 import {
   isLikelyExternalLocalHref,
   resolveRelativeMarkdownHref,
@@ -115,6 +118,47 @@ describe('External non-workspace local file reading & security boundaries', () =
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\report.pdf')).toBe(false)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\notes.md')).toBe(false)
     expect(isBlockedLocalOpenExecutable('C:\\Downloads\\photo.png')).toBe(false)
+  })
+
+  it('blocks credential paths and enforces realpath target checks for openLocalPath decisions', async () => {
+    const dir = makeTempDir('patchbay-open-local-sec-')
+    const docPath = path.join(dir, 'notes.md')
+    const envPath = path.join(dir, '.env')
+    const execPath = path.join(dir, 'payload.exe')
+    const linkToCred = path.join(dir, 'innocent-doc.md')
+    const linkToExec = path.join(dir, 'report.md')
+    fs.writeFileSync(docPath, '# ok\n', 'utf8')
+    fs.writeFileSync(envPath, 'SECRET=1\n', 'utf8')
+    fs.writeFileSync(execPath, 'MZ', 'utf8')
+    fs.writeFileSync(linkToCred, 'link stub', 'utf8')
+    fs.writeFileSync(linkToExec, 'link stub', 'utf8')
+
+    // Regular workspace/user document opens normally
+    const normalRes = await resolveLocalOpenTargetDecision(docPath)
+    expect(normalRes).toMatchObject({ ok: true, mode: 'open', absPath: docPath })
+
+    // Credential file (.env) is blocked even with revealInFolder requested
+    const envRes = await resolveLocalOpenTargetDecision(envPath)
+    expect(envRes.ok).toBe(false)
+    const envRevealRes = await resolveLocalOpenTargetDecision(envPath, { revealInFolder: true })
+    expect(envRevealRes.ok).toBe(false)
+
+    // Symlink resolving to credential file or executable cannot bypass via benign extension
+    const origRealpath = fs.promises.realpath.bind(fs.promises)
+    const realpathSpy = vi.spyOn(fs.promises, 'realpath').mockImplementation(async (p) => {
+      if (String(p) === linkToCred) return envPath
+      if (String(p) === linkToExec) return execPath
+      return origRealpath(p)
+    })
+    try {
+      const symlinkCredRes = await resolveLocalOpenTargetDecision(linkToCred)
+      expect(symlinkCredRes.ok).toBe(false)
+
+      const symlinkExecRes = await resolveLocalOpenTargetDecision(linkToExec)
+      expect(symlinkExecRes).toMatchObject({ ok: true, mode: 'reveal', absPath: linkToExec })
+    } finally {
+      realpathSpy.mockRestore()
+    }
   })
 
   it('denies readExternalFile and openLocalPath to remote clients via RemotePolicyGuard', () => {

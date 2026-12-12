@@ -9,6 +9,7 @@
 @import './styles/02-left-sidebar.css';
 @import './styles/03-chat-markdown.css';
 @import './styles/04-composer-core.css';
+@import './styles/04a-lightbox.css';
 @import './styles/05-composer-extensions.css';
 @import './styles/06-workbench-hub-activity.css';
 @import './styles/07-diff-codemirror.css';

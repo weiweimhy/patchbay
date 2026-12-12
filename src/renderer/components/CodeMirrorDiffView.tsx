@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/07-diff-codemirror.css'
 import { ChangeSet, Compartment, EditorState, type StateEffect } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
 import { getOriginalDoc, originalDocChangeEffect } from '@codemirror/merge'

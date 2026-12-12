@@ -1,4 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/03-chat-markdown.css'
+import '../styles/04-composer-core.css'
+import '../styles/05-composer-extensions.css'
+import '../styles/09-home-approvals-workflow.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
@@ -32,10 +36,20 @@ import { useSideChatStore } from '../utils/sideChatStore'
 import { AgentQuestionDock } from './AgentQuestionDock'
 import { AgentStepsCard } from './AgentStepsCard'
 import { ChatSelectionToolbar } from './ChatSelectionToolbar'
-import { HomeStage } from './HomeStage'
+import { LazyViewFallback } from './LazyViewFallback'
 import { PromptComposer } from './PromptComposer'
 import { TurnMinimapRail } from './TurnMinimapRail'
 
+import type { HomeStageProps } from './HomeStage'
+const LazyHomeStage = lazy(() =>
+  import('./HomeStage').then((m) => ({ default: m.HomeStage }))
+)
+
+const HomeStage: React.FC<HomeStageProps> = (props) => (
+  <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载首页工作区…" />}>
+    <LazyHomeStage {...props} />
+  </Suspense>
+)
 const HandoffDrawer = lazy(() => import('./HandoffDrawer').then((m) => ({ default: m.HandoffDrawer })))
 const SideChatDrawer = lazy(() => import('./SideChatDrawer').then((m) => ({ default: m.SideChatDrawer })))
 const SwitchEngineModal = lazy(() => import('./SwitchEngineModal').then((m) => ({ default: m.SwitchEngineModal })))
@@ -44,7 +58,8 @@ import { ChatApprovalBanner } from './chat/ChatApprovalBanner'
 import { ChatEmptyState } from './chat/ChatEmptyState'
 import { ChatHeaderBar } from './chat/ChatHeaderBar'
 import { ChatImageLightbox } from './chat/ChatImageLightbox'
-import { ChatMessageCard, TurnElapsedBadge } from './chat/ChatMessageCard'
+import { TurnElapsedBadge } from './chat/ChatMessageCard'
+import { ChatMessageList } from './chat/ChatMessageList'
 import { ChatSearchBar } from './chat/ChatSearchBar'
 import { ChatSubagentPanel, useChatSubagentActivity } from './chat/ChatSubagentPanel'
 import { type MessageLightboxItem } from './chat/MessageAttachmentsGallery'
@@ -109,7 +124,6 @@ export const ChatPane: React.FC = () => {
     activeMessagesFromStore,
     streaming,
     usageSummary,
-    liveUsage,
     activeApprovalsFromStore,
     runningSessionSig,
     isSending,
@@ -126,7 +140,6 @@ export const ChatPane: React.FC = () => {
       activeMessagesFromStore: activeSessionId ? s.messagesBySession[activeSessionId] : undefined,
       streaming: activeSessionId ? s.streamingBySession[activeSessionId] : undefined,
       usageSummary: activeSessionId ? s.usageSummaryBySession[activeSessionId] : undefined,
-      liveUsage: activeSessionId ? s.liveUsageBySession[activeSessionId] : undefined,
       activeApprovalsFromStore: activeSessionId ? s.approvalsBySession[activeSessionId] : undefined,
       runningSessionSig: encodeTruthyIdSig(s.sendingBySession),
       isSending: activeSessionId ? Boolean(s.sendingBySession[activeSessionId]) : false,
@@ -272,8 +285,6 @@ export const ChatPane: React.FC = () => {
   const approvals = activeApprovalsFromStore ?? EMPTY_PENDING_APPROVALS
   const defaultExpandThinking = settings?.chatBehavior?.defaultExpandThinking === true
   const defaultExpandTools = settings?.chatBehavior?.defaultExpandTools === true
-  const contextUsed = liveUsage?.contextUsed ?? usageSummary?.latestContextUsed ?? null
-  const contextWindow = liveUsage?.contextWindow ?? usageSummary?.latestContextWindow ?? null
 
   // Domain Hook 1: Message actions, composer drafts, selection quotes, queue/stash/steer, session controls
   const msgActions = useChatMessageActions({
@@ -287,8 +298,6 @@ export const ChatPane: React.FC = () => {
     messages,
     streaming,
     usageSummary,
-    contextUsed,
-    contextWindow,
     isContextCompactedStale,
     runningSessionSig,
     isSending,
@@ -455,6 +464,21 @@ export const ChatPane: React.FC = () => {
       tone
     }
   }, [caps.isRemote, remoteProfiles, activeRemoteProfileId, remoteConnectionState])
+
+  const latestRetryTargetRef = useRef(approvalFlow.latestAssistantRetryTarget)
+  latestRetryTargetRef.current = approvalFlow.latestAssistantRetryTarget
+  const { handleRetryLastUserMessage } = approvalFlow
+  const handleRetryLatestTurn = useCallback(() => {
+    void handleRetryLastUserMessage({
+      target: latestRetryTargetRef.current
+    })
+  }, [handleRetryLastUserMessage])
+  const isRetryBlocked =
+    isSending ||
+    Boolean(streaming) ||
+    isResuming ||
+    isCompacting ||
+    approvalFlow.restartingStalled
 
   if (!activeSession) {
     return (
@@ -677,91 +701,49 @@ export const ChatPane: React.FC = () => {
                         paddingBottom: scrollCtl.virtualPaddingBottom
                       }}
                     >
-                      {scrollCtl.visibleMessages.map((msg, localIdx) => {
-                        const absoluteIdx = scrollCtl.messageRange.startIndex + localIdx
-                        const isEditResendTarget =
-                          msgActions.activeEditResendStats !== null &&
-                          absoluteIdx === msgActions.activeEditResendStats.targetIndex
-                        const isPendingTruncate =
-                          msgActions.activeEditResendStats !== null &&
-                          absoluteIdx > msgActions.activeEditResendStats.targetIndex
-                        const canRetryThisAssistant =
-                          !isSending &&
-                          !streaming &&
-                          !isResuming &&
-                          !isCompacting &&
-                          !approvalFlow.restartingStalled &&
-                          approvalFlow.latestAssistantRetryTarget?.assistantMessage?.id === msg.id
-                        return (
-                          <div key={msg.id} data-msg-id={msg.id} ref={scrollCtl.measureMessageEl(msg.id)}>
-                            <ChatMessageCard
-                              msg={msg}
-                              engine={activeSession.engine}
-                              foldPreference={streamingRender.foldStateByMsgId[msg.id]}
-                              globalProcessCollapsed={streamingRender.globalProcessCollapsed}
-                              defaultExpandThinking={defaultExpandThinking}
-                              defaultExpandTools={defaultExpandTools}
-                              searchForceExpand={
-                                scrollCtl.activeSearchExpand?.messageId === msg.id
-                                  ? scrollCtl.activeSearchExpand
-                                  : null
-                              }
-                              isTrailingErrorTurn={
-                                msg.id === streamingRender.lastAssistantMessageId &&
-                                Boolean(approvalFlow.visibleErrorText)
-                              }
-                              externalErrorMessage={
-                                msg.id === streamingRender.lastAssistantMessageId
-                                  ? approvalFlow.visibleErrorText
-                                  : null
-                              }
-                              externalErrorCode={
-                                msg.id === streamingRender.lastAssistantMessageId
-                                  ? recoverableError?.code ?? null
-                                  : null
-                              }
-                              onToggleFold={streamingRender.handleToggleMessageFold}
-                              onToggleTurnProcessFold={streamingRender.handleToggleTurnProcessFold}
-                              expandedCodeBlocks={streamingRender.expandedCodeBlocksByMsg[msg.id]}
-                              isSearchMatch={scrollCtl.searchMatchIdSet.has(msg.id)}
-                              isSearchActive={scrollCtl.activeSearchMatch?.messageId === msg.id}
-                              isSearchPulsing={scrollCtl.searchPulse?.messageId === msg.id}
-                              activeSearchQuery={scrollCtl.searchOpen ? scrollCtl.searchQuery : null}
-                              isForking={msgActions.forkingMessageId === msg.id}
-                              forkDisabled={msgActions.forkingMessageId !== null}
-                              isEditResendTarget={isEditResendTarget}
-                              isPendingTruncate={isPendingTruncate}
-                              isActiveQuestionMessage={
-                                approvalFlow.activePendingQuestions?.messageId === msg.id
-                              }
-                              onExpandQuestionDock={approvalFlow.handleExpandQuestionDock}
-                              onReusePrompt={msgActions.handleReusePrompt}
-                              onRetryTurn={
-                                canRetryThisAssistant
-                                  ? () =>
-                                      void approvalFlow.handleRetryLastUserMessage({
-                                        target: approvalFlow.latestAssistantRetryTarget
-                                      })
-                                  : undefined
-                              }
-                              retryDisabled={
-                                approvalFlow.retryingLastPrompt || isResuming || isSending
-                              }
-                              isRetrying={approvalFlow.retryingLastPrompt && canRetryThisAssistant}
-                              onForkFromMessage={msgActions.handleForkFromMessage}
-                              onSetFeedback={msgActions.handleSetMessageFeedback}
-                              onOpenWorkspacePath={streamingRender.handleOpenToolWorkspacePath}
-                              onInspectSubagent={subagentActivity.handleInspectSubagent}
-                              onInspectBackgroundTask={subagentActivity.handleInspectBackgroundTask}
-                              visibleBackgroundTaskCallIds={
-                                subagentActivity.visibleBackgroundTaskCallIds
-                              }
-                              focusedToolCall={scrollCtl.focusedToolCall}
-                              onOpenAttachmentLightbox={streamingRender.handleOpenAttachmentLightbox}
-                            />
-                          </div>
-                        )
-                      })}
+                      <ChatMessageList
+                        visibleMessages={scrollCtl.visibleMessages}
+                        startIndex={scrollCtl.messageRange.startIndex}
+                        engine={activeSession.engine}
+                        measureMessageEl={scrollCtl.measureMessageEl}
+                        activeEditResendTargetIndex={msgActions.activeEditResendStats?.targetIndex ?? null}
+                        isRetryBlocked={isRetryBlocked}
+                        retryTargetMessageId={
+                          approvalFlow.latestAssistantRetryTarget?.assistantMessage?.id ?? null
+                        }
+                        onRetryTurn={handleRetryLatestTurn}
+                        retryDisabled={approvalFlow.retryingLastPrompt || isResuming || isSending}
+                        retryingLastPrompt={approvalFlow.retryingLastPrompt}
+                        lastAssistantMessageId={streamingRender.lastAssistantMessageId}
+                        visibleErrorText={approvalFlow.visibleErrorText}
+                        visibleErrorCode={recoverableError?.code ?? null}
+                        foldStateByMsgId={streamingRender.foldStateByMsgId}
+                        globalProcessCollapsed={streamingRender.globalProcessCollapsed}
+                        defaultExpandThinking={defaultExpandThinking}
+                        defaultExpandTools={defaultExpandTools}
+                        activeSearchExpand={scrollCtl.activeSearchExpand}
+                        searchMatchIdSet={scrollCtl.searchMatchIdSet}
+                        activeSearchMatchMessageId={scrollCtl.activeSearchMatch?.messageId ?? null}
+                        searchPulseMessageId={scrollCtl.searchPulse?.messageId ?? null}
+                        activeSearchQuery={scrollCtl.searchOpen ? scrollCtl.searchQuery : null}
+                        forkingMessageId={msgActions.forkingMessageId}
+                        activePendingQuestionMessageId={
+                          approvalFlow.activePendingQuestions?.messageId ?? null
+                        }
+                        visibleBackgroundTaskCallIds={subagentActivity.visibleBackgroundTaskCallIds}
+                        focusedToolCall={scrollCtl.focusedToolCall}
+                        expandedCodeBlocksByMsg={streamingRender.expandedCodeBlocksByMsg}
+                        onToggleFold={streamingRender.handleToggleMessageFold}
+                        onToggleTurnProcessFold={streamingRender.handleToggleTurnProcessFold}
+                        onExpandQuestionDock={approvalFlow.handleExpandQuestionDock}
+                        onReusePrompt={msgActions.handleReusePrompt}
+                        onForkFromMessage={msgActions.handleForkFromMessage}
+                        onSetFeedback={msgActions.handleSetMessageFeedback}
+                        onOpenWorkspacePath={streamingRender.handleOpenToolWorkspacePath}
+                        onInspectSubagent={subagentActivity.handleInspectSubagent}
+                        onInspectBackgroundTask={subagentActivity.handleInspectBackgroundTask}
+                        onOpenAttachmentLightbox={streamingRender.handleOpenAttachmentLightbox}
+                      />
                     </div>
                   )}
 
@@ -1481,8 +1463,6 @@ export const ChatPane: React.FC = () => {
             onEnsureModelsLoaded={msgActions.handleEnsureActiveEngineModels}
             onRefreshModels={msgActions.handleRefreshActiveEngineModels}
             sessionContext={{
-              contextUsed,
-              contextWindow,
               contextCompactedStale: isContextCompactedStale,
               usageSummary,
               autoCompact: settings?.autoCompact ?? null
@@ -1598,7 +1578,7 @@ export const ChatPane: React.FC = () => {
           onAddQuoteToMainChat={msgActions.handleAddQuoteToMainChat}
           onMarkdownLinkClick={streamingRender.handleMarkdownClick}
           onMarkdownDragStart={streamingRender.handleChatDragStart}
-          onMarkdownContextMenu={streamingRender.handleMarkdownContextMenu}
+          onMarkdownContextMenu={(e) => void streamingRender.handleMarkdownContextMenu(e)}
         />
           </Suspense>
         )}
@@ -1622,7 +1602,7 @@ export const ChatPane: React.FC = () => {
       )}
       {switchModalOpen && (
         <Suspense fallback={null}>
-          <SwitchEngineModal open={switchModalOpen} session={activeSession} targetEngineModels={msgActions.targetEngineModels} onClose={() => setSwitchModalOpen(false)} onSwitched={msgActions.handleEngineSwitched} onMarkdownLinkClick={streamingRender.handleMarkdownClick} onMarkdownContextMenu={streamingRender.handleMarkdownContextMenu} />
+          <SwitchEngineModal open={switchModalOpen} session={activeSession} targetEngineModels={msgActions.targetEngineModels} onClose={() => setSwitchModalOpen(false)} onSwitched={msgActions.handleEngineSwitched} onMarkdownLinkClick={streamingRender.handleMarkdownClick} onMarkdownContextMenu={(e) => void streamingRender.handleMarkdownContextMenu(e)} />
         </Suspense>
       )}
 

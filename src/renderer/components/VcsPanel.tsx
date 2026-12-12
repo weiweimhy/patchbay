@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/08-vcs-terminal.css'
 import { useShallow } from 'zustand/react/shallow'
 import { GitBranch, RefreshCw, Undo2, X } from 'lucide-react'
 import type { VcsCommit, VcsFileDiff, VcsFileStatus, VcsKind } from '@shared/types'

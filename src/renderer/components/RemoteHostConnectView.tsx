@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/11-plugins-usage-remote.css'
 import { useShallow } from 'zustand/react/shallow'
 import { Check, Laptop, RefreshCw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'

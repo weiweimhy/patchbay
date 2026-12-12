@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import '../styles/04-composer-core.css'
+import '../styles/05-composer-extensions.css'
+import '../styles/09-home-approvals-workflow.css'
 import { inferImageMimeType, splitRelPath } from '@shared/runtimeGuards'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -161,18 +164,11 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
       setCliHistoryImportOpen: s.setCliHistoryImportOpen
     }))
   )
-  const modelsBySession = useChatStore((s) => s.modelsBySession)
-  const modelsByEngine = useChatStore((s) => s.modelsByEngine)
-  const modelsLoadingByEngine = useChatStore((s) => s.modelsLoadingByEngine)
   const loadEngineModels = useChatStore((s) => s.loadEngineModels)
   const sendPrompt = useChatStore((s) => s.sendPrompt)
   const openConnectView = useRemoteHostStore((s) => s.openConnectView)
   const caps = useRemoteCapabilities()
   const isLocalElectron = hasLocalIpcBridge()
-
-  const activeProjectVcsCount = useWorkbenchStore((s) =>
-    activeProject ? s.byProject[activeProject.id]?.vcsStatus.length ?? 0 : 0
-  )
 
   const platformHint = useMemo(
     () => (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : ''),
@@ -204,6 +200,19 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
 
   const [quickPrompt, setQuickPrompt] = useState('')
   const [quickEngine, setQuickEngine] = useState<EngineId>(initialPrefs.engine)
+  const quickEngineModels = useChatStore((s) => s.modelsByEngine[quickEngine])
+  const quickModelsLoading = useChatStore((s) => Boolean(s.modelsLoadingByEngine[quickEngine]))
+  const quickSessionModelsById = useChatStore(
+    useShallow((s) => {
+      const filtered: Record<string, ModelOption[] | undefined> = {}
+      for (const sess of sessions) {
+        if (sess.engine === quickEngine && s.modelsBySession[sess.id]) {
+          filtered[sess.id] = s.modelsBySession[sess.id]
+        }
+      }
+      return filtered
+    })
+  )
   const [quickMode, setQuickMode] = useState<UnifiedMode>(initialPrefs.mode)
   const [quickModel, setQuickModel] = useState<string | null>(initialPrefs.model)
   const [engineTouched, setEngineTouched] = useState(false)
@@ -240,26 +249,37 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     refresh: refreshQuickCatalog
   } = useComposerCatalog(quickEngine, activeProject?.id)
 
-  const activeProjectWorkbench = useWorkbenchStore((s) =>
-    activeProject ? s.byProject[activeProject.id] : undefined
+  const {
+    activeProjectTabs,
+    activeProjectVcsStatus,
+    activeProjectVcsBranch
+  } = useWorkbenchStore(
+    useShallow((s) => {
+      const wb = activeProject ? s.byProject[activeProject.id] : undefined
+      return {
+        activeProjectTabs: wb?.tabs,
+        activeProjectVcsStatus: wb?.vcsStatus,
+        activeProjectVcsBranch: wb?.vcsBranch ?? null
+      }
+    })
   )
+  const activeProjectVcsCount = activeProjectVcsStatus?.length ?? 0
   const quickOpenTabPaths = useMemo(() => {
-    if (!activeProjectWorkbench?.tabs) return []
+    if (!activeProjectTabs) return []
     const seen = new Set<string>()
     const out: string[] = []
-    for (const tab of activeProjectWorkbench.tabs) {
+    for (const tab of activeProjectTabs) {
       if ((tab.kind === 'preview' || tab.kind === 'diff') && tab.relPath && !seen.has(tab.relPath)) {
         seen.add(tab.relPath)
         out.push(tab.relPath)
       }
     }
     return out
-  }, [activeProjectWorkbench?.tabs])
+  }, [activeProjectTabs])
   const quickVcsFiles = useMemo(
-    () => activeProjectWorkbench?.vcsStatus ?? [],
-    [activeProjectWorkbench?.vcsStatus]
+    () => activeProjectVcsStatus ?? [],
+    [activeProjectVcsStatus]
   )
-  const activeProjectVcsBranch = activeProjectWorkbench?.vcsBranch ?? null
 
   useEffect(() => {
     if (quickMode !== 'read-only') {
@@ -563,10 +583,15 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
     [settings?.recentProjects, projects]
   )
   const knownModels = useMemo<ModelOption[]>(
-    () => collectKnownModelsForEngine(quickEngine, sessions, modelsBySession, modelsByEngine),
-    [quickEngine, sessions, modelsBySession, modelsByEngine]
+    () =>
+      collectKnownModelsForEngine(
+        quickEngine,
+        sessions,
+        quickSessionModelsById,
+        quickEngineModels ? { [quickEngine]: quickEngineModels } : undefined
+      ),
+    [quickEngine, sessions, quickSessionModelsById, quickEngineModels]
   )
-  const quickModelsLoading = Boolean(modelsLoadingByEngine[quickEngine])
   const modelDisplay = useMemo(
     () => resolveModelDisplay(quickModel, knownModels, quickEngine),
     [quickModel, knownModels, quickEngine]
@@ -1317,27 +1342,29 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   className={`starter-chip ${showDirtyCount ? 'is-highlighted' : ''}`}
                   disabled={quickLaunching}
                   title={item.title}
-                  onClick={async () => {
-                    const current = quickPrompt.trim()
-                    if (current && current !== item.prompt.trim()) {
-                      const confirmed = await confirmAction({
-                        title: '替换当前草稿？',
-                        message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
-                        confirmLabel: '替换草稿',
-                        cancelLabel: '保留当前草稿',
-                        tone: 'primary'
+                  onClick={() => {
+                    void (async () => {
+                      const current = quickPrompt.trim()
+                      if (current && current !== item.prompt.trim()) {
+                        const confirmed = await confirmAction({
+                          title: '替换当前草稿？',
+                          message: '输入框中已有未发送的内容，是否替换为选中的提示词？',
+                          confirmLabel: '替换草稿',
+                          cancelLabel: '保留当前草稿',
+                          tone: 'primary'
+                        })
+                        if (!confirmed) return
+                      }
+                      setQuickPrompt(item.prompt)
+                      setAtToken(null)
+                      window.requestAnimationFrame(() => {
+                        const ta = quickTextareaRef.current
+                        if (!ta) return
+                        ta.focus()
+                        const len = ta.value.length
+                        ta.setSelectionRange(len, len)
                       })
-                      if (!confirmed) return
-                    }
-                    setQuickPrompt(item.prompt)
-                    setAtToken(null)
-                    window.requestAnimationFrame(() => {
-                      const ta = quickTextareaRef.current
-                      if (!ta) return
-                      ta.focus()
-                      const len = ta.value.length
-                      ta.setSelectionRange(len, len)
-                    })
+                    })()
                   }}
                 >
                   <Icon size={12} />

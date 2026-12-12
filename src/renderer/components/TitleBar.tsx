@@ -6,7 +6,7 @@ import {
   formatShortcutDisplay,
   sanitizeShortcutSettings
 } from '@shared/shortcuts'
-import { decodeApprovalCountSig } from '@shared/runtimeGuards'
+import { decodeApprovalCountSig, encodeApprovalCountSig } from '@shared/runtimeGuards'
 import { parseWindowLaunchParams } from '@shared/windowParams'
 import { BrandMark } from './BrandMark'
 import { useChatStore } from '../stores/chatStore'
@@ -56,13 +56,7 @@ export const TitleBar: React.FC = () => {
       settings?.shortcuts ? sanitizeShortcutSettings(settings.shortcuts) : DEFAULT_SHORTCUT_SETTINGS,
     [settings?.shortcuts]
   )
-  const pendingApprovalSig = useChatStore((s) => {
-    const parts: string[] = []
-    for (const [id, list] of Object.entries(s.approvalsBySession)) {
-      if (list && list.length > 0) parts.push(`${id}\0${list.length}`)
-    }
-    return parts.join('\n')
-  })
+  const pendingApprovalSig = useChatStore((s) => encodeApprovalCountSig(s.approvalsBySession))
   const {
     leftCollapsed,
     rightCollapsed,

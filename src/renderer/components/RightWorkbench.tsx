@@ -1,4 +1,6 @@
-import React, { lazy, Suspense, useCallback, useMemo, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import '../styles/06-workbench-hub-activity.css'
+import '../styles/07-diff-codemirror.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
@@ -45,11 +47,15 @@ import {
   getFileExtensionTone,
   resolveEffectiveDiffBinding
 } from '../utils/workbenchHelpers'
-import { GlobalPluginDock } from './GlobalPluginDock'
 import { LazyViewFallback } from './LazyViewFallback'
-import { VcsPanel } from './VcsPanel'
-import { WorkbenchActivityView } from './WorkbenchActivityView'
 import { WorkbenchHubView } from './WorkbenchHubView'
+const GlobalPluginDock = lazy(() =>
+  import('./GlobalPluginDock').then((m) => ({ default: m.GlobalPluginDock }))
+)
+const VcsPanel = lazy(() => import('./VcsPanel').then((m) => ({ default: m.VcsPanel })))
+const WorkbenchActivityView = lazy(() =>
+  import('./WorkbenchActivityView').then((m) => ({ default: m.WorkbenchActivityView }))
+)
 import type { OpenFileMenuFn } from './workbench/types'
 import { useWorkbenchSync } from './workbench/useWorkbenchSync'
 import { VirtualizedFileTree } from './workbench/VirtualizedFileTree'
@@ -140,9 +146,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   )
   const caps = useRemoteCapabilities()
   const isLocalElectron = hasLocalIpcBridge()
+  const projectScopedSessionId =
+    sessions.find((s) => s.id === activeSessionId && s.projectId === selectedProjectId)?.id ?? null
   const {
     selectedProjectState,
-    sessionDiffsBySession,
+    scopedSessionDiffs,
     editorLineWrap,
     diffCollapseUnchanged,
     toggleEditorLineWrap: toggleStoreEditorLineWrap,
@@ -179,7 +187,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   } = useWorkbenchStore(
     useShallow((s) => ({
       selectedProjectState: selectedProjectId ? s.byProject[selectedProjectId] : undefined,
-      sessionDiffsBySession: s.sessionDiffsBySession,
+      scopedSessionDiffs: projectScopedSessionId
+        ? s.sessionDiffsBySession[projectScopedSessionId]
+        : undefined,
       editorLineWrap: s.editorLineWrap,
       diffCollapseUnchanged: s.diffCollapseUnchanged,
       toggleEditorLineWrap: s.toggleEditorLineWrap,
@@ -217,7 +227,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   )
 
   const [hideHubTestFiles, setHideHubTestFiles] = useState(false)
-  const commentsByProject = useDiffReviewCommentsStore((s) => s.byProject)
+  const selectedProjectReviewComments = useDiffReviewCommentsStore((s) =>
+    selectedProjectId ? s.byProject[selectedProjectId] : undefined
+  )
 
   const toggleEditorLineWrap = useCallback(() => {
     toggleStoreEditorLineWrap()
@@ -258,10 +270,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   ])
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null
-  // Only bind a session to this project's Diff when that session ACTUALLY belongs to selectedProject!
-  const projectScopedSessionId =
-    sessions.find((s) => s.id === activeSessionId && s.projectId === selectedProjectId)?.id ?? null
-
   const selectedProjectSessionIdsKey = selectedProject
     ? sessions
         .filter((s) => s.projectId === selectedProject.id)
@@ -336,6 +344,10 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     : selectedProject
       ? isPluginsActive
       : zeroProjectPluginsActive
+  const [pluginsMountedOnce, setPluginsMountedOnce] = useState(isPluginsViewVisible)
+  useEffect(() => {
+    if (isPluginsViewVisible) setPluginsMountedOnce(true)
+  }, [isPluginsViewVisible])
   const isDiffSectionActive =
     activeTab?.kind === 'diff-hub' || activeTab?.kind === 'diff' || activeTab?.kind === 'preview'
   const activeSectionId = isDiffSectionActive ? 'builtin:diff' : activeTab?.id ?? 'builtin:hub'
@@ -349,12 +361,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   )
 
   const sessionDiffs = useMemo<FileDiffSummary[]>(
-    () => (projectScopedSessionId ? sessionDiffsBySession[projectScopedSessionId] ?? [] : []),
-    [projectScopedSessionId, sessionDiffsBySession]
+    () => (projectScopedSessionId ? scopedSessionDiffs ?? [] : []),
+    [projectScopedSessionId, scopedSessionDiffs]
   )
   const projectReviewComments = useMemo(
-    () => (selectedProject ? commentsByProject[selectedProject.id] ?? [] : []),
-    [selectedProject, commentsByProject]
+    () => (selectedProject ? selectedProjectReviewComments ?? [] : []),
+    [selectedProject, selectedProjectReviewComments]
   )
   const hubTestFileCount = useMemo(() => countTestFiles(sessionDiffs), [sessionDiffs])
   const visibleHubSessionDiffs = useMemo(
@@ -455,7 +467,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       style={{ display: isPluginsViewVisible ? 'flex' : 'none' }}
       aria-hidden={!isPluginsViewVisible}
     >
-      <GlobalPluginDock embedded visible={isWorkbenchVisible && isPluginsViewVisible} />
+      {pluginsMountedOnce && (
+        <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载插件面板…" />}>
+          <GlobalPluginDock embedded visible={isWorkbenchVisible && isPluginsViewVisible} />
+        </Suspense>
+      )}
     </div>
   ) : null
 
@@ -675,13 +691,15 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
 
     if (activeTab.kind === 'activity') {
       return (
-        <WorkbenchActivityView
-          key={`${selectedProject.id}:${projectScopedSessionId ?? 'none'}`}
-          scopedSession={scopedSession}
-          onOpenWorkspacePath={handleActivityOpenWorkspacePath}
-          onMarkdownLinkClick={handleActivityMarkdownClick}
-          onBackToHub={() => setActiveTab(selectedProject.id, 'builtin:hub')}
-        />
+        <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载执行动态…" />}>
+          <WorkbenchActivityView
+            key={`${selectedProject.id}:${projectScopedSessionId ?? 'none'}`}
+            scopedSession={scopedSession}
+            onOpenWorkspacePath={handleActivityOpenWorkspacePath}
+            onMarkdownLinkClick={handleActivityMarkdownClick}
+            onBackToHub={() => setActiveTab(selectedProject.id, 'builtin:hub')}
+          />
+        </Suspense>
       )
     }
 
@@ -774,7 +792,11 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     }
 
     if (activeTab.kind === 'vcs') {
-      return <VcsPanel key={selectedProject.id} projectId={selectedProject.id} />
+      return (
+        <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载版本控制…" />}>
+          <VcsPanel key={selectedProject.id} projectId={selectedProject.id} />
+        </Suspense>
+      )
     }
 
     if (activeTab.kind === 'terminal') {

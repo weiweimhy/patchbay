@@ -63,6 +63,123 @@ interface MarkdownRenderContext {
 
 let activeRenderContext: MarkdownRenderContext | null = null
 
+const MAX_RENDER_CACHE_ENTRIES = 64
+const MAX_STREAM_PREFIX_CACHE_ENTRIES = 12
+const renderResultCache = new Map<string, string>()
+
+interface StreamPrefixCacheEntry {
+  normalizedPrefix: string
+  prefixHtml: string
+  prefixCodeCount: number
+  highlightPromptTokens: boolean
+}
+
+const streamPrefixCache: StreamPrefixCacheEntry[] = []
+const MARKDOWN_REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m
+const STREAM_TAIL_CONTINUATION_RE = /^(?: {0,3}(?:[-*+]|\d+[.)]|>|={2,}|-{2,})|[ \t]{2,})/
+const CACHEABLE_PREFIX_END_TYPES = new Set(['code', 'heading', 'hr', 'table', 'blockquote', 'paragraph'])
+
+function serializeExpandedCodeBlocks(
+  prefs: ReadonlyMap<number, boolean> | Readonly<Record<number, boolean>> | undefined
+): string {
+  if (!prefs) return ''
+  if (prefs instanceof Map) {
+    if (prefs.size === 0) return ''
+    return [...prefs.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([idx, val]) => `${idx}:${val ? 1 : 0}`)
+      .join(',')
+  }
+  const entries = Object.entries(prefs as Readonly<Record<number, boolean>>)
+  if (entries.length === 0) return ''
+  return entries
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([idx, val]) => `${idx}:${val ? 1 : 0}`)
+    .join(',')
+}
+
+function setRenderResultCache(key: string, html: string): void {
+  if (renderResultCache.has(key)) {
+    renderResultCache.delete(key)
+  } else if (renderResultCache.size >= MAX_RENDER_CACHE_ENTRIES) {
+    const oldest = renderResultCache.keys().next().value
+    if (oldest !== undefined) renderResultCache.delete(oldest)
+  }
+  renderResultCache.set(key, html)
+}
+
+function upsertStreamPrefixCache(entry: StreamPrefixCacheEntry): void {
+  const existingIdx = streamPrefixCache.findIndex(
+    (item) =>
+      item.highlightPromptTokens === entry.highlightPromptTokens &&
+      entry.normalizedPrefix.startsWith(item.normalizedPrefix)
+  )
+  if (existingIdx >= 0) {
+    streamPrefixCache.splice(existingIdx, 1)
+  } else if (streamPrefixCache.length >= MAX_STREAM_PREFIX_CACHE_ENTRIES) {
+    streamPrefixCache.shift()
+  }
+  streamPrefixCache.push(entry)
+}
+
+function findStreamPrefixHit(
+  normalizedMd: string,
+  highlightPromptTokens: boolean
+): StreamPrefixCacheEntry | null {
+  for (let i = streamPrefixCache.length - 1; i >= 0; i--) {
+    const entry = streamPrefixCache[i]!
+    if (entry.highlightPromptTokens !== highlightPromptTokens) continue
+    if (!normalizedMd.startsWith(entry.normalizedPrefix)) continue
+    const tail = normalizedMd.slice(entry.normalizedPrefix.length)
+    if (!tail || STREAM_TAIL_CONTINUATION_RE.test(tail)) continue
+    // Promote LRU entry
+    streamPrefixCache.splice(i, 1)
+    streamPrefixCache.push(entry)
+    return entry
+  }
+  return null
+}
+
+function findSafePrefixTokenCutoff(tokens: readonly Token[]): number {
+  let lastNonSpaceIdx = -1
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    if (tokens[i]!.type !== 'space') {
+      lastNonSpaceIdx = i
+      break
+    }
+  }
+  if (lastNonSpaceIdx <= 0) return 0
+  // Keep the trailing non-space block uncached so incremental edits/lists/setext underlines stay exact.
+  for (let i = lastNonSpaceIdx - 1; i >= 0; i--) {
+    const tok = tokens[i]!
+    if (tok.type === 'space') continue
+    if (tok.type === 'list') return 0
+    if (
+      CACHEABLE_PREFIX_END_TYPES.has(tok.type) &&
+      i + 1 < tokens.length &&
+      (/(?:\r?\n){2}$/.test(tok.raw) || tokens[i + 1]!.type === 'space')
+    ) {
+      let endIdx = i + 1
+      while (endIdx < lastNonSpaceIdx && tokens[endIdx]!.type === 'space') {
+        endIdx++
+      }
+      const nextTok = tokens[endIdx]
+      if (nextTok && !STREAM_TAIL_CONTINUATION_RE.test(nextTok.raw) && endIdx <= lastNonSpaceIdx) {
+        return endIdx
+      }
+    }
+    return 0
+  }
+  return 0
+}
+
+function withTokenLinks(
+  tokens: Token[],
+  links: Record<string, { href: string | null; title?: string | null }>
+): Token[] {
+  return Object.assign(tokens, { links })
+}
+
 interface ParsedOrderedCandidate {
   lineIndex: number
   indent: string
@@ -1089,9 +1206,6 @@ const safeMarked = new Marked({
       if ('tokens' in token && token.tokens) {
         return this.parser.parseInline(token.tokens)
       }
-      if ('escaped' in token && token.escaped) {
-        return token.text
-      }
       const escapePlainText = (plain: string): string =>
         Renderer.prototype.text.call(this, {
           type: 'text',
@@ -1227,36 +1341,108 @@ export function renderSafeMarkdownHtml(
   md: string,
   opts?: RenderSafeMarkdownOptions
 ): string {
-  const withoutSetext = opts?.disableSetextHeadings ? neutralizeSetextHeadings(md) : md
-  const normalizedMd = normalizeOrderedListMarkdown(withoutSetext)
-  const needsTokensInspection = Boolean(opts?.streaming && hasUnclosedTrailingFence(normalizedMd))
   const highlightPromptTokens = Boolean(opts?.highlightPromptTokens)
-  if (!needsTokensInspection && !opts?.expandedCodeBlocks) {
-    activeRenderContext = {
-      codeIndex: 0,
-      unclosedCodeIndex: null,
+  const disableSetextHeadings = Boolean(opts?.disableSetextHeadings)
+  const isStreaming = Boolean(opts?.streaming)
+  const expandedKey = serializeExpandedCodeBlocks(opts?.expandedCodeBlocks)
+  const cacheKey = `${highlightPromptTokens ? 1 : 0}|${disableSetextHeadings ? 1 : 0}|${isStreaming ? 1 : 0}|${expandedKey}\0${md}`
+  const cachedHtml = renderResultCache.get(cacheKey)
+  if (cachedHtml !== undefined) {
+    return cachedHtml
+  }
+
+  const withoutSetext = disableSetextHeadings ? neutralizeSetextHeadings(md) : md
+  const normalizedMd = normalizeOrderedListMarkdown(withoutSetext)
+  const needsTokensInspection = Boolean(isStreaming && hasUnclosedTrailingFence(normalizedMd))
+
+  const parseSegmentWithContext = (
+    segmentMd: string,
+    segmentTokens: Token[],
+    initialCodeIndex: number,
+    unclosedCodeIndex: number | null
+  ): { html: string; endCodeIndex: number } => {
+    const prevContext = activeRenderContext
+    const ctx: MarkdownRenderContext = {
+      codeIndex: initialCodeIndex,
+      unclosedCodeIndex,
+      expandedCodeBlocks: opts?.expandedCodeBlocks,
       inLinkDepth: 0,
       highlightPromptTokens
     }
+    activeRenderContext = ctx
     try {
-      return safeMarked.parse(normalizedMd) as string
+      const html = segmentTokens.length > 0 ? safeMarked.parser(segmentTokens) : (safeMarked.parse(segmentMd) as string)
+      return { html, endCodeIndex: ctx.codeIndex }
     } finally {
-      activeRenderContext = null
+      activeRenderContext = prevContext
     }
+  }
+
+  let resultHtml: string
+  const canUseStreamPrefixCache =
+    isStreaming &&
+    !expandedKey &&
+    normalizedMd.length >= 256 &&
+    !MARKDOWN_REF_DEF_RE.test(normalizedMd)
+
+  if (canUseStreamPrefixCache) {
+    const hit = findStreamPrefixHit(normalizedMd, highlightPromptTokens)
+    const sliceSource = hit ? normalizedMd.slice(hit.normalizedPrefix.length) : normalizedMd
+    const baseCodeIndex = hit ? hit.prefixCodeCount : 0
+    const segmentTokens = safeMarked.lexer(sliceSource)
+    const cutoff = findSafePrefixTokenCutoff(segmentTokens)
+    const segmentCodeTotal = needsTokensInspection ? countCodeTokens(segmentTokens) : 0
+    const unclosedCodeIndex =
+      needsTokensInspection && baseCodeIndex + segmentCodeTotal > 0
+        ? baseCodeIndex + segmentCodeTotal - 1
+        : null
+
+    if (cutoff > 0) {
+      const prefixTokens = withTokenLinks(segmentTokens.slice(0, cutoff), segmentTokens.links)
+      const tailTokens = withTokenLinks(segmentTokens.slice(cutoff), segmentTokens.links)
+      const addedPrefix = prefixTokens.map((tok) => tok.raw).join('')
+      if (/(?:\r?\n){2}$/.test(addedPrefix)) {
+        const prefixParsed = parseSegmentWithContext('', prefixTokens, baseCodeIndex, unclosedCodeIndex)
+        const combinedPrefix = (hit ? hit.normalizedPrefix : '') + addedPrefix
+        const combinedPrefixHtml = (hit ? hit.prefixHtml : '') + prefixParsed.html
+        upsertStreamPrefixCache({
+          normalizedPrefix: combinedPrefix,
+          prefixHtml: combinedPrefixHtml,
+          prefixCodeCount: prefixParsed.endCodeIndex,
+          highlightPromptTokens
+        })
+        const tailParsed = parseSegmentWithContext(
+          '',
+          tailTokens,
+          prefixParsed.endCodeIndex,
+          unclosedCodeIndex
+        )
+        resultHtml = combinedPrefixHtml + tailParsed.html
+        setRenderResultCache(cacheKey, resultHtml)
+        return resultHtml
+      }
+    }
+
+    const tailParsed = parseSegmentWithContext('', segmentTokens, baseCodeIndex, unclosedCodeIndex)
+    resultHtml = (hit ? hit.prefixHtml : '') + tailParsed.html
+    setRenderResultCache(cacheKey, resultHtml)
+    return resultHtml
+  }
+
+  if (!needsTokensInspection && !opts?.expandedCodeBlocks) {
+    resultHtml = parseSegmentWithContext(normalizedMd, [], 0, null).html
+    setRenderResultCache(cacheKey, resultHtml)
+    return resultHtml
   }
 
   const tokens = safeMarked.lexer(normalizedMd)
   const totalCodeBlocks = needsTokensInspection ? countCodeTokens(tokens) : 0
-  activeRenderContext = {
-    codeIndex: 0,
-    unclosedCodeIndex: needsTokensInspection && totalCodeBlocks > 0 ? totalCodeBlocks - 1 : null,
-    expandedCodeBlocks: opts?.expandedCodeBlocks,
-    inLinkDepth: 0,
-    highlightPromptTokens
-  }
-  try {
-    return safeMarked.parser(tokens)
-  } finally {
-    activeRenderContext = null
-  }
+  resultHtml = parseSegmentWithContext(
+    '',
+    tokens,
+    0,
+    needsTokensInspection && totalCodeBlocks > 0 ? totalCodeBlocks - 1 : null
+  ).html
+  setRenderResultCache(cacheKey, resultHtml)
+  return resultHtml
 }

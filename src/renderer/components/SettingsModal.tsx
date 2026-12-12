@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/10-modals-settings.css'
+import '../styles/11-plugins-usage-remote.css'
 import {
   BarChart3,
   Bot,
@@ -26,18 +28,19 @@ import {
   toggleEffectiveColorMode,
   type SettingsSearchEntry
 } from '../utils/settingsHelpers'
+import { LazyViewFallback } from './LazyViewFallback'
 import { ModalShell } from './ModalShell'
-import { PromptTemplatesSettingsSection } from './PromptTemplatesSettingsSection'
-import { RemoteGatewaySettings } from './RemoteGatewaySettings'
-import { UsageAnalyticsContent } from './UsageReportModal'
-import { AgentSettingsTab } from './settings/AgentSettingsTab'
-import { CacheBackupSettingsTab } from './settings/CacheBackupSettingsTab'
-import { ContextSettingsTab } from './settings/ContextSettingsTab'
 import { GeneralSettingsTab } from './settings/GeneralSettingsTab'
 import { SettingsDraftProvider, useSettingsDraft } from './settings/SettingsDraftContext'
 import { SettingsFooter } from './settings/SettingsFooter'
-import { ShortcutsSettingsTab } from './settings/ShortcutsSettingsTab'
-import { WorkbenchSettingsTab } from './settings/WorkbenchSettingsTab'
+const PromptTemplatesSettingsSection = lazy(() => import('./PromptTemplatesSettingsSection').then((m) => ({ default: m.PromptTemplatesSettingsSection })))
+const RemoteGatewaySettings = lazy(() => import('./RemoteGatewaySettings').then((m) => ({ default: m.RemoteGatewaySettings })))
+const UsageAnalyticsContent = lazy(() => import('./UsageReportModal').then((m) => ({ default: m.UsageAnalyticsContent })))
+const AgentSettingsTab = lazy(() => import('./settings/AgentSettingsTab').then((m) => ({ default: m.AgentSettingsTab })))
+const CacheBackupSettingsTab = lazy(() => import('./settings/CacheBackupSettingsTab').then((m) => ({ default: m.CacheBackupSettingsTab })))
+const ContextSettingsTab = lazy(() => import('./settings/ContextSettingsTab').then((m) => ({ default: m.ContextSettingsTab })))
+const ShortcutsSettingsTab = lazy(() => import('./settings/ShortcutsSettingsTab').then((m) => ({ default: m.ShortcutsSettingsTab })))
+const WorkbenchSettingsTab = lazy(() => import('./settings/WorkbenchSettingsTab').then((m) => ({ default: m.WorkbenchSettingsTab })))
 
 const SETTINGS_NAV: Array<{
   id: SettingsTabId
@@ -430,32 +433,34 @@ const SettingsModalShell: React.FC<SettingsModalShellProps> = ({
               </div>
             )}
 
-            {settingsTab === 'general' && <GeneralSettingsTab />}
-            {settingsTab === 'shortcuts' && <ShortcutsSettingsTab />}
-            {settingsTab === 'prompts' && (
-              <PromptTemplatesSettingsSection
-                templates={draft.promptTemplates}
-                onChange={setPromptTemplates}
-                readOnly={isReadOnlyRemote}
-                sectionClassName={sectionClass('section-prompt-templates')}
-                onRegisterFlush={registerPromptEditorFlush}
-                onEditorDirtyChange={setPromptEditorDirty}
-              />
-            )}
-            {settingsTab === 'agent' && <AgentSettingsTab />}
-            {settingsTab === 'workbench' && <WorkbenchSettingsTab />}
-            {settingsTab === 'context' && <ContextSettingsTab />}
-            {settingsTab === 'usage' && (
-              <div className={sectionClass('section-usage')} data-settings-section="section-usage">
-                <UsageAnalyticsContent active={settingsOpen} embedded />
-              </div>
-            )}
-            {settingsTab === 'cache' && <CacheBackupSettingsTab />}
-            {settingsTab === 'remote' && (
-              <div className={sectionClass('section-remote')} data-settings-section="section-remote">
-                <RemoteGatewaySettings onDirtyChange={setRemoteGatewayDirty} />
-              </div>
-            )}
+            <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载设置面板…" />}>
+              {settingsTab === 'general' && <GeneralSettingsTab />}
+              {settingsTab === 'shortcuts' && <ShortcutsSettingsTab />}
+              {settingsTab === 'prompts' && (
+                <PromptTemplatesSettingsSection
+                  templates={draft.promptTemplates}
+                  onChange={setPromptTemplates}
+                  readOnly={isReadOnlyRemote}
+                  sectionClassName={sectionClass('section-prompt-templates')}
+                  onRegisterFlush={registerPromptEditorFlush}
+                  onEditorDirtyChange={setPromptEditorDirty}
+                />
+              )}
+              {settingsTab === 'agent' && <AgentSettingsTab />}
+              {settingsTab === 'workbench' && <WorkbenchSettingsTab />}
+              {settingsTab === 'context' && <ContextSettingsTab />}
+              {settingsTab === 'usage' && (
+                <div className={sectionClass('section-usage')} data-settings-section="section-usage">
+                  <UsageAnalyticsContent active={settingsOpen} embedded />
+                </div>
+              )}
+              {settingsTab === 'cache' && <CacheBackupSettingsTab />}
+              {settingsTab === 'remote' && (
+                <div className={sectionClass('section-remote')} data-settings-section="section-remote">
+                  <RemoteGatewaySettings onDirtyChange={setRemoteGatewayDirty} />
+                </div>
+              )}
+            </Suspense>
           </div>
 
           <SettingsFooter />

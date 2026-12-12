@@ -1204,17 +1204,31 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     setSearchIncludeThinking((v) => !v)
   }, [])
 
-  // Auto-jump to first match when search query or scope toggles change
+  // Auto-jump to first match when search opens or query/scope/session changes (including delayed hydration)
+  const searchAutoJumpPendingRef = useRef(false)
+  const navigateToSearchMatchRef = useRef(navigateToSearchMatch)
+  navigateToSearchMatchRef.current = navigateToSearchMatch
+
+  useEffect(() => {
+    if (!searchOpen) {
+      searchAutoJumpPendingRef.current = false
+      setActiveSearchIndex(-1)
+      return
+    }
+    searchAutoJumpPendingRef.current = true
+  }, [searchOpen, activeSessionId, searchQuery, searchIncludeTools, searchIncludeThinking])
+
   useEffect(() => {
     if (!searchOpen) return
     if (searchMatches.length === 0) {
       setActiveSearchIndex(-1)
       return
     }
-    navigateToSearchMatch(0)
-    // Only auto-jump when query/scope/session changes, not on every background message append
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchOpen, searchQuery, searchIncludeTools, searchIncludeThinking])
+    if (searchAutoJumpPendingRef.current) {
+      searchAutoJumpPendingRef.current = false
+      navigateToSearchMatchRef.current(0)
+    }
+  }, [searchOpen, searchMatches.length])
 
   // Scroll container event handlers
   const handleMessagesWheel = useCallback(

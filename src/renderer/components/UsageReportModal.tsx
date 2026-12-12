@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/11-plugins-usage-remote.css'
 import { useShallow } from 'zustand/react/shallow'
 import { BarChart3, RefreshCw, TrendingUp, X } from 'lucide-react'
 import type { EngineId, RateLimitWindow } from '@shared/events'

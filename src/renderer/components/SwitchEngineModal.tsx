@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/09-home-approvals-workflow.css'
 import {
   AlertTriangle,
   ArrowRight,

@@ -95,16 +95,18 @@ function defaultWebSocketFactory(url: string): WebSocketLike {
   return new globalThis.WebSocket(url) as unknown as WebSocketLike
 }
 
-async function decodeMessageData(data: unknown): Promise<string | null> {
+const sharedTextDecoder = new TextDecoder()
+
+function decodeMessageDataSync(data: unknown): string | null | undefined {
   if (typeof data === 'string') return data
   if (data instanceof ArrayBuffer) {
-    return new TextDecoder().decode(new Uint8Array(data))
+    return sharedTextDecoder.decode(new Uint8Array(data))
   }
   if (ArrayBuffer.isView(data)) {
-    return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+    return sharedTextDecoder.decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
   }
   if (typeof Blob !== 'undefined' && data instanceof Blob) {
-    return data.text()
+    return undefined
   }
   return null
 }
@@ -563,19 +565,27 @@ export class WebSocketTransport implements IPatchbayTransport {
       }
     }
 
+    const processMessageText = (text: string | null) => {
+      if (!text || this.ws !== socket || this.disposed) return
+      let frame: GatewayServerFrame
+      try {
+        frame = JSON.parse(text) as GatewayServerFrame
+      } catch {
+        return
+      }
+      this.handleServerFrame(frame)
+    }
+
     socket.onmessage = (ev) => {
       if (this.ws !== socket || this.disposed) return
-      void decodeMessageData(ev.data)
-        .then((text) => {
-          if (!text || this.ws !== socket || this.disposed) return
-          let frame: GatewayServerFrame
-          try {
-            frame = JSON.parse(text) as GatewayServerFrame
-          } catch {
-            return
-          }
-          this.handleServerFrame(frame)
-        })
+      const syncText = decodeMessageDataSync(ev.data)
+      if (syncText !== undefined) {
+        processMessageText(syncText)
+        return
+      }
+      void (ev.data as Blob)
+        .text()
+        .then(processMessageText)
         .catch(() => {
           // Ignore malformed frame decode errors
         })
@@ -1031,6 +1041,10 @@ export class WebSocketTransport implements IPatchbayTransport {
     }
     // The next connection replays from the last applied cursor, not from
     // the last live frame received ahead of an unfinished replay/snapshot.
+    for (const timer of this.resyncTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.resyncTimers.clear()
     this.replayingSessions.clear()
     this.bufferedLiveBySession.clear()
     this.replayTokenBySession.clear()
@@ -1193,7 +1207,19 @@ export class WebSocketTransport implements IPatchbayTransport {
     return this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionRuntime']>>>(
       'getSessionRuntime',
       sessionId
-    )
+    ).then((runtime) => {
+      if (
+        typeof runtime?.latestSeq === 'number' &&
+        Number.isFinite(runtime.latestSeq) &&
+        !this.replayingSessions.has(sessionId)
+      ) {
+        const cur = this.lastSeqBySession.get(sessionId) ?? 0
+        if (runtime.latestSeq > cur && this.lastSeqBySession.has(sessionId)) {
+          this.lastSeqBySession.set(sessionId, runtime.latestSeq)
+        }
+      }
+      return runtime
+    })
   }
   getSessionUsageSummary = (sessionId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSessionUsageSummary']>>>(

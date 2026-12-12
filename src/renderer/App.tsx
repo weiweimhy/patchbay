@@ -5,16 +5,33 @@ import type { WsConnectionState } from '@shared/gateway'
 import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
 import { resolveEffectiveColorMode } from './utils/settingsHelpers'
 import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
-import { ChatPane } from './components/ChatPane'
 import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
 import { LazyViewFallback } from './components/LazyViewFallback'
-import { LeftSidebar } from './components/LeftSidebar'
-import { RemoteHostConnectView, RemoteHostStatusBar } from './components/RemoteHostConnectView'
 import { RootErrorBoundary } from './components/RootErrorBoundary'
 import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
 import { ToastHost } from './components/ToastHost'
+const LeftSidebar = lazy(() =>
+  import('./components/LeftSidebar').then((m) => ({
+    default: m.LeftSidebar
+  }))
+)
+const ChatPane = lazy(() =>
+  import('./components/ChatPane').then((m) => ({
+    default: m.ChatPane
+  }))
+)
+const RemoteHostConnectView = lazy(() =>
+  import('./components/RemoteHostConnectView').then((m) => ({
+    default: m.RemoteHostConnectView
+  }))
+)
+const RemoteHostStatusBar = lazy(() =>
+  import('./components/RemoteHostConnectView').then((m) => ({
+    default: m.RemoteHostStatusBar
+  }))
+)
 import type { StoredMobileCredential } from './mobile/mobileCredentials'
 import {
   detectInitialMobileLock,
@@ -237,6 +254,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const sessionEventBatcherRef = useRef<SessionEventBatcher | null>(null)
 
   const remoteMode = useRemoteHostStore((s) => s.mode)
+  const remoteConnectViewOpen = useRemoteHostStore((s) => s.connectViewOpen)
   const desktopConnectionState = useRemoteHostStore((s) => s.connectionState)
   const setBrowserConnectionState = useRemoteHostStore((s) => s.setBrowserConnectionState)
   const caps = useRemoteCapabilities()
@@ -1049,13 +1067,15 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     <div className={`app-frame ${isResizing ? 'is-resizing' : ''}`}>
       <TitleBar />
       {effectiveMode === 'remote-ws' && (
-        <RemoteHostStatusBar
-          isLocalElectron={isLocalElectron}
-          connectionState={effectiveConnectionState}
-          onSwitchToMobile={!isLocalElectron ? () => setManualOverride('mobile') : undefined}
-          onBrowserRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
-          onBrowserSignOut={!isLocalElectron ? onSignOut : undefined}
-        />
+        <Suspense fallback={null}>
+          <RemoteHostStatusBar
+            isLocalElectron={isLocalElectron}
+            connectionState={effectiveConnectionState}
+            onSwitchToMobile={!isLocalElectron ? () => setManualOverride('mobile') : undefined}
+            onBrowserRetryReconnect={!isLocalElectron ? onBrowserRetryReconnect : undefined}
+            onBrowserSignOut={!isLocalElectron ? onSignOut : undefined}
+          />
+        </Suspense>
       )}
       {visibleInterruptedSessions.length > 0 && (
         <div
@@ -1114,7 +1134,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         style={shellStyle}
       >
         <div className="pane-slot pane-slot-left">
-          <LeftSidebar />
+          <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载项目列表…" />}>
+            <LeftSidebar />
+          </Suspense>
         </div>
         {!leftCollapsed && (
           <div
@@ -1133,7 +1155,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           />
         )}
         <div className="pane-slot pane-slot-center">
-          <ChatPane />
+          <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载对话工作区…" />}>
+            <ChatPane />
+          </Suspense>
         </div>
         {!effectiveRightCollapsed && (
           <div
@@ -1186,7 +1210,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         </Suspense>
       )}
       <SessionSubagentPoller />
-      {isLocalElectron && <RemoteHostConnectView />}
+      {isLocalElectron && remoteConnectViewOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载远程主机连接…" />}>
+          <RemoteHostConnectView />
+        </Suspense>
+      )}
       {sharedGlobalHosts}
     </div>
   )

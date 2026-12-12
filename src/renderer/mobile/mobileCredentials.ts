@@ -1,4 +1,4 @@
-import { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
+import { isLoopbackHostname, normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
 export { normalizeGatewayBaseUrl } from '@shared/gatewayUrl'
 import {
   AMBIGUOUS_PAIRING_CHARS,
@@ -182,7 +182,7 @@ export function detectMixedContentWarning(
 export function deriveMobileHostAlias(baseUrl: string): string {
   try {
     const parsed = new URL(baseUrl)
-    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]') {
+    if (isLoopbackHostname(parsed.hostname)) {
       return parsed.port ? `回环主机 (${parsed.hostname}:${parsed.port})` : '本机回环主机'
     }
     return parsed.host || parsed.hostname

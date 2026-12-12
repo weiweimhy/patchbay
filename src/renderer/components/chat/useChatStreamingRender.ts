@@ -539,36 +539,38 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
   )
 
   const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
-    async (rawPath, range) => {
-      if (!activeProject) {
-        if (isLikelyExternalLocalHref(rawPath)) {
-          try {
-            await openExternalFileTarget(rawPath, range)
-          } catch (err) {
-            showChatNotice('error', err instanceof Error ? err.message : String(err))
-          }
-          return
-        }
-        showChatNotice('error', '请先选择文件所属项目')
-        return
-      }
-      try {
-        const resolved = await transport.resolveWorkspaceLink(activeProject.id, rawPath)
-        if (!resolved.isWorkspaceFile || !resolved.relPath) {
+    (rawPath, range) => {
+      void (async () => {
+        if (!activeProject) {
           if (isLikelyExternalLocalHref(rawPath)) {
-            await openExternalFileTarget(rawPath, range)
+            try {
+              await openExternalFileTarget(rawPath, range)
+            } catch (err) {
+              showChatNotice('error', err instanceof Error ? err.message : String(err))
+            }
             return
           }
-          showChatNotice('error', `无法定位工作区文件：${rawPath}`)
+          showChatNotice('error', '请先选择文件所属项目')
           return
         }
-        await openFilePreview(activeProject.id, resolved.relPath, {
-          startLine: range?.startLine ?? resolved.startLine,
-          endLine: range?.endLine ?? resolved.endLine
-        })
-      } catch (err) {
-        showChatNotice('error', err instanceof Error ? err.message : String(err))
-      }
+        try {
+          const resolved = await transport.resolveWorkspaceLink(activeProject.id, rawPath)
+          if (!resolved.isWorkspaceFile || !resolved.relPath) {
+            if (isLikelyExternalLocalHref(rawPath)) {
+              await openExternalFileTarget(rawPath, range)
+              return
+            }
+            showChatNotice('error', `无法定位工作区文件：${rawPath}`)
+            return
+          }
+          await openFilePreview(activeProject.id, resolved.relPath, {
+            startLine: range?.startLine ?? resolved.startLine,
+            endLine: range?.endLine ?? resolved.endLine
+          })
+        } catch (err) {
+          showChatNotice('error', err instanceof Error ? err.message : String(err))
+        }
+      })()
     },
     [activeProject, openExternalFileTarget, openFilePreview, showChatNotice]
   )

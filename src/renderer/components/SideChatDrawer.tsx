@@ -1,4 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import '../styles/03-chat-markdown.css'
+import '../styles/04-composer-core.css'
+import '../styles/05-composer-extensions.css'
+import '../styles/09-home-approvals-workflow.css'
 import {
   AlertTriangle,
   ArrowUp,
@@ -86,13 +90,14 @@ function useThrottledSideStreamingText(text: string, intervalMs = SIDE_STREAMING
   latestTextRef.current = text
 
   useEffect(() => {
-    if (!text) {
+    // Immediate sync when stream clears or resets to a shorter turn
+    if (!text || text.length < rendered.length) {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
         timerRef.current = null
       }
-      lastUpdatedAtRef.current = 0
-      setRendered('')
+      lastUpdatedAtRef.current = text ? Date.now() : 0
+      setRendered(text)
       return
     }
 
@@ -115,7 +120,7 @@ function useThrottledSideStreamingText(text: string, intervalMs = SIDE_STREAMING
         setRendered(latestTextRef.current)
       }, Math.max(0, intervalMs - elapsed))
     }
-  }, [text, intervalMs])
+  }, [text, intervalMs, rendered.length])
 
   useEffect(() => {
     return () => {
@@ -126,7 +131,7 @@ function useThrottledSideStreamingText(text: string, intervalMs = SIDE_STREAMING
     }
   }, [])
 
-  return rendered
+  return text ? rendered : ''
 }
 
 interface SideChatMessageRowProps {
@@ -451,6 +456,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
 
   const handleOpenSideReview = useCallback(async () => {
     if (!mainProject || !sideSessionId || !sidePendingDiffs.firstRelPath) return
+    const startEpoch = threadEpochRef.current
     setOpeningSideReview(true)
     try {
       if (selectedProjectId !== mainProject.id) {
@@ -461,13 +467,17 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
         source: 'session'
       })
     } catch (err) {
-      pushToast({
-        message: `打开侧边会话变更审阅失败：${err instanceof Error ? err.message : String(err)}`,
-        tone: 'error',
-        durationMs: 3200
-      })
+      if (mountedRef.current && threadEpochRef.current === startEpoch) {
+        pushToast({
+          message: `打开侧边会话变更审阅失败：${err instanceof Error ? err.message : String(err)}`,
+          tone: 'error',
+          durationMs: 3200
+        })
+      }
     } finally {
-      setOpeningSideReview(false)
+      if (mountedRef.current) {
+        setOpeningSideReview(false)
+      }
     }
   }, [mainProject, sideSessionId, sidePendingDiffs.firstRelPath, selectedProjectId, selectProject, openDiffTab])
   const [promoting, setPromoting] = useState(false)
@@ -487,6 +497,13 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const dragRef = useRef<{ startX: number; startWidth: number; lastWidth: number } | null>(null)
   const copyTimerRef = useRef<number | null>(null)
   const sendingLockRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const threadEpochRef = useRef(0)
   const activeMainSessionIdRef = useRef(mainSession.id)
   activeMainSessionIdRef.current = mainSession.id
@@ -525,7 +542,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   // Load persisted messages when reopening a bound side-chat session
   useEffect(() => {
     if (!isOpen || !sideSessionId) return
-    void loadSession(sideSessionId)
+    void loadSession(sideSessionId).catch(() => undefined)
   }, [isOpen, sideSessionId, loadSession])
 
   // Escape closes the side chat drawer cleanly through the shared escape stack
@@ -839,24 +856,32 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
 
   const handlePromoteToMain = useCallback(async () => {
     if (!sideSessionId || promoting) return
+    const startEpoch = threadEpochRef.current
     setPromoting(true)
     try {
       const cleanTags = stripInternalSessionTags(sideSession?.tags ?? [])
       await transport.updateSession(sideSessionId, { tags: cleanTags })
+      if (!mountedRef.current || threadEpochRef.current !== startEpoch) return
       resetThread(mainSession.id, { keepOpen: false })
       await refreshWorkspace()
+      if (!mountedRef.current || threadEpochRef.current !== startEpoch) return
       await selectSession(sideSessionId)
+      if (!mountedRef.current) return
       pushToast({
         tone: 'success',
         message: '已将侧边聊天转为主会话'
       })
     } catch (err) {
-      pushToast({
-        tone: 'error',
-        message: `转为主会话失败：${err instanceof Error ? err.message : String(err)}`
-      })
+      if (mountedRef.current && threadEpochRef.current === startEpoch) {
+        pushToast({
+          tone: 'error',
+          message: `转为主会话失败：${err instanceof Error ? err.message : String(err)}`
+        })
+      }
     } finally {
-      setPromoting(false)
+      if (mountedRef.current) {
+        setPromoting(false)
+      }
     }
   }, [
     sideSessionId,
