@@ -845,6 +845,29 @@ export function isAgySessionNotFoundError(err: unknown): boolean {
   )
 }
 
+export function isAgyWorkerOrTransportDeadError(text: string): boolean {
+  const normalized = text.trim()
+  if (!normalized) return false
+  return (
+    /\b(?:front:\s*)?worker(?:\s+#?\d+)?\s+(?:has\s+)?(?:exited|died|crashed|terminated|stopped|closed|gone|unavailable)\b/i.test(
+      normalized
+    ) ||
+    /\b(?:acp|backend|language[\s_-]?server|server)\s+(?:worker|process)\s+(?:has\s+)?(?:exited|died|crashed|terminated|stopped|closed|gone|unavailable)\b/i.test(
+      normalized
+    ) ||
+    /\bfailed\s+to\s+(?:start|spawn|launch|reach|connect(?:\s+to)?)\s+(?:acp\s+)?worker\b/i.test(
+      normalized
+    ) ||
+    /\b(?:broken\s+pipe|transport\s+is\s+closing|ipc\s+channel\s+closed|use\s+of\s+closed\s+network\s+connection)\b/i.test(
+      normalized
+    ) ||
+    /\brpc\s+error:\s*code\s*=\s*(?:Unavailable|Canceled|DeadlineExceeded)\b.*\b(?:transport\s+is\s+closing|broken\s+pipe|worker|EOF)\b/i.test(
+      normalized
+    ) ||
+    /\b(?:sqlite_ext_rc=\d+.*out\s+of\s+memory|runtime:\s*out\s+of\s+memory)\b/i.test(normalized)
+  )
+}
+
 export interface ClassifiedAgyError {
   code?: UnifiedErrorCode
   message: string
@@ -885,6 +908,16 @@ export function classifyAgyRpcError(err: unknown, now = Date.now()): ClassifiedA
       code: 'rate-limit-5h',
       fatal: false,
       message: guidance
+    }
+  }
+
+  if (isAgyWorkerOrTransportDeadError(combined)) {
+    return {
+      code: 'process-exited',
+      fatal: true,
+      recoverable: true,
+      retireSession: true,
+      message: `Antigravity 底层工作进程异常退出或连接中断，已清理失效进程，请点击「恢复会话」或「恢复并重试」续接上下文。（详情：${clampBoundedText(rawMessage, 180)}）`
     }
   }
 

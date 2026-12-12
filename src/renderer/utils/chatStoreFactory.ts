@@ -1625,6 +1625,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         )
       })
       const request = generation
+      const loadSeqBeforeSend = loadSeqBySession.get(input.sessionId) ?? 0
       try {
         await transport.sendPrompt(
           rewindFromMessageId
@@ -1635,15 +1636,27 @@ export function createChatStore(deps: ChatStoreDeps) {
         )
       } catch (err) {
         if (generation !== request) return false
-        localSendErrorBySession.add(input.sessionId)
+        const didLoadSessionDuringSend =
+          (loadSeqBySession.get(input.sessionId) ?? 0) > loadSeqBeforeSend
+        const hasBackendRecoverableError =
+          didLoadSessionDuringSend && Boolean(get().recoverableErrorBySession[input.sessionId])
+        if (!hasBackendRecoverableError) {
+          localSendErrorBySession.add(input.sessionId)
+        }
         set((state) => {
-          const restoredMessages =
-            rewindFromMessageId || retryMessageId
+          const restoredMessages = didLoadSessionDuringSend
+            ? (state.messagesBySession[input.sessionId] ?? [])
+            : rewindFromMessageId || retryMessageId
               ? previousMessages
               : (state.messagesBySession[input.sessionId] ?? []).filter(
                   (m) => m.id !== optimisticId
                 )
           const currentStream = state.streamingBySession[input.sessionId]
+          const existingBackendError = didLoadSessionDuringSend
+            ? (state.errorBySession[input.sessionId] ??
+              state.recoverableErrorBySession[input.sessionId]?.message ??
+              null)
+            : null
           return {
             messagesBySession: {
               ...state.messagesBySession,
@@ -1677,7 +1690,8 @@ export function createChatStore(deps: ChatStoreDeps) {
             liveSpeedBySession: { ...state.liveSpeedBySession, [input.sessionId]: undefined },
             errorBySession: {
               ...state.errorBySession,
-              [input.sessionId]: err instanceof Error ? err.message : String(err)
+              [input.sessionId]:
+                existingBackendError || (err instanceof Error ? err.message : String(err))
             }
           }
         })

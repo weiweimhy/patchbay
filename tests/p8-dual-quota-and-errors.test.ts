@@ -608,6 +608,99 @@ describe('P8.2 Dual-Engine Session-Free Quotas, Agy Error Classification & <=20%
     await adapter.disposeAll()
   })
 
+  it('classifies agy worker-exited / broken-pipe / OOM RPC errors as recoverable process-exited and retires zombie front process', async () => {
+    for (const msg of [
+      'worker 1 exited',
+      'front: worker 1 exited',
+      'acp worker terminated unexpectedly',
+      'write unix: broken pipe',
+      'rpc error: code = Unavailable desc = transport is closing',
+      'TRAJ_STORAGE_V1_OTHER: op=append_gen_metadata sqlite_ext_rc=1 errno=0: out of memory'
+    ]) {
+      const classified = classifyAgyRpcError(new JsonRpcError(msg, -32603))
+      expect(classified.code).toBe('process-exited')
+      expect(classified.fatal).toBe(true)
+      expect(classified.recoverable).toBe(true)
+      expect(classified.retireSession).toBe(true)
+    }
+
+    const benign = classifyAgyRpcError(new JsonRpcError('invalid prompt argument', -32602))
+    expect(benign.retireSession).toBeUndefined()
+    expect(benign.fatal).toBe(false)
+
+    let spawnCount = 0
+    const children: FakeStdioChild[] = []
+    let promptAttempt = 0
+    const adapter = new AgyAcpAdapter({
+      clientOptions: {
+        killProcessTree: async (_pid, fallback) => {
+          fallback?.()
+        },
+        spawnFn: () => {
+          spawnCount += 1
+          const child = new FakeStdioChild((msg, c) => {
+            if (msg.method === 'initialize') {
+              c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+            } else if (msg.method === 'session/new') {
+              c.sendStdout({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { sessionId: `ext-worker-${spawnCount}` }
+              })
+            } else if (msg.method === 'session/set_mode') {
+              c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: {} })
+            } else if (msg.method === 'session/prompt') {
+              promptAttempt += 1
+              if (promptAttempt === 1) {
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  error: { code: -32603, message: 'worker 1 exited' }
+                })
+              } else {
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: { stopReason: 'end_turn' }
+                })
+              }
+            }
+          })
+          children.push(child)
+          return child
+        }
+      }
+    })
+
+    const events: UnifiedEvent[] = []
+    const callbacks: AgentAdapterCallbacks = { onEvent: (_sid, e) => events.push(e) }
+
+    await expect(
+      adapter.sendPrompt(
+        { sessionId: 's-agy-worker-exit', cwd: os.tmpdir(), text: 'run', mode: 'turbo' },
+        callbacks
+      )
+    ).rejects.toThrow(/worker 1 exited/)
+
+    const errorEvents = events.filter((e) => e.type === 'error')
+    expect(errorEvents).toHaveLength(1)
+    expect(errorEvents[0]).toMatchObject({
+      type: 'error',
+      code: 'process-exited',
+      fatal: true,
+      recoverable: true
+    })
+    expect(children[0]!.killed).toBe(true)
+
+    await adapter.sendPrompt(
+      { sessionId: 's-agy-worker-exit', cwd: os.tmpdir(), text: 'retry', mode: 'turbo' },
+      callbacks
+    )
+    expect(spawnCount).toBe(2)
+
+    await adapter.disposeAll()
+  })
+
   it('merges session-free quotas with existing tier/planType in PatchbayCore and enforces TTL on RemotePolicyGuard', async () => {
     const dataRoot = makeTempDir('patchbay-p82-core-data-')
     const projDir = makeTempDir('patchbay-p82-core-proj-')

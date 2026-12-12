@@ -652,48 +652,48 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
 
-    if (
-      (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
-      runtime.mode !== params.mode
-    ) {
-      await this.applyMode(runtime, params.mode)
-    }
-
-    if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
-      await this.applyModel(runtime, resolvedModel)
-    }
-
-    if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
-      await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
-    }
-
-    if (this.abortRequested.has(params.sessionId)) return
-    runtime.hasActiveTurn = true
-    runtime.activeTurnForceApproval = params.forceApproval === true
-    runtime.lastStepsSignature = undefined
-    runtime.lastFocusText = undefined
-    runtime.lastQuestionsSignature = undefined
-    runtime.activeTurnQuestionToolCallIds?.clear()
-    runtime.toolMutations?.clear()
-    runtime.toolAutoReviews?.clear()
-    runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
-      runtime.terminalErrorEmitted = true
-      this.retireRuntime(runtime)
-      void runtime.client.kill(new Error(message))
-      runtime.callbacks.onEvent(runtime.sessionId, {
-        type: 'error', code: 'heartbeat-timeout', fatal: true, recoverable: true, message
-      })
-    })
-    const turnId = crypto.randomUUID()
-    callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
-
-    const promptBlocks = buildAgyPromptBlocks(
-      params.text,
-      params.attachments,
-      runtime.supportsImagePrompt
-    )
-
     try {
+      if (
+        (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
+        runtime.mode !== params.mode
+      ) {
+        await this.applyMode(runtime, params.mode)
+      }
+
+      if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
+        await this.applyModel(runtime, resolvedModel)
+      }
+
+      if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
+        await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
+      }
+
+      if (this.abortRequested.has(params.sessionId)) return
+      runtime.hasActiveTurn = true
+      runtime.activeTurnForceApproval = params.forceApproval === true
+      runtime.lastStepsSignature = undefined
+      runtime.lastFocusText = undefined
+      runtime.lastQuestionsSignature = undefined
+      runtime.activeTurnQuestionToolCallIds?.clear()
+      runtime.toolMutations?.clear()
+      runtime.toolAutoReviews?.clear()
+      runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
+        runtime.terminalErrorEmitted = true
+        this.retireRuntime(runtime)
+        void runtime.client.kill(new Error(message))
+        runtime.callbacks.onEvent(runtime.sessionId, {
+          type: 'error', code: 'heartbeat-timeout', fatal: true, recoverable: true, message
+        })
+      })
+      const turnId = crypto.randomUUID()
+      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
+
+      const promptBlocks = buildAgyPromptBlocks(
+        params.text,
+        params.attachments,
+        runtime.supportsImagePrompt
+      )
+
       const res = asRecord(
         await runtime.client.request(
           'session/prompt',
@@ -734,6 +734,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
         const classified = classifyAgyRpcError(err)
         if (classified.retireSession) {
+          runtime.terminalErrorEmitted = true
           this.retireRuntime(runtime)
           void runtime.client.kill().catch(() => {})
         }
@@ -1300,7 +1301,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
       })
       runtime.mode = mode
     } catch (err) {
-      if (isAgySessionNotFoundError(err)) {
+      if (classifyAgyRpcError(err).retireSession) {
+        runtime.terminalErrorEmitted = true
         this.retireRuntime(runtime)
         void runtime.client.kill().catch(() => {})
       }

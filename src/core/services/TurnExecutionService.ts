@@ -419,6 +419,38 @@ export class TurnExecutionService {
     })
   }
 
+  private hasPartialTurnOutput(turn: ActiveTurnBuffer): boolean {
+    return (
+      turn.text.length > 0 ||
+      turn.thinking.length > 0 ||
+      turn.steps.length > 0 ||
+      turn.questions.length > 0 ||
+      turn.toolCalls.length > 0 ||
+      turn.warnings.length > 0
+    )
+  }
+
+  private finalizeErrorTurnPartialOutput(
+    project: Project | null,
+    sessionId: string,
+    turn: ActiveTurnBuffer | undefined
+  ): void {
+    if (!turn || turn.aborted || turn.finalized) return
+    if (this.hasPartialTurnOutput(turn)) {
+      const finalUsage = this.resolveFinalTurnUsage(turn)
+      this.finalizeTurnOnce(
+        project,
+        sessionId,
+        turn,
+        'error-interrupted',
+        turn.externalTurnId ?? turn.assistantMessageId,
+        finalUsage.billable
+      )
+      return
+    }
+    this.persistPendingBillableUsage(sessionId, turn)
+  }
+
   private persistPendingBillableUsage(sessionId: string, turn: ActiveTurnBuffer | undefined): void {
     if (!turn || turn.finalized || !hasBillableUsage(turn.latestBillableUsage) || this.deps.isDbClosed()) {
       return
@@ -1157,10 +1189,18 @@ export class TurnExecutionService {
       }
     } catch (err) {
       if (turnBuffer.aborted || this.deps.isDbClosed()) return
+      const ownsActiveTurn = this.activeTurns.get(session.id) === turnBuffer
+      if (ownsActiveTurn) {
+        // Persist any partial streaming output and confirmed billable tokens synchronously
+        // BEFORE emitting any error event or awaiting metadata writes so loadSession sees them.
+        this.finalizeErrorTurnPartialOutput(project, session.id, turnBuffer)
+        this.activeTurns.delete(session.id)
+        this.deps.turnWatchdog.endTurn(session.id)
+      }
       if (
         onAccepted &&
         !turnBuffer.errorEmitted &&
-        this.activeTurns.get(session.id) === turnBuffer
+        ownsActiveTurn
       ) {
         this.deps.emitSessionEvent(session.id, {
           type: 'error',
@@ -1168,12 +1208,7 @@ export class TurnExecutionService {
           message: err instanceof Error ? err.message : String(err)
         })
       }
-      // A crash event may already have retired this turn and started a recovery.
-      if (this.activeTurns.get(session.id) === turnBuffer) {
-        // Persist any already-confirmed billable tokens before discarding the failed turn buffer
-        this.persistPendingBillableUsage(session.id, turnBuffer)
-        this.activeTurns.delete(session.id)
-        this.deps.turnWatchdog.endTurn(session.id)
+      if (ownsActiveTurn) {
         void this.deps
           .finalizeTurnBaselines(session.id, {
             interrupted: true,
@@ -1366,21 +1401,27 @@ export class TurnExecutionService {
     const messageUsage = resolved.billable
 
     if (turn) {
-      const hasPartialOutput =
-        turn.text.length > 0 ||
-        turn.thinking.length > 0 ||
-        turn.steps.length > 0 ||
-        turn.questions.length > 0 ||
-        turn.toolCalls.length > 0 ||
-        turn.warnings.length > 0
+      const hasPartialOutput = this.hasPartialTurnOutput(turn)
       const stopLower = stopReason.toLowerCase()
       const isCancelled =
         stopLower === 'cancelled' || stopLower === 'canceled' || stopLower === 'interrupted'
-      if (session && (!isCancelled || hasPartialOutput)) {
-        const warnings =
-          isCancelled && !turn.warnings.some((w) => w.includes('已中止'))
-            ? [...turn.warnings, '本回合已被用户中止，已保留已生成的部分内容。']
-            : turn.warnings
+      const isErrorInterrupted = stopLower === 'error-interrupted'
+      if (session && ((!isCancelled && !isErrorInterrupted) || hasPartialOutput)) {
+        let warnings = turn.warnings
+        if (isCancelled && !warnings.some((w) => w.includes('已中止'))) {
+          warnings = [...warnings, '本回合已被用户中止，已保留已生成的部分内容。']
+        } else if (
+          isErrorInterrupted &&
+          !warnings.some((w) => w.includes('异常中断') || w.includes('已保留已生成的部分内容'))
+        ) {
+          warnings = [...warnings, '本回合执行异常中断，已保留已生成的部分内容。']
+        }
+        const toolCalls =
+          isErrorInterrupted && turn.toolCalls.length > 0
+            ? turn.toolCalls.map((tc) =>
+                tc.status === 'running' ? { ...tc, status: 'error' as const } : tc
+              )
+            : turn.toolCalls
         const persistedTurnId =
           turn.externalTurnId ??
           (turnId && turnId !== turn.assistantMessageId ? turnId : undefined)
@@ -1393,7 +1434,7 @@ export class TurnExecutionService {
           steps: turn.steps.length > 0 ? turn.steps : undefined,
           stepsExplanation: turn.steps.length > 0 ? turn.stepsExplanation : undefined,
           questions: turn.questions.length > 0 ? turn.questions : undefined,
-          toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
           warnings: warnings.length > 0 ? warnings : undefined,
           usage: messageUsage,
           durationMs: durationMs ?? undefined,
@@ -2099,7 +2140,7 @@ export class TurnExecutionService {
           event.code === 'process-exited' ||
           event.code === 'heartbeat-timeout'
         ) {
-          this.persistPendingBillableUsage(sessionId, turn)
+          this.finalizeErrorTurnPartialOutput(project, sessionId, turn)
           this.activeTurns.delete(sessionId)
           this.deps.approvalPolicy.clearPendingStateSilent(sessionId)
           this.deps.turnWatchdog.endTurn(sessionId)

@@ -37,6 +37,7 @@ import {
   validateWatchdogStallSeconds
 } from '@renderer/utils/settingsHelpers'
 import type { EngineId, EventEnvelope } from '@shared/events'
+import type { ChatMessage } from '@shared/types'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
 const tempDirs: string[] = []
@@ -1064,11 +1065,12 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
     const envelopes: EventEnvelope[] = []
     core.subscribeSessionEvents((env) => envelopes.push(env))
 
-    // 1. Fatal error mid-turn MUST still persist already-confirmed billable usage
+    // 1. Fatal error mid-turn MUST still persist already-confirmed billable usage without empty assistant bubble
     await expect(
       core.sendPrompt({ sessionId: session.id, text: 'trigger crash after usage' })
     ).rejects.toThrow(/crashed/)
     expect(core.getSessionUsageSummary(session.id).totalTokens).toBe(1500)
+    expect(core.getSessionMessages(session.id).map((m) => m.role)).toEqual(['user'])
 
     // 2. Normal completion triggering autoCompact MUST wait until executePrompt settles cleanly (zero active-turn lock warnings)
     failMode = false
@@ -1078,6 +1080,181 @@ describe('P7.3 TurnWatchdog streaming heartbeat, approval pause & recovery', () 
     expect(
       envelopes.some((e) => e.event.type === 'warning' && e.event.message.includes('自动上下文压缩未能完成'))
     ).toBe(false)
+  })
+
+  it('persists partial streaming assistant output on fatal and non-fatal turn errors and prevents chatStore retry rollback from clobbering loaded history', async () => {
+    const dataRoot = makeTempDir('patchbay-partial-err-data-')
+    const projectDir = makeTempDir('patchbay-partial-err-repo-')
+
+    let scenario: 'fatal-partial' | 'nonfatal-throw' = 'fatal-partial'
+    const agyMock = createScriptedAdapter('agy', async (params, callbacks) => {
+      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${scenario}` })
+      callbacks.onEvent(params.sessionId, { type: 'thinking.delta', text: '正在定位问题根因…' })
+      callbacks.onEvent(params.sessionId, { type: 'text.delta', text: '已完成第一批文件优化。' })
+      callbacks.onEvent(params.sessionId, {
+        type: 'tool.call',
+        callId: 'tc-done',
+        name: 'edit_file',
+        argsPreview: '{"Path":"a.ts"}',
+        status: 'done',
+        outputPreview: 'ok'
+      })
+      callbacks.onEvent(params.sessionId, {
+        type: 'tool.call',
+        callId: 'tc-inflight',
+        name: 'edit_file',
+        argsPreview: '{"Path":"b.ts"}',
+        status: 'running'
+      })
+      callbacks.onEvent(params.sessionId, {
+        type: 'usage.updated',
+        usage: {
+          engine: 'agy',
+          inputTokens: 900,
+          outputTokens: 250,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 100,
+          totalTokens: 1150,
+          scope: 'turn'
+        }
+      })
+
+      if (scenario === 'fatal-partial') {
+        callbacks.onEvent(params.sessionId, {
+          type: 'error',
+          code: 'process-exited',
+          fatal: true,
+          recoverable: true,
+          message: 'Antigravity 底层工作进程异常退出'
+        })
+        throw new Error('worker 1 exited')
+      }
+
+      callbacks.onEvent(params.sessionId, {
+        type: 'error',
+        code: 'rate-limit-5h',
+        fatal: false,
+        message: '已触达 5 小时滚动限额'
+      })
+      throw new Error('5-hour limit')
+    })
+    const codexMock = createScriptedAdapter('codex', async () => {})
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: agyMock.adapter, codex: codexMock.adapter }
+    })
+    activeCores.push(core)
+
+    const project = core.createProject({ name: 'PartialErrProj', rootPath: projectDir })
+    const sFatal = core.createSession({ projectId: project.id, title: 'FatalPartial', engine: 'agy' })
+    const sNonFatal = core.createSession({ projectId: project.id, title: 'NonFatalPartial', engine: 'agy' })
+
+    let messagesVisibleAtErrorEvent: ChatMessage[] = []
+    core.subscribeSessionEvents((env) => {
+      if (env.sessionId === sFatal.id && env.event.type === 'error') {
+        messagesVisibleAtErrorEvent = core.getSessionMessages(sFatal.id)
+      }
+    })
+
+    await expect(core.sendPrompt({ sessionId: sFatal.id, text: '执行优化' })).rejects.toThrow(
+      /worker 1 exited/
+    )
+    expect(messagesVisibleAtErrorEvent.map((m) => m.role)).toEqual(['user', 'assistant'])
+    const fatalAssistant = messagesVisibleAtErrorEvent[1]!
+    expect(fatalAssistant.content).toBe('已完成第一批文件优化。')
+    expect(fatalAssistant.thinking).toBe('正在定位问题根因…')
+    expect(fatalAssistant.toolCalls?.find((t) => t.callId === 'tc-done')?.status).toBe('done')
+    expect(fatalAssistant.toolCalls?.find((t) => t.callId === 'tc-inflight')?.status).toBe('error')
+    expect(fatalAssistant.warnings?.some((w) => w.includes('异常中断'))).toBe(true)
+    expect(fatalAssistant.usage?.totalTokens).toBe(1150)
+
+    scenario = 'nonfatal-throw'
+    await expect(core.sendPrompt({ sessionId: sNonFatal.id, text: '再次尝试' })).rejects.toThrow(
+      /5-hour limit/
+    )
+    const nonFatalMsgs = core.getSessionMessages(sNonFatal.id)
+    expect(nonFatalMsgs.map((m) => m.role)).toEqual(['user', 'assistant'])
+    expect(nonFatalMsgs[1]?.content).toBe('已完成第一批文件优化。')
+    expect(nonFatalMsgs[1]?.toolCalls?.find((t) => t.callId === 'tc-inflight')?.status).toBe('error')
+
+    // Renderer chatStore guard: retryMessageId failure after backend error + loadSession must NOT revert messages or clobber classified error
+    const persistedAfterCrash: ChatMessage[] = [
+      { id: 'u-retry', sessionId: 's-ui-err', role: 'user', content: '重试我', createdAt: 1000 },
+      { id: 'a-partial', sessionId: 's-ui-err', role: 'assistant', content: '部分输出', createdAt: 2000 }
+    ]
+    const initialBeforeRetry: ChatMessage[] = [
+      { id: 'u-retry', sessionId: 's-ui-err', role: 'user', content: '重试我', createdAt: 1000 }
+    ]
+    const uiStore = createChatStore({
+      transport: {
+        getSessionMessages: async () => persistedAfterCrash,
+        getSessionRuntime: async (sid) => ({
+          sessionId: sid,
+          engine: 'agy',
+          status: 'error',
+          models: [],
+          pendingApprovals: [],
+          recoverableError: {
+            code: 'process-exited',
+            recoverable: true,
+            message: '底层进程异常退出（已清理）',
+            occurredAt: 2500
+          }
+        }),
+        getSessionUsageSummary: async (sid) => ({
+          sessionId: sid,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          latestContextUsed: null,
+          latestContextWindow: null,
+          cacheHitRate: 0,
+          turnCount: 0
+        }),
+        sendPrompt: async () => {
+          uiStore.getState().handleEnvelope({
+            sessionId: 's-ui-err',
+            seq: 1,
+            timestamp: 2500,
+            event: {
+              type: 'error',
+              code: 'process-exited',
+              fatal: true,
+              recoverable: true,
+              message: '底层进程异常退出（已清理）'
+            }
+          })
+          await new Promise((r) => setTimeout(r, 10))
+          throw new Error("Error invoking remote method 'sendPrompt': Error: worker 1 exited")
+        },
+        setSessionMode: async () => ({} as never),
+        respondApproval: async () => {},
+        abortTurn: async () => {},
+        resumeSession: async (sid) => ({
+          sessionId: sid,
+          models: [],
+          pendingApprovals: []
+        }),
+        triggerCompact: async () => {}
+      },
+      refreshWorkspace: async () => {}
+    })
+    uiStore.setState({
+      messagesBySession: { 's-ui-err': initialBeforeRetry }
+    })
+    const ok = await uiStore.getState().sendPrompt({
+      sessionId: 's-ui-err',
+      text: '重试我',
+      retryMessageId: 'u-retry'
+    })
+    expect(ok).toBe(false)
+    expect(uiStore.getState().messagesBySession['s-ui-err']).toEqual(persistedAfterCrash)
+    expect(uiStore.getState().errorBySession['s-ui-err']).toBe('底层进程异常退出（已清理）')
   })
 })
 
