@@ -1,27 +1,28 @@
-name: 功能建议（Feature Request）
-description: 提出跨 Agent 编排、Diff 审阅、VCS、Token 观测或工作台效率改进建议
+name: Feature Request / 功能建议
+description: Propose improvements for cross-agent orchestration, Diff review, VCS, or observability / 提出跨 Agent 编排、Diff 审阅、VCS、Token 观测或工作台效率改进建议
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        **产品边界提示**：Patchbay 聚焦**跨 Agent 编排、全文内联 Diff 审阅、Git/SVN 视图与 Token/Context 观测**；不计划内置全功能代码编辑器、LSP、调试器或重型自动化浏览器。
+        **Scope Note / 产品边界提示**：Patchbay focuses on **cross-agent orchestration, full-file inline Diff review, Git/SVN views, and Token/Context observability**; it intentionally does not include a full IDE, LSP, debugger, or heavy built-in automation browser.
+        Patchbay 聚焦**跨 Agent 编排、全文内联 Diff 审阅、Git/SVN 视图与 Token/Context 观测**；不计划内置全功能代码编辑器、LSP、调试器或重型自动化浏览器。
   - type: textarea
     id: problem
     attributes:
-      label: 想解决什么痛点或使用场景？
-      description: 描述你当前工作流中遇到的摩擦点
+      label: Problem or Workflow Friction / 想解决什么痛点或使用场景？
+      description: Describe the friction point in your current workflow / 描述你当前工作流中遇到的摩擦点
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: 期望的方案或交互方式
-      description: 描述你期望如何解决该问题（附参考截图或示例更佳）
+      label: Proposed Solution / 期望的方案或交互方式
+      description: Describe how you would like this solved (mockups or examples welcome) / 描述你期望如何解决该问题（附参考截图或示例更佳）
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: 替代方案或补充上下文（可选）
+      label: Alternatives or Additional Context (Optional) / 替代方案或补充上下文（可选）

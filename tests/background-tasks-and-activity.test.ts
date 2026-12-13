@@ -436,7 +436,7 @@ describe('Right workbench collapsible subagent and background task sections', ()
       id: 'proj-collapse',
       groupId: null,
       name: 'Patchbay',
-      rootPath: 'D:\\WorkSapce\\apps\\patchbay',
+      rootPath: 'C:\\workspace\\patchbay',
       vcsType: 'git',
       sortOrder: 0,
       defaultEngine: 'agy',

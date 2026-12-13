@@ -1,5 +1,7 @@
 # 贡献指南（Contributing to Patchbay）
 
+> **English Quick Reference**: Target platform is **Windows 10/11 x64** with **Node.js 24**. Run `npm ci`, then verify changes with `npm run lint`, `npm run typecheck`, `npm run test:run`, and `npm run build` (unit tests use deterministic mocks and require no external CLIs). Key invariants enforced by automated tests: keep `src/core/` free of `electron` imports, route renderer IPC exclusively through `IPatchbayTransport`, never hand-edit `src/core/adapters/codex/generated/`, and never write temp files into user project repositories. Please follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
 感谢你关注并参与 **Patchbay** 的开发！提交 Issue 或 Pull Request 前，请先阅读以下工程约定与核心不变量。
 
 ## 1. 开发环境要求

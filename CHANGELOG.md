@@ -46,6 +46,10 @@ Patchbay 首个开源版本（Windows x64 优先，尚待正式发布），完�
   - 新增 CM6 Diff 行内审阅批注闭环（含独立审阅窗跨窗同步回发）、5MB 有界图片与 SVG 双态 Diff 对比、变更列表隐藏测试文件筛选；
   - 新增零 Schema 内存 LRU 跨会话全文搜索（`Ctrl+Shift+F` 直跳轮次）、左栏分组置顶、会话 Snooze 自动唤醒与 `Ctrl+Shift+Enter` Send & Move On；
   - 新增 Prompt 暂存箱 Stash、追问队列单条切模型/保附件/斜杠分流、一键「压缩并发送」、侧聊整段回引、Always-on Skill 常驻模式、Context 单轮/累计拆解浮层、远程防休眠守护（`PowerAwakeGuard`）、远端新设备安全告警与 Force Stop，以及零凭证 **Patchbay Doctor** 一键自检面板。
+- **阶段 G 架构治理、首屏优化与工作台精修**：
+  - 拆分 6 个超大核心模块（`RightWorkbench`、`SettingsModal`、`LeftSidebar`、`PromptComposer`、`ChatPane`、`PatchbayCore`），移除 19 个冗余生产依赖，落地 `React.lazy` 按需懒加载、SQLite 高频查询索引与热路径文件 IO 异步化；
+  - 新增右侧只读图片预览、安全 Mermaid 流程图渲染与 Markdown 外链默认浏览器打开，精简底部输入工具栏并将上下文遥测上移至顶栏；
+  - 重做桌面通知提示音为清脆多泛音合成音效，补齐 `agy` Worker 异常退出识别、中断保留部分流式输出、压缩期流式隔离、Windows 8.3 短路径兼容及双包校验/第三方许可门禁。
 
 ### Security & Hardening
 

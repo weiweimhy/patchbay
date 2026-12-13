@@ -1,5 +1,7 @@
 # 安全策略（Security Policy）
 
+> **English Summary**: Patchbay `0.1.x` receives security fixes. Key boundaries include defense-in-depth `read-only` locks (Adapter + Core), hardened `<webview>` isolation (`PluginSecurityGuard` with `sandbox: true`, `contextIsolation: true`, no `preload`), strict IPC sender/frame validation, zero temporary files written to user repositories (all state stays in `%APPDATA%\patchbay\`), and zero built-in telemetry. **Never disclose unpatched vulnerabilities in public issues**—please report privately via [GitHub Security Advisories](https://github.com/weiweimhy/patchbay/security/advisories/new).
+
 ## 1. 支持版本
 
 | 版本 | 安全修复支持 |

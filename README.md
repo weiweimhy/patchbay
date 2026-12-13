@@ -6,7 +6,7 @@
 
 它不试图重造全功能 IDE / LSP / 调试器，而是把本机已有的 CLI Coding Agent（Google Antigravity `agy`、OpenAI `codex`，**只需安装并登录其一即可使用**）插在同一块“跳线盘”上，补齐官方客户端在**多项目并发总控、全文内联逐块 Diff 与批注闭环、Git/SVN 双版本控制与历史追溯、Token/Context 与配额精准观测、长程运行守护及常驻插件栏**上的核心短板。
 
-> **发布状态**：**`v0.1.0` 尚待正式发布**（目标平台 **Windows 10/11 x64**）。当前仓库已完成 `P0`–`P9` 全功能建设、`R` 阶段两轮全仓代码审查收敛与桌面端核心链路实机核验，预编译安装包尚未在 GitHub Releases 上架；发布前请从源码本地构建体验。进度与实机核验边界见 [docs/Roadmap.md](docs/Roadmap.md) 与 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)。
+> **发布状态**：**`v0.1.0` 尚待正式发布**（目标平台 **Windows 10/11 x64**）。当前仓库已完成 `P0`–`P9` 全功能建设、`R` 阶段两轮全仓代码审查收敛、`G` 阶段全仓架构治理与桌面端核心链路实机核验，预编译安装包尚未在 GitHub Releases 上架；发布前请从源码本地构建体验。进度与实机核验边界见 [docs/Roadmap.md](docs/Roadmap.md) 与 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)。
 
 ## 三步上手（仅需一个 CLI，首轮建议只读）
 
@@ -77,7 +77,7 @@ Get-Content .\SHA256SUMS.txt
   - 支持 Diff 行内审阅批注并聚合回发 Agent（含独立弹出审阅窗跨窗同步）、5MB 有界图片与 SVG 双态 Diff 对比、变更列表隐藏测试文件筛选与 200 行分页容错。
 - **Git & SVN 双版本控制与历史追溯**：
   - 统一抽象支持 Git（强制关闭中文路径八进制转义、防 `gc` 锁仓与大小写改名回撤护栏）与 SVN（全程 `--xml` UTF-8 解析，支持自定义 `svn.exe` 路径与缺失优雅降级）；
-  - 内置改动列表、二次确认安全 Discard（先备份至私有 `trash/`）、Commit Log、单文件 History、Blame 及 GB18030/CSV/Markdown 只读预览。
+  - 内置改动列表、二次确认安全 Discard（先备份至私有 `trash/`）、Commit Log、单文件 History、Blame 及图片/Mermaid/GB18030/CSV/Markdown 只读预览。
 - **四区并行信息架构与零业务仓污染**：
   - **左栏**：单层项目分组（支持置顶）+ 单层对话分组（固定自定义拖拽排序不跳动）、顶部跨项目活跃/Pinned 看板（强制携带 **`[项目徽标]` + 引擎图标 + 状态灯**）、会话 Snooze 自动唤醒、`Ctrl+Shift+Enter` Send & Move On、Tag 筛选与 `Ctrl+Shift+F` 跨会话全局全文搜索；
   - **中栏**：实时 Context 进度条与单轮/累计拆解浮层、三档权限/只读模式锁（核心层纵深拦截 + 项目审批白名单与高危命令硬护栏）、中文路径 Markdown 链接站内精准定位与一键导出干净 GFM Markdown；
@@ -145,6 +145,7 @@ node scripts/smoke-packaged-win.cjs
 |---|---|
 | [README.en.md](README.en.md) | 英文简洁快速开始（English Quickstart） |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南、开发规范、提交格式与核心架构红线 |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | 社区行为准则（Contributor Covenant v2.1） |
 | [SECURITY.md](SECURITY.md) | 安全边界、沙箱策略与漏洞私密上报流程 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [AGENTS.md](AGENTS.md) | 面向 AI 协作的项目基座、系统不变量与实测避坑指南 |

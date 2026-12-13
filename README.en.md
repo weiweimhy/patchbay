@@ -76,7 +76,7 @@ node scripts/smoke-packaged-win.cjs
 - **Dual-Engine Native Protocols & Orchestration**: Drives `agy acp` and `codex app-server` / `codex exec --json`, with cross-agent workflow pipelines, bidirectional engine-switch handoff packs, session forking, mid-turn steering, follow-up queues, and crash `resume`.
 - **Full-File Inline Diff & Review Comments**: CodeMirror 6 `unifiedMergeView` per-file tabs, Session Baseline vs. VCS `HEAD`/`BASE` switching, hunk/file accept & revert with Undo stack, inline review comments synced across popped-out review windows, and bounded image/SVG Diff.
 - **Git & SVN Support**: Unified VCS views with UTF-8 Chinese path handling, `--xml` SVN parsing (custom `svn.exe` path supported), safe Discard with `trash/` backup, Commit Log, History, and Blame.
-- **Decoupled 4-Zone Workbench & Long-Run Guards**: Cross-project active/pinned board, session search (`Ctrl+Shift+F`), decoupled right workbench (file tree, preview, Diff, VCS, ConPTY terminal), sandboxed Global Plugin Dock, SQLite token analytics & quota warnings, backup/restore, and external IDE deep-links.
+- **Decoupled 4-Zone Workbench & Long-Run Guards**: Cross-project active/pinned board, session search (`Ctrl+Shift+F`), decoupled right workbench (file tree, image/Mermaid/Markdown/CSV read-only preview, Diff, VCS, ConPTY terminal), sandboxed Global Plugin Dock, SQLite token analytics & quota warnings, backup/restore, and external IDE deep-links.
 
 ## Documentation & License
 
@@ -84,4 +84,5 @@ node scripts/smoke-packaged-win.cjs
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Security policy: [SECURITY.md](SECURITY.md)
 - Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - License: [MIT License](LICENSE)

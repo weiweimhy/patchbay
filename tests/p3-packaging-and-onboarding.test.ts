@@ -149,8 +149,8 @@ describe('P3.3.1 Windows Packaging, Native ASAR Unpack & Icon Contracts', () => 
     ).toBe('/opt/patchbay/resources/app.asar.unpacked/node_modules/@lydell/node-pty/index.js')
     // Non-asar paths stay untouched
     expect(
-      resolveUnpackedAsarPath('D:\\WorkSapce\\apps\\patchbay\\node_modules\\@lydell\\node-pty\\index.js')
-    ).toBe('D:\\WorkSapce\\apps\\patchbay\\node_modules\\@lydell\\node-pty\\index.js')
+      resolveUnpackedAsarPath('C:\\workspace\\patchbay\\node_modules\\@lydell\\node-pty\\index.js')
+    ).toBe('C:\\workspace\\patchbay\\node_modules\\@lydell\\node-pty\\index.js')
   })
 
   it('enforces v0.1.0 private package.json & electron-builder.yml native unpack / NSIS safety rules', () => {
@@ -298,6 +298,9 @@ describe('P3.3.3 & P3.3.4 CI Workflows & Open-Source Governance Docs', () => {
 
     const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8')
     expect(changelog).toContain('## [0.1.0]')
+
+    const coc = fs.readFileSync(path.join(repoRoot, 'CODE_OF_CONDUCT.md'), 'utf8')
+    expect(coc).toContain('Contributor Covenant')
   })
 })
 

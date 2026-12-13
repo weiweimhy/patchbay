@@ -37,7 +37,7 @@ function makeProject(): Project {
     id: 'p1',
     groupId: null,
     name: 'Patchbay',
-    rootPath: 'D:\\WorkSapce\\apps\\patchbay',
+    rootPath: 'C:\\workspace\\patchbay',
     vcsType: 'git',
     sortOrder: 0,
     defaultEngine: 'agy',

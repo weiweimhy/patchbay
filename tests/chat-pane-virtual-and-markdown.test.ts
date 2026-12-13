@@ -81,18 +81,18 @@ describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS harde
 
   it('does not double-escape inline Markdown or task checkboxes inside loose list items', () => {
     const looseOrderedMd = [
-      '1. **场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）**',
+      '1. **场景 A | 定时任务触发 → 桌面端实时弹出提醒卡片（无需干等 60 分钟）**',
       '   在终端执行:',
       '',
       '   ```powershell',
-      '   pwsh -NoProfile -File D:\\WorkSapce\\apps\\zhixu\\tools\\dev-zhishi-e2e.ps1 -Action TriggerHydration',
+      '   pwsh -NoProfile -File C:\\workspace\\demo-app\\tools\\dev-reminder-e2e.ps1 -Action TriggerHydration',
       '   ```',
       '',
-      '   等待 **最多 15 秒**（知时调度周期 15s + 知序消费周期 2s），窗口 A 右侧/顶部主动卡片托盘会自动弹出一条 `PERSONAL_REMINDER` 喝水卡片。'
+      '   等待 **最多 15 秒**（调度周期 15s + 消费周期 2s），窗口 A 右侧/顶部主动卡片托盘会自动弹出一条 `PERSONAL_REMINDER` 提醒卡片。'
     ].join('\n')
 
     const looseOrderedHtml = renderSafeMarkdownHtml(looseOrderedMd)
-    expect(looseOrderedHtml).toContain('<strong>场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）</strong><br>在终端执行:')
+    expect(looseOrderedHtml).toContain('<strong>场景 A | 定时任务触发 → 桌面端实时弹出提醒卡片（无需干等 60 分钟）</strong><br>在终端执行:')
     expect(looseOrderedHtml).toContain('等待 <strong>最多 15 秒</strong>')
     expect(looseOrderedHtml).toContain('<code>PERSONAL_REMINDER</code>')
     expect(looseOrderedHtml).not.toContain('&lt;strong&gt;')
@@ -118,15 +118,15 @@ describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS harde
     const reviewLooseTaskMd = [
       '### Phase 7',
       '',
-      '- [x] **D14** 产品定位与[体验指标](../zhixu-docs/实验参数与验证台账.md)已同步 | 交接: [D14](handoff/D14.md)',
+      '- [x] **D14** 产品定位与[体验指标](../demo-docs/实验参数与验证台账.md)已同步 | 交接: [D14](handoff/D14.md)',
       '',
-      '- [x] **ZR1.0** 对照能力 | 验收: `go -C zhixu-server vet ./...`'
+      '- [x] **ZR1.0** 对照能力 | 验收: `go -C demo-server vet ./...`'
     ].join('\n')
     const reviewLooseTaskHtml = renderSafeMarkdownHtml(reviewLooseTaskMd, { expandedCodeBlocks: {} })
     expect(reviewLooseTaskHtml).toContain('<input checked="" disabled="" type="checkbox">')
     expect(reviewLooseTaskHtml).toContain('<strong>D14</strong>')
     expect(reviewLooseTaskHtml).toContain('class="md-file-link md-file-kind-markdown"')
-    expect(reviewLooseTaskHtml).toContain('<code>go -C zhixu-server vet ./...</code>')
+    expect(reviewLooseTaskHtml).toContain('<code>go -C demo-server vet ./...</code>')
     expect(reviewLooseTaskHtml).not.toContain('&lt;input ')
     expect(reviewLooseTaskHtml).not.toContain('&lt;strong&gt;')
     expect(reviewLooseTaskHtml).not.toContain('&lt;a ')
@@ -134,17 +134,17 @@ describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS harde
 
   it('renders safe zero-attribute formatting HTML tags (strong/br/code/kbd/details) while neutralizing attributes and XSS', () => {
     const screenshotMd = [
-      '1. <strong>场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）</strong><br>在终端执行:',
+      '1. <strong>场景 A | 定时任务触发 → 桌面端实时弹出提醒卡片（无需干等 60 分钟）</strong><br>在终端执行:',
       '',
       '   ```powershell',
-      '   pwsh -NoProfile -File D:\\WorkSapce\\apps\\zhixu\\tools\\dev-zhishi-e2e.ps1 -Action TriggerHydration',
+      '   pwsh -NoProfile -File C:\\workspace\\demo-app\\tools\\dev-reminder-e2e.ps1 -Action TriggerHydration',
       '   ```',
       '',
-      '   等待 <strong>最多 15 秒</strong>（知时调度周期 15s + 知序消费周期 2s），窗口 A 右侧/顶部主动卡片托盘会自动弹出一条 <code>PERSONAL_REMINDER</code> 喝水卡片。'
+      '   等待 <strong>最多 15 秒</strong>（调度周期 15s + 消费周期 2s），窗口 A 右侧/顶部主动卡片托盘会自动弹出一条 <code>PERSONAL_REMINDER</code> 提醒卡片。'
     ].join('\n')
 
     const screenshotHtml = renderSafeMarkdownHtml(screenshotMd)
-    expect(screenshotHtml).toContain('<strong>场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）</strong><br />在终端执行:')
+    expect(screenshotHtml).toContain('<strong>场景 A | 定时任务触发 → 桌面端实时弹出提醒卡片（无需干等 60 分钟）</strong><br />在终端执行:')
     expect(screenshotHtml).toContain('等待 <strong>最多 15 秒</strong>')
     expect(screenshotHtml).toContain('<code>PERSONAL_REMINDER</code>')
     expect(screenshotHtml).not.toContain('&lt;strong&gt;')
@@ -351,12 +351,12 @@ describe('P5.4 ChatPane: approval risk grading, payload formatting & UI helpers'
   it('extracts clickable workspace file targets from ACP File names and JSON args', () => {
     const acpFile: ChatToolCallItem = {
       callId: 't1',
-      name: 'File /D:/WorkSapce/apps/patchbay/src/renderer/components/ChatPane.tsx',
+      name: 'File /C:/workspace/patchbay/src/renderer/components/ChatPane.tsx',
       argsPreview: '{"StartLine":10,"EndLine":40}',
       status: 'done'
     }
     expect(extractToolCallFileTarget(acpFile)).toEqual({
-      rawPath: 'D:/WorkSapce/apps/patchbay/src/renderer/components/ChatPane.tsx',
+      rawPath: 'C:/workspace/patchbay/src/renderer/components/ChatPane.tsx',
       startLine: 10,
       endLine: 40
     })

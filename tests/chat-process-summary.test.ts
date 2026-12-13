@@ -31,9 +31,9 @@ describe('chatProcessSummary', () => {
 
   it('shortens long Windows and POSIX paths to trailing two segments', () => {
     expect(
-      shortenToolPath('/D:/WorkSapce/apps/patchbay/src/renderer/components/SettingsModal.tsx')
+      shortenToolPath('/C:/workspace/patchbay/src/renderer/components/SettingsModal.tsx')
     ).toBe('…/components/SettingsModal.tsx')
-    expect(shortenToolPath('D:\\WorkSapce\\apps\\patchbay\\package.json')).toBe(
+    expect(shortenToolPath('C:\\workspace\\patchbay\\package.json')).toBe(
       '…/patchbay/package.json'
     )
     expect(shortenToolPath('src/index.ts')).toBe('src/index.ts')
@@ -42,9 +42,9 @@ describe('chatProcessSummary', () => {
   it('summarizes ACP File tool calls with shortened path and line range', () => {
     const tc: ChatToolCallItem = {
       callId: 'c1',
-      name: 'File /D:/WorkSapce/apps/patchbay/src/renderer/components/SettingsModal.tsx',
+      name: 'File /C:/workspace/patchbay/src/renderer/components/SettingsModal.tsx',
       argsPreview:
-        '{"EndLine":544,"Path":"D:\\\\WorkSapce\\\\apps\\\\patchbay\\\\src\\\\renderer\\\\components\\\\SettingsModal.tsx","StartLine":121}',
+        '{"EndLine":544,"Path":"C:\\\\workspace\\\\patchbay\\\\src\\\\renderer\\\\components\\\\SettingsModal.tsx","StartLine":121}',
       status: 'done',
       outputPreview: 'line1\nline2\nline3'
     }

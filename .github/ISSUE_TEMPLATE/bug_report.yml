@@ -1,40 +1,41 @@
-name: Bug 反馈（Bug Report）
-description: 反馈程序缺陷、双引擎协议异常、Diff/VCS 问题或打包运行故障
+name: Bug Report / 缺陷反馈
+description: Report a bug, CLI adapter issue, Diff/VCS defect, or packaging failure / 反馈程序缺陷、双引擎协议异常、Diff/VCS 问题或打包运行故障
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
+        Thanks for reporting! Before submitting, please open **Patchbay Doctor** in Settings to export redacted diagnostics, and **never paste API keys, tokens, cookies, or private source code**.
         感谢反馈！提交前请先在设置页打开 **Patchbay Doctor** 导出脱敏环境自检信息，并**切勿粘贴任何 API Key、Token、Cookie 或私密源码**。
   - type: input
     id: version
     attributes:
-      label: Patchbay 版本与安装方式
-      placeholder: 例如：v0.1.0（NSIS 安装版 / Portable 便携版 / npm run dev）
+      label: Patchbay Version & Install Method / 版本与安装方式
+      placeholder: e.g. v0.1.0 (NSIS installer / Portable / npm run dev)
     validations:
       required: true
   - type: input
     id: env
     attributes:
-      label: 操作系统与工具链版本
-      placeholder: 例如：Windows 11 x64 | agy 1.5.26 | codex 0.175.0 | git 2.47 | svn（可选）
+      label: OS & Toolchain Versions / 操作系统与工具链版本
+      placeholder: e.g. Windows 11 x64 | agy 1.5.26 | codex 0.175.0 | git 2.47 | svn (optional)
     validations:
       required: true
   - type: textarea
     id: description
     attributes:
-      label: 问题描述与复现步骤
-      description: 请描述期望行为、实际行为以及最小复现步骤
+      label: Problem Description & Reproduction Steps / 问题描述与复现步骤
+      description: Describe expected behavior, actual behavior, and minimal reproduction steps / 请描述期望行为、实际行为以及最小复现步骤
       placeholder: |
-        1. 打开项目……
-        2. 触发……
-        3. 预期……，实际……
+        1. Open project... / 打开项目……
+        2. Trigger... / 触发……
+        3. Expected..., Actual... / 预期……，实际……
     validations:
       required: true
   - type: textarea
     id: diagnostics
     attributes:
-      label: 脱敏诊断信息 / 错误截图（可选）
-      description: 可粘贴 Patchbay Doctor 脱敏输出或控制台报错摘要
+      label: Redacted Diagnostics or Error Logs (Optional) / 脱敏诊断信息或错误日志（可选）
+      description: Paste redacted Patchbay Doctor output or console error summary / 可粘贴 Patchbay Doctor 脱敏输出或控制台报错摘要
       render: text
