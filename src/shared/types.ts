@@ -566,6 +566,15 @@ export interface FileTreeEntry {
   mtimeMs: number
 }
 
+export interface FileImagePreview {
+  dataUrl: string | null
+  mimeType: string
+  bytes: number
+  tooLarge?: boolean
+  maxBytes?: number
+  isSvg?: boolean
+}
+
 export interface FileContentResult {
   relPath: string
   absPath: string
@@ -577,6 +586,8 @@ export interface FileContentResult {
   lineCount: number
   mtimeMs: number
   isExternal?: boolean
+  /** Bounded image preview payload for supported raster/SVG image files. */
+  imagePreview?: FileImagePreview
 }
 
 export interface ExternalFileContentResult extends FileContentResult {
@@ -838,6 +849,8 @@ export interface SessionRuntimeState {
   reasoningSummary?: ReasoningSummaryLevel | null
   /** Latest monotonic event sequence id emitted for this session on the current host epoch. */
   latestSeq?: number
+  /** True when the session currently has an active in-flight turn on the backend. */
+  hasActiveTurn?: boolean
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState

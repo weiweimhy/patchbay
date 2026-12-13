@@ -390,6 +390,23 @@
   flex-wrap: wrap;
 }
 
+.workbench-rehydrate-card--binary {
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 520px;
+  gap: 10px;
+}
+
+.workbench-rehydrate-binary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workbench-rehydrate-binary-actions button {
+  white-space: nowrap;
+}
+
 /* Diff View Toolbar, Hunk Strip, Navigation & Omitted Card */
 .diff-view-root {
   display: flex;
@@ -1753,4 +1770,116 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+
+/* Read-only Image / SVG File Preview Surface */
+.preview-image-canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-0);
+}
+
+.preview-image-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-1);
+  flex-shrink: 0;
+}
+
+.preview-image-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.preview-image-meta-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-0);
+}
+
+.preview-image-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.preview-image-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.preview-image-zoom-readout {
+  min-width: 48px;
+  padding: 2px 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  justify-content: center;
+}
+
+.preview-image-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  padding: 20px;
+}
+
+.preview-image-stage.is-fit {
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.preview-image-stage--checker {
+  background-color: var(--bg-0);
+  background-image:
+    linear-gradient(45deg, var(--bg-2) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--bg-2) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--bg-2) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--bg-2) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.preview-image-stage--dark {
+  background: var(--preview-image-stage-dark);
+}
+
+.preview-image-stage--light {
+  background: var(--preview-image-stage-light);
+}
+
+.preview-image-img {
+  display: block;
+  margin: auto;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-sm);
+  user-select: none;
+  cursor: zoom-in;
+}
+
+.preview-image-stage.is-zoomed .preview-image-img {
+  cursor: zoom-out;
+}
+
+.preview-image-img--fit {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
 }

@@ -106,6 +106,8 @@
   --attachment-card-bg: rgba(11, 13, 18, 0.56);
   --attachment-card-hover-bg: rgba(20, 24, 34, 0.85);
   --attachment-copied-bg: rgba(11, 18, 16, 0.82);
+  --preview-image-stage-dark: #14161a;
+  --preview-image-stage-light: #f4f6f9;
   --md-text: #d1d5dc;
   --md-strong: #ebedf2;
   --md-em: #c5cbd6;

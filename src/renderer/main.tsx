@@ -4,6 +4,7 @@ import './styles-base.css'
 import { App } from './App'
 import { installGlobalErrorGuards, RootErrorBoundary } from './components/RootErrorBoundary'
 import { pushToast } from './stores/toastStore'
+import { installMermaidDomRuntime } from './utils/mermaidRenderer'
 
 installGlobalErrorGuards({
   onNotify: (summary, kind) => {
@@ -15,6 +16,8 @@ installGlobalErrorGuards({
     })
   }
 })
+
+installMermaidDomRuntime()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -26,6 +26,7 @@ import {
   type ShortcutSettings
 } from '@shared/shortcuts'
 import type { TerminalTabInfo } from '@shared/types'
+import { openExternalHref } from '../hooks/markdownLink'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
@@ -38,6 +39,7 @@ import { getBrowserStorage } from '../utils/browserStorage'
 import { hasBlockingModalOpen as checkBlockingModalOpen } from '../utils/modalOverlay'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import { TERMINAL_SCROLLBACK_LIMIT } from '../utils/outputTrim'
+import { createTerminalWebLinkProvider } from '../utils/terminalLinkHelpers'
 import {
   clearGlobalTerminalBuffers,
   clearTerminalReplayBuffer,
@@ -260,6 +262,11 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
     })
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
+    const webLinkDisp = term.registerLinkProvider(
+      createTerminalWebLinkProvider(term, (url) => {
+        openExternalHref(url)
+      })
+    )
     term.open(container)
     xtermRef.current = term
     fitAddonRef.current = fitAddon
@@ -512,6 +519,7 @@ const TerminalSessionHost: React.FC<TerminalSessionHostProps> = ({
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       if (debounceTimer !== null) window.clearTimeout(debounceTimer)
       ro.disconnect()
+      webLinkDisp.dispose()
       titleDisp.dispose()
       inputDisp.dispose()
       const currentSet = liveTerminalListeners.get(terminal.terminalId)

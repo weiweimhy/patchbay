@@ -731,7 +731,9 @@ export function createChatStore(deps: ChatStoreDeps) {
       set((state) => {
         const approvalsStale = (approvalVersions.get(sessionId) ?? 0) !== approvalVer
         const messagesStale = (messageVersions.get(sessionId) ?? 0) !== msgVer
-        const nextMessages = state.sendingBySession[sessionId]
+        const nextSendingForSession =
+          runtime.hasActiveTurn === true ? true : Boolean(state.sendingBySession[sessionId])
+        const nextMessages = nextSendingForSession
           ? mergeUnpersistedOptimisticMessages(state.messagesBySession[sessionId] ?? [], messages)
           : messages
         const activeMessages = messagesStale ? state.messagesBySession[sessionId] : nextMessages
@@ -749,7 +751,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           computeSessionPendingQuestion(
             activeMessages,
             state.streamingBySession[sessionId],
-            Boolean(state.sendingBySession[sessionId])
+            nextSendingForSession
           )
         )
         const nextBackgroundTasksBySession = updateBackgroundTasksMap(
@@ -759,10 +761,19 @@ export function createChatStore(deps: ChatStoreDeps) {
             sessionId,
             activeMessages,
             state.streamingBySession[sessionId],
-            Boolean(state.sendingBySession[sessionId])
+            nextSendingForSession
           )
         )
         const patch: Partial<ChatState> = {
+          ...(runtime.hasActiveTurn === true && !state.sendingBySession[sessionId]
+            ? {
+                sendingBySession: { ...state.sendingBySession, [sessionId]: true },
+                turnStartedAtBySession: {
+                  ...state.turnStartedAtBySession,
+                  [sessionId]: state.turnStartedAtBySession[sessionId] ?? Date.now()
+                }
+              }
+            : {}),
           pendingQuestionBySession: nextPendingQuestionBySession,
           backgroundTasksBySession: nextBackgroundTasksBySession,
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
@@ -958,6 +969,9 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.stalledBySession[sessionId] != null
             ? { stalledBySession: { ...state.stalledBySession, [sessionId]: null } }
             : {}
+        const hasActiveStream = Boolean(
+          state.sendingBySession[sessionId] || state.streamingBySession[sessionId]
+        )
         const currentStream: StreamingTurnState = state.streamingBySession[sessionId] ?? {
           turnId: '',
           text: '',
@@ -1129,6 +1143,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             )
           }
           case 'text.delta': {
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             return {
               lastSeqBySession: nextLastSeq,
@@ -1149,6 +1164,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'thinking.delta': {
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             return {
               lastSeqBySession: nextLastSeq,
@@ -1169,6 +1185,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'steps.updated':
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -1182,6 +1199,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               }
             }
           case 'focus.updated':
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             return {
               lastSeqBySession: nextLastSeq,
               ...clearStallIfNeeded,
@@ -1194,6 +1212,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               }
             }
           case 'questions.updated': {
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             const shouldRefreshWorkspace =
               Boolean(event.requestId) ||
               (event.questions.length === 0 && Boolean(currentStream.questionRequestId))
@@ -1214,6 +1233,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'tool.call': {
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             const eventTs = resolveEnvelopeTimestamp(envelope.timestamp)
             recordToolTiming(sessionId, event.callId, event.status, eventTs)
             const nextTools = [...currentStream.toolCalls]
@@ -1251,6 +1271,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'warning': {
+            if (!hasActiveStream) return { lastSeqBySession: nextLastSeq }
             const nextWarnings = [...currentStream.warnings, event.message]
             if (nextWarnings.length > MAX_STREAMING_WARNINGS) {
               nextWarnings.splice(0, nextWarnings.length - MAX_STREAMING_WARNINGS)

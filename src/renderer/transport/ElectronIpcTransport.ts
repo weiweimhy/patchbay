@@ -15,6 +15,21 @@ export function hasLocalIpcBridge(): boolean {
   return typeof window !== 'undefined' && typeof window.patchbayApi !== 'undefined'
 }
 
+/**
+ * Opens an external http(s) URL in the local machine's default OS browser via Electron IPC
+ * when the active workspace transport is running in `local-ipc` mode.
+ */
+export function openLocalExternalUrl(url: string): Promise<void> | null {
+  if (
+    getTransportMode() !== 'local-ipc' ||
+    !hasLocalIpcBridge() ||
+    typeof window.patchbayApi?.invoke !== 'function'
+  ) {
+    return null
+  }
+  return window.patchbayApi.invoke<void>('openExternalUrl', url)
+}
+
 export function getLocalPathForFile(file: File): string | null {
   if (typeof window === 'undefined') return null
   const p = window.patchbayApi?.getPathForFile?.(file)
@@ -211,6 +226,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       projectId,
       rawHref
     )
+  openExternalUrl = (url: string) => invoke<void>('openExternalUrl', url)
   readExternalFile = (rawHref: string) =>
     invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['readExternalFile']>>>>(
       'readExternalFile',

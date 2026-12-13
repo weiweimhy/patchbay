@@ -318,6 +318,42 @@ export function resolveRelativeMarkdownHref(
   }
 }
 
+export interface ExternalHrefDispatchDeps {
+  openViaLocalIpc?: (url: string) => Promise<void> | null
+  openViaWindow?: (url: string) => void
+}
+
+/**
+ * Dispatches an external web URL (`http://` / `https://`) or `mailto:` link to the OS default
+ * browser / handler. Prefers the Electron local IPC `openExternalUrl` channel for http(s) links
+ * when available (with `window.open` fallback on rejection), and uses `window.open` for remote
+ * browser sessions or `mailto:` links.
+ */
+export function dispatchExternalHref(
+  rawUrl: string,
+  deps: ExternalHrefDispatchDeps
+): boolean {
+  const classified = classifyMarkdownHref(rawUrl)
+  if (classified.kind !== 'external' && classified.kind !== 'mailto') {
+    return false
+  }
+  const target = classified.target
+  if (classified.kind === 'external' && deps.openViaLocalIpc) {
+    const ipcPromise = deps.openViaLocalIpc(target)
+    if (ipcPromise) {
+      void ipcPromise.catch(() => {
+        deps.openViaWindow?.(target)
+      })
+      return true
+    }
+  }
+  if (deps.openViaWindow) {
+    deps.openViaWindow(target)
+    return true
+  }
+  return false
+}
+
 export async function routeMarkdownHref(
   href: string,
   projectId: string | undefined,

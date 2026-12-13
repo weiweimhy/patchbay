@@ -56,6 +56,7 @@ const VcsPanel = lazy(() => import('./VcsPanel').then((m) => ({ default: m.VcsPa
 const WorkbenchActivityView = lazy(() =>
   import('./WorkbenchActivityView').then((m) => ({ default: m.WorkbenchActivityView }))
 )
+import { ImageFilePreview } from './workbench/ImageFilePreview'
 import type { OpenFileMenuFn } from './workbench/types'
 import { useWorkbenchSync } from './workbench/useWorkbenchSync'
 import { VirtualizedFileTree } from './workbench/VirtualizedFileTree'
@@ -951,13 +952,47 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         )
       }
       if (file.isBinary) {
+        if (file.imagePreview) {
+          return (
+            <ImageFilePreview
+              key={`${selectedProject.id}:${activeTab.id}`}
+              file={file}
+              tab={activeTab}
+              onRefresh={() =>
+                refreshFilePreview(selectedProject.id, file.relPath, {
+                  isExternal: Boolean(activeTab.isExternal || file.isExternal)
+                })
+              }
+              onOpenFileMenu={openFileIdeContextMenu}
+              onOpenLocalPath={
+                typeof transport.openLocalPath === 'function' ? handleOpenLocalPath : undefined
+              }
+              onRevealInTree={() => handleRevealFile(file.relPath)}
+              onOpenDiff={() =>
+                void safeOpenDiffTab(selectedProject.id, file.relPath, {
+                  sessionId: projectScopedSessionId,
+                  source: projectScopedSessionId ? 'session' : 'vcs'
+                })
+              }
+              onOpenBlame={() =>
+                void loadFileHistoryAndBlame(selectedProject.id, file.relPath).catch((err) => {
+                  pushToast({
+                    message: `加载文件历史 / Blame 失败：${err instanceof Error ? err.message : String(err)}`,
+                    tone: 'error',
+                    durationMs: 3400
+                  })
+                })
+              }
+            />
+          )
+        }
         const canOpenNative = Boolean(file.absPath && typeof transport.openLocalPath === 'function')
         return (
           <div className="workbench-rehydrate-state">
-            <div className="workbench-rehydrate-card">
+            <div className="workbench-rehydrate-card workbench-rehydrate-card--binary">
               <span>二进制文件（{file.isExternal ? file.absPath : file.relPath}），不支持文本预览。</span>
               {canOpenNative && (
-                <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <div className="workbench-rehydrate-binary-actions">
                   <button
                     type="button"
                     className="primary"

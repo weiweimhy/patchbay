@@ -53,12 +53,15 @@ export interface RenderSafeMarkdownOptions {
   disableSetextHeadings?: boolean
 }
 
+type RawInlineHtmlTag = 'code' | 'kbd'
+
 interface MarkdownRenderContext {
   codeIndex: number
   unclosedCodeIndex: number | null
   expandedCodeBlocks?: ReadonlyMap<number, boolean> | Readonly<Record<number, boolean>>
   inLinkDepth: number
   highlightPromptTokens: boolean
+  inRawHtmlTag: RawInlineHtmlTag | null
 }
 
 let activeRenderContext: MarkdownRenderContext | null = null
@@ -527,6 +530,128 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
+}
+
+function escapeHtmlTextPreservingEntities(text: string): string {
+  return text
+    .replace(/&(?!#(?:\d+|x[0-9a-f]+);|[a-z][a-z0-9]+;)/gi, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+const SAFE_VOID_HTML_TAG_RE = /^<(br|wbr|hr)[ \t]*\/?>$/i
+const SAFE_INLINE_HTML_TAG_RE =
+  /^<(\/?)(strong|b|em|i|u|s|del|ins|code|kbd|mark|sub|sup|small)[ \t]*>$/i
+const SAFE_DETAILS_OPEN_RE =
+  /^<details(?:[ \t]+open(?:=(?:""|''|"open"|'open'|open))?)?[ \t]*>$/i
+const SAFE_DETAILS_CLOSE_RE = /^<\/details[ \t]*>$/i
+const SAFE_SUMMARY_TAG_RE = /^<(\/?)summary[ \t]*>$/i
+const HTML_TAG_SCAN_RE = /<[^<>]*>/g
+
+/**
+ * Allows a strictly-vetted zero-attribute formatting HTML tag (plus boolean `open` on
+ * `<details>`), returning a canonical static HTML string or `null` when disallowed.
+ * Inside `<code>` / `<kbd>`, all nested tags except the matching closer are rejected so
+ * literal tag examples (`<code><br></code>`, `<code><svg onload=...></code>`) stay escaped.
+ */
+function sanitizeSingleSafeHtmlTag(
+  rawTag: string,
+  state: { inRawHtmlTag: RawInlineHtmlTag | null },
+  inMarkedRawBlock: boolean
+): string | null {
+  const inlineMatch = SAFE_INLINE_HTML_TAG_RE.exec(rawTag)
+  if (inlineMatch) {
+    const isClosing = inlineMatch[1] === '/'
+    const tag = inlineMatch[2]!.toLowerCase()
+    if (state.inRawHtmlTag !== null) {
+      if (isClosing && tag === state.inRawHtmlTag) {
+        state.inRawHtmlTag = null
+        return `</${tag}>`
+      }
+      return null
+    }
+    if (tag === 'code' || tag === 'kbd') {
+      if (!isClosing) {
+        state.inRawHtmlTag = tag
+        return `<${tag}>`
+      }
+      return null
+    }
+    if (inMarkedRawBlock) {
+      return null
+    }
+    return isClosing ? `</${tag}>` : `<${tag}>`
+  }
+
+  if (state.inRawHtmlTag !== null || inMarkedRawBlock) {
+    return null
+  }
+
+  const voidMatch = SAFE_VOID_HTML_TAG_RE.exec(rawTag)
+  if (voidMatch) {
+    return `<${voidMatch[1]!.toLowerCase()} />`
+  }
+
+  if (SAFE_DETAILS_OPEN_RE.test(rawTag)) {
+    const hasOpen = /^<details[ \t]+open/i.test(rawTag)
+    return hasOpen ? '<details open>' : '<details>'
+  }
+  if (SAFE_DETAILS_CLOSE_RE.test(rawTag)) {
+    return '</details>'
+  }
+  const summaryMatch = SAFE_SUMMARY_TAG_RE.exec(rawTag)
+  if (summaryMatch) {
+    return summaryMatch[1] === '/' ? '</summary>' : '<summary>'
+  }
+
+  return null
+}
+
+function sanitizeSafeHtmlToken(
+  token: Tokens.HTML | Tokens.Tag,
+  state: { inRawHtmlTag: RawInlineHtmlTag | null }
+): string {
+  const raw = token.text
+  if (!raw) return ''
+  const inMarkedRawBlock = 'inRawBlock' in token && Boolean(token.inRawBlock)
+
+  if (!token.block) {
+    const safeTag = sanitizeSingleSafeHtmlTag(raw, state, inMarkedRawBlock)
+    return safeTag ?? escapeHtml(raw)
+  }
+
+  // Only inspect block HTML tokens that start with an allowlisted tag so raw blocks like
+  // <script>, <style>, <pre>, <iframe>, or <!-- ... --> are escaped wholesale.
+  const trimmedLeading = raw.trimStart()
+  const firstTagMatch = /^<[^<>]*>/.exec(trimmedLeading)
+  if (!firstTagMatch) {
+    return escapeHtml(raw)
+  }
+  const probeState: { inRawHtmlTag: RawInlineHtmlTag | null } = {
+    inRawHtmlTag: state.inRawHtmlTag
+  }
+  if (sanitizeSingleSafeHtmlTag(firstTagMatch[0], probeState, false) === null) {
+    return escapeHtml(raw)
+  }
+
+  let out = ''
+  let cursor = 0
+  const re = new RegExp(HTML_TAG_SCAN_RE.source, 'g')
+  let match: RegExpExecArray | null
+  while ((match = re.exec(raw)) !== null) {
+    if (match.index > cursor) {
+      out += escapeHtmlTextPreservingEntities(raw.slice(cursor, match.index))
+    }
+    const safeTag = sanitizeSingleSafeHtmlTag(match[0], state, false)
+    out += safeTag ?? escapeHtml(match[0])
+    cursor = match.index + match[0].length
+  }
+  if (cursor < raw.length) {
+    out += escapeHtmlTextPreservingEntities(raw.slice(cursor))
+  }
+  return out
 }
 
 function decodeBasicHtmlEntities(input: string): string {
@@ -1018,6 +1143,36 @@ export function resolveInlineCodeFileRef(
   return meta ? { href: safeCandidateHref, meta } : null
 }
 
+/**
+ * Recognizes standalone web URLs written inside inline backticks (e.g.
+ * `` `https://github.com/weiweimhy/patchbay` ``, `` `http://localhost:5173` ``)
+ * while rejecting template placeholders (`{id}`, `<host>`, `${var}`) and malformed URLs.
+ */
+export function resolveInlineCodeExternalUrl(rawCode: string | null | undefined): string | null {
+  if (!rawCode) return null
+  const trimmed = rawCode.trim()
+  if (!trimmed || trimmed.length > 2048) return null
+  if (!/^https?:\/\//i.test(trimmed)) return null
+  if (/[\u0000-\u0020\u007f"'`<>{}$|\\^]/.test(trimmed)) return null
+  if (!isSafeHref(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    const protocol = parsed.protocol.toLowerCase()
+    if (protocol !== 'http:' && protocol !== 'https:') return null
+    const host = parsed.hostname.toLowerCase()
+    if (!host) return null
+    const isValidHost =
+      host === 'localhost' ||
+      host.includes('.') ||
+      (host.startsWith('[') && host.endsWith(']')) ||
+      Boolean(parsed.port)
+    if (!isValidHost) return null
+    return trimmed
+  } catch {
+    return null
+  }
+}
+
 interface ParsedGfmAlert {
   kind: GfmAlertKind
   firstParagraphTokens: Token[]
@@ -1185,6 +1340,22 @@ const safeMarked = new Marked({
   gfm: true,
   breaks: true,
   tokenizer: {
+    // Never inherit marked's `inRawBlock` as `escaped: true` on raw inline text tokens
+    // (fixes inRawBlock XSS bypasses like `<pre> <img onerror=...>`) while keeping
+    // `token.escaped === true` working for marked's own pre-rendered loose-list wrappers
+    // and task-list checkboxes.
+    inlineText(src: string): Tokens.Text | undefined {
+      const cap = this.rules.inline.text.exec(src)
+      if (cap) {
+        return {
+          type: 'text',
+          raw: cap[0],
+          text: cap[0],
+          escaped: false
+        }
+      }
+      return undefined
+    },
     del(src: string): Tokens.Del | undefined {
       const cap = DOUBLE_TILDE_DEL_RE.exec(src)
       if (cap) {
@@ -1200,11 +1371,15 @@ const safeMarked = new Marked({
   },
   renderer: {
     html(token: Tokens.HTML | Tokens.Tag): string {
-      return escapeHtml(token.text)
+      const state = activeRenderContext ?? { inRawHtmlTag: null }
+      return sanitizeSafeHtmlToken(token, state)
     },
     text(token: Tokens.Text | Tokens.Escape): string {
       if ('tokens' in token && token.tokens) {
         return this.parser.parseInline(token.tokens)
+      }
+      if ('escaped' in token && token.escaped) {
+        return token.text
       }
       const escapePlainText = (plain: string): string =>
         Renderer.prototype.text.call(this, {
@@ -1283,6 +1458,12 @@ const safeMarked = new Marked({
             `</a>`
           )
         }
+        const webUrl = resolveInlineCodeExternalUrl(token.text)
+        if (webUrl) {
+          const safeHref = escapeHtml(webUrl)
+          const safeLabel = escapeHtml(token.text)
+          return `<a href="${safeHref}" class="md-external-link md-external-link-code" data-external-link="codespan"><code>${safeLabel}</code></a>`
+        }
       }
       return Renderer.prototype.codespan.call(this, token)
     },
@@ -1296,9 +1477,47 @@ const safeMarked = new Marked({
       const isUnclosedStreamingBlock =
         ctx !== null && ctx.unclosedCodeIndex !== null && blockIndex === ctx.unclosedCodeIndex
       const rawLang = (token.lang ?? '').trim().split(/\s+/)[0] ?? ''
+      const isMermaid = rawLang.toLowerCase() === 'mermaid'
       const safeLang = escapeHtml(rawLang || 'text')
       const safeCode = escapeHtml(token.text)
       const lineCount = token.text ? token.text.split(/\r\n|\n/).length : 0
+      const lineBadge = lineCount > 0 ? `<span class="md-code-lines">${lineCount} 行</span>` : ''
+
+      if (isMermaid) {
+        const isEmpty = token.text.trim().length === 0
+        const isStreamingMermaid = isUnclosedStreamingBlock
+        const state = isStreamingMermaid ? 'streaming' : isEmpty ? 'empty' : 'pending'
+        const view = isStreamingMermaid || isEmpty ? 'source' : 'diagram'
+        const blockClass = isStreamingMermaid
+          ? 'md-code-block md-mermaid-block is-mermaid-streaming'
+          : isEmpty
+            ? 'md-code-block md-mermaid-block is-mermaid-empty'
+            : 'md-code-block md-mermaid-block'
+        const streamingAttr = isStreamingMermaid ? ' data-mermaid-streaming="1"' : ''
+        const toggleDisabledAttr = isStreamingMermaid || isEmpty ? ' disabled' : ''
+        const toggleLabel = view === 'diagram' ? '源码' : '图表'
+        const statusText = isStreamingMermaid ? '正在接收 Mermaid 代码…' : '正在渲染图表…'
+        return (
+          `<div class="${blockClass}" data-mermaid-block="1" data-mermaid-state="${state}" data-mermaid-view="${view}" data-code-index="${blockIndex}"${streamingAttr}>` +
+          `<div class="md-code-header">` +
+          `<div class="md-code-header-left"><span class="md-code-lang">${safeLang}</span>${lineBadge}</div>` +
+          `<div class="md-code-header-actions">` +
+          `<div class="md-mermaid-zoom-group" role="group" aria-label="图表缩放">` +
+          `<button type="button" class="md-mermaid-action-btn" data-mermaid-zoom="out" title="缩小图表" aria-label="缩小图表">−</button>` +
+          `<button type="button" class="md-mermaid-action-btn md-mermaid-zoom-reset" data-mermaid-zoom="reset" title="重置缩放" aria-label="重置缩放">100%</button>` +
+          `<button type="button" class="md-mermaid-action-btn" data-mermaid-zoom="in" title="放大图表" aria-label="放大图表">+</button>` +
+          `</div>` +
+          `<button type="button" class="md-mermaid-action-btn md-mermaid-toggle" data-mermaid-toggle="1" title="切换图表/源码视图" aria-pressed="${String(view === 'source')}"${toggleDisabledAttr}>${toggleLabel}</button>` +
+          `<button type="button" class="md-code-copy" data-copy-code="1" title="复制代码">复制</button>` +
+          `</div>` +
+          `</div>` +
+          `<div class="md-mermaid-stage" role="img" aria-label="Mermaid 图表"><div class="md-mermaid-status">${statusText}</div></div>` +
+          `<div class="md-mermaid-error" hidden></div>` +
+          `<pre class="md-mermaid-source"><code>${safeCode}</code></pre>` +
+          `</div>`
+        )
+      }
+
       const isCollapsible = lineCount > CODE_BLOCK_COLLAPSE_LINES && !isUnclosedStreamingBlock
       const userExpanded = readCodeBlockExpansion(ctx?.expandedCodeBlocks, blockIndex)
       const isCollapsed = isCollapsible && userExpanded !== true
@@ -1307,7 +1526,6 @@ const safeMarked = new Marked({
           ? 'md-code-block is-collapsible is-collapsed'
           : 'md-code-block is-collapsible'
         : 'md-code-block'
-      const lineBadge = lineCount > 0 ? `<span class="md-code-lines">${lineCount} 行</span>` : ''
       const collapseBtn = isCollapsible
         ? `<button type="button" class="md-code-expand-btn" data-toggle-code-collapse="1" data-code-index="${blockIndex}" data-line-count="${lineCount}" aria-expanded="${String(!isCollapsed)}">${
             isCollapsed
@@ -1360,19 +1578,20 @@ export function renderSafeMarkdownHtml(
     segmentTokens: Token[],
     initialCodeIndex: number,
     unclosedCodeIndex: number | null
-  ): { html: string; endCodeIndex: number } => {
+  ): { html: string; endCodeIndex: number; hasOpenRawHtmlTag: boolean } => {
     const prevContext = activeRenderContext
     const ctx: MarkdownRenderContext = {
       codeIndex: initialCodeIndex,
       unclosedCodeIndex,
       expandedCodeBlocks: opts?.expandedCodeBlocks,
       inLinkDepth: 0,
-      highlightPromptTokens
+      highlightPromptTokens,
+      inRawHtmlTag: null
     }
     activeRenderContext = ctx
     try {
       const html = segmentTokens.length > 0 ? safeMarked.parser(segmentTokens) : (safeMarked.parse(segmentMd) as string)
-      return { html, endCodeIndex: ctx.codeIndex }
+      return { html, endCodeIndex: ctx.codeIndex, hasOpenRawHtmlTag: ctx.inRawHtmlTag !== null }
     } finally {
       activeRenderContext = prevContext
     }
@@ -1403,23 +1622,25 @@ export function renderSafeMarkdownHtml(
       const addedPrefix = prefixTokens.map((tok) => tok.raw).join('')
       if (/(?:\r?\n){2}$/.test(addedPrefix)) {
         const prefixParsed = parseSegmentWithContext('', prefixTokens, baseCodeIndex, unclosedCodeIndex)
-        const combinedPrefix = (hit ? hit.normalizedPrefix : '') + addedPrefix
-        const combinedPrefixHtml = (hit ? hit.prefixHtml : '') + prefixParsed.html
-        upsertStreamPrefixCache({
-          normalizedPrefix: combinedPrefix,
-          prefixHtml: combinedPrefixHtml,
-          prefixCodeCount: prefixParsed.endCodeIndex,
-          highlightPromptTokens
-        })
-        const tailParsed = parseSegmentWithContext(
-          '',
-          tailTokens,
-          prefixParsed.endCodeIndex,
-          unclosedCodeIndex
-        )
-        resultHtml = combinedPrefixHtml + tailParsed.html
-        setRenderResultCache(cacheKey, resultHtml)
-        return resultHtml
+        if (!prefixParsed.hasOpenRawHtmlTag) {
+          const combinedPrefix = (hit ? hit.normalizedPrefix : '') + addedPrefix
+          const combinedPrefixHtml = (hit ? hit.prefixHtml : '') + prefixParsed.html
+          upsertStreamPrefixCache({
+            normalizedPrefix: combinedPrefix,
+            prefixHtml: combinedPrefixHtml,
+            prefixCodeCount: prefixParsed.endCodeIndex,
+            highlightPromptTokens
+          })
+          const tailParsed = parseSegmentWithContext(
+            '',
+            tailTokens,
+            prefixParsed.endCodeIndex,
+            unclosedCodeIndex
+          )
+          resultHtml = combinedPrefixHtml + tailParsed.html
+          setRenderResultCache(cacheKey, resultHtml)
+          return resultHtml
+        }
       }
     }
 

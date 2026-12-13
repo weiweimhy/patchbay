@@ -54,6 +54,39 @@ export type WorkbenchTabKind =
 export type VcsSubTabKind = 'status' | 'log' | 'history'
 
 export const MAX_VCS_COMMIT_DIFF_CACHE = 15
+const DEFAULT_MAX_PREVIEW_CACHE_ESTIMATED_BYTES = 32 * 1024 * 1024
+
+function estimatePreviewEntryBytes(entry: FileContentResult | undefined): number {
+  if (!entry) return 0
+  return (entry.content?.length ?? 0) + (entry.imagePreview?.dataUrl?.length ?? 0)
+}
+
+function putPreviewCacheWithBudget(
+  cache: Readonly<Record<string, FileContentResult>>,
+  order: readonly string[],
+  key: string,
+  value: FileContentResult,
+  maxEntries: number,
+  pinnedKeys: ReadonlySet<string>
+): { cache: Record<string, FileContentResult>; order: string[] } {
+  const lru = lruPut(cache, order, key, value, maxEntries, pinnedKeys)
+  let totalBytes = 0
+  for (const k of lru.order) {
+    totalBytes += estimatePreviewEntryBytes(lru.cache[k])
+  }
+  let idx = 0
+  while (totalBytes > DEFAULT_MAX_PREVIEW_CACHE_ESTIMATED_BYTES && idx < lru.order.length) {
+    const candidate = lru.order[idx]!
+    if (candidate === key || pinnedKeys.has(candidate)) {
+      idx++
+      continue
+    }
+    totalBytes -= estimatePreviewEntryBytes(lru.cache[candidate])
+    lru.order.splice(idx, 1)
+    delete lru.cache[candidate]
+  }
+  return { cache: lru.cache, order: lru.order }
+}
 
 export interface WorkbenchTab {
   id: string
@@ -1204,7 +1237,7 @@ export function createWorkbenchStore(
           const tabs = exists
             ? prev.tabs.map((t) => (t.id === tabId ? nextTab : t))
             : [...prev.tabs, nextTab]
-          const lru = lruPut(
+          const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
             relPath,
@@ -1239,7 +1272,7 @@ export function createWorkbenchStore(
         if (gen !== storeGeneration || docOpenSeqByProject.get(projectId) !== openSeq) {
           return content
         }
-        if (content.isBinary && opts?.openTabWhenBinary === false) {
+        if (content.isBinary && !content.imagePreview && opts?.openTabWhenBinary === false) {
           return content
         }
         const key = content.relPath
@@ -1265,7 +1298,7 @@ export function createWorkbenchStore(
           const tabs = exists
             ? prev.tabs.map((t) => (t.id === tabId ? nextTab : t))
             : [...prev.tabs, nextTab]
-          const lru = lruPut<FileContentResult>(
+          const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
             key,
@@ -1313,7 +1346,7 @@ export function createWorkbenchStore(
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedPreviewPaths(prev)
           pinned.add(relPath)
-          const lru = lruPut(
+          const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
             relPath,
@@ -1351,7 +1384,7 @@ export function createWorkbenchStore(
           if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedPreviewPaths(prev)
           pinned.add(relPath)
-          const lru = lruPut(
+          const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
             relPath,

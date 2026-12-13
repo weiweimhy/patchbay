@@ -985,7 +985,8 @@ export class PatchbayCore {
       thoughtLevel: meta?.thoughtLevel ?? null,
       serviceTier: normalizeSessionServiceTier(meta?.serviceTier),
       reasoningSummary: normalizeSessionReasoningSummary(meta?.reasoningSummary),
-      latestSeq: this.events.getLastSeq(sessionId)
+      latestSeq: this.events.getLastSeq(sessionId),
+      hasActiveTurn: this.turnExecution.hasActiveTurn(sessionId)
     }
   }
 

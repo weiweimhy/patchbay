@@ -78,6 +78,127 @@ describe('P5.4 ChatPane: safeMarkdown table wrap, long code collapse & XSS harde
     expect(html).toContain('<del>已废弃项</del>')
     expect(html.match(/<del>/g)).toHaveLength(1)
   })
+
+  it('does not double-escape inline Markdown or task checkboxes inside loose list items', () => {
+    const looseOrderedMd = [
+      '1. **场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）**',
+      '   在终端执行:',
+      '',
+      '   ```powershell',
+      '   pwsh -NoProfile -File D:\\WorkSapce\\apps\\zhixu\\tools\\dev-zhishi-e2e.ps1 -Action TriggerHydration',
+      '   ```',
+      '',
+      '   等待 **最多 15 秒**（知时调度周期 15s + 知序消费周期 2s），窗口 A 右侧/顶部主动卡片托盘会自动弹出一条 `PERSONAL_REMINDER` 喝水卡片。'
+    ].join('\n')
+
+    const looseOrderedHtml = renderSafeMarkdownHtml(looseOrderedMd)
+    expect(looseOrderedHtml).toContain('<strong>场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）</strong><br>在终端执行:')
+    expect(looseOrderedHtml).toContain('等待 <strong>最多 15 秒</strong>')
+    expect(looseOrderedHtml).toContain('<code>PERSONAL_REMINDER</code>')
+    expect(looseOrderedHtml).not.toContain('&lt;strong&gt;')
+    expect(looseOrderedHtml).not.toContain('&lt;br&gt;')
+    expect(looseOrderedHtml).not.toContain('&lt;code&gt;')
+
+    const looseTaskMd = [
+      '- [x] 第一项 **已完成**',
+      '',
+      '  补充说明 `src/app.ts`',
+      '',
+      '- [ ] 第二项 <script>alert(1)</script>'
+    ].join('\n')
+    const looseTaskHtml = renderSafeMarkdownHtml(looseTaskMd)
+    expect(looseTaskHtml).toContain('<input checked="" disabled="" type="checkbox">')
+    expect(looseTaskHtml).toContain('<strong>已完成</strong>')
+    expect(looseTaskHtml).not.toContain('&lt;input ')
+    expect(looseTaskHtml).not.toContain('<script>')
+    expect(looseTaskHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+
+    // Preview pane calls renderSafeMarkdownHtml with expandedCodeBlocks (lexer -> parser path)
+    // on loose task lists whose items start with bold labels, file links, and inline code.
+    const reviewLooseTaskMd = [
+      '### Phase 7',
+      '',
+      '- [x] **D14** 产品定位与[体验指标](../zhixu-docs/实验参数与验证台账.md)已同步 | 交接: [D14](handoff/D14.md)',
+      '',
+      '- [x] **ZR1.0** 对照能力 | 验收: `go -C zhixu-server vet ./...`'
+    ].join('\n')
+    const reviewLooseTaskHtml = renderSafeMarkdownHtml(reviewLooseTaskMd, { expandedCodeBlocks: {} })
+    expect(reviewLooseTaskHtml).toContain('<input checked="" disabled="" type="checkbox">')
+    expect(reviewLooseTaskHtml).toContain('<strong>D14</strong>')
+    expect(reviewLooseTaskHtml).toContain('class="md-file-link md-file-kind-markdown"')
+    expect(reviewLooseTaskHtml).toContain('<code>go -C zhixu-server vet ./...</code>')
+    expect(reviewLooseTaskHtml).not.toContain('&lt;input ')
+    expect(reviewLooseTaskHtml).not.toContain('&lt;strong&gt;')
+    expect(reviewLooseTaskHtml).not.toContain('&lt;a ')
+  })
+
+  it('renders safe zero-attribute formatting HTML tags (strong/br/code/kbd/details) while neutralizing attributes and XSS', () => {
+    const screenshotMd = [
+      '1. <strong>场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）</strong><br>在终端执行:',
+      '',
+      '   ```powershell',
+      '   pwsh -NoProfile -File D:\\WorkSapce\\apps\\zhixu\\tools\\dev-zhishi-e2e.ps1 -Action TriggerHydration',
+      '   ```',
+      '',
+      '   等待 <strong>最多 15 秒</strong>（知时调度周期 15s + 知序消费周期 2s），窗口 A 右侧/顶部主动卡片托盘会自动弹出一条 <code>PERSONAL_REMINDER</code> 喝水卡片。'
+    ].join('\n')
+
+    const screenshotHtml = renderSafeMarkdownHtml(screenshotMd)
+    expect(screenshotHtml).toContain('<strong>场景 A | 知时到期 → 知序实时弹喝水卡（无需干等 60 分钟）</strong><br />在终端执行:')
+    expect(screenshotHtml).toContain('等待 <strong>最多 15 秒</strong>')
+    expect(screenshotHtml).toContain('<code>PERSONAL_REMINDER</code>')
+    expect(screenshotHtml).not.toContain('&lt;strong&gt;')
+    expect(screenshotHtml).not.toContain('&lt;br&gt;')
+    expect(screenshotHtml).not.toContain('&lt;code&gt;')
+
+    const tableAndInlineMd = [
+      '| 步骤 | 快捷键 |',
+      '| --- | --- |',
+      '| 第一行<br/>第二行 | <kbd>Ctrl</kbd>+<kbd>K</kbd> <em>斜体</em> <mark>高亮</mark> <sup>1</sup><sub>2</sub> |',
+      '',
+      '<details open>',
+      '<summary>查看详情</summary>',
+      '',
+      '内部 **加粗** 与 <u>下划线</u>',
+      '',
+      '</details>'
+    ].join('\n')
+    const tableHtml = renderSafeMarkdownHtml(tableAndInlineMd)
+    expect(tableHtml).toContain('第一行<br />第二行')
+    expect(tableHtml).toContain('<kbd>Ctrl</kbd>+<kbd>K</kbd>')
+    expect(tableHtml).toContain('<em>斜体</em> <mark>高亮</mark> <sup>1</sup><sub>2</sub>')
+    expect(tableHtml).toContain('<details open>')
+    expect(tableHtml).toContain('<summary>查看详情</summary>')
+    expect(tableHtml).toContain('<strong>加粗</strong> 与 <u>下划线</u>')
+    expect(tableHtml).toContain('</details>')
+
+    // Attributes on allowlisted tags, nested tags inside <code>, unknown placeholders, and raw dangerous blocks stay escaped
+    const adversarialMd = [
+      '<strong onclick="alert(1)">evil</strong>',
+      '<br onmouseover="alert(2)">',
+      '<code style="color:red">styled</code>',
+      'inline <code><br></code> and <code><strong>literal</strong></code>',
+      '<details open onclick="alert(3)"><summary>bad</summary></details>',
+      '<details><summary>ok</summary><script>alert(4)</script><img src=x onerror=alert(5)></details>',
+      '<script><strong>not bold</strong></script>',
+      'TypeScript <T> and <USER_REQUEST> stay literal'
+    ].join('\n\n')
+    const adversarialHtml = renderSafeMarkdownHtml(adversarialMd)
+    expect(adversarialHtml).not.toMatch(/<[a-z][^>]*\bon[a-z]+\s*=/i)
+    expect(adversarialHtml).not.toMatch(/<[a-z][^>]*\bstyle\s*=/i)
+    expect(adversarialHtml).not.toContain('<script>')
+    expect(adversarialHtml).not.toContain('<img ')
+    expect(adversarialHtml).toContain('&lt;strong onclick=&quot;alert(1)&quot;&gt;')
+    expect(adversarialHtml).toContain('&lt;br onmouseover=&quot;alert(2)&quot;&gt;')
+    expect(adversarialHtml).toContain('&lt;code style=&quot;color:red&quot;&gt;styled&lt;/code&gt;')
+    expect(adversarialHtml).toContain('<code>&lt;br&gt;</code>')
+    expect(adversarialHtml).toContain('<code>&lt;strong&gt;literal&lt;/strong&gt;</code>')
+    expect(adversarialHtml).toContain('&lt;details open onclick=&quot;alert(3)&quot;&gt;')
+    expect(adversarialHtml).toContain('<details><summary>ok</summary>&lt;script&gt;alert(4)&lt;/script&gt;&lt;img src=x onerror=alert(5)&gt;</details>')
+    expect(adversarialHtml).toContain('&lt;script&gt;&lt;strong&gt;not bold&lt;/strong&gt;&lt;/script&gt;')
+    expect(adversarialHtml).toContain('&lt;T&gt;')
+    expect(adversarialHtml).toContain('&lt;USER_REQUEST&gt;')
+  })
 })
 
 describe('P5.4 ChatPane: virtual list upward-scroll anchor compensation & gap invariance', () => {

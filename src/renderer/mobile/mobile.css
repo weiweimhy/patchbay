@@ -1012,6 +1012,13 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.mobile-msg-card .md-mermaid-stage {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 10px;
+}
+
 .mobile-msg-card.user {
   background: var(--tone-info-bg);
   border-color: var(--tone-info-border);

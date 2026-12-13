@@ -3,6 +3,7 @@ import { transport } from '../transport/ElectronIpcTransport'
 import {
   classifyMarkdownHref,
   collectSessionHandoffCandidates,
+  dispatchExternalHref,
   isLikelyExternalLocalHref,
   matchSessionHandoffHref,
   routeMarkdownHref,
@@ -16,6 +17,7 @@ import {
 export {
   classifyMarkdownHref,
   collectSessionHandoffCandidates,
+  dispatchExternalHref,
   isLikelyExternalLocalHref,
   matchSessionHandoffHref,
   scrollToMarkdownAnchor,
@@ -23,6 +25,26 @@ export {
   type MarkdownLinkHandledKind,
   type MarkdownLinkResolution,
   type SessionHandoffCandidate
+}
+
+/**
+ * Opens an external web URL (`http://` / `https://`) or `mailto:` link in the OS default
+ * browser / handler. When the active transport exposes `openExternalUrl` (Electron local-ipc),
+ * http(s) links go directly through the validated IPC -> `shell.openExternal` path; remote-ws
+ * and `mailto:` links fall back to `window.open` (intercepted by Electron's `setWindowOpenHandler`
+ * in desktop windows and handled natively in external browsers).
+ */
+export function openExternalHref(rawUrl: string): boolean {
+  return dispatchExternalHref(rawUrl, {
+    openViaLocalIpc: (target) =>
+      typeof transport.openExternalUrl === 'function' ? transport.openExternalUrl(target) : null,
+    openViaWindow:
+      typeof window !== 'undefined' && typeof window.open === 'function'
+        ? (target) => {
+            window.open(target, '_blank', 'noopener,noreferrer')
+          }
+        : undefined
+  })
 }
 
 export interface HandleMarkdownLinkOptions {
@@ -51,7 +73,7 @@ export async function handleMarkdownLink(
 
   return routeMarkdownHref(href, projectId, {
     openExternal: (url) => {
-      window.open(url, '_blank', 'noopener,noreferrer')
+      openExternalHref(url)
     },
     resolveWorkspaceLink: (pid, rawHref) => transport.resolveWorkspaceLink(pid, rawHref),
     openFile,

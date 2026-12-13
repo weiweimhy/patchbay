@@ -76,6 +76,7 @@
     "eslint-plugin-react-hooks": "^5.2.0",
     "lucide-react": "^0.511.0",
     "marked": "^15.0.12",
+    "mermaid": "^12.4.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "typescript": "^5.8.3",

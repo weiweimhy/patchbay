@@ -11,7 +11,12 @@ import type {
   FileDiffSummary,
   Project
 } from '@shared/types'
-import { handleMarkdownLink, isLikelyExternalLocalHref } from '../../hooks/markdownLink'
+import {
+  classifyMarkdownHref,
+  handleMarkdownLink,
+  isLikelyExternalLocalHref,
+  openExternalHref
+} from '../../hooks/markdownLink'
 import { pushToast } from '../../stores/toastStore'
 import {
   makeCommitDiffViewKey,
@@ -337,7 +342,7 @@ export function useWorkbenchSync({
       const content = await openExternalFilePreview(projectId, rawHref, {
         openTabWhenBinary: false
       })
-      if (content.isBinary && typeof transport.openLocalPath === 'function') {
+      if (content.isBinary && !content.imagePreview && typeof transport.openLocalPath === 'function') {
         const res = await transport.openLocalPath(content.absPath)
         pushToast({
           message:
@@ -924,6 +929,11 @@ export function useWorkbenchSync({
 
   const handleActivityOpenWorkspacePath = useCallback(
     (rawPath: string, opts?: { startLine?: number; endLine?: number }) => {
+      const classified = classifyMarkdownHref(rawPath)
+      if (classified.kind === 'external' || classified.kind === 'mailto') {
+        openExternalHref(classified.target)
+        return
+      }
       if (!selectedProject) return
       void transport
         .resolveWorkspaceLink(selectedProject.id, rawPath)
@@ -1003,16 +1013,18 @@ export function useWorkbenchSync({
         }
         return
       }
-      if (!selectedProject) return
       void handleMarkdownLink(
         e,
-        selectedProject.id,
+        selectedProject?.id,
         (relPath, range) => {
+          if (!selectedProject) return
           void safeOpenFilePreview(selectedProject.id, relPath, range)
         },
-        {
-          openExternalFile: (rawHref) => safeOpenExternalFilePreview(selectedProject.id, rawHref)
-        }
+        selectedProject
+          ? {
+              openExternalFile: (rawHref) => safeOpenExternalFilePreview(selectedProject.id, rawHref)
+            }
+          : undefined
       ).catch((err) => {
         pushToast({
           message: `无法打开链接：${err instanceof Error ? err.message : String(err)}`,

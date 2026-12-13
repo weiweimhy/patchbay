@@ -9,10 +9,12 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 import type { ChatMessage, Project, Session, SessionLineage } from '@shared/types'
 import {
+  classifyMarkdownHref,
   collectSessionHandoffCandidates,
   handleMarkdownLink,
   isLikelyExternalLocalHref,
-  matchSessionHandoffHref
+  matchSessionHandoffHref,
+  openExternalHref
 } from '../../hooks/markdownLink'
 import type { StreamingTurnState } from '../../stores/chatStore'
 import { useContextMenuStore } from '../../stores/contextMenuStore'
@@ -491,7 +493,7 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
           endLine: range?.endLine,
           openTabWhenBinary: false
         })
-        if (content.isBinary && typeof transport.openLocalPath === 'function') {
+        if (content.isBinary && !content.imagePreview && typeof transport.openLocalPath === 'function') {
           const res = await transport.openLocalPath(content.absPath)
           pushToast({
             tone: 'info',
@@ -540,6 +542,11 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
 
   const handleOpenToolWorkspacePath = useCallback<OpenWorkspacePathHandler>(
     (rawPath, range) => {
+      const classified = classifyMarkdownHref(rawPath)
+      if (classified.kind === 'external' || classified.kind === 'mailto') {
+        openExternalHref(classified.target)
+        return
+      }
       void (async () => {
         if (!activeProject) {
           if (isLikelyExternalLocalHref(rawPath)) {
@@ -926,6 +933,38 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
         }
       }
 
+      const classifiedHref = classifyMarkdownHref(href)
+      if (classifiedHref.kind === 'external' || classifiedHref.kind === 'mailto') {
+        const extUrl = classifiedHref.target
+        e.preventDefault()
+        onClearSelectionToolbar()
+        openMenu({
+          x: clientX,
+          y: clientY,
+          title: extUrl,
+          items: [
+            {
+              id: 'md-open-ext-url',
+              label: classifiedHref.kind === 'mailto' ? '打开邮件客户端' : '在默认浏览器打开链接',
+              onSelect: () => {
+                openExternalHref(extUrl)
+              }
+            },
+            {
+              id: 'md-copy-ext-url',
+              label: '复制链接地址',
+              onSelect: () => {
+                void copyToClipboard(extUrl).then((ok) => {
+                  if (!ok) showChatNotice('error', '复制链接失败：剪贴板不可用')
+                })
+              }
+            },
+            ...selectionTailItems
+          ]
+        })
+        return
+      }
+
       if (!activeProject) return
       e.preventDefault()
       onClearSelectionToolbar()
@@ -942,9 +981,9 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
               items: [
                 {
                   id: 'md-open-ext-url',
-                  label: /^mailto:/i.test(extUrl) ? '打开邮件客户端' : '在外部浏览器打开链接',
+                  label: /^mailto:/i.test(extUrl) ? '打开邮件客户端' : '在默认浏览器打开链接',
                   onSelect: () => {
-                    window.open(extUrl, '_blank', 'noopener,noreferrer')
+                    openExternalHref(extUrl)
                   }
                 },
                 {

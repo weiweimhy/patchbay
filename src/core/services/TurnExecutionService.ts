@@ -1899,7 +1899,19 @@ export class TurnExecutionService {
     ) {
       return
     }
-    if (event.type === 'turn.completed' && (!turn || turn.aborted)) return
+    if (
+      (!turn || turn.aborted) &&
+      (event.type === 'turn.started' ||
+        event.type === 'turn.completed' ||
+        event.type === 'text.delta' ||
+        event.type === 'thinking.delta' ||
+        event.type === 'steps.updated' ||
+        event.type === 'focus.updated' ||
+        event.type === 'questions.updated' ||
+        event.type === 'tool.call')
+    ) {
+      return
+    }
     this.deps.turnWatchdog.recordEvent(sessionId, event)
     switch (event.type) {
       case 'turn.started': {

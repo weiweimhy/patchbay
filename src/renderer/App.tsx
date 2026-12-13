@@ -90,6 +90,7 @@ const MobilePwaShell = lazy(() =>
     default: m.MobilePwaShell
   }))
 )
+import { classifyMarkdownHref, openExternalHref } from './hooks/markdownLink'
 import { useChatStore } from './stores/chatStore'
 import { useDialogStore } from './stores/dialogStore'
 import { pushToast } from './stores/toastStore'
@@ -361,6 +362,26 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         manualOverride,
         stickyMobileLock
       })
+
+  // Global fallback: any unhandled external web/mailto `<a href>` click anywhere in the app opens in OS default browser
+  useEffect(() => {
+    const onGlobalExternalLinkClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return
+      const targetEl =
+        e.target instanceof Element
+          ? e.target
+          : (e.target as Node | null)?.parentElement ?? null
+      const anchor = targetEl?.closest?.('a[href]') ?? null
+      const href = anchor?.getAttribute('href')
+      if (!href) return
+      const classified = classifyMarkdownHref(href)
+      if (classified.kind !== 'external' && classified.kind !== 'mailto') return
+      e.preventDefault()
+      openExternalHref(classified.target)
+    }
+    document.addEventListener('click', onGlobalExternalLinkClick)
+    return () => document.removeEventListener('click', onGlobalExternalLinkClick)
+  }, [])
 
   // Global IDE-grade keyboard shortcuts with IME, repeat, modal-stack, and xterm terminal protection
   useEffect(() => {

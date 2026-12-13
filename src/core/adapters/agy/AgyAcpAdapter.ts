@@ -876,6 +876,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (!runtime || !runtime.client.isRunning()) {
       return { method: 'checkpoint-handoff-ready' }
     }
+    runtime.callbacks = callbacks
     const endOp = this.beginInFlightOp(sessionId)
     const startGen = this.closedGenerations.get(sessionId) ?? 0
     try {
@@ -1346,9 +1347,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const params = asRecord(rawParams)
     const update = asRecord(params.update ?? params)
     const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
+    const isTurnActive = runtime.hasActiveTurn !== false
 
     switch (kind) {
       case 'agent_message_chunk': {
+        if (!isTurnActive) break
         const content = asRecord(update.content)
         if (typeof content.text === 'string' && content.text.length > 0) {
           runtime.callbacks.onEvent(runtime.sessionId, {
@@ -1360,6 +1363,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       case 'agent_thought_chunk':
       case 'thought_chunk': {
+        if (!isTurnActive) break
         const content = asRecord(update.content)
         if (typeof content.text === 'string' && content.text.length > 0) {
           runtime.callbacks.onEvent(runtime.sessionId, {
@@ -1457,6 +1461,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         break
       }
       case 'plan': {
+        if (!isTurnActive) break
         const extracted = extractAgyStepsUpdate(update)
         if (extracted) {
           this.emitStepsIfChanged(runtime, extracted.steps, extracted.explanation)
@@ -1465,6 +1470,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       case 'tool_call':
       case 'tool_call_update': {
+        if (!isTurnActive) break
         if (isAgyStepsToolUpdate(update)) {
           const extracted = extractAgyStepsUpdate(update)
           if (extracted) {

@@ -151,6 +151,11 @@ interface CodexSessionRuntime {
   activeTurnModel: string | null
   activeTurnId: string | null
   activeTurnForceApproval?: boolean
+  compacting?: boolean
+  compactObservedTurnCompleted?: boolean
+  compactPendingCompletion?: boolean
+  compactTurnId?: string | null
+  compactPendingTimer?: ReturnType<typeof setTimeout>
   startingTurnPromise?: Promise<void>
   usageTracker: CodexThreadUsageTracker
   toolMutations?: Map<string, ToolMutationScope>
@@ -604,6 +609,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     if (!runtime) throw new Error('codex session runtime missing after initialization')
     if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
+    runtime.compactPendingCompletion = false
+    if (runtime.compactPendingTimer) {
+      clearTimeout(runtime.compactPendingTimer)
+      runtime.compactPendingTimer = undefined
+    }
     const effectiveMode =
       (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure
         ? params.mode
@@ -942,6 +952,15 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     if (!runtime || !runtime.client.isRunning()) {
       return { method: 'checkpoint-only' }
     }
+    runtime.callbacks = callbacks
+    runtime.compacting = true
+    runtime.compactObservedTurnCompleted = false
+    runtime.compactPendingCompletion = false
+    runtime.compactTurnId = null
+    if (runtime.compactPendingTimer) {
+      clearTimeout(runtime.compactPendingTimer)
+      runtime.compactPendingTimer = undefined
+    }
     const endOp = this.beginInFlightOp(sessionId)
     const params: ThreadCompactStartParams = { threadId: runtime.threadId }
     runtime.usageTracker.onCompactStarted()
@@ -949,10 +968,25 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       await runtime.client.request('thread/compact/start', params)
       return { method: 'codex:thread/compact/start' }
     } finally {
+      runtime.compacting = false
       endOp()
       const compactUsage = runtime.usageTracker.onCompactFinished()
       if (hasBillableUsage(compactUsage)) {
         callbacks.onEvent(sessionId, { type: 'usage.updated', usage: compactUsage })
+      }
+      if (
+        !runtime.compactObservedTurnCompleted &&
+        !runtime.activeTurnId &&
+        !runtime.startingTurnPromise &&
+        this.sessions.get(sessionId) === runtime
+      ) {
+        runtime.compactPendingCompletion = true
+        runtime.compactPendingTimer = setTimeout(() => {
+          runtime.compactPendingCompletion = false
+          runtime.compactTurnId = null
+          runtime.compactPendingTimer = undefined
+        }, 30_000)
+        runtime.compactPendingTimer.unref?.()
       }
     }
   }
@@ -1166,6 +1200,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.pendingTurnResolve = undefined
     runtime.pendingTurnReject = undefined
     runtime.activeTurnId = null
+    runtime.compactPendingCompletion = false
+    runtime.compactTurnId = null
+    if (runtime.compactPendingTimer) {
+      clearTimeout(runtime.compactPendingTimer)
+      runtime.compactPendingTimer = undefined
+    }
   }
 
   async closeSession(sessionId: string): Promise<void> {
@@ -1294,6 +1334,42 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         method === 'thread/tokenUsage/updated')
     ) {
       applyCodexSubagentNotification(runtime, notifThreadId, method, params)
+      return
+    }
+
+    const isCompactScopedNotification =
+      method === 'turn/started' ||
+      method === 'turn/completed' ||
+      method === 'thread/compacted' ||
+      method === 'item/agentMessage/delta' ||
+      method === 'item/reasoning/textDelta' ||
+      method === 'item/reasoning/summaryTextDelta' ||
+      method === 'item/started' ||
+      method === 'item/completed' ||
+      method === 'item/autoApprovalReview/completed' ||
+      method === 'item/fileChange/patchUpdated' ||
+      method === 'turn/plan/updated'
+
+    const suppressAsyncCompact =
+      Boolean(runtime.compactPendingCompletion) &&
+      !runtime.activeTurnId &&
+      !runtime.startingTurnPromise
+
+    if ((runtime.compacting || suppressAsyncCompact) && isCompactScopedNotification) {
+      if (method === 'turn/started') {
+        const turn = asRecord(params.turn)
+        if (typeof turn.id === 'string' && turn.id.trim()) {
+          runtime.compactTurnId = turn.id.trim()
+        }
+      } else if (method === 'turn/completed' || method === 'thread/compacted') {
+        runtime.compactObservedTurnCompleted = true
+        runtime.compactPendingCompletion = false
+        runtime.compactTurnId = null
+        if (runtime.compactPendingTimer) {
+          clearTimeout(runtime.compactPendingTimer)
+          runtime.compactPendingTimer = undefined
+        }
+      }
       return
     }
 
@@ -1721,8 +1797,21 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       case 'turn/completed': {
         const turn = asRecord(params.turn)
-        const turnId =
-          typeof turn.id === 'string' ? turn.id : runtime.activeTurnId ?? crypto.randomUUID()
+        const incomingTurnId = typeof turn.id === 'string' && turn.id.trim() ? turn.id.trim() : null
+        if (incomingTurnId && runtime.compactTurnId && incomingTurnId === runtime.compactTurnId) {
+          runtime.compactTurnId = null
+          runtime.compactPendingCompletion = false
+          if (runtime.compactPendingTimer) {
+            clearTimeout(runtime.compactPendingTimer)
+            runtime.compactPendingTimer = undefined
+          }
+          break
+        }
+        if (incomingTurnId && runtime.activeTurnId && incomingTurnId !== runtime.activeTurnId) {
+          // Ignore stale turn/completed from an unrelated/previous compact turn so an active user turn is never cut short
+          break
+        }
+        const turnId = incomingTurnId ?? runtime.activeTurnId ?? crypto.randomUUID()
         const stopReason = typeof turn.status === 'string' ? turn.status : 'completed'
         const completedUsage = runtime.usageTracker?.onTurnCompleted(turnId)
         const completedModel =

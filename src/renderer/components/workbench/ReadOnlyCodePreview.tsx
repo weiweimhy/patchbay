@@ -51,6 +51,7 @@ import {
   type MarkdownPreviewViewMode
 } from '../../utils/workbenchHelpers'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from '../CodeMirrorFindBar'
+import { ImagePreviewCanvas } from './ImageFilePreview'
 import type { OpenFileMenuFn } from './types'
 
 export interface PreviewHighlightConfig {
@@ -194,11 +195,17 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
 
   const isCsvFile = useMemo(() => isCsvPreviewFile(file.relPath), [file.relPath])
   const isMarkdownFile = useMemo(() => isMarkdownPreviewFile(file.relPath), [file.relPath])
+  const isSvgPreviewFile = Boolean(file.imagePreview?.isSvg)
   const [csvViewMode, setCsvViewMode] = useState<CsvPreviewViewMode>('table')
   const [csvPage, setCsvPage] = useState(1)
   const [markdownViewMode, setMarkdownViewMode] = useState<MarkdownPreviewViewMode>(() =>
     loadMarkdownPreviewViewMode(getPreviewBrowserStorage())
   )
+  const [svgViewMode, setSvgViewMode] = useState<'preview' | 'source'>(() =>
+    tab.startLine !== undefined && tab.startLine > 0 ? 'source' : 'preview'
+  )
+  const latestTabStartLineRef = useRef(tab.startLine)
+  latestTabStartLineRef.current = tab.startLine
   const [expandedMdCodeBlocks, setExpandedMdCodeBlocks] = useState<Record<number, boolean>>({})
 
   useEffect(() => {
@@ -209,9 +216,16 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     }
   }, [file.relPath, file.content, isMarkdownFile])
 
+  useEffect(() => {
+    if (!isSvgPreviewFile) return
+    const startLine = latestTabStartLineRef.current
+    setSvgViewMode(startLine !== undefined && startLine > 0 ? 'source' : 'preview')
+  }, [file.relPath, isSvgPreviewFile])
+
   const isShowingCsvTable = isCsvFile && csvViewMode === 'table'
   const isShowingMarkdownPreview = isMarkdownFile && markdownViewMode === 'rendered'
-  const isSourceView = !isShowingCsvTable && !isShowingMarkdownPreview
+  const isShowingSvgPreview = isSvgPreviewFile && Boolean(file.imagePreview) && svgViewMode === 'preview'
+  const isSourceView = !isShowingCsvTable && !isShowingMarkdownPreview && !isShowingSvgPreview
 
   const handleSelectMarkdownViewMode = useCallback((nextMode: MarkdownPreviewViewMode) => {
     setMarkdownViewMode(nextMode)
@@ -332,8 +346,19 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       setMarkdownViewMode('source')
     } else if (isCsvFile && csvViewMode === 'table') {
       setCsvViewMode('source')
+    } else if (isSvgPreviewFile && svgViewMode === 'preview') {
+      setSvgViewMode('source')
     }
-  }, [tab.startLine, tab.jumpNonce, isMarkdownFile, isCsvFile, markdownViewMode, csvViewMode])
+  }, [
+    tab.startLine,
+    tab.jumpNonce,
+    isMarkdownFile,
+    isCsvFile,
+    isSvgPreviewFile,
+    markdownViewMode,
+    csvViewMode,
+    svgViewMode
+  ])
 
   const handlePreviewMarkdownClick = useCallback(
     async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -781,6 +806,32 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               </button>
             </div>
           )}
+          {isSvgPreviewFile && (
+            <div className="preview-view-switch" role="tablist" aria-label="SVG 视图模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={svgViewMode === 'preview'}
+                className={`preview-view-switch-btn${svgViewMode === 'preview' ? ' is-active' : ''}`}
+                title="安全 <img> 图片预览"
+                onClick={() => setSvgViewMode('preview')}
+              >
+                <Eye size={12} />
+                <span>预览</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={svgViewMode === 'source'}
+                className={`preview-view-switch-btn${svgViewMode === 'source' ? ' is-active' : ''}`}
+                title="查看 SVG 源码"
+                onClick={() => setSvgViewMode('source')}
+              >
+                <Code2 size={12} />
+                <span>源码</span>
+              </button>
+            </div>
+          )}
           {isSourceView && (
             <>
               <button
@@ -1029,6 +1080,21 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
             dangerouslySetInnerHTML={{ __html: renderedMarkdownHtml }}
           />
         </div>
+      )}
+
+      {isShowingSvgPreview && file.imagePreview && (
+        <ImagePreviewCanvas
+          relPath={file.relPath}
+          absPath={file.absPath}
+          imagePreview={file.imagePreview}
+          onOpenLocalPath={onOpenLocalPath}
+          extraFallbackActions={
+            <button type="button" className="primary" onClick={() => setSvgViewMode('source')}>
+              <Code2 size={13} />
+              切换源码视图
+            </button>
+          }
+        />
       )}
 
       <div

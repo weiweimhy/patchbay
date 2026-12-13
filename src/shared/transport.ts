@@ -278,6 +278,8 @@ export interface IPatchbayTransport {
     endLine?: number
     externalUrl?: string
   }>
+  /** Host-only local desktop helper: opens a safe http/https URL in the OS default browser. */
+  openExternalUrl?(url: string): Promise<void>
   /** Host-only local desktop helper: reads a non-workspace local file for read-only preview. */
   readExternalFile?(rawHref: string): Promise<ExternalFileContentResult>
   /** Host-only local desktop helper: opens a local file/dir in OS default app or reveals it in file manager. */

@@ -5,6 +5,7 @@ import path from 'node:path'
 import type {
   ExternalFileContentResult,
   FileContentResult,
+  FileImagePreview,
   FileSearchMatch,
   FileTreeEntry,
   StagedAttachment
@@ -31,7 +32,31 @@ const SEARCH_IGNORED_DIRS = new Set([
 ])
 
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024 // 2MB
+export const MAX_IMAGE_PREVIEW_BYTES = 10 * 1024 * 1024 // 10MB
+/**
+ * Bounded ceiling for SVG inline preview Base64 payloads: because SVG responses also carry
+ * source text (`<= 2MB`), capping SVG image preview at 6MB (~8MB Base64) keeps the combined
+ * JSON payload comfortably under the 16MB remote WebSocket `maxPayload` limit.
+ */
+export const MAX_SVG_IMAGE_PREVIEW_BYTES = 6 * 1024 * 1024 // 6MB
 const MAX_ATTACHMENT_READ_BYTES = 20 * 1024 * 1024 // 20MB
+
+const PREVIEWABLE_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml'
+}
+
+export function getPreviewableImageMimeType(filePath: string): string | null {
+  const ext = path.extname(filePath).toLowerCase()
+  return PREVIEWABLE_IMAGE_MIME_BY_EXT[ext] ?? null
+}
 
 const RASTER_IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -898,6 +923,231 @@ async function readPreviewBytesAsync(absPath: string, fileSize: number): Promise
   }
 }
 
+async function readBoundedImageBufferAsync(
+  absPath: string,
+  maxBytes: number,
+  hintSize?: number
+): Promise<{ buf: Buffer; actualBytes: number; tooLarge: boolean }> {
+  const fh = await fs.promises.open(absPath, 'r')
+  try {
+    const chunks: Buffer[] = []
+    let total = 0
+    const initialChunk =
+      hintSize && hintSize > 0
+        ? Math.min(hintSize, maxBytes, 256 * 1024)
+        : 64 * 1024
+    const chunkSize = Math.max(4096, initialChunk)
+    while (total <= maxBytes) {
+      const remaining = maxBytes + 1 - total
+      const allocLen = Math.min(chunkSize, remaining)
+      const chunk = Buffer.allocUnsafe(allocLen)
+      const { bytesRead } = await fh.read(chunk, 0, allocLen, total)
+      if (bytesRead <= 0) break
+      total += bytesRead
+      if (total > maxBytes) {
+        return { buf: Buffer.alloc(0), actualBytes: total, tooLarge: true }
+      }
+      chunks.push(bytesRead === allocLen ? chunk : chunk.subarray(0, bytesRead))
+    }
+    const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
+    return { buf, actualBytes: total, tooLarge: false }
+  } finally {
+    await fh.close()
+  }
+}
+
+async function buildPreviewContentPayloadAsync(
+  absPath: string,
+  relPath: string,
+  st: fs.Stats
+): Promise<FileContentResult> {
+  const imageMimeType = getPreviewableImageMimeType(absPath)
+  const isSvgImage = imageMimeType === 'image/svg+xml'
+  const isRasterImage = Boolean(imageMimeType && !isSvgImage)
+
+  if (isRasterImage && imageMimeType) {
+    if (st.size > MAX_IMAGE_PREVIEW_BYTES) {
+      return {
+        relPath,
+        absPath,
+        content: '',
+        encoding: 'binary',
+        lineEnding: 'LF',
+        isBinary: true,
+        truncated: false,
+        lineCount: 0,
+        mtimeMs: st.mtimeMs,
+        imagePreview: {
+          dataUrl: null,
+          mimeType: imageMimeType,
+          bytes: st.size,
+          tooLarge: true,
+          maxBytes: MAX_IMAGE_PREVIEW_BYTES,
+          isSvg: false
+        }
+      }
+    }
+    if (st.size === 0) {
+      return {
+        relPath,
+        absPath,
+        content: '',
+        encoding: 'binary',
+        lineEnding: 'LF',
+        isBinary: true,
+        truncated: false,
+        lineCount: 0,
+        mtimeMs: st.mtimeMs,
+        imagePreview: {
+          dataUrl: null,
+          mimeType: imageMimeType,
+          bytes: 0,
+          tooLarge: false,
+          maxBytes: MAX_IMAGE_PREVIEW_BYTES,
+          isSvg: false
+        }
+      }
+    }
+    const readRes = await readBoundedImageBufferAsync(absPath, MAX_IMAGE_PREVIEW_BYTES, st.size)
+    if (readRes.tooLarge) {
+      return {
+        relPath,
+        absPath,
+        content: '',
+        encoding: 'binary',
+        lineEnding: 'LF',
+        isBinary: true,
+        truncated: false,
+        lineCount: 0,
+        mtimeMs: st.mtimeMs,
+        imagePreview: {
+          dataUrl: null,
+          mimeType: imageMimeType,
+          bytes: Math.max(st.size, readRes.actualBytes),
+          tooLarge: true,
+          maxBytes: MAX_IMAGE_PREVIEW_BYTES,
+          isSvg: false
+        }
+      }
+    }
+    const imagePreview: FileImagePreview = {
+      dataUrl:
+        readRes.actualBytes > 0
+          ? `data:${imageMimeType};base64,${readRes.buf.toString('base64')}`
+          : null,
+      mimeType: imageMimeType,
+      bytes: readRes.actualBytes,
+      tooLarge: false,
+      maxBytes: MAX_IMAGE_PREVIEW_BYTES,
+      isSvg: false
+    }
+    return {
+      relPath,
+      absPath,
+      content: '',
+      encoding: 'binary',
+      lineEnding: 'LF',
+      isBinary: true,
+      truncated: false,
+      lineCount: 0,
+      mtimeMs: st.mtimeMs,
+      imagePreview
+    }
+  }
+
+  const truncated = st.size > MAX_PREVIEW_BYTES
+  const buf = await readPreviewBytesAsync(absPath, st.size)
+
+  const decoded = decodeTextBuffer(buf, truncated)
+  if (decoded.isBinary) {
+    return {
+      relPath,
+      absPath,
+      content: '',
+      encoding: 'binary',
+      lineEnding: 'LF',
+      isBinary: true,
+      truncated,
+      lineCount: 0,
+      mtimeMs: st.mtimeMs
+    }
+  }
+
+  let svgImagePreview: FileImagePreview | undefined
+  if (isSvgImage) {
+    if (st.size > MAX_SVG_IMAGE_PREVIEW_BYTES) {
+      svgImagePreview = {
+        dataUrl: null,
+        mimeType: 'image/svg+xml',
+        bytes: st.size,
+        tooLarge: true,
+        maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
+        isSvg: true
+      }
+    } else if (st.size === 0) {
+      svgImagePreview = {
+        dataUrl: null,
+        mimeType: 'image/svg+xml',
+        bytes: 0,
+        tooLarge: false,
+        maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
+        isSvg: true
+      }
+    } else if (!truncated) {
+      svgImagePreview = {
+        dataUrl: `data:image/svg+xml;base64,${buf.toString('base64')}`,
+        mimeType: 'image/svg+xml',
+        bytes: buf.length,
+        tooLarge: false,
+        maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
+        isSvg: true
+      }
+    } else {
+      const readRes = await readBoundedImageBufferAsync(
+        absPath,
+        MAX_SVG_IMAGE_PREVIEW_BYTES,
+        st.size
+      )
+      svgImagePreview = readRes.tooLarge
+        ? {
+            dataUrl: null,
+            mimeType: 'image/svg+xml',
+            bytes: Math.max(st.size, readRes.actualBytes),
+            tooLarge: true,
+            maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
+            isSvg: true
+          }
+        : {
+            dataUrl:
+              readRes.actualBytes > 0
+                ? `data:image/svg+xml;base64,${readRes.buf.toString('base64')}`
+                : null,
+            mimeType: 'image/svg+xml',
+            bytes: readRes.actualBytes,
+            tooLarge: false,
+            maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
+            isSvg: true
+          }
+    }
+  }
+
+  const content = decoded.content
+  const lineEnding = detectLineEnding(content)
+  const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
+  return {
+    relPath,
+    absPath,
+    content,
+    encoding: decoded.encoding,
+    lineEnding,
+    isBinary: false,
+    truncated,
+    lineCount,
+    mtimeMs: st.mtimeMs,
+    ...(svgImagePreview ? { imagePreview: svgImagePreview } : {})
+  }
+}
+
 export class FileTreeService {
   constructor(private readonly paths: PatchbayPaths) {}
 
@@ -949,38 +1199,7 @@ export class FileTreeService {
       relPath
     )
     const st = await fs.promises.stat(absPath)
-    const truncated = st.size > MAX_PREVIEW_BYTES
-    const buf = await readPreviewBytesAsync(absPath, st.size)
-
-    const decoded = decodeTextBuffer(buf, truncated)
-    if (decoded.isBinary) {
-      return {
-        relPath: safeRelPath,
-        absPath,
-        content: '',
-        encoding: 'binary',
-        lineEnding: 'LF',
-        isBinary: true,
-        truncated,
-        lineCount: 0,
-        mtimeMs: st.mtimeMs
-      }
-    }
-
-    const content = decoded.content
-    const lineEnding = detectLineEnding(content)
-    const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
-    return {
-      relPath: safeRelPath,
-      absPath,
-      content,
-      encoding: decoded.encoding,
-      lineEnding,
-      isBinary: false,
-      truncated,
-      lineCount,
-      mtimeMs: st.mtimeMs
-    }
+    return buildPreviewContentPayloadAsync(absPath, safeRelPath, st)
   }
 
   async readExternalFile(rawHref: string): Promise<ExternalFileContentResult> {
@@ -1022,40 +1241,9 @@ export class FileTreeService {
       throw new Error(`安全策略已拦截敏感凭证文件读取：${absPath}`)
     }
 
-    const truncated = st.size > MAX_PREVIEW_BYTES
-    const buf = await readPreviewBytesAsync(absPath, st.size)
-
-    const decoded = decodeTextBuffer(buf, truncated)
-    if (decoded.isBinary) {
-      return {
-        relPath: normalizedPath,
-        absPath,
-        content: '',
-        encoding: 'binary',
-        lineEnding: 'LF',
-        isBinary: true,
-        truncated,
-        lineCount: 0,
-        mtimeMs: st.mtimeMs,
-        isExternal: true,
-        startLine,
-        endLine
-      }
-    }
-
-    const content = decoded.content
-    const lineEnding = detectLineEnding(content)
-    const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
+    const base = await buildPreviewContentPayloadAsync(absPath, normalizedPath, st)
     return {
-      relPath: normalizedPath,
-      absPath,
-      content,
-      encoding: decoded.encoding,
-      lineEnding,
-      isBinary: false,
-      truncated,
-      lineCount,
-      mtimeMs: st.mtimeMs,
+      ...base,
       isExternal: true,
       startLine,
       endLine
